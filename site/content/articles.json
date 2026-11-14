@@ -81,12 +81,16 @@
           "heading": "Verify before relying on it",
           "paragraphs": [
             "After installation, start a session and invoke $optimax on in Codex or /optimax:optimax on in Claude; use the corresponding status command to check the reported mode. Discovery and behavior depend on the release and host capabilities.",
-            "On 7 November 2026, Optimax v0.1.0 passed live installation, discovery, session controls and fresh-session status checks on Codex CLI 0.166.0-alpha.6; see the acceptance record for its scope and limits, including native Ultra and compaction. Claude has static validation only; live Claude acceptance remains unverified. An earlier record reported a one-off automation scheduled for 10 November 2026, but its saved schedule has not been reverified and does not establish acceptance. If an invocation is unavailable, check the marketplace, plugin name, host version and discovery state, and remember that installation does not guarantee access to every model."
+            "On 15 November 2026, Optimax v0.2.0 passed installed discovery, session controls and a direct Advisor/Executor TDD fixture on Codex CLI 0.167.0-alpha.4.1. Effective helper model and effort remain unverified for Codex. Claude Code 2.1.283 passed exact-ZIP discovery, isolated controls/resume and a direct Agent TDD fixture. The exact v0.2.0 ZIP was loaded session-only with --plugin-dir; this fixture did not qualify marketplace installation or mapping. Claude effective helper effort remains unverified. Full Ultra/Ultracode, parallel Executor scheduling and adaptive learning remain unverified by these fixtures; they do not measure savings or establish every installation. Earlier v0.1.0 installation, controls and fresh-session status passed on 7 November 2026 on Codex CLI 0.166.0-alpha.6. The historical automation schedule does not establish acceptance. If an invocation is unavailable, check the marketplace, installed revision, plugin name, host version and discovery state. Catalog changes do not automatically update every host or guarantee access to every model."
           ],
           "links": [
             {
               "label": "Codex acceptance record",
-              "href": "https://github.com/alo-exp/optimax/blob/f6d2701aa92e34a334a0c05436b2489b7a1ccd7e/docs/CODEX-ACCEPTANCE.md"
+              "href": "https://github.com/alo-exp/optimax/blob/main/docs/CODEX-ACCEPTANCE.md"
+            },
+            {
+              "label": "Claude acceptance record",
+              "href": "https://github.com/alo-exp/optimax/blob/main/docs/CLAUDE-ACCEPTANCE.md"
             }
           ]
         }

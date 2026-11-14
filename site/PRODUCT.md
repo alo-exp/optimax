@@ -36,7 +36,7 @@ The product name Optimax and organization Ālo Labs remain. Personal creator cre
 
 ## Evidence on Hand
 
-MIT license, public source, documented routing/scheduling policy, observed native Codex installation/discovery/control acceptance, and published verification reports. Claude currently has static package validation with live acceptance deferred. No customer testimonials, usage totals, performance benchmarks or quantified savings are supplied; do not invent them.
+MIT license, public source, documented routing/scheduling policy, dated v0.2.0 installed Codex controls/direct TDD fixture acceptance and isolated exact-ZIP Claude discovery, controls/resume and direct Agent TDD acceptance on 15 November 2026, and published verification reports. Claude's exact ZIP was loaded session-only with --plugin-dir; that fixture did not qualify marketplace installation or mapping. Codex helper effective model and effort and Claude helper effective effort remain unverified. Full Ultra/Ultracode, parallel Executor scheduling and adaptive learning remain unverified by those fixtures; do not generalize to every installation. No customer testimonials, usage totals, performance benchmarks or quantified savings are supplied; do not invent them.
 
 ## Product Principles
 

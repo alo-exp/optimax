@@ -40,9 +40,9 @@
     "#proof .reading p": [
       "The code, rules and verification records are public. You can inspect how Optimax makes decisions before enabling it.",
       "The Optimax skill defines model selection, session controls and independent review. The parallel execution policy sets the rules for dependencies, available capacity and shared resources.",
-      "Codex: live installation and session controls checked. Optimax v0.1.0 passed installation, installed-skill discovery and on/off/status checks on Codex CLI 0.166.0-alpha.6. Read the Codex acceptance evidence for the tested scope.",
-      "Claude: static validation passed; live acceptance pending. The package has passed static checks. Live installation and operation have not yet been accepted. See the Claude acceptance status.",
-      "These checks do not measure time or cost savings. Results depend on your task, available models and host capabilities."
+      "Codex: installed v0.2.0 controls and direct TDD fixture checked. On 15 November 2026, Codex CLI 0.167.0-alpha.4.1 passed installed discovery, session controls and a direct Advisor/Executor TDD fixture. Effective helper model and effort remain unverified. Earlier v0.1.0 controls passed on 7 November 2026. Read the Codex acceptance evidence for the tested scope.",
+      "Claude: exact-ZIP isolated controls and direct Agent fixture checked. On 15 November 2026, Claude Code 2.1.283 passed discovery, controls/resume and a direct Agent TDD fixture from the exact v0.2.0 ZIP. The exact ZIP was loaded session-only with --plugin-dir; this fixture did not qualify marketplace installation or mapping. This isolated run does not establish every installation. See the Claude acceptance status.",
+      "Effective helper effort remains unverified. Full Ultra/Ultracode, parallel Executor scheduling and adaptive learning remain unverified by these fixtures. These checks do not measure time or cost savings."
     ],
     "#benefits article p": [
       "Independent tasks can run together, and eligible follow-up work can start while unrelated tasks continue. You spend less of the plan waiting for work that does not block the next step.",
@@ -63,7 +63,7 @@
       "Codex: run in your terminal. Claude: run inside Claude Code."
     ],
     ".terminal-note": [
-      "Marketplace support is required. Codex live checks cover the client listed above; Claude live acceptance is pending. Read the installation guide."
+      "Marketplace support is required. Live checks cover the clients and isolated fixtures above. Check your installed revision; catalog changes do not automatically update every host. Read the installation guide."
     ],
     "#next-step > p:not(.metadata)": [
       "Enable Optimax with $optimax on in Codex or /optimax:optimax on in Claude. Describe the result you need and how you will judge it. Your agent can then define the assignments, find useful parallel work and review the results.",

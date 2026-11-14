@@ -74,7 +74,7 @@ test('homepage explains useful parallel work, inspectable proof, objections and 
   assert.match(document.querySelector('#mechanism').textContent,/verified capacity/i);
   for(const heading of ['Define what a good result looks like','Match the helper and run ready work','Review the work, then learn from it'])assert.ok([...document.querySelectorAll('#mechanism h3')].some(e=>e.textContent===heading));
   const proof=document.querySelector('#proof');assert.ok(proof.querySelectorAll('a[href^="https://github.com/alo-exp/optimax/"]').length>=3);
-  assert.match(proof.textContent,/Codex/);assert.match(proof.textContent,/Claude/);assert.match(proof.textContent,/static|limited/);
+  assert.match(proof.textContent,/Codex/);assert.match(proof.textContent,/Claude/);assert.match(proof.textContent,/isolated run does not establish every installation/);assert.match(proof.textContent,/Effective helper effort remains unverified/);
   const questions=document.querySelector('#questions').textContent;
   for(const expected of [/chosen session model/i,/cheapest/i,/capacity/i,/shared resources/i,/opaque native workers remain only partly optimizable/i,/controls for requesting a model and effort permit delegation/i,/without verified effective settings[^.]*cannot support model-specific learning/i,/off/i])assert.match(questions,expected);
   assert.match(document.querySelector('#install').textContent,/MIT/);assert.match(document.querySelector('#install').textContent,/usage charges/i);
