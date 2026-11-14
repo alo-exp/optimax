@@ -1,5 +1,44 @@
 # Native Codex acceptance
 
+## Installed v0.2.0 live acceptance, 2026-11-15
+
+On 15 November 2026 (Australia/Sydney), Codex CLI `0.167.0-alpha.4.1` discovered the enabled installed `optimax@alo-labs-codex` v0.2.0 skill without a supplied installed-skill path. All 13 installed runtime files matched released source commit `4a39c1e2740a9459f0c9777a5194f4da5cc797c3` before and after controls acceptance, and after Executor acceptance. These results qualify that release's runtime; they do not qualify the later documentation-only reporting commit as a new executable candidate.
+
+Actual native turn metadata independently identified `gpt-6.1-sol` / `medium` Orchestrators. These completed runs preceded the later Luna Extra/xhigh preference and were explicitly accepted as sufficient by the user. They are Sol Medium evidence; no Luna session was tested after that preference.
+
+### Session controls and preservation
+
+Trusted native thread `01a1dae2-0e62-76c2-9c41-8ae1accab9bf` passed status → on → repeated on → status → off → status in six successful separate controller invocations. Repeated on added no redundant enable event. Fresh thread `01a1dae3-6d8d-7121-8c8d-4558b183bd8e` independently discovered the skill and returned disabled status with no tracks; its fixture-ledger hash was unchanged. The runs used disposable projects and synthetic identities. Native traces addressed only fixture ledgers; a complete before/after snapshot of every real ledger was not taken.
+
+Activation returned a fresh instruction audit with ten candidate paths, zero pattern findings and explicitly incomplete coverage. Discovered bytes do not establish loaded instructions, complete host inventory or semantic compatibility. Recommendations remained `applied:false`, preserving observed Sol Medium and unknown native activity (`active:null`); Terra Medium was only the Low baseline. Global configuration hashes were unchanged.
+
+### Actual Advisor and Executor dispatch
+
+Native root thread `01a1dae6-5e9e-7002-a83f-b69a17d43c35` made actual collaboration calls, independently visible in its persisted native events even though CLI JSON stdout omitted them:
+
+| Role | Host-returned assignment | Requested model / effort |
+| --- | --- | --- |
+| Read-only Advisor | `/root/fixture_advisor` | `gpt-6.1-sol` / `xhigh` |
+| Bounded Executor | `/root/fixture_executor` | `gpt-6.1-terra` / `low` |
+
+The calls used explicit native model/effort arguments with `fork_turns:none`. Controller launch rows were pre-dispatch reservations, separately corroborated by actual host calls and returned assignments. No effective helper model/effort receipts were located: helper settings remain requested-only, and no assessments or learned scores were submitted. Root inspected and accepted Advisor advice before the Executor repair. Readiness used a declared host snapshot with `provider_verified:false` and `learning_eligible:false`; it did not authenticate dispatch by itself.
+
+### Observable TDD and independent acceptance
+
+The disposable `take_items(items, limit)` fixture began with a seeded zero/negative-limit defect and three passing normal-case tests. The Executor added four boundary methods in a tests-only phase and paused. Root independently ran `rtk python3 -B -m unittest discover -s tests -p test_first_items.py -v`: seven methods ran with exactly three expected behavioral failures (zero/nonempty returned all items; negative/empty and negative/nonempty failed to raise `ValueError`). Zero/empty already passed and was not counted as red. Production and documentation were unchanged, and all original test bodies were preserved.
+
+Root accepted red before resuming the same Executor for production/docs changes. The focused command and `rtk python3 -B -m unittest discover -s tests -v` then each passed 7/7; the documented example passed. An outer evaluator independently observed final 7/7 green and replayed the final regressions against the original implementation in memory, reproducing the same three failures. That replay corroborates regression sensitivity; the captured native root run and phase ordering establish the live red-before-green chronology. The repair rejects negatives, returns an empty list for zero and preserves positive slicing; usage documentation records the contract.
+
+Root's recorded trace contained no substantive patch/write or file-change events. Returned assignments, staged messages and resulting artifacts support Executor ownership, but a complete per-child tool/patch transcript was unavailable. Final policy state was off, installed runtime bytes and global configuration remained unchanged, and no learning assessment was recorded.
+
+### Corrections and remaining limits
+
+A preliminary ephemeral controls run correctly refused enablement because persisted runtime metadata was unavailable; a normal persisted session supplied the missing evidence. An Executor launch was interrupted before dispatch after the evaluator caught a mislabeled digest; the corrected launch supplied an independently computed SHA-256. Neither preliminary attempt is represented as a passing case. Protected installed-cache reads required read-only RTK fallback; RTK tracking-database permission failures and native MCP/development warnings did not prevent the accepted controller or test commands. Hooks, allowlists and global settings were preserved.
+
+This qualifies one controlled direct-dispatch fixture and the observed controls on this host. Native Ultra, context-compaction recovery, parallel Executor scheduling, arbitrary-root interception, effective helper receipt-backed attribution, adaptive learning and monetary savings remain unverified. Usage counters are not charges; helper billing and dollar costs were not established. Private paths, identities, prompts and raw logs are excluded. The separate [Claude live record](CLAUDE-ACCEPTANCE.md#live-v020-acceptance-2026-11-15) has its own coverage and limits.
+
+## Historical v0.1.0 acceptance, 2026-11-07
+
 Checked 2026-11-07 against published Optimax v0.1.0, source `54540db3ea74374677438995d9fce83b58e1441d`, from the unified Ālo Labs catalog at `bd142ccb3ecb5c0bb0572aedc5be76666a97c842`.
 
 ## Observed host behavior
@@ -14,7 +53,7 @@ A second native `gpt-6.1-terra` session with `low` reasoning discovered the same
 
 The primary agent independently inspected native runtime banners, installed-cache skill reads, actual controller output, configuration/plugin snapshots, and the fixture ledger hash. Private raw transcripts and configuration snapshots are excluded from the release and public repository.
 
-These tests establish the observed client and release behavior. They do not establish every Codex client/version, native Ultra operation, hidden-worker attribution, compaction recovery, performance savings or any Claude execution. Preservation contracts for supplied native context also have automated core coverage, which is separate from native-mode acceptance. Claude acceptance is deferred as described in [CLAUDE-ACCEPTANCE.md](CLAUDE-ACCEPTANCE.md).
+These tests establish the observed client and release behavior. They do not establish every Codex client/version, native Ultra operation, hidden-worker attribution, compaction recovery, performance savings or any Claude execution. Preservation contracts for supplied native context also have automated core coverage, which is separate from native-mode acceptance. At that historical qualification, Claude acceptance was deferred as described in the retained [historical Claude runbook](CLAUDE-ACCEPTANCE.md#historical-deferred-runbook-and-qualification-2026-11-0709). The later [15 November Claude live record](CLAUDE-ACCEPTANCE.md#live-v020-acceptance-2026-11-15) has its own candidate and coverage.
 
 ## Candidate forward evaluation, 2026-11-09
 

@@ -1,4 +1,43 @@
-# Deferred Claude acceptance
+# Native Claude acceptance
+
+## Live v0.2.0 acceptance, 2026-11-15
+
+On 15 November 2026 (Australia/Sydney), Claude Code `2.1.283` loaded the exact v0.2.0 archive through session-only `--plugin-dir` and discovered `optimax:optimax` and `optimax:review-ladder`. The archive SHA-256 was `754dffe1f8aee86a1bb186309ff10c92acd961cb4d0ac34d593bde4e07e03977`. The coordinated source candidate was released commit `4a39c1e2740a9459f0c9777a5194f4da5cc797c3`; this Claude workstream verified archive identity and native discovery, rather than independently proving archive-to-source or marketplace publication mapping. Live results apply to that runtime, not the later documentation-only reporting commit.
+
+### Runtime settings and subscription constraints
+
+All acceptance Orchestrators after the user's steering requested `claude-haiku-5-5` / `xhigh` (Extra). Native init, assistant response model fields and canonical-model metadata independently identified exact Haiku 5.5. The served catalog advertised that model and effort; the CLI's older baked catalog emitted `unrecognized_model`. No alias substitution was used. Effective effort remains unverified: a supported request and actual response model are not a provider-authenticated model/effort receipt.
+
+Expired default-profile authentication initially blocked model work. The user authenticated an isolated subscription profile before execution; native auth identified the first-party Max subscription and no API key source. Final weekly utilization was 55%; paid extra usage and spending remained disabled with zero limits and zero used credits. No API substitute, overage activation or spending-setting change occurred. CLI cost estimates and resumed-session counters do not establish subscription charges.
+
+### Controls, recovery and actual dispatch
+
+Disposable project/configuration and a synthetic identity isolated the run. Main trusted session `d98a5133-a58b-4b0c-af3b-876d8bbd9258` observed initial disabled status, explicit on, repeated on and enabled status. Independent ledger inspection found exactly one enable event. Actual CLI resume of that session recovered enabled state; separate fresh session `1b607a71-fb28-4a8f-9be8-5ee13c984baa` remained off and performed no dispatch or write. Final resumed off/status returned disabled and preserved completed files. Enabled ownership was Executor, with no Advisor authorization or automatic root fallback; off deferred to governing host policy with no blanket root permission. Recommendations remained unapplied and preserved Haiku and unknown native state.
+
+The literal per-call Agent schema initially blocked exact requested controls because it exposed aliases and no effort argument. Installed CLI schema inspection established session-only `--agents` definitions supporting exact model strings and effort. Real Agent calls used those custom definitions without per-call alias overrides, and native `task_started` events identified completed `local_agent` children at spawn depth one:
+
+| Role | Actual host assignment | Requested model / effort | Observed child response model |
+| --- | --- | --- | --- |
+| Read-only Advisor | `a8855f5e487491adc` | `claude-opus-5-5` / `medium` | `claude-opus-5-5` |
+| Low Executor | `aa22e8ed520c9ed6f` | `claude-haiku-5-5` / `high` | `claude-haiku-5-5` |
+
+Controller reservations were separate from those actual dispatch events and are not receipts. Child model fields identify exact response models, but effective effort and complete receipt authenticity remain unverified; no assessments or model-specific learning were submitted. Advisor advice preceded root's independent contract decision and Executor authoring. Root wrote only coordination requests outside the fixture; implementation/test write events were attributable exclusively to the Executor's parent tool-use ID. No persistent agent-definition file, real project ledger, existing plugin configuration or global settings were edited.
+
+### Fixture TDD and independent acceptance
+
+The Executor owned only `port_parser.py` and `test_port_parser.py`. It established the supplied reproduction baseline `def parse_port(value): return int(value)`, authored tests and observed behavioral red before implementation. Both phases ran `rtk proxy python3 -m unittest discover -s <disposable-project> -p test_port_parser.py -v` (the project placeholder redacts its private path). Red ran seven tests with 16 expected behavioral failures for missing `ValueError`/`TypeError`, without syntax/import/harness failure; the verbose body was partly truncated but the failure summary was retained. After repair, the same seven tests passed.
+
+Native root independently reran green and reproduced all 16 failures against the exact baseline in memory. That corroborating replay printed failures but exited zero because runner status was not propagated; it is not the primary red gate. Separate evaluator inspection and suite execution also passed all seven tests. Boundaries include accepted ports 1/65535 and leading zeros; rejected 0/65536, bool, whitespace, signs, underscores and Unicode digits; and `TypeError` for float, `None` and bytes inputs. No assertions were weakened or tests skipped. This qualifies a disposable TDD repair, not a release-code change.
+
+### Deviations and unverified cases
+
+A historical Sonnet inspection started before Haiku-only steering and was immediately interrupted on that instruction; it is excluded from Haiku claims. Its initial read-only commands bypassed RTK routing; later Haiku commands used RTK. Older global instruction conflicts were resolved by later explicit bounded authority without editing global files, and audit coverage remained incomplete. Initial hand-backs lacked generation/model evidence; independent ledger and forwarded child events supplied those observations, while effort remains unverified. Changing extraction paths caused stale-path failures before current paths were discovered; those failed calls are retained as failures.
+
+Full Ultracode was not run: the observed Workflow schema did not expose the requested flat model/effort controls or an active Ultracode indicator. Advisor → decision → Executor were dependent, so useful helper parallelism was not qualified; overlapping fresh-session status does not establish it. Compaction, late correction, conflicting overrides, authenticated receipt learning, duplicate/cache/epoch learning and full coverage of the runbook below remain unverified by this live run. Publication, marketplace mapping and current automation scheduling are separate checks. Private paths, credentials, personal identities and raw streams are excluded from this public report.
+
+## Historical deferred runbook and qualification, 2026-11-07–09
+
+The following scheduling notes, static results and procedure retain their original historical scope. The former NOT RUN status below describes that earlier qualification; the bounded direct Agent live result above supersedes it only for the observed 15 November cases. Remaining procedure cases are not implied to have passed.
 
 Live Claude execution is authorized only from **Tuesday 10 November 2026, 14:00 Australia/Sydney** (03:00 UTC). Do not run Claude model work before this window. Static package inspection and shared controller tests are permitted now. The requested time is an execution window, not evidence that a job is currently scheduled or has run.
 

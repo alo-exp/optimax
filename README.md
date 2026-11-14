@@ -4,7 +4,7 @@ Optimax is a portable skill and thin plugin for choosing delegated Executor and 
 
 ## Install
 
-This checkout prepares Optimax v0.2.0 as an unpublished prerelease candidate; see the [candidate release notes](CHANGELOG.md). The catalog commands below resolve the published catalog, whose update to this candidate remains pending. Install through the unified Ālo Labs [agent-plugins catalog](https://github.com/alo-labs/agent-plugins), with host-specific catalog entries. These commands require marketplace support in your client. This source checkout bundles two skills in `optimax-plugin.zip`: the model-selection policy at `skills/optimax/` and the staged review workflow at `skills/review-ladder/`. The added review skill has not yet been qualified through published catalog installation or live host discovery. Avoid loading a second standalone copy of Optimax alongside the plugin.
+Optimax v0.2.0 is a [published prerelease](https://github.com/alo-exp/optimax/releases/tag/v0.2.0) from source commit `4a39c1e`; see the [release notes](CHANGELOG.md). The commands below resolve the published catalog; check the installed version because catalog resolution and host installation are separate from archive qualification. Install through the unified Ālo Labs [agent-plugins catalog](https://github.com/alo-labs/agent-plugins), with host-specific catalog entries. These commands require marketplace support in your client. This source checkout bundles two skills in `optimax-plugin.zip`: the model-selection policy at `skills/optimax/` and the staged review workflow at `skills/review-ladder/`. Claude's isolated v0.2.0 archive session discovered both skill names; discovery does not establish completion of the full review ladder. Avoid loading a second standalone copy of Optimax alongside the plugin.
 
 For Codex, register the catalog, install, and list installed plugins:
 
@@ -21,7 +21,7 @@ In Claude Code, use:
 /plugin install optimax@alo-labs
 ```
 
-The Claude commands have been checked against documentation; live Claude acceptance is deferred. The v0.1.0 Codex plugin passed native installation, installed-skill discovery and session control checks on CLI 0.166.0-alpha.6; see the [historical native acceptance record](docs/CODEX-ACCEPTANCE.md) and the [current verification report](docs/VERIFICATION.md) for candidate coverage and separate historical v0.1.1 evidence.
+On 15 November 2026, installed Codex v0.2.0 passed discovery, session controls and one bounded native Advisor/Executor TDD fixture on CLI `0.167.0-alpha.4.1`. Claude Code `2.1.283` passed isolated exact-archive discovery, controls/resume and a separate direct Agent TDD fixture. Claude used session-only plugin loading; this does not qualify a persistent main-profile marketplace installation. See the [Codex record](docs/CODEX-ACCEPTANCE.md), [Claude record](docs/CLAUDE-ACCEPTANCE.md) and [verification report](docs/VERIFICATION.md) for exact evidence and limits.
 
 ## Run a review ladder
 
@@ -29,7 +29,7 @@ Use [Review Ladder](skills/review-ladder/SKILL.md) for staged independent review
 
 ## Control a session
 
-In Claude Code use `/optimax:optimax on`, `/optimax:optimax off`, or `/optimax:optimax status` to control or inspect the session. In Codex, invoke `$optimax` and supply the same options. Native Codex installation, discovery and session controls passed for v0.1.0 on the tested client; Claude live acceptance is deferred. Installation alone does not enable the policy.
+In Claude Code use `/optimax:optimax on`, `/optimax:optimax off`, or `/optimax:optimax status` to control or inspect the session. In Codex, invoke `$optimax` and supply the same options. Native Codex v0.2.0 controls and isolated Claude v0.2.0 controls/resume passed on the tested clients; their dated acceptance records describe the scope. Installation alone does not enable the policy.
 
 Each explicit activation, including repeated `on`, checks conventional host instruction candidates for potential conflicts. The host must review their applicability and priority; the audit cannot prove which files loaded or that all instructions are compatible. See [instruction audit usage and limits](skills/optimax/references/calculator.md#instruction-audit-on-activation). Status and off do not run the audit.
 
@@ -43,7 +43,7 @@ Optimax provides instructions and a deterministic controller; it cannot guarante
 
 Run `python3 -m unittest discover -s tests` for the local suite. Build the allowlisted, deterministic plugin archive with `python3 build_release.py --output dist`. If that directory contains the older `optimax-skill.zip`, the builder rejects it; choose a fresh output directory instead. Use a trusted output directory under exclusive control during the build: a concurrent uncooperative replacement may be overwritten, and a normal rebuild intentionally replaces the archive. The archive excludes project ledgers, caches, tests, and session reports. Live host discovery, control behavior, and published catalog resolution are separate acceptance gates.
 
-The [verification report](docs/VERIFICATION.md) records checked revisions, artifact digests, the scope of native Codex and website qualification, and remaining coverage. Live Claude acceptance remains unverified; see the [acceptance runbook](docs/CLAUDE-ACCEPTANCE.md) for the authorized execution window and historical scheduling note.
+The [verification report](docs/VERIFICATION.md) records checked revisions, artifact digests, the scope of native Codex and website qualification, and remaining coverage. The [Claude acceptance record](docs/CLAUDE-ACCEPTANCE.md) separates the 15 November isolated direct Agent result from the historical runbook. Full Ultra/Ultracode, parallel Executor scheduling, authenticated helper effort, adaptive learning, native Windows and complete ladder execution remain outside the live coverage.
 
 The website source is in [site/](site/) and its design system is documented in [site/DESIGN-SYSTEM.md](site/DESIGN-SYSTEM.md). From `site/`, run `npm ci`, `npm test`, and `npm run build` to install the locked dependencies, test, and build the site.
 
