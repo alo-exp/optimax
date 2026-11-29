@@ -65,6 +65,7 @@ try:
     from .session_policy import advisor_context, execution_contract, orchestrator_recommendation
     from .instruction_audit import audit_instructions
 except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     from ladder import (_FLOORS, _LADDERS, _TRACK_FIELDS, _validate_fields, ADVICE_FLOORS, LEGACY_POLICY_VERSION,
                         SECOND_POLICY_VERSION, THIRD_POLICY_VERSION, POLICY_VERSION, policy, policy_lineage, recommend)
     from session_policy import advisor_context, execution_contract, orchestrator_recommendation

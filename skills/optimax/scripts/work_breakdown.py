@@ -4,10 +4,12 @@ import json
 import posixpath
 import sys
 from graphlib import CycleError, TopologicalSorter
+from pathlib import Path
 
 try:
     from .session_policy import ROOT_ACTIVITIES, SUBSTANTIVE_ACTIVITIES, execution_contract
 except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     from session_policy import ROOT_ACTIVITIES, SUBSTANTIVE_ACTIVITIES, execution_contract
 
 
@@ -268,8 +270,12 @@ def readiness(plan, accepted, running, capacity, other_inflight=None, *, enabled
     return result
 
 
-def main():
+def main(argv=None):
     """Read one JSON readiness request from stdin; emit JSON without durable writes."""
+    arguments = sys.argv[1:] if argv is None else argv
+    if "-h" in arguments or "--help" in arguments:
+        print("usage: python3 scripts/work_breakdown.py < request.json")
+        return 0
     try:
         request = json.load(sys.stdin)
         fields = {"plan", "accepted", "running", "capacity", "other_inflight", "enabled"}
