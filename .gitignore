@@ -13,3 +13,6 @@ PLUGIN-RECOMMENDATION.md
 NATIVE-SYNERGY-WORK-BREAKDOWN.md
 NATIVE-MODE-AUDIT.md
 WORK-BREAKDOWN.md
+
+# Local activation preferences (also ignored by .optimax/.gitignore when created by Optimax)
+.optimax/activation*.json

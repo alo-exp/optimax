@@ -458,6 +458,7 @@ def _hook_text(data, env, home):
             origin = state["source"] + (", set " + state["set_at"][:10] if state["set_at"] else "")
             parts.append(
                 "Optimax: a standing default is ON ({}). It is saved user consent, not an active session. {}"
+                "Load the Optimax skill instructions first (Claude: the `optimax:optimax` skill; Codex: `$optimax`). "
                 "Check the session with `{}`. If session_state is unset, run the explicit activation flow: do the fresh "
                 "instruction audit and Orchestrator recommendation, tell the user this activation comes from the {} "
                 "default, then run that same command with `status` replaced by `on --source {}`. If session_state "

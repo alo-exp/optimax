@@ -532,6 +532,10 @@ class HookOutputTests(Sandbox):
                 self.assertIn("instruction audit", text)
                 self.assertIn("Orchestrator recommendation", text)
                 self.assertIn("off", text)
+                # The policy text lives in the skill, so it must be loaded before the on flow.
+                self.assertIn("optimax:optimax", text)
+                self.assertIn("$optimax", text)
+                self.assertLess(text.index("optimax:optimax"), text.index("run the explicit activation flow"))
 
     def test_startup_sources_env_and_user(self):
         env = dict(self.env, OPTIMAX_DEFAULT="on", OPTIMAX_USER="bob")

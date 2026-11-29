@@ -20,10 +20,12 @@ FILES = (
     'references/platforms.md', 'references/policy.md', 'references/parallel-execution.md',
     'scripts/ladder.py', 'scripts/performance.py',
     'scripts/session_policy.py', 'scripts/native_dispatch.py', 'scripts/work_breakdown.py',
-    'scripts/instruction_audit.py',
+    'scripts/instruction_audit.py', 'scripts/activation.py',
 )
 REVIEW_LADDER_FILES = ('SKILL.md', 'agents/openai.yaml', 'references/report-template.md')
 MANIFESTS = ('plugin.json', '.codex-plugin/plugin.json', '.claude-plugin/plugin.json')
+# Other root-level release entries (auto-discovered by the hosts; not referenced from manifests).
+ROOT_FILES = ('hooks/hooks.json',)
 
 
 def read_safe(root, relative):
@@ -91,17 +93,18 @@ def build(output):
     _validate_skill_frontmatter(review_ladder['skills/review-ladder/SKILL.md'].decode('utf-8'), 'review-ladder')
     license_data = read_safe(ROOT, 'LICENSE')
     manifests = {name: read_safe(ROOT, name) for name in MANIFESTS}
+    root_files = {name: read_safe(ROOT, name) for name in ROOT_FILES}
     for data in manifests.values():
         if json.loads(data)['name'] != 'optimax':
             raise ValueError('invalid manifest name')
-    validate_entries({'LICENSE': license_data, **manifests, **review_ladder,
+    validate_entries({'LICENSE': license_data, **manifests, **root_files, **review_ladder,
                       **{'skills/optimax/' + name: data for name, data in runtime.items()}})
     output.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix='.optimax-release-', dir=output))
     retain_recovery = False
     try:
         archives = {
-            'optimax-plugin.zip': {'LICENSE': license_data, **manifests, **review_ladder, **{'skills/optimax/' + name: data for name, data in runtime.items()}},
+            'optimax-plugin.zip': {'LICENSE': license_data, **manifests, **root_files, **review_ladder, **{'skills/optimax/' + name: data for name, data in runtime.items()}},
         }
         for archive, entries in archives.items():
             with zipfile.ZipFile(staging / archive, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
