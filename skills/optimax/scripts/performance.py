@@ -16,6 +16,10 @@ and retires old Advisor tracks. V4 preserves Executor and Codex Advisor tracks
 and retires Claude Advisor tracks. New Advisors carry per-consultation advice
 levels, not complexity tiers. Assessments apply each prepared run's context floor.
 Status never adopts. Explicit on returns unapplied orchestrator suggestions.
+
+A ledger tracked by git in this repository is bound to its repository, not its
+path. The opt-in `sync` command commits (and with --push, reconciles against the
+remote default branch and pushes) only the exact ledger path; hooks never sync.
 """
 import argparse
 from contextlib import contextmanager, ExitStack, nullcontext
@@ -28,8 +32,9 @@ try:
 except ImportError:  # Windows: lock a per-project file in the profile cache
     fcntl = None
     import msvcrt
-    import time
+import fnmatch
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -38,6 +43,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 # Match a ceiling supported by both older C-long and newer Py_ssize_t codecs.
@@ -213,6 +219,100 @@ def _projection(data):
     attribution = data.get("attribution", data)
     return {field: "" if attribution.get(field) is None else attribution[field]
             for field in PROJECTIONS}
+
+
+# ---------------------------------------------------------------- git sync helpers
+# Default sync policy. "opt-in": sync runs only with OPTIMAX_SYNC=1 or a saved
+# `on --scope ... --sync` consent record. Flip to "opt-out" to sync unless disabled.
+# OPTIMAX_SYNC=0 and OPTIMAX_AUTOACTIVATE=0 always disable it.
+SYNC_DEFAULT = "opt-in"
+SYNC_COMMIT_MESSAGE = "optimax: update model-perf ledger"
+SYNC_PROTECTED = ("main", "master", "trunk", "release/*")
+PUBLICATION_NOTICE = (
+    "Optimax sync commits this model-perf ledger to git. Its user id, session ids, run ids, model ids, "
+    "efforts and scores become part of this repository's history and are visible to everyone who can "
+    "read the repository or its pushed branches; removing them later requires rewriting history.")
+_SYNC_ON_VALUES = ("1", "true", "yes", "on")
+_SYNC_OFF_VALUES = ("0", "false", "no", "off")
+_PUSH_BACKOFF = (2, 4, 8, 16)
+_GIT_QUERY_TIMEOUT = 15
+_GIT_INDEX_TIMEOUT = 60
+_GIT_COMMIT_TIMEOUT = 600
+_GIT_NETWORK_TIMEOUT = 180
+# Variables that would point git at a different repository, index or object store.
+_GIT_REDIRECTS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                  "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX")
+_NETWORK_FAILURE = re.compile(
+    r"could not resolve|temporary failure in name resolution|name or service not known"
+    r"|connection (?:timed out|reset|refused|closed)|operation timed out|timed out"
+    r"|failed to connect|network is unreachable|no route to host|the remote end hung up unexpectedly"
+    r"|early eof|rpc failed|unexpected disconnect|ssl_error|gnutls|tls connection"
+    r"|returned error: 5[0-9][0-9]|http 5[0-9][0-9]|broken pipe", re.IGNORECASE)
+
+
+class _GitResult:
+    __slots__ = ("returncode", "stdout", "stderr")
+
+    def __init__(self, returncode, stdout, stderr):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
+
+    def text(self):
+        return self.stdout.decode("utf-8", "replace").strip()
+
+
+def _git(root, *args, timeout=_GIT_QUERY_TIMEOUT, network=False):
+    """Run git in `root` without a shell; never raises for git failures or a missing git."""
+    env = {key: value for key, value in os.environ.items() if key not in _GIT_REDIRECTS}
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    if network:
+        env["LC_ALL"] = "C"  # stable messages for network-failure classification
+    try:
+        done = subprocess.run(["git", "-C", str(root), *args], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                              timeout=timeout, shell=False, close_fds=True)
+    except FileNotFoundError:
+        return _GitResult(None, b"", "git executable not found")
+    except subprocess.TimeoutExpired:
+        return _GitResult(None, b"", "git timed out after %d seconds" % timeout)
+    except OSError as error:
+        return _GitResult(None, b"", str(error))
+    return _GitResult(done.returncode, done.stdout, done.stderr.decode("utf-8", "replace"))
+
+
+def _network_failure(result):
+    if result.returncode is None:
+        return "timed out" in result.stderr
+    return _NETWORK_FAILURE.search(result.stderr) is not None
+
+
+def _detail(text, limit=600):
+    return " ".join(str(text).split())[-limit:]
+
+
+def sync_gate(root, env=None, home=None):
+    """Return (enabled, reason) for ledger git sync under the current environment and consent."""
+    env = os.environ if env is None else env
+    if str(env.get("OPTIMAX_AUTOACTIVATE", "")).strip().lower() in _SYNC_OFF_VALUES:
+        return False, "kill_switch"
+    raw = str(env.get("OPTIMAX_SYNC", "")).strip().lower()
+    if raw in _SYNC_OFF_VALUES:
+        return False, "sync_off"
+    if raw in _SYNC_ON_VALUES:
+        return True, "env"
+    if activation.resolve(root, env=env, home=home).get("sync") is True:
+        return True, "consent"
+    if SYNC_DEFAULT == "opt-out":
+        return True, "default"
+    return False, "sync_disabled"
+
+
+def _protected_reason(branch, default, env):
+    if default is not None and branch == default:
+        return "default_branch"
+    extra = [item.strip() for item in str(env.get("OPTIMAX_SYNC_PROTECTED", "")).split(",") if item.strip()]
+    if any(fnmatch.fnmatchcase(branch, pattern) for pattern in (*SYNC_PROTECTED, *extra)):
+        return "protected_branch"
+    return None
 
 
 class _Access:
@@ -415,10 +515,21 @@ class Engine:
                     raise ValueError("ledger must be a regular file")
                 access.ledger_present = True
                 header, rows = _read_ledger_csv(stream)
-                if header not in (FIELDS, LEGACY_FIELDS):
-                    raise ValueError("unsupported or corrupt ledger header")
-                version = SCHEMA_VERSION if header == FIELDS else "1"
-                projections = tuple(field for field in PROJECTIONS if field in header)
+        rows, bound = self._validate_rows(header, rows)
+        if bound != (str(self.root) if expected_root is None else expected_root):
+            # A git-tracked ledger is bound to its repository, not its path. Never
+            # applied to an explicit relocation origin, and never written as a row.
+            if expected_root is not None or not self._git_bound():
+                raise ValueError("ledger project, user or policy binding mismatch")
+        return rows
+
+    def _validate_rows(self, header, rows):
+        """Validate parsed CSV rows; return (normalized rows, bound root after relocations)."""
+        header = tuple(header)
+        if header not in (FIELDS, LEGACY_FIELDS):
+            raise ValueError("unsupported or corrupt ledger header")
+        version = SCHEMA_VERSION if header == FIELDS else "1"
+        projections = tuple(field for field in PROJECTIONS if field in header)
         if not rows:
             raise ValueError("ledger metadata is missing")
         for index, row in enumerate(rows, 1):
@@ -460,13 +571,47 @@ class Engine:
                         or os.path.normpath(target) != target or target == bound):
                     raise ValueError("invalid ledger relocation")
                 bound = target
-        if bound != (str(self.root) if expected_root is None else expected_root):
-            raise ValueError("ledger project, user or policy binding mismatch")
-        return rows
+        return rows, bound
 
-    def _append(self, rows, event_type, data):
+    def _relative_ledger(self):
+        return "model-perf/" + self.path.name
+
+    def _git_bound(self):
+        """True when this repository's git index tracks the ledger and PROJECTROOT is its toplevel.
+
+        Pure read-only subprocesses with timeouts; any failure keeps the path binding.
+        """
+        top = _git(self.root, "-c", "core.fsmonitor=false", "rev-parse", "--show-toplevel",
+                   timeout=_GIT_QUERY_TIMEOUT)
+        if top.returncode != 0:
+            return False
+        try:
+            toplevel = Path(top.stdout.decode("utf-8").strip()).resolve(strict=True)
+        except (OSError, UnicodeError, ValueError, RuntimeError):
+            return False
+        if toplevel != self.root:
+            return False
+        tracked = _git(self.root, "-c", "core.fsmonitor=false", "ls-files", "--error-unmatch", "--",
+                       self._relative_ledger(), timeout=_GIT_QUERY_TIMEOUT)
+        return tracked.returncode == 0
+
+    def _parse_ledger_bytes(self, payload):
+        """Validate ledger bytes obtained from git (another revision or merge stage)."""
+        with tempfile.TemporaryFile() as raw:
+            raw.write(payload)
+            raw.seek(0)
+            stream = io.TextIOWrapper(raw, encoding="utf-8", newline="")
+            try:
+                header, rows = _read_ledger_csv(stream)
+            finally:
+                stream.detach()
+        rows, bound = self._validate_rows(header, rows)
+        self._state(rows)
+        return rows, bound
+
+    def _append(self, rows, event_type, data, timestamp=None):
         rows.append(dict(schema_version=SCHEMA_VERSION, sequence=str(len(rows) + 1),
-                         timestamp=_now(), event_type=event_type, user_id=self.user,
+                         timestamp=timestamp or _now(), event_type=event_type, user_id=self.user,
                          **_projection(data), data=data))
 
     def _initialize(self, rows):
@@ -848,13 +993,14 @@ class Engine:
             raise ValueError("standing default belongs to a different user than --user")
 
     def set_enabled(self, session, enabled, platform=None, complexity=None, native_context=None,
-                    instruction_context=None, source="explicit", scope=None):
+                    instruction_context=None, source="explicit", scope=None, sync=False):
         """Turn Optimax on or off for a session.
 
         `source` records how the session was enabled ("explicit" or a backed "auto:*" default).
         `scope` ("project" or "user") additionally saves a standing default after the ledger
         write. A repeated state change is idempotent: no new ledger row is written, and the
-        reported `source` stays that of the existing session event.
+        reported `source` stays that of the existing session event. `sync=True` (only with
+        on and a scope) also records consent to ledger git sync in that standing default.
         """
         _string(session, "session")
         if type(enabled) is not bool:
@@ -865,6 +1011,8 @@ class Engine:
             raise ValueError("source is only valid for on")
         if scope is not None and scope not in SCOPES:
             raise ValueError("scope must be project or user")
+        if type(sync) is not bool or (sync and (not enabled or scope is None)):
+            raise ValueError("--sync is only valid for on with --scope project|user")
         if scope is not None:
             activation.check_target(self.root, scope)  # fail before any ledger write
         if source != "explicit":
@@ -898,7 +1046,7 @@ class Engine:
             self._confirm_mutation_namespace(root_fd)
         if scope is not None:
             try:
-                saved = activation.write_default(self.root, scope, self.user, enabled)
+                saved = activation.write_default(self.root, scope, self.user, enabled, sync=sync)
             except (OSError, ValueError) as error:
                 result["activation_default_error"] = " ".join(str(error).splitlines())[:300]
             else:
@@ -922,7 +1070,17 @@ class Engine:
         return track
 
     def _transition(self, rows, platform, role, tier, step, models, available, reason, previous=None,
-                    policy_version=POLICY_VERSION, advice_level="medium"):
+                    policy_version=POLICY_VERSION, advice_level="medium", replayed=None):
+        """Append a transition; `replayed` (stored payload, row timestamp) is reused if identical."""
+        if replayed is not None:
+            stored, timestamp = replayed
+            track = self._transition_payload(platform, role, tier, step, models, available, reason,
+                                             previous, policy_version, advice_level, stored.get("epoch"))
+            if "policy_version" not in stored:
+                track.pop("policy_version")
+            if _json(track) == _json(stored):
+                self._append(rows, "transition", stored, timestamp)
+                return stored
         track = self._transition_payload(platform, role, tier, step, models, available, reason,
                                          previous, policy_version, advice_level, uuid.uuid4().hex)
         self._append(rows, "transition", track)
@@ -1079,27 +1237,39 @@ class Engine:
                     raise ValueError("run is already assessed with a different outcome")
                 self._confirm_mutation_namespace(root_fd)
                 return previous["result"]
-            run = state["runs"][run_id]
-            exclusions = self._exclusions(run, request, state)
-            eligible = not exclusions
-            attribution = {key: run[key] for key in ("platform", "role", "tier", "step", "model_id", "epoch")}
-            attribution.update(run_id=run_id, timestamp=_now(), score=score, verified=eligible,
-                               policy_version=run["policy_version"])
-            result = dict(run_id=run_id, eligible=eligible, exclusions=exclusions, transition=None)
-            data = dict(request=request, result=result, attribution=attribution)
-            self._append(rows, "assessment", data)
-            self._ingest_assessment(state, data)
-            track = state["tracks"].get(_key(run))
-            if eligible and track is not None and track["epoch"] == run["epoch"]:
-                selection = self._recommend(track, state, advice_level=run.get("advice_level"))
-                if selection["reset_required"]:
-                    result["transition"] = self._transition(
-                        rows, run["platform"], run["role"], run["tier"], selection["selected_step"],
-                        track["models"], track["available_steps"], selection["reason"], track,
-                        policy_version=state["policy_version"],
-                        advice_level=run.get("advice_level", "medium"))
+            result = self._append_assessment(rows, state, request)
             self._commit(rows, root_fd)
             return result
+
+    def _append_assessment(self, rows, state, request, replayed=None):
+        """Record one assessment and any resulting transition (shared by assess and replay).
+
+        `replayed` is (assessment row timestamp, attribution timestamp, stored transition
+        payload or None, transition row timestamp) when replaying a stored assessment.
+        """
+        run_id = request["run_id"]
+        run = state["runs"][run_id]
+        exclusions = self._exclusions(run, request, state)
+        eligible = not exclusions
+        row_time, assessed_at, stored_transition, transition_time = replayed or (None, None, None, None)
+        attribution = {key: run[key] for key in ("platform", "role", "tier", "step", "model_id", "epoch")}
+        attribution.update(run_id=run_id, timestamp=assessed_at or _now(), score=request["score"],
+                           verified=eligible, policy_version=run["policy_version"])
+        result = dict(run_id=run_id, eligible=eligible, exclusions=exclusions, transition=None)
+        data = dict(request=request, result=result, attribution=attribution)
+        self._append(rows, "assessment", data, row_time)
+        self._ingest_assessment(state, data)
+        track = state["tracks"].get(_key(run))
+        if eligible and track is not None and track["epoch"] == run["epoch"]:
+            selection = self._recommend(track, state, advice_level=run.get("advice_level"))
+            if selection["reset_required"]:
+                result["transition"] = self._transition(
+                    rows, run["platform"], run["role"], run["tier"], selection["selected_step"],
+                    track["models"], track["available_steps"], selection["reason"], track,
+                    policy_version=state["policy_version"],
+                    advice_level=run.get("advice_level", "medium"),
+                    replayed=None if stored_transition is None else (stored_transition, transition_time))
+        return result
 
     def import_history(self, rows):
         """Preserve legacy rows losslessly without inventing live attribution."""
@@ -1114,6 +1284,409 @@ class Engine:
                 self._commit(events, root_fd)
             self._confirm_mutation_namespace(root_fd)
             return dict(imported_count=0 if duplicate else len(rows), duplicate=duplicate, eligible=False)
+
+    # ------------------------------------------------------------ ledger git sync
+
+    @staticmethod
+    def _row_key(row):
+        return tuple(_json(row[field]) if field == "data" else row[field] for field in FIELDS)
+
+    def _try_append(self, merged, rows):
+        """Append rows (re-sequenced) only if the whole ledger still replays through validation."""
+        candidate = merged + [dict(row, sequence=str(len(merged) + offset + 1))
+                              for offset, row in enumerate(rows)]
+        try:
+            self._state(candidate)
+        except ValueError:
+            return False
+        merged[:] = candidate
+        return True
+
+    def _replay_onto(self, base, ours, session):
+        """Main wins: return (base plus our replayable suffix, report), or (None, report) if base is contained.
+
+        The suffix is everything after the longest common row prefix (same sequence and
+        content). Rows are appended only through the controller's own replay validation;
+        assessments are re-recorded through the normal assessment path, so eligibility,
+        exclusions and transitions are recomputed against the merged history.
+        """
+        prefix, limit = 0, min(len(base), len(ours))
+        while prefix < limit and self._row_key(base[prefix]) == self._row_key(ours[prefix]):
+            prefix += 1
+        report = dict(common_prefix=prefix, base_rows=len(base), our_rows=len(ours), replayed=0, excluded=0,
+                      newly_excluded=0, dropped=0, kept_pending=0, dropped_rows={})
+        if prefix == len(base):
+            return None, report
+
+        def drop(kind):
+            report["dropped_rows"][kind] = report["dropped_rows"].get(kind, 0) + 1
+
+        merged = [dict(row, data=json.loads(_json(row["data"]))) for row in base]
+        suffix = ours[prefix:]
+        if prefix == 0:
+            suffix = suffix[1:]  # main's metadata is the base; ours is dropped
+            drop("metadata")
+        assessed = {row["data"]["request"]["run_id"] for row in suffix if row["event_type"] == "assessment"}
+        consumed = {index + 1 for index, row in enumerate(suffix)
+                    if row["event_type"] == "assessment" and row["data"]["result"]["transition"] is not None
+                    and index + 1 < len(suffix) and suffix[index + 1]["event_type"] == "transition"}
+        prelude = []  # policy adoption, transition and Advisor context rows written by one prepare
+
+        def flush():
+            for item in prelude:
+                if not self._try_append(merged, [item]):
+                    drop(item["event_type"])
+            prelude.clear()
+
+        for index, row in enumerate(suffix):
+            if index in consumed:
+                continue  # re-derived by its assessment below
+            event, data = row["event_type"], row["data"]
+            if event in ("policy_adoption", "transition", "advisor_context"):
+                prelude.append(row)
+                continue
+            if event == "launch":
+                pending = data["run_id"] not in assessed
+                saved, kept = list(merged), []
+                for item in prelude:
+                    if self._try_append(merged, [item]):
+                        kept.append(item)
+                    else:
+                        drop(item["event_type"])
+                allowed = not pending or data.get("session") == session
+                if allowed and self._try_append(merged, [row]):
+                    if pending:
+                        report["kept_pending"] += 1
+                else:
+                    # Keep only standalone policy adoptions; the epoch rows served this launch alone.
+                    merged[:] = saved
+                    for item in kept:
+                        if not (item["event_type"] == "policy_adoption" and self._try_append(merged, [item])):
+                            drop(item["event_type"])
+                    if pending:
+                        drop("pending_launch")
+                    else:
+                        report["dropped"] += 1
+                prelude.clear()
+                continue
+            flush()
+            if event in ("metadata", "relocation"):
+                drop(event)
+            elif event == "session":
+                # Session rows are session-local; keep only the current session's, in order,
+                # so its latest state and generation survive.
+                if data.get("session") != session or not self._try_append(merged, [row]):
+                    drop("session")
+            elif event == "legacy_import":
+                if not self._try_append(merged, [row]):
+                    drop("legacy_import")
+            elif event == "assessment":
+                request = data["request"]
+                state = self._state(merged)
+                if request["run_id"] not in state["runs"]:
+                    continue  # its launch no longer matches; counted as a dropped pair above
+                if request["run_id"] in state["assessments"]:
+                    drop("assessment")
+                    continue
+                stored = data["result"]["transition"]
+                following = suffix[index + 1] if index + 1 in consumed else None
+                candidate = list(merged)
+                result = self._append_assessment(candidate, state, request, replayed=(
+                    row["timestamp"], data["attribution"]["timestamp"], stored,
+                    None if following is None else following["timestamp"]))
+                try:
+                    self._state(candidate)
+                except ValueError:
+                    report["dropped"] += 1
+                    continue
+                merged[:] = candidate
+                if stored is not None and (result["transition"] is None
+                                           or result["transition"].get("epoch") != stored.get("epoch")):
+                    drop("transition")  # our recorded move does not follow from the merged window
+                if result["eligible"]:
+                    report["replayed"] += 1
+                else:
+                    report["excluded"] += 1
+                    if data["result"]["eligible"]:
+                        report["newly_excluded"] += 1
+        flush()
+        return merged, report
+
+    @staticmethod
+    def _bound_root(rows):
+        bound = rows[0]["data"]["root"]
+        for row in rows[1:]:
+            if row["event_type"] == "relocation":
+                bound = row["data"]["to_root"]
+        return bound
+
+    def _reconcile_locked(self, access, ours, base, session, write_ours=False):
+        """Rewrite the ledger as base + replayed suffix, atomically, under the held lock."""
+        merged, report = self._replay_onto(base, ours, session)
+        report["changed"] = merged is not None
+        if merged is None:
+            if not write_ours:
+                return report
+            merged = ours
+        before = self._state(ours)["sessions"].get(session)
+        after = self._state(merged)["sessions"].get(session)
+        if before is not None and (after is None or after["enabled"] != before["enabled"]
+                                   or after["generation"] != before["generation"]):
+            raise ValueError("reconcile would not preserve the current session's state")
+        if self._bound_root(merged) != str(self.root) and not self._git_bound():
+            raise ValueError("the reconciled ledger is bound to another checkout; it must be tracked by git in "
+                             "this repository (run sync, which stages it, instead of reconcile)")
+        self._commit(merged, access)
+        report["rows"] = len(merged)
+        return report
+
+    def _repository(self, network=False):
+        """Return (facts, refusal reason, detail) for the git checkout at PROJECTROOT."""
+        top = _git(self.root, "rev-parse", "--show-toplevel")
+        if top.returncode != 0:
+            return None, "not_git_repository", _detail(top.stderr)
+        try:
+            toplevel = Path(top.text()).resolve(strict=True)
+        except (OSError, ValueError, RuntimeError):
+            return None, "not_git_repository", "unreadable git toplevel"
+        if toplevel != self.root:
+            return None, "root_not_git_toplevel", "git toplevel is " + str(toplevel)
+        branch = _git(self.root, "symbolic-ref", "-q", "--short", "HEAD")
+        default = _git(self.root, "symbolic-ref", "-q", "refs/remotes/origin/HEAD")
+        prefix = "refs/remotes/origin/"
+        default_branch = default.text()[len(prefix):] if (default.returncode == 0
+                                                          and default.text().startswith(prefix)) else None
+        if default_branch is None and network:
+            remote = _git(self.root, "ls-remote", "--symref", "origin", "HEAD",
+                          timeout=_GIT_NETWORK_TIMEOUT, network=True)
+            for line in remote.text().splitlines() if remote.returncode == 0 else ():
+                match = re.fullmatch(r"ref: refs/heads/(\S+)\s+HEAD", line.strip())
+                if match:
+                    default_branch = match.group(1)
+                    break
+        merging = _git(self.root, "rev-parse", "-q", "--verify", "MERGE_HEAD").returncode == 0
+        return dict(branch=branch.text() if branch.returncode == 0 and branch.text() else None,
+                    default=default_branch or None, merging=merging), None, None
+
+    def _ref_ledger(self, ref):
+        """Ledger bytes at `ref`, or None when that revision has no ledger at this path."""
+        if _git(self.root, "rev-parse", "-q", "--verify", ref + "^{commit}").returncode != 0:
+            raise ValueError("default branch ref %s is missing; fetch it first" % ref)
+        spec = ref + ":" + self._relative_ledger()
+        if _git(self.root, "cat-file", "-e", spec).returncode != 0:
+            return None
+        blob = _git(self.root, "cat-file", "blob", spec, timeout=_GIT_INDEX_TIMEOUT)
+        if blob.returncode != 0:
+            raise ValueError("cannot read " + spec)
+        return blob.stdout
+
+    def _network(self, sleep, *args):
+        """Run a network git command, retrying only network-looking failures (2, 4, 8, 16 s)."""
+        attempts = 0
+        for delay in (*_PUSH_BACKOFF, None):
+            attempts += 1
+            done = _git(self.root, *args, timeout=_GIT_NETWORK_TIMEOUT, network=True)
+            if done.returncode == 0 or delay is None or not _network_failure(done):
+                return done, attempts
+            sleep(delay)
+
+    def reconcile(self, session, env=None):
+        """Main wins, replay ours: rebuild the working ledger on the fetched default branch's ledger.
+
+        Uses `refs/remotes/origin/<default>` as already fetched (no network). Only the
+        ledger file changes; git's index and history are untouched.
+        """
+        _string(session, "session")
+        env = os.environ if env is None else env
+        result = dict(status="disabled", changed=False, reasons=[])
+        enabled, reason = sync_gate(self.root, env)
+        if not enabled:
+            result["reasons"].append(reason)
+            return result
+        result["status"] = "refused"
+        repo, why, detail = self._repository()
+        if repo is None:
+            return dict(result, reasons=[why], detail=detail)
+        if repo["default"] is None:
+            return dict(result, reasons=["default_branch_unknown"],
+                        detail="run `git remote set-head origin --auto`")
+        ref = "refs/remotes/origin/" + repo["default"]
+        result["ref"] = ref
+        with self._locked() as access:
+            try:
+                ours = self._load(access)
+                self._state(ours)
+            except ValueError as error:
+                return dict(result, reasons=["ledger_invalid"], detail=_detail(error))
+            if not ours:
+                return dict(result, status="no_ledger", reasons=["no_ledger"])
+            try:
+                blob = self._ref_ledger(ref)
+                if blob is None:
+                    return dict(result, status="ours_stands", reasons=["no_default_ledger"])
+                base, _ = self._parse_ledger_bytes(blob)
+                report = self._reconcile_locked(access, ours, base, session)
+                if report["changed"]:
+                    self._load(access)
+            except ValueError as error:
+                return dict(result, reasons=["reconcile_failed"], detail=_detail(error))
+        return dict(result, status="reconciled" if report["changed"] else "up_to_date",
+                    changed=report["changed"], reconcile=report)
+
+    def sync(self, session, push=False, env=None, sleep=None):
+        """Commit the exact ledger path to the current branch; with push, reconcile and push it.
+
+        Opt-in (see `sync_gate`). Never force-pushes, never bypasses hooks, never stages
+        another path. Refuses on a detached HEAD, the remote default branch, main, master,
+        trunk, release/* and OPTIMAX_SYNC_PROTECTED globs.
+        """
+        _string(session, "session")
+        if type(push) is not bool:
+            raise ValueError("push must be a boolean")
+        env = os.environ if env is None else env
+        sleep = time.sleep if sleep is None else sleep
+        result = dict(status="disabled", committed=False, pushed=False, branch=None, reasons=[])
+        enabled, reason = sync_gate(self.root, env)
+        if not enabled:
+            result["reasons"].append(reason)
+            return result
+        result["sync_source"] = reason
+        relative = self._relative_ledger()
+
+        def refuse(why, detail=None, status="refused"):
+            result.update(status=status)
+            result["reasons"].append(why)
+            if detail:
+                result["detail"] = _detail(detail)
+            return result
+
+        repo, why, detail = self._repository(network=push)
+        if repo is None:
+            return refuse(why, detail)
+        result["branch"] = repo["branch"]
+        if repo["branch"] is None:
+            return refuse("detached_head")
+        protected = _protected_reason(repo["branch"], repo["default"], env)
+        if protected:
+            return refuse(protected)
+        if _git(self.root, "cat-file", "-e", "HEAD:" + relative).returncode != 0:
+            result["publication_notice"] = PUBLICATION_NOTICE
+        if repo["merging"]:
+            return self._sync_merge(result, repo, session, refuse)
+        if push and repo["default"] is None:
+            return refuse("default_branch_unknown", "run `git remote set-head origin --auto`")
+        fetched = False
+        if push:
+            default = repo["default"]
+            fetch, attempts = self._network(sleep, "fetch", "origin",
+                                            "+refs/heads/%s:refs/remotes/origin/%s" % (default, default))
+            result["fetch_attempts"] = attempts
+            if fetch.returncode == 0:
+                fetched = True
+            else:
+                result["reasons"].append("fetch_failed")
+                result["detail"] = _detail(fetch.stderr)
+        with self._locked() as access:
+            try:
+                rows = self._load(access)
+                self._state(rows)
+            except ValueError as error:
+                return refuse("ledger_invalid", error)
+            if not rows:
+                result["status"] = "nothing_to_commit"
+                result["reasons"].append("no_ledger")
+                return result
+            add = _git(self.root, "add", "-f", "--", relative, timeout=_GIT_INDEX_TIMEOUT)
+            if add.returncode != 0:
+                return refuse("add_failed", add.stderr, status="commit_failed")
+            if fetched:
+                try:
+                    blob = self._ref_ledger("refs/remotes/origin/" + repo["default"])
+                    if blob is None:
+                        result["reconcile"] = dict(changed=False, base_rows=0)
+                    else:
+                        base, _ = self._parse_ledger_bytes(blob)
+                        result["reconcile"] = self._reconcile_locked(access, rows, base, session)
+                except ValueError as error:
+                    return refuse("reconcile_failed", error)
+                if result["reconcile"]["changed"]:
+                    add = _git(self.root, "add", "-f", "--", relative, timeout=_GIT_INDEX_TIMEOUT)
+                    if add.returncode != 0:
+                        return refuse("add_failed", add.stderr, status="commit_failed")
+                    self._load(access)
+            staged = _git(self.root, "diff", "--cached", "--quiet", "--", relative)
+            if staged.returncode == 0:
+                result["reasons"].append("nothing_to_commit")
+            elif staged.returncode == 1:
+                commit = _git(self.root, "commit", "--only", "-m", SYNC_COMMIT_MESSAGE, "--", relative,
+                              timeout=_GIT_COMMIT_TIMEOUT)
+                if commit.returncode != 0:
+                    # A rejecting hook (or any other commit failure) is reported, never bypassed.
+                    output = commit.stderr + " " + commit.stdout.decode("utf-8", "replace")
+                    return refuse("commit_failed", output, status="commit_failed")
+                result["committed"] = True
+                result["commit"] = _git(self.root, "rev-parse", "HEAD").text()
+            else:
+                return refuse("diff_failed", staged.stderr, status="commit_failed")
+        if push:
+            if not fetched:
+                result["status"] = "push_failed"
+                return result
+            pushed, attempts = self._network(sleep, "push", "origin", "HEAD:refs/heads/" + repo["branch"])
+            result["push_attempts"] = attempts
+            if pushed.returncode != 0:
+                result["reasons"].append("push_failed" if _network_failure(pushed) else "push_rejected")
+                result.update(status="push_failed", detail=_detail(pushed.stderr))
+                return result
+            result["pushed"] = True
+        result["status"] = ("pushed" if result["pushed"] else "committed" if result["committed"]
+                            else "nothing_to_commit")
+        return result
+
+    def _sync_merge(self, result, repo, session, refuse):
+        """During a merge of the default branch, resolve a conflicted ledger (main wins, replay ours)."""
+        relative = self._relative_ledger()
+        if not _git(self.root, "ls-files", "-u", "--", relative).text():
+            return refuse("merge_in_progress", "finish the merge with git commit, then run sync again")
+        if repo["default"] is None:
+            return refuse("default_branch_unknown", "run `git remote set-head origin --auto`")
+        merge_head = _git(self.root, "rev-parse", "-q", "--verify", "MERGE_HEAD^{commit}")
+        default_head = _git(self.root, "rev-parse", "-q", "--verify",
+                            "refs/remotes/origin/%s^{commit}" % repo["default"])
+        if merge_head.returncode != 0 or merge_head.text() != default_head.text():
+            return refuse("merge_not_default_branch",
+                          "only a merge of origin/%s is resolved automatically" % repo["default"])
+        ours_blob = _git(self.root, "cat-file", "blob", ":2:" + relative, timeout=_GIT_INDEX_TIMEOUT)
+        theirs_blob = _git(self.root, "cat-file", "blob", ":3:" + relative, timeout=_GIT_INDEX_TIMEOUT)
+        if ours_blob.returncode != 0 or theirs_blob.returncode != 0:
+            return refuse("merge_ledger_deleted", "the ledger was deleted on one side of the merge")
+        with self._locked() as access:
+            try:
+                ours, _ = self._parse_ledger_bytes(ours_blob.stdout)
+                base, _ = self._parse_ledger_bytes(theirs_blob.stdout)
+            except ValueError as error:
+                return refuse("ledger_invalid", error)
+            if access.directory_present:
+                directory = access.directory_fd
+                try:
+                    os.stat(self.path.name if directory is not None else self.path,
+                            dir_fd=directory, follow_symlinks=False)
+                    access.ledger_present = True
+                except FileNotFoundError:
+                    pass
+            try:
+                result["reconcile"] = self._reconcile_locked(access, ours, base, session, write_ours=True)
+            except ValueError as error:
+                return refuse("reconcile_failed", error)
+            add = _git(self.root, "add", "-f", "--", relative, timeout=_GIT_INDEX_TIMEOUT)
+            if add.returncode != 0:
+                return refuse("add_failed", add.stderr, status="commit_failed")
+            self._load(access)
+        result.update(status="merge_resolved", next_step=(
+            "The ledger conflict is resolved and staged. Conclude the merge you started with "
+            "`git commit --no-edit`, then run `sync --push` again."))
+        result["reasons"].append("merge_in_progress")
+        return result
 
 
 class _Parser(argparse.ArgumentParser):
@@ -1146,7 +1719,12 @@ def main(argv=None):
     parser.add_argument("--scope", choices=SCOPES, help="with on/off: also save a standing default for this scope")
     parser.add_argument("--source", choices=SESSION_SOURCES,
                         help="with on: how the session was enabled (auto:* requires a matching standing default)")
-    parser.add_argument("command", choices=("status", "on", "off", "prepare", "assess", "import-history", "adopt-policy", "relocate"))
+    parser.add_argument("--sync", action="store_true",
+                        help="with on --scope: also consent to committing and pushing the ledger with sync")
+    parser.add_argument("--push", action="store_true",
+                        help="with sync: fetch the default branch, reconcile, then push the current branch")
+    parser.add_argument("command", choices=("status", "on", "off", "prepare", "assess", "import-history", "adopt-policy",
+                                            "relocate", "sync", "reconcile"))
     parser.add_argument("request", nargs="?")
     try:
         arguments = parser.parse_args(argv)
@@ -1158,6 +1736,10 @@ def main(argv=None):
             raise ValueError("--scope is only valid for on and off")
         if arguments.source is not None and command != "on":
             raise ValueError("--source is only valid for on")
+        if arguments.sync and (command != "on" or arguments.scope is None):
+            raise ValueError("--sync is only valid for on with --scope project|user")
+        if arguments.push and command != "sync":
+            raise ValueError("--push is only valid for sync")
         native_context = _json_object(arguments.native_context, "--native-context")
         if arguments.instruction_context is not None and command != "on":
             raise ValueError("--instruction-context is only valid for on")
@@ -1166,6 +1748,13 @@ def main(argv=None):
             if arguments.request is not None:
                 raise ValueError("adopt-policy does not accept a request file")
             result = engine.adopt_policy()
+        elif command in ("sync", "reconcile"):
+            if arguments.request is not None:
+                raise ValueError("this command does not accept a request file")
+            result = (engine.sync(arguments.session, push=arguments.push) if command == "sync"
+                      else engine.reconcile(arguments.session))
+            print(_json(result))
+            return 1 if result["status"] in ("refused", "commit_failed", "push_failed") else 0
         elif command in ("status", "on", "off"):
             if arguments.request is not None:
                 raise ValueError("this command does not accept a request file")
@@ -1173,7 +1762,8 @@ def main(argv=None):
                       else engine.set_enabled(arguments.session, command == "on",
                                               platform=arguments.platform, complexity=arguments.complexity,
                                               native_context=native_context, instruction_context=instruction_context,
-                                              source=arguments.source or "explicit", scope=arguments.scope))
+                                              source=arguments.source or "explicit", scope=arguments.scope,
+                                              sync=arguments.sync))
         else:
             if arguments.request is None:
                 raise ValueError("this command requires a JSON request file")

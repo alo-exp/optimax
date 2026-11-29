@@ -1,6 +1,6 @@
 {
   "name": "optimax",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Ālo Labs optimizes delegated model selection with independently assessed results.",
   "author": {"name": "Shafqat Ullah", "url": "https://alolabs.dev"},
   "homepage": "https://alo-exp.github.io/optimax/",

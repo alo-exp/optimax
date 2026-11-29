@@ -25,6 +25,13 @@ import stat
 import sys
 
 ACTIVATION_POLICY_VERSION = "activation-v1"
+# A record that also consents to ledger git sync (`on --scope ... --sync`) carries
+# `"sync": true` under this version. activation-v1 readers require an exact key set, so an
+# unknown key would make them treat the record as corrupt (and a corrupt project record
+# blocks every default). A separate version instead makes them report reconfirm_required,
+# and plain records keep activation-v1 so existing defaults need no reconfirmation.
+SYNC_ACTIVATION_POLICY_VERSION = "activation-v2"
+_VERSION_KEYS = {ACTIVATION_POLICY_VERSION: frozenset(), SYNC_ACTIVATION_POLICY_VERSION: frozenset(("sync",))}
 
 PROJECT_PREFS = "activation.local.json"
 USER_PREFS = "activation.json"
@@ -256,12 +263,14 @@ def _check_record(data, scope, binding):
     policy = data.get("policy_version")
     if not isinstance(policy, str):
         return None, "corrupt_pref"
-    if policy != ACTIVATION_POLICY_VERSION:
+    if policy not in _VERSION_KEYS:
         return None, "reconfirm_required"
-    keys = _RECORD_KEYS
+    keys = _RECORD_KEYS | _VERSION_KEYS[policy]
     if scope == "project":
-        keys = _PROJECT_KEYS | ({"root_id"} if binding["root_id"] is not None else set())
+        keys = keys | {"root"} | ({"root_id"} if binding["root_id"] is not None else set())
     if set(data) != keys:
+        return None, "corrupt_pref"
+    if policy == SYNC_ACTIVATION_POLICY_VERSION and (data["sync"] is not True or data["default"] != "on"):
         return None, "corrupt_pref"
     if not _safe_id(data["user_id"]):
         return None, "unsafe_user_id"
@@ -284,7 +293,7 @@ def _load_layer(path, scope, env_user, reasons, binding=None):
     `default` is None when the layer is unset or invalid; `invalid` marks a layer whose
     file exists but cannot be trusted (it blocks the layers below it).
     """
-    layer = dict(default=None, user_id=None, set_at=None, reconfirm=False, invalid=False, reason=None)
+    layer = dict(default=None, user_id=None, set_at=None, reconfirm=False, invalid=False, reason=None, sync=False)
     if path is None:
         return layer
     # Only the project file is owner-checked: user prefs may live on mounts (FUSE) owned by another uid.
@@ -307,7 +316,8 @@ def _load_layer(path, scope, env_user, reasons, binding=None):
         layer["reason"] = "user_mismatch"
         return layer
     layer["invalid"] = False
-    layer.update(default=record["default"], user_id=record["user_id"], set_at=record["set_at"])
+    layer.update(default=record["default"], user_id=record["user_id"], set_at=record["set_at"],
+                 sync=record.get("sync") is True)
     return layer
 
 
@@ -329,8 +339,9 @@ def resolve(root, env=None, home=None):
 
     Besides the contract keys, the result carries `set_at` (date of the winning saved
     default, else None) and `reconfirm_scopes` (scopes whose saved default is from an
-    older activation policy), and `project_issue` (why an existing project preference was
-    rejected, else None).
+    older activation policy), `project_issue` (why an existing project preference was
+    rejected, else None) and `sync` (True only when the winning saved record is an `on`
+    default that also consents to ledger git sync).
     """
     env = os.environ if env is None else env
     reasons = []
@@ -362,15 +373,16 @@ def resolve(root, env=None, home=None):
         reasons.append("invalid_env_default")
 
     # The identity belongs to the winning layer only; an invalid project layer blocks the layers below.
-    default, source, set_at, user_id = "unset", None, None, env_user
+    default, source, set_at, user_id, sync = "unset", None, None, env_user, False
     if not kill and not project["invalid"]:
         if project["default"]:
-            default, source, set_at, user_id = (project["default"], _SOURCES["project"], project["set_at"],
-                                                project["user_id"])
+            default, source, set_at, user_id, sync = (project["default"], _SOURCES["project"], project["set_at"],
+                                                      project["user_id"], project["sync"])
         elif env_default:
             default, source = env_default, _SOURCES["env"]
         elif user["default"]:
-            default, source, set_at, user_id = user["default"], _SOURCES["user"], user["set_at"], user["user_id"]
+            default, source, set_at, user_id, sync = (user["default"], _SOURCES["user"], user["set_at"],
+                                                      user["user_id"], user["sync"])
 
     scopes = [name for name, layer in (("project", project), ("user", user)) if layer["reconfirm"]]
     unique = []
@@ -381,7 +393,7 @@ def resolve(root, env=None, home=None):
                 user_id=user_id,
                 policy_version=ACTIVATION_POLICY_VERSION,
                 suggest=_team_suggest(team_dir, unique), reasons=unique,
-                set_at=set_at, reconfirm_scopes=scopes, project_issue=project["reason"])
+                set_at=set_at, reconfirm_scopes=scopes, project_issue=project["reason"], sync=sync)
 
 
 # ---------------------------------------------------------------- writes
@@ -478,7 +490,7 @@ def check_target(root, scope, env=None, home=None):
     return path
 
 
-def write_default(root, scope, user_id, enabled, env=None, home=None, now=None):
+def write_default(root, scope, user_id, enabled, env=None, home=None, now=None, sync=False):
     """Atomically write a standing default and return the record.
 
     Project scope writes `activation.local.json` inside the primary checkout's `.git/optimax/`
@@ -486,7 +498,8 @@ def write_default(root, scope, user_id, enabled, env=None, home=None, now=None):
     `.gitignore` for `activation*.json`); the record is bound to the checkout by `root`
     (and, outside git, `root_id`). The returned dict also carries `gitignore_warning` when
     that line cannot be ensured and `default_not_applied_warning` when re-resolving shows
-    the record just written is not the one that applies.
+    the record just written is not the one that applies. `sync=True` (only with an `on`
+    default) also records consent to ledger git sync under activation-v2.
     """
     env = os.environ if env is None else env
     _check_scope(scope)
@@ -494,9 +507,14 @@ def write_default(root, scope, user_id, enabled, env=None, home=None, now=None):
         raise ValueError("user must be an explicit safe user ID (letters, digits, _, ., -)")
     if not isinstance(enabled, bool):
         raise ValueError("enabled must be a boolean")
+    if not isinstance(sync, bool) or (sync and not enabled):
+        raise ValueError("sync consent requires an on default")
     path = check_target(root, scope, env, home)
     record = {"schema": 1, "user_id": user_id, "default": "on" if enabled else "off", "scope": scope,
-              "policy_version": ACTIVATION_POLICY_VERSION, "set_at": _timestamp(now), "set_by": "explicit"}
+              "policy_version": SYNC_ACTIVATION_POLICY_VERSION if sync else ACTIVATION_POLICY_VERSION,
+              "set_at": _timestamp(now), "set_by": "explicit"}
+    if sync:
+        record["sync"] = True
     warnings = {}
     if scope == "project":
         _, binding = _project_layout(root)
