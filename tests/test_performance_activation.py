@@ -265,6 +265,20 @@ class ActivationControllerTests(unittest.TestCase):
         self.assertIn("gitignore_warning", result)
         self.assertEqual(result["activation_default"]["default"], "on")
 
+    def test_default_not_applied_warning_reaches_response(self):
+        result = self.ok("on", "--scope", "project", env=dict(self.env, OPTIMAX_USER="bob"))
+        self.assertIn("user_mismatch", result["default_not_applied_warning"])
+        result = self.ok("on", "--scope", "project", env=dict(self.env, OPTIMAX_AUTOACTIVATE="0"))
+        self.assertIn("kill_switch", result["default_not_applied_warning"])
+        self.assertNotIn("default_not_applied_warning", self.ok("on", "--scope", "project"))
+
+    def test_git_project_pref_goes_inside_git_dir(self):
+        (self.root / ".git").mkdir()
+        self.ok("on", "--scope", "project")
+        self.assertTrue((self.root / ".git" / "optimax" / "activation.local.json").is_file())
+        self.assertFalse((self.root / ".optimax").exists())
+        self.assertEqual(self.ok("status")["activation"]["source"], "auto:project")
+
     # --- session_state / source / activation ------------------------------
 
     def test_status_unset_session_state_and_null_source(self):

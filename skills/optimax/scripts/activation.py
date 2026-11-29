@@ -36,7 +36,7 @@ _SESSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _SET_AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)")
 _SAFE_PATH = re.compile(r'[^\x00-\x1f\x7f"`$]{1,300}')
 _RECORD_KEYS = frozenset(("schema", "user_id", "default", "scope", "policy_version", "set_at", "set_by"))
-_PROJECT_KEYS = _RECORD_KEYS | {"root"}
+_PROJECT_KEYS = _RECORD_KEYS | {"root"}  # plus "root_id" outside a real .git directory
 _SCOPES = ("project", "user")
 _SOURCES = {"project": "auto:project", "env": "auto:env", "user": "auto:user"}
 _MATCHERS = ("startup", "clear", "resume", "compact")
@@ -202,8 +202,33 @@ def primary_root(path):
     return start
 
 
-def _project_dir(root):
+def _team_dir(root):
+    """Directory of the committed, suggest-only `team.json` (always `PROJECTROOT/.optimax`)."""
     return primary_root(root) / ".optimax"
+
+
+def _root_id(directory):
+    try:
+        info = os.stat(directory)
+    except OSError:
+        return ""
+    return "%d:%d" % (info.st_dev, info.st_ino)
+
+
+def _project_layout(root):
+    """Return (pref_dir, binding) for the project preference of `root`.
+
+    A primary checkout with a real `.git` directory keeps its preference inside it
+    (`.git/optimax/`), which git never transmits, so a committed or cloned file cannot
+    supply one. Any other project root uses `PROJECTROOT/.optimax/` and additionally binds
+    the root directory's device and inode. `binding` holds the expected `root` and, outside
+    git, `root_id`.
+    """
+    primary = primary_root(root)
+    git = primary / ".git"
+    if os.path.isdir(git) and not os.path.islink(git):
+        return git / "optimax", {"root": str(primary), "root_id": None}
+    return primary / ".optimax", {"root": str(primary), "root_id": _root_id(primary)}
 
 
 # ---------------------------------------------------------------- preference files
@@ -221,8 +246,8 @@ def _user_path(env, home):
     return base / ".optimax" / USER_PREFS, None
 
 
-def _check_record(data, scope, root):
-    """Return (record|None, reason|None). Project records must name the current primary root."""
+def _check_record(data, scope, binding):
+    """Return (record|None, reason|None). Project records must match the checkout binding."""
     if not isinstance(data, dict):
         return None, "corrupt_pref"
     schema = data.get("schema")
@@ -233,7 +258,10 @@ def _check_record(data, scope, root):
         return None, "corrupt_pref"
     if policy != ACTIVATION_POLICY_VERSION:
         return None, "reconfirm_required"
-    if set(data) != (_PROJECT_KEYS if scope == "project" else _RECORD_KEYS):
+    keys = _RECORD_KEYS
+    if scope == "project":
+        keys = _PROJECT_KEYS | ({"root_id"} if binding["root_id"] is not None else set())
+    if set(data) != keys:
         return None, "corrupt_pref"
     if not _safe_id(data["user_id"]):
         return None, "unsafe_user_id"
@@ -241,39 +269,42 @@ def _check_record(data, scope, root):
             or data["scope"] != scope or data["set_by"] != "explicit" or not _valid_set_at(data["set_at"])):
         return None, "corrupt_pref"
     if scope == "project":
-        if not isinstance(data["root"], str):
+        if not isinstance(data["root"], str) or (binding["root_id"] is not None
+                                                  and not isinstance(data["root_id"], str)):
             return None, "corrupt_pref"
-        if data["root"] != str(root):
+        if data["root"] != binding["root"] or (binding["root_id"] is not None
+                                                and data["root_id"] != binding["root_id"]):
             return None, "foreign_pref"
     return data, None
 
 
-def _load_layer(path, scope, env_user, reasons, root=None):
+def _load_layer(path, scope, env_user, reasons, binding=None):
     """Evaluate one preference layer.
 
     `default` is None when the layer is unset or invalid; `invalid` marks a layer whose
     file exists but cannot be trusted (it blocks the layers below it).
     """
-    layer = dict(default=None, user_id=None, set_at=None, reconfirm=False, invalid=False)
+    layer = dict(default=None, user_id=None, set_at=None, reconfirm=False, invalid=False, reason=None)
     if path is None:
         return layer
-    status, data = _read_json(path, owned=True)
+    # Only the project file is owner-checked: user prefs may live on mounts (FUSE) owned by another uid.
+    status, data = _read_json(path, owned=(scope == "project"))
     if status == "missing":
         return layer
     layer["invalid"] = True
-    if status == "bad":
-        reasons.append("corrupt_pref")
+    if status in ("bad", "foreign"):
+        layer["reason"] = "corrupt_pref" if status == "bad" else "foreign_pref"
+        reasons.append(layer["reason"])
         return layer
-    if status == "foreign":
-        reasons.append("foreign_pref")
-        return layer
-    record, reason = _check_record(data, scope, root)
+    record, reason = _check_record(data, scope, binding)
     if reason:
         reasons.append(reason)
+        layer["reason"] = reason
         layer["reconfirm"] = reason == "reconfirm_required"
         return layer
     if env_user is not None and record["user_id"] != env_user:
         reasons.append("user_mismatch")
+        layer["reason"] = "user_mismatch"
         return layer
     layer["invalid"] = False
     layer.update(default=record["default"], user_id=record["user_id"], set_at=record["set_at"])
@@ -298,11 +329,13 @@ def resolve(root, env=None, home=None):
 
     Besides the contract keys, the result carries `set_at` (date of the winning saved
     default, else None) and `reconfirm_scopes` (scopes whose saved default is from an
-    older activation policy).
+    older activation policy), and `project_issue` (why an existing project preference was
+    rejected, else None).
     """
     env = os.environ if env is None else env
     reasons = []
-    project_dir = _project_dir(root)
+    team_dir = _team_dir(root)
+    pref_dir, binding = _project_layout(root)
 
     kill = str(env.get("OPTIMAX_AUTOACTIVATE", "")).strip().lower() in _KILL_VALUES
     if kill:
@@ -315,7 +348,7 @@ def resolve(root, env=None, home=None):
         reasons.append("unsafe_user_id")
         env_user = None
 
-    project = _load_layer(project_dir / PROJECT_PREFS, "project", env_user, reasons, root=project_dir.parent)
+    project = _load_layer(pref_dir / PROJECT_PREFS, "project", env_user, reasons, binding)
     user_path, path_reason = _user_path(env, home)
     if path_reason:
         reasons.append(path_reason)
@@ -347,8 +380,8 @@ def resolve(root, env=None, home=None):
     return dict(default=default, source=source,
                 user_id=user_id,
                 policy_version=ACTIVATION_POLICY_VERSION,
-                suggest=_team_suggest(project_dir, unique), reasons=unique,
-                set_at=set_at, reconfirm_scopes=scopes)
+                suggest=_team_suggest(team_dir, unique), reasons=unique,
+                set_at=set_at, reconfirm_scopes=scopes, project_issue=project["reason"])
 
 
 # ---------------------------------------------------------------- writes
@@ -409,11 +442,11 @@ def _ensure_gitignore(directory):
 
 
 def _project_target(root):
-    directory = _project_dir(root)
+    directory, _ = _project_layout(root)
     if os.path.islink(directory):
-        raise ValueError(".optimax must not be a symbolic link")
+        raise ValueError("%s must not be a symbolic link" % directory.name)
     if os.path.lexists(directory) and not directory.is_dir():
-        raise ValueError(".optimax exists and is not a directory")
+        raise ValueError("%s exists and is not a directory" % directory.name)
     return directory / PROJECT_PREFS
 
 
@@ -448,10 +481,12 @@ def check_target(root, scope, env=None, home=None):
 def write_default(root, scope, user_id, enabled, env=None, home=None, now=None):
     """Atomically write a standing default and return the record.
 
-    Project scope writes under the primary checkout (`.optimax/activation.local.json`,
-    bound to that checkout by a `root` field) and keeps `.optimax/.gitignore` ignoring
-    `activation*.json`; when that cannot be ensured the returned dict also carries
-    `gitignore_warning`.
+    Project scope writes `activation.local.json` inside the primary checkout's `.git/optimax/`
+    when it has a real `.git` directory, else under `PROJECTROOT/.optimax/` (with a
+    `.gitignore` for `activation*.json`); the record is bound to the checkout by `root`
+    (and, outside git, `root_id`). The returned dict also carries `gitignore_warning` when
+    that line cannot be ensured and `default_not_applied_warning` when re-resolving shows
+    the record just written is not the one that applies.
     """
     env = os.environ if env is None else env
     _check_scope(scope)
@@ -462,15 +497,25 @@ def write_default(root, scope, user_id, enabled, env=None, home=None, now=None):
     path = check_target(root, scope, env, home)
     record = {"schema": 1, "user_id": user_id, "default": "on" if enabled else "off", "scope": scope,
               "policy_version": ACTIVATION_POLICY_VERSION, "set_at": _timestamp(now), "set_by": "explicit"}
-    warning = None
+    warnings = {}
     if scope == "project":
-        record["root"] = str(primary_root(root))
-        path.parent.mkdir(parents=True, exist_ok=True)
-        warning = _ensure_gitignore(path.parent)
+        _, binding = _project_layout(root)
+        record["root"] = binding["root"]
+        if binding["root_id"] is not None:
+            record["root_id"] = binding["root_id"]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            warning = _ensure_gitignore(path.parent)
+            if warning:
+                warnings["gitignore_warning"] = warning
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
     _atomic_write(path, json.dumps(record, indent=2, sort_keys=True) + "\n", mode=0o600)
-    if warning:
-        record = dict(record, gitignore_warning=warning)
-    return record
+    applied = resolve(root, env=env, home=home)
+    if applied["default"] != record["default"] or applied["source"] != _SOURCES[scope]:
+        warnings["default_not_applied_warning"] = (
+            "the saved %s default is not the one that applies (reasons: %s)"
+            % (scope, ", ".join(applied["reasons"]) or "none; another layer takes precedence"))
+    return dict(record, **warnings) if warnings else record
 
 
 def clear_default(root, scope, env=None, home=None):
@@ -545,6 +590,13 @@ def _hook_text(data, env, home):
                 "Optimax. To use a standing default the user must run {} again.".format(
                     " or ".join("`/optimax:optimax on --scope {}`".format(scope)
                                 for scope in state["reconfirm_scopes"])))
+        if (not default_on and state["project_issue"] in ("foreign_pref", "corrupt_pref")
+                and "kill_switch" not in state["reasons"]):
+            parts.append(
+                "Optimax: a saved project default does not apply to this checkout (stale, copied or corrupt), so "
+                "no standing default is applied and Optimax stays off. The user can run `/optimax:optimax on "
+                "--scope project` or `off --scope project` to replace it, or `activation.py clear-default "
+                "--root <project-root> --scope project` to remove it.")
         if not parts and state["suggest"] and state["default"] == "unset" and "kill_switch" not in state["reasons"]:
             parts.append("Optimax: this project suggests a standing default. Optimax stays off unless the user "
                          "chooses; they may run `/optimax:optimax on --scope project`.")

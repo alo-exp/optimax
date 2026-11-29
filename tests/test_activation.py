@@ -25,7 +25,11 @@ def record(default="on", scope="project", user="alice", **changes):
     data = {"schema": 1, "user_id": user, "default": default, "scope": scope,
             "policy_version": POLICY, "set_at": "2026-11-01T08:00:00Z", "set_by": "explicit"}
     if scope == "project" and CURRENT_ROOT:
-        data["root"] = CURRENT_ROOT[-1]
+        root = Path(CURRENT_ROOT[-1])
+        data["root"] = str(root)
+        if not (root / ".git").is_dir():  # a project without a real .git directory also binds the root inode
+            info = os.stat(root)
+            data["root_id"] = "%d:%d" % (info.st_dev, info.st_ino)
     data.update(changes)
     return data
 
@@ -51,6 +55,8 @@ class Sandbox(unittest.TestCase):
         CURRENT_ROOT[:] = [str(self.root)]
 
     def project_file(self):
+        if (self.root / ".git").is_dir():
+            return self.root / ".git" / "optimax" / "activation.local.json"
         return self.root / ".optimax" / "activation.local.json"
 
     def user_file(self):
@@ -396,7 +402,8 @@ class WriteTests(Sandbox):
     def test_worktree_writes_to_primary_checkout(self):
         primary, worktree = make_worktree(self.base)
         activation.write_default(worktree, "project", "alice", True, env={}, home=self.home, now=NOW)
-        self.assertTrue((primary / ".optimax" / "activation.local.json").is_file())
+        self.assertTrue((primary / ".git" / "optimax" / "activation.local.json").is_file())
+        self.assertFalse((primary / ".optimax").exists())
         self.assertFalse((worktree / ".optimax").exists())
         self.assertEqual(activation.resolve(worktree, env={}, home=self.home)["source"], "auto:project")
 
@@ -748,7 +755,7 @@ class ReviewFixTests(Sandbox):
         data = activation.write_default(self.root, "project", "alice", True, env={}, home=self.home, now=NOW)
         self.assertEqual(data["root"], str(self.root))
         self.assertEqual(set(data), {"schema", "user_id", "default", "scope", "policy_version", "set_at",
-                                     "set_by", "root"})
+                                     "set_by", "root", "root_id"})
         user = activation.write_default(self.root, "user", "alice", True, env={}, home=self.home, now=NOW)
         self.assertNotIn("root", user)
 
@@ -779,7 +786,7 @@ class ReviewFixTests(Sandbox):
         self.put(self.user_file(), record("on", "user", root=str(self.root)))
         self.assertEqual(self.resolve()["default"], "unset")
 
-    def test_foreign_owner_rejected_for_project_and_user_prefs(self):
+    def test_foreign_owner_rejected_for_project_pref_only(self):
         from unittest.mock import patch
         if not hasattr(os, "getuid"):
             self.skipTest("no os.getuid")
@@ -788,8 +795,9 @@ class ReviewFixTests(Sandbox):
         with patch.object(os, "getuid", return_value=os.getuid() + 1):
             self.assertForeign(self.resolve())
             self.project_file().unlink()
-            self.assertForeign(self.resolve())
-        self.assertEqual(self.resolve()["source"], "auto:user")
+            # cloud mounts (FUSE) own user prefs by another uid: the user pref must still apply
+            result = self.resolve()
+            self.assertEqual((result["default"], result["source"]), ("on", "auto:user"))
 
     def test_owner_check_skipped_without_getuid(self):
         from unittest.mock import patch
@@ -966,6 +974,130 @@ class ReviewFixTests(Sandbox):
 
 def stat_mode(path):
     return os.stat(path).st_mode & 0o777
+
+
+class SecondRoundTests(Sandbox):
+    """Re-review: pref location, forged-binding resistance, applied-warning and stale-pref notice."""
+
+    def make_git(self):
+        (self.root / ".git").mkdir()
+
+    def payload(self, source="startup"):
+        return {"source": source, "session_id": "s", "cwd": str(self.root)}
+
+    def hook_text(self, source="startup", env=None):
+        out = self.hook(self.payload(source), env=dict(env or {}, CLAUDE_PROJECT_DIR=str(self.root)))
+        return out["hookSpecificOutput"]["additionalContext"] if out else None
+
+    # --- A. warning when the written record is not the one that applies ----------
+
+    def test_default_not_applied_warning(self):
+        data = activation.write_default(self.root, "project", "alice", True, env={}, home=self.home, now=NOW)
+        self.assertNotIn("default_not_applied_warning", data)
+        data = activation.write_default(self.root, "project", "alice", True, env={"OPTIMAX_USER": "bob"},
+                                        home=self.home, now=NOW)
+        self.assertIn("user_mismatch", data["default_not_applied_warning"])
+        data = activation.write_default(self.root, "user", "alice", True, env={"OPTIMAX_AUTOACTIVATE": "0"},
+                                        home=self.home, now=NOW)
+        self.assertIn("kill_switch", data["default_not_applied_warning"])
+        self.assertEqual(json.loads(self.user_file().read_text())["default"], "on")
+
+    # --- B. location and binding -------------------------------------------------
+
+    def test_git_project_pref_lives_inside_git_dir(self):
+        self.make_git()
+        data = activation.write_default(self.root, "project", "alice", True, env={}, home=self.home, now=NOW)
+        target = self.root / ".git" / "optimax" / "activation.local.json"
+        self.assertEqual(json.loads(target.read_text()), data)
+        self.assertEqual(data["root"], str(self.root))
+        self.assertNotIn("root_id", data)
+        self.assertFalse((self.root / ".optimax").exists())
+        self.assertEqual(self.resolve()["source"], "auto:project")
+
+    def test_non_git_project_binds_root_inode_and_keeps_gitignore(self):
+        data = activation.write_default(self.root, "project", "alice", True, env={}, home=self.home, now=NOW)
+        info = os.stat(self.root)
+        self.assertEqual(data["root_id"], "%d:%d" % (info.st_dev, info.st_ino))
+        self.assertEqual((self.root / ".optimax" / ".gitignore").read_text(), "activation*.json\n")
+
+    def test_git_project_has_no_gitignore_side_effect(self):
+        self.make_git()
+        activation.write_default(self.root, "project", "alice", True, env={}, home=self.home, now=NOW)
+        self.assertFalse((self.root / ".optimax").exists())
+
+    def test_old_optimax_location_never_applies_in_git_project(self):
+        self.make_git()
+        self.put(self.root / ".optimax" / "activation.local.json", record("on"))
+        result = self.resolve()
+        self.assertEqual((result["default"], result["source"]), ("unset", None))
+        self.assertEqual(result["reasons"], [])
+        self.assertIsNone(self.hook_text())
+
+    def test_forged_committed_pref_with_right_path_but_wrong_inode_is_foreign(self):
+        data = record("on", root_id="1:1")
+        self.put(self.project_file(), data)
+        result = self.resolve()
+        self.assertEqual(result["default"], "unset")
+        self.assertIn("foreign_pref", result["reasons"])
+
+    def test_non_git_record_without_root_id_is_invalid(self):
+        data = record("on")
+        del data["root_id"]
+        self.put(self.project_file(), data)
+        self.assertIn("corrupt_pref", self.resolve()["reasons"])
+        self.put(self.project_file(), record("on", root_id=7))
+        self.assertIn("corrupt_pref", self.resolve()["reasons"])
+
+    def test_git_record_with_root_id_is_invalid(self):
+        self.make_git()
+        self.put(self.project_file(), record("on", root_id="1:1"))
+        self.assertIn("corrupt_pref", self.resolve()["reasons"])
+
+    def test_symlinked_git_optimax_refused(self):
+        self.make_git()
+        elsewhere = self.base / "elsewhere"
+        elsewhere.mkdir()
+        os.symlink(elsewhere, self.root / ".git" / "optimax")
+        for call in (lambda: activation.write_default(self.root, "project", "alice", True, env={}, home=self.home),
+                     lambda: activation.clear_default(self.root, "project", env={}, home=self.home),
+                     lambda: activation.check_target(self.root, "project", env={}, home=self.home)):
+            with self.assertRaises(ValueError):
+                call()
+        self.assertEqual(list(elsewhere.iterdir()), [])
+
+    def test_linked_worktree_resolves_primary_git_pref(self):
+        primary, worktree = make_worktree(self.base)
+        activation.write_default(primary, "project", "alice", True, env={}, home=self.home, now=NOW)
+        self.assertEqual(activation.resolve(worktree, env={}, home=self.home)["source"], "auto:project")
+        self.assertTrue(activation.clear_default(worktree, "project", env={}, home=self.home))
+        self.assertFalse((primary / ".git" / "optimax" / "activation.local.json").exists())
+
+    def test_team_file_stays_in_optimax_dir_even_with_git(self):
+        self.make_git()
+        self.put(self.root / ".optimax" / "team.json", {"schema": 1, "suggest": "on"})
+        self.assertTrue(self.resolve()["suggest"])
+
+    # --- C. stale or foreign pref notice -----------------------------------------
+
+    def test_stale_project_pref_emits_fixed_line_on_startup(self):
+        for body in (record("on", root="/elsewhere"), "{garbage"):
+            with self.subTest(body=str(body)[:20]):
+                self.put(self.project_file(), body)
+                self.put(self.user_file(), record("on", "user"))
+                for source in ("startup", "clear"):
+                    text = self.hook_text(source, {"OPTIMAX_DEFAULT": "on"})
+                    self.assertIn("does not apply to this checkout", text)
+                    self.assertIn("--scope project", text)
+                    self.assertIn("clear-default", text)
+                    self.assertNotIn("standing default is ON", text)
+                    self.assertNotIn("elsewhere", text)
+                self.assertIsNone(self.hook_text("resume", {"OPTIMAX_DEFAULT": "on"}))
+                self.assertIsNone(self.hook_text("startup", {"OPTIMAX_AUTOACTIVATE": "0"}))
+
+    def test_no_stale_line_for_healthy_or_absent_pref(self):
+        self.assertIsNone(self.hook_text())
+        self.put(self.project_file(), record("on"))
+        self.assertNotIn("does not apply", self.hook_text())
 
 
 class CommandLineTests(Sandbox):

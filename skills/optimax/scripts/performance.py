@@ -903,8 +903,9 @@ class Engine:
                 result["activation_default_error"] = " ".join(str(error).splitlines())[:300]
             else:
                 result["activation_default"] = saved
-                if "gitignore_warning" in saved:
-                    result["gitignore_warning"] = saved["gitignore_warning"]
+                for key in ("gitignore_warning", "default_not_applied_warning"):
+                    if key in saved:
+                        result[key] = saved[key]
             result["activation"] = activation.resolve(self.root)
         return result
 
