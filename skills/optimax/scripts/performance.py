@@ -1121,6 +1121,19 @@ class _Parser(argparse.ArgumentParser):
         raise ValueError(message)
 
 
+def _json_object(text, flag):
+    """Parse an optional JSON-object flag value; anything else is one clear error."""
+    if text is None:
+        return None
+    try:
+        value = json.loads(text)
+    except (ValueError, RecursionError):
+        value = None
+    if not isinstance(value, dict):
+        raise ValueError(flag + " must be a JSON object")
+    return value
+
+
 def main(argv=None):
     parser = _Parser(description=__doc__)
     parser.add_argument("--root", required=True)
@@ -1145,14 +1158,10 @@ def main(argv=None):
             raise ValueError("--scope is only valid for on and off")
         if arguments.source is not None and command != "on":
             raise ValueError("--source is only valid for on")
-        native_context = json.loads(arguments.native_context) if arguments.native_context is not None else None
-        if arguments.native_context is not None and not isinstance(native_context, dict):
-            raise ValueError("--native-context must be a JSON object")
+        native_context = _json_object(arguments.native_context, "--native-context")
         if arguments.instruction_context is not None and command != "on":
             raise ValueError("--instruction-context is only valid for on")
-        instruction_context = json.loads(arguments.instruction_context) if arguments.instruction_context is not None else None
-        if arguments.instruction_context is not None and not isinstance(instruction_context, dict):
-            raise ValueError("--instruction-context must be a JSON object")
+        instruction_context = _json_object(arguments.instruction_context, "--instruction-context")
         if command == "adopt-policy":
             if arguments.request is not None:
                 raise ValueError("adopt-policy does not accept a request file")

@@ -580,8 +580,10 @@ def _hook_text(data, env, home):
                 "Check the session with `{}`. If session_state is unset, run the explicit activation flow: do the fresh "
                 "instruction audit and Orchestrator recommendation, tell the user this activation comes from the {} "
                 "default, then run that same command with `status` replaced by `on --source {} --platform "
-                "<claude|codex>`, using your actual host for --platform and your usual --complexity and "
-                "--instruction-context as for an explicit `on`. If session_state is off, do nothing. {}"
+                "<claude|codex>` (your actual host). Optional flags: --complexity (optional: low|medium|high|"
+                "super_high); --instruction-context (optional, a JSON object of host facts, normally omitted). "
+                "Do this check before answering the user's first request; if it is skipped the session stays off. "
+                "If session_state is off, do nothing. {}"
                 .format(origin, lead, status, state["source"], state["source"], stop))
         elif (state["reconfirm_scopes"] and state["default"] == "unset"
               and "kill_switch" not in state["reasons"]):

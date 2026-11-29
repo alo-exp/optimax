@@ -942,15 +942,19 @@ class ReviewFixTests(Sandbox):
             self.assertIsNotNone(self.hook({"source": "compact", "session_id": "s", "cwd": str(self.root)},
                                            env={"CLAUDE_PROJECT_DIR": str(self.root)}))
 
-    def test_activation_text_names_platform_and_usual_context_flags(self):
+    def test_activation_text_names_platform_and_optional_flags(self):
         self.put(self.project_file(), record("on"))
         out = self.hook({"source": "startup", "session_id": "s", "cwd": str(self.root)},
                         env={"CLAUDE_PROJECT_DIR": str(self.root)})
         text = out["hookSpecificOutput"]["additionalContext"]
         self.assertIn("on --source auto:project --platform <claude|codex>", text)
-        self.assertIn("--complexity", text)
-        self.assertIn("--instruction-context", text)
         self.assertIn("actual host", text)
+        self.assertIn("--complexity (optional: low|medium|high|super_high)", text)
+        self.assertIn("--instruction-context (optional, a JSON object of host facts, normally omitted)", text)
+        self.assertNotIn("usual", text)
+        self.assertIn("before answering the user's first request", text)
+        self.assertIn("session stays off", text)
+        self.assertLess(len(text), 1500)
 
     # --- stop hint by source -------------------------------------------------------
 

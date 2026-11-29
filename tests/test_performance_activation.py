@@ -279,6 +279,16 @@ class ActivationControllerTests(unittest.TestCase):
         self.assertFalse((self.root / ".optimax").exists())
         self.assertEqual(self.ok("status")["activation"]["source"], "auto:project")
 
+    def test_non_json_context_flags_give_clear_error(self):
+        for flag in ("--instruction-context", "--native-context"):
+            for value in ("none", "{bad", "", "[1]", "null"):
+                with self.subTest(flag=flag, value=value):
+                    result = self.run_cli("--platform", "claude", "on", flag, value)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(flag + " must be a JSON object", result.stderr)
+                    self.assertNotIn("Expecting", result.stderr)
+                    self.assertIsNone(self.ledger_bytes())
+
     # --- session_state / source / activation ------------------------------
 
     def test_status_unset_session_state_and_null_source(self):
