@@ -341,6 +341,36 @@ class ReleaseSafetyTests(unittest.TestCase):
             recovery, = output.glob('.optimax-release-*')
             self.assertEqual((recovery / (NAMES[0] + '.previous')).read_bytes(), previous[NAMES[0]])
 
+    def test_foreign_replacement_with_colliding_identity_is_preserved(self):
+        # Filesystems reuse freed inodes, so a foreign file can report the same
+        # (st_dev, st_ino) as the original or promoted archive. Force that
+        # collision deterministically: identity alone must not be trusted.
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp).resolve()
+            previous = self.previous_release(output)
+            original = os.replace
+
+            def replace_with_foreign_then_interrupt(source, destination):
+                if Path(destination) == output / NAMES[0] and Path(source).name == NAMES[0]:
+                    original(source, destination)
+                    foreign = output / 'foreign'
+                    foreign.write_bytes(b'foreign replacement')
+                    original(foreign, destination)
+                    raise KeyboardInterrupt('injected promotion interruption')
+                return original(source, destination)
+
+            def colliding_identity(path):
+                return ('collision', 0) if os.path.lexists(path) else None
+
+            with patch.object(builder, '_identity', colliding_identity), \
+                    patch.object(os, 'replace', replace_with_foreign_then_interrupt):
+                with self.assertRaisesRegex(OSError, 'recovery files retained at') as caught:
+                    builder.build(output)
+            self.assertIsInstance(caught.exception.__context__, KeyboardInterrupt)
+            self.assertEqual((output / NAMES[0]).read_bytes(), b'foreign replacement')
+            recovery, = output.glob('.optimax-release-*')
+            self.assertEqual((recovery / (NAMES[0] + '.previous')).read_bytes(), previous[NAMES[0]])
+
     def test_interruption_during_rollback_retains_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp).resolve()

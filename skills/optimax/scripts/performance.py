@@ -64,16 +64,21 @@ try:
                          SECOND_POLICY_VERSION, THIRD_POLICY_VERSION, POLICY_VERSION, policy, policy_lineage, recommend)
     from .session_policy import advisor_context, execution_contract, orchestrator_recommendation
     from .instruction_audit import audit_instructions
+    from . import activation
 except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     from ladder import (_FLOORS, _LADDERS, _TRACK_FIELDS, _validate_fields, ADVICE_FLOORS, LEGACY_POLICY_VERSION,
                         SECOND_POLICY_VERSION, THIRD_POLICY_VERSION, POLICY_VERSION, policy, policy_lineage, recommend)
     from session_policy import advisor_context, execution_contract, orchestrator_recommendation
     from instruction_audit import audit_instructions
+    import activation
 
 SCHEMA_VERSION = "2"
 PROJECTIONS = ("platform", "role", "tier", "run_id", "epoch")
 FIELDS = ("schema_version", "sequence", "timestamp", "event_type", "user_id", *PROJECTIONS, "data")
 LEGACY_FIELDS = tuple(field for field in FIELDS if field != "tier")
+SESSION_SOURCES = ("explicit", "auto:project", "auto:env", "auto:user")
+SCOPES = ("project", "user")
 EVENT_TYPES = {"metadata", "session", "transition", "launch", "assessment", "legacy_import", "policy_adoption", "advisor_context", "relocation"}
 
 
@@ -558,6 +563,12 @@ class Engine:
                     if type(data["enabled"]) is not bool:
                         raise ValueError("invalid enabled state")
                     _string(data["generation"], "stored generation")
+                    # Replay is forward-compatible: any string source (or none) is accepted so a
+                    # future source value never makes this version refuse the whole ledger. Only the
+                    # write path validates against SESSION_SOURCES; status reports unrecognized
+                    # strings as "unknown". A non-string source is corrupt.
+                    if "source" in data and type(data["source"]) is not str:
+                        raise ValueError("invalid stored session source")
                     previous = state["sessions"].get(data["session"])
                     generations = state["session_generations"].setdefault(data["session"], set())
                     if ((previous is not None and previous["enabled"] == data["enabled"])
@@ -788,13 +799,23 @@ class Engine:
         result["excluded_count"] = state["lineage_totals"].get(lineage, 0) - window["count"]
         return result
 
+    @staticmethod
+    def _reported_source(event):
+        if event is None or event.get("source") is None:
+            return None
+        return event["source"] if event["source"] in SESSION_SOURCES else "unknown"
+
     def _status(self, session, state):
         tracks = []
         for _, track in sorted(state["tracks"].items()):
             result = self._recommend(track, state)
             tracks.append(dict(track, eligible_count=result["eligible_count"],
                                window_run_ids=result["window_run_ids"], average=result["average"]))
+        latest = state["sessions"].get(session)
         return dict(enabled=state["sessions"].get(session, {}).get("enabled", False),
+                    session_state="unset" if latest is None else ("on" if latest["enabled"] else "off"),
+                    source=self._reported_source(latest),
+                    activation=activation.resolve(self.root),
                     session=session, user_id=self.user, root=str(self.root), ledger=str(self.path),
                     policy_version=state["policy_version"], tracks=tracks,
                     execution_contract=execution_contract(state["sessions"].get(session, {}).get("enabled", False)))
@@ -818,10 +839,36 @@ class Engine:
         with self._locked() as root_fd:
             return self._status(session, self._state(self._load(root_fd)))
 
-    def set_enabled(self, session, enabled, platform=None, complexity=None, native_context=None, instruction_context=None):
+    def _require_backed_source(self, source):
+        """Refuse an auto:* activation unless a standing default of exactly that source applies."""
+        resolved = activation.resolve(self.root)
+        if resolved["default"] != "on" or resolved["source"] != source:
+            raise ValueError("source %s is not backed by an applicable standing default" % source)
+        if resolved["user_id"] is not None and resolved["user_id"] != self.user:
+            raise ValueError("standing default belongs to a different user than --user")
+
+    def set_enabled(self, session, enabled, platform=None, complexity=None, native_context=None,
+                    instruction_context=None, source="explicit", scope=None):
+        """Turn Optimax on or off for a session.
+
+        `source` records how the session was enabled ("explicit" or a backed "auto:*" default).
+        `scope` ("project" or "user") additionally saves a standing default after the ledger
+        write. A repeated state change is idempotent: no new ledger row is written, and the
+        reported `source` stays that of the existing session event.
+        """
         _string(session, "session")
         if type(enabled) is not bool:
             raise ValueError("enabled must be a boolean")
+        if source not in SESSION_SOURCES:
+            raise ValueError("source must be one of: " + ", ".join(SESSION_SOURCES))
+        if source != "explicit" and not enabled:
+            raise ValueError("source is only valid for on")
+        if scope is not None and scope not in SCOPES:
+            raise ValueError("scope must be project or user")
+        if scope is not None:
+            activation.check_target(self.root, scope)  # fail before any ledger write
+        if source != "explicit":
+            self._require_backed_source(source)
         if native_context is not None and (not enabled or platform is None):
             raise ValueError("native_context requires on and an explicit platform")
         if instruction_context is not None and not enabled:
@@ -835,9 +882,13 @@ class Engine:
         with self._locked() as root_fd:
             rows = self._load(root_fd)
             state = self._state(rows)
+            if source != "explicit" and session in state["sessions"]:
+                raise ValueError("session %s already has an explicit state; an auto:* activation is refused "
+                                 "(check session_state with status)" % session)
             if state["sessions"].get(session, {}).get("enabled") != enabled:
                 self._initialize(rows)
-                self._append(rows, "session", dict(session=session, enabled=enabled, generation=uuid.uuid4().hex))
+                self._append(rows, "session", dict(session=session, enabled=enabled, generation=uuid.uuid4().hex,
+                                                   source=source))
                 self._commit(rows, root_fd)
                 state = self._state(rows)
             result = self._status(session, state)
@@ -845,7 +896,18 @@ class Engine:
                 result["orchestrator_suggestion"] = suggestions
                 result["instruction_audit"] = instruction_audit
             self._confirm_mutation_namespace(root_fd)
-            return result
+        if scope is not None:
+            try:
+                saved = activation.write_default(self.root, scope, self.user, enabled)
+            except (OSError, ValueError) as error:
+                result["activation_default_error"] = " ".join(str(error).splitlines())[:300]
+            else:
+                result["activation_default"] = saved
+                for key in ("gitignore_warning", "default_not_applied_warning"):
+                    if key in saved:
+                        result[key] = saved[key]
+            result["activation"] = activation.resolve(self.root)
+        return result
 
     def _transition_payload(self, platform, role, tier, step, models, available, reason, previous,
                             policy_version, advice_level, epoch):
@@ -1059,6 +1121,19 @@ class _Parser(argparse.ArgumentParser):
         raise ValueError(message)
 
 
+def _json_object(text, flag):
+    """Parse an optional JSON-object flag value; anything else is one clear error."""
+    if text is None:
+        return None
+    try:
+        value = json.loads(text)
+    except (ValueError, RecursionError):
+        value = None
+    if not isinstance(value, dict):
+        raise ValueError(flag + " must be a JSON object")
+    return value
+
+
 def main(argv=None):
     parser = _Parser(description=__doc__)
     parser.add_argument("--root", required=True)
@@ -1068,6 +1143,9 @@ def main(argv=None):
     parser.add_argument("--complexity", choices=("low", "medium", "high", "super_high"))
     parser.add_argument("--native-context", help="JSON object describing current native mode and settings")
     parser.add_argument("--instruction-context", help="JSON object describing host instruction context")
+    parser.add_argument("--scope", choices=SCOPES, help="with on/off: also save a standing default for this scope")
+    parser.add_argument("--source", choices=SESSION_SOURCES,
+                        help="with on: how the session was enabled (auto:* requires a matching standing default)")
     parser.add_argument("command", choices=("status", "on", "off", "prepare", "assess", "import-history", "adopt-policy", "relocate"))
     parser.add_argument("request", nargs="?")
     try:
@@ -1076,14 +1154,14 @@ def main(argv=None):
         command = arguments.command
         if arguments.native_context is not None and command != "on":
             raise ValueError("--native-context is only valid for on")
-        native_context = json.loads(arguments.native_context) if arguments.native_context is not None else None
-        if arguments.native_context is not None and not isinstance(native_context, dict):
-            raise ValueError("--native-context must be a JSON object")
+        if arguments.scope is not None and command not in ("on", "off"):
+            raise ValueError("--scope is only valid for on and off")
+        if arguments.source is not None and command != "on":
+            raise ValueError("--source is only valid for on")
+        native_context = _json_object(arguments.native_context, "--native-context")
         if arguments.instruction_context is not None and command != "on":
             raise ValueError("--instruction-context is only valid for on")
-        instruction_context = json.loads(arguments.instruction_context) if arguments.instruction_context is not None else None
-        if arguments.instruction_context is not None and not isinstance(instruction_context, dict):
-            raise ValueError("--instruction-context must be a JSON object")
+        instruction_context = _json_object(arguments.instruction_context, "--instruction-context")
         if command == "adopt-policy":
             if arguments.request is not None:
                 raise ValueError("adopt-policy does not accept a request file")
@@ -1094,7 +1172,8 @@ def main(argv=None):
             result = (engine.status(arguments.session) if command == "status"
                       else engine.set_enabled(arguments.session, command == "on",
                                               platform=arguments.platform, complexity=arguments.complexity,
-                                              native_context=native_context, instruction_context=instruction_context))
+                                              native_context=native_context, instruction_context=instruction_context,
+                                              source=arguments.source or "explicit", scope=arguments.scope))
         else:
             if arguments.request is None:
                 raise ValueError("this command requires a JSON request file")

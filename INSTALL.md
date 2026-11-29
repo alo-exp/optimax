@@ -27,6 +27,25 @@ Use `/optimax:optimax off` to disable the policy. Claude Code `2.1.283` passed i
 
 After the host discovers the bundled review skill, invoke `/optimax:review-ladder` with a bounded review scope. Any shorter alias depends on the host. The plugin archive contains both Optimax and Review Ladder; adding source files or rebuilding an archive does not register the new skill in an existing session.
 
-Installation does not enable the session policy. Establish your actual stable user ID and canonical project root on first use; private learning stays under that project's `model-perf/` directory. Skill off does not uninstall the plugin or change native mode settings. A sandbox that cannot write your host configuration or skill directory cannot complete a global installation; run the appropriate command in an authorized host session.
+Installation does not enable the session policy; a default you set explicitly does (below). Establish your actual stable user ID and canonical project root on first use; private learning stays under that project's `model-perf/` directory. Skill off does not uninstall the plugin or change native mode settings. A sandbox that cannot write your host configuration or skill directory cannot complete a global installation; run the appropriate command in an authorized host session.
+
+## Turn it on by default
+
+A standing default is never set by installation or implicit loading. You set it, and each new session then applies it through the same explicit `on` path (instruction audit, recommendation, disclosed source):
+
+```text
+/optimax:optimax on --scope project   # this project only; writes .git/optimax/activation.local.json (or .optimax/activation.local.json, gitignored, outside git)
+/optimax:optimax on --scope user      # every project; writes ~/.optimax/activation.json
+/optimax:optimax off --scope project  # opt out here, overriding a user default
+/optimax:optimax off --scope user     # opt out everywhere
+```
+
+In Codex use `$optimax on --scope project` and so on. Set `OPTIMAX_AUTOACTIVATE=0` as a kill switch that stops every default applying without deleting it. To remove a saved default, run `python3 skills/optimax/scripts/activation.py clear-default --root <project> --scope project|user`; `activation.py resolve --root <project>` shows what applies. Precedence: explicit session `on`/`off`, kill switch, project preference, `OPTIMAX_DEFAULT`, user preference, then off. A committed `.optimax/team.json` can only suggest `on --scope project`. A default saved under an older activation policy must be reconfirmed. A project preference is bound to its checkout (and, in a git project, stored inside `.git/`, which git never transmits) and must be owned by you, so one copied from another checkout or moved with the project is ignored with a startup notice, and an invalid project preference blocks the lower layers rather than falling through; replace it with `on|off --scope project` or remove it with `clear-default`. `off` in a session ends only that session unless you pass `--scope`.
+
+The Claude plugin ships one read-only `SessionStart` hook (`hooks/hooks.json`) that tells the model a default applies and, on resume or compaction, reminds the model to re-apply the enabled-session execution contract when a default is on or this project has a `model-perf/` ledger directory (existence check only). It cannot enable anything itself, enforces nothing, and writes nothing. Codex requires reviewing and trusting plugin hooks, and Codex execution is not live-verified in this release; see [platforms](skills/optimax/references/platforms.md) for a user-added `AGENTS.md` fallback (it activates only if `status` shows session_state unset).
+
+## Cloud and Claude Projects
+
+In cloud sessions `~` is ephemeral, so `~/.optimax/activation.json` does not persist. Set `OPTIMAX_DEFAULT=on` and `OPTIMAX_USER=<your stable id>` in the cloud environment's variables, or point `OPTIMAX_PREFS_PATH` at a persistent project folder such as `/mnt/project-files/.optimax/activation.json`. The ledger under `model-perf/` is lost per container unless you persist it (known limitation), so learning windows restart. Whether account-synced plugin hooks fire in cloud sessions is unverified; keep a project note telling each thread to run `/optimax:optimax on` as a fallback.
 
 On Windows, use an available Python 3 interpreter for the controller. Controllers for the same project must share the same resolved user profile and be able to write its `~/.optimax/locks` cache. Network filesystems remain unsupported. Windows compatibility has portable regression coverage on POSIX; native Windows installation and execution remain untested.

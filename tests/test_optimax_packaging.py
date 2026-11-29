@@ -43,7 +43,7 @@ class OptimaxPackagingTests(unittest.TestCase):
         builder = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(builder)
         review_files = ('SKILL.md', 'agents/openai.yaml', 'references/report-template.md')
-        for relative in ('LICENSE', *builder.MANIFESTS,
+        for relative in ('LICENSE', *builder.MANIFESTS, *builder.ROOT_FILES,
                          *('skills/optimax/' + name for name in builder.FILES),
                          *('skills/review-ladder/' + name for name in review_files)):
             destination = root / relative
@@ -162,7 +162,7 @@ class OptimaxPackagingTests(unittest.TestCase):
             with zipfile.ZipFile(output / 'optimax-plugin.zip') as plugin:
                 expected_review = {'skills/review-ladder/' + name for name in review_files}
                 self.assertEqual({name for name in plugin.namelist() if name.startswith('skills/review-ladder/')}, expected_review)
-                expected_plugin = {'LICENSE', *builder.MANIFESTS,
+                expected_plugin = {'LICENSE', *builder.MANIFESTS, *builder.ROOT_FILES,
                                    *('skills/optimax/' + name for name in builder.FILES), *expected_review}
                 self.assertEqual(set(plugin.namelist()), expected_plugin)
                 for relative in expected_review:
@@ -219,7 +219,7 @@ class OptimaxPackagingTests(unittest.TestCase):
                     with self.subTest(manifest=name):
                         self.assertEqual(json.loads(plugin.read(name))['homepage'], 'https://alo-exp.github.io/optimax/')
 
-    def test_candidate_release_archive_identifies_0_2_0(self):
+    def test_candidate_release_archive_identifies_0_3_0(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
             build = subprocess.run([sys.executable, str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
@@ -227,8 +227,35 @@ class OptimaxPackagingTests(unittest.TestCase):
             with zipfile.ZipFile(output / 'optimax-plugin.zip') as plugin:
                 for name in ('plugin.json', '.codex-plugin/plugin.json', '.claude-plugin/plugin.json'):
                     with self.subTest(manifest=name):
-                        self.assertEqual(json.loads(plugin.read(name))['version'], '0.2.0')
-            self.assertRegex((ROOT / 'CHANGELOG.md').read_text(encoding='utf-8'), r'\A# Changelog\n\n## 0\.2\.0 \(prerelease\)')
+                        self.assertEqual(json.loads(plugin.read(name))['version'], '0.3.0')
+            self.assertRegex((ROOT / 'CHANGELOG.md').read_text(encoding='utf-8'), r'\A# Changelog\n\n## 0\.3\.0 \(prerelease\)')
+
+    def test_release_archive_ships_read_only_session_start_hook(self):
+        expected_command = 'python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/activation.py" hook'
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            build = subprocess.run([sys.executable, str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            with zipfile.ZipFile(output / 'optimax-plugin.zip') as plugin:
+                names = set(plugin.namelist())
+                self.assertIn('hooks/hooks.json', names)
+                self.assertIn('skills/optimax/scripts/activation.py', names)
+                config = json.loads(plugin.read('hooks/hooks.json'))
+                self.assertEqual(set(config), {'description', 'hooks'})
+                self.assertEqual(set(config['hooks']), {'SessionStart'})
+                groups = config['hooks']['SessionStart']
+                self.assertEqual(len(groups), 1)
+                self.assertEqual(groups[0]['matcher'], 'startup|resume|clear|compact')
+                self.assertEqual(len(groups[0]['hooks']), 1)
+                hook = groups[0]['hooks'][0]
+                self.assertEqual(hook, {'type': 'command', 'command': expected_command, 'timeout': 10})
+                # The command's script path must resolve to an archived member.
+                match = re.search(r'\$\{CLAUDE_PLUGIN_ROOT\}/([^"]+)"', hook['command'])
+                self.assertIsNotNone(match)
+                self.assertIn(match.group(1), names)
+                for manifest in ('plugin.json', '.claude-plugin/plugin.json', '.codex-plugin/plugin.json'):
+                    # Hooks are auto-discovered; a manifest hooks field could double-register them.
+                    self.assertNotIn('hooks', json.loads(plugin.read(manifest)))
 
     def test_release_archives_include_instruction_audit(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build reproducible, allowlisted Optimax release archives."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -19,10 +20,12 @@ FILES = (
     'references/platforms.md', 'references/policy.md', 'references/parallel-execution.md',
     'scripts/ladder.py', 'scripts/performance.py',
     'scripts/session_policy.py', 'scripts/native_dispatch.py', 'scripts/work_breakdown.py',
-    'scripts/instruction_audit.py',
+    'scripts/instruction_audit.py', 'scripts/activation.py',
 )
 REVIEW_LADDER_FILES = ('SKILL.md', 'agents/openai.yaml', 'references/report-template.md')
 MANIFESTS = ('plugin.json', '.codex-plugin/plugin.json', '.claude-plugin/plugin.json')
+# Other root-level release entries (auto-discovered by the hosts; not referenced from manifests).
+ROOT_FILES = ('hooks/hooks.json',)
 
 
 def read_safe(root, relative):
@@ -54,6 +57,22 @@ def validate_staged_archive(path, expected):
                 raise ValueError(f'invalid staged archive payload: {member.filename}')
 
 
+def _identity(path):
+    try:
+        metadata = path.lstat()
+    except FileNotFoundError:
+        return None
+    return metadata.st_dev, metadata.st_ino
+
+
+def _fingerprint(path):
+    """Identity plus content digest; identity alone is unsafe because inodes are reused."""
+    identity = _identity(path)
+    if identity is None:
+        return None
+    return identity, hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def build(output):
     output = Path(output).absolute()
     if output.is_symlink():
@@ -74,17 +93,18 @@ def build(output):
     _validate_skill_frontmatter(review_ladder['skills/review-ladder/SKILL.md'].decode('utf-8'), 'review-ladder')
     license_data = read_safe(ROOT, 'LICENSE')
     manifests = {name: read_safe(ROOT, name) for name in MANIFESTS}
+    root_files = {name: read_safe(ROOT, name) for name in ROOT_FILES}
     for data in manifests.values():
         if json.loads(data)['name'] != 'optimax':
             raise ValueError('invalid manifest name')
-    validate_entries({'LICENSE': license_data, **manifests, **review_ladder,
+    validate_entries({'LICENSE': license_data, **manifests, **root_files, **review_ladder,
                       **{'skills/optimax/' + name: data for name, data in runtime.items()}})
     output.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix='.optimax-release-', dir=output))
     retain_recovery = False
     try:
         archives = {
-            'optimax-plugin.zip': {'LICENSE': license_data, **manifests, **review_ladder, **{'skills/optimax/' + name: data for name, data in runtime.items()}},
+            'optimax-plugin.zip': {'LICENSE': license_data, **manifests, **root_files, **review_ladder, **{'skills/optimax/' + name: data for name, data in runtime.items()}},
         }
         for archive, entries in archives.items():
             with zipfile.ZipFile(staging / archive, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
@@ -102,31 +122,25 @@ def build(output):
                 backup = staging / (destination.name + '.previous')
                 shutil.copy2(destination, backup)
                 backups[destination] = backup
-        def identity(path):
-            try:
-                metadata = path.lstat()
-            except FileNotFoundError:
-                return None
-            return metadata.st_dev, metadata.st_ino
-
-        originals = {destination: identity(destination) for destination in destinations}
+        originals = {destination: _fingerprint(destination) for destination in destinations}
+        staged_fingerprints = {destination: _fingerprint(staging / destination.name) for destination in destinations}
         attempts = []
         # Keep recovery files even if rollback itself is interrupted.
         retain_recovery = True
         try:
             for destination in destinations:
                 staged = staging / destination.name
-                attempts.append((destination, identity(staged)))
+                attempts.append((destination, staged_fingerprints[destination]))
                 os.replace(staged, destination)
         except BaseException as promotion_error:
             # Promotion is atomic; recover if a wrapper raises after the rename.
             rollback_errors = []
-            for destination, staged_identity in reversed(attempts):
+            for destination, staged_fingerprint in reversed(attempts):
                 try:
-                    current = identity(destination)
+                    current = _fingerprint(destination)
                     if current == originals[destination]:
                         continue
-                    if current != staged_identity:
+                    if current != staged_fingerprint:
                         raise OSError(f'unexpected replacement at {destination}')
                     if destination in backups:
                         os.replace(backups[destination], destination)

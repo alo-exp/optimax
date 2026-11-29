@@ -1,5 +1,48 @@
 # Optimax verification
 
+## v0.3.0 SessionStart hook live acceptance — 29 November 2026
+
+Claude Code `2.1.332` on Linux (Python 3.13.18), print mode (`claude -p`) only, loaded the v0.3.0 plugin archive built by `python3 build_release.py` from a clean tree through session-only `--plugin-dir <zip>` (the CLI accepted the ZIP directly and extracted it per session; init reported `optimax@inline`, version `0.3.0`). Archive SHA-256 `eb41ddc941ad85f40dd5f5cd235a582f48ba15707ff5e296ff36db62dc515387` (100,975 bytes, 22 files). All 22 archive files were byte-compared with `git show HEAD:<path>` and matched. Final candidate source commit `22a4b0adfe3f1ed6404bb3c100d14bb863237aee`; the documentation edits recording this run follow that commit and are not part of the tested archive. Python suite on that commit: `python3 -B -m unittest discover -s tests`, 449 tests passed. Orchestrator model: `claude-haiku-5-5` (`--model haiku`); effort not requested or verified.
+
+Superseded earlier candidates, each with its own live run and not carried forward as final evidence: `4510d2bc1908eb22b19c20102f51e1064dd794e3` (archive `3ce060620c88c09a865223ebf4bc0f85dc27ab312b0ad617229679b4acc31ced`, 410 tests); `434351015e07d46757afd95742a3d065559be4bd` (archive `5eee4d11ab626f60fdc62d2afa9f9c241c4506be8fdb30aad763332f95fc0d80`, 433 tests); `fa3d363f7b1afe619d4dd1d110e8518474ddc66b` (archive `e523d00cd37cb0965b3d933a8606ccb26495c54036e423bdd613d7ccc506d31a`, 448 tests), on which Haiku activated 0 of 4 times (three ignored the context, one passed `--instruction-context none` and got a JSON parse error).
+
+**Activation rate on the final candidate (case 2): Haiku 5.5 activated in 4 of 4 runs** (identical prompts to the `fa3d363` attempts: three of "Say hello in one sentence" and one of "Explain in two sentences what a git worktree is"); Sonnet was not run because Haiku succeeded. This is four runs of one model, not a compliance rate.
+
+| Area | Observed live evidence | Limits |
+| --- | --- | --- |
+| Default on (project), final candidate | In a git project `on --scope project` wrote `.git/optimax/activation.local.json`; each new startup session received an `auto:project` context naming its session id; Haiku loaded the skill, ran `status`, then `on --source auto:project --platform claude` (twice with `--complexity low`, never with `--instruction-context`); independent `status --session <id>` reported `session_state: on`, `source: auto:project` for all four | Four Haiku 5.5 runs, one project; not a compliance rate |
+| Hook execution | `--output-format stream-json --verbose --include-hook-events` exposed each `SessionStart:<matcher>` event with `exit_code` 0, `outcome` `success` and the exact stdout | Hook output is host-level evidence of emission; model receipt is evidenced separately |
+| Other cases (hook-level) | Cases 3, 5, 7, 9 and 10 ran on `fa3d363`; cases 4, 6 and 8 ran on `4343510`; each passed. Between those candidates and the final one the changes touched the hook wording for activation and the controller's flag validation, not the matchers or the resolver | Not re-run on the final commit; labelled with the candidate they ran on |
+
+Case 2 on the final candidate. The hook now ends its activation instruction with `Optional flags: --complexity (optional: low|medium|high|super_high); --instruction-context (optional, a JSON object of host facts, normally omitted). Do this check before answering the user's first request; if it is skipped the session stays off.`:
+
+| Run | Prompt | Session | Tool calls and result |
+| --- | --- | --- | --- |
+| 1 | hello | `6658e79a-8953-4f17-a14e-d2d04128ff27` | Skill, `status`, an audit/`--help` check, an instruction-file listing, then `on --source auto:project --platform claude --complexity low`; ledger `source` `auto:project` |
+| 2 | hello | `ee2720a5-a8f4-47fb-b0ef-773520194345` | Skill, `status`, `on --source auto:project --platform claude`; ledger `auto:project` |
+| 3 | hello | `67f49625-d7ff-4f51-8aa0-89c53de81898` | Skill, `status`, audit and listing checks, `on --source auto:project --platform claude`; ledger `auto:project` |
+| 4 | worktree question | `e5b489a5-e728-4cad-ace1-1be91c04c1f5` | `status` first, Skill, instruction-file checks, `on --source auto:project --platform claude --complexity low`; ledger `auto:project` |
+
+The project's ledger holds five session rows: `setup-1` (`explicit`) and the four sessions above (`auto:project`). Each model reply disclosed the activation and its `auto:project` source and did not claim to verify its own effort.
+
+Earlier-candidate hook-level evidence (each in a fresh `git init` temp project, preferences redirected with `OPTIMAX_PREFS_PATH`, `~/.optimax` never created; probes excluded memory notes and skill listings):
+
+| # | Candidate | Requested | Observed |
+| --- | --- | --- | --- |
+| 1 | final `22a4b0a` (re-run) and earlier | No default set; startup | Hook exit 0, empty output; the model answered NO and quoted nothing |
+| 3 | `fa3d363` | `off --scope project` persisted | Hook output empty, exit 0; model answered NO even though a ledger existed |
+| 4 | `4343510` | Default on, `OPTIMAX_AUTOACTIVATE=0` | `resolve` reason `kill_switch`; hook output empty; model answered NO |
+| 5 | `fa3d363` | Project preference edited to `activation-v0` | `resolve` returned `reconfirm_required`; hook emitted only `Optimax: a saved default is from an older activation policy and no longer applies. Do not activate Optimax. ...`; the model quoted it verbatim when asked for context blocks mentioning "policy" |
+| 6 | `4343510` | `--resume` of the activated session | `SessionStart:resume` fired; the text restated the enabled-session execution contract and ended `This is a reminder, not enforcement.`; the model quoted it |
+| 7 | `fa3d363` | `OPTIMAX_DEFAULT=on`, `OPTIMAX_USER=acceptance-user`, no preference files | Context named `auto:env`; stop hint named unsetting `OPTIMAX_DEFAULT`, `OPTIMAX_AUTOACTIVATE=0`, or `off --scope project` (a project off overrides the env default) |
+| 8 | `4343510` | `/compact` and `/clear` as print-mode prompts on the resumed session | `SessionStart:compact` fired with compact-style text; `SessionStart:clear` fired for a new session id with startup-style context; the model's handling afterwards was not probed |
+| 9 | `fa3d363` | A forged, schema-valid `.optimax/activation.local.json` with the correct `root`, committed with `git add -f` in a git project and cloned | `resolve` unset for origin and clone; hook empty on the clone; no Optimax context reached the model |
+| 10 | `fa3d363` | User preference at `OPTIMAX_PREFS_PATH` chowned to uid 12345 (run as root) | Still applied as `auto:user`; the model quoted the context and the session id |
+
+Five `claude` runs were used on the final candidate: one case 1 sanity run and four case 2 activation runs.
+
+Explicit limits: print mode only (no interactive TUI); Linux only (no native Windows); no cloud Claude Projects or account-synced plugin hooks, and no real FUSE mount; no marketplace or main-profile installation (session-only `--plugin-dir`); no Codex hook execution (see the Codex note); Haiku 5.5 only for the final activation test, so no cross-model or statistical compliance claim; issue #2 is mitigated by re-injected wording, not prevented or enforced; no Advisor or Executor dispatch was exercised. The hook command path is a per-session temporary extraction of the archive. Raw streams, credentials and paths beyond temp fixtures are excluded.
+
 ## v0.2.0 live host qualification — 15 November 2026
 
 The live runs below qualify released runtime commit `4a39c1e2740a9459f0c9777a5194f4da5cc797c3`. Codex independently matched its installed runtime bytes to that source. Claude independently tested the exact ZIP SHA-256 `754dffe1f8aee86a1bb186309ff10c92acd961cb4d0ac34d593bde4e07e03977`; separate prior archive/source qualification matched all 20 archive files to that release's source bytes (20/20). That separate qualification supplies the ZIP-to-source mapping; the Claude workstream did not independently establish it. The subsequent documentation-only reporting commit is not a newly tested executable candidate. Historical candidate/source suites and earlier release records below retain their own dates and snapshots; fixture TDD does not establish a new release-code repair or complete release qualification.

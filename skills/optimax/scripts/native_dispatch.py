@@ -181,6 +181,9 @@ def validate_receipt(reservation, receipt):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    if "-h" in argv or "--help" in argv:
+        print("usage: python3 scripts/native_dispatch.py request.json")
+        return 0
     try:
         if len(argv) != 1:
             raise ValueError("usage: native_dispatch.py request.json")

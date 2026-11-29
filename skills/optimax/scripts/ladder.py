@@ -268,6 +268,9 @@ def recommend(request):
 def main(argv=None):
     """Read one JSON request and print one JSON recommendation."""
     arguments = sys.argv[1:] if argv is None else argv
+    if "-h" in arguments or "--help" in arguments:
+        print("usage: python3 scripts/ladder.py REQUEST.json")
+        return 0
     try:
         if len(arguments) != 1:
             raise ValueError("usage: python3 scripts/ladder.py REQUEST.json")

@@ -1,5 +1,9 @@
 # Native Codex acceptance
 
+## v0.3.0 note, 2026-11-29
+
+Codex hook execution was not live-tested for v0.3.0. The Claude `SessionStart` hook (`hooks/hooks.json`) was exercised only in Claude Code `2.1.332`; see [Claude acceptance](CLAUDE-ACCEPTANCE.md#live-v030-sessionstart-hook-acceptance-2026-11-29). No Codex run, installed-plugin hook firing or Codex-side standing-default behavior is claimed for v0.3.0. The v0.2.0 results below are unchanged.
+
 ## Installed v0.2.0 live acceptance, 2026-11-15
 
 On 15 November 2026 (Australia/Sydney), Codex CLI `0.167.0-alpha.4.1` discovered the enabled installed `optimax@alo-labs-codex` v0.2.0 skill without a supplied installed-skill path. All 13 installed runtime files matched released source commit `4a39c1e2740a9459f0c9777a5194f4da5cc797c3` before and after controls acceptance, and after Executor acceptance. These results qualify that release's runtime; they do not qualify the later documentation-only reporting commit as a new executable candidate.
