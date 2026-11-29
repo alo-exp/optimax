@@ -203,7 +203,7 @@ class OptimaxPackagingTests(unittest.TestCase):
                         builder.build(Path(tmp) / 'output')
 
     def test_manifests_credit_author_and_alo_labs(self):
-        for name in ('plugin.json', '.codex-plugin/plugin.json', '.claude-plugin/plugin.json'):
+        for name in ('.codex-plugin/plugin.json', '.claude-plugin/plugin.json'):
             with self.subTest(manifest=name):
                 manifest = json.loads((ROOT / name).read_text(encoding='utf-8'))
                 self.assertEqual(manifest['author']['name'], 'Shafqat Ullah')
@@ -215,20 +215,20 @@ class OptimaxPackagingTests(unittest.TestCase):
             build = subprocess.run([sys.executable, str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             with zipfile.ZipFile(output / 'optimax-plugin.zip') as plugin:
-                for name in ('plugin.json', '.claude-plugin/plugin.json'):
+                for name in ('.claude-plugin/plugin.json',):
                     with self.subTest(manifest=name):
                         self.assertEqual(json.loads(plugin.read(name))['homepage'], 'https://alo-exp.github.io/optimax/')
 
-    def test_candidate_release_archive_identifies_0_3_0(self):
+    def test_candidate_release_archive_identifies_0_3_1(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
             build = subprocess.run([sys.executable, str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             with zipfile.ZipFile(output / 'optimax-plugin.zip') as plugin:
-                for name in ('plugin.json', '.codex-plugin/plugin.json', '.claude-plugin/plugin.json'):
+                for name in ('.codex-plugin/plugin.json', '.claude-plugin/plugin.json'):
                     with self.subTest(manifest=name):
-                        self.assertEqual(json.loads(plugin.read(name))['version'], '0.3.0')
-            self.assertRegex((ROOT / 'CHANGELOG.md').read_text(encoding='utf-8'), r'\A# Changelog\n\n## 0\.3\.0 \(prerelease\)')
+                        self.assertEqual(json.loads(plugin.read(name))['version'], '0.3.1')
+            self.assertRegex((ROOT / 'CHANGELOG.md').read_text(encoding='utf-8'), r'\A# Changelog\n\n## 0\.3\.1')
 
     def test_release_archive_ships_read_only_session_start_hook(self):
         expected_command = 'python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/activation.py" hook'
@@ -253,9 +253,33 @@ class OptimaxPackagingTests(unittest.TestCase):
                 match = re.search(r'\$\{CLAUDE_PLUGIN_ROOT\}/([^"]+)"', hook['command'])
                 self.assertIsNotNone(match)
                 self.assertIn(match.group(1), names)
-                for manifest in ('plugin.json', '.claude-plugin/plugin.json', '.codex-plugin/plugin.json'):
-                    # Hooks are auto-discovered; a manifest hooks field could double-register them.
+                for manifest in ('.claude-plugin/plugin.json',):
+                    # Claude auto-discovers hooks; a manifest hooks field could double-register them.
                     self.assertNotIn('hooks', json.loads(plugin.read(manifest)))
+                self.assertEqual(json.loads(plugin.read('.codex-plugin/plugin.json'))['hooks'], './hooks/hooks.json')
+
+    def test_no_root_plugin_json_and_codex_hooks_pointer(self):
+        # Codex prefers a root plugin.json and then ignores hooks entirely (live-confirmed, 0.172.0).
+        self.assertFalse((ROOT / 'plugin.json').exists())
+        codex = json.loads((ROOT / '.codex-plugin/plugin.json').read_text(encoding='utf-8'))
+        self.assertEqual(codex['hooks'], './hooks/hooks.json')
+        self.assertTrue((ROOT / codex['hooks']).is_file())
+        with tempfile.TemporaryDirectory() as tmp:
+            build = subprocess.run([sys.executable, str(ROOT / 'build_release.py'), '--output', tmp], capture_output=True, text=True)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            with zipfile.ZipFile(Path(tmp) / 'optimax-plugin.zip') as plugin:
+                self.assertNotIn('plugin.json', plugin.namelist())
+                self.assertEqual(json.loads(plugin.read('.codex-plugin/plugin.json'))['hooks'], './hooks/hooks.json')
+                self.assertIn('hooks/hooks.json', plugin.namelist())
+
+    def test_build_refuses_root_plugin_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / 'source'
+            builder, _ = self.release_fixture(root)
+            (root / 'plugin.json').write_text('{"name": "optimax"}', encoding='utf-8')
+            with patch.object(builder, 'ROOT', root), patch.object(builder, 'RUNTIME', root / 'skills/optimax'):
+                with self.assertRaisesRegex(ValueError, 'root plugin.json'):
+                    builder.build(Path(tmp) / 'output')
 
     def test_release_archives_include_instruction_audit(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -274,7 +298,7 @@ class OptimaxPackagingTests(unittest.TestCase):
             build = subprocess.run([sys.executable, str(ROOT / 'build_release.py'), '--output', str(out)], capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             with zipfile.ZipFile(out / 'optimax-plugin.zip') as plugin:
-                for name in ('plugin.json', '.codex-plugin/plugin.json', '.claude-plugin/plugin.json'):
+                for name in ('.codex-plugin/plugin.json', '.claude-plugin/plugin.json'):
                     with self.subTest(manifest=name):
                         archived = plugin.read(name)
                         self.assertEqual(archived, (ROOT / name).read_bytes())
@@ -300,7 +324,7 @@ class OptimaxPackagingTests(unittest.TestCase):
             with zipfile.ZipFile(plugin) as z:
                 names = set(z.namelist())
                 self.assertIn('LICENSE', names)
-                self.assertIn('plugin.json', names)
+                self.assertNotIn('plugin.json', names)
                 self.assertIn('.claude-plugin/plugin.json', names)
                 self.assertIn('skills/optimax/SKILL.md', names)
                 self.assertIn('skills/review-ladder/SKILL.md', names)

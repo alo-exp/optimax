@@ -1,5 +1,14 @@
 # Native Codex acceptance
 
+## Codex hook discovery finding, 2026-11-29 (Codex CLI 0.172.0, macOS)
+
+On 29 November 2026, Codex CLI `0.172.0` on macOS installed the released v0.3.0 `optimax@alo-labs-codex` through the marketplace. Its `activation.py` SHA-256 (`568d5437582842558aa41ed5a1575224fd18ad9db37f330e2561c6146b7b649e`) matched the release zip (`eb41ddc9...5387`).
+
+- Root cause: Codex app-server `hooks/list` showed 0 Optimax hooks while the root `plugin.json` (the agent-plugins.org portable manifest) was present, and 1 with it removed. Variants (a `hooks` field in `.codex-plugin/plugin.json` or in the root file, as a string or an array) all gave 0 while the root file existed. Codex uses the root file and ignores both `hooks/hooks.json` and the `.codex-plugin` hooks field. With the root file gone, Codex listed the hook as `optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0`; adding `"hooks": "./hooks/hooks.json"` to `.codex-plugin/plugin.json` (root file still gone) also gave 1 hook.
+- Hook behavior on a cached copy patched to remove the root `plugin.json`, with the hook trusted through Codex's config API: `${CLAUDE_PLUGIN_ROOT}` expanded to the cache path. Case A (no default) injected no context. Case B (project default) injected 1,174 characters of context; the model ran `status` then `on --source auto:project --platform codex`, the ledger recorded source `auto:project`, and `status` showed `session_state` on. Case C (`OPTIMAX_AUTOACTIVATE=0`) injected no context.
+- Codex trusts plugin hooks per content hash, via `/hooks` or config, and skips untrusted hooks silently. Hook exit codes are not visible in Codex logs; the session files under `~/.codex/sessions` record the injected context. In a read-only sandbox the model still attempts activation but the ledger write fails, so the session stays off.
+- Fix: v0.3.1 removes the root `plugin.json` and adds the explicit hooks pointer. The 0.3.1 package itself has not yet been live-tested in Codex; the results above are from a patched v0.3.0 cache copy.
+
 ## v0.3.0 note, 2026-11-29
 
 Codex hook execution was not live-tested for v0.3.0. The Claude `SessionStart` hook (`hooks/hooks.json`) was exercised only in Claude Code `2.1.332`; see [Claude acceptance](CLAUDE-ACCEPTANCE.md#live-v030-sessionstart-hook-acceptance-2026-11-29). No Codex run, installed-plugin hook firing or Codex-side standing-default behavior is claimed for v0.3.0. The v0.2.0 results below are unchanged.

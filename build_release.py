@@ -23,7 +23,10 @@ FILES = (
     'scripts/instruction_audit.py', 'scripts/activation.py',
 )
 REVIEW_LADDER_FILES = ('SKILL.md', 'agents/openai.yaml', 'references/report-template.md')
-MANIFESTS = ('plugin.json', '.codex-plugin/plugin.json', '.claude-plugin/plugin.json')
+# Never add a root `plugin.json` (the agent-plugins.org portable manifest). Codex prefers a root
+# plugin.json over `.codex-plugin/plugin.json` and then ignores both hooks/hooks.json and the hooks
+# field, so the SessionStart hook never loads (confirmed on Codex CLI 0.172.0).
+MANIFESTS = ('.codex-plugin/plugin.json', '.claude-plugin/plugin.json')
 # Other root-level release entries (auto-discovered by the hosts; not referenced from manifests).
 ROOT_FILES = ('hooks/hooks.json',)
 
@@ -86,6 +89,8 @@ def build(output):
     for destination in destinations:
         if destination.is_symlink() or (destination.exists() and not stat.S_ISREG(destination.stat().st_mode)):
             raise ValueError(f'output destination is not a regular file: {destination}')
+    if os.path.lexists(ROOT / 'plugin.json'):
+        raise ValueError('root plugin.json must not exist: Codex would prefer it and ignore the plugin hook')
     runtime = {name: read_safe(RUNTIME, name) for name in FILES}
     _validate_skill_frontmatter(runtime['SKILL.md'].decode('utf-8'))
     review_ladder = {'skills/review-ladder/' + name: read_safe(ROOT, 'skills/review-ladder/' + name)

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1
+
+- Fix: Codex ignored the Optimax `SessionStart` hook. When a plugin has a root `plugin.json` (the agent-plugins.org portable manifest), Codex uses that file and ignores both `hooks/hooks.json` and any `hooks` field in `.codex-plugin/plugin.json`, so the hook never loaded (observed on Codex CLI 0.172.0). The root agent-plugins.org manifest is removed, `.codex-plugin/plugin.json` now declares `"hooks": "./hooks/hooks.json"` explicitly, and `build_release.py` refuses to build if a root `plugin.json` exists. The Claude manifest is unchanged apart from the version; Claude Code auto-discovers `hooks/hooks.json`, so it declares no `hooks` field (a duplicate declaration could double-load).
+- Codex users must trust the Optimax hook once with `/hooks` after install or update; Codex skips untrusted plugin hooks silently.
+- The 0.3.1 package itself has not yet been live-tested in Codex; see [Codex acceptance](docs/CODEX-ACCEPTANCE.md).
+
 ## 0.3.0 (prerelease)
 
 - Add standing activation defaults. `on --scope project|user` and `off --scope project|user` save a per-user default (project: `.git/optimax/activation.local.json` inside the primary checkout's real `.git` directory, which git never transmits, or `.optimax/activation.local.json` with a `.gitignore` for a project root without one; user: `~/.optimax/activation.json` or `$OPTIMAX_PREFS_PATH`). Precedence is kill switch (`OPTIMAX_AUTOACTIVATE=0`), then project preference, then `OPTIMAX_DEFAULT`, then user preference. A saved default is consent to run the explicit activation flow, not an active session; an older activation policy version requires reconfirmation. A committed `.optimax/team.json` can only suggest a default and never enables Optimax.
