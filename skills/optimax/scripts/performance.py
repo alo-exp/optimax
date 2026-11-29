@@ -245,6 +245,7 @@ _GIT_REDIRECTS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRE
                   "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX",
                   "GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_LITERAL_PATHSPECS")
 # Environment-supplied configuration keys that could disable hooks; sync never bypasses hooks.
+# include.* and includeIf.* entries are dropped too, because an included file could set them.
 # Other environment configuration (for example url.*.insteadOf and credential settings that
 # cloud hosts inject through GIT_CONFIG_COUNT) is kept, or pushes there would break.
 _HOOK_CONFIG_KEYS = ("core.hookspath",)
@@ -270,6 +271,39 @@ class _GitResult:
         return self.stdout.decode("utf-8", "replace").strip()
 
 
+def _hook_config_key(key):
+    """True for environment config that sets hooksPath directly or pulls in another file."""
+    key = key.strip().lower()
+    return key in _HOOK_CONFIG_KEYS or key.startswith(("include.", "includeif."))
+
+
+def _hooks_overridden(root):
+    """Reason string when hooks would not run normally under the sync environment, else None.
+
+    After filtering, asks git itself (`config --show-scope --get-all core.hooksPath`). A
+    command-scope value (environment or -c), or a global one from an inherited
+    GIT_CONFIG_GLOBAL other than the default ~/.gitconfig, means the caller's environment
+    redirects hooks; sync refuses instead of committing or pushing with hooks bypassed.
+    Repository, system and the user's own global settings are the user's configuration.
+    """
+    shown = _git(root, "config", "--show-scope", "--get-all", "core.hooksPath")
+    if shown.returncode not in (0, 1):
+        return "cannot inspect core.hooksPath: " + _detail(shown.stderr)
+    inherited = os.environ.get("GIT_CONFIG_GLOBAL")
+    custom_global = False
+    if inherited is not None:
+        try:
+            default = (Path.home() / ".gitconfig").resolve()
+            custom_global = Path(inherited).resolve() != default
+        except (OSError, RuntimeError, ValueError):
+            custom_global = True
+    for line in shown.text().splitlines():
+        scope = line.split("\t", 1)[0].strip()
+        if scope == "command" or (scope == "global" and custom_global):
+            return "core.hooksPath is set by %s-scope configuration from the environment" % scope
+    return None
+
+
 def _git_environment(literal):
     source = os.environ
     env = {key: value for key, value in source.items()
@@ -282,15 +316,15 @@ def _git_environment(literal):
     kept = 0
     for index in range(max(0, min(count, 4096))):
         key, value = source.get("GIT_CONFIG_KEY_%d" % index), source.get("GIT_CONFIG_VALUE_%d" % index)
-        if key is None or value is None or key.strip().lower() in _HOOK_CONFIG_KEYS:
+        if key is None or value is None or _hook_config_key(key):
             continue
         env["GIT_CONFIG_KEY_%d" % kept], env["GIT_CONFIG_VALUE_%d" % kept] = key, value
         kept += 1
     if kept:
         env["GIT_CONFIG_COUNT"] = str(kept)
     parameters = source.get("GIT_CONFIG_PARAMETERS")
-    if parameters and not any(key in parameters.lower() for key in _HOOK_CONFIG_KEYS):
-        env["GIT_CONFIG_PARAMETERS"] = parameters
+    if parameters and not any(marker in parameters.lower() for marker in (*_HOOK_CONFIG_KEYS, "include")):
+        env["GIT_CONFIG_PARAMETERS"] = parameters  # dropped whole when it could disable hooks
     env["GIT_TERMINAL_PROMPT"] = "0"
     if literal:
         env["GIT_LITERAL_PATHSPECS"] = "1"
@@ -1386,13 +1420,20 @@ class Engine:
 
         Accepted only when main's current track for the same platform, role and tier is at
         the same rung (step, family, effort), with the same exact model and model map, the
-        controller would launch there now (no reset pending), and Advisor context matches.
+        controller would launch there now (no reset pending), Advisor context matches, our
+        epoch is unknown to main for that track, and both epochs share a previous epoch.
         Returns True if the re-anchored launch (and its re-anchored Advisor context) replayed.
         """
         data = row["data"]
         state = self._state(merged)
         track = state["tracks"].get(_key(data))
         if track is None or track["epoch"] == data["epoch"]:
+            return False
+        # One visit to one rung: our epoch must be new to main for this track, and must have
+        # been entered from the same predecessor epoch. An E1 run never joins a later visit.
+        if data["epoch"] in state["epochs"].get(_key(data), set()):
+            return False
+        if data.get("previous_epoch") != track.get("previous_epoch"):
             return False
         if any(track.get(field) != data.get(field) for field in ("step", "family", "effort", "model_id")):
             return False
@@ -1582,7 +1623,10 @@ class Engine:
             return None, "not_git_repository", "unreadable git toplevel"
         if toplevel != self.root:
             return None, "root_not_git_toplevel", "git toplevel is " + str(toplevel)
-        branch = _git(self.root, "symbolic-ref", "-q", "--short", "HEAD")
+        # Never --short: with a tag of the same name it yields "heads/<name>".
+        branch = _git(self.root, "symbolic-ref", "-q", "HEAD")
+        branch_name = branch.text()[len("refs/heads/"):] if (
+            branch.returncode == 0 and branch.text().startswith("refs/heads/")) else None
         local = _git(self.root, "symbolic-ref", "-q", "refs/remotes/origin/HEAD")
         prefix = "refs/remotes/origin/"
         local_default = local.text()[len(prefix):] if (local.returncode == 0
@@ -1598,7 +1642,7 @@ class Engine:
             if remote_default is None:
                 remote_detail = _detail(remote.stderr) or "the remote did not report its default branch"
         merging = _git(self.root, "rev-parse", "-q", "--verify", "MERGE_HEAD").returncode == 0
-        return dict(branch=branch.text() if branch.returncode == 0 and branch.text() else None,
+        return dict(branch=branch_name or None,
                     local_default=local_default or None, remote_default=remote_default,
                     remote_detail=remote_detail, merging=merging), None, None
 
@@ -1722,6 +1766,9 @@ class Engine:
             protected = _protected_reason(repo["branch"], default, env)
             if protected:
                 return refuse(protected)
+        overridden = _hooks_overridden(self.root)
+        if overridden:
+            return refuse("hooks_overridden", overridden)
         if push and repo["remote_default"] is None:
             return refuse("default_branch_unknown", repo["remote_detail"])
         if not push and repo["local_default"] is None:

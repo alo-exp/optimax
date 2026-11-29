@@ -691,6 +691,108 @@ class LedgerSyncTests(unittest.TestCase):
         self.assertNotIn("GIT_LITERAL_PATHSPECS", environment)
         self.assertEqual(performance._git_environment(literal=True)["GIT_LITERAL_PATHSPECS"], "1")
 
+    def test_a_same_named_tag_never_hides_a_protected_branch_or_corrupts_the_push_ref(self):
+        path = self.clone("tagged", "main")
+        git(path, "tag", "main")
+        self.assertEqual(git(path, "symbolic-ref", "-q", "--short", "HEAD").stdout.strip(), "heads/main")
+        engine = Engine(path, USER)
+        self.work(engine, "session-t", label="t")
+        start = self.head(path)
+        for push in (False, True):
+            with self.subTest(push=push):
+                result = self.sync(engine, "session-t", push=push)
+                self.assertEqual((result["status"], result["reasons"], result["branch"]),
+                                 ("refused", ["default_branch"], "main"))
+        git(path, "checkout", "-q", "-b", "release/1.0")
+        git(path, "tag", "release/1.0")
+        self.assertEqual(self.sync(engine, "session-t", push=True)["reasons"], ["protected_branch"])
+        git(path, "checkout", "-q", "-b", "thread-t", start)
+        git(path, "tag", "thread-t")
+        pushed = self.sync(engine, "session-t", push=True)
+        self.assertEqual((pushed["status"], pushed["branch"]), ("pushed", "thread-t"))
+        self.assertEqual(self.head(path), git(path, "rev-parse", "refs/heads/thread-t").stdout.strip())
+        refs = git(self.origin, "for-each-ref", "--format=%(refname)").stdout.split()
+        self.assertEqual(sorted(refs), ["refs/heads/main", "refs/heads/thread-t"])
+        self.assertEqual(git(self.origin, "rev-parse", "refs/heads/main").stdout.strip(), start)
+
+    def test_environment_includes_and_global_config_cannot_disable_hooks(self):
+        evil = self.base / "evil.cfg"
+        evil.write_text("[core]\n\thooksPath = /nonexistent-hooks\n", encoding="utf-8")
+        path = self.clone("includes", "thread-i")
+        engine = Engine(path, USER)
+        hook = path / ".git" / "hooks" / "pre-commit"
+        hook.write_text("#!/bin/sh\necho 'hook ran' >&2\nexit 1\n", encoding="utf-8")
+        hook.chmod(0o755)
+        self.work(engine, "session-i", label="i")
+        cases = {
+            "count_include": {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "include.path",
+                              "GIT_CONFIG_VALUE_0": str(evil)},
+            "count_includeif": {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "includeIf.onbranch:thread-i.path",
+                                "GIT_CONFIG_VALUE_0": str(evil)},
+            "parameters_include": {"GIT_CONFIG_PARAMETERS": "'include.path'='%s'" % evil},
+            "parameters_hookspath": {"GIT_CONFIG_PARAMETERS": "'core.hooksPath'='/dev/null'"},
+        }
+        for name, env in cases.items():
+            with self.subTest(case=name), patch.dict(os.environ, env):
+                result = self.sync(engine, "session-i")
+                self.assertEqual(result["status"], "commit_failed")
+                self.assertIn("hook ran", result["detail"])  # the hook still ran and was honored
+        # An inherited custom global config that sets hooksPath is refused before any git write.
+        evil_global = self.base / "evil-global"
+        evil_global.write_text("[core]\n\thooksPath = /nonexistent-hooks\n", encoding="utf-8")
+        start = self.head(path)
+        with patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(evil_global)}):
+            refused = self.sync(engine, "session-i", push=True)
+        self.assertEqual((refused["status"], refused["reasons"]), ("refused", ["hooks_overridden"]))
+        self.assertEqual((self.head(path), git(path, "diff", "--cached", "--name-only").stdout), (start, ""))
+        # Any command-scope hooksPath that survived filtering is refused too.
+        with patch.object(performance, "_hook_config_key", return_value=False), patch.dict(
+                os.environ, {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath",
+                             "GIT_CONFIG_VALUE_0": "/dev/null"}):
+            self.assertIn("command-scope", performance._hooks_overridden(path))
+        self.assertIsNone(performance._hooks_overridden(path))
+        # Cloud URL rewrites and credential settings in the environment still reach git.
+        cloud = {"GIT_CONFIG_COUNT": "3", "GIT_CONFIG_KEY_0": "credential.interactive", "GIT_CONFIG_VALUE_0": "false",
+                 "GIT_CONFIG_KEY_1": "include.path", "GIT_CONFIG_VALUE_1": str(evil),
+                 "GIT_CONFIG_KEY_2": "url.%s.insteadOf" % self.origin, "GIT_CONFIG_VALUE_2": "cloud:"}
+        with patch.dict(os.environ, cloud):
+            environment = performance._git_environment(literal=True)
+            self.assertEqual([environment["GIT_CONFIG_KEY_%d" % i] for i in range(int(environment["GIT_CONFIG_COUNT"]))],
+                             ["credential.interactive", "url.%s.insteadOf" % self.origin])
+            self.assertEqual(performance._git(path, "ls-remote", "cloud:").returncode, 0)
+            hook.unlink()
+            git(path, "remote", "set-url", "origin", "cloud:")
+            self.assertEqual(self.sync(engine, "session-i", push=True)["status"], "pushed")
+
+    def test_a_run_from_an_earlier_visit_never_joins_a_later_visit_to_the_same_rung(self):
+        main_thread = self.clone("thread-m", "thread-m")
+        engine_m = Engine(main_thread, USER)
+        first = self.work(engine_m, "session-m", label="m0")[0]
+        self.sync(engine_m, "session-m", push=True)
+        self.merge_to_main(main_thread, "thread-m")
+        thread_a = self.clone("thread-a", "thread-a")
+        engine_a = Engine(thread_a, USER)
+        late = self.work(engine_a, "session-a", label="a")[0]
+        self.assertEqual(late["epoch"], first["epoch"])  # a run in main's first visit (E1)
+        self.sync(engine_a, "session-a")
+        self.work(engine_m, "session-m", pairs=4, label="m1")  # promotes: E2 one rung up
+        engine_m.set_enabled("session-m", True)
+        for index in range(5):  # five perfect scores demote back to the first rung: E3
+            run = engine_m.prepare("session-m", "codex", "executor", "low", MODELS, list(range(7)))
+            engine_m.assess(run["run_id"], 5, run["model_id"], run["effort"], "m2-%d" % index, verified=True)
+        track = engine_m.status("session-m")["tracks"][0]
+        self.assertEqual(track["step"], first["step"])
+        self.assertNotEqual(track["epoch"], first["epoch"])
+        self.sync(engine_m, "session-m", push=True)
+        self.merge_to_main(main_thread, "thread-m")
+        report = self.sync(engine_a, "session-a", push=True)["reconcile"]
+        self.assertEqual((report["replayed"], report["reanchored"], report["dropped"], report["dropped_rows"]),
+                         (0, 0, 1, {"mismatched_launch": 1}))
+        merged = rows_of(self.ledger_text(thread_a))
+        self.assertNotIn(late["run_id"], [json.loads(row["data"]).get("run_id") for row in merged
+                                          if row["event_type"] == "launch"])
+        self.assertEqual(engine_a.status("session-a")["tracks"][0]["eligible_count"], 0)
+
     # ---------------------------------------------------------------- older readers
 
     def old_reader(self):
