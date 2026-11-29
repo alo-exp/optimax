@@ -206,20 +206,64 @@ class ActivationControllerTests(unittest.TestCase):
 
     # --- idempotence -------------------------------------------------------
 
-    def test_idempotent_on_with_other_source_adds_no_row_and_reports_existing(self):
-        self.ok("on")
+    def test_auto_source_refused_when_session_already_has_any_state(self):
         activation.write_default(self.root, "project", "alice", True)
-        before = self.ledger_bytes()
-        result = self.ok("on", "--source", "auto:project")
-        self.assertEqual(self.ledger_bytes(), before)
-        self.assertEqual(result["source"], "explicit")
-        self.assertEqual(result["session_state"], "on")
+        for first in ("on", "off"):
+            with self.subTest(first=first):
+                self.ok(first)
+                before = self.ledger_bytes()
+                result = self.run_cli("on", "--source", "auto:project")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("session", result.stderr)
+                self.assertEqual(self.ledger_bytes(), before)
+                self.assertEqual(self.ok("status")["session_state"], first)
+                self.ledger().unlink()
+
+    def test_auto_source_allowed_for_session_without_events_even_if_other_session_has_state(self):
+        activation.write_default(self.root, "project", "alice", True)
+        self.ok("off", session="other")
+        self.assertEqual(self.ok("on", "--source", "auto:project")["source"], "auto:project")
 
     def test_idempotent_on_still_writes_requested_scope_default(self):
         self.ok("on")
         result = self.ok("on", "--scope", "project")
         self.assertEqual(result["activation_default"]["default"], "on")
         self.assertTrue(self.project_prefs.exists())
+
+    # --- target validation, ordering and failure reporting -------------------
+
+    def test_bad_target_fails_before_any_ledger_write(self):
+        env = dict(self.env, OPTIMAX_PREFS_PATH="relative/prefs.json")
+        result = self.run_cli("on", "--scope", "user", env=env)
+        self.assertEqual(result.returncode, 1)
+        self.assertIsNone(self.ledger_bytes())
+        self.assertFalse((self.root / "model-perf").exists())
+        elsewhere = Path(self.temp.name) / "elsewhere"
+        elsewhere.mkdir()
+        os.symlink(elsewhere, self.root / ".optimax")
+        for command in ("on", "off"):
+            result = self.run_cli(command, "--scope", "project")
+            self.assertEqual(result.returncode, 1)
+            self.assertIsNone(self.ledger_bytes())
+        self.assertEqual(list(elsewhere.iterdir()), [])
+
+    def test_default_write_failure_after_commit_is_reported_not_fatal(self):
+        engine = Engine(self.root, "alice")
+        with patch.object(activation, "write_default", side_effect=OSError("disk gone\nsecond line")):
+            result = engine.set_enabled("s1", True, scope="project")
+        self.assertTrue(result["enabled"])
+        self.assertIn("disk gone", result["activation_default_error"])
+        self.assertNotIn("\n", result["activation_default_error"])
+        self.assertNotIn("activation_default", result)
+        self.assertEqual(engine.status("s1")["session_state"], "on")
+
+    def test_gitignore_warning_reaches_response(self):
+        directory = self.root / ".optimax"
+        directory.mkdir()
+        os.symlink(Path(self.temp.name) / "x", directory / ".gitignore")
+        result = self.ok("on", "--scope", "project")
+        self.assertIn("gitignore_warning", result)
+        self.assertEqual(result["activation_default"]["default"], "on")
 
     # --- session_state / source / activation ------------------------------
 
@@ -296,11 +340,11 @@ class ActivationControllerTests(unittest.TestCase):
         self.ok("on", "--scope", "project")
         self.ok("off")
         activation.write_default(self.root, "project", "alice", True)
-        self.ok("on", "--source", "auto:project")
+        self.ok("on", "--source", "auto:project", session="s2")
         self.assertEqual(self.session_rows()[-1]["source"], "auto:project")
         # v0.2.0 predates the -I import fix, so it is run without isolated mode.
         result = subprocess.run([sys.executable, str(old / "performance.py"), "--root", str(self.root),
-                                 "--user", "alice", "--session", "s1", "status"],
+                                 "--user", "alice", "--session", "s2", "status"],
                                 text=True, capture_output=True, env=self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(json.loads(result.stdout)["enabled"])

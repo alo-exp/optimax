@@ -4,14 +4,17 @@ A preference file holds only consent metadata (who set a default, on or off, at 
 scope, under which activation policy version). It never holds scores, transitions or
 session state and is not a learning store. Defaults are written only by
 `performance.py on|off --scope project|user`; the `hook` command never writes anything,
-never reads the ledger (it may check that a ledger file exists) and never enables a
+never reads the ledger (it only checks that the `model-perf/` directory exists) and never enables a
 session: it only emits fixed-template context that tells the model to run the normal
 explicit `on` flow. Standard library only; this module imports no sibling scripts.
 
 Precedence of defaults (an explicit session on/off, checked by the model through
 `performance.py status`, outranks all of these): kill switch (`OPTIMAX_AUTOACTIVATE=0`)
 > project preference > `OPTIMAX_DEFAULT` > user preference > unset. The first layer
-that is set wins. A team file only ever yields `suggest: true`.
+that is set wins, except that a project preference that exists but is invalid (corrupt, foreign,
+older policy, user mismatch) blocks the layers below it. Project records are bound to their
+checkout by `root`, and preference files must be owned by the current uid. A team file only
+ever yields `suggest: true`.
 """
 from datetime import datetime, timezone
 import json
@@ -33,6 +36,7 @@ _SESSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _SET_AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)")
 _SAFE_PATH = re.compile(r'[^\x00-\x1f\x7f"`$]{1,300}')
 _RECORD_KEYS = frozenset(("schema", "user_id", "default", "scope", "policy_version", "set_at", "set_by"))
+_PROJECT_KEYS = _RECORD_KEYS | {"root"}
 _SCOPES = ("project", "user")
 _SOURCES = {"project": "auto:project", "env": "auto:env", "user": "auto:user"}
 _MATCHERS = ("startup", "clear", "resume", "compact")
@@ -47,8 +51,12 @@ def _safe_id(value):
     return isinstance(value, str) and _SAFE_ID.fullmatch(value) is not None
 
 
-def _read_small(path, limit):
-    """Return (status, bytes): status is "ok", "missing" or "bad". Never blocks on a FIFO."""
+def _read_small(path, limit, owned=False):
+    """Return (status, bytes): status is "ok", "missing", "bad" or (owned only) "foreign".
+
+    Never blocks on a FIFO. With `owned`, a file owned by another POSIX user is "foreign";
+    the check is skipped where `os.getuid` does not exist.
+    """
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0) | getattr(os, "O_CLOEXEC", 0)
     try:
         descriptor = os.open(path, flags)
@@ -57,8 +65,12 @@ def _read_small(path, limit):
     except (OSError, ValueError):
         return "bad", b""
     try:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
             return "bad", b""
+        getuid = getattr(os, "getuid", None)
+        if owned and callable(getuid) and info.st_uid != getuid():
+            return "foreign", b""
         chunks, total = [], 0
         while total <= limit:
             chunk = os.read(descriptor, limit + 1 - total)
@@ -75,9 +87,9 @@ def _read_small(path, limit):
         os.close(descriptor)
 
 
-def _read_json(path, limit=_PREF_LIMIT):
-    """Return (status, value): "ok", "missing" or "bad"."""
-    status, payload = _read_small(path, limit)
+def _read_json(path, limit=_PREF_LIMIT, owned=False):
+    """Return (status, value): "ok", "missing", "bad" or "foreign"."""
+    status, payload = _read_small(path, limit, owned)
     if status != "ok":
         return status, None
     try:
@@ -209,8 +221,8 @@ def _user_path(env, home):
     return base / ".optimax" / USER_PREFS, None
 
 
-def _check_record(data, scope):
-    """Return (record|None, reason|None)."""
+def _check_record(data, scope, root):
+    """Return (record|None, reason|None). Project records must name the current primary root."""
     if not isinstance(data, dict):
         return None, "corrupt_pref"
     schema = data.get("schema")
@@ -221,28 +233,41 @@ def _check_record(data, scope):
         return None, "corrupt_pref"
     if policy != ACTIVATION_POLICY_VERSION:
         return None, "reconfirm_required"
-    if set(data) != _RECORD_KEYS:
+    if set(data) != (_PROJECT_KEYS if scope == "project" else _RECORD_KEYS):
         return None, "corrupt_pref"
     if not _safe_id(data["user_id"]):
         return None, "unsafe_user_id"
     if (not isinstance(data["default"], str) or data["default"] not in ("on", "off")
             or data["scope"] != scope or data["set_by"] != "explicit" or not _valid_set_at(data["set_at"])):
         return None, "corrupt_pref"
+    if scope == "project":
+        if not isinstance(data["root"], str):
+            return None, "corrupt_pref"
+        if data["root"] != str(root):
+            return None, "foreign_pref"
     return data, None
 
 
-def _load_layer(path, scope, env_user, reasons):
-    """Evaluate one preference layer; `default` is None when the layer is unset or ignored."""
-    layer = dict(default=None, user_id=None, set_at=None, reconfirm=False)
+def _load_layer(path, scope, env_user, reasons, root=None):
+    """Evaluate one preference layer.
+
+    `default` is None when the layer is unset or invalid; `invalid` marks a layer whose
+    file exists but cannot be trusted (it blocks the layers below it).
+    """
+    layer = dict(default=None, user_id=None, set_at=None, reconfirm=False, invalid=False)
     if path is None:
         return layer
-    status, data = _read_json(path)
+    status, data = _read_json(path, owned=True)
     if status == "missing":
         return layer
+    layer["invalid"] = True
     if status == "bad":
         reasons.append("corrupt_pref")
         return layer
-    record, reason = _check_record(data, scope)
+    if status == "foreign":
+        reasons.append("foreign_pref")
+        return layer
+    record, reason = _check_record(data, scope, root)
     if reason:
         reasons.append(reason)
         layer["reconfirm"] = reason == "reconfirm_required"
@@ -250,6 +275,7 @@ def _load_layer(path, scope, env_user, reasons):
     if env_user is not None and record["user_id"] != env_user:
         reasons.append("user_mismatch")
         return layer
+    layer["invalid"] = False
     layer.update(default=record["default"], user_id=record["user_id"], set_at=record["set_at"])
     return layer
 
@@ -289,7 +315,7 @@ def resolve(root, env=None, home=None):
         reasons.append("unsafe_user_id")
         env_user = None
 
-    project = _load_layer(project_dir / PROJECT_PREFS, "project", env_user, reasons)
+    project = _load_layer(project_dir / PROJECT_PREFS, "project", env_user, reasons, root=project_dir.parent)
     user_path, path_reason = _user_path(env, home)
     if path_reason:
         reasons.append(path_reason)
@@ -302,14 +328,16 @@ def resolve(root, env=None, home=None):
     elif raw:
         reasons.append("invalid_env_default")
 
-    default, source, set_at = "unset", None, None
-    if not kill:
+    # The identity belongs to the winning layer only; an invalid project layer blocks the layers below.
+    default, source, set_at, user_id = "unset", None, None, env_user
+    if not kill and not project["invalid"]:
         if project["default"]:
-            default, source, set_at = project["default"], _SOURCES["project"], project["set_at"]
+            default, source, set_at, user_id = (project["default"], _SOURCES["project"], project["set_at"],
+                                                project["user_id"])
         elif env_default:
             default, source = env_default, _SOURCES["env"]
         elif user["default"]:
-            default, source, set_at = user["default"], _SOURCES["user"], user["set_at"]
+            default, source, set_at, user_id = user["default"], _SOURCES["user"], user["set_at"], user["user_id"]
 
     scopes = [name for name, layer in (("project", project), ("user", user)) if layer["reconfirm"]]
     unique = []
@@ -317,7 +345,7 @@ def resolve(root, env=None, home=None):
         if reason not in unique:
             unique.append(reason)
     return dict(default=default, source=source,
-                user_id=env_user or project["user_id"] or user["user_id"],
+                user_id=user_id,
                 policy_version=ACTIVATION_POLICY_VERSION,
                 suggest=_team_suggest(project_dir, unique), reasons=unique,
                 set_at=set_at, reconfirm_scopes=scopes)
@@ -356,25 +384,42 @@ def _atomic_write(path, text, mode=None):
 
 
 def _ensure_gitignore(directory):
+    """Make `.optimax/.gitignore` ignore the preference files; return a warning string or None."""
     path = directory / ".gitignore"
     if os.path.islink(path):
-        return
+        return "could not update .optimax/.gitignore (symlink); add activation*.json to it manually"
     status, payload = _read_small(path, 65536)
     if status == "bad":
-        return
+        return "could not update .optimax/.gitignore (not a small regular file); add activation*.json to it manually"
     try:
         existing = payload.decode("utf-8")
     except UnicodeError:
-        return
+        return "could not update .optimax/.gitignore (not UTF-8); add activation*.json to it manually"
     if any(line.strip() == GITIGNORE_LINE for line in existing.splitlines()):
-        return
+        return None
+    mode = 0o644
+    if status == "ok":
+        try:
+            mode = stat.S_IMODE(os.stat(path).st_mode)
+        except OSError:
+            pass
     separator = "" if not existing or existing.endswith("\n") else "\n"
-    _atomic_write(path, existing + separator + GITIGNORE_LINE + "\n", mode=0o644)
+    _atomic_write(path, existing + separator + GITIGNORE_LINE + "\n", mode=mode)
+    return None
+
+
+def _project_target(root):
+    directory = _project_dir(root)
+    if os.path.islink(directory):
+        raise ValueError(".optimax must not be a symbolic link")
+    if os.path.lexists(directory) and not directory.is_dir():
+        raise ValueError(".optimax exists and is not a directory")
+    return directory / PROJECT_PREFS
 
 
 def _target(root, scope, env, home):
     if scope == "project":
-        return _project_dir(root) / PROJECT_PREFS
+        return _project_target(root)
     path, reason = _user_path(env, home)
     if path is None:
         raise ValueError("OPTIMAX_PREFS_PATH must be an absolute path" if reason
@@ -382,11 +427,31 @@ def _target(root, scope, env, home):
     return path
 
 
+def check_target(root, scope, env=None, home=None):
+    """Validate, without writing anything, that a standing default can be saved for `scope`.
+
+    Returns the preference file path or raises ValueError. `performance.py on|off --scope`
+    calls this before touching the ledger so a bad target fails with no state change.
+    """
+    env = os.environ if env is None else env
+    _check_scope(scope)
+    if scope == "project" and not primary_root(root).is_dir():
+        raise ValueError("root must be an existing project directory")
+    path = _target(root, scope, env, home)
+    if path.is_dir():
+        raise ValueError("preference path is a directory")
+    if path.parent.exists() and not path.parent.is_dir():
+        raise ValueError("preference path parent is not a directory")
+    return path
+
+
 def write_default(root, scope, user_id, enabled, env=None, home=None, now=None):
     """Atomically write a standing default and return the record.
 
-    Project scope writes under the primary checkout (`.optimax/activation.local.json`)
-    and keeps `.optimax/.gitignore` ignoring `activation*.json`.
+    Project scope writes under the primary checkout (`.optimax/activation.local.json`,
+    bound to that checkout by a `root` field) and keeps `.optimax/.gitignore` ignoring
+    `activation*.json`; when that cannot be ensured the returned dict also carries
+    `gitignore_warning`.
     """
     env = os.environ if env is None else env
     _check_scope(scope)
@@ -394,15 +459,17 @@ def write_default(root, scope, user_id, enabled, env=None, home=None, now=None):
         raise ValueError("user must be an explicit safe user ID (letters, digits, _, ., -)")
     if not isinstance(enabled, bool):
         raise ValueError("enabled must be a boolean")
-    if scope == "project" and not primary_root(root).is_dir():
-        raise ValueError("root must be an existing project directory")
-    path = _target(root, scope, env, home)
+    path = check_target(root, scope, env, home)
     record = {"schema": 1, "user_id": user_id, "default": "on" if enabled else "off", "scope": scope,
               "policy_version": ACTIVATION_POLICY_VERSION, "set_at": _timestamp(now), "set_by": "explicit"}
+    warning = None
     if scope == "project":
+        record["root"] = str(primary_root(root))
         path.parent.mkdir(parents=True, exist_ok=True)
-        _ensure_gitignore(path.parent)
+        warning = _ensure_gitignore(path.parent)
     _atomic_write(path, json.dumps(record, indent=2, sort_keys=True) + "\n", mode=0o600)
+    if warning:
+        record = dict(record, gitignore_warning=warning)
     return record
 
 
@@ -448,23 +515,31 @@ def _hook_text(data, env, home):
     scripts = _display(Path(__file__).resolve().parent / "performance.py", "<skill scripts dir>/performance.py")
     status = 'python3 -I "{}" --root "{}" --user {} --session {} status'.format(
         scripts, _display(root, "<project-root>"), user or "<user>", session)
-    ledger = bool(user) and os.path.isfile(os.path.join(str(root), "model-perf", user + "-model-perf.csv"))
+    # Existence check only: the directory is never listed, scanned or read.
+    ledger = os.path.isdir(os.path.join(str(root), "model-perf"))
     default_on = state["default"] == "on"
     lead = "" if user else ("First establish the actual stable user id per Optimax policy (do not guess it or "
-                            "scan model-perf/) and use it for --user. ")
+                            "scan model-perf/) and use it for --user in place of <user>. ")
     parts = []
     if startup:
         if default_on:
             origin = state["source"] + (", set " + state["set_at"][:10] if state["set_at"] else "")
+            if state["source"] == _SOURCES["env"]:
+                stop = ("The user can stop the default by unsetting OPTIMAX_DEFAULT, setting OPTIMAX_AUTOACTIVATE=0, "
+                        "or running `off --scope project` (a project off overrides the env default).")
+            else:
+                stop = "The user can stop the default with `off --scope project` or `off --scope user`."
             parts.append(
                 "Optimax: a standing default is ON ({}). It is saved user consent, not an active session. {}"
                 "Load the Optimax skill instructions first (Claude: the `optimax:optimax` skill; Codex: `$optimax`). "
                 "Check the session with `{}`. If session_state is unset, run the explicit activation flow: do the fresh "
                 "instruction audit and Orchestrator recommendation, tell the user this activation comes from the {} "
-                "default, then run that same command with `status` replaced by `on --source {}`. If session_state "
-                "is off, do nothing. The user can stop the default with `off --scope project` or `off --scope user`."
-                .format(origin, lead, status, state["source"], state["source"]))
-        if state["reconfirm_scopes"]:
+                "default, then run that same command with `status` replaced by `on --source {} --platform "
+                "<claude|codex>`, using your actual host for --platform and your usual --complexity and "
+                "--instruction-context as for an explicit `on`. If session_state is off, do nothing. {}"
+                .format(origin, lead, status, state["source"], state["source"], stop))
+        elif (state["reconfirm_scopes"] and state["default"] == "unset"
+              and "kill_switch" not in state["reasons"]):
             parts.append(
                 "Optimax: a saved default is from an older activation policy and no longer applies. Do not activate "
                 "Optimax. To use a standing default the user must run {} again.".format(

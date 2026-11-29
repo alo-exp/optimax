@@ -865,6 +865,8 @@ class Engine:
             raise ValueError("source is only valid for on")
         if scope is not None and scope not in SCOPES:
             raise ValueError("scope must be project or user")
+        if scope is not None:
+            activation.check_target(self.root, scope)  # fail before any ledger write
         if source != "explicit":
             self._require_backed_source(source)
         if native_context is not None and (not enabled or platform is None):
@@ -880,6 +882,9 @@ class Engine:
         with self._locked() as root_fd:
             rows = self._load(root_fd)
             state = self._state(rows)
+            if source != "explicit" and session in state["sessions"]:
+                raise ValueError("session %s already has an explicit state; an auto:* activation is refused "
+                                 "(check session_state with status)" % session)
             if state["sessions"].get(session, {}).get("enabled") != enabled:
                 self._initialize(rows)
                 self._append(rows, "session", dict(session=session, enabled=enabled, generation=uuid.uuid4().hex,
@@ -892,7 +897,14 @@ class Engine:
                 result["instruction_audit"] = instruction_audit
             self._confirm_mutation_namespace(root_fd)
         if scope is not None:
-            result["activation_default"] = activation.write_default(self.root, scope, self.user, enabled)
+            try:
+                saved = activation.write_default(self.root, scope, self.user, enabled)
+            except (OSError, ValueError) as error:
+                result["activation_default_error"] = " ".join(str(error).splitlines())[:300]
+            else:
+                result["activation_default"] = saved
+                if "gitignore_warning" in saved:
+                    result["gitignore_warning"] = saved["gitignore_warning"]
             result["activation"] = activation.resolve(self.root)
         return result
 

@@ -22,7 +22,7 @@ Use [native-mode integration](native-modes.md) for direct, Codex native, and Cla
 
 The target families are Haiku 5.5, Sonnet 5.5, and Opus 5.5, or their latest available successors within the same family. Resolve actual API/provider identifiers from the runtime; do not construct IDs from marketing names. Examples documented for Anthropic include `claude-opus-5-5`; gateways and cloud providers can use deployment identifiers instead.
 
-Activation hook: Claude Code auto-discovers the plugin's `hooks/hooks.json` and expands `${CLAUDE_PLUGIN_ROOT}` in its command. It registers one read-only `SessionStart` hook (matcher `startup|resume|clear|compact`) that injects fixed context when a standing default applies, and re-injects the execution contract on resume and compaction. It is not an enforcement hook. Verify live firing, context delivery and `python3` availability on your client before relying on it; this document does not record that verification.
+Activation hook: Claude Code auto-discovers the plugin's `hooks/hooks.json` and expands `${CLAUDE_PLUGIN_ROOT}` in its command. It registers one read-only `SessionStart` hook (matcher `startup|resume|clear|compact`) that injects fixed context when a standing default applies, and, on resume and compaction when a default is on or the project has a `model-perf/` directory, emits a reminder to re-apply the execution contract. It is not an enforcement hook. Verify live firing, context delivery and `python3` availability on your client before relying on it; this document does not record that verification.
 
 Claude Code supports helper `model` and `effort` fields, with explicit per-invocation effort on supported clients. Prefer a non-fork helper with both settings specified. The official documentation states that per-invocation effort requires Claude Code v2.1.292 or later, and Haiku 5.5 requires v2.1.293 or later. These are dated compatibility checks, not an instruction to update the user's client.
 
@@ -48,10 +48,10 @@ For example, a Medium-context Codex consultation starts at Sol XHigh; High requi
 
 ChatGPT Ultra's proactive delegation and local Codex delegation are different surfaces: local Codex delegates when explicitly requested or directed by project or skill instructions. Do not infer feature activation, stage ownership, or dispatch route from the subscription name.
 
-Activation hook: Codex supports hooks, including `SessionStart` and plugin-bundled `hooks/hooks.json`, per [Codex hooks](https://learn.chatgpt.com/docs/hooks). This release has not verified Codex plugin hook execution, so do not assume a standing default auto-applies in Codex. Fallback: the user may add this line to their own `AGENTS.md`; Optimax never writes it automatically:
+Activation hook: Codex supports hooks, including `SessionStart` and plugin-bundled `hooks/hooks.json`, per [Codex hooks](https://learn.chatgpt.com/docs/hooks). Codex requires you to review and trust plugin hooks before they run, and it provides `CLAUDE_PLUGIN_ROOT` for compatibility with Claude plugin hooks, so the same `hooks/hooks.json` is expected to load; Codex execution is not live-verified in this release, so do not assume a standing default auto-applies in Codex. Fallback: the user may add this line to their own `AGENTS.md`; Optimax never writes it automatically:
 
 ```text
-At session start, run `python3 /path/to/optimax/scripts/activation.py resolve --root <project root>`; if `default` is `on`, follow the explicit `$optimax on --source <resolved source>` flow (instruction audit, recommendation, disclose the source); otherwise do nothing.
+At session start, run `python3 /path/to/optimax/scripts/activation.py resolve --root <project root>`; if `default` is `on`, run the controller `status` and, only if it shows session_state unset, follow the explicit `$optimax on --source <resolved source> --platform codex` flow (instruction audit, recommendation, disclose the source); otherwise do nothing.
 ```
 
 Official source: [Codex subagents and model/reasoning selection](https://developers.openai.com/codex/multi-agent/).
