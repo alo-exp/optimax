@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build reproducible, allowlisted Optimax release archives."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -54,6 +55,22 @@ def validate_staged_archive(path, expected):
                 raise ValueError(f'invalid staged archive payload: {member.filename}')
 
 
+def _identity(path):
+    try:
+        metadata = path.lstat()
+    except FileNotFoundError:
+        return None
+    return metadata.st_dev, metadata.st_ino
+
+
+def _fingerprint(path):
+    """Identity plus content digest; identity alone is unsafe because inodes are reused."""
+    identity = _identity(path)
+    if identity is None:
+        return None
+    return identity, hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def build(output):
     output = Path(output).absolute()
     if output.is_symlink():
@@ -102,31 +119,25 @@ def build(output):
                 backup = staging / (destination.name + '.previous')
                 shutil.copy2(destination, backup)
                 backups[destination] = backup
-        def identity(path):
-            try:
-                metadata = path.lstat()
-            except FileNotFoundError:
-                return None
-            return metadata.st_dev, metadata.st_ino
-
-        originals = {destination: identity(destination) for destination in destinations}
+        originals = {destination: _fingerprint(destination) for destination in destinations}
+        staged_fingerprints = {destination: _fingerprint(staging / destination.name) for destination in destinations}
         attempts = []
         # Keep recovery files even if rollback itself is interrupted.
         retain_recovery = True
         try:
             for destination in destinations:
                 staged = staging / destination.name
-                attempts.append((destination, identity(staged)))
+                attempts.append((destination, staged_fingerprints[destination]))
                 os.replace(staged, destination)
         except BaseException as promotion_error:
             # Promotion is atomic; recover if a wrapper raises after the rename.
             rollback_errors = []
-            for destination, staged_identity in reversed(attempts):
+            for destination, staged_fingerprint in reversed(attempts):
                 try:
-                    current = identity(destination)
+                    current = _fingerprint(destination)
                     if current == originals[destination]:
                         continue
-                    if current != staged_identity:
+                    if current != staged_fingerprint:
                         raise OSError(f'unexpected replacement at {destination}')
                     if destination in backups:
                         os.replace(backups[destination], destination)
