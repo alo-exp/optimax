@@ -1,5 +1,24 @@
 # Native Claude acceptance
 
+## Live v0.3.0 SessionStart hook acceptance, 2026-11-29
+
+On 29 November 2026, Claude Code `2.1.332` (Linux, Python 3.13.18, print mode) loaded the v0.3.0 plugin archive (SHA-256 `3ce060620c88c09a865223ebf4bc0f85dc27ab312b0ad617229679b4acc31ced`, 22 files, all byte-identical to candidate source commit `4510d2bc1908eb22b19c20102f51e1064dd794e3`) through session-only `--plugin-dir <zip>`; native init reported `optimax@inline` version `0.3.0`. The documentation edits recording this run follow that commit. All model work used `--model haiku` (`claude-haiku-5-5`); effort was not requested or verified. The harness was a scratch directory outside the repository, with a fresh `git init` temp project per case, user preferences redirected by `OPTIMAX_PREFS_PATH`, and no real `~/.claude` settings or `~/.optimax` changes (`~/.optimax` remained absent). Hook execution was observed with `--output-format stream-json --verbose --include-hook-events`, which reports each `SessionStart:<matcher>` event, its exit code and its exact stdout; model receipt was checked separately by asking the model to quote the context, using the session id (preset with `--session-id` where useful) as the nonce.
+
+| Case | Requested | Observed |
+| --- | --- | --- |
+| 1 No default | Startup with nothing set | Hook exit 0, empty output; model reported no hook context. An earlier probe that did not exclude memory notes quoted an unrelated user memory entry and is discarded |
+| 2 Project default | `performance.py on --scope project` (user `acceptance-user`), then a new session | Startup context `Optimax: a standing default is ON (auto:project, set 2026-11-29). It is saved user consent, not an active session.` with the reported session id; the model quoted it back. In a second run (`19eac54a-3435-47ef-9de1-6ae8e13659a8`) the model loaded `optimax:optimax`, ran `status`, then `on --source auto:project`; independent `status --session` returned `session_state: on`, `source: auto:project`, and the ledger holds one session row for that id with that source. The model's own instruction audit was partial because three non-`python3` Bash calls were rejected by the permission layer |
+| 3 Persisted off | `off --scope project` | Hook output empty; no activation instruction |
+| 4 Kill switch | Default on, `OPTIMAX_AUTOACTIVATE=0` | `resolve` reason `kill_switch`; hook output empty |
+| 5 Policy mismatch | Preference edited to `activation-v0` | `resolve` reason `reconfirm_required`; hook emitted only the reconfirm line and `Do not activate Optimax`. Two direct quote probes answered NONE before a third probe quoted it verbatim, so Haiku did not reliably surface a one-line notice; no run activated |
+| 6 Resume | `--resume 19eac54a-...` | `SessionStart:resume` fired; text restated the enabled-session execution contract and ended `This is a reminder, not enforcement.`; the model quoted it |
+| 7 Environment default | No preference files, `OPTIMAX_DEFAULT=on`, `OPTIMAX_USER=acceptance-user` | Context named `auto:env`; the model quoted it. The closing line suggests `off --scope project|user`, which does not stop an environment default |
+| 8 Compact and clear | `/compact` and `/clear` as print-mode prompts on the resumed session | `SessionStart:compact` fired with the compact-style text; `SessionStart:clear` fired for a new session id with startup-style `auto:project` context naming that id. Hook emission was observed; the model's later handling was not probed |
+
+Unit tests on the candidate commit: `python3 -B -m unittest discover -s tests`, 410 passed. Thirteen `claude` runs were used.
+
+Limits: print mode only, not the interactive TUI; no cloud Claude Projects or account-synced hook firing; no marketplace or main-profile installation; no Windows; no Codex; no Advisor or Executor dispatch in this run; one Haiku run per case, so no model-compliance rate; issue #2 is mitigated by re-injected reminder text, not prevented or enforced; the hook path is a per-session temporary extraction of the archive. Earlier sections below keep their original dates and scope.
+
 ## Live v0.2.0 acceptance, 2026-11-15
 
 On 15 November 2026 (Australia/Sydney), Claude Code `2.1.283` loaded the exact v0.2.0 archive through session-only `--plugin-dir` and discovered `optimax:optimax` and `optimax:review-ladder`. The archive SHA-256 was `754dffe1f8aee86a1bb186309ff10c92acd961cb4d0ac34d593bde4e07e03977`. The coordinated source candidate was released commit `4a39c1e2740a9459f0c9777a5194f4da5cc797c3`; this Claude workstream verified archive identity and native discovery, rather than independently proving archive-to-source or marketplace publication mapping. Live results apply to that runtime, not the later documentation-only reporting commit.
@@ -50,7 +69,7 @@ Historical scheduling note, dated 2026-11-07: the earlier acceptance record repo
 3. Use a disposable project and a test user identity for fixtures. Preserve the person's real project ledger, Orchestrator selection, native settings, existing plugin configuration and useful work.
 4. Run the committed Python suite and website checks only if source/dependencies changed or prior evidence is no longer applicable. Use static Claude manifest and path checks to establish package integrity; they do not establish native execution.
 5. Reconcile the accepted candidate, existing evidence, actual assignments and their host-returned IDs, useful running work, dependencies and verified free capacity. State remaining deliverables and execution owners before dispatch.
-6. Inspect the installed client's actual Agent schema, model/effort controls and known precedence. Use local help and non-secret configuration first; consult current official host documentation if needed. Do not infer Claude host limitations from this package's lack of hooks.
+6. Inspect the installed client's actual Agent schema, model/effort controls and known precedence. Use local help and non-secret configuration first; consult current official host documentation if needed. Do not infer Claude host limitations from this package's lack of hooks at that 0.2.0 stage (v0.3.0 later added a read-only SessionStart hook; see the v0.3.0 section above).
 
 ## Automated qualification and limits
 
@@ -58,7 +77,7 @@ Qualification recorded on 2026-11-09 against source commit `7a1eaa977b3cf120c084
 
 The adapter's missing-effective-evidence, known-conflicting-override and role-fence tests explicitly exercise both `claude-agent` and `codex-spawn`. The execution contract and readiness/history helper are shared and have no host-specific ownership branch. Most selected controller receipt/mode fixtures use Codex defaults; their passes qualify shared controller logic, not Claude host behavior. Two additional disposable Claude-parameterized controller qualification tests passed: on/status/off and generation exclusion; strict receipt learning and Advisor/Executor separation. These used only temporary fixture storage, with `direct` and `claude-ultracode` mode labels and synthetic fixture identities; they called no helper or provider and created no real assessment.
 
-Static inspection confirmed that Claude uses the same `skills/optimax/SKILL.md` boundary and that this package contains no installed hooks. A supplied snapshot or `host_returned: true` remains a host claim; the helper does not authenticate an actual launch or intercept arbitrary tools.
+Static inspection confirmed that Claude uses the same `skills/optimax/SKILL.md` boundary and that this 0.2.0 package contained no installed hooks (the 0.3.0 package adds a read-only SessionStart hook, recorded above). A supplied snapshot or `host_returned: true` remains a host claim; the helper does not authenticate an actual launch or intercept arbitrary tools.
 
 **Native Claude direct Agent and Ultracode acceptance: NOT RUN in this qualification.** Native installation/discovery, actual Executor dispatch, effective model/effort receipts, useful native parallelism and delivered behavior remain to be observed in the authorized window. Preserve earlier evidence with its original date and scope; do not relabel it as evidence for a later candidate.
 
