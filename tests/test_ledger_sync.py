@@ -22,6 +22,8 @@ CLAUDE_MODELS = {"haiku": "haiku-v1", "sonnet": "sonnet-v1", "opus": "opus-v1"}
 USER = "actual-user"
 LEDGER = "model-perf/%s-model-perf.csv" % USER
 OLD_READER_COMMIT = "bf4df04"
+TEAM = ".optimax/team.json"
+TEAM_SYNC_ON = '{"schema": 1, "sync": "on"}\n'
 REPOSITORY = Path(__file__).resolve().parents[1]
 
 
@@ -50,7 +52,6 @@ class LedgerSyncTests(unittest.TestCase):
             "GIT_AUTHOR_NAME": "Optimax Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
             "GIT_COMMITTER_NAME": "Optimax Test", "GIT_COMMITTER_EMAIL": "test@example.invalid",
             "OPTIMAX_PREFS_PATH": str(self.base / "home" / "prefs.json"),
-            "OPTIMAX_SYNC": "1",
         }
         patcher = patch.dict(os.environ, self.environment, clear=True)
         patcher.start()
@@ -62,7 +63,10 @@ class LedgerSyncTests(unittest.TestCase):
         seed = self.base / "seed"
         git(self.base, "clone", "-q", str(self.origin), str(seed))
         (seed / "README.md").write_text("project\n", encoding="utf-8")
-        git(seed, "add", "README.md")
+        # Since 0.6.0 sync is enabled per project only, by this committed team setting.
+        (seed / ".optimax").mkdir()
+        (seed / TEAM).write_text(TEAM_SYNC_ON, encoding="utf-8")
+        git(seed, "add", "README.md", TEAM)
         git(seed, "commit", "-q", "-m", "seed")
         git(seed, "push", "-q", "origin", "HEAD:refs/heads/main")
         git(self.origin, "symbolic-ref", "HEAD", "refs/heads/main")
@@ -212,56 +216,193 @@ class LedgerSyncTests(unittest.TestCase):
         self.assertEqual((detached["status"], detached["reasons"], detached["branch"]),
                          ("refused", ["detached_head"], None))
         git(path, "checkout", "-q", "-b", "thread-r", start)
-        for env, reason in (({"OPTIMAX_SYNC": ""}, "sync_disabled"), ({"OPTIMAX_SYNC": "0"}, "sync_off"),
-                            ({"OPTIMAX_AUTOACTIVATE": "0"}, "kill_switch")):
-            with self.subTest(reason=reason), patch.dict(os.environ, env):
+        for env, team, reasons in (({}, '{"schema":1,"sync":"off"}', ["sync_disabled", "team_sync_off"]),
+                                   ({"OPTIMAX_SYNC": "1"}, None, ["sync_disabled", "team_modified",
+                                                                  "team_sync_required"]),
+                                   ({"OPTIMAX_SYNC": "0"}, TEAM_SYNC_ON, ["sync_off"]),
+                                   ({"OPTIMAX_AUTOACTIVATE": "0"}, TEAM_SYNC_ON, ["kill_switch"])):
+            with self.subTest(reasons=reasons), patch.dict(os.environ, env):
+                (path / TEAM).write_text(team or TEAM_SYNC_ON + " ", encoding="utf-8")
                 result = self.sync(engine, "session-r", push=True)
                 self.assertEqual((result["status"], result["reasons"], result["committed"], result["pushed"]),
-                                 ("disabled", [reason], False, False))
-                self.assertEqual(engine.reconcile("session-r")["reasons"], [reason])
+                                 ("disabled", reasons, False, False))
+                self.assertEqual(engine.reconcile("session-r")["reasons"], reasons)
+        (path / TEAM).write_text(TEAM_SYNC_ON, encoding="utf-8")
         for ref in ("main", "master", "trunk", "release/2.0", "team/feature", "thread-r"):
             self.assertEqual(git(path, "rev-parse", ref).stdout.strip(), start)
         self.assertEqual(git(path, "status", "--porcelain").stdout, "?? model-perf/\n")
         # The branch is enabled once the kill switches are clear.
         self.assertEqual(self.sync(engine, "session-r")["status"], "committed")
 
-    def test_consent_file_enables_sync_and_kill_switch_still_wins(self):
+    def gate(self, path, **env):
+        with patch.dict(os.environ, env):
+            return performance.sync_gate(path)
+
+    def commit_team(self, path, text=TEAM_SYNC_ON, message="team"):
+        (path / ".optimax").mkdir(exist_ok=True)
+        (path / TEAM).write_text(text, encoding="utf-8")
+        git(path, "add", TEAM)
+        git(path, "commit", "-q", "-m", message)
+
+    def test_committed_team_json_enables_sync_and_personal_controls_cannot(self):
+        path = self.clone("team", "thread-t")
+        engine = Engine(path, USER)
+        self.assertEqual(self.gate(path), (True, "team", []))
+        status = engine.status("session-t")["activation"]
+        self.assertEqual((status["sync"], status["sync_source"], status["sync_reasons"], status["team_sync"]),
+                         (True, "team", ["team"], "on"))
+        # team.json never enables activation, even with sync on.
+        self.assertEqual((status["default"], status["source"], status["suggest"]), ("unset", None, False))
+        self.assertEqual(engine.status("session-t")["session_state"], "unset")
+        self.work(engine, "session-t")
+        committed = self.sync(engine, "session-t")
+        self.assertEqual((committed["status"], committed["sync_source"]), ("committed", "team"))
+        self.assertEqual(committed["publication_notice"], performance.PUBLICATION_NOTICE)
+        self.assertEqual(git(path, "show", "--name-only", "--format=", "HEAD").stdout.split(), [LEDGER])
+        # The personal opt-out beats the team setting, and the kill switch beats both.
+        self.assertEqual(self.gate(path, OPTIMAX_SYNC="0"), (False, "sync_off", []))
+        self.assertEqual(self.gate(path, OPTIMAX_SYNC="1", OPTIMAX_AUTOACTIVATE="0"), (False, "kill_switch", []))
+        self.assertEqual(self.gate(path, OPTIMAX_SYNC="1"), (True, "team", []))
+        self.assertEqual(self.gate(path, OPTIMAX_SYNC="maybe"), (True, "team", ["invalid_env_sync"]))
+        # An explicit team off equals absent; OPTIMAX_SYNC=1 cannot override it.
+        self.commit_team(path, '{"schema": 1, "sync": "off", "suggest": "on"}\n')
+        self.assertEqual(self.gate(path), (False, "sync_disabled", ["team_sync_off"]))
+        self.assertEqual(self.gate(path, OPTIMAX_SYNC="1"),
+                         (False, "sync_disabled", ["team_sync_off", "team_sync_required"]))
+        git(path, "rm", "-q", TEAM)
+        git(path, "commit", "-q", "-m", "no team")
+        self.assertEqual(self.gate(path), (False, "sync_disabled", []))
+        self.assertEqual(self.gate(path, OPTIMAX_SYNC="1"), (False, "sync_disabled", ["team_sync_required"]))
+        self.work(engine, "session-t2", label="t2")
+        start = self.head(path)
+        with patch.dict(os.environ, {"OPTIMAX_SYNC": "1"}):
+            refused = self.sync(engine, "session-t2", push=True)
+        self.assertEqual((refused["status"], refused["reasons"]),
+                         ("disabled", ["sync_disabled", "team_sync_required"]))
+        self.assertEqual(self.head(path), start)
+
+    def test_uncommitted_modified_symlinked_or_invalid_team_json_is_refused(self):
+        path = self.clone("local", "thread-l")
+        git(path, "rm", "-q", TEAM)
+        git(path, "commit", "-q", "-m", "no team")
+        team = path / TEAM
+        # Untracked, then staged only: an index entry never counts.
+        (path / ".optimax").mkdir()
+        team.write_text(TEAM_SYNC_ON, encoding="utf-8")
+        self.assertEqual(self.gate(path), (False, "sync_disabled", ["team_not_committed"]))
+        git(path, "add", TEAM)
+        self.assertEqual(self.gate(path), (False, "sync_disabled", ["team_not_committed"]))
+        git(path, "commit", "-q", "-m", "team")
+        self.assertEqual(self.gate(path), (True, "team", []))
+        # A local edit, even a semantically equal one, is not what HEAD says.
+        team.write_text('{"sync": "on", "schema": 1}\n', encoding="utf-8")
+        self.assertEqual(self.gate(path), (False, "sync_disabled", ["team_modified"]))
+        # Committed off, locally switched on: still off.
+        self.commit_team(path, '{"schema": 1, "sync": "off"}\n')
+        team.write_text(TEAM_SYNC_ON, encoding="utf-8")
+        self.assertEqual(self.gate(path), (False, "sync_disabled", ["team_modified"]))
+        git(path, "checkout", "-q", "--", TEAM)
+        # Strict schema: unknown keys, other values or another schema have no effect.
+        for text in ('{"schema": 1, "sync": true}', '{"schema": 1, "sync": "ON"}', '{"schema": 2, "sync": "on"}',
+                     '{"schema": 1, "sync": "on", "push": "on"}', '{"schema": true, "sync": "on"}',
+                     '{"sync": "on"}', '{"schema": 1}', '["schema", 1]', 'not json'):
+            with self.subTest(text=text):
+                self.commit_team(path, text)
+                self.assertEqual(self.gate(path), (False, "sync_disabled", ["corrupt_team"]))
+                self.assertIn("corrupt_team", activation.resolve(path)["reasons"])
+        # A symlinked team.json, or a symlinked .optimax, is refused even when HEAD has the same bytes.
+        self.commit_team(path)
+        elsewhere = self.base / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "team.json").write_text(TEAM_SYNC_ON, encoding="utf-8")
+        team.unlink()
+        team.symlink_to(elsewhere / "team.json")
+        self.assertEqual(self.gate(path), (False, "sync_disabled", ["team_symlink"]))
+        team.unlink()
+        (path / ".optimax").rmdir()
+        (path / ".optimax").symlink_to(elsewhere)
+        self.assertEqual(self.gate(path), (False, "sync_disabled", ["team_symlink"]))
+        self.assertIn("team_symlink", activation.resolve(path)["reasons"])
+        # A symbolic link committed in HEAD is refused too.
+        (path / ".optimax").unlink()
+        git(path, "rm", "-q", "--cached", TEAM)
+        (path / ".optimax").mkdir()
+        os.symlink("../elsewhere-team.json", path / TEAM)
+        git(path, "add", TEAM)
+        git(path, "commit", "-q", "-m", "symlink")
+        (path / TEAM).unlink()
+        (path / TEAM).write_text(TEAM_SYNC_ON, encoding="utf-8")
+        self.assertEqual(self.gate(path), (False, "sync_disabled", ["team_symlink"]))
+        # Outside git or below the toplevel the commit cannot be verified.
+        plain = self.base / "plain"
+        (plain / ".optimax").mkdir(parents=True)
+        (plain / TEAM).write_text(TEAM_SYNC_ON, encoding="utf-8")
+        self.assertEqual(self.gate(plain), (False, "sync_disabled", ["team_unverified"]))
+
+    def test_sync_flag_is_refused_and_old_consent_files_are_ignored(self):
         path = self.clone("consent", "thread-c")
         engine = Engine(path, USER)
+        before = sorted(str(item) for item in path.rglob("*") if ".git" not in item.parts)
+        for scope in (None, "project", "user"):
+            with self.subTest(scope=scope), self.assertRaisesRegex(ValueError, "--sync was retired.*team.json"):
+                engine.set_enabled("session-c", True, scope=scope, sync=True)
+        self.assertEqual(sorted(str(item) for item in path.rglob("*") if ".git" not in item.parts), before)
+        self.assertFalse((path / ".git" / "optimax").exists())
+        output, errors = io.StringIO(), io.StringIO()
+        with patch("sys.stdout", output), patch("sys.stderr", errors):
+            code = performance.main(["--root", str(path), "--user", USER, "--session", "s", "on",
+                                     "--scope", "project", "--sync"])
+        self.assertEqual((code, output.getvalue()), (1, ""))
+        self.assertIn("team.json", errors.getvalue())
+        self.assertFalse((path / ".git" / "optimax").exists())
+        # A 0.4.0-0.5.0 consent file is ignored and reported, never deleted, never an enabler.
+        record = {"schema": 1, "user_id": USER, "sync": True, "scope": "project", "set_at": "2026-11-29T00:00:00Z",
+                  "set_by": "explicit", "root": str(path)}
+        engine.set_enabled("session-c", True, scope="project")
         consent = path / ".git" / "optimax" / "sync.local.json"
-        with patch.dict(os.environ, {"OPTIMAX_SYNC": ""}):
-            self.assertEqual(performance.sync_gate(path), (False, "sync_disabled"))
-            with self.assertRaisesRegex(ValueError, "--sync is only valid"):
-                engine.set_enabled("session-c", True, sync=True)
-            result = engine.set_enabled("session-c", True, scope="project", sync=True)
-            record = result["activation_default"]
-            # The consent record keeps the activation-v1 shape; sync consent is a separate file.
-            self.assertEqual(record["policy_version"], "activation-v1")
-            self.assertNotIn("sync", record)
-            self.assertEqual(json.loads(consent.read_text())["sync"], True)
-            self.assertEqual(result["sync_consent"]["root"], str(path))
-            self.assertTrue(result["activation"]["sync"])
-            self.assertEqual(performance.sync_gate(path), (True, "consent"))
-            self.work(engine, "session-c")
-            committed = self.sync(engine, "session-c")
-            self.assertEqual((committed["status"], committed["sync_source"]), ("committed", "consent"))
-            self.assertNotIn("optimax", git(path, "show", "--name-only", "--format=", "HEAD").stdout)
-            for env, reason in (({"OPTIMAX_SYNC": "0"}, "sync_off"), ({"OPTIMAX_AUTOACTIVATE": "0"}, "kill_switch")):
-                with patch.dict(os.environ, env):
-                    self.assertEqual(performance.sync_gate(path), (False, reason))
-            # A plain on leaves consent; off clears it; consent alone never enables sync.
-            engine.set_enabled("session-c", True, scope="project")
-            self.assertEqual(performance.sync_gate(path), (True, "consent"))
-            cleared = engine.set_enabled("session-c", False, scope="project")
-            self.assertTrue(cleared["sync_consent_cleared"])
-            self.assertFalse(consent.exists())
-            self.assertEqual(performance.sync_gate(path), (False, "sync_disabled"))
-            activation.write_sync(path, "project", USER)
-            self.assertEqual(performance.sync_gate(path), (False, "sync_disabled"))  # winning default is off
-        with patch.object(performance, "SYNC_DEFAULT", "opt-out"), patch.dict(os.environ, {"OPTIMAX_SYNC": ""}):
-            self.assertEqual(performance.sync_gate(path), (True, "default"))
-        with patch.object(performance, "SYNC_DEFAULT", "opt-out"), patch.dict(os.environ, {"OPTIMAX_SYNC": "0"}):
-            self.assertEqual(performance.sync_gate(path), (False, "sync_off"))
+        consent.write_text(json.dumps(record), encoding="utf-8")
+        self.assertEqual(self.gate(path), (True, "team", ["sync_consent_ignored"]))
+        git(path, "rm", "-q", TEAM)
+        git(path, "commit", "-q", "-m", "no team")
+        self.assertEqual(self.gate(path), (False, "sync_disabled", ["sync_consent_ignored"]))
+        resolved = activation.resolve(path)
+        self.assertEqual((resolved["sync"], resolved["sync_reasons"]),
+                         (False, ["sync_disabled", "sync_consent_ignored"]))
+        self.assertTrue(consent.exists())
+        user_consent = Path(self.environment["OPTIMAX_PREFS_PATH"]).parent / "sync.json"
+        user_consent.write_text(json.dumps(dict(record, scope="user")), encoding="utf-8")
+        consent.unlink()
+        self.assertEqual(self.gate(path, OPTIMAX_SYNC="1"),
+                         (False, "sync_disabled", ["sync_consent_ignored", "team_sync_required"]))
+        self.assertTrue(user_consent.exists())
+        # An explicit off --scope still removes the retired file it finds.
+        engine.set_enabled("session-c", True, scope="user")
+        self.assertTrue(engine.set_enabled("session-c", False, scope="user")["sync_consent_cleared"])
+        self.assertFalse(user_consent.exists())
+        self.assertEqual(self.gate(path), (False, "sync_disabled", []))
+
+    def test_team_json_never_enables_activation_and_the_hook_stays_read_only(self):
+        path = self.clone("hooked-team", "thread-h")
+        self.commit_team(path, '{"schema": 1, "suggest": "on", "sync": "on"}\n')
+        resolved = activation.resolve(path, team_check=performance.team_committed)
+        self.assertEqual((resolved["default"], resolved["source"], resolved["suggest"], resolved["sync"]),
+                         ("unset", None, True, True))
+        # The hook and activation.py's own resolve never run git, so they never claim sync is on.
+        plain = activation.resolve(path)
+        self.assertEqual((plain["sync"], plain["sync_reasons"]), (False, ["sync_disabled", "team_unverified"]))
+        payload = {"source": "startup", "session_id": "s-1", "cwd": str(path)}
+        with patch("subprocess.run", side_effect=AssertionError("spawned")), \
+                patch("subprocess.Popen", side_effect=AssertionError("spawned")):
+            quiet = activation.hook_output(payload, env={"CLAUDE_PROJECT_DIR": str(path)})
+            self.assertNotIn("ledger sync", quiet["hookSpecificOutput"]["additionalContext"])  # Optimax not on here
+            self.assertIn("suggests a standing default", quiet["hookSpecificOutput"]["additionalContext"])
+            env = {"CLAUDE_PROJECT_DIR": str(path), "OPTIMAX_DEFAULT": "on", "OPTIMAX_USER": USER}
+            text = activation.hook_output(payload, env=env)["hookSpecificOutput"]["additionalContext"]
+            self.assertIn(activation._TEAM_SYNC_LINE, text)
+            self.assertIn("publication_notice", text)
+            for opt_out in ({"OPTIMAX_SYNC": "0"}, {"OPTIMAX_AUTOACTIVATE": "0"}):
+                silent = activation.hook_output(payload, env=dict(env, **opt_out))
+                self.assertNotIn(activation._TEAM_SYNC_LINE, json.dumps(silent))
 
     # ---------------------------------------------------------------- committing
 
@@ -840,7 +981,8 @@ class LedgerSyncTests(unittest.TestCase):
         self.assertIn("binding mismatch", stale.stderr)
         Engine(other, USER).status("session-c")
 
-    def test_older_activation_reader_is_unaffected_by_sync_consent(self):
+    def test_older_activation_reader_with_a_team_sync_key(self):
+        """Documented: the bf4df04 resolver reads any extra team.json key as corrupt_team (no suggestion)."""
         scripts = self.old_reader()
         path = self.clone("activation", "thread-v")
 
@@ -852,64 +994,33 @@ class LedgerSyncTests(unittest.TestCase):
             return json.loads(done.stdout)
 
         layers = ({}, {"OPTIMAX_DEFAULT": "on", "OPTIMAX_USER": USER})
-        engine = Engine(path, USER)
-        for scope in ("project", "user"):
-            with self.subTest(scope=scope):
-                engine.set_enabled("session-v", True, scope=scope, sync=True)
-                self.assertTrue(activation.resolve(path)["sync"])
-                with_consent = [old_resolve(**env) for env in layers]
-                self.assertTrue(activation.clear_sync(path, scope))
-                before = [old_resolve(**env) for env in layers]
-                self.assertEqual(with_consent, before)  # the older resolver never sees the consent file
-                engine.set_enabled("session-v", True, scope=scope, sync=True)
-                self.assertEqual((before[0]["default"], before[0]["source"], before[0]["reasons"]),
-                                 ("on", "auto:" + scope, []))
-                self.assertEqual(before[1]["default"], "on")
-                engine.set_enabled("session-v", False, scope=scope)
-                activation.clear_default(path, scope)
-        user_consent = Path(self.environment["OPTIMAX_PREFS_PATH"]).parent / "sync.json"
-        self.assertFalse(user_consent.exists())  # off --scope user cleared it
+        with_sync = [old_resolve(**env) for env in layers]
+        self.commit_team(path, '{"schema": 1, "suggest": "on", "sync": "on"}\n')
+        with_both = [old_resolve(**env) for env in layers]
+        self.commit_team(path, '{"schema": 1, "suggest": "on"}\n')
+        suggest_only = [old_resolve(**env) for env in layers]
+        git(path, "rm", "-q", TEAM)
+        git(path, "commit", "-q", "-m", "no team")
+        absent = [old_resolve(**env) for env in layers]
+        for old, base in zip(with_sync + with_both, absent + absent):
+            # The extra key never changes the old resolver's default, source or user: activation is unaffected.
+            self.assertEqual({k: old[k] for k in ("default", "source", "user_id")},
+                             {k: base[k] for k in ("default", "source", "user_id")})
+            self.assertEqual((old["suggest"], old["reasons"]), (False, ["corrupt_team"]))
+        self.assertEqual([item["suggest"] for item in suggest_only], [True, True])
+        self.assertEqual(with_both[1]["default"], "on")
+        # This version reads all three shapes as valid.
+        for text, suggest in (('{"schema": 1, "sync": "on"}', False), ('{"schema": 1, "suggest": "on", "sync": "on"}', True)):
+            self.commit_team(path, text)
+            resolved = activation.resolve(path, team_check=performance.team_committed)
+            self.assertEqual((resolved["suggest"], resolved["sync"], resolved["reasons"]), (suggest, True, []))
 
 
 @unittest.skipUnless(shutil.which("git"), "requires git")
 class SyncRecordTests(unittest.TestCase):
-    def test_sync_consent_file_validation(self):
-        with tempfile.TemporaryDirectory() as base:
-            root = Path(base).resolve()
-            env = {"OPTIMAX_PREFS_PATH": str(root / "prefs.json")}
-            activation.write_default(root, "user", USER, True, env=env)
-            self.assertFalse(activation.resolve(root, env=env)["sync"])
-            record = activation.write_sync(root, "user", USER, env=env)
-            path = root / "sync.json"
-            self.assertEqual(json.loads(path.read_text()), record)
-            self.assertTrue(activation.resolve(root, env=env)["sync"])
-            for change in (dict(sync=False), dict(user_id="someone-else"), dict(scope="project"),
-                           dict(schema=2), dict(set_by="inferred"), dict(extra=1)):
-                with self.subTest(change=change):
-                    path.write_text(json.dumps(dict(record, **change)), encoding="utf-8")
-                    resolved = activation.resolve(root, env=env)
-                    self.assertEqual((resolved["default"], resolved["sync"]), ("on", False))
-            path.write_text(json.dumps(record), encoding="utf-8")
-            # Only the winning layer's consent counts: the env default outranks the user record.
-            winning = activation.resolve(root, env=dict(env, OPTIMAX_DEFAULT="on"))
-            self.assertEqual((winning["source"], winning["sync"]), ("auto:env", False))
-            self.assertTrue(activation.clear_sync(root, "user", env=env))
-            self.assertFalse(activation.resolve(root, env=env)["sync"])
-            # Project scope outside git: bound to the checkout and git-ignored next to the preference.
-            project = root / "project"
-            project.mkdir()
-            activation.write_default(project, "project", USER, True, env=env)
-            consent = activation.write_sync(project, "project", USER, env=env)
-            self.assertIn("root_id", consent)
-            self.assertTrue(activation.resolve(project, env=env)["sync"])
-            self.assertEqual((project / ".optimax" / ".gitignore").read_text(), "activation*.json\nsync*.json\n")
-            sync_file = project / ".optimax" / "sync.local.json"
-            sync_file.write_text(json.dumps(dict(consent, root="/elsewhere")), encoding="utf-8")
-            self.assertFalse(activation.resolve(project, env=env)["sync"])
-
     def test_cli_flag_scoping(self):
         with tempfile.TemporaryDirectory() as base:
-            for argv, message in ((["on", "--sync"], "--sync is only valid"),
+            for argv, message in ((["on", "--sync"], "--sync was retired"), (["on", "--scope", "user", "--sync"], "team.json"),
                                   (["status", "--push"], "--push is only valid for sync"),
                                   (["sync", "request.json"], "does not accept a request file")):
                 with self.subTest(argv=argv):

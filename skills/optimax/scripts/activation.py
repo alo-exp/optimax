@@ -13,8 +13,15 @@ Precedence of defaults (an explicit session on/off, checked by the model through
 > project preference > `OPTIMAX_DEFAULT` > user preference > unset. The first layer
 that is set wins, except that a project preference that exists but is invalid (corrupt, foreign,
 older policy, user mismatch) blocks the layers below it. Project records are bound to their
-checkout by `root`, and preference files must be owned by the current uid. A team file only
-ever yields `suggest: true`.
+checkout by `root`, and preference files must be owned by the current uid. A team file
+never enables activation: it only ever yields `suggest: true`.
+
+Ledger git sync (0.6.0) is enabled per project only: a `PROJECTROOT/.optimax/team.json` with
+`"sync": "on"` that is committed unchanged in git HEAD. Precedence: kill switch, then
+`OPTIMAX_SYNC=0` (a personal opt-out), then that team setting; otherwise sync is disabled.
+`OPTIMAX_SYNC=1` and the retired personal sync consent files never enable it. This module
+never runs git: the caller (performance.py) supplies `team_check`, which verifies the commit
+with read-only git; without it a team "sync": "on" reports `team_unverified` and stays off.
 """
 from datetime import datetime, timezone
 import json
@@ -30,13 +37,16 @@ PROJECT_PREFS = "activation.local.json"
 USER_PREFS = "activation.json"
 TEAM_FILE = "team.json"
 GITIGNORE_LINE = "activation*.json"
-# Consent to ledger git sync lives in its own file beside the activation record, so the
-# activation-v1 record (whose readers require an exact key set) never changes shape and
-# older readers, which never open this file, are unaffected.
+TEAM_PATH = ".optimax/team.json"  # relative to the git toplevel, for the caller's HEAD check
+_TEAM_SETTINGS = ("suggest", "sync")
+_TEAM_VALUES = ("on", "off")
+# Personal sync consent files written by 0.4.0-0.5.0 (`on --scope X --sync`). Since 0.6.0
+# they are ignored and reported (`sync_consent_ignored`), never deleted automatically;
+# `off --scope` and `clear-default` still remove them.
 PROJECT_SYNC = "sync.local.json"
 USER_SYNC = "sync.json"
-SYNC_GITIGNORE_LINE = "sync*.json"
-_SYNC_KEYS = frozenset(("schema", "user_id", "sync", "scope", "set_at", "set_by"))
+_SYNC_ON_VALUES = ("1", "true", "yes", "on")
+_SYNC_OFF_VALUES = ("0", "false", "no", "off")
 
 _SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")  # same rule as performance.py user IDs
 _SESSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
@@ -70,6 +80,12 @@ _STACK_LINE = (
     "for an edit: re-read the exact bytes first and never write compression markers. Details: the "
     "context-stack skill (`/optimax:context-stack`, Codex `$context-stack`).")
 
+_TEAM_SYNC_LINE = (
+    "Optimax: this project's .optimax/team.json turns on model-perf ledger sync. When that file is committed "
+    "unchanged in HEAD and Optimax is on, `performance.py sync` commits this user's ledger (user id, session and "
+    "run ids, model ids, efforts, scores) to git and `sync --push` pushes it. The first sync returns a "
+    "publication_notice: show it to the user. A user can opt out with OPTIMAX_SYNC=0; `status` shows "
+    "activation.sync and sync_reasons.")
 
 # ---------------------------------------------------------------- small helpers
 
@@ -77,13 +93,16 @@ def _safe_id(value):
     return isinstance(value, str) and _SAFE_ID.fullmatch(value) is not None
 
 
-def _read_small(path, limit, owned=False):
+def _read_small(path, limit, owned=False, nofollow=False):
     """Return (status, bytes): status is "ok", "missing", "bad" or (owned only) "foreign".
 
     Never blocks on a FIFO. With `owned`, a file owned by another POSIX user is "foreign";
-    the check is skipped where `os.getuid` does not exist.
+    the check is skipped where `os.getuid` does not exist. With `nofollow`, a symbolic link
+    is "bad" where `O_NOFOLLOW` exists.
     """
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0) | getattr(os, "O_CLOEXEC", 0)
+    if nofollow:
+        flags |= getattr(os, "O_NOFOLLOW", 0)
     try:
         descriptor = os.open(path, flags)
     except (FileNotFoundError, NotADirectoryError):
@@ -229,7 +248,7 @@ def primary_root(path):
 
 
 def _team_dir(root):
-    """Directory of the committed, suggest-only `team.json` (always `PROJECTROOT/.optimax`)."""
+    """Directory of the committed `team.json` (always `PROJECTROOT/.optimax`)."""
     return primary_root(root) / ".optimax"
 
 
@@ -337,17 +356,47 @@ def _load_layer(path, scope, env_user, reasons, binding=None):
     return layer
 
 
-def _team_suggest(project_dir, reasons):
-    status, data = _read_json(project_dir / TEAM_FILE)
+def _read_team(project_dir):
+    """Parse the working `team.json`. Never raises.
+
+    Returns dict(present, suggest, sync, payload, reason): `suggest` and `sync` are "on",
+    "off" or None, `payload` is the exact bytes read, and `reason` is `team_symlink` (the
+    file or `.optimax` is a symbolic link) or `corrupt_team` (anything but `schema` 1 plus
+    at least one of `suggest`/`sync`, each "on" or "off"); an invalid file has no effect.
+    """
+    team = dict(present=False, suggest=None, sync=None, payload=None, reason=None)
+    path = project_dir / TEAM_FILE
+    try:
+        if os.path.islink(project_dir):
+            team.update(present=os.path.lexists(path), reason="team_symlink")
+            return team
+        if not os.path.lexists(path):
+            return team
+        team["present"] = True
+        if os.path.islink(path):
+            team["reason"] = "team_symlink"
+            return team
+    except (OSError, ValueError):
+        team.update(present=True, reason="corrupt_team")
+        return team
+    status, payload = _read_small(path, _PREF_LIMIT, nofollow=True)
     if status == "missing":
-        return False
-    valid = (status == "ok" and isinstance(data, dict) and set(data) == {"schema", "suggest"}
-             and type(data["schema"]) is int and data["schema"] == 1 and isinstance(data["suggest"], str)
-             and data["suggest"] in ("on", "off"))
+        team["present"] = False
+        return team
+    data = None
+    if status == "ok":
+        try:
+            data = json.loads(payload.decode("utf-8"))
+        except (ValueError, RecursionError):
+            data = None
+    valid = (isinstance(data, dict) and "schema" in data and type(data["schema"]) is int and data["schema"] == 1
+             and len(data) > 1 and set(data) <= {"schema", *_TEAM_SETTINGS}
+             and all(isinstance(data[key], str) and data[key] in _TEAM_VALUES for key in data if key != "schema"))
     if not valid:
-        reasons.append("corrupt_team")
-        return False
-    return data["suggest"] == "on"
+        team["reason"] = "corrupt_team"
+        return team
+    team.update(suggest=data.get("suggest"), sync=data.get("sync"), payload=payload)
+    return team
 
 
 def _user_sync_path(env, home):
@@ -358,34 +407,73 @@ def _user_sync_path(env, home):
     return path.parent / USER_SYNC
 
 
-def _sync_consent(path, scope, user_id, binding):
-    """True when `path` holds a valid sync consent record for `scope` and `user_id`."""
-    if path is None or not _safe_id(user_id):
-        return False
-    status, data = _read_json(path, owned=(scope == "project"))
-    if status != "ok" or not isinstance(data, dict):
-        return False
-    keys = _SYNC_KEYS
-    if scope == "project":
-        keys = keys | {"root"} | ({"root_id"} if binding["root_id"] is not None else set())
-    if (set(data) != keys or type(data["schema"]) is not int or data["schema"] != 1
-            or data["sync"] is not True or data["scope"] != scope or data["set_by"] != "explicit"
-            or data["user_id"] != user_id or not _valid_set_at(data["set_at"])):
-        return False
-    if scope == "project" and (data["root"] != binding["root"] or (
-            binding["root_id"] is not None and data["root_id"] != binding["root_id"])):
-        return False
-    return True
+def _consent_files(pref_dir, env, home):
+    """True when a retired personal sync consent file exists for this project or user."""
+    for path in (pref_dir / PROJECT_SYNC, _user_sync_path(env, home)):
+        try:
+            if path is not None and os.path.lexists(path):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
 
 
-def resolve(root, env=None, home=None):
+def _sync_state(root, env, home, team, pref_dir, team_check=None):
+    """Ledger sync gate: dict(enabled, source, reason, details). Never raises.
+
+    `reason` is `team` when enabled, else `kill_switch`, `sync_off` or `sync_disabled`;
+    `details` adds `sync_consent_ignored`, `team_sync_required` (OPTIMAX_SYNC=1 without a
+    committed team setting), `team_sync_off`, `invalid_env_sync` and team file problems.
+    `team_check(primary_root, payload)` returns None when the exact team.json bytes are
+    committed in HEAD, else a reason code; without it the team setting is `team_unverified`.
+    """
+    details = []
+    if _consent_files(pref_dir, env, home):
+        details.append("sync_consent_ignored")
+    if str(env.get("OPTIMAX_AUTOACTIVATE", "")).strip().lower() in _KILL_VALUES:
+        return dict(enabled=False, source=None, reason="kill_switch", details=details)
+    raw = str(env.get("OPTIMAX_SYNC", "")).strip().lower()
+    if raw in _SYNC_OFF_VALUES:
+        return dict(enabled=False, source=None, reason="sync_off", details=details)
+    if raw and raw not in _SYNC_ON_VALUES:
+        details.append("invalid_env_sync")
+    if team["reason"]:
+        details.append(team["reason"])
+    elif team["sync"] == "off":
+        details.append("team_sync_off")
+    elif team["sync"] == "on":
+        problem = "team_unverified"
+        if team_check is not None:
+            try:
+                problem = team_check(primary_root(root), team["payload"])
+            except Exception:
+                problem = "team_unverified"
+        if problem is None:
+            return dict(enabled=True, source="team", reason="team", details=details)
+        details.append(problem)
+    if raw in _SYNC_ON_VALUES:
+        details.append("team_sync_required")
+    return dict(enabled=False, source=None, reason="sync_disabled", details=details)
+
+
+def sync_state(root, env=None, home=None, team_check=None):
+    """Ledger sync gate for `root` (see `_sync_state`)."""
+    env = os.environ if env is None else env
+    pref_dir, _ = _project_layout(root)
+    return _sync_state(root, env, home, _read_team(_team_dir(root)), pref_dir, team_check)
+
+
+def resolve(root, env=None, home=None, team_check=None):
     """Resolve the standing default for `root`. Never raises for bad or missing state.
 
     Besides the contract keys, the result carries `set_at` (date of the winning saved
     default, else None) and `reconfirm_scopes` (scopes whose saved default is from an
     older activation policy), `project_issue` (why an existing project preference was
-    rejected, else None) and `sync`: True only when the winning layer is a saved `on`
-    default of that scope and a valid sync consent file of the same scope and user exists.
+    rejected, else None), `team_sync` (the working team.json's valid "sync" value, else
+    None) and the ledger sync gate: `sync` (bool), `sync_source` ("team" or None) and
+    `sync_reasons` (the gate reason first, then details). The sync gate never affects
+    activation, and team.json never enables activation. Without `team_check` (as in the
+    hook and this module's CLI) a team "sync": "on" stays off with `team_unverified`.
     """
     env = os.environ if env is None else env
     reasons = []
@@ -427,11 +515,10 @@ def resolve(root, env=None, home=None):
         elif user["default"]:
             default, source, set_at, user_id = user["default"], _SOURCES["user"], user["set_at"], user["user_id"]
 
-    sync = False
-    if default == "on" and source in (_SOURCES["project"], _SOURCES["user"]):
-        scope = "project" if source == _SOURCES["project"] else "user"
-        path = (pref_dir / PROJECT_SYNC) if scope == "project" else _user_sync_path(env, home)
-        sync = _sync_consent(path, scope, user_id, binding if scope == "project" else None)
+    team = _read_team(team_dir)
+    if team["reason"]:
+        reasons.append(team["reason"])
+    sync = _sync_state(root, env, home, team, pref_dir, team_check)
 
     scopes = [name for name, layer in (("project", project), ("user", user)) if layer["reconfirm"]]
     unique = []
@@ -441,8 +528,10 @@ def resolve(root, env=None, home=None):
     return dict(default=default, source=source,
                 user_id=user_id,
                 policy_version=ACTIVATION_POLICY_VERSION,
-                suggest=_team_suggest(team_dir, unique), reasons=unique,
-                set_at=set_at, reconfirm_scopes=scopes, project_issue=project["reason"], sync=sync)
+                suggest=team["suggest"] == "on", reasons=unique,
+                set_at=set_at, reconfirm_scopes=scopes, project_issue=project["reason"],
+                team_sync=team["sync"], sync=sync["enabled"], sync_source=sync["source"],
+                sync_reasons=[sync["reason"]] + sync["details"])
 
 
 # ---------------------------------------------------------------- writes
@@ -588,41 +677,8 @@ def _sync_target(root, scope, env, home):
     return path
 
 
-def write_sync(root, scope, user_id, env=None, home=None, now=None):
-    """Atomically record consent to ledger git sync for `scope`; return the record.
-
-    Project scope writes `sync.local.json` beside the project preference (inside the
-    primary checkout's `.git/optimax/`, or `.optimax/` with a `.gitignore` line outside
-    git), bound to the checkout like the preference. User scope writes `sync.json` beside
-    `$OPTIMAX_PREFS_PATH`, else `~/.optimax/sync.json`. It applies only while an `on`
-    default of the same scope and user is the winning layer.
-    """
-    env = os.environ if env is None else env
-    _check_scope(scope)
-    if not _safe_id(user_id):
-        raise ValueError("user must be an explicit safe user ID (letters, digits, _, ., -)")
-    check_target(root, scope, env, home)
-    path = _sync_target(root, scope, env, home)
-    if path.is_dir() or os.path.islink(path):
-        raise ValueError("sync consent path must be a regular file")
-    record = {"schema": 1, "user_id": user_id, "sync": True, "scope": scope,
-              "set_at": _timestamp(now), "set_by": "explicit"}
-    warnings = {}
-    if scope == "project":
-        _, binding = _project_layout(root)
-        record["root"] = binding["root"]
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if binding["root_id"] is not None:
-            record["root_id"] = binding["root_id"]
-            warning = _ensure_gitignore(path.parent, SYNC_GITIGNORE_LINE)
-            if warning:
-                warnings["gitignore_warning"] = warning
-    _atomic_write(path, json.dumps(record, indent=2, sort_keys=True) + "\n", mode=0o600)
-    return dict(record, **warnings) if warnings else record
-
-
 def clear_sync(root, scope, env=None, home=None):
-    """Remove the sync consent file for `scope`. Returns whether a file was removed."""
+    """Remove the retired sync consent file for `scope`. Returns whether a file was removed."""
     env = os.environ if env is None else env
     _check_scope(scope)
     try:
@@ -759,7 +815,7 @@ def _hook_text(data, env, home):
     if base is None:
         return stack
     root = primary_root(base)
-    state = resolve(root, env=env, home=home)
+    state = resolve(root, env=env, home=home)  # no team_check: the hook never runs git
     user = state["user_id"]
     session = data.get("session_id")
     session = session if isinstance(session, str) and _SESSION_ID.fullmatch(session) else "<session>"
@@ -808,6 +864,9 @@ def _hook_text(data, env, home):
         if not parts and state["suggest"] and state["default"] == "unset" and "kill_switch" not in state["reasons"]:
             parts.append("Optimax: this project suggests a standing default. Optimax stays off unless the user "
                          "chooses; they may run `/optimax:optimax on --scope project`.")
+        if (state["team_sync"] == "on" and (default_on or ledger) and "kill_switch" not in state["reasons"]
+                and str(env.get("OPTIMAX_SYNC", "")).strip().lower() not in _SYNC_OFF_VALUES):
+            parts.append(_TEAM_SYNC_LINE)
     elif default_on or ledger:
         parts.append(
             "Optimax context check after {}: {}run `{}`. If session_state is on, re-apply the enabled-session "

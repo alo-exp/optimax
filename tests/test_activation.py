@@ -317,6 +317,60 @@ class TeamTests(Sandbox):
                 self.assertEqual(result["default"], "unset")
                 self.assertFalse(result["suggest"])
 
+    def test_team_sync_key_is_valid_and_never_enables_activation(self):
+        committed = lambda root, payload: None  # noqa: E731 - stands in for the HEAD check
+        for body, suggest, team_sync in (({"schema": 1, "sync": "on"}, False, "on"),
+                                         ({"schema": 1, "suggest": "on", "sync": "on"}, True, "on"),
+                                         ({"schema": 1, "sync": "off"}, False, "off")):
+            with self.subTest(body=body):
+                self.put(self.team_file(), body)
+                for check in (None, committed):
+                    result = activation.resolve(self.root, env={}, home=self.home, team_check=check)
+                    self.assertEqual((result["default"], result["source"], result["suggest"], result["reasons"],
+                                      result["team_sync"]), ("unset", None, suggest, [], team_sync))
+                    expected = (team_sync == "on" and check is not None)
+                    self.assertEqual((result["sync"], result["sync_source"]), (expected, "team" if expected else None))
+
+    def test_team_sync_precedence_and_unverified_without_a_check(self):
+        self.put(self.team_file(), {"schema": 1, "sync": "on"})
+        calls = []
+
+        def committed(root, payload):
+            calls.append((root, payload))
+            return None
+
+        def gate(env, check=committed):
+            return activation.resolve(self.root, env=env, home=self.home, team_check=check)["sync_reasons"]
+
+        self.assertEqual(gate({}), ["team"])
+        self.assertEqual(calls[-1], (activation.primary_root(self.root), self.team_file().read_bytes()))
+        self.assertEqual(gate({"OPTIMAX_SYNC": "0"}), ["sync_off"])
+        self.assertEqual(gate({"OPTIMAX_SYNC": "1", "OPTIMAX_AUTOACTIVATE": "0"}), ["kill_switch"])
+        self.assertEqual(gate({}, None), ["sync_disabled", "team_unverified"])
+        self.assertEqual(gate({"OPTIMAX_SYNC": "1"}, lambda root, payload: "team_modified"),
+                         ["sync_disabled", "team_modified", "team_sync_required"])
+        self.assertEqual(gate({}, lambda root, payload: 1 / 0), ["sync_disabled", "team_unverified"])
+        self.team_file().unlink()
+        self.assertEqual(gate({"OPTIMAX_SYNC": "1"}), ["sync_disabled", "team_sync_required"])
+        self.assertEqual(gate({"OPTIMAX_SYNC": "yes", "OPTIMAX_DEFAULT": "on", "OPTIMAX_USER": "alice"}),
+                         ["sync_disabled", "team_sync_required"])
+
+    def test_symlinked_team_file_or_directory_has_no_effect(self):
+        target = self.base / "shared-team.json"
+        self.put(target, {"schema": 1, "suggest": "on", "sync": "on"})
+        self.team_file().parent.mkdir(parents=True)
+        os.symlink(target, self.team_file())
+        committed = lambda root, payload: None  # noqa: E731
+        result = activation.resolve(self.root, env={}, home=self.home, team_check=committed)
+        self.assertEqual((result["suggest"], result["sync"], result["reasons"]), (False, False, ["team_symlink"]))
+        self.assertEqual(result["sync_reasons"], ["sync_disabled", "team_symlink"])
+        self.team_file().unlink()
+        self.team_file().parent.rmdir()
+        os.symlink(target.parent, self.team_file().parent)
+        os.rename(target, self.team_file().parent / "team.json")
+        result = activation.resolve(self.root, env={}, home=self.home, team_check=committed)
+        self.assertEqual((result["suggest"], result["sync"], result["reasons"]), (False, False, ["team_symlink"]))
+
 
 class WriteTests(Sandbox):
     def test_project_write_creates_record_and_gitignore(self):
@@ -632,6 +686,19 @@ class HookOutputTests(Sandbox):
         self.assertNotIn("--source", text)
         self.assertNotIn("status", text)
         self.assertIsNone(self.hook(self.payload("resume"), self.env))
+
+    def test_team_sync_line_is_fixed_text_only_when_optimax_may_run(self):
+        self.put(self.root / ".optimax" / "team.json", {"schema": 1, "sync": "on"})
+        self.assertIsNone(self.hook(self.payload(), self.env))  # no default and no ledger: nothing to say
+        self.put(self.project_file(), record("on", user="alice"))
+        text = self.context(self.payload())
+        self.assertIn(activation._TEAM_SYNC_LINE, text)
+        self.assertIn("OPTIMAX_SYNC=0", text)
+        self.assertNotIn(activation._TEAM_SYNC_LINE, self.context(self.payload("resume")) or "")
+        for opt_out in ({"OPTIMAX_SYNC": "off"}, {"OPTIMAX_AUTOACTIVATE": "0"}):
+            self.assertNotIn(activation._TEAM_SYNC_LINE, json.dumps(self.hook(self.payload(), dict(self.env, **opt_out))))
+        self.put(self.root / ".optimax" / "team.json", {"schema": 1, "sync": "off"})
+        self.assertNotIn(activation._TEAM_SYNC_LINE, self.context(self.payload()))
 
     def test_team_suggest_not_shown_when_project_decided(self):
         self.put(self.root / ".optimax" / "team.json", {"schema": 1, "suggest": "on"})
