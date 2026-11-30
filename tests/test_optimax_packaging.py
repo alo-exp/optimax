@@ -30,6 +30,8 @@ class OptimaxPackagingTests(unittest.TestCase):
             with zipfile.ZipFile(output / 'optimax-plugin.zip') as plugin:
                 self.assertIn('skills/optimax/SKILL.md', plugin.namelist())
                 self.assertIn('skills/review-ladder/SKILL.md', plugin.namelist())
+                self.assertIn('skills/context-stack/SKILL.md', plugin.namelist())
+                self.assertIn('skills/context-stack/scripts/stack.py', plugin.namelist())
                 self.assertFalse(any('install_local' in name for name in plugin.namelist()))
 
     def test_release_outputs_only_plugin_zip(self):
@@ -45,7 +47,8 @@ class OptimaxPackagingTests(unittest.TestCase):
         review_files = ('SKILL.md', 'agents/openai.yaml', 'references/report-template.md')
         for relative in ('LICENSE', *builder.MANIFESTS, *builder.ROOT_FILES,
                          *('skills/optimax/' + name for name in builder.FILES),
-                         *('skills/review-ladder/' + name for name in review_files)):
+                         *('skills/review-ladder/' + name for name in review_files),
+                         *('skills/context-stack/' + name for name in builder.CONTEXT_STACK_FILES)):
             destination = root / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / relative, destination)
@@ -148,7 +151,11 @@ class OptimaxPackagingTests(unittest.TestCase):
                          'skills/review-ladder/tests/test_private.py',
                          'skills/review-ladder/__pycache__/secret.pyc',
                          'skills/review-ladder/session-report.md',
-                         'skills/review-ladder/references/unlisted.md')
+                         'skills/review-ladder/references/unlisted.md',
+                         'skills/context-stack/tests/test_private.py',
+                         'skills/context-stack/__pycache__/secret.pyc',
+                         'skills/context-stack/references/unlisted.md',
+                         'skills/context-stack/scripts/unlisted.py')
             for relative in sentinels:
                 path = root / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -162,10 +169,14 @@ class OptimaxPackagingTests(unittest.TestCase):
             with zipfile.ZipFile(output / 'optimax-plugin.zip') as plugin:
                 expected_review = {'skills/review-ladder/' + name for name in review_files}
                 self.assertEqual({name for name in plugin.namelist() if name.startswith('skills/review-ladder/')}, expected_review)
+                expected_context = {'skills/context-stack/' + name for name in builder.CONTEXT_STACK_FILES}
+                self.assertEqual({name for name in plugin.namelist() if name.startswith('skills/context-stack/')},
+                                 expected_context)
                 expected_plugin = {'LICENSE', *builder.MANIFESTS, *builder.ROOT_FILES,
-                                   *('skills/optimax/' + name for name in builder.FILES), *expected_review}
+                                   *('skills/optimax/' + name for name in builder.FILES), *expected_review,
+                                   *expected_context}
                 self.assertEqual(set(plugin.namelist()), expected_plugin)
-                for relative in expected_review:
+                for relative in (*expected_review, *expected_context):
                     self.assertEqual(plugin.read(relative), (root / relative).read_bytes())
                 self.assertEqual(json.loads(plugin.read('.codex-plugin/plugin.json'))['skills'], './skills/')
                 self.assertIn(b'name: review-ladder', plugin.read('skills/review-ladder/SKILL.md'))
@@ -202,6 +213,79 @@ class OptimaxPackagingTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, 'missing release file'):
                         builder.build(Path(tmp) / 'output')
 
+    def test_invalid_context_stack_frontmatter_preserves_published_archives(self):
+        headers = (
+            'broken frontmatter\n',
+            '---\nname: optimax\ndescription: valid\n---\n',
+            '---\nname: context-stack\n---\n',
+            '---\nname: context-stack\ndescription: [invalid]\n---\n',
+            '---\nname: context-stack\ndescription: valid\n',
+        )
+        for header in headers:
+            with self.subTest(header=header), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve() / 'source'
+                builder, _ = self.release_fixture(root)
+                output = Path(tmp) / 'output'
+                with patch.object(builder, 'ROOT', root), patch.object(builder, 'RUNTIME', root / 'skills/optimax'):
+                    builder.build(output)
+                    previous = (output / 'optimax-plugin.zip').read_bytes()
+                    (root / 'skills/context-stack/SKILL.md').write_text(header)
+                    with self.assertRaises(ValueError):
+                        builder.build(output)
+                self.assertEqual((output / 'optimax-plugin.zip').read_bytes(), previous)
+
+    def test_context_stack_unsafe_or_missing_sources_fail_before_publication(self):
+        for relative in ('skills/context-stack/SKILL.md', 'skills/context-stack/scripts/stack.py',
+                         'skills/context-stack/scripts', 'skills/context-stack'):
+            with self.subTest(relative=relative), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve() / 'source'
+                builder, _ = self.release_fixture(root)
+                path = root / relative
+                target = Path(tmp) / 'foreign'
+                path.rename(target)
+                path.symlink_to(target, target_is_directory=target.is_dir())
+                output = Path(tmp) / 'output'
+                output.mkdir()
+                (output / 'optimax-plugin.zip').write_bytes(b'previous')
+                with patch.object(builder, 'ROOT', root), patch.object(builder, 'RUNTIME', root / 'skills/optimax'):
+                    with self.assertRaisesRegex(ValueError, 'symlink'):
+                        builder.build(output)
+                self.assertEqual((output / 'optimax-plugin.zip').read_bytes(), b'previous')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / 'source'
+            builder, _ = self.release_fixture(root)
+            (root / 'skills/context-stack/references/routing.md').unlink()
+            with patch.object(builder, 'ROOT', root), patch.object(builder, 'RUNTIME', root / 'skills/optimax'):
+                with self.assertRaisesRegex(ValueError, 'missing release file'):
+                    builder.build(Path(tmp) / 'output')
+
+    def test_context_stack_file_list_is_exact_and_covers_every_module(self):
+        spec = importlib.util.spec_from_file_location('packaging_builder_cs', ROOT / 'build_release.py')
+        builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(builder)
+        self.assertEqual(set(builder.CONTEXT_STACK_FILES), {
+            'SKILL.md', 'agents/openai.yaml', 'references/routing.md', 'scripts/__init__.py', 'scripts/stack.py',
+            'scripts/stack_runtime.py', 'scripts/stack_toml.py', 'scripts/stack_hosts.py', 'scripts/stack_probe.py',
+            'scripts/stack_install.py'})
+        on_disk = {p.relative_to(ROOT / 'skills/context-stack').as_posix()
+                   for p in (ROOT / 'skills/context-stack').rglob('*') if p.is_file() and '__pycache__' not in p.parts}
+        self.assertEqual(on_disk, set(builder.CONTEXT_STACK_FILES))
+
+    def test_packaged_stack_cli_runs_from_the_extracted_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build = subprocess.run([sys.executable, str(ROOT / 'build_release.py'), '--output', tmp], capture_output=True, text=True)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            extracted = Path(tmp) / 'extracted'
+            with zipfile.ZipFile(Path(tmp) / 'optimax-plugin.zip') as plugin:
+                plugin.extractall(extracted)
+            home = Path(tmp) / 'home'
+            home.mkdir()
+            result = subprocess.run([sys.executable, '-I', str(extracted / 'skills/context-stack/scripts/stack.py'),
+                                     '--home', str(home), 'status', '--json'], capture_output=True, text=True,
+                                    env={'PATH': os.environ.get('PATH', ''), 'HOME': str(home)})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)['command'], 'status')
+
     def test_manifests_credit_author_and_alo_labs(self):
         for name in ('.codex-plugin/plugin.json', '.claude-plugin/plugin.json'):
             with self.subTest(manifest=name):
@@ -219,7 +303,7 @@ class OptimaxPackagingTests(unittest.TestCase):
                     with self.subTest(manifest=name):
                         self.assertEqual(json.loads(plugin.read(name))['homepage'], 'https://alo-exp.github.io/optimax/')
 
-    def test_candidate_release_archive_identifies_0_4_0(self):
+    def test_candidate_release_archive_identifies_0_5_0(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
             build = subprocess.run([sys.executable, str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
@@ -227,8 +311,8 @@ class OptimaxPackagingTests(unittest.TestCase):
             with zipfile.ZipFile(output / 'optimax-plugin.zip') as plugin:
                 for name in ('.codex-plugin/plugin.json', '.claude-plugin/plugin.json'):
                     with self.subTest(manifest=name):
-                        self.assertEqual(json.loads(plugin.read(name))['version'], '0.4.0')
-            self.assertRegex((ROOT / 'CHANGELOG.md').read_text(encoding='utf-8'), r'\A# Changelog\n\n## 0\.4\.0')
+                        self.assertEqual(json.loads(plugin.read(name))['version'], '0.5.0')
+            self.assertRegex((ROOT / 'CHANGELOG.md').read_text(encoding='utf-8'), r'\A# Changelog\n\n## 0\.5\.0')
 
     def test_release_archive_ships_read_only_session_start_hook(self):
         expected_command = 'python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/activation.py" hook'
@@ -328,6 +412,7 @@ class OptimaxPackagingTests(unittest.TestCase):
                 self.assertIn('.claude-plugin/plugin.json', names)
                 self.assertIn('skills/optimax/SKILL.md', names)
                 self.assertIn('skills/review-ladder/SKILL.md', names)
+                self.assertIn('skills/context-stack/SKILL.md', names)
                 self.assertFalse(any('model-perf' in n or '__pycache__' in n for n in names))
 
 

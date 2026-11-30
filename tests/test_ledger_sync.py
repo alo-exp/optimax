@@ -668,6 +668,8 @@ class LedgerSyncTests(unittest.TestCase):
         path = self.clone("environment", "thread-x")
         engine = Engine(path, USER)
         self.work(engine, "session-x", label="x")
+        if (path / "MODEL-PERF").exists():  # case-insensitive filesystem (default macOS): the probe is meaningless
+            self.skipTest("case-insensitive filesystem: MODEL-PERF is the same directory as model-perf")
         (path / "MODEL-PERF").mkdir()
         (path / "MODEL-PERF" / (USER.upper() + "-MODEL-PERF.CSV")).write_text("secret\n", encoding="utf-8")
         with patch.dict(os.environ, {"GIT_ICASE_PATHSPECS": "1", "GIT_GLOB_PATHSPECS": "1"}):

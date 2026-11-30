@@ -1,0 +1,857 @@
+"""Qualification for the Claude/Codex host planners and the atomic applier."""
+import copy
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import tempfile
+import unittest
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills/context-stack/scripts"
+sys.path.insert(0, str(SCRIPTS))
+import stack_hosts as sh
+import stack_toml
+import stack_runtime as rt
+
+try:
+    import tomllib
+except ImportError:
+    tomllib = None
+
+needs_toml = unittest.skipIf(tomllib is None, "tomllib requires Python 3.11+")
+
+ENTRIES = {
+    "graphify": {"command": "/b/graphify-mcp", "args": ["--transport", "stdio"]},
+    "agentmemory": {"command": "/b/agentmemory", "args": ["mcp"], "env": {"AGENTMEMORY_URL": "http://localhost:3111"}},
+    "context-mode": {"command": "/b/context-mode", "args": []},
+    "leanctx": {"command": "/b/lean-ctx", "args": ["mcp"]},
+}
+RTK_CLAUDE = {"matcher": "Bash", "hooks": [{"type": "command", "command": "rtk hook claude"}]}
+RTK_CODEX = {"matcher": "Bash", "hooks": [{"type": "command", "command": "rtk hook codex"}]}
+
+
+def group(matcher, *commands):
+    return {"matcher": matcher, "hooks": [{"type": "command", "command": c} for c in commands]}
+
+
+class HostCase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name).resolve()
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.env = {"HOME": str(self.home), "OPTIMAX_STACK_HOME": str(self.root / "state")}
+        self.claude_json = self.home / ".claude.json"
+        self.settings = self.home / ".claude" / "settings.json"
+        self.codex_toml = self.home / ".codex" / "config.toml"
+        self.codex_hooks = self.home / ".codex" / "hooks.json"
+
+    # file helpers -----------------------------------------------------------------
+    def put(self, path, content):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content if isinstance(content, str) else json.dumps(content, indent=2) + "\n")
+        return path
+
+    def jread(self, path):
+        return json.loads(Path(path).read_text())
+
+    def only(self, changes, kind="write"):
+        matching = [c for c in changes if c.kind == kind]
+        self.assertEqual(len(matching), 1, [c.description for c in changes])
+        return matching[0]
+
+    def written(self, change):
+        return json.loads(change.after)
+
+    def pre_groups(self, change):
+        return self.written(change)["hooks"]["PreToolUse"]
+
+    def commands(self, groups):
+        return [[h["command"] for h in g["hooks"]] for g in groups]
+
+
+# ===================================================================== Claude hooks
+class ClaudeHookTests(HostCase):
+    def test_plan_creates_settings_with_rtk_group_and_writes_nothing(self):
+        changes = sh.plan_claude_hooks(self.home, self.env)
+        change = self.only(changes)
+        self.assertEqual(change.path, self.settings)
+        self.assertIsNone(change.before)
+        self.assertEqual(self.pre_groups(change), [RTK_CLAUDE])
+        self.assertFalse(self.settings.exists())
+
+    def test_rtk_inserted_before_first_bash_group_without_touching_others(self):
+        other = group("Bash", "my-audit.sh")
+        edit = group("Edit|Write", "fmt.sh")
+        self.put(self.settings, {"model": "opus", "hooks": {"PreToolUse": [edit, other], "Stop": [group("", "x")]}})
+        change = self.only(sh.plan_claude_hooks(self.home, self.env))
+        data = self.written(change)
+        self.assertEqual(data["hooks"]["PreToolUse"], [edit, RTK_CLAUDE, other])
+        self.assertEqual(data["hooks"]["Stop"], [group("", "x")])
+        self.assertEqual(data["model"], "opus")
+
+    def test_already_first_is_a_noop(self):
+        self.put(self.settings, {"hooks": {"PreToolUse": [RTK_CLAUDE, group("Bash", "audit.sh")]}})
+        self.assertEqual(sh.plan_claude_hooks(self.home, self.env), [])
+
+    def test_rtk_after_non_bash_matcher_counts_as_first_bash_group(self):
+        self.put(self.settings, {"hooks": {"PreToolUse": [group("Edit", "e.sh"), RTK_CLAUDE, group("Bash", "a.sh")]}})
+        self.assertEqual(sh.plan_claude_hooks(self.home, self.env), [])
+
+    def test_identity_is_by_program_not_position_or_path_prefix(self):
+        self.put(self.settings, {"hooks": {"PreToolUse": [group("Bash", "/opt/homebrew/bin/rtk hook claude")]}})
+        self.assertEqual(sh.plan_claude_hooks(self.home, self.env), [])
+        self.put(self.settings, {"hooks": {"PreToolUse": [group("Bash", "FOO=1 /home/u/.cargo/bin/rtk hook claude")]}})
+        self.assertEqual(sh.plan_claude_hooks(self.home, self.env), [])
+        # a different program that merely mentions rtk is not RTK
+        self.put(self.settings, {"hooks": {"PreToolUse": [group("Bash", "echo rtk hook claude")]}})
+        self.assertEqual(len(self.pre_groups(self.only(sh.plan_claude_hooks(self.home, self.env)))), 2)
+
+    def test_wildcard_and_alternation_matchers_match_bash(self):
+        for matcher in ("*", "", "Bash|Read", "Bash.*"):
+            self.put(self.settings, {"hooks": {"PreToolUse": [group(matcher, "audit.sh"), RTK_CLAUDE]}})
+            change = self.only(sh.plan_claude_hooks(self.home, self.env), "write")
+            self.assertEqual(self.commands(self.pre_groups(change))[0], ["rtk hook claude"], matcher)
+
+    def test_rtk_in_a_later_bash_group_is_moved_to_the_front_preserving_its_fields(self):
+        later = {"matcher": "Bash", "hooks": [{"type": "command", "command": "rtk hook claude", "timeout": 5},
+                                              {"type": "command", "command": "keep-me.sh"}]}
+        first = group("Bash", "audit.sh")
+        self.put(self.settings, {"hooks": {"PreToolUse": [first, later]}})
+        groups = self.pre_groups(self.only(sh.plan_claude_hooks(self.home, self.env)))
+        self.assertEqual(groups[0], {"matcher": "Bash", "hooks": [{"type": "command", "command": "rtk hook claude",
+                                                                     "timeout": 5}]})
+        self.assertEqual(groups[1:], [first, group("Bash", "keep-me.sh")])
+
+    def test_rtk_registered_only_for_a_non_bash_matcher_does_not_count(self):
+        self.put(self.settings, {"hooks": {"PreToolUse": [group("Edit", "rtk hook claude")]}})
+        groups = self.pre_groups(self.only(sh.plan_claude_hooks(self.home, self.env)))
+        self.assertEqual(self.commands(groups), [["rtk hook claude"], ["rtk hook claude"]])
+        self.assertEqual(groups[0]["matcher"], "Bash")
+
+    def test_removes_only_leanctx_rewrite_and_observe_from_any_event(self):
+        self.put(self.settings, {"hooks": {
+            "PreToolUse": [
+                group("Bash", "lean-ctx hook rewrite"),
+                group("Read", "/usr/local/bin/lean-ctx hook redirect", "lean-ctx hook observe", "other.sh"),
+                group("Grep", "lean-ctx hook read-dedup"),
+            ],
+            "PostToolUse": [group("*", "lean-ctx hook observe")],
+            "SessionStart": [group("", "lean-ctx hook something-else")],
+        }})
+        change = self.only(sh.plan_claude_hooks(self.home, self.env))
+        data = self.written(change)["hooks"]
+        self.assertEqual(self.commands(data["PreToolUse"]), [
+            ["rtk hook claude"],
+            ["/usr/local/bin/lean-ctx hook redirect", "other.sh"],
+            ["lean-ctx hook read-dedup"],
+        ])
+        self.assertNotIn("PostToolUse", data)
+        self.assertEqual(data["SessionStart"], [group("", "lean-ctx hook something-else")])
+
+    def test_removal_can_be_disabled_and_unrelated_hooks_never_touched(self):
+        hooks = {"PreToolUse": [group("Bash", "lean-ctx hook rewrite")]}
+        self.put(self.settings, {"hooks": hooks})
+        change = self.only(sh.plan_claude_hooks(self.home, self.env, remove_leanctx=False))
+        self.assertEqual(self.commands(self.pre_groups(change)), [["rtk hook claude"], ["lean-ctx hook rewrite"]])
+
+    def test_ensure_rtk_can_be_disabled(self):
+        self.assertEqual(sh.plan_claude_hooks(self.home, self.env, ensure_rtk=False), [])
+
+    def test_json_formatting_is_preserved(self):
+        self.put(self.settings, '{\n    "a": 1,\n    "hooks": {}\n}')
+        after = self.only(sh.plan_claude_hooks(self.home, self.env)).after
+        self.assertTrue(after.startswith('{\n    "a": 1,'))
+        self.assertFalse(after.endswith("\n"))
+
+    def test_unparsable_or_oddly_shaped_settings_are_blocked_not_overwritten(self):
+        self.put(self.settings, "{not json")
+        self.assertEqual([c.kind for c in sh.plan_claude_hooks(self.home, self.env)], ["blocked"])
+        self.put(self.settings, {"hooks": {"PreToolUse": "oops"}})
+        changes = sh.plan_claude_hooks(self.home, self.env)
+        self.assertEqual([c.kind for c in changes], ["blocked"])
+        self.assertIn("PreToolUse", changes[0].description)
+
+
+# ===================================================================== Claude MCP
+class ClaudeMcpTests(HostCase):
+    def test_absent_entries_are_added_and_receipts_are_attached(self):
+        self.put(self.claude_json, {"numStartups": 3, "mcpServers": {"mine": {"command": "x"}}})
+        change = self.only(sh.plan_claude_mcp(ENTRIES, self.home, self.env))
+        data = self.written(change)
+        self.assertEqual(data["numStartups"], 3)
+        self.assertEqual(list(data["mcpServers"]), ["mine", "graphify", "agentmemory", "context-mode", "leanctx"])
+        self.assertEqual(data["mcpServers"]["agentmemory"], ENTRIES["agentmemory"])
+        self.assertEqual({r[1] for r in change.receipts}, set(ENTRIES))
+        self.assertEqual(self.jread(self.claude_json)["mcpServers"], {"mine": {"command": "x"}})  # unwritten
+
+    def test_creates_file_and_section_when_absent(self):
+        change = self.only(sh.plan_claude_mcp({"graphify": ENTRIES["graphify"]}, self.home, self.env))
+        self.assertIsNone(change.before)
+        self.assertEqual(self.written(change), {"mcpServers": {"graphify": ENTRIES["graphify"]}})
+
+    def test_identical_entry_with_receipt_is_a_noop_and_without_receipt_records_one(self):
+        self.put(self.claude_json, {"mcpServers": {"graphify": ENTRIES["graphify"]}})
+        entries = {"graphify": ENTRIES["graphify"]}
+        change = self.only(sh.plan_claude_mcp(entries, self.home, self.env))
+        self.assertEqual(change.before, change.after)
+        self.assertEqual(change.receipts, [("claude", "graphify", ENTRIES["graphify"])])
+        sh.apply([change], self.env, self.home)
+        self.assertEqual(sh.plan_claude_mcp(entries, self.home, self.env), [])
+
+    def test_type_stdio_and_other_unmanaged_keys_do_not_count_as_drift(self):
+        self.put(self.claude_json, {"mcpServers": {"graphify": dict(ENTRIES["graphify"], type="stdio")}})
+        changes = sh.plan_claude_mcp({"graphify": ENTRIES["graphify"]}, self.home, self.env)
+        self.assertEqual([c.kind for c in changes], ["write"])
+        self.assertEqual(changes[0].before, changes[0].after)  # record-only
+
+    def test_user_customised_entry_is_reported_as_drift_and_left_alone(self):
+        custom = {"command": "/mine/graphify", "args": ["--x"]}
+        self.put(self.claude_json, {"mcpServers": {"graphify": custom}})
+        changes = sh.plan_claude_mcp(ENTRIES, self.home, self.env)
+        drift = self.only(changes, "drift")
+        self.assertIn("graphify", drift.description)
+        self.assertEqual(drift.before, drift.after)
+        write = self.only(changes, "write")
+        self.assertEqual(self.written(write)["mcpServers"]["graphify"], custom)
+        self.assertNotIn("graphify", [r[1] for r in write.receipts])
+
+    def test_adopt_overwrites_drifted_entry_and_records_projection(self):
+        self.put(self.claude_json, {"mcpServers": {"graphify": {"command": "/mine", "args": []}}})
+        change = self.only(sh.plan_claude_mcp({"graphify": ENTRIES["graphify"]}, self.home, self.env, adopt=True))
+        self.assertEqual(self.written(change)["mcpServers"]["graphify"], ENTRIES["graphify"])
+
+    def test_own_previous_projection_is_updated_but_edits_since_are_drift(self):
+        old = {"command": "/old/graphify-mcp", "args": ["--transport", "stdio"]}
+        self.put(self.claude_json, {"mcpServers": {"graphify": old}})
+        sh.record_receipts([("claude", "graphify", old)], self.env, self.home)
+        entries = {"graphify": ENTRIES["graphify"]}
+        change = self.only(sh.plan_claude_mcp(entries, self.home, self.env))
+        self.assertEqual(self.written(change)["mcpServers"]["graphify"], ENTRIES["graphify"])
+        self.put(self.claude_json, {"mcpServers": {"graphify": dict(old, args=["--changed"])}})
+        self.assertEqual([c.kind for c in sh.plan_claude_mcp(entries, self.home, self.env)], ["drift"])
+
+    def test_update_preserves_unmanaged_keys_of_the_entry(self):
+        old = {"command": "/old/lean-ctx", "args": ["mcp"], "type": "stdio", "disabledTools": ["x"]}
+        self.put(self.claude_json, {"mcpServers": {"leanctx": old}})
+        sh.record_receipts([("claude", "leanctx", {"command": "/old/lean-ctx", "args": ["mcp"]})], self.env, self.home)
+        change = self.only(sh.plan_claude_mcp({"leanctx": ENTRIES["leanctx"]}, self.home, self.env))
+        self.assertEqual(self.written(change)["mcpServers"]["leanctx"],
+                         {"command": "/b/lean-ctx", "args": ["mcp"], "type": "stdio", "disabledTools": ["x"]})
+
+    def test_env_must_match_for_equality(self):
+        self.put(self.claude_json, {"mcpServers": {"agentmemory": dict(ENTRIES["agentmemory"], env={})}})
+        changes = sh.plan_claude_mcp({"agentmemory": ENTRIES["agentmemory"]}, self.home, self.env)
+        self.assertEqual([c.kind for c in changes], ["drift"])
+
+    def test_legacy_lean_ctx_key_removed_only_when_leanctx_exists(self):
+        self.put(self.claude_json, {"mcpServers": {"lean-ctx": {"command": "lean-ctx", "args": []}}})
+        change = self.only(sh.plan_claude_mcp({"leanctx": ENTRIES["leanctx"]}, self.home, self.env))
+        servers = self.written(change)["mcpServers"]
+        self.assertEqual(list(servers), ["leanctx"])
+        self.assertIn("lean-ctx", change.description)
+        # no leanctx wired by this plan and none present: leave the legacy key alone
+        self.assertEqual(sh.plan_claude_mcp({"graphify": ENTRIES["graphify"]}, self.home, self.env)[0].after
+                         and list(self.written(sh.plan_claude_mcp({"graphify": ENTRIES["graphify"]},
+                                                                  self.home, self.env)[0])["mcpServers"]),
+                         ["lean-ctx", "graphify"])
+
+    def test_unparsable_claude_json_is_blocked(self):
+        self.put(self.claude_json, "{oops")
+        self.assertEqual([c.kind for c in sh.plan_claude_mcp(ENTRIES, self.home, self.env)], ["blocked"])
+
+
+# ===================================================================== Claude plugin
+class ClaudePluginTests(HostCase):
+    def test_disabled_only_with_flag_and_shared_mcp_entry(self):
+        self.put(self.settings, {"enabledPlugins": {"context-mode@context-mode": True, "other@x": True}})
+        self.assertEqual(sh.plan_claude_plugin(self.home, self.env, disable_cm_plugin=False), [])
+        skipped = sh.plan_claude_plugin(self.home, self.env, disable_cm_plugin=True)
+        self.assertEqual([c.kind for c in skipped], ["info"])  # no shared MCP entry yet
+        self.put(self.claude_json, {"mcpServers": {"context-mode": {"command": "x"}}})
+        change = self.only(sh.plan_claude_plugin(self.home, self.env, disable_cm_plugin=True))
+        self.assertEqual(self.written(change)["enabledPlugins"],
+                         {"context-mode@context-mode": False, "other@x": True})
+
+    def test_mcp_presence_can_be_supplied_by_the_caller_and_false_is_already_done(self):
+        self.put(self.settings, {"enabledPlugins": {"context-mode@context-mode": True}})
+        change = self.only(sh.plan_claude_plugin(self.home, self.env, disable_cm_plugin=True, mcp_present=True))
+        self.assertFalse(self.written(change)["enabledPlugins"]["context-mode@context-mode"])
+        self.put(self.settings, {"enabledPlugins": {"context-mode@context-mode": False}})
+        self.assertEqual(sh.plan_claude_plugin(self.home, self.env, disable_cm_plugin=True, mcp_present=True), [])
+
+
+# ===================================================================== SB ownership
+class SilverBulletDetectionTests(HostCase):
+    def test_none_by_default(self):
+        self.assertFalse(sh.sb_owns_wiring(self.home))
+
+    def test_claude_enabled_plugin(self):
+        self.put(self.settings, {"enabledPlugins": {"silver-bullet@alo-labs": True}})
+        self.assertTrue(sh.sb_owns_wiring(self.home))
+        self.put(self.settings, {"enabledPlugins": {"silver-bullet@alo-labs": False, "x@y": True}})
+        self.assertFalse(sh.sb_owns_wiring(self.home))
+
+    @needs_toml
+    def test_codex_plugin_table_enabled(self):
+        self.put(self.codex_toml, '[plugins."silver-bullet@alo-labs-codex"]\nenabled = true\n')
+        self.assertTrue(sh.sb_owns_wiring(self.home))
+        self.put(self.codex_toml, '[plugins."silver-bullet@alo-labs-codex"]\nenabled = false\n')
+        self.assertFalse(sh.sb_owns_wiring(self.home))
+
+    def test_codex_plugin_cache_directory(self):
+        (self.home / ".codex/plugins/cache/some-market/silver-bullet").mkdir(parents=True)
+        self.assertTrue(sh.sb_owns_wiring(self.home))
+        self.assertTrue(any("cache" in e for e in sh.sb_ownership_evidence(self.home)))
+
+    def test_plan_all_refuses_unless_forced(self):
+        self.put(self.settings, {"enabledPlugins": {"silver-bullet@x": True}})
+        changes = sh.plan_all(ENTRIES, self.home, self.env, hosts=("claude",))
+        self.assertEqual([c.kind for c in changes], ["blocked"])
+        forced = sh.plan_all(ENTRIES, self.home, self.env, hosts=("claude",), force=True)
+        self.assertTrue(any(c.kind == "write" for c in forced))
+
+
+# ===================================================================== Codex MCP
+@needs_toml
+class CodexMcpTests(HostCase):
+    def test_adds_tables_preserving_existing_text(self):
+        base = '# mine\nmodel = "gpt-5"\n'
+        self.put(self.codex_toml, base)
+        change = self.only(sh.plan_codex_mcp(ENTRIES, self.home, self.env))
+        self.assertTrue(change.after.startswith(base))
+        servers = tomllib.loads(change.after)["mcp_servers"]
+        self.assertEqual(servers["agentmemory"], ENTRIES["agentmemory"])
+        self.assertEqual(servers["context-mode"], ENTRIES["context-mode"])
+        self.assertEqual(self.codex_toml.read_text(), base)
+
+    def test_creates_config_when_absent(self):
+        change = self.only(sh.plan_codex_mcp({"graphify": ENTRIES["graphify"]}, self.home, self.env))
+        self.assertIsNone(change.before)
+        self.assertEqual(tomllib.loads(change.after), {"mcp_servers": {"graphify": ENTRIES["graphify"]}})
+
+    def test_drift_for_customised_table_and_adopt_replaces(self):
+        text = '[mcp_servers.graphify]\ncommand = "/mine"\nargs = []\nstartup_timeout_sec = 30\n'
+        self.put(self.codex_toml, text)
+        entries = {"graphify": ENTRIES["graphify"]}
+        changes = sh.plan_codex_mcp(entries, self.home, self.env)
+        self.assertEqual([c.kind for c in changes], ["drift"])
+        adopted = self.only(sh.plan_codex_mcp(entries, self.home, self.env, adopt=True))
+        table = tomllib.loads(adopted.after)["mcp_servers"]["graphify"]
+        self.assertEqual({k: table[k] for k in ("command", "args")}, ENTRIES["graphify"])
+        self.assertEqual(table["startup_timeout_sec"], 30)  # unmanaged keys survive
+
+    def test_equal_table_with_extra_unmanaged_key_is_not_drift(self):
+        text = '[mcp_servers.graphify]\ncommand = "/b/graphify-mcp"\nargs = ["--transport", "stdio"]\ndefault_tools_approval_mode = "approve"\n'
+        self.put(self.codex_toml, text)
+        changes = sh.plan_codex_mcp({"graphify": ENTRIES["graphify"]}, self.home, self.env)
+        self.assertEqual([c.kind for c in changes], ["write"])
+        self.assertEqual(changes[0].before, changes[0].after)
+
+    def test_own_previous_projection_is_updated_in_place(self):
+        old = {"command": "/old/agentmemory", "args": ["mcp"], "env": {"AGENTMEMORY_URL": "http://localhost:3111"}}
+        self.put(self.codex_toml, stack_toml.set_server("", "agentmemory", old))
+        sh.record_receipts([("codex", "agentmemory", old)], self.env, self.home)
+        change = self.only(sh.plan_codex_mcp({"agentmemory": ENTRIES["agentmemory"]}, self.home, self.env))
+        self.assertEqual(tomllib.loads(change.after)["mcp_servers"]["agentmemory"], ENTRIES["agentmemory"])
+
+    def test_legacy_lean_ctx_table_removed_when_leanctx_present(self):
+        self.put(self.codex_toml, '[mcp_servers.lean-ctx]\ncommand = "lean-ctx"\n')
+        change = self.only(sh.plan_codex_mcp({"leanctx": ENTRIES["leanctx"]}, self.home, self.env))
+        self.assertEqual(list(tomllib.loads(change.after)["mcp_servers"]), ["leanctx"])
+
+    def test_unsafe_toml_is_blocked_with_the_reason(self):
+        self.put(self.codex_toml, 'mcp_servers.graphify.command = "x"\n')
+        changes = sh.plan_codex_mcp(ENTRIES, self.home, self.env)
+        self.assertEqual([c.kind for c in changes], ["blocked"])
+        self.assertIn("dotted", changes[0].description)
+        self.put(self.codex_toml, "a = 1\na = 2\n")
+        self.assertEqual([c.kind for c in sh.plan_codex_mcp(ENTRIES, self.home, self.env)], ["blocked"])
+
+
+# ===================================================================== Codex hooks
+class CodexHookTests(HostCase):
+    def test_creates_hooks_json_with_rtk_group_and_trust_note(self):
+        changes = sh.plan_codex_hooks(self.home, self.env)
+        change = self.only(changes)
+        self.assertEqual(self.written(change), {"hooks": {"PreToolUse": [RTK_CODEX]}})
+        info = self.only(changes, "info")
+        self.assertIn("/hooks", info.description)
+
+    def test_rtk_group_is_appended_never_inserted(self):
+        first = group("Bash", "audit.sh")
+        self.put(self.codex_hooks, {"hooks": {"PreToolUse": [first], "SessionStart": [group("", "s.sh")]}})
+        change = self.only(sh.plan_codex_hooks(self.home, self.env))
+        data = self.written(change)["hooks"]
+        self.assertEqual(data["PreToolUse"], [first, RTK_CODEX])
+        self.assertEqual(data["SessionStart"], [group("", "s.sh")])
+
+    def test_present_anywhere_means_no_change(self):
+        self.put(self.codex_hooks, {"hooks": {"PreToolUse": [group("Bash", "audit.sh"),
+                                                              group("Bash", "/usr/bin/rtk hook codex")]}})
+        self.assertEqual([c for c in sh.plan_codex_hooks(self.home, self.env) if c.kind == "write"], [])
+
+    def test_removes_only_leanctx_codex_hooks(self):
+        self.put(self.codex_hooks, {"hooks": {
+            "PreToolUse": [group("Bash", "lean-ctx hook codex-pretooluse"), group("Bash", "mine.sh")],
+            "SessionStart": [group("", "lean-ctx hook codex-session-start")],
+            "PostToolUse": [group("*", "lean-ctx hook observe", "lean-ctx hook redirect")],
+        }})
+        change = self.only(sh.plan_codex_hooks(self.home, self.env))
+        data = self.written(change)["hooks"]
+        self.assertEqual(self.commands(data["PreToolUse"]), [["mine.sh"], ["rtk hook codex"]])
+        self.assertNotIn("SessionStart", data)
+        self.assertEqual(self.commands(data["PostToolUse"]), [["lean-ctx hook redirect"]])
+
+    def test_bare_event_layout_without_hooks_wrapper_is_respected(self):
+        self.put(self.codex_hooks, {"PreToolUse": [group("Bash", "audit.sh")]})
+        data = self.written(self.only(sh.plan_codex_hooks(self.home, self.env)))
+        self.assertEqual(data["PreToolUse"][-1], RTK_CODEX)
+        self.assertNotIn("hooks", data)
+
+    def test_unparsable_hooks_json_is_blocked(self):
+        self.put(self.codex_hooks, "[[[")
+        self.assertEqual([c.kind for c in sh.plan_codex_hooks(self.home, self.env)], ["blocked"])
+
+
+# ===================================================================== lean-ctx config
+@needs_toml
+class LeanctxConfigTests(HostCase):
+    def cfg(self, text):
+        return self.put(self.home / ".config/lean-ctx/config.toml", text)
+
+    def test_commands_planned_for_a_missing_config(self):
+        changes = sh.plan_leanctx_config(self.home, self.env, disabled_tools=["ctx_shell", "ctx_search"])
+        argvs = [c.argv for c in changes if c.kind == "command"]
+        self.assertEqual(argvs, [
+            ["lean-ctx", "config", "set", "excluded_commands", "rtk"],
+            ["lean-ctx", "config", "set", "setup.manage_hooks", "false"],
+            ["lean-ctx", "config", "set", "rules_injection", "off"],
+            ["lean-ctx", "config", "set", "setup.auto_inject_rules", "false"],
+            ["lean-ctx", "config", "set", "disabled_tools", "ctx_search,ctx_shell"],
+        ])
+        self.assertFalse((self.home / ".config/lean-ctx").exists())
+
+    def test_satisfied_config_plans_nothing(self):
+        self.cfg('excluded_commands = ["git", "rtk"]\nrules_injection = "off"\ndisabled_tools = ["a", "b"]\n'
+                 '[setup]\nmanage_hooks = false\nauto_inject_rules = false\n')
+        self.assertEqual(sh.plan_leanctx_config(self.home, self.env, disabled_tools=["b"]), [])
+
+    def test_existing_values_are_extended_not_replaced(self):
+        self.cfg('excluded_commands = ["git"]\ndisabled_tools = ["mine"]\n[setup]\nmanage_hooks = true\n')
+        argvs = [c.argv[3:] for c in sh.plan_leanctx_config(self.home, self.env, disabled_tools=["z"], command="/x/lean-ctx")]
+        self.assertEqual(argvs, [["excluded_commands", "git,rtk"], ["setup.manage_hooks", "false"],
+                                 ["rules_injection", "off"], ["setup.auto_inject_rules", "false"],
+                                 ["disabled_tools", "mine,z"]])
+        self.assertEqual(sh.plan_leanctx_config(self.home, self.env, command="/x/lean-ctx")[0].argv[0], "/x/lean-ctx")
+
+    def test_duplicate_key_is_reported_with_the_exact_problem(self):
+        self.cfg('shell_activation = "a"\nshell_activation = "b"\n')
+        changes = sh.plan_leanctx_config(self.home, self.env)
+        self.assertEqual([c.kind for c in changes], ["blocked"])
+        self.assertIn("line 2", changes[0].description)
+
+    def test_rules_injection_keys_are_planned_one_by_one(self):
+        self.cfg('excluded_commands = ["rtk"]\nrules_injection = "off"\n[setup]\nmanage_hooks = false\n')
+        argvs = [c.argv[3:] for c in sh.plan_leanctx_config(self.home, self.env) if c.kind == "command"]
+        self.assertEqual(argvs, [["setup.auto_inject_rules", "false"]])
+        self.cfg('excluded_commands = ["rtk"]\nrules_injection = "on"\n[setup]\nmanage_hooks = false\n'
+                 'auto_inject_rules = true\n')
+        argvs = [c.argv[3:] for c in sh.plan_leanctx_config(self.home, self.env) if c.kind == "command"]
+        self.assertEqual(argvs, [["rules_injection", "off"], ["setup.auto_inject_rules", "false"]])
+
+
+# ===================================================================== lean-ctx rules block
+LEANCTX_BLOCK = ("<!-- lean-ctx -->\n<!-- lean-ctx-claude-v13 -->\n## LeanCTX\nUse ctx_shell.\n"
+                 "<!-- /lean-ctx -->\n")
+
+
+class LeanctxInstructionBlockTests(HostCase):
+    def test_only_whole_marker_lines_count_and_a_mention_in_prose_is_kept(self):
+        text = "Use `<!-- lean-ctx -->` in prose.\n" + LEANCTX_BLOCK + "Done.\n"
+        self.assertEqual(sh.leanctx_block_state(text), "balanced")
+        self.assertEqual(sh.strip_leanctx_block(text), "Use `<!-- lean-ctx -->` in prose.\nDone.\n")
+
+    def test_markers_pair_up_or_the_file_is_unbalanced(self):
+        self.assertEqual(sh.leanctx_block_state("a\n<!-- lean-ctx -->\nx\n"), "unbalanced")
+        self.assertEqual(sh.leanctx_block_state("a\n<!-- /lean-ctx -->\n"), "unbalanced")
+        self.assertEqual(sh.leanctx_block_state("<!-- lean-ctx -->\n<!-- lean-ctx -->\n<!-- /lean-ctx -->\n"),
+                         "unbalanced")
+        self.assertEqual(sh.leanctx_block_state("a\n"), "none")
+        self.assertIsNone(sh.strip_leanctx_block("<!-- lean-ctx -->\nx\n"))
+
+    def test_blank_lines_on_both_sides_leave_exactly_one(self):
+        self.assertEqual(sh.strip_leanctx_block("# Mine\n\n" + LEANCTX_BLOCK + "\n## Next\n"),
+                         "# Mine\n\n## Next\n")
+
+    def test_block_at_the_end_takes_the_blank_line_before_it(self):
+        self.assertEqual(sh.strip_leanctx_block("# Mine\n\n" + LEANCTX_BLOCK), "# Mine\n")
+
+    def test_block_at_the_start_takes_the_blank_line_after_it(self):
+        self.assertEqual(sh.strip_leanctx_block(LEANCTX_BLOCK + "\n# Mine\n"), "# Mine\n")
+
+    def test_block_between_unbroken_lines_is_removed_alone(self):
+        self.assertEqual(sh.strip_leanctx_block("a\n" + LEANCTX_BLOCK + "b\n"), "a\nb\n")
+
+    def test_blank_line_that_separates_paragraphs_is_kept(self):
+        self.assertEqual(sh.strip_leanctx_block("a\n" + LEANCTX_BLOCK + "\nb\n"), "a\n\nb\n")
+
+    def test_crlf_line_endings_are_kept(self):
+        text = "# Mine\r\n\r\n" + LEANCTX_BLOCK.replace("\n", "\r\n") + "\r\n## Next\r\n"
+        self.assertEqual(sh.strip_leanctx_block(text), "# Mine\r\n\r\n## Next\r\n")
+
+    def test_every_block_goes_and_other_text_is_untouched(self):
+        text = "# Mine\n\n" + LEANCTX_BLOCK + "\nkeep  this\n\n" + LEANCTX_BLOCK + "end\n"
+        self.assertEqual(sh.strip_leanctx_block(text), "# Mine\n\nkeep  this\n\nend\n")
+
+    def test_plan_writes_only_files_with_a_balanced_block_and_creates_nothing(self):
+        claude = self.put(self.home / ".claude" / "CLAUDE.md", "# Mine\n\n" + LEANCTX_BLOCK + "\n## Next\n")
+        agents = self.home / ".codex" / "AGENTS.md"
+        changes = sh.plan_leanctx_instruction_blocks([("claude", claude), ("codex", agents)])
+        self.assertEqual([(c.kind, str(c.path)) for c in changes], [("write", str(claude))])
+        self.assertEqual(changes[0].before, claude.read_text())
+        self.assertEqual(changes[0].after, "# Mine\n\n## Next\n")
+        self.assertFalse(agents.exists())
+
+    def test_unbalanced_file_is_reported_and_left_alone(self):
+        agents = self.put(self.home / ".codex" / "AGENTS.md", "# A\n<!-- lean-ctx -->\nno close\n")
+        changes = sh.plan_leanctx_instruction_blocks([("codex", agents)])
+        self.assertEqual([c.kind for c in changes], ["blocked"])
+        self.assertIn("unbalanced", changes[0].description)
+        self.assertIn(str(agents), changes[0].description)
+        self.assertEqual(agents.read_text(), "# A\n<!-- lean-ctx -->\nno close\n")
+
+    def test_apply_backs_up_the_file_and_keeps_its_mode(self):
+        claude = self.put(self.home / ".claude" / "CLAUDE.md", "# Mine\n\n" + LEANCTX_BLOCK)
+        os.chmod(claude, 0o640)
+        original = claude.read_text()
+        result = sh.apply(sh.plan_leanctx_instruction_blocks([("claude", claude)]), self.env, self.home)
+        self.assertTrue(result.ok, result.errors)
+        self.assertEqual(claude.read_text(), "# Mine\n")
+        self.assertEqual(stat.S_IMODE(claude.stat().st_mode), 0o640)
+        self.assertEqual(Path(result.backups[0]).read_text(), original)
+
+
+# ===================================================================== apply
+class ApplyTests(HostCase):
+    def test_writes_atomically_with_backup_and_preserves_mode(self):
+        self.put(self.claude_json, {"a": 1})
+        os.chmod(self.claude_json, 0o600)
+        change = sh.Change(self.claude_json, "t", self.claude_json.read_text(), json.dumps({"a": 2}) + "\n")
+        result = sh.apply([change], self.env, self.home)
+        self.assertTrue(result.ok, result.errors)
+        self.assertEqual(self.jread(self.claude_json), {"a": 2})
+        self.assertEqual(stat.S_IMODE(self.claude_json.stat().st_mode), 0o600)
+        backup = Path(result.backups[0])
+        self.assertTrue(str(backup).startswith(str(self.root / "state" / "backups")))
+        self.assertEqual(json.loads(backup.read_text()), {"a": 1})
+        self.assertEqual([p.name for p in self.claude_json.parent.glob(".*tmp*")], [])
+
+    def test_new_file_gets_private_mode_and_no_backup(self):
+        change = sh.Change(self.settings, "t", None, '{"x": 1}\n')
+        result = sh.apply([change], self.env, self.home)
+        self.assertTrue(result.ok)
+        self.assertEqual(result.backups, [])
+        self.assertEqual(stat.S_IMODE(self.settings.stat().st_mode), 0o600)
+
+    def test_invalid_json_after_write_restores_the_original(self):
+        self.put(self.claude_json, {"a": 1})
+        original = self.claude_json.read_bytes()
+        change = sh.Change(self.claude_json, "t", self.claude_json.read_text(), "{broken")
+        result = sh.apply([change], self.env, self.home)
+        self.assertFalse(result.ok)
+        self.assertEqual(self.claude_json.read_bytes(), original)
+        self.assertTrue(any("restored" in e for e in result.errors))
+
+    def test_invalid_json_for_a_new_file_removes_it(self):
+        change = sh.Change(self.settings, "t", None, "{broken")
+        self.assertFalse(sh.apply([change], self.env, self.home).ok)
+        self.assertFalse(self.settings.exists())
+
+    @needs_toml
+    def test_invalid_toml_after_write_restores_the_original(self):
+        self.put(self.codex_toml, 'a = 1\n')
+        change = sh.Change(self.codex_toml, "t", 'a = 1\n', 'a = 1\na = 2\n')
+        self.assertFalse(sh.apply([change], self.env, self.home).ok)
+        self.assertEqual(self.codex_toml.read_text(), 'a = 1\n')
+
+    def test_stale_plan_is_refused(self):
+        self.put(self.claude_json, {"a": 1})
+        change = sh.Change(self.claude_json, "t", '{"a": 0}', '{"a": 2}')
+        result = sh.apply([change], self.env, self.home)
+        self.assertFalse(result.ok)
+        self.assertEqual(self.jread(self.claude_json), {"a": 1})
+
+    def test_ci_and_skip_host_plan_only(self):
+        for flag in ({"CI": "true"}, {"CI": "1"}, {"OPTIMAX_STACK_SKIP_HOST": "1"}):
+            env = dict(self.env, **flag)
+            self.assertTrue(sh.ci_active(env), flag)
+            result = sh.apply([sh.Change(self.settings, "t", None, "{}\n")], env, self.home)
+            self.assertTrue(result.skipped)
+            self.assertFalse(self.settings.exists())
+        for flag in ({"CI": "false"}, {"CI": ""}, {"OPTIMAX_STACK_SKIP_HOST": "0"}, {}):
+            self.assertFalse(sh.ci_active(dict(self.env, **flag)), flag)
+
+    def test_dry_run_writes_nothing(self):
+        result = sh.apply([sh.Change(self.settings, "t", None, "{}\n")], self.env, self.home, dry_run=True)
+        self.assertTrue(result.ok)
+        self.assertEqual(result.applied, [str(self.settings)])
+        self.assertFalse(self.settings.exists())
+
+    def test_chained_changes_to_one_file_are_written_once_in_order(self):
+        self.put(self.settings, {"a": 1})
+        before = self.settings.read_text()
+        mid = json.dumps({"a": 2}) + "\n"
+        end = json.dumps({"a": 3}) + "\n"
+        result = sh.apply([sh.Change(self.settings, "1", before, mid), sh.Change(self.settings, "2", mid, end)],
+                          self.env, self.home)
+        self.assertTrue(result.ok, result.errors)
+        self.assertEqual(self.jread(self.settings), {"a": 3})
+        self.assertEqual(len(result.backups), 1)
+
+    def test_blocked_drift_info_and_command_changes_are_never_written(self):
+        changes = [sh.Change(self.settings, "x", None, "{}\n", kind=k) for k in ("blocked", "drift", "info", "command")]
+        result = sh.apply(changes, self.env, self.home)
+        self.assertTrue(result.ok)
+        self.assertFalse(self.settings.exists())
+        self.assertEqual(result.applied, [])
+
+    def test_receipts_are_recorded_after_a_successful_write_only(self):
+        change = sh.Change(self.claude_json, "t", None, '{"mcpServers": {}}\n',
+                           receipts=[("claude", "graphify", ENTRIES["graphify"])])
+        self.assertTrue(sh.apply([change], self.env, self.home).ok)
+        self.assertEqual(sh.load_receipts(self.env, self.home)["projections"]["claude"]["graphify"],
+                         ENTRIES["graphify"])
+        self.assertEqual(stat.S_IMODE(rt.receipts_path(self.env, self.home).stat().st_mode), 0o600)
+        bad = sh.Change(self.settings, "t", None, "{broken", receipts=[("claude", "x", {"command": "y"})])
+        self.assertFalse(sh.apply([bad], self.env, self.home).ok)
+        self.assertNotIn("x", sh.load_receipts(self.env, self.home)["projections"]["claude"])
+
+    def test_receipts_preserve_foreign_keys(self):
+        path = rt.receipts_path(self.env, self.home)
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"installs": {"rtk": "0.50"}}))
+        sh.record_receipts([("claude", "graphify", ENTRIES["graphify"])], self.env, self.home)
+        data = json.loads(path.read_text())
+        self.assertEqual(data["installs"], {"rtk": "0.50"})
+        self.assertIn("graphify", data["projections"]["claude"])
+
+
+class PurityAndFormattingTests(HostCase):
+    def test_planning_creates_no_files_anywhere(self):
+        before = sorted(str(p) for p in self.root.rglob("*"))
+        sh.plan_all(ENTRIES, self.home, self.env, disable_cm_plugin=True, leanctx_config=True)
+        self.assertEqual(sorted(str(p) for p in self.root.rglob("*")), before)
+
+    def test_crlf_json_round_trips_with_crlf(self):
+        self.put(self.settings, '{\r\n  "a": 1\r\n}\r\n')
+        after = self.only(sh.plan_claude_hooks(self.home, self.env)).after
+        self.assertNotIn("\n", after.replace("\r\n", ""))
+        self.assertTrue(sh.apply(sh.plan_claude_hooks(self.home, self.env), self.env, self.home).ok)
+        self.assertEqual(self.settings.read_bytes().decode(), after)
+
+    def test_windows_style_hook_paths_are_recognised(self):
+        self.put(self.settings, {"hooks": {"PreToolUse": [group("Bash", "C:\\Users\\me\\bin\\rtk.exe hook claude")]}})
+        self.assertEqual(sh.plan_claude_hooks(self.home, self.env), [])
+
+
+@needs_toml
+class CodexCrlfApplyTests(HostCase):
+    def test_crlf_config_survives_plan_and_apply(self):
+        base = 'model = "gpt-5"\r\n\r\n[features]\r\nhooks = true\r\n'
+        self.codex_toml.parent.mkdir(parents=True)
+        self.codex_toml.write_bytes(base.encode())
+        self.assertTrue(sh.apply(sh.plan_codex_mcp(ENTRIES, self.home, self.env), self.env, self.home).ok)
+        raw = self.codex_toml.read_bytes().decode()
+        self.assertTrue(raw.startswith(base))
+        self.assertNotIn("\n", raw.replace("\r\n", ""))
+        self.assertEqual(sorted(tomllib.loads(raw)["mcp_servers"]), sorted(ENTRIES))
+
+
+# ===================================================================== end to end
+@needs_toml
+class ContextModeAndAliasTests(HostCase):
+    CM_NODE_ENTRY = {"command": "/usr/local/bin/node",
+                     "args": ["/home/u/.nvm/lib/node_modules/context-mode/server.mjs", "--agent", "codex"],
+                     "omit_tools_from": ["deferred"], "default_tools_approval_mode": "approve"}
+    CM_DESIRED = {"command": "/b/context-mode", "args": ["server", "--agent", "codex"]}
+
+    def codex_cm_toml(self, entry):
+        lines = ["[mcp_servers.context-mode]", 'command = "%s"' % entry["command"],
+                 "args = [%s]" % ", ".join('"%s"' % a for a in entry["args"])]
+        if "omit_tools_from" in entry:
+            lines.append('omit_tools_from = ["deferred"]')
+            lines.append('default_tools_approval_mode = "approve"')
+        return "\n".join(lines) + "\n"
+
+    def test_plan_all_uses_per_host_entries(self):
+        host_entries = {"claude": dict(ENTRIES, **{"context-mode": {"command": "/b/context-mode",
+                                                                     "args": ["server", "--agent", "claude-code"]}}),
+                        "codex": dict(ENTRIES, **{"context-mode": self.CM_DESIRED})}
+        changes = sh.plan_all(ENTRIES, self.home, self.env, host_entries=host_entries, with_rtk=False)
+        claude = json.loads([c for c in changes if c.path == self.claude_json][0].after)
+        self.assertEqual(claude["mcpServers"]["context-mode"]["args"], ["server", "--agent", "claude-code"])
+        codex = tomllib.loads([c for c in changes if c.path == self.codex_toml][0].after)
+        self.assertEqual(codex["mcp_servers"]["context-mode"]["args"], ["server", "--agent", "codex"])
+
+    def test_codex_accepts_context_modes_own_node_entry_as_valid(self):
+        self.put(self.codex_toml, self.codex_cm_toml(self.CM_NODE_ENTRY))
+        changes = sh.plan_codex_mcp({"context-mode": self.CM_DESIRED}, self.home, self.env)
+        self.assertEqual([c.kind for c in changes], [])
+        # a different agent, or a server.mjs outside a context-mode package, is still drift
+        for bad in (dict(self.CM_NODE_ENTRY, args=["/x/context-mode/server.mjs", "--agent", "claude-code"]),
+                    dict(self.CM_NODE_ENTRY, args=["/x/other/server.mjs", "--agent", "codex"])):
+            self.put(self.codex_toml, self.codex_cm_toml(bad))
+            self.assertEqual([c.kind for c in sh.plan_codex_mcp({"context-mode": self.CM_DESIRED}, self.home,
+                                                                self.env)], ["drift"])
+
+    def test_accepted_context_mode_entry_records_no_receipt_and_keeps_other_work(self):
+        self.put(self.codex_toml, self.codex_cm_toml(self.CM_NODE_ENTRY))
+        changes = sh.plan_codex_mcp({"context-mode": self.CM_DESIRED, "graphify": ENTRIES["graphify"]},
+                                    self.home, self.env)
+        change = self.only(changes)
+        self.assertEqual({r[1] for r in change.receipts}, {"graphify"})
+        servers = tomllib.loads(change.after)["mcp_servers"]
+        self.assertEqual(servers["context-mode"]["args"], self.CM_NODE_ENTRY["args"])  # untouched
+
+    def test_claude_folds_alias_keys_carrying_env_and_options(self):
+        self.put(self.claude_json, {"mcpServers": {
+            "lean-ctx-standalone": {"command": "lean-ctx", "args": ["mcp"], "env": {"LEAN_CTX_X": "1"}, "timeout": 30},
+            "user-context-mode": {"command": "cm", "args": [], "env": {"K": "v"}}}})
+        change = self.only(sh.plan_claude_mcp({"leanctx": ENTRIES["leanctx"], "context-mode": ENTRIES["context-mode"]},
+                                              self.home, self.env))
+        servers = self.written(change)["mcpServers"]
+        self.assertEqual(set(servers), {"leanctx", "context-mode"})
+        self.assertEqual(servers["leanctx"]["env"], {"LEAN_CTX_X": "1"})
+        self.assertEqual(servers["leanctx"]["timeout"], 30)
+        self.assertEqual(servers["leanctx"]["command"], "/b/lean-ctx")
+        self.assertEqual(servers["context-mode"]["env"], {"K": "v"})
+        self.assertIn("fold", change.description)
+
+    def test_claude_fold_into_existing_canonical_entry_keeps_canonical_values(self):
+        self.put(self.claude_json, {"mcpServers": {
+            "leanctx": dict(ENTRIES["leanctx"], env={"A": "canon"}),
+            "lean-ctx": {"command": "lean-ctx", "args": ["mcp"], "env": {"A": "alias", "B": "2"}}}})
+        change = self.only(sh.plan_claude_mcp({"leanctx": dict(ENTRIES["leanctx"], env={"A": "canon"})},
+                                              self.home, self.env))
+        self.assertEqual(self.written(change)["mcpServers"]["leanctx"]["env"], {"A": "canon", "B": "2"})
+        self.assertNotIn("lean-ctx", self.written(change)["mcpServers"])
+
+    def test_alias_left_alone_when_canonical_is_not_involved(self):
+        self.put(self.claude_json, {"mcpServers": {"user-context-mode": {"command": "cm"}}})
+        change = self.only(sh.plan_claude_mcp({"graphify": ENTRIES["graphify"]}, self.home, self.env))
+        self.assertIn("user-context-mode", self.written(change)["mcpServers"])
+
+    def test_codex_folds_alias_tables_carrying_env(self):
+        self.put(self.codex_toml, '[mcp_servers.lean-ctx-standalone]\ncommand = "lean-ctx"\nargs = ["mcp"]\n'
+                                  'startup_timeout_sec = 45\n\n[mcp_servers.lean-ctx-standalone.env]\nLEAN_CTX_X = "1"\n')
+        change = self.only(sh.plan_codex_mcp({"leanctx": ENTRIES["leanctx"]}, self.home, self.env))
+        servers = tomllib.loads(change.after)["mcp_servers"]
+        self.assertEqual(list(servers), ["leanctx"])
+        self.assertEqual(servers["leanctx"]["env"], {"LEAN_CTX_X": "1"})
+        self.assertEqual(servers["leanctx"]["startup_timeout_sec"], 45)
+
+    def test_context_mode_cache_heal_session_hook_is_on_the_removal_list(self):
+        heal = 'node "/home/u/.claude/plugins/cache/context-mode/context-mode/1.0.9/hooks/context-mode-cache-heal.mjs"'
+        self.put(self.settings, {"hooks": {"SessionStart": [group("startup", heal, "echo keep")]}})
+        change = self.only(sh.plan_claude_hooks(self.home, self.env, ensure_rtk=False))
+        self.assertEqual(self.commands(self.written(change)["hooks"]["SessionStart"]), [["echo keep"]])
+        self.assertEqual(sh.plan_claude_hooks(self.home, self.env, ensure_rtk=False, remove_leanctx=False), [])
+
+    def test_leanctx_claude_plugin_is_disabled_with_the_same_opt_in(self):
+        self.put(self.settings, {"enabledPlugins": {"lean-ctx@lean-ctx": True, "other@x": True}})
+        self.assertEqual(sh.plan_claude_plugin(self.home, self.env, disable_cm_plugin=False), [])
+        change = self.only(sh.plan_claude_plugin(self.home, self.env, disable_cm_plugin=True))
+        self.assertEqual(self.written(change)["enabledPlugins"], {"lean-ctx@lean-ctx": False, "other@x": True})
+        self.assertIn("lean-ctx@lean-ctx", change.description)
+
+
+# ===================================================================== agentmemory connect entries
+class AgentmemoryConnectEntryTests(HostCase):
+    """agentmemory's own ``connect`` writes ``npx -y @agentmemory/mcp``: accepted on both hosts, never drift."""
+    CLAUDE_CONNECT = {"command": "npx", "args": ["-y", "@agentmemory/mcp"],
+                      "env": {"AGENTMEMORY_SECRET": "${AGENTMEMORY_SECRET:-}", "AGENTMEMORY_TOOLS": "${AGENTMEMORY_TOOLS:-all}",
+                              "AGENTMEMORY_URL": "${AGENTMEMORY_URL:-http://localhost:3111}"}}
+    CODEX_CONNECT_TOML = ('[mcp_servers.agentmemory]\ncommand = "npx"\nargs = ["-y", "@agentmemory/mcp"]\n\n'
+                          '[mcp_servers.agentmemory.env]\nAGENTMEMORY_URL = "http://localhost:3111"\n')
+
+    def test_claude_accepts_the_connect_entry_with_no_change_and_no_receipt(self):
+        self.put(self.claude_json, {"mcpServers": {"agentmemory": self.CLAUDE_CONNECT}})
+        before = self.claude_json.read_text()
+        self.assertEqual(sh.plan_claude_mcp({"agentmemory": ENTRIES["agentmemory"]}, self.home, self.env), [])
+        self.assertEqual(self.claude_json.read_text(), before)
+
+    def test_connect_entry_that_replaced_an_optimax_projection_is_accepted(self):
+        old = ENTRIES["agentmemory"]
+        self.put(self.claude_json, {"mcpServers": {"agentmemory": old}})
+        sh.record_receipts([("claude", "agentmemory", dict(old))], self.env, self.home)
+        self.put(self.claude_json, {"mcpServers": {"agentmemory": self.CLAUDE_CONNECT}})
+        self.assertEqual(sh.plan_claude_mcp({"agentmemory": ENTRIES["agentmemory"]}, self.home, self.env), [])
+
+    def test_npx_by_path_and_without_dash_y_are_accepted(self):
+        for command, args in (("/usr/local/bin/npx", ["-y", "@agentmemory/mcp"]), ("npx", ["@agentmemory/mcp"])):
+            with self.subTest(command=command, args=args):
+                self.put(self.claude_json, {"mcpServers": {"agentmemory": {"command": command, "args": args}}})
+                self.assertEqual(sh.plan_claude_mcp({"agentmemory": ENTRIES["agentmemory"]}, self.home, self.env), [])
+
+    def test_other_launchers_packages_and_extra_args_stay_drift(self):
+        for entry in ({"command": "node", "args": ["-y", "@agentmemory/mcp"]},
+                      {"command": "npx", "args": ["-y", "@agentmemory/other"]},
+                      {"command": "npx", "args": ["-y", "@agentmemory/mcp", "--flag"]}):
+            with self.subTest(entry=entry):
+                self.put(self.claude_json, {"mcpServers": {"agentmemory": entry}})
+                changes = sh.plan_claude_mcp({"agentmemory": ENTRIES["agentmemory"]}, self.home, self.env)
+                self.assertEqual([c.kind for c in changes], ["drift"])
+
+    @needs_toml
+    def test_codex_accepts_the_connect_entry_and_keeps_other_work(self):
+        self.put(self.codex_toml, self.CODEX_CONNECT_TOML)
+        changes = sh.plan_codex_mcp({"agentmemory": ENTRIES["agentmemory"], "graphify": ENTRIES["graphify"]},
+                                    self.home, self.env)
+        self.assertEqual([c.kind for c in changes], ["write"], [c.description for c in changes])  # no drift entry
+        change = changes[0]
+        self.assertEqual({r[1] for r in change.receipts}, {"graphify"})
+        servers = tomllib.loads(change.after)["mcp_servers"]
+        self.assertEqual((servers["agentmemory"]["command"], servers["agentmemory"]["args"]),
+                         ("npx", ["-y", "@agentmemory/mcp"]))
+
+    @needs_toml
+    def test_codex_other_agentmemory_launchers_stay_drift(self):
+        self.put(self.codex_toml, self.CODEX_CONNECT_TOML.replace('"npx"', '"node"'))
+        changes = sh.plan_codex_mcp({"agentmemory": ENTRIES["agentmemory"]}, self.home, self.env)
+        self.assertEqual([c.kind for c in changes], ["drift"])
+
+
+class EndToEndTests(HostCase):
+    def test_plan_all_then_apply_wires_both_hosts_and_converges(self):
+        self.put(self.settings, {"hooks": {"PreToolUse": [group("Bash", "lean-ctx hook rewrite"),
+                                                           group("Bash", "audit.sh")]},
+                                 "enabledPlugins": {"context-mode@context-mode": True}})
+        self.put(self.claude_json, {"mcpServers": {"lean-ctx": {"command": "lean-ctx"}}})
+        changes = sh.plan_all(ENTRIES, self.home, self.env, disable_cm_plugin=True)
+        result = sh.apply(changes, self.env, self.home)
+        self.assertTrue(result.ok, result.errors)
+        settings = self.jread(self.settings)
+        self.assertEqual(self.commands(settings["hooks"]["PreToolUse"]), [["rtk hook claude"], ["audit.sh"]])
+        self.assertFalse(settings["enabledPlugins"]["context-mode@context-mode"])
+        self.assertEqual(sorted(self.jread(self.claude_json)["mcpServers"]), sorted(ENTRIES))
+        self.assertEqual(sorted(tomllib.loads(self.codex_toml.read_text())["mcp_servers"]), sorted(ENTRIES))
+        self.assertEqual(self.jread(self.codex_hooks)["hooks"]["PreToolUse"], [RTK_CODEX])
+        # second run: nothing left to write
+        again = sh.plan_all(ENTRIES, self.home, self.env, disable_cm_plugin=True)
+        self.assertEqual([c for c in again if c.kind == "write" and c.before != c.after], [])
+        self.assertEqual([c for c in again if c.kind in ("drift", "blocked")], [])
+
+    def test_never_touches_silver_bullet_paths_or_real_home(self):
+        sb = self.home / ".silver-bullet"
+        sb.mkdir()
+        (sb / "keep").write_text("x")
+        sh.apply(sh.plan_all(ENTRIES, self.home, self.env), self.env, self.home)
+        self.assertEqual([p.name for p in sb.iterdir()], ["keep"])
+        self.assertFalse((self.home / ".config" / "silver-bullet").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

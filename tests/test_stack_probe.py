@@ -1,0 +1,443 @@
+"""Qualification for the five-tool stack probes: MCP handshake, health, identity, versions, duplicates."""
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import tempfile
+import textwrap
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills/context-stack/scripts"
+sys.path.insert(0, str(SCRIPTS))
+import stack_probe
+
+FAKE_SERVER = textwrap.dedent('''
+    import json, os, subprocess, sys, time
+    MODE = sys.argv[1]
+    PAGES = [["alpha", "beta"], ["gamma"]]
+    def send(obj):
+        sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+    if MODE == "hang":
+        time.sleep(600)
+    if MODE == "child":
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+        open(os.environ["CHILD_PID_FILE"], "w").write(str(child.pid))
+    if MODE == "noisy":
+        sys.stderr.write("stderr noise " * 2000 + "\\n"); sys.stderr.flush()
+        sys.stdout.write("starting up...\\n"); sys.stdout.flush()
+    if MODE == "exit":
+        sys.stderr.write("fatal: boom\\n"); sys.exit(3)
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        msg = json.loads(line)
+        method, mid = msg.get("method"), msg.get("id")
+        if MODE == "noisy":
+            sys.stdout.write("[log] handling " + str(method) + "\\n"); sys.stdout.flush()
+            sys.stdout.write("{not json\\n"); sys.stdout.flush()
+        if method == "initialize":
+            if MODE == "initerror":
+                send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": "nope"}})
+                continue
+            send({"jsonrpc": "2.0", "id": mid, "result": {
+                "protocolVersion": msg["params"]["protocolVersion"],
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "fake-" + MODE, "version": "9.9.9"}}})
+        elif method == "tools/list":
+            cursor = (msg.get("params") or {}).get("cursor")
+            page = 1 if cursor == "p2" else 0
+            result = {"tools": [{"name": n} for n in PAGES[page]]}
+            if page == 0:
+                result["nextCursor"] = "p2"
+            send({"jsonrpc": "2.0", "id": mid, "result": result})
+''')
+
+
+class McpHandshakeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.server = Path(self.tmp.name) / "fake_server.py"
+        self.server.write_text(FAKE_SERVER)
+
+    def argv(self, mode):
+        return [sys.executable, str(self.server), mode]
+
+    def test_lists_tools_across_pages(self):
+        result = stack_probe.mcp_handshake(self.argv("plain"), {}, timeout=10)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["tools"], ["alpha", "beta", "gamma"])
+        self.assertEqual(result["server_info"]["name"], "fake-plain")
+        self.assertIsNone(result["error"])
+
+    def test_survives_non_json_stdout_and_stderr_noise(self):
+        result = stack_probe.mcp_handshake(self.argv("noisy"), {}, timeout=10)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["tools"], ["alpha", "beta", "gamma"])
+
+    def test_hanging_server_times_out_and_is_killed(self):
+        started = time.monotonic()
+        result = stack_probe.mcp_handshake(self.argv("hang"), {}, timeout=1.5)
+        self.assertLess(time.monotonic() - started, 8)
+        self.assertFalse(result["ok"])
+        self.assertIn("timed out", result["error"])
+        self.assertEqual(result["tools"], [])
+
+    def test_early_exit_reports_stderr(self):
+        result = stack_probe.mcp_handshake(self.argv("exit"), {}, timeout=10)
+        self.assertFalse(result["ok"])
+        self.assertIn("exited", result["error"])
+        self.assertIn("boom", result["error"])
+
+    def test_jsonrpc_error_response_is_reported(self):
+        result = stack_probe.mcp_handshake(self.argv("initerror"), {}, timeout=10)
+        self.assertFalse(result["ok"])
+        self.assertIn("nope", result["error"])
+
+    def test_missing_executable_is_an_error_not_an_exception(self):
+        result = stack_probe.mcp_handshake([str(Path(self.tmp.name) / "absent-binary")], {}, timeout=5)
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["error"])
+
+    def test_whole_process_group_is_terminated(self):
+        pid_file = Path(self.tmp.name) / "child.pid"
+        result = stack_probe.mcp_handshake(self.argv("child"), {"CHILD_PID_FILE": str(pid_file)}, timeout=10)
+        self.assertTrue(result["ok"], result)
+        pid = int(pid_file.read_text())
+        deadline = time.monotonic() + 5
+        alive = True
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                alive = False
+                break
+            except PermissionError:
+                break
+            # a zombie child of an init-less container still answers kill(0); treat state Z as dead
+            try:
+                state = Path("/proc/%d/stat" % pid).read_text().rsplit(")", 1)[1].split()[0]
+                if state == "Z":
+                    alive = False
+                    break
+            except OSError:
+                alive = False
+                break
+            time.sleep(0.1)
+        self.assertFalse(alive, "grandchild survived handshake teardown")
+
+
+class _Health(BaseHTTPRequestHandler):
+    body = b'{"status":"ok","version":"0.9.34"}'
+    code = 200
+
+    def do_GET(self):
+        self.send_response(self.code)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(self.body)
+
+    def log_message(self, *args):
+        pass
+
+
+class _Live(BaseHTTPRequestHandler):
+    """agentmemory 0.9.34 as seen live: /agentmemory/livez is ok while /agentmemory/health wants a secret (401)."""
+
+    def do_GET(self):
+        if self.path.endswith("/agentmemory/livez"):
+            code, body = 200, b'{"service":"agentmemory","status":"ok"}'
+        else:
+            code, body = 401, b'{"error":"unauthorized"}'
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+class ScriptedOpener:
+    """Fake opener: answers by URL suffix (an exception instance is raised instead) and records each URL."""
+
+    def __init__(self, answers):
+        self.answers, self.urls = answers, []
+
+    def __call__(self, url, timeout):
+        self.urls.append(url)
+        for suffix, answer in self.answers.items():
+            if url.endswith(suffix):
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+        raise OSError("no scripted answer for %s" % url)
+
+
+class AgentmemoryHealthTests(unittest.TestCase):
+    def serve(self, code=200, body=b'{"status":"ok"}'):
+        handler = type("H", (_Health,), {"code": code, "body": body})
+        server = HTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return "http://127.0.0.1:%d/agentmemory/health" % server.server_address[1]
+
+    def test_healthy_server(self):
+        result = stack_probe.agentmemory_health(self.serve(), timeout=3)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["status"], 200)
+        self.assertEqual(result["body"]["status"], "ok")
+
+    def test_server_error_is_not_ok(self):
+        result = stack_probe.agentmemory_health(self.serve(code=503, body=b"down"), timeout=3)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["status"], 503)
+
+    def test_connection_refused_is_reported(self):
+        server = HTTPServer(("127.0.0.1", 0), _Health)
+        port = server.server_address[1]
+        server.server_close()
+        result = stack_probe.agentmemory_health("http://127.0.0.1:%d/agentmemory/health" % port, timeout=1)
+        self.assertFalse(result["ok"])
+        self.assertIsNone(result["status"])
+        self.assertTrue(result["error"])
+
+    def test_injected_opener(self):
+        result = stack_probe.agentmemory_health(opener=lambda url, timeout: (200, '{"status":"ok"}'))
+        self.assertTrue(result["ok"])
+
+    def test_livez_ok_is_healthy_even_when_health_wants_a_secret(self):
+        opener = ScriptedOpener({"/agentmemory/livez": (200, '{"service":"agentmemory","status":"ok"}'),
+                                 "/agentmemory/health": (401, '{"error":"unauthorized"}')})
+        result = stack_probe.agentmemory_health("http://h:3111", timeout=3, opener=opener)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["endpoint"], "livez")
+        self.assertEqual(result["status"], 200)
+
+    def test_health_200_is_the_fallback_when_livez_is_missing(self):
+        opener = ScriptedOpener({"/agentmemory/livez": (404, "{}"), "/agentmemory/health": (200, '{"status":"ok"}')})
+        result = stack_probe.agentmemory_health("http://h:3111", timeout=3, opener=opener)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["endpoint"], "health")
+
+    def test_livez_must_say_ok_and_a_401_health_stays_unhealthy(self):
+        opener = ScriptedOpener({"/agentmemory/livez": (200, '{"status":"starting"}'),
+                                 "/agentmemory/health": (401, '{"error":"unauthorized"}')})
+        result = stack_probe.agentmemory_health("http://h:3111", timeout=3, opener=opener)
+        self.assertFalse(result["ok"])
+        self.assertIn("livez", result["error"])
+        self.assertIn("401", result["error"])
+
+    def test_base_url_is_probed_at_livez_and_a_full_health_url_is_accepted(self):
+        for given in ("http://127.0.0.1:9", "http://127.0.0.1:9/", "http://127.0.0.1:9/agentmemory/health"):
+            with self.subTest(given=given):
+                opener = ScriptedOpener({"/agentmemory/livez": (200, '{"status":"ok"}')})
+                result = stack_probe.agentmemory_health(given, timeout=3, opener=opener)
+                self.assertTrue(result["ok"], result)
+                self.assertEqual(opener.urls, ["http://127.0.0.1:9/agentmemory/livez"])
+
+    def test_unreachable_server_is_unhealthy_with_no_status(self):
+        opener = ScriptedOpener({"/agentmemory/livez": OSError("refused"), "/agentmemory/health": OSError("refused")})
+        result = stack_probe.agentmemory_health("http://h:3111", timeout=3, opener=opener)
+        self.assertFalse(result["ok"])
+        self.assertIsNone(result["status"])
+        self.assertTrue(result["error"])
+
+    def test_real_http_401_on_health_is_read_and_livez_decides(self):
+        server = HTTPServer(("127.0.0.1", 0), _Live)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        result = stack_probe.agentmemory_health("http://127.0.0.1:%d" % server.server_address[1], timeout=3)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["endpoint"], "livez")
+
+
+class FakeRunner:
+    """Scripted command runner: maps tuple(argv) -> (rc, out, err)."""
+
+    def __init__(self, table):
+        self.table = table
+        self.calls = []
+
+    def __call__(self, argv, env=None, timeout=None, cwd=None):
+        self.calls.append(tuple(argv))
+        return self.table.get(tuple(argv), (127, "", "not found"))
+
+
+class RtkIdentityTests(unittest.TestCase):
+    def test_real_rtk_ai_binary(self):
+        runner = FakeRunner({("rtk", "--version"): (0, "rtk 1.3.0\n", ""),
+                             ("rtk", "gain", "--help"): (0, "Usage: rtk gain", "")})
+        result = stack_probe.rtk_identity("rtk", runner=runner)
+        self.assertEqual(result, {"ok": True, "version": "1.3.0", "is_rtk_ai": True, "error": None})
+
+    def test_namesake_binary_without_gain_is_rejected(self):
+        runner = FakeRunner({("rtk", "--version"): (0, "rtk 0.4.2\n", ""),
+                             ("rtk", "gain", "--help"): (2, "", "unrecognized subcommand 'gain'")})
+        result = stack_probe.rtk_identity("rtk", runner=runner)
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["is_rtk_ai"])
+        self.assertEqual(result["version"], "0.4.2")
+        self.assertIn("gain", result["error"])
+
+    def test_missing_binary(self):
+        result = stack_probe.rtk_identity("/nonexistent/rtk", runner=FakeRunner({}))
+        self.assertFalse(result["ok"])
+        self.assertIsNone(result["version"])
+
+    def test_uses_real_subprocess_with_fake_executable_on_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "rtk"
+            exe.write_text('#!/bin/sh\nif [ "$1" = "--version" ]; then echo "rtk 1.3.0"; exit 0; fi\n'
+                           'if [ "$1" = "gain" ]; then exit 0; fi\nexit 1\n')
+            exe.chmod(0o755)
+            result = stack_probe.rtk_identity(str(exe))
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["version"], "1.3.0")
+
+
+class ToolVersionsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.bin = Path(self.tmp.name) / "bin"
+        self.bin.mkdir()
+
+    def exe(self, name, output):
+        path = self.bin / name
+        path.write_text('#!/bin/sh\necho "%s"\n' % output)
+        path.chmod(0o755)
+        return path
+
+    def test_collects_each_tool_version_from_path(self):
+        self.exe("graphify", "graphify 0.9.123")
+        self.exe("agentmemory", "0.9.34")
+        self.exe("lean-ctx", "lean-ctx 3.12.9")
+        self.exe("rtk", "rtk 1.3.0")
+        pkg = Path(self.tmp.name) / "lib/node_modules/context-mode"
+        (pkg / "build").mkdir(parents=True)
+        (pkg / "package.json").write_text(json.dumps({"name": "context-mode", "version": "2.2.4"}))
+        (pkg / "build/cli.js").write_text("")
+        (pkg / "build/cli.js").chmod(0o755)
+        (self.bin / "context-mode").symlink_to(pkg / "build/cli.js")
+        versions = stack_probe.tool_versions(env={"PATH": str(self.bin)})
+        self.assertEqual({k: v["version"] for k, v in versions.items()},
+                         {"graphify": "0.9.123", "agentmemory": "0.9.34", "context_mode": "2.2.4",
+                          "leanctx": "3.12.9", "rtk": "1.3.0"})
+        self.assertTrue(all(v["ok"] for v in versions.values()))
+        self.assertEqual(versions["rtk"]["path"], str(self.bin / "rtk"))
+
+    def test_missing_tool_is_reported_not_raised(self):
+        versions = stack_probe.tool_versions(env={"PATH": str(self.bin)})
+        self.assertEqual(set(versions), set(stack_probe.TOOL_KEYS))
+        self.assertFalse(versions["graphify"]["ok"])
+        self.assertIsNone(versions["graphify"]["version"])
+        self.assertIsNone(versions["graphify"]["path"])
+
+    def test_explicit_commands_override_path(self):
+        runner = FakeRunner({("/opt/x/lean-ctx", "--version"): (0, "lean-ctx 3.12.9", "")})
+        versions = stack_probe.tool_versions(commands={"leanctx": "/opt/x/lean-ctx"}, env={"PATH": ""}, runner=runner)
+        self.assertEqual(versions["leanctx"]["version"], "3.12.9")
+
+    def test_context_mode_wrapper_version_is_read_from_package_next_to_entry(self):
+        pkg = Path(self.tmp.name) / "node/lib/node_modules/context-mode"
+        pkg.mkdir(parents=True)
+        (pkg / "package.json").write_text(json.dumps({"name": "context-mode", "version": "2.2.4"}))
+        (pkg / "cli.bundle.mjs").write_text("")
+        wrapper = self.bin / "context-mode"
+        wrapper.write_text('#!/bin/sh\n# optimax-wrapper entry=%s\nexec node "%s" "$@"\n' % (pkg / "cli.bundle.mjs", pkg / "cli.bundle.mjs"))
+        wrapper.chmod(0o755)
+        versions = stack_probe.tool_versions(env={"PATH": str(self.bin)})
+        self.assertEqual(versions["context_mode"]["version"], "2.2.4")
+
+
+class DuplicateRegistrationTests(unittest.TestCase):
+    def kinds(self, found):
+        return sorted((d["tool"], d["kind"]) for d in found)
+
+    def test_no_duplicates_for_clean_setup(self):
+        claude = {"mcpServers": {"graphify": {"command": "g"}, "leanctx": {"command": "l"}}}
+        self.assertEqual(stack_probe.duplicate_registrations(claude, {}, {}, ""), [])
+
+    def test_legacy_lean_ctx_alias_alongside_leanctx(self):
+        claude = {"mcpServers": {"leanctx": {"command": "l"}, "lean-ctx": {"command": "l"}}}
+        found = stack_probe.duplicate_registrations(claude, None, None, None)
+        self.assertEqual(self.kinds(found), [("leanctx", "alias")])
+        self.assertEqual(sorted(found[0]["names"]), ["lean-ctx", "leanctx"])
+
+    def test_standalone_and_user_prefixed_aliases(self):
+        claude = {"mcpServers": {"leanctx": {"command": "l"}, "lean-ctx-standalone": {"command": "l"},
+                                 "context-mode": {"command": "c"}, "user-context-mode": {"command": "c"}}}
+        found = stack_probe.duplicate_registrations(claude, None, None, None)
+        self.assertEqual(self.kinds(found), [("context_mode", "alias"), ("leanctx", "alias")])
+        toml = '[mcp_servers."lean-ctx-standalone"]\ncommand = "l"\n\n[mcp_servers.leanctx]\ncommand = "l"\n'
+        self.assertEqual(self.kinds(stack_probe.duplicate_registrations({}, None, None, toml)), [("leanctx", "alias")])
+
+    def test_leanctx_claude_plugin_and_mcp_entry(self):
+        claude = {"mcpServers": {"leanctx": {"command": "l"}}}
+        found = stack_probe.duplicate_registrations(claude, {"enabledPlugins": {"lean-ctx@lean-ctx": True}}, {}, "")
+        self.assertEqual(self.kinds(found), [("leanctx", "plugin")])
+        self.assertEqual(stack_probe.duplicate_registrations(
+            claude, {"enabledPlugins": {"lean-ctx@lean-ctx": False}}, {}, ""), [])
+
+    def test_same_server_in_user_and_project_scopes(self):
+        claude = {"mcpServers": {"agentmemory": {}},
+                  "projects": {"/work/a": {"mcpServers": {"agentmemory": {}}}}}
+        project = {"mcpServers": {"agentmemory": {}}}
+        found = stack_probe.duplicate_registrations(claude, {}, project, "")
+        self.assertEqual(self.kinds(found), [("agentmemory", "scope")])
+        self.assertEqual(len(found[0]["locations"]), 3)
+
+    def test_context_mode_plugin_and_mcp_entry(self):
+        claude = {"mcpServers": {"context-mode": {"command": "c"}}}
+        settings = {"enabledPlugins": {"context-mode@context-mode": True}}
+        found = stack_probe.duplicate_registrations(claude, settings, {}, "")
+        self.assertEqual(self.kinds(found), [("context_mode", "plugin")])
+
+    def test_disabled_plugin_is_not_a_duplicate(self):
+        claude = {"mcpServers": {"context-mode": {"command": "c"}}}
+        settings = {"enabledPlugins": {"context-mode@context-mode": False}}
+        self.assertEqual(stack_probe.duplicate_registrations(claude, settings, {}, ""), [])
+
+    def test_codex_tables_are_a_separate_host(self):
+        claude = {"mcpServers": {"graphify": {}}}
+        toml = '[mcp_servers.graphify]\ncommand = "g"\n\n[mcp_servers."lean-ctx"]\ncommand = "l"\n\n[mcp_servers.leanctx.env]\nA = "1"\n'
+        found = stack_probe.duplicate_registrations(claude, {}, {}, toml)
+        self.assertEqual(self.kinds(found), [("leanctx", "alias")])
+        self.assertEqual(found[0]["host"], "codex")
+
+
+class LeanctxDisabledToolsTests(unittest.TestCase):
+    def test_collisions_and_category_words(self):
+        leanctx = ["ctx_read", "ctx_shell", "ctx_execute", "ctx_search", "ctx_tree", "ctx_graph",
+                   "ctx_url_read", "ctx_memory", "ctx_overview", "ctx_dedup", "ctx_session"]
+        cm = ["ctx_execute", "ctx_batch_execute", "ctx_fetch_and_index"]
+        am = ["memory_save", "ctx_session"]
+        disabled = stack_probe.leanctx_disabled_tools(leanctx, cm, am)
+        self.assertEqual(list(disabled), sorted(["ctx_shell", "ctx_execute", "ctx_search", "ctx_graph",
+                                                 "ctx_url_read", "ctx_memory", "ctx_session"]))
+        self.assertEqual(disabled.reasons["ctx_session"], "collision:agentmemory")
+        self.assertEqual(disabled.reasons["ctx_execute"], "collision:context-mode")
+        self.assertEqual(disabled.reasons["ctx_shell"], "category:shell")
+
+    def test_new_unclassified_tools_are_reported_unknown(self):
+        disabled = stack_probe.leanctx_disabled_tools(["ctx_read", "ctx_tree", "ctx_frobnicate"], [], [])
+        self.assertEqual(list(disabled), [])
+        self.assertEqual(disabled.unknown, ["ctx_frobnicate"])
+
+    def test_result_is_a_sorted_list_and_json_serialisable(self):
+        disabled = stack_probe.leanctx_disabled_tools(["b_exec", "a_index"], [], [])
+        self.assertEqual(json.loads(json.dumps(disabled)), ["a_index", "b_exec"])
+        self.assertIsInstance(disabled, list)
+
+
+if __name__ == "__main__":
+    unittest.main()
