@@ -48,6 +48,10 @@ if args[:1] == ["--version"]:
     print("graphify 0.9.123")
 elif args[:1] == ["install"]:
     open(os.path.join(os.environ["HOME"], ".graphify-installed-" + (args[2] if len(args) > 2 else "claude")), "w").write("x")
+    if os.environ.get("FAKE_GRAPHIFY_TRUNCATE"):  # what a buggy `graphify install` did to CLAUDE.md
+        open(os.path.join(os.environ["HOME"], ".claude", "CLAUDE.md"), "w").write("## graphify\\n")
+    if os.environ.get("FAKE_GRAPHIFY_FAIL"):
+        sys.exit(3)
 elif args[:1] == ["update"]:
     open("graphify-index-built", "w").write(" ".join(args))
 else:
@@ -1184,6 +1188,45 @@ class UpdaterGuardTests(StackCase):
         self.assertFalse((self.home / ".claude" / "CLAUDE.md").exists())
         self.assertFalse((self.home / ".codex" / "AGENTS.md").exists())
         self.assertEqual(len(result["instruction_files_restored"]), 2)
+
+    def test_wire_restores_instruction_files_a_tool_command_rewrote(self):
+        self.full_stack()
+        claude_md = self.put(self.home / ".claude" / "CLAUDE.md", "# my rules\n\n## routing\nkeep me\n")
+        before = claude_md.read_bytes()
+        code, result = self.wire_all(opt_ins=False, env={"FAKE_GRAPHIFY_TRUNCATE": "1"})
+        self.assertEqual(code, 0, result)
+        self.assertEqual(claude_md.read_bytes(), before)
+        self.assertEqual(result["instruction_files_restored"], [str(claude_md)])
+
+    def test_wire_restores_instruction_files_even_when_the_tool_command_fails(self):
+        self.full_stack()
+        claude_md = self.put(self.home / ".claude" / "CLAUDE.md", "# my rules\n")
+        before = claude_md.read_bytes()
+        code, result = self.wire_all(opt_ins=False, env={"FAKE_GRAPHIFY_TRUNCATE": "1", "FAKE_GRAPHIFY_FAIL": "1"})
+        self.assertNotEqual(code, 0)
+        self.assertEqual(claude_md.read_bytes(), before)
+        self.assertIn(str(claude_md), result["instruction_files_restored"])
+
+    def test_wire_restores_instruction_files_when_a_tool_command_raises(self):
+        self.full_stack()
+        claude_md = self.put(self.home / ".claude" / "CLAUDE.md", "# my rules\n")
+        before = claude_md.read_bytes()
+        real = stack.si.run_plan
+
+        def exploding(plan, dry_run=False, ctx=None):
+            if plan.tool == "graphify":
+                claude_md.write_text("")
+                raise RuntimeError("boom")
+            return real(plan, dry_run=dry_run, ctx=ctx)
+
+        stack.si.run_plan = exploding
+        self.addCleanup(setattr, stack.si, "run_plan", real)
+        try:
+            code = self.cli("wire", "--tools", "all", "--yes", "--platform", "both", "--json")[0]
+        except RuntimeError:
+            code = None
+        self.assertNotEqual(code, 0)
+        self.assertEqual(claude_md.read_bytes(), before)
 
     def test_no_rewire_without_wire_consent(self):
         self.fake_installers()

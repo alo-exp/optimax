@@ -739,6 +739,38 @@ class ServiceTests(Base):
         self.assertIn(["launchctl", "kickstart", "-k", "gui/501/com.agentmemory.server"], argvs)
         self.assertEqual(plan.steps[-1].action, "wait_health")
 
+    def test_launchd_service_is_not_restarted_when_plist_unchanged_and_healthy(self):
+        first = si.plan_service(self.ctx(platform="darwin", uid=501))
+        write = self.steps(first, "write_file")[0]
+        Path(write.params["path"]).parent.mkdir(parents=True, exist_ok=True)
+        Path(write.params["path"]).write_text(write.params["content"])
+        healthy = self.ctx(platform="darwin", uid=501, opener=lambda u, t: (200, '{"status":"ok"}'))
+        plan = si.plan_service(healthy)
+        self.assertEqual([s.action for s in plan.steps], ["wait_health"])
+        self.assertTrue(any("not restarted" in n for n in plan.notes))
+        down = si.plan_service(self.ctx(platform="darwin", uid=501, opener=lambda u, t: (503, "{}")))
+        self.assertIn(["launchctl", "kickstart", "-k", "gui/501/com.agentmemory.server"],
+                      [s.argv for s in down.steps if s.kind == "command"])
+
+    def test_launchd_service_restarts_when_plist_changes_even_if_healthy(self):
+        first = si.plan_service(self.ctx(platform="darwin", uid=501))
+        path = Path(self.steps(first, "write_file")[0].params["path"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("<plist>old</plist>")
+        plan = si.plan_service(self.ctx(platform="darwin", uid=501, opener=lambda u, t: (200, '{"status":"ok"}')))
+        self.assertTrue(self.steps(plan, "write_file"))
+        self.assertIn("launchd", [s.group for s in plan.steps if s.kind == "command"])
+
+    def test_systemd_service_is_not_restarted_when_unit_unchanged_and_healthy(self):
+        self.exe("systemctl")
+        runner = FakeRunner({("systemctl", "--user", "show-environment"): (0, "X=1", "")})
+        first = si.plan_service(self.ctx(platform="linux", runner=runner))
+        write = self.steps(first, "write_file")[0]
+        Path(write.params["path"]).parent.mkdir(parents=True, exist_ok=True)
+        Path(write.params["path"]).write_text(write.params["content"])
+        plan = si.plan_service(self.ctx(platform="linux", runner=runner, opener=lambda u, t: (200, "{}")))
+        self.assertEqual([s.action for s in plan.steps], ["wait_health"])
+
     def test_systemd_user_unit_when_available(self):
         self.exe("systemctl")
         runner = FakeRunner({("systemctl", "--user", "show-environment"): (0, "X=1", "")})

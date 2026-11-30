@@ -973,6 +973,16 @@ def worker_env(ctx):
     return {}
 
 
+def _service_current(ctx, path, content, base_url):
+    """True when the service file already has exactly this content and the server answers its health probe."""
+    try:
+        if Path(path).read_text(encoding="utf-8") != content:
+            return False
+    except (OSError, UnicodeDecodeError):
+        return False
+    return bool(stack_probe.agentmemory_health(base_url, timeout=3, opener=ctx.opener)["ok"])
+
+
 def plan_service(ctx=None, base_url=AGENTMEMORY_BASE_URL, wait=30):
     """Plan to run the agentmemory server as a service (launchd, systemd --user, or nohup)."""
     ctx = ctx or Context()
@@ -994,6 +1004,10 @@ def plan_service(ctx=None, base_url=AGENTMEMORY_BASE_URL, wait=30):
                                   "KeepAlive": True, "StandardOutPath": log, "StandardErrorPath": log,
                                   "EnvironmentVariables": {"PATH": path_env, **service_env}})
         domain = "gui/%d" % ctx.uid
+        if _service_current(ctx, plist_path, content, base_url):
+            plan.notes.append("agentmemory service already running with this launchd plist; not restarted")
+            plan.steps.append(health)
+            return plan
         plan.steps += [
             _act("write_file", {"path": plist_path, "content": content}, desc="write launchd plist"),
             _cmd(["launchctl", "bootout", "%s/%s" % (domain, SERVICE_LABEL)], ignore_failure=True,
@@ -1010,9 +1024,13 @@ def plan_service(ctx=None, base_url=AGENTMEMORY_BASE_URL, wait=30):
                 "ExecStart=%s %s\nRestart=on-failure\nEnvironment=PATH=%s\n%sStandardOutput=append:%s\n"
                 "StandardError=append:%s\n\n[Install]\nWantedBy=default.target\n"
                 % (_sd_quote(node), _sd_quote(entry), path_env, extra, log, log))
+        unit_path = str(ctx.home / ".config" / "systemd" / "user" / "agentmemory.service")
+        if _service_current(ctx, unit_path, unit, base_url):
+            plan.notes.append("agentmemory service already running with this systemd unit; not restarted")
+            plan.steps.append(health)
+            return plan
         plan.steps += [
-            _act("write_file", {"path": str(ctx.home / ".config" / "systemd" / "user" / "agentmemory.service"),
-                                "content": unit}, desc="write systemd --user unit"),
+            _act("write_file", {"path": unit_path, "content": unit}, desc="write systemd --user unit"),
             _cmd([systemctl, "--user", "daemon-reload"]),
             _cmd([systemctl, "--user", "enable", "--now", "agentmemory.service"]),
             health]

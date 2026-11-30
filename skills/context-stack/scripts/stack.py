@@ -551,6 +551,16 @@ def snapshot_files(c):
     return snap
 
 
+def snapshot_instruction_files(c):
+    snap = {}
+    for path in instruction_files(c):
+        try:
+            snap[str(path)] = Path(path).read_bytes()
+        except OSError:
+            snap[str(path)] = None
+    return snap
+
+
 def restore_instruction_files(c, snap):
     """Updaters (lean-ctx update, brew upgrade) rewrite CLAUDE.md and AGENTS.md; put them back byte for byte."""
     restored = []
@@ -609,24 +619,27 @@ def cmd_install(c, action):
     ok = True
     snapshot = snapshot_files(c)
     ran = False
-    for entry, shown in zip(entries, result["results"]):
-        if entry["status"] == "skipped":
-            continue
-        ran = True
-        plan = entry["plan"]
-        res = si.run_plan(plan, dry_run=False, ctx=c.ctx)
-        si.record_install(res, c.ctx)
-        shown["steps"] = [{"desc": s["desc"], "argv": s["argv"], "status": s["status"], "message": s["message"],
-                           "hint": s["hint"]} for s in res["steps"]]
-        shown["version"], shown["path"] = res["version"], res["path"]
-        if res["ok"]:
-            shown["status"] = "installed"
-        else:
-            ok = False
-            shown["status"] = "blocked" if plan.blocked else "failed"
-            shown["error"] = res["error"]
+    try:
+        for entry, shown in zip(entries, result["results"]):
+            if entry["status"] == "skipped":
+                continue
+            ran = True
+            plan = entry["plan"]
+            res = si.run_plan(plan, dry_run=False, ctx=c.ctx)
+            si.record_install(res, c.ctx)
+            shown["steps"] = [{"desc": s["desc"], "argv": s["argv"], "status": s["status"], "message": s["message"],
+                               "hint": s["hint"]} for s in res["steps"]]
+            shown["version"], shown["path"] = res["version"], res["path"]
+            if res["ok"]:
+                shown["status"] = "installed"
+            else:
+                ok = False
+                shown["status"] = "blocked" if plan.blocked else "failed"
+                shown["error"] = res["error"]
+    finally:
+        restored = restore_instruction_files(c, snapshot) if ran else []
     if ran:
-        result["instruction_files_restored"] = restore_instruction_files(c, snapshot)
+        result["instruction_files_restored"] = restored
         result["host_files_changed_by_installer"] = [
             key for key in map(str, host_config_files(c))
             if (Path(key).read_bytes() if Path(key).is_file() else None) != snapshot.get(key)]
@@ -989,18 +1002,27 @@ def execute_wire(c, view, w, post_install=True):
             result["host_writes_skipped"] = True
             result["notes"].append("CI/OPTIMAX_STACK_SKIP_HOST set: host commands (graphify install, agentmemory connect) skipped")
         else:
+            # Tool commands such as `graphify install` may rewrite CLAUDE.md / AGENTS.md; whatever happens
+            # (failure or exception), put the instruction files back byte for byte before going on.
+            snap = snapshot_instruction_files(c)
             done = load_post_install(c)
-            for plan in w.post_plans:
-                res = si.run_plan(plan, dry_run=False, ctx=c.ctx)
-                for step, shown in zip(plan.steps, res["steps"]):
-                    if shown["status"] == "ok":
-                        done.add(" ".join(step.argv))
-                if not res["ok"] and plan.tool == "context_mode":
-                    result["notes"].append("`context-mode setup --agents codex` failed (%s); Optimax writes its own "
-                                           "Codex MCP entry instead" % res["error"])
-                elif not res["ok"]:
-                    result["errors"].append("%s host command failed: %s" % (plan.tool, res["error"]))
-            save_post_install(c, done)
+            try:
+                for plan in w.post_plans:
+                    res = si.run_plan(plan, dry_run=False, ctx=c.ctx)
+                    for step, shown in zip(plan.steps, res["steps"]):
+                        if shown["status"] == "ok":
+                            done.add(" ".join(step.argv))
+                    if not res["ok"] and plan.tool == "context_mode":
+                        result["notes"].append("`context-mode setup --agents codex` failed (%s); Optimax writes its "
+                                               "own Codex MCP entry instead" % res["error"])
+                    elif not res["ok"]:
+                        result["errors"].append("%s host command failed: %s" % (plan.tool, res["error"]))
+            finally:
+                save_post_install(c, done)
+                restored = restore_instruction_files(c, snap)
+                if restored:
+                    result["instruction_files_restored"] = restored
+                    result["notes"].append("a tool command rewrote %s; restored byte for byte" % ", ".join(restored))
     # 3. agentmemory .env
     if w.env_plan and w.env_plan["action"] not in ("unchanged", "skip-existing"):
         env_res = si.apply_agentmemory_env(c.ctx)
@@ -1049,7 +1071,8 @@ def execute_wire(c, view, w, post_install=True):
             if not res["ok"]:
                 result["errors"].append("agentmemory service: %s" % res["error"])
             else:
-                result["notes"].append("agentmemory service started")
+                result["notes"].append(w.service_plan.notes[-1] if any("not restarted" in n for n in w.service_plan.notes)
+                                       else "agentmemory service started")
     # 7. project files (opt-in)
     if view.opt("project_files"):
         if w.gitignore_plan is not None and w.gitignore_plan["action"] not in ("unchanged", "refused"):
