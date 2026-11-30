@@ -28,7 +28,7 @@ The overlap between LeanCTX and Context Mode is resolved by `disabled_tools` in 
 ## Host facts
 
 - Context Mode 2.x is started as `server --agent claude-code` or `server --agent codex`; 1.x has no arguments. The shared manifest always stores `args: []`.
-- RTK on Codex is `rtk hook codex` in `~/.codex/hooks.json`. Never run `rtk init --codex`, and never edit `AGENTS.md`.
+- RTK on Codex is `rtk hook codex` in `~/.codex/hooks.json`. Never run `rtk init --codex`, and never edit `AGENTS.md` except to remove lean-ctx's marked rules block under `repair_tool_config`.
 - `lean-ctx update` may rewrite instruction files and hooks. After `stack.py update`, the instruction files are byte-identical to before and the hooks are re-converged.
 - One canonical MCP key per tool (`graphify`, `agentmemory`, `context-mode`, `leanctx`); aliases are folded, never left as a second registration.
 

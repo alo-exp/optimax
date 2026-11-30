@@ -428,18 +428,22 @@ class LeanctxConfigTests(HostCase):
         self.assertEqual(argvs, [
             ["lean-ctx", "config", "set", "excluded_commands", "rtk"],
             ["lean-ctx", "config", "set", "setup.manage_hooks", "false"],
+            ["lean-ctx", "config", "set", "rules_injection", "off"],
+            ["lean-ctx", "config", "set", "setup.auto_inject_rules", "false"],
             ["lean-ctx", "config", "set", "disabled_tools", "ctx_search,ctx_shell"],
         ])
         self.assertFalse((self.home / ".config/lean-ctx").exists())
 
     def test_satisfied_config_plans_nothing(self):
-        self.cfg('excluded_commands = ["git", "rtk"]\ndisabled_tools = ["a", "b"]\n[setup]\nmanage_hooks = false\n')
+        self.cfg('excluded_commands = ["git", "rtk"]\nrules_injection = "off"\ndisabled_tools = ["a", "b"]\n'
+                 '[setup]\nmanage_hooks = false\nauto_inject_rules = false\n')
         self.assertEqual(sh.plan_leanctx_config(self.home, self.env, disabled_tools=["b"]), [])
 
     def test_existing_values_are_extended_not_replaced(self):
         self.cfg('excluded_commands = ["git"]\ndisabled_tools = ["mine"]\n[setup]\nmanage_hooks = true\n')
         argvs = [c.argv[3:] for c in sh.plan_leanctx_config(self.home, self.env, disabled_tools=["z"], command="/x/lean-ctx")]
         self.assertEqual(argvs, [["excluded_commands", "git,rtk"], ["setup.manage_hooks", "false"],
+                                 ["rules_injection", "off"], ["setup.auto_inject_rules", "false"],
                                  ["disabled_tools", "mine,z"]])
         self.assertEqual(sh.plan_leanctx_config(self.home, self.env, command="/x/lean-ctx")[0].argv[0], "/x/lean-ctx")
 
@@ -448,6 +452,86 @@ class LeanctxConfigTests(HostCase):
         changes = sh.plan_leanctx_config(self.home, self.env)
         self.assertEqual([c.kind for c in changes], ["blocked"])
         self.assertIn("line 2", changes[0].description)
+
+    def test_rules_injection_keys_are_planned_one_by_one(self):
+        self.cfg('excluded_commands = ["rtk"]\nrules_injection = "off"\n[setup]\nmanage_hooks = false\n')
+        argvs = [c.argv[3:] for c in sh.plan_leanctx_config(self.home, self.env) if c.kind == "command"]
+        self.assertEqual(argvs, [["setup.auto_inject_rules", "false"]])
+        self.cfg('excluded_commands = ["rtk"]\nrules_injection = "on"\n[setup]\nmanage_hooks = false\n'
+                 'auto_inject_rules = true\n')
+        argvs = [c.argv[3:] for c in sh.plan_leanctx_config(self.home, self.env) if c.kind == "command"]
+        self.assertEqual(argvs, [["rules_injection", "off"], ["setup.auto_inject_rules", "false"]])
+
+
+# ===================================================================== lean-ctx rules block
+LEANCTX_BLOCK = ("<!-- lean-ctx -->\n<!-- lean-ctx-claude-v13 -->\n## LeanCTX\nUse ctx_shell.\n"
+                 "<!-- /lean-ctx -->\n")
+
+
+class LeanctxInstructionBlockTests(HostCase):
+    def test_only_whole_marker_lines_count_and_a_mention_in_prose_is_kept(self):
+        text = "Use `<!-- lean-ctx -->` in prose.\n" + LEANCTX_BLOCK + "Done.\n"
+        self.assertEqual(sh.leanctx_block_state(text), "balanced")
+        self.assertEqual(sh.strip_leanctx_block(text), "Use `<!-- lean-ctx -->` in prose.\nDone.\n")
+
+    def test_markers_pair_up_or_the_file_is_unbalanced(self):
+        self.assertEqual(sh.leanctx_block_state("a\n<!-- lean-ctx -->\nx\n"), "unbalanced")
+        self.assertEqual(sh.leanctx_block_state("a\n<!-- /lean-ctx -->\n"), "unbalanced")
+        self.assertEqual(sh.leanctx_block_state("<!-- lean-ctx -->\n<!-- lean-ctx -->\n<!-- /lean-ctx -->\n"),
+                         "unbalanced")
+        self.assertEqual(sh.leanctx_block_state("a\n"), "none")
+        self.assertIsNone(sh.strip_leanctx_block("<!-- lean-ctx -->\nx\n"))
+
+    def test_blank_lines_on_both_sides_leave_exactly_one(self):
+        self.assertEqual(sh.strip_leanctx_block("# Mine\n\n" + LEANCTX_BLOCK + "\n## Next\n"),
+                         "# Mine\n\n## Next\n")
+
+    def test_block_at_the_end_takes_the_blank_line_before_it(self):
+        self.assertEqual(sh.strip_leanctx_block("# Mine\n\n" + LEANCTX_BLOCK), "# Mine\n")
+
+    def test_block_at_the_start_takes_the_blank_line_after_it(self):
+        self.assertEqual(sh.strip_leanctx_block(LEANCTX_BLOCK + "\n# Mine\n"), "# Mine\n")
+
+    def test_block_between_unbroken_lines_is_removed_alone(self):
+        self.assertEqual(sh.strip_leanctx_block("a\n" + LEANCTX_BLOCK + "b\n"), "a\nb\n")
+
+    def test_blank_line_that_separates_paragraphs_is_kept(self):
+        self.assertEqual(sh.strip_leanctx_block("a\n" + LEANCTX_BLOCK + "\nb\n"), "a\n\nb\n")
+
+    def test_crlf_line_endings_are_kept(self):
+        text = "# Mine\r\n\r\n" + LEANCTX_BLOCK.replace("\n", "\r\n") + "\r\n## Next\r\n"
+        self.assertEqual(sh.strip_leanctx_block(text), "# Mine\r\n\r\n## Next\r\n")
+
+    def test_every_block_goes_and_other_text_is_untouched(self):
+        text = "# Mine\n\n" + LEANCTX_BLOCK + "\nkeep  this\n\n" + LEANCTX_BLOCK + "end\n"
+        self.assertEqual(sh.strip_leanctx_block(text), "# Mine\n\nkeep  this\n\nend\n")
+
+    def test_plan_writes_only_files_with_a_balanced_block_and_creates_nothing(self):
+        claude = self.put(self.home / ".claude" / "CLAUDE.md", "# Mine\n\n" + LEANCTX_BLOCK + "\n## Next\n")
+        agents = self.home / ".codex" / "AGENTS.md"
+        changes = sh.plan_leanctx_instruction_blocks([("claude", claude), ("codex", agents)])
+        self.assertEqual([(c.kind, str(c.path)) for c in changes], [("write", str(claude))])
+        self.assertEqual(changes[0].before, claude.read_text())
+        self.assertEqual(changes[0].after, "# Mine\n\n## Next\n")
+        self.assertFalse(agents.exists())
+
+    def test_unbalanced_file_is_reported_and_left_alone(self):
+        agents = self.put(self.home / ".codex" / "AGENTS.md", "# A\n<!-- lean-ctx -->\nno close\n")
+        changes = sh.plan_leanctx_instruction_blocks([("codex", agents)])
+        self.assertEqual([c.kind for c in changes], ["blocked"])
+        self.assertIn("unbalanced", changes[0].description)
+        self.assertIn(str(agents), changes[0].description)
+        self.assertEqual(agents.read_text(), "# A\n<!-- lean-ctx -->\nno close\n")
+
+    def test_apply_backs_up_the_file_and_keeps_its_mode(self):
+        claude = self.put(self.home / ".claude" / "CLAUDE.md", "# Mine\n\n" + LEANCTX_BLOCK)
+        os.chmod(claude, 0o640)
+        original = claude.read_text()
+        result = sh.apply(sh.plan_leanctx_instruction_blocks([("claude", claude)]), self.env, self.home)
+        self.assertTrue(result.ok, result.errors)
+        self.assertEqual(claude.read_text(), "# Mine\n")
+        self.assertEqual(stat.S_IMODE(claude.stat().st_mode), 0o640)
+        self.assertEqual(Path(result.backups[0]).read_text(), original)
 
 
 # ===================================================================== apply

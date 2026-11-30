@@ -717,6 +717,12 @@ def plan_leanctx_config(home: Optional[Any] = None, env: Optional[Mapping[str, s
     if not (isinstance(setup, dict) and setup.get("manage_hooks") is False):
         plans.append(("lean-ctx setup.manage_hooks must be false so it stops re-writing host hooks",
                       ["setup.manage_hooks", "false"]))
+    if data.get("rules_injection") != "off":
+        plans.append(('lean-ctx rules_injection must be "off" so it stops writing ctx_shell/ctx_search rules into '
+                      'CLAUDE.md and AGENTS.md', ["rules_injection", "off"]))
+    if not (isinstance(setup, dict) and setup.get("auto_inject_rules") is False):
+        plans.append(("lean-ctx setup.auto_inject_rules must be false so it stops writing those rules into "
+                      "CLAUDE.md and AGENTS.md", ["setup.auto_inject_rules", "false"]))
     if disabled_tools:
         current = as_list(data.get("disabled_tools"))
         missing = sorted(set(disabled_tools) - set(current))
@@ -725,6 +731,92 @@ def plan_leanctx_config(home: Optional[Any] = None, env: Optional[Mapping[str, s
                           + ", ".join(missing), ["disabled_tools", ",".join(sorted(set(current) | set(disabled_tools)))]))
     return [Change(path, why, None, None, kind="command", host="leanctx", argv=[command, "config", "set"] + kv)
             for why, kv in plans]
+
+
+# ---------------------------------------------------------------- lean-ctx rules block
+
+# lean-ctx writes this marked block into ~/.claude/CLAUDE.md and ~/.codex/AGENTS.md to route agents to its own tools.
+LEANCTX_BLOCK_OPEN = "<!-- lean-ctx -->"
+LEANCTX_BLOCK_CLOSE = "<!-- /lean-ctx -->"
+
+
+def _leanctx_spans(text: str) -> Tuple[List[Tuple[int, int]], bool]:
+    """Line indexes (open, close) of each marked block, and whether every opening marker closes."""
+    spans = []  # type: List[Tuple[int, int]]
+    opened = None  # type: Optional[int]
+    balanced = True
+    for index, line in enumerate(text.splitlines(keepends=True)):
+        marker = line.strip()
+        if marker == LEANCTX_BLOCK_OPEN:
+            if opened is not None:
+                balanced = False
+            opened = index
+        elif marker == LEANCTX_BLOCK_CLOSE:
+            if opened is None:
+                balanced = False
+            else:
+                spans.append((opened, index))
+                opened = None
+    if opened is not None:
+        balanced = False
+    return spans, balanced
+
+
+def leanctx_block_state(text: Optional[str]) -> str:
+    """``none`` (no marker line), ``balanced`` (at least one whole block) or ``unbalanced``."""
+    if not text:
+        return "none"
+    spans, balanced = _leanctx_spans(text)
+    if not balanced:
+        return "unbalanced"
+    return "balanced" if spans else "none"
+
+
+def strip_leanctx_block(text: str) -> Optional[str]:
+    """``text`` without its lean-ctx blocks (marker lines included), or None when the markers do not pair up.
+
+    A block takes one adjacent blank line only when its removal would otherwise leave two blank lines together,
+    or a blank line at the start or end of the file.  Every other line is kept exactly as it was."""
+    spans, balanced = _leanctx_spans(text)
+    if not balanced:
+        return None
+    lines = text.splitlines(keepends=True)
+    for start, end in reversed(spans):
+        blank_before = start > 0 and lines[start - 1].strip() == ""
+        blank_after = end + 1 < len(lines) and lines[end + 1].strip() == ""
+        del lines[start:end + 1]
+        if blank_before and blank_after:
+            del lines[start]
+        elif start == 0 and blank_after:
+            del lines[0]
+        elif blank_before and start == len(lines):
+            del lines[start - 1]
+    return "".join(lines)
+
+
+def plan_leanctx_instruction_blocks(targets: Iterable[Tuple[str, Any]]) -> List[Change]:
+    """Remove lean-ctx's rules block from each ``(host, path)`` target that has one.  Pure: writes nothing.
+
+    A file whose markers do not pair up is reported as ``blocked`` and is never rewritten."""
+    changes = []  # type: List[Change]
+    for host, raw in targets:
+        path = Path(raw)
+        try:
+            text = _read_text(path)
+        except ValueError as exc:
+            changes.append(Change(path, str(exc), None, None, kind="blocked", host=host))
+            continue
+        if leanctx_block_state(text) == "none":
+            continue
+        stripped = strip_leanctx_block(text)
+        if stripped is None:
+            changes.append(Change(path, "lean-ctx rules block in {} has unbalanced markers ({} / {}); left "
+                                        "unchanged".format(path, LEANCTX_BLOCK_OPEN, LEANCTX_BLOCK_CLOSE),
+                                  text, text, kind="blocked", host=host))
+        elif stripped != text:
+            changes.append(Change(path, "remove lean-ctx's rules block (markers included) from {}".format(path),
+                                  text, stripped, host=host))
+    return changes
 
 
 # ---------------------------------------------------------------- orchestration

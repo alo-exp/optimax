@@ -506,6 +506,30 @@ def instruction_files(c):
     return [c.home / ".claude" / "CLAUDE.md", c.home / ".codex" / "AGENTS.md"]
 
 
+def leanctx_instruction_targets(c):
+    """(host, path) of the agent instruction files that lean-ctx writes its rules block into, for the selected hosts."""
+    pairs = [("claude", c.home / ".claude" / "CLAUDE.md"), ("codex", c.home / ".codex" / "AGENTS.md")]
+    return [(host, path) for host, path in pairs if host in c.hosts]
+
+
+def instruction_block_verdict(c):
+    """(status, message) for lean-ctx's rules block in the selected hosts' instruction files: WARN while one remains."""
+    blocks = {"balanced": [], "unbalanced": []}
+    for _host, path in leanctx_instruction_targets(c):
+        state = hosts_mod.leanctx_block_state(read_text(path))
+        if state in blocks:
+            blocks[state].append(str(path))
+    if not (blocks["balanced"] or blocks["unbalanced"]):
+        return "pass", "no lean-ctx rules block in the agent instruction files"
+    parts = []
+    if blocks["balanced"]:
+        parts.append("lean-ctx rules block in %s (repair with --opt-in repair_tool_config removes it)"
+                     % ", ".join(blocks["balanced"]))
+    if blocks["unbalanced"]:
+        parts.append("unbalanced lean-ctx markers in %s (left alone)" % ", ".join(blocks["unbalanced"]))
+    return "warn", "; ".join(parts)
+
+
 def host_config_files(c):
     return [hosts_mod.claude_json_path(c.home), hosts_mod.claude_settings_path(c.home),
             hosts_mod.codex_config_path(c.home), hosts_mod.codex_hooks_path(c.home)]
@@ -647,6 +671,7 @@ class Wire:
         self.leanctx_cmd = None
         self.leanctx_cfg = []     # command Changes (effective, gated)
         self.leanctx_blocked = None
+        self.instruction_plans = []  # lean-ctx rules block removals in CLAUDE.md / AGENTS.md (opt-in)
         self.post_plans = []
         self.env_plan = None
         self.service_plan = None
@@ -806,6 +831,16 @@ def build_wire(c, view, post_install=True):
             w.pending_gates.append("repair_tool_config")
         if w.leanctx_cfg and not granted:
             w.notes.append("lean-ctx config commands run `lean-ctx config set ...` and need --opt-in repair_tool_config")
+        # lean-ctx's marked rules block in CLAUDE.md / AGENTS.md: same opt-in, only the balanced block is removed
+        w.instruction_plans = hosts_mod.plan_leanctx_instruction_blocks(leanctx_instruction_targets(c))
+        for change in w.instruction_plans:
+            if change.kind == "blocked":
+                w.notes.append(change.description)
+            elif change.changes_file:
+                w.items.append(_file_item(change, gate="repair_tool_config", granted=granted))
+        removing = any(ch.changes_file for ch in w.instruction_plans)
+        if removing and not granted and "repair_tool_config" not in w.pending_gates:
+            w.pending_gates.append("repair_tool_config")
     # post-install host commands (wire only)
     cmds = {t: c.cli_path(t, manifest0) for t in ("graphify", "agentmemory", "context_mode", "rtk")}
     c.ctx.commands = {t: p for t, p in cmds.items() if p}
@@ -995,6 +1030,16 @@ def execute_wire(c, view, w, post_install=True):
             result["errors"].append(w.leanctx_blocked)
         elif w.leanctx_cfg:
             run_leanctx_config(c, w, result)
+    # 5b. lean-ctx rules block in CLAUDE.md / AGENTS.md (opt-in; balanced markers only, backed up)
+    writes = [ch for ch in w.instruction_plans if ch.changes_file]
+    if view.opt("repair_tool_config") and writes:
+        applied = hosts_mod.apply(writes, c.env, c.home)
+        if applied.skipped:
+            result["host_writes_skipped"] = True
+            result["notes"].append(applied.reason)
+        result["applied"].extend(applied.applied)
+        result["backups"].extend(applied.backups)
+        result["errors"].extend(applied.errors)
     # 6. agentmemory service (opt-in)
     if view.opt("service") and w.service_plan is not None and not w.service_plan.blocked:
         if ci:
@@ -1282,6 +1327,15 @@ def run_verify(c, include_handshake=True):
             add("leanctx-manage-hooks", "pass" if managed else "warn",
                 "lean-ctx setup.manage_hooks is false" if managed else
                 "lean-ctx setup.manage_hooks is not false: lean-ctx may re-write host hooks")
+            rules_off = (lean_cfg or {}).get("rules_injection") == "off"
+            auto_off = isinstance(setup, dict) and setup.get("auto_inject_rules") is False
+            missing = [name for ok, name in ((rules_off, 'rules_injection = "off"'),
+                                             (auto_off, "setup.auto_inject_rules = false")) if not ok]
+            add("leanctx-rules-injection", "fail" if missing else "pass",
+                ("lean-ctx config lacks %s, so lean-ctx keeps writing its routing rules into CLAUDE.md and AGENTS.md"
+                 % ", ".join(missing)) if missing else "lean-ctx rules injection is off")
+        status, message = instruction_block_verdict(c)
+        add("instruction-leanctx-block", status, message)
     evidence = hosts_mod.sb_ownership_evidence(c.home)
     if evidence:
         notes.append("Silver Bullet owns the host wiring (%s); Optimax verify only reports" % "; ".join(evidence))

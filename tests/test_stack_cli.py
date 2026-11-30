@@ -125,8 +125,10 @@ elif args[:1] == ["config"]:
     if args[1:2] == ["set"] and len(args) == 4:
         data = load()
         key, value = args[2], args[3]
-        if key == "setup.manage_hooks":
-            data.setdefault("setup", {})["manage_hooks"] = value == "true"
+        if key in ("setup.manage_hooks", "setup.auto_inject_rules"):
+            data.setdefault("setup", {})[key.split(".", 1)[1]] = value == "true"
+        elif key == "rules_injection":
+            data[key] = value
         else:
             data[key] = [v for v in value.split(",") if v]
         dump(data)
@@ -467,6 +469,8 @@ class PlanTests(StackCase):
         commands = [i["argv"] for i in result["wire"]["items"] if i.get("gate") == "repair_tool_config"]
         flat = [" ".join(a) for a in commands]
         self.assertTrue(any("excluded_commands" in c and "rtk" in c for c in flat))
+        self.assertTrue(any(c.endswith("config set rules_injection off") for c in flat), flat)
+        self.assertTrue(any(c.endswith("config set setup.auto_inject_rules false") for c in flat), flat)
         disabled = [c for c in flat if "disabled_tools" in c][0]
         self.assertIn("ctx_shell", disabled)
         self.assertIn("ctx_execute", disabled)
@@ -630,6 +634,8 @@ class WireTests(StackCase):
         self.assertIn("rtk", config["excluded_commands"])
         self.assertIs(config["setup"]["manage_hooks"], False)
         self.assertEqual(set(config["disabled_tools"]), {"ctx_shell", "ctx_search", "ctx_execute", "ctx_graph"})
+        self.assertEqual(config.get("rules_injection"), "off")
+        self.assertIs(config.get("setup", {}).get("auto_inject_rules"), False)
         self.assertIn("ctx_shell", result["disabled_tools"])
         verdict = self.js("verify", "--tools", "all")
         self.assertEqual(verdict[0], 0, [c for c in verdict[1]["checks"] if c["status"] == "fail"])
@@ -710,6 +716,8 @@ class WireTests(StackCase):
         self.assertEqual(config["excluded_commands"], ["git", "rtk"])
         self.assertIs(config["setup"]["manage_hooks"], False)
         self.assertIn("ctx_shell", config["disabled_tools"])
+        self.assertEqual(config.get("rules_injection"), "off")
+        self.assertIs(config.get("setup", {}).get("auto_inject_rules"), False)
         self.assertEqual(self.js("verify")[0], 0)
 
     @needs_toml
@@ -881,6 +889,42 @@ class VerifyTests(StackCase):
         self.assertEqual(check["status"], "fail")
         self.assertIn("not valid TOML", check["message"])
 
+    @needs_toml
+    def test_leanctx_rules_injection_fails_until_both_settings_stop_it(self):
+        self.wired()
+        base = 'excluded_commands = ["rtk"]\ndisabled_tools = ["ctx_shell", "ctx_search", "ctx_execute", "ctx_graph"]\n'
+        manage = "[setup]\nmanage_hooks = false\n"
+        self.leanctx_toml.write_text(base + manage)
+        check = self.check(self.js("verify")[1], "leanctx-rules-injection")
+        self.assertEqual(check["status"], "fail")
+        self.assertIn('rules_injection = "off"', check["message"])
+        self.assertIn("setup.auto_inject_rules = false", check["message"])
+        self.leanctx_toml.write_text('rules_injection = "off"\n' + base + manage)
+        check = self.check(self.js("verify")[1], "leanctx-rules-injection")
+        self.assertEqual(check["status"], "fail")
+        self.assertIn("setup.auto_inject_rules = false", check["message"])
+        self.assertNotIn('rules_injection = "off"', check["message"])
+        self.leanctx_toml.write_text(base + manage + "auto_inject_rules = false\n")
+        check = self.check(self.js("verify")[1], "leanctx-rules-injection")
+        self.assertEqual(check["status"], "fail")
+        self.assertIn('rules_injection = "off"', check["message"])
+        self.leanctx_toml.write_text('rules_injection = "off"\n' + base + manage + "auto_inject_rules = false\n")
+        self.assertEqual(self.check(self.js("verify")[1], "leanctx-rules-injection")["status"], "pass")
+
+    def test_instruction_block_is_a_warning_that_names_the_files_holding_one(self):
+        self.wired()
+        claude_md = self.put(self.home / ".claude" / "CLAUDE.md", "# mine\n\n<!-- lean-ctx -->\n## LeanCTX\n"
+                                                                 "<!-- /lean-ctx -->\n")
+        agents_md = self.put(self.home / ".codex" / "AGENTS.md", "# agents\n")
+        code, result = self.js("verify")
+        check = self.check(result, "instruction-leanctx-block")
+        self.assertEqual(check["status"], "warn")
+        self.assertIn(str(claude_md), check["message"])
+        self.assertNotIn(str(agents_md), check["message"])
+        self.assertEqual(code, 0)
+        self.put(claude_md, "# mine\n")
+        self.assertEqual(self.check(self.js("verify")[1], "instruction-leanctx-block")["status"], "pass")
+
     def test_missing_host_mcp_entry_fails(self):
         self.wired()
         claude = self.jread(self.claude_json)
@@ -951,6 +995,72 @@ class DoctorRepairTests(StackCase):
         code, result = self.js("repair", "--yes")
         self.assertEqual(code, 1)  # verify still fails: gated fixes not consented
         self.assertIn("hook rewrite", self.settings.read_text())
+
+
+class LeanctxInstructionBlockCliTests(StackCase):
+    """lean-ctx's marked rules block in CLAUDE.md / AGENTS.md: removed only under repair_tool_config."""
+    CLAUDE_MD = ("# my rules\n\n<!-- lean-ctx -->\n<!-- lean-ctx-claude-v13 -->\n## LeanCTX\nUse ctx_shell.\n"
+                 "<!-- /lean-ctx -->\n\n## Mine\nkeep this\n")
+    CLAUDE_MD_CLEANED = "# my rules\n\n## Mine\nkeep this\n"
+    AGENTS_MD = "# agents\n\n<!-- lean-ctx -->\nrules\n<!-- /lean-ctx -->\n"
+    AGENTS_MD_CLEANED = "# agents\n"
+
+    def seed(self):
+        self.full_stack()
+        self.claude_md = self.put(self.home / ".claude" / "CLAUDE.md", self.CLAUDE_MD)
+        self.agents_md = self.put(self.home / ".codex" / "AGENTS.md", self.AGENTS_MD)
+
+    def test_without_the_opt_in_the_block_stays_and_the_plan_shows_the_removal(self):
+        self.seed()
+        code, result = self.wire_all(opt_ins=False)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.claude_md.read_text(), self.CLAUDE_MD)
+        self.assertEqual(self.agents_md.read_text(), self.AGENTS_MD)
+        plan = self.js("plan", "--tools", "all")[1]
+        items = [i for i in plan["wire"]["items"] if i.get("path") == str(self.claude_md)]
+        self.assertEqual(len(items), 1, [i.get("path") for i in plan["wire"]["items"]])
+        self.assertEqual((items[0]["gate"], items[0]["granted"]), ("repair_tool_config", False))
+        self.assertIn("-<!-- lean-ctx -->", items[0]["diff"])
+        self.assertIn("repair_tool_config", plan["wire"]["pending_opt_ins"])
+
+    def test_repair_under_the_opt_in_removes_exactly_the_lean_ctx_blocks(self):
+        self.seed()
+        code, result = self.js("repair", "--tools", "all", "--yes", "--platform", "both", "--opt-in", self.OPT_INS)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.claude_md.read_text(), self.CLAUDE_MD_CLEANED)
+        self.assertEqual(self.agents_md.read_text(), self.AGENTS_MD_CLEANED)
+        backed_up = [p.read_text() for p in (self.home / ".optimax" / "stack" / "backups").rglob("*") if p.is_file()]
+        self.assertIn(self.CLAUDE_MD, backed_up)
+        self.assertIn(self.AGENTS_MD, backed_up)
+        self.assertEqual(self.check(self.js("verify")[1], "instruction-leanctx-block")["status"], "pass")
+
+    def test_platform_scope_limits_the_removal_to_that_hosts_file(self):
+        self.seed()
+        code, result = self.js("wire", "--tools", "all", "--yes", "--platform", "claude", "--opt-in", self.OPT_INS)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.claude_md.read_text(), self.CLAUDE_MD_CLEANED)
+        self.assertEqual(self.agents_md.read_text(), self.AGENTS_MD)
+
+    def test_wiring_other_tools_leaves_the_lean_ctx_block_alone(self):
+        self.seed()
+        code, result = self.js("wire", "--tools", "rtk", "--yes", "--opt-in", self.OPT_INS)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.claude_md.read_text(), self.CLAUDE_MD)
+        self.assertEqual(self.agents_md.read_text(), self.AGENTS_MD)
+
+    def test_unbalanced_markers_are_reported_and_that_file_is_left_alone(self):
+        self.seed()
+        broken = "# my rules\n\n<!-- lean-ctx -->\n## LeanCTX\n"
+        self.claude_md.write_text(broken)
+        code, result = self.wire_all()
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.claude_md.read_text(), broken)
+        self.assertEqual(self.agents_md.read_text(), self.AGENTS_MD_CLEANED)
+        notes = [n for n in result["notes"] if "unbalanced" in n]
+        self.assertTrue(any(str(self.claude_md) in n for n in notes), result["notes"])
+        check = self.check(self.js("verify")[1], "instruction-leanctx-block")
+        self.assertEqual(check["status"], "warn")
+        self.assertIn("unbalanced", check["message"])
 
 
 # ===================================================================== Context Mode projection, aliases, updaters

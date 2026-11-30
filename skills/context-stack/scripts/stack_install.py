@@ -639,7 +639,7 @@ def _refusal(step):
     if program in DENIED_PROGRAMS:
         return "refused: %s is never run by the installer (no pipe-to-shell, no downloaders)" % program
     if program == "rtk" and len(step.argv) > 1 and step.argv[1] == "init" and "--codex" in step.argv:
-        return "refused: `rtk init --codex` writes RTK.md and an AGENTS.md reference; Optimax never touches AGENTS.md"
+        return "refused: `rtk init --codex` writes RTK.md and an AGENTS.md reference; Optimax never lets it touch AGENTS.md"
     if program in ("lean-ctx", "leanctx") and len(step.argv) > 1:
         verb = str(step.argv[1])
         if verb in FORBIDDEN_LEANCTX_VERBS:
