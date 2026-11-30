@@ -10,6 +10,8 @@ codex plugin add optimax@alo-labs-codex
 codex plugin list --json
 ```
 
+After installing or updating, open `/hooks` in Codex and trust the Optimax `SessionStart` hook once. Codex trusts plugin hooks per content hash and silently skips untrusted ones, so without this step the standing-default context never loads. Optimax 0.3.1 and later ship no root `plugin.json`, which would otherwise make Codex ignore the hook; the 0.3.1 package has not yet been live-tested in Codex.
+
 Then invoke `$optimax on`, `$optimax status`, or `$optimax off` in the Codex conversation. This source checkout's plugin archive also bundles Review Ladder at `skills/review-ladder/`; after host discovery, invoke `$review-ladder` with a bounded review scope. The v0.2.0 archive is published, and isolated Claude discovery listed both bundled skills. Full review-ladder execution remains a separate acceptance case.
 
 ## Claude Code plugin
@@ -42,7 +44,7 @@ A standing default is never set by installation or implicit loading. You set it,
 
 In Codex use `$optimax on --scope project` and so on. Set `OPTIMAX_AUTOACTIVATE=0` as a kill switch that stops every default applying without deleting it. To remove a saved default, run `python3 skills/optimax/scripts/activation.py clear-default --root <project> --scope project|user`; `activation.py resolve --root <project>` shows what applies. Precedence: explicit session `on`/`off`, kill switch, project preference, `OPTIMAX_DEFAULT`, user preference, then off. A committed `.optimax/team.json` can only suggest `on --scope project`. A default saved under an older activation policy must be reconfirmed. A project preference is bound to its checkout (and, in a git project, stored inside `.git/`, which git never transmits) and must be owned by you, so one copied from another checkout or moved with the project is ignored with a startup notice, and an invalid project preference blocks the lower layers rather than falling through; replace it with `on|off --scope project` or remove it with `clear-default`. `off` in a session ends only that session unless you pass `--scope`.
 
-The Claude plugin ships one read-only `SessionStart` hook (`hooks/hooks.json`) that tells the model a default applies and, on resume or compaction, reminds the model to re-apply the enabled-session execution contract when a default is on or this project has a `model-perf/` ledger directory (existence check only). It cannot enable anything itself, enforces nothing, and writes nothing. Codex requires reviewing and trusting plugin hooks, and Codex execution is not live-verified in this release; see [platforms](skills/optimax/references/platforms.md) for a user-added `AGENTS.md` fallback (it activates only if `status` shows session_state unset).
+The Claude plugin ships one read-only `SessionStart` hook (`hooks/hooks.json`) that tells the model a default applies and, on resume or compaction, reminds the model to re-apply the enabled-session execution contract when a default is on or this project has a `model-perf/` ledger directory (existence check only). It cannot enable anything itself, enforces nothing, and writes nothing. Codex requires trusting the plugin hook once via `/hooks`, and the 0.3.1 package is not yet live-verified in Codex; see [platforms](skills/optimax/references/platforms.md) for a user-added `AGENTS.md` fallback (it activates only if `status` shows session_state unset).
 
 ## Cloud and Claude Projects
 
