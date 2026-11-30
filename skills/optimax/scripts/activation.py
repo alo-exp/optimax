@@ -30,6 +30,13 @@ PROJECT_PREFS = "activation.local.json"
 USER_PREFS = "activation.json"
 TEAM_FILE = "team.json"
 GITIGNORE_LINE = "activation*.json"
+# Consent to ledger git sync lives in its own file beside the activation record, so the
+# activation-v1 record (whose readers require an exact key set) never changes shape and
+# older readers, which never open this file, are unaffected.
+PROJECT_SYNC = "sync.local.json"
+USER_SYNC = "sync.json"
+SYNC_GITIGNORE_LINE = "sync*.json"
+_SYNC_KEYS = frozenset(("schema", "user_id", "sync", "scope", "set_at", "set_by"))
 
 _SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")  # same rule as performance.py user IDs
 _SESSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
@@ -324,13 +331,42 @@ def _team_suggest(project_dir, reasons):
     return data["suggest"] == "on"
 
 
+def _user_sync_path(env, home):
+    """`sync.json` beside `$OPTIMAX_PREFS_PATH`, else `~/.optimax/sync.json`; None if unusable."""
+    path, reason = _user_path(env, home)
+    if path is None or reason:
+        return None
+    return path.parent / USER_SYNC
+
+
+def _sync_consent(path, scope, user_id, binding):
+    """True when `path` holds a valid sync consent record for `scope` and `user_id`."""
+    if path is None or not _safe_id(user_id):
+        return False
+    status, data = _read_json(path, owned=(scope == "project"))
+    if status != "ok" or not isinstance(data, dict):
+        return False
+    keys = _SYNC_KEYS
+    if scope == "project":
+        keys = keys | {"root"} | ({"root_id"} if binding["root_id"] is not None else set())
+    if (set(data) != keys or type(data["schema"]) is not int or data["schema"] != 1
+            or data["sync"] is not True or data["scope"] != scope or data["set_by"] != "explicit"
+            or data["user_id"] != user_id or not _valid_set_at(data["set_at"])):
+        return False
+    if scope == "project" and (data["root"] != binding["root"] or (
+            binding["root_id"] is not None and data["root_id"] != binding["root_id"])):
+        return False
+    return True
+
+
 def resolve(root, env=None, home=None):
     """Resolve the standing default for `root`. Never raises for bad or missing state.
 
     Besides the contract keys, the result carries `set_at` (date of the winning saved
     default, else None) and `reconfirm_scopes` (scopes whose saved default is from an
-    older activation policy), and `project_issue` (why an existing project preference was
-    rejected, else None).
+    older activation policy), `project_issue` (why an existing project preference was
+    rejected, else None) and `sync`: True only when the winning layer is a saved `on`
+    default of that scope and a valid sync consent file of the same scope and user exists.
     """
     env = os.environ if env is None else env
     reasons = []
@@ -372,6 +408,12 @@ def resolve(root, env=None, home=None):
         elif user["default"]:
             default, source, set_at, user_id = user["default"], _SOURCES["user"], user["set_at"], user["user_id"]
 
+    sync = False
+    if default == "on" and source in (_SOURCES["project"], _SOURCES["user"]):
+        scope = "project" if source == _SOURCES["project"] else "user"
+        path = (pref_dir / PROJECT_SYNC) if scope == "project" else _user_sync_path(env, home)
+        sync = _sync_consent(path, scope, user_id, binding if scope == "project" else None)
+
     scopes = [name for name, layer in (("project", project), ("user", user)) if layer["reconfirm"]]
     unique = []
     for reason in reasons:
@@ -381,7 +423,7 @@ def resolve(root, env=None, home=None):
                 user_id=user_id,
                 policy_version=ACTIVATION_POLICY_VERSION,
                 suggest=_team_suggest(team_dir, unique), reasons=unique,
-                set_at=set_at, reconfirm_scopes=scopes, project_issue=project["reason"])
+                set_at=set_at, reconfirm_scopes=scopes, project_issue=project["reason"], sync=sync)
 
 
 # ---------------------------------------------------------------- writes
@@ -416,19 +458,19 @@ def _atomic_write(path, text, mode=None):
             pass
 
 
-def _ensure_gitignore(directory):
+def _ensure_gitignore(directory, line=GITIGNORE_LINE):
     """Make `.optimax/.gitignore` ignore the preference files; return a warning string or None."""
     path = directory / ".gitignore"
     if os.path.islink(path):
-        return "could not update .optimax/.gitignore (symlink); add activation*.json to it manually"
+        return "could not update .optimax/.gitignore (symlink); add %s to it manually" % line
     status, payload = _read_small(path, 65536)
     if status == "bad":
-        return "could not update .optimax/.gitignore (not a small regular file); add activation*.json to it manually"
+        return "could not update .optimax/.gitignore (not a small regular file); add %s to it manually" % line
     try:
         existing = payload.decode("utf-8")
     except UnicodeError:
-        return "could not update .optimax/.gitignore (not UTF-8); add activation*.json to it manually"
-    if any(line.strip() == GITIGNORE_LINE for line in existing.splitlines()):
+        return "could not update .optimax/.gitignore (not UTF-8); add %s to it manually" % line
+    if any(item.strip() == line for item in existing.splitlines()):
         return None
     mode = 0o644
     if status == "ok":
@@ -437,7 +479,7 @@ def _ensure_gitignore(directory):
         except OSError:
             pass
     separator = "" if not existing or existing.endswith("\n") else "\n"
-    _atomic_write(path, existing + separator + GITIGNORE_LINE + "\n", mode=mode)
+    _atomic_write(path, existing + separator + line + "\n", mode=mode)
     return None
 
 
@@ -516,6 +558,59 @@ def write_default(root, scope, user_id, enabled, env=None, home=None, now=None):
             "the saved %s default is not the one that applies (reasons: %s)"
             % (scope, ", ".join(applied["reasons"]) or "none; another layer takes precedence"))
     return dict(record, **warnings) if warnings else record
+
+
+def _sync_target(root, scope, env, home):
+    if scope == "project":
+        return _project_target(root).parent / PROJECT_SYNC
+    path = _user_sync_path(env, home)
+    if path is None:
+        raise ValueError("OPTIMAX_PREFS_PATH must be an absolute path or a home directory must exist")
+    return path
+
+
+def write_sync(root, scope, user_id, env=None, home=None, now=None):
+    """Atomically record consent to ledger git sync for `scope`; return the record.
+
+    Project scope writes `sync.local.json` beside the project preference (inside the
+    primary checkout's `.git/optimax/`, or `.optimax/` with a `.gitignore` line outside
+    git), bound to the checkout like the preference. User scope writes `sync.json` beside
+    `$OPTIMAX_PREFS_PATH`, else `~/.optimax/sync.json`. It applies only while an `on`
+    default of the same scope and user is the winning layer.
+    """
+    env = os.environ if env is None else env
+    _check_scope(scope)
+    if not _safe_id(user_id):
+        raise ValueError("user must be an explicit safe user ID (letters, digits, _, ., -)")
+    check_target(root, scope, env, home)
+    path = _sync_target(root, scope, env, home)
+    if path.is_dir() or os.path.islink(path):
+        raise ValueError("sync consent path must be a regular file")
+    record = {"schema": 1, "user_id": user_id, "sync": True, "scope": scope,
+              "set_at": _timestamp(now), "set_by": "explicit"}
+    warnings = {}
+    if scope == "project":
+        _, binding = _project_layout(root)
+        record["root"] = binding["root"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if binding["root_id"] is not None:
+            record["root_id"] = binding["root_id"]
+            warning = _ensure_gitignore(path.parent, SYNC_GITIGNORE_LINE)
+            if warning:
+                warnings["gitignore_warning"] = warning
+    _atomic_write(path, json.dumps(record, indent=2, sort_keys=True) + "\n", mode=0o600)
+    return dict(record, **warnings) if warnings else record
+
+
+def clear_sync(root, scope, env=None, home=None):
+    """Remove the sync consent file for `scope`. Returns whether a file was removed."""
+    env = os.environ if env is None else env
+    _check_scope(scope)
+    try:
+        os.unlink(_sync_target(root, scope, env, home))
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def clear_default(root, scope, env=None, home=None):
@@ -697,6 +792,8 @@ def main(argv=None):
             result = resolve(parsed.root)
         else:
             result = {"scope": parsed.scope, "cleared": clear_default(parsed.root, parsed.scope)}
+            if clear_sync(parsed.root, parsed.scope):
+                result["sync_cleared"] = True
     except (OSError, ValueError) as error:
         print("error: " + " ".join(str(error).splitlines()), file=sys.stderr)
         return 1
