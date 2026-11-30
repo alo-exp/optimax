@@ -418,14 +418,28 @@ def _consent_files(pref_dir, env, home):
     return False
 
 
+def _sync_root(root):
+    """The checkout the ledger sync gate verifies: `root` itself, never its primary checkout.
+
+    Sync commits in the checkout it is given, so a linked worktree or a subdirectory is
+    judged by its own `.optimax/team.json` and its own HEAD (activation and `suggest` still
+    use the primary checkout).
+    """
+    try:
+        return Path(root).resolve()
+    except (OSError, ValueError, RuntimeError):
+        return Path(root)
+
+
 def _sync_state(root, env, home, team, pref_dir, team_check=None):
     """Ledger sync gate: dict(enabled, source, reason, details). Never raises.
 
     `reason` is `team` when enabled, else `kill_switch`, `sync_off` or `sync_disabled`;
     `details` adds `sync_consent_ignored`, `team_sync_required` (OPTIMAX_SYNC=1 without a
     committed team setting), `team_sync_off`, `invalid_env_sync` and team file problems.
-    `team_check(primary_root, payload)` returns None when the exact team.json bytes are
-    committed in HEAD, else a reason code; without it the team setting is `team_unverified`.
+    `team` is read from `_sync_root(root)`, and `team_check(sync_root, payload)` returns None
+    when those exact bytes are committed in that checkout's HEAD and `sync_root` is its git
+    toplevel, else a reason code; without it the team setting is `team_unverified`.
     """
     details = []
     if _consent_files(pref_dir, env, home):
@@ -445,7 +459,7 @@ def _sync_state(root, env, home, team, pref_dir, team_check=None):
         problem = "team_unverified"
         if team_check is not None:
             try:
-                problem = team_check(primary_root(root), team["payload"])
+                problem = team_check(_sync_root(root), team["payload"])
             except Exception:
                 problem = "team_unverified"
         if problem is None:
@@ -460,7 +474,7 @@ def sync_state(root, env=None, home=None, team_check=None):
     """Ledger sync gate for `root` (see `_sync_state`)."""
     env = os.environ if env is None else env
     pref_dir, _ = _project_layout(root)
-    return _sync_state(root, env, home, _read_team(_team_dir(root)), pref_dir, team_check)
+    return _sync_state(root, env, home, _read_team(_sync_root(root) / ".optimax"), pref_dir, team_check)
 
 
 def resolve(root, env=None, home=None, team_check=None):
@@ -518,7 +532,9 @@ def resolve(root, env=None, home=None, team_check=None):
     team = _read_team(team_dir)
     if team["reason"]:
         reasons.append(team["reason"])
-    sync = _sync_state(root, env, home, team, pref_dir, team_check)
+    sync_dir = _sync_root(root) / ".optimax"
+    sync_team = team if sync_dir == team_dir else _read_team(sync_dir)
+    sync = _sync_state(root, env, home, sync_team, pref_dir, team_check)
 
     scopes = [name for name, layer in (("project", project), ("user", user)) if layer["reconfirm"]]
     unique = []
@@ -530,7 +546,7 @@ def resolve(root, env=None, home=None, team_check=None):
                 policy_version=ACTIVATION_POLICY_VERSION,
                 suggest=team["suggest"] == "on", reasons=unique,
                 set_at=set_at, reconfirm_scopes=scopes, project_issue=project["reason"],
-                team_sync=team["sync"], sync=sync["enabled"], sync_source=sync["source"],
+                team_sync=sync_team["sync"], sync=sync["enabled"], sync_source=sync["source"],
                 sync_reasons=[sync["reason"]] + sync["details"])
 
 

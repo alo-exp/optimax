@@ -255,6 +255,19 @@ class LedgerSyncTests(unittest.TestCase):
         self.assertEqual((status["default"], status["source"], status["suggest"]), ("unset", None, False))
         self.assertEqual(engine.status("session-t")["session_state"], "unset")
         self.work(engine, "session-t")
+        # Team sync only matters for a session that is on: an unset or off session is refused.
+        start = self.head(path)
+        for session in ("session-unset", "session-off"):
+            if session == "session-off":
+                engine.set_enabled(session, False)
+            with self.subTest(session=session):
+                for result in (self.sync(engine, session, push=True), engine.reconcile(session)):
+                    self.assertEqual((result["status"], result["reasons"]), ("refused", ["session_not_on"]))
+        self.assertEqual(self.head(path), start)
+        output = io.StringIO()
+        with patch("sys.stdout", output):
+            code = performance.main(["--root", str(path), "--user", USER, "--session", "session-off", "sync"])
+        self.assertEqual((code, json.loads(output.getvalue())["reasons"]), (1, ["session_not_on"]))
         committed = self.sync(engine, "session-t")
         self.assertEqual((committed["status"], committed["sync_source"]), ("committed", "team"))
         self.assertEqual(committed["publication_notice"], performance.PUBLICATION_NOTICE)
@@ -338,6 +351,51 @@ class LedgerSyncTests(unittest.TestCase):
         (plain / ".optimax").mkdir(parents=True)
         (plain / TEAM).write_text(TEAM_SYNC_ON, encoding="utf-8")
         self.assertEqual(self.gate(plain), (False, "sync_disabled", ["team_unverified"]))
+
+    def test_linked_worktree_and_subdirectory_are_judged_by_their_own_checkout(self):
+        primary = self.clone("primary", "thread-p")  # thread-p has the committed team setting
+        git(primary, "checkout", "-q", "-b", "no-team")
+        git(primary, "rm", "-q", TEAM)
+        git(primary, "commit", "-q", "-m", "no team")
+        git(primary, "checkout", "-q", "thread-p")
+        # Primary's branch has team.json, the worktree's branch does not: the worktree never syncs.
+        bare = self.base / "wt-none"
+        git(primary, "worktree", "add", "-q", str(bare), "no-team")
+        self.assertEqual(self.gate(primary), (True, "team", []))
+        self.assertEqual(self.gate(bare), (False, "sync_disabled", []))
+        resolved = activation.resolve(bare, team_check=performance.team_committed)
+        self.assertEqual((resolved["sync"], resolved["team_sync"]), (False, None))
+        engine = Engine(bare, USER)
+        self.work(engine, "session-w")
+        start = self.head(bare)
+        self.assertEqual(self.sync(engine, "session-w")["reasons"], ["sync_disabled"])
+        self.assertEqual(self.head(bare), start)
+        # A team.json copied into the worktree but not committed on its branch is still refused.
+        (bare / ".optimax").mkdir()
+        (bare / TEAM).write_text(TEAM_SYNC_ON, encoding="utf-8")
+        self.assertEqual(self.gate(bare), (False, "sync_disabled", ["team_not_committed"]))
+        (bare / TEAM).unlink()
+        # The reverse: the worktree's branch commits team.json, the primary's branch does not.
+        git(primary, "checkout", "-q", "-b", "primary-off", "no-team")
+        teamed = self.base / "wt-team"
+        git(primary, "worktree", "add", "-q", "-b", "thread-w", str(teamed), "thread-p")
+        self.assertEqual(self.gate(primary), (False, "sync_disabled", []))
+        self.assertEqual(self.gate(teamed), (True, "team", []))
+        worktree_engine = Engine(teamed, USER)
+        self.work(worktree_engine, "session-x", label="w")
+        committed = self.sync(worktree_engine, "session-x")
+        self.assertEqual((committed["status"], committed["branch"]), ("committed", "thread-w"))
+        # A plain subdirectory of a repository with a committed team.json is not its checkout.
+        nested = primary / "nested"
+        git(primary, "checkout", "-q", "thread-p")
+        nested.mkdir()
+        self.assertEqual(self.gate(nested), (False, "sync_disabled", []))
+        (nested / ".optimax").mkdir()
+        shutil.copy(primary / TEAM, nested / TEAM)
+        self.assertEqual(self.gate(nested), (False, "sync_disabled", ["team_unverified"]))
+        git(primary, "add", "nested/" + TEAM)
+        git(primary, "commit", "-q", "-m", "nested team")
+        self.assertEqual(self.gate(nested), (False, "sync_disabled", ["team_unverified"]))
 
     def test_sync_flag_is_refused_and_old_consent_files_are_ignored(self):
         path = self.clone("consent", "thread-c")
@@ -593,6 +651,10 @@ class LedgerSyncTests(unittest.TestCase):
         conflicted = git(thread_b, "merge", "--no-edit", "origin/main", check=False)
         self.assertNotEqual(conflicted.returncode, 0)
         self.assertIn(LEDGER, git(thread_b, "diff", "--name-only", "--diff-filter=U").stdout)
+        # During the merge the session is read from our side of the conflict: an unknown session is refused.
+        stranger = self.sync(engine_b, "session-unknown", push=True)
+        self.assertEqual((stranger["status"], stranger["reasons"]), ("refused", ["session_not_on"]))
+        self.assertIn(LEDGER, git(thread_b, "diff", "--name-only", "--diff-filter=U").stdout)
         resolved = self.sync(engine_b, "session-b", push=True)
         self.assertEqual((resolved["status"], resolved["committed"], resolved["pushed"]),
                          ("merge_resolved", False, False))
@@ -656,7 +718,11 @@ class LedgerSyncTests(unittest.TestCase):
         engine = Engine(thread_a, USER)
         self.work(engine, "session-1", pairs=2, label="s1")
         engine.set_enabled("session-1", False)
-        self.assertEqual(self.sync(engine, "session-1")["status"], "committed")
+        start = self.head(thread_a)
+        off = self.sync(engine, "session-1")  # only an on session syncs
+        self.assertEqual((off["status"], off["reasons"], off["committed"]), ("refused", ["session_not_on"], False))
+        self.assertEqual(engine.reconcile("session-1")["reasons"], ["session_not_on"])
+        self.assertEqual(self.head(thread_a), start)
         self.work(Engine(thread_b, USER), "session-b", label="b")
         self.sync(Engine(thread_b, USER), "session-b", push=True)
         self.merge_to_main(thread_b, "thread-b")

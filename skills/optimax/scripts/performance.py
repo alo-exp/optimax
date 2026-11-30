@@ -375,7 +375,8 @@ def _detail(text, limit=600):
 def team_committed(primary, payload):
     """None when `.optimax/team.json` is committed in HEAD with exactly `payload`, else a reason.
 
-    `team_unverified`: git is unavailable or PROJECTROOT is not the git toplevel;
+    `primary` is the checkout being synced (a linked worktree is checked in its own HEAD).
+    `team_unverified`: git is unavailable or that directory is not its git toplevel;
     `team_not_committed`: HEAD has no regular file at that path (an index entry alone never
     counts); `team_symlink`: HEAD records it as a symbolic link; `team_modified`: the working
     file differs from the committed blob. Read-only git queries with timeouts.
@@ -1712,11 +1713,16 @@ class Engine:
         return _git(self.root, "update-index", "--force-remove", "--", relative,
                     timeout=_GIT_INDEX_TIMEOUT).returncode == 0
 
+    def _session_on(self, rows, session):
+        """True when `session`'s latest on/off event in `rows` is on (sync only runs for an on session)."""
+        return self._state(rows)["sessions"].get(session, {}).get("enabled") is True
+
     def reconcile(self, session, env=None):
         """Main wins, replay ours: rebuild the working ledger on the fetched default branch's ledger.
 
         Uses `refs/remotes/origin/<default>` from the local origin/HEAD, as already fetched
         (no network). Only the ledger file changes; git's index and history are untouched.
+        Refused with `session_not_on` unless `session` is on in the ledger.
         """
         _string(session, "session")
         env = os.environ if env is None else env
@@ -1745,6 +1751,8 @@ class Engine:
                 return dict(result, reasons=["ledger_invalid"], detail=_detail(error))
             if not ours:
                 return dict(result, status="no_ledger", reasons=["no_ledger"])
+            if not self._session_on(ours, session):
+                return dict(result, reasons=["session_not_on"])
             try:
                 blob = self._ref_ledger(ref)
                 if blob is None:
@@ -1764,8 +1772,9 @@ class Engine:
         Enabled per project by a committed team.json (see `sync_gate`). Never force-pushes, never bypasses hooks, never stages
         another path. Refuses on a detached HEAD, the remote default branch (the local
         origin/HEAD and, with push, the remote's own answer), main, master, trunk,
-        release/* and OPTIMAX_SYNC_PROTECTED globs. On any failure after it changed the
-        ledger or its index entry, both are restored.
+        release/* and OPTIMAX_SYNC_PROTECTED globs, and with `session_not_on` unless `session`
+        is on in the ledger (during a merge, in our side of the conflicted ledger). On any
+        failure after it changed the ledger or its index entry, both are restored.
         """
         _string(session, "session")
         if type(push) is not bool:
@@ -1812,6 +1821,15 @@ class Engine:
             result["publication_notice"] = PUBLICATION_NOTICE
         if repo["merging"]:
             return self._sync_merge(result, default, session, refuse)
+        # Only an on session syncs. Checked before any fetch, and again under the commit lock.
+        with self._locked() as access:
+            try:
+                current = self._load(access)
+                self._state(current)
+            except ValueError as error:
+                return refuse("ledger_invalid", error)
+            if current and not self._session_on(current, session):
+                return refuse("session_not_on")
         fetched = False
         if push:
             fetch, attempts = self._network(sleep, "fetch", "origin",
@@ -1832,6 +1850,8 @@ class Engine:
                 result["status"] = "nothing_to_commit"
                 result["reasons"].append("no_ledger")
                 return result
+            if not self._session_on(rows, session):
+                return refuse("session_not_on")
             entry = self._index_entry()
             rewritten = False
 
@@ -1911,6 +1931,9 @@ class Engine:
                 base, _ = self._parse_ledger_bytes(theirs_blob.stdout)
             except ValueError as error:
                 return refuse("ledger_invalid", error)
+            # The working ledger holds conflict markers, so the session is read from our side.
+            if not self._session_on(ours, session):
+                return refuse("session_not_on")
             if access.directory_present:
                 directory = access.directory_fd
                 try:
