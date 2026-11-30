@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.5.0
+
+- Add the five-tool stack, Optimax's context and memory layer. RTK owns shell output, LeanCTX owns reading and editing code, Context Mode owns search, analysis and web content, Graphify owns repository structure, and agentmemory owns cross-session memory. It is adapted from Silver Bullet's five-tool runtime and targets Claude Code and Codex. New `skills/optimax/scripts/toolstack.py` (standard library only) with `doctor`, `apply`, `update`, `routing`, `manifest` and `hook`, documented in `references/toolstack.md`.
+- The manifest is Optimax's own file, `~/.local/state/optimax/toolstack/manifest.json` (or `$OPTIMAX_TOOLSTACK_HOME`, `$XDG_STATE_HOME/optimax/toolstack`). It records the launcher on `PATH` for each tool rather than a package-internal file. Context Mode 2.x removed `cli.bundle.mjs` and now needs `context-mode server --agent <claude-code|codex>`, which broke MCP entries that pointed into the package.
+- `apply` renders the `graphify`, `agentmemory`, `context-mode` and `leanctx` MCP entries for Claude (`~/.claude.json`) and Codex (`~/.codex/config.toml`) from the manifest, keeping host options and env. It also enforces the cross-tool invariants that no vendor owns:
+  - `rtk hook claude` is the first Bash hook.
+  - lean-ctx's Claude `rewrite`/`observe` hooks and its Codex `codex-pretooluse`/`codex-session-start`/`observe` hooks are removed.
+  - The Context Mode and lean-ctx Claude plugins are disabled.
+  - Duplicate MCP keys are removed.
+  - lean-ctx `disabled_tools` covers the overlapping tools, `excluded_commands` includes `rtk`, and `setup.manage_hooks = false`.
+
+  Every changed file is backed up, and unparseable files are refused. `apply` never writes `CLAUDE.md` or `AGENTS.md`. On macOS it loads the agentmemory server LaunchAgent if that agent is present but not loaded.
+- `update` updates each tool with the package manager that installed it (`uv tool upgrade`, `npm install -g …@latest`, `brew upgrade`, `lean-ctx update --skip-rules`). It then restores `CLAUDE.md` and `AGENTS.md` if an updater rewrote them, and re-applies the invariants. lean-ctx 3.12.9's updater rewrote the user's global `CLAUDE.md` and re-added a Bash rewrite hook even with `--skip-rules`.
+- `doctor` is read-only. It checks tools, the manifest, Claude and Codex wiring, every conflict above, agentmemory health, and whether the bridge's Python has `watchdog`. It exits 1 on any failure.
+- A second read-only `SessionStart` hook (`toolstack.py hook`) states the routing contract when a valid manifest exists. `OPTIMAX_TOOLSTACK_CONTEXT=0` turns it off. Codex users must trust the new hook once with `/hooks`.
+
 ## 0.4.0
 
 - Ledger binding: a git-tracked ledger is bound to its repository, not its path. A ledger whose recorded root differs from `PROJECTROOT` now loads when the git toplevel equals `PROJECTROOT` and the exact ledger path is committed in `HEAD` (or in `MERGE_HEAD` during a merge). That committed copy must validate for the same `user_id`, share the working metadata row, and its rows must be a prefix of the working rows. An index entry alone, or a copied or forged file at a tracked path, never binds. The check uses read-only `git` subprocesses with timeouts. No relocation row is written and the metadata row format is unchanged, so older controllers keep the path-only binding (they still refuse such a clone, as before). Untracked, non-git and below-toplevel ledgers still fail closed.

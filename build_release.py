@@ -20,7 +20,8 @@ FILES = (
     'references/platforms.md', 'references/policy.md', 'references/parallel-execution.md',
     'scripts/ladder.py', 'scripts/performance.py',
     'scripts/session_policy.py', 'scripts/native_dispatch.py', 'scripts/work_breakdown.py',
-    'scripts/instruction_audit.py', 'scripts/activation.py',
+    'scripts/instruction_audit.py', 'scripts/activation.py', 'scripts/toolstack.py',
+    'references/toolstack.md',
 )
 REVIEW_LADDER_FILES = ('SKILL.md', 'agents/openai.yaml', 'references/report-template.md')
 # Never add a root `plugin.json` (the agent-plugins.org portable manifest). Codex prefers a root

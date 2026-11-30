@@ -219,7 +219,7 @@ class OptimaxPackagingTests(unittest.TestCase):
                     with self.subTest(manifest=name):
                         self.assertEqual(json.loads(plugin.read(name))['homepage'], 'https://alo-exp.github.io/optimax/')
 
-    def test_candidate_release_archive_identifies_0_4_0(self):
+    def test_candidate_release_archive_identifies_0_5_0(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
             build = subprocess.run([sys.executable, str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
@@ -227,8 +227,8 @@ class OptimaxPackagingTests(unittest.TestCase):
             with zipfile.ZipFile(output / 'optimax-plugin.zip') as plugin:
                 for name in ('.codex-plugin/plugin.json', '.claude-plugin/plugin.json'):
                     with self.subTest(manifest=name):
-                        self.assertEqual(json.loads(plugin.read(name))['version'], '0.4.0')
-            self.assertRegex((ROOT / 'CHANGELOG.md').read_text(encoding='utf-8'), r'\A# Changelog\n\n## 0\.4\.0')
+                        self.assertEqual(json.loads(plugin.read(name))['version'], '0.5.0')
+            self.assertRegex((ROOT / 'CHANGELOG.md').read_text(encoding='utf-8'), r'\A# Changelog\n\n## 0\.5\.0')
 
     def test_release_archive_ships_read_only_session_start_hook(self):
         expected_command = 'python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/activation.py" hook'
@@ -246,13 +246,16 @@ class OptimaxPackagingTests(unittest.TestCase):
                 groups = config['hooks']['SessionStart']
                 self.assertEqual(len(groups), 1)
                 self.assertEqual(groups[0]['matcher'], 'startup|resume|clear|compact')
-                self.assertEqual(len(groups[0]['hooks']), 1)
-                hook = groups[0]['hooks'][0]
-                self.assertEqual(hook, {'type': 'command', 'command': expected_command, 'timeout': 10})
-                # The command's script path must resolve to an archived member.
-                match = re.search(r'\$\{CLAUDE_PLUGIN_ROOT\}/([^"]+)"', hook['command'])
-                self.assertIsNotNone(match)
-                self.assertIn(match.group(1), names)
+                self.assertEqual(len(groups[0]['hooks']), 2)
+                toolstack_command = 'python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/toolstack.py" hook'
+                self.assertEqual(groups[0]['hooks'][0], {'type': 'command', 'command': expected_command, 'timeout': 10})
+                self.assertEqual(groups[0]['hooks'][1], {'type': 'command', 'command': toolstack_command, 'timeout': 10})
+                self.assertIn('skills/optimax/references/toolstack.md', names)
+                for hook in groups[0]['hooks']:
+                    # The command's script path must resolve to an archived member.
+                    match = re.search(r'\$\{CLAUDE_PLUGIN_ROOT\}/([^"]+)"', hook['command'])
+                    self.assertIsNotNone(match)
+                    self.assertIn(match.group(1), names)
                 for manifest in ('.claude-plugin/plugin.json',):
                     # Claude auto-discovers hooks; a manifest hooks field could double-register them.
                     self.assertNotIn('hooks', json.loads(plugin.read(manifest)))

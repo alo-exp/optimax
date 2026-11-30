@@ -39,6 +39,27 @@ Standing defaults live outside the ledger at `PROJECTROOT/.git/optimax/activatio
 
 Version 0.1.1 adds Windows-compatible controller locking and filesystem handling. Windows controllers sharing a project must use the same resolved user profile with a writable `~/.optimax/locks` cache; the shared profile location keeps lock coordination independent of temporary-directory settings. Permanent lock errors fail promptly. Portable regression tests cover these paths on POSIX; native Windows execution remains untested.
 
+## Manage context and memory (five-tool stack)
+
+Optimax works as an exo-kernel for AI agents. It manages processes, meaning which model and effort each delegated helper gets. Through a routed five-tool stack it also manages their context and memory:
+
+- [RTK](https://github.com/rtk-ai/rtk) handles shell output.
+- [LeanCTX](https://github.com/yvgude/lean-ctx) handles reading and editing code.
+- [Context Mode](https://github.com/mksglu/context-mode) handles search, analysis and web content.
+- [Graphify](https://pypi.org/project/graphifyy/) handles repository structure.
+- [agentmemory](https://www.npmjs.com/package/@agentmemory/agentmemory) handles cross-session memory.
+
+The tools install with their own installers. Optimax then wires them into Claude Code and Codex and keeps them from conflicting, for example by preventing a second shell rewriter or duplicate MCP servers:
+
+```sh
+python3 -I skills/optimax/scripts/toolstack.py doctor            # read-only check
+python3 -I skills/optimax/scripts/toolstack.py apply --dry-run   # show what would change
+python3 -I skills/optimax/scripts/toolstack.py apply             # write, with backups
+python3 -I skills/optimax/scripts/toolstack.py update            # update all five, then re-apply
+```
+
+See [the five-tool stack reference](skills/optimax/references/toolstack.md).
+
 ## Limits and verification
 
 Optimax provides instructions and a deterministic controller; it cannot guarantee model availability, force a host to follow instructions, verify hidden native workers, or change the user's orchestrator. Native orchestration is only partially optimizable when worker model, effort, or attribution is opaque. Independent review remains the orchestrator's responsibility. See the [skill](skills/optimax/SKILL.md) and its references for policy, safety, and recovery.
