@@ -63,6 +63,6 @@ Run `python3 -m unittest discover -s tests` for the local suite. Build the allow
 
 The [verification report](docs/VERIFICATION.md) records checked revisions, artifact digests, the scope of native Codex and website qualification, and remaining coverage. The [Claude acceptance record](docs/CLAUDE-ACCEPTANCE.md) separates the 15 November isolated direct Agent result from the historical runbook. Full Ultra/Ultracode, parallel Executor scheduling, authenticated helper effort, adaptive learning, native Windows and complete ladder execution remain outside the live coverage.
 
-The website source is in [site/](site/) and its design system is documented in [site/DESIGN-SYSTEM.md](site/DESIGN-SYSTEM.md). From `site/`, run `npm ci`, `npm test`, and `npm run build` to install the locked dependencies, test, and build the site.
+The website source is in [site/](site/): plain HTML, CSS and JavaScript with a small Node build script and no framework. From `site/`, run `npm ci`, `npm test`, `npm run build` and `npm run test:browser` to install the locked dependencies, test, build `site/dist` and check the rendered pages in a browser. See [website deployment](docs/GITHUB-PAGES.md).
 
 MIT licensed; see [LICENSE](LICENSE).

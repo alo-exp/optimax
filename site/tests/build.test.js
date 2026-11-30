@@ -1,0 +1,204 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { before, describe, test } from 'node:test';
+import { promisify } from 'node:util';
+import { buildCli, canonical, listFiles, meta, read, repoDir, siteDir, tags, textOf } from './helpers.js';
+
+const TARGETS = [
+  { name: 'project path, no trailing slash', siteUrl: 'https://alo-exp.github.io/optimax', root: 'https://alo-exp.github.io/optimax/' },
+  { name: 'custom domain root', siteUrl: 'https://optimax.alolabs.dev/', root: 'https://optimax.alolabs.dev/' },
+];
+const ALLOWED_EXTENSIONS = new Set(['.html', '.css', '.js', '.svg', '.png', '.woff2', '.txt', '.xml']);
+const ALLOWED_EXTERNAL_HOSTS = new Set(['github.com', 'alolabs.dev']);
+const INSTALL_COMMANDS = [
+  '/plugin marketplace add alo-labs/agent-plugins',
+  '/plugin install optimax@alo-labs',
+  '/optimax:optimax on',
+  'codex plugin marketplace add alo-labs/agent-plugins',
+  'codex plugin add optimax@alo-labs-codex',
+  '$optimax on',
+];
+
+for (const target of TARGETS) {
+  describe(`build for ${target.name}`, () => {
+    let dist; let files; let index; let notFound;
+    before(async () => {
+      dist = await buildCli(target.siteUrl);
+      files = await listFiles(dist);
+      index = await read(dist, 'index.html');
+      notFound = files.includes('404.html') ? await read(dist, '404.html') : '';
+    });
+
+    test('emits the deployable file set', () => {
+      for (const file of ['index.html', '404.html', 'favicon.svg', 'robots.txt', 'sitemap.xml']) {
+        assert.ok(files.includes(file), `missing ${file}`);
+      }
+    });
+
+    test('contains only allowlisted public file types', () => {
+      for (const file of files) {
+        assert.ok(ALLOWED_EXTENSIONS.has(path.extname(file)), `unexpected file in dist: ${file}`);
+        assert.doesNotMatch(file, /node_modules|package(-lock)?\.json|\.map$|\.md$/);
+      }
+    });
+
+    test('stylesheet and script names carry their content hash', async () => {
+      for (const ext of ['css', 'js']) {
+        const hashed = files.filter((f) => new RegExp(`^assets/site\\.[0-9a-f]{10}\\.${ext}$`).test(f));
+        assert.equal(hashed.length, 1, `expected one hashed .${ext}, got ${hashed}`);
+        const digest = createHash('sha256').update(await readFile(path.join(dist, hashed[0]))).digest('hex');
+        assert.ok(hashed[0].includes(digest.slice(0, 10)), `${hashed[0]} does not match its content`);
+        assert.ok(index.includes(hashed[0]), `index.html does not load ${hashed[0]}`);
+      }
+    });
+
+    test('every reference resolves to a file under the base path, or is an allowed external link', async () => {
+      const pages = [
+        { file: 'index.html', html: index, at: target.root },
+        // Pages serves 404.html at any depth, so its references must survive a deep URL.
+        { file: '404.html', html: notFound, at: `${target.root}no/such/deep/page` },
+      ];
+      const refs = [];
+      for (const page of pages) {
+        for (const { tag, attrs } of tags(page.html)) {
+          for (const key of ['href', 'src']) {
+            if (attrs[key] === undefined) continue;
+            const identity = tag === 'link' && attrs.rel === 'canonical';
+            refs.push({ from: page.file, at: page.at, tag, value: attrs[key], link: tag === 'a' || identity });
+          }
+        }
+      }
+      for (const css of files.filter((f) => f.endsWith('.css'))) {
+        const source = await read(dist, css);
+        assert.doesNotMatch(source, /@import/);
+        for (const m of source.matchAll(/url\(\s*['"]?([^'")]+)['"]?\s*\)/g)) {
+          if (m[1].startsWith('data:')) continue;
+          refs.push({ from: css, at: target.root + css, tag: 'css', value: m[1], link: false });
+        }
+      }
+      assert.ok(refs.length > 10, 'expected the site to reference its assets and links');
+      for (const ref of refs) {
+        if (ref.value.startsWith('#')) continue;
+        const url = new URL(ref.value, ref.at);
+        const where = `${ref.from}: <${ref.tag}> ${ref.value}`;
+        if (!url.href.startsWith(target.root)) {
+          assert.ok(ref.link, `${where} loads a resource from outside the site`);
+          assert.equal(url.protocol, 'https:', where);
+          assert.ok(ALLOWED_EXTERNAL_HOSTS.has(url.hostname), `${where} is not an allowed external link`);
+          continue;
+        }
+        const local = decodeURIComponent(url.pathname.slice(new URL(target.root).pathname.length)) || 'index.html';
+        assert.ok(existsSync(path.join(dist, local)), `${where} points at missing ${local}`);
+      }
+    });
+
+    test('makes no external runtime requests', async () => {
+      for (const html of [index, notFound]) {
+        for (const { tag, attrs } of tags(html)) {
+          const loads = (tag === 'link' && attrs.rel !== 'canonical') || ['script', 'img', 'source', 'iframe', 'use'].includes(tag);
+          const value = attrs.src ?? attrs.href ?? '';
+          if (loads) assert.doesNotMatch(value, /^(https?:)?\/\//, `<${tag}> loads ${value}`);
+        }
+      }
+      for (const file of files.filter((f) => /\.(css|js)$/.test(f))) {
+        const source = await read(dist, file);
+        assert.doesNotMatch(source, /https?:\/\/|fetch\(|XMLHttpRequest|sendBeacon|import\(/, `${file} can reach the network`);
+      }
+      for (const inline of index.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)) {
+        assert.doesNotMatch(inline[1], /https?:\/\/|fetch\(|import\(/);
+      }
+    });
+
+    test('canonical, Open Graph, sitemap and robots are absolute for this base', async () => {
+      assert.equal(canonical(index), target.root);
+      assert.equal(meta(index, 'og:url'), target.root);
+      const image = meta(index, 'og:image');
+      assert.ok(image?.startsWith(target.root), `og:image ${image}`);
+      assert.ok(files.includes(image.slice(target.root.length)), 'og:image file is missing');
+      assert.match(await read(dist, 'sitemap.xml'), new RegExp(`<loc>${target.root.replaceAll('.', '\\.')}</loc>`));
+      assert.match(await read(dist, 'robots.txt'), new RegExp(`^Sitemap: ${target.root.replaceAll('.', '\\.')}sitemap\\.xml$`, 'm'));
+      assert.match(notFound, /<meta name="robots" content="noindex">/);
+    });
+
+    test('shows the version from the plugin manifest', async () => {
+      const { version } = JSON.parse(await readFile(path.join(repoDir, '.claude-plugin/plugin.json'), 'utf8'));
+      const shown = [...index.matchAll(/data-version="([^"]*)">([^<]*)</g)];
+      assert.ok(shown.length >= 1, 'no element displays the version');
+      for (const [, attr, text] of shown) {
+        assert.equal(attr, version);
+        assert.ok(text.includes(version), `displayed "${text}" lacks ${version}`);
+      }
+      assert.doesNotMatch(index, /\{\{|\}\}/, 'unfilled template placeholder');
+    });
+
+    test('install commands are present and match the repository documentation', async () => {
+      const docs = (await readFile(path.join(repoDir, 'README.md'), 'utf8')) + (await readFile(path.join(repoDir, 'INSTALL.md'), 'utf8'));
+      const page = textOf(index);
+      const copyable = tags(index).filter((t) => t.attrs['data-copy'] !== undefined).map((t) => t.attrs['data-copy']);
+      for (const command of INSTALL_COMMANDS) {
+        assert.ok(docs.includes(command), `documentation no longer contains: ${command}`);
+        assert.ok(page.includes(command), `page is missing: ${command}`);
+        assert.ok(copyable.includes(command), `no copy button for: ${command}`);
+      }
+    });
+
+    test('every internal anchor resolves to a unique id', () => {
+      for (const html of [index, notFound]) {
+        const ids = tags(html).map((t) => t.attrs.id).filter(Boolean);
+        assert.equal(new Set(ids).size, ids.length, 'duplicate id');
+        const anchors = tags(html).map((t) => t.attrs.href).filter((h) => h?.startsWith('#'));
+        for (const href of anchors) assert.ok(ids.includes(href.slice(1)), `${href} has no target`);
+        for (const { attrs } of tags(html)) {
+          for (const key of ['aria-controls', 'aria-labelledby', 'aria-describedby']) {
+            for (const id of (attrs[key] ?? '').split(/\s+/).filter(Boolean)) assert.ok(ids.includes(id), `${key}="${id}" has no target`);
+          }
+        }
+      }
+      assert.ok(tags(index).filter((t) => t.attrs.href?.startsWith('#')).length >= 5, 'expected in-page navigation');
+    });
+
+    test('has one main landmark, one h1 and a skip link', () => {
+      const all = tags(index);
+      assert.equal(all.filter((t) => t.tag === 'main').length, 1);
+      assert.equal(all.filter((t) => t.tag === 'h1').length, 1);
+      for (const landmark of ['header', 'nav', 'footer']) assert.ok(all.some((t) => t.tag === landmark), `no <${landmark}>`);
+      assert.equal(all.find((t) => t.tag === 'html').attrs.lang, 'en');
+      const mainId = all.find((t) => t.tag === 'main').attrs.id;
+      assert.equal(all.find((t) => t.tag === 'a').attrs.href, `#${mainId}`, 'first link should skip to main content');
+    });
+  });
+}
+
+describe('SITE_URL handling', () => {
+  test('a trailing slash does not change the output', async () => {
+    const a = await buildCli('https://optimax.alolabs.dev');
+    const b = await buildCli('https://optimax.alolabs.dev/');
+    assert.deepEqual(await listFiles(a), await listFiles(b));
+    assert.equal(await read(a, 'index.html'), await read(b, 'index.html'));
+    assert.equal(await read(a, '404.html'), await read(b, '404.html'));
+  });
+
+  test('defaults to the GitHub project URL when unset or empty', async () => {
+    for (const value of [undefined, '']) {
+      const dist = await buildCli(value);
+      assert.equal(canonical(await read(dist, 'index.html')), 'https://alo-exp.github.io/optimax/');
+      assert.match(await read(dist, '404.html'), /href="\/optimax\/assets\/site\.[0-9a-f]{10}\.css"/);
+    }
+  });
+
+  test('rejects a URL that is not an https origin and path', async () => {
+    const run = promisify(execFile);
+    for (const bad of ['http://optimax.alolabs.dev/', 'not a url', 'https://optimax.alolabs.dev/?x=1']) {
+      await assert.rejects(
+        run(process.execPath, ['build.js', '--out', path.join(siteDir, 'test-results', 'rejected')], { cwd: siteDir, env: { ...process.env, SITE_URL: bad } }),
+        (error) => error.code === 1 && /SITE_URL/.test(error.stderr),
+        `accepted ${bad}`,
+      );
+    }
+    assert.ok(!existsSync(path.join(siteDir, 'test-results', 'rejected', 'index.html')), 'wrote output for a rejected URL');
+  });
+});
