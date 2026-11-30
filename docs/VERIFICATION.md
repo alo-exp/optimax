@@ -1,5 +1,16 @@
 # Optimax verification
 
+## v0.4.0 ledger sync live acceptance, 29 November 2026 (Claude Code 2.1.332, Linux)
+
+Claude Code `2.1.332` (print mode, `--model haiku`) loaded a v0.4.0 candidate archive through `--plugin-dir`. This was a pre-review build (sha256 `5dbc65727af18201e3d6088148e35a6e6fd74d73bd164d2a29b95c3b35e958ac`). The round-2 review fixes came later and are covered by unit tests: branch detection with same-named tags, environment include filtering with the `hooks_overridden` refusal, and the re-anchor epoch conditions. The harness used a bare `origin` with `main`, two clones on `claude/thread-a` and `claude/thread-b`, a logging pre-commit hook, and `OPTIMAX_DEFAULT=on`, `OPTIMAX_USER`, `OPTIMAX_SYNC=1` and `OPTIMAX_PREFS_PATH` set to a scratch path.
+
+- **Thread A.** A real Haiku session auto-activated (`auto:env`), ran prepare and assess, then `sync` (committed) and `sync --push` (pushed). Origin `claude/thread-a` received one commit, "optimax: update model-perf ledger", which changed only the ledger. Origin `main` was untouched, the hook ran, and an untracked file was not committed. Told only that sync was enabled, a Haiku session ran `sync` after `assess` and `sync --push` before its final reply.
+- **Thread B, after A merged into main.** Thread B had not seen A's work. `sync --push` reconciled against main: `base_rows 5, reanchored 2, replayed 2`, with A's rows first and byte-identical. B's PR conflicted on the ledger (add/add), as expected. Merging `origin/main`, then `sync` (`merge_resolved`), then `git commit --no-edit`, then `sync --push` made the merge into main clean.
+- **Fresh clone of main.** `status` loaded the ledger at a different absolute path through the git-tracked binding and counted three eligible runs from both threads.
+- **Refusals.** `sync` and `sync --push` on `main` were refused with `default_branch`. Without opt-in the result was `sync_disabled`. `OPTIMAX_SYNC=0` gave `sync_off`, and `OPTIMAX_AUTOACTIVATE=0` gave `kill_switch`, with no writes.
+
+Codex and Windows were not exercised for sync.
+
 ## Codex hook discovery record, 29 November 2026 (Codex CLI 0.172.0, macOS)
 
 Released v0.3.0 installed via the Codex marketplace; its `activation.py` SHA-256 `568d5437582842558aa41ed5a1575224fd18ad9db37f330e2561c6146b7b649e` matched the release zip (`eb41ddc9...5387`). Codex app-server `hooks/list` showed 0 Optimax hooks with the root `plugin.json` present and 1 with it removed; variants (a `hooks` field in `.codex-plugin/plugin.json` or the root file, string or array) all gave 0 while the root file existed. On a cached copy patched to remove the root file, with the hook trusted through Codex's config API, `${CLAUDE_PLUGIN_ROOT}` expanded to the cache path; no default injected no context; a project default injected 1,174 characters, the model ran `status` then `on --source auto:project --platform codex`, the ledger recorded `auto:project` and `status` showed `session_state` on; `OPTIMAX_AUTOACTIVATE=0` injected no context. Codex trusts plugin hooks per content hash (via `/hooks` or config) and skips untrusted ones silently; exit codes are not visible in Codex logs and `~/.codex/sessions` files record the injected context. In a read-only sandbox the ledger write fails and the session stays off.
