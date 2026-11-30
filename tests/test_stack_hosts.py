@@ -684,6 +684,62 @@ class ContextModeAndAliasTests(HostCase):
         self.assertIn("lean-ctx@lean-ctx", change.description)
 
 
+# ===================================================================== agentmemory connect entries
+class AgentmemoryConnectEntryTests(HostCase):
+    """agentmemory's own ``connect`` writes ``npx -y @agentmemory/mcp``: accepted on both hosts, never drift."""
+    CLAUDE_CONNECT = {"command": "npx", "args": ["-y", "@agentmemory/mcp"],
+                      "env": {"AGENTMEMORY_SECRET": "${AGENTMEMORY_SECRET:-}", "AGENTMEMORY_TOOLS": "${AGENTMEMORY_TOOLS:-all}",
+                              "AGENTMEMORY_URL": "${AGENTMEMORY_URL:-http://localhost:3111}"}}
+    CODEX_CONNECT_TOML = ('[mcp_servers.agentmemory]\ncommand = "npx"\nargs = ["-y", "@agentmemory/mcp"]\n\n'
+                          '[mcp_servers.agentmemory.env]\nAGENTMEMORY_URL = "http://localhost:3111"\n')
+
+    def test_claude_accepts_the_connect_entry_with_no_change_and_no_receipt(self):
+        self.put(self.claude_json, {"mcpServers": {"agentmemory": self.CLAUDE_CONNECT}})
+        before = self.claude_json.read_text()
+        self.assertEqual(sh.plan_claude_mcp({"agentmemory": ENTRIES["agentmemory"]}, self.home, self.env), [])
+        self.assertEqual(self.claude_json.read_text(), before)
+
+    def test_connect_entry_that_replaced_an_optimax_projection_is_accepted(self):
+        old = ENTRIES["agentmemory"]
+        self.put(self.claude_json, {"mcpServers": {"agentmemory": old}})
+        sh.record_receipts([("claude", "agentmemory", dict(old))], self.env, self.home)
+        self.put(self.claude_json, {"mcpServers": {"agentmemory": self.CLAUDE_CONNECT}})
+        self.assertEqual(sh.plan_claude_mcp({"agentmemory": ENTRIES["agentmemory"]}, self.home, self.env), [])
+
+    def test_npx_by_path_and_without_dash_y_are_accepted(self):
+        for command, args in (("/usr/local/bin/npx", ["-y", "@agentmemory/mcp"]), ("npx", ["@agentmemory/mcp"])):
+            with self.subTest(command=command, args=args):
+                self.put(self.claude_json, {"mcpServers": {"agentmemory": {"command": command, "args": args}}})
+                self.assertEqual(sh.plan_claude_mcp({"agentmemory": ENTRIES["agentmemory"]}, self.home, self.env), [])
+
+    def test_other_launchers_packages_and_extra_args_stay_drift(self):
+        for entry in ({"command": "node", "args": ["-y", "@agentmemory/mcp"]},
+                      {"command": "npx", "args": ["-y", "@agentmemory/other"]},
+                      {"command": "npx", "args": ["-y", "@agentmemory/mcp", "--flag"]}):
+            with self.subTest(entry=entry):
+                self.put(self.claude_json, {"mcpServers": {"agentmemory": entry}})
+                changes = sh.plan_claude_mcp({"agentmemory": ENTRIES["agentmemory"]}, self.home, self.env)
+                self.assertEqual([c.kind for c in changes], ["drift"])
+
+    @needs_toml
+    def test_codex_accepts_the_connect_entry_and_keeps_other_work(self):
+        self.put(self.codex_toml, self.CODEX_CONNECT_TOML)
+        changes = sh.plan_codex_mcp({"agentmemory": ENTRIES["agentmemory"], "graphify": ENTRIES["graphify"]},
+                                    self.home, self.env)
+        self.assertEqual([c.kind for c in changes], ["write"], [c.description for c in changes])  # no drift entry
+        change = changes[0]
+        self.assertEqual({r[1] for r in change.receipts}, {"graphify"})
+        servers = tomllib.loads(change.after)["mcp_servers"]
+        self.assertEqual((servers["agentmemory"]["command"], servers["agentmemory"]["args"]),
+                         ("npx", ["-y", "@agentmemory/mcp"]))
+
+    @needs_toml
+    def test_codex_other_agentmemory_launchers_stay_drift(self):
+        self.put(self.codex_toml, self.CODEX_CONNECT_TOML.replace('"npx"', '"node"'))
+        changes = sh.plan_codex_mcp({"agentmemory": ENTRIES["agentmemory"]}, self.home, self.env)
+        self.assertEqual([c.kind for c in changes], ["drift"])
+
+
 class EndToEndTests(HostCase):
     def test_plan_all_then_apply_wires_both_hosts_and_converges(self):
         self.put(self.settings, {"hooks": {"PreToolUse": [group("Bash", "lean-ctx hook rewrite"),

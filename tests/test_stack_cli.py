@@ -14,6 +14,7 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "skills/context-stack/scripts"
 sys.path.insert(0, str(SCRIPTS))
 import stack
 import stack_runtime as rt
+import stack_toml
 
 try:
     import tomllib
@@ -230,6 +231,24 @@ class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         body = b'{"status":"ok"}'
         self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+class LivezHandler(BaseHTTPRequestHandler):
+    """agentmemory 0.9.34 as seen live: /agentmemory/livez is ok while /agentmemory/health wants a secret (401)."""
+
+    def do_GET(self):
+        if self.path.endswith("/agentmemory/livez"):
+            code, body = 200, b'{"service":"agentmemory","status":"ok"}'
+        else:
+            code, body = 401, b'{"error":"unauthorized"}'
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -1094,6 +1113,47 @@ class VerifyExtrasTests(StackCase):
         self.assertEqual(check["status"], "fail")
         self.assertIn("EADDRINUSE", check["message"])
 
+    HINT = ("agentmemory could not download its state/http workers from api.workers.iii.dev: allow that host "
+            "(firewall or network policy), or build them and set AGENTMEMORY_WORKER_BIN_DIR to a directory "
+            "containing executable `state` and `http` binaries")
+
+    def unhealthy_agentmemory(self, log):
+        self.wired()
+        data = self.jread(self.manifest)
+        data["tools"]["agentmemory"]["env"]["AGENTMEMORY_URL"] = "http://127.0.0.1:1"
+        self.put(self.manifest, data)
+        self.put(self.home / ".agentmemory" / "server.log", log)
+        return self.check(self.js("verify", env={"FAKE_CM_SETUP_FAIL": "1"})[1], "agentmemory-health")
+
+    def test_worker_registry_failure_in_the_log_gets_the_download_hint(self):
+        check = self.unhealthy_agentmemory("booting\nWorker registry unavailable\n")
+        self.assertEqual(check["status"], "fail")
+        self.assertIn(self.HINT, check["message"])
+        self.assertEqual(check["detail"]["hint"], self.HINT)
+
+    def test_registry_marker_is_found_even_when_the_displayed_tail_is_truncated(self):
+        check = self.unhealthy_agentmemory("REGISTRY_UNREACHABLE\n" + ("x" * 300 + "\n") * 5)
+        self.assertIn(self.HINT, check["message"])
+
+    def test_unrelated_log_failures_get_no_download_hint(self):
+        check = self.unhealthy_agentmemory("starting\nEADDRINUSE :3111\n")
+        self.assertEqual(check["status"], "fail")
+        self.assertNotIn("AGENTMEMORY_WORKER_BIN_DIR", check["message"])
+        self.assertIsNone(check["detail"].get("hint"))
+
+    def test_health_401_with_a_live_livez_is_healthy_and_names_the_endpoint(self):
+        self.wired()
+        server = HTTPServer(("127.0.0.1", 0), LivezHandler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        data = self.jread(self.manifest)
+        data["tools"]["agentmemory"]["env"]["AGENTMEMORY_URL"] = "http://127.0.0.1:%d" % server.server_address[1]
+        self.put(self.manifest, data)
+        check = self.check(self.js("verify", env={"FAKE_CM_SETUP_FAIL": "1"})[1], "agentmemory-health")
+        self.assertEqual(check["status"], "pass", check["message"])
+        self.assertEqual(check["detail"]["endpoint"], "livez")
+
     def test_obsolete_cache_heal_hook_is_a_warning_and_removable(self):
         self.wired()
         settings = self.jread(self.settings)
@@ -1104,6 +1164,40 @@ class VerifyExtrasTests(StackCase):
         self.assertEqual(self.check(result, "claude-cm-cache-heal")["status"], "warn")
         self.wire_all(env={"FAKE_CM_SETUP_FAIL": "1"})
         self.assertNotIn("cache-heal", self.settings.read_text())
+
+
+# ===================================================================== agentmemory connect entries (CLI)
+class AgentmemoryConnectEntryCliTests(StackCase):
+    CLAUDE_CONNECT = {"command": "npx", "args": ["-y", "@agentmemory/mcp"],
+                      "env": {"AGENTMEMORY_SECRET": "${AGENTMEMORY_SECRET:-}", "AGENTMEMORY_TOOLS": "${AGENTMEMORY_TOOLS:-all}",
+                              "AGENTMEMORY_URL": "${AGENTMEMORY_URL:-http://localhost:3111}"}}
+    CODEX_CONNECT = ('[mcp_servers.agentmemory]\ncommand = "npx"\nargs = ["-y", "@agentmemory/mcp"]\n\n'
+                     '[mcp_servers.agentmemory.env]\nAGENTMEMORY_URL = "http://localhost:3111"\n')
+
+    @needs_toml
+    def test_connect_entries_written_after_wiring_are_not_drift_on_either_host(self):
+        self.full_stack()
+        self.assertEqual(self.wire_all()[0], 0)  # Optimax's projection first; then `agentmemory connect` rewrites it
+        claude = self.jread(self.claude_json)
+        claude["mcpServers"]["agentmemory"] = self.CLAUDE_CONNECT
+        self.put(self.claude_json, claude)
+        self.codex_toml.write_text(stack_toml.remove_server(self.codex_toml.read_text(), "agentmemory").rstrip()
+                                   + "\n\n" + self.CODEX_CONNECT)
+        code, result = self.wire_all()
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["drift"], [])
+        self.assertEqual(self.jread(self.claude_json)["mcpServers"]["agentmemory"], self.CLAUDE_CONNECT)
+        verdict = self.js("verify")[1]
+        self.assertEqual(self.check(verdict, "claude-mcp")["status"], "pass")
+        self.assertEqual(self.check(verdict, "codex-mcp")["status"], "pass")
+
+    def test_verify_still_warns_about_other_agentmemory_launchers(self):
+        self.full_stack()
+        self.assertEqual(self.wire_all()[0], 0)
+        claude = self.jread(self.claude_json)
+        claude["mcpServers"]["agentmemory"] = {"command": "npx", "args": ["-y", "@agentmemory/other"]}
+        self.put(self.claude_json, claude)
+        self.assertEqual(self.check(self.js("verify")[1], "claude-mcp")["status"], "warn")
 
 
 # ===================================================================== command line

@@ -219,23 +219,46 @@ def _default_opener(url, timeout):
         return exc.code, body
 
 
-def agentmemory_health(url="http://localhost:3111/agentmemory/health", timeout=3, opener=None):
-    """GET the health endpoint. Returns {ok, status, body, error}; never raises."""
-    result = {"ok": False, "status": None, "body": None, "error": None}
+def _agentmemory_base(url):
+    """The server's base URL, given either as a base URL or as a full /agentmemory/health or /agentmemory/livez URL."""
+    base = str(url).rstrip("/")
+    for path in ("/agentmemory/health", "/agentmemory/livez"):
+        if base.endswith(path):
+            return base[:-len(path)]
+    return base
+
+
+def _agentmemory_get(url, timeout, opener):
+    """One GET as (status, body text, error); status is None when no HTTP answer came back. Never raises."""
     try:
         status, text = (opener or _default_opener)(url, timeout)
+        return int(status), text, None
     except Exception as exc:  # URLError, timeout, refused, bad URL
-        result["error"] = "%s: %s" % (type(exc).__name__, getattr(exc, "reason", exc))
-        return result
-    result["status"] = status
-    try:
-        result["body"] = json.loads(text) if text else None
-    except ValueError:
-        result["body"] = text[:200]
-    result["ok"] = 200 <= int(status) < 300
-    if not result["ok"]:
-        result["error"] = "health endpoint answered HTTP %s" % status
-    return result
+        return None, None, "%s: %s" % (type(exc).__name__, getattr(exc, "reason", exc))
+
+
+def agentmemory_health(base_url="http://localhost:3111", timeout=3, opener=None):
+    """Probe a running agentmemory server. ``/agentmemory/livez`` answering 200 with ``status: "ok"`` is healthy on
+    its own. agentmemory 0.9.x answers ``/agentmemory/health`` with 401 unless a secret is configured, so that endpoint
+    is only the fallback, where any 2xx is healthy. Returns {ok, endpoint, status, body, error}; never raises."""
+    base = _agentmemory_base(base_url)
+    problems, status, body = [], None, None
+    for endpoint in ("livez", "health"):
+        status, text, error = _agentmemory_get(base + "/agentmemory/" + endpoint, timeout, opener)
+        if error is not None:
+            problems.append("%s: %s" % (endpoint, error))
+            continue
+        try:
+            body = json.loads(text) if text else None
+        except ValueError:
+            body = text[:200]
+        if endpoint == "livez" and status == 200 and isinstance(body, dict) and body.get("status") == "ok":
+            return {"ok": True, "endpoint": endpoint, "status": status, "body": body, "error": None}
+        if endpoint == "health" and 200 <= status < 300:
+            return {"ok": True, "endpoint": endpoint, "status": status, "body": body, "error": None}
+        note = ' without "status": "ok"' if endpoint == "livez" and status == 200 else ""
+        problems.append("%s answered HTTP %s%s" % (endpoint, status, note))
+    return {"ok": False, "endpoint": None, "status": status, "body": body, "error": "; ".join(problems)}
 
 
 # --------------------------------------------------------------------- command probes

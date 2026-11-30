@@ -43,7 +43,8 @@ NODE_INDEX_URL = "https://nodejs.org/dist/index.json"
 NODE_DIST_URL = "https://nodejs.org/dist/%s/"
 RTK_REPO = "https://github.com/rtk-ai/rtk"
 RTK_FALLBACK_TAG = "v1.3.0"
-AGENTMEMORY_HEALTH_URL = "http://localhost:3111/agentmemory/health"
+AGENTMEMORY_BASE_URL = "http://localhost:3111"
+AGENTMEMORY_WORKER_ENV = "AGENTMEMORY_WORKER_BIN_DIR"
 SERVICE_LABEL = "com.agentmemory.server"
 DENIED_PROGRAMS = frozenset({"curl", "wget", "sh", "bash", "zsh", "dash", "fish"})
 FORBIDDEN_LEANCTX_VERBS = frozenset({"init", "setup", "wrap", "onboard"})
@@ -908,7 +909,7 @@ def spawn_background(params, ctx):
 
 
 def wait_health(params, ctx):
-    url = params.get("url", AGENTMEMORY_HEALTH_URL)
+    url = params.get("url", AGENTMEMORY_BASE_URL)
     limit, interval = float(params.get("wait", 30)), float(params.get("interval", 1.0))
     start = ctx.clock()
     while True:
@@ -960,7 +961,19 @@ def _sd_quote(value):
     return '"%s"' % value if re.search(r"\s", value) else value
 
 
-def plan_service(ctx=None, health_url=AGENTMEMORY_HEALTH_URL, wait=30):
+def worker_env(ctx):
+    """Environment that lets agentmemory find its state/http workers: AGENTMEMORY_WORKER_BIN_DIR when the environment
+    sets it, else ~/.agentmemory/workers when that holds executable `state` and `http` files. Empty when neither."""
+    configured = (ctx.env.get(AGENTMEMORY_WORKER_ENV) or "").strip()
+    if configured:
+        return {AGENTMEMORY_WORKER_ENV: os.path.abspath(os.path.expanduser(configured))}
+    workers = ctx.home / ".agentmemory" / "workers"
+    if all((workers / name).is_file() and os.access(str(workers / name), os.X_OK) for name in ("state", "http")):
+        return {AGENTMEMORY_WORKER_ENV: str(workers)}
+    return {}
+
+
+def plan_service(ctx=None, base_url=AGENTMEMORY_BASE_URL, wait=30):
     """Plan to run the agentmemory server as a service (launchd, systemd --user, or nohup)."""
     ctx = ctx or Context()
     plan = Plan(tool="agentmemory", action="service", capability="service", requires={"opt_ins": ["service"]})
@@ -973,12 +986,13 @@ def plan_service(ctx=None, health_url=AGENTMEMORY_HEALTH_URL, wait=30):
         entry = entry_link
     log = str(ctx.home / ".agentmemory" / "server.log")
     path_env = os.pathsep.join([os.path.dirname(node), "/usr/local/bin", "/usr/bin", "/bin"])
-    health = _act("wait_health", {"url": health_url, "wait": wait}, desc="wait for agentmemory health")
+    service_env = worker_env(ctx)
+    health = _act("wait_health", {"url": base_url, "wait": wait}, desc="wait for agentmemory health")
     if ctx.platform == "darwin":
         plist_path = str(ctx.home / "Library" / "LaunchAgents" / (SERVICE_LABEL + ".plist"))
         content = plistlib_dumps({"Label": SERVICE_LABEL, "ProgramArguments": [node, entry], "RunAtLoad": True,
                                   "KeepAlive": True, "StandardOutPath": log, "StandardErrorPath": log,
-                                  "EnvironmentVariables": {"PATH": path_env}})
+                                  "EnvironmentVariables": {"PATH": path_env, **service_env}})
         domain = "gui/%d" % ctx.uid
         plan.steps += [
             _act("write_file", {"path": plist_path, "content": content}, desc="write launchd plist"),
@@ -991,10 +1005,11 @@ def plan_service(ctx=None, health_url=AGENTMEMORY_HEALTH_URL, wait=30):
         return plan
     systemctl = ctx.program("systemctl")
     if systemctl and ctx.runner([systemctl, "--user", "show-environment"], env=None, timeout=10)[0] == 0:
+        extra = "".join('Environment="%s=%s"\n' % item for item in service_env.items())
         unit = ("[Unit]\nDescription=agentmemory server\nAfter=network.target\n\n[Service]\n"
-                "ExecStart=%s %s\nRestart=on-failure\nEnvironment=PATH=%s\nStandardOutput=append:%s\n"
+                "ExecStart=%s %s\nRestart=on-failure\nEnvironment=PATH=%s\n%sStandardOutput=append:%s\n"
                 "StandardError=append:%s\n\n[Install]\nWantedBy=default.target\n"
-                % (_sd_quote(node), _sd_quote(entry), path_env, log, log))
+                % (_sd_quote(node), _sd_quote(entry), path_env, extra, log, log))
         plan.steps += [
             _act("write_file", {"path": str(ctx.home / ".config" / "systemd" / "user" / "agentmemory.service"),
                                 "content": unit}, desc="write systemd --user unit"),
@@ -1004,7 +1019,7 @@ def plan_service(ctx=None, health_url=AGENTMEMORY_HEALTH_URL, wait=30):
         return plan
     plan.notes.append("no systemd --user session: starting with nohup semantics (detached process, pidfile)")
     plan.steps += [
-        _act("spawn_background", {"argv": [node, entry], "log": log, "env": {"PATH": path_env},
+        _act("spawn_background", {"argv": [node, entry], "log": log, "env": {"PATH": path_env, **service_env},
                                   "pidfile": str(ctx.stack_home / "agentmemory.pid")},
              desc="start agentmemory detached"),
         health]

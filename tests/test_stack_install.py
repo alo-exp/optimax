@@ -765,7 +765,8 @@ class ServiceTests(Base):
         sleeps = []
         ctx = self.ctx(platform="linux", runner=FakeRunner(default=(1, "", "")),
                        spawn=lambda argv, env, log, cwd=None: spawned.append((argv, log)) or 4242,
-                       opener=lambda url, timeout: next(health), sleep=sleeps.append)
+                       opener=lambda url, timeout: next(health) if url.endswith("/agentmemory/livez") else (503, "{}"),
+                       sleep=sleeps.append)
         plan = si.plan_service(ctx)
         denied = si.run_plan(plan, dry_run=False, ctx=ctx)
         self.assertFalse(denied["runnable"])
@@ -798,6 +799,65 @@ class ServiceTests(Base):
         result = si.run_plan(si.plan_service(ctx), dry_run=False, ctx=ctx)
         self.assertFalse(result["ok"])
         self.assertIn("health", result["steps"][-1]["message"])
+
+    def test_service_wait_is_satisfied_by_livez_when_health_wants_a_secret(self):
+        si.opt_in(["service"], "t", home=self.home, env={})
+        now = [0.0]
+
+        def opener(url, timeout):
+            if url.endswith("/agentmemory/livez"):
+                return 200, '{"status":"ok"}'
+            return 401, '{"error":"unauthorized"}'
+
+        ctx = self.ctx(platform="linux", runner=FakeRunner(default=(1, "", "")), spawn=lambda *a, **k: 5,
+                       opener=opener, sleep=lambda s: now.__setitem__(0, now[0] + s), clock=lambda: now[0])
+        result = si.run_plan(si.plan_service(ctx), dry_run=False, ctx=ctx)
+        self.assertTrue(result["ok"], result)
+
+    def test_launchd_job_gets_a_configured_worker_bin_dir(self):
+        env = {"PATH": self.env["PATH"], "AGENTMEMORY_WORKER_BIN_DIR": "/opt/am/workers"}
+        plan = si.plan_service(self.ctx(platform="darwin", uid=501, env=env))
+        data = plistlib.loads(self.steps(plan, "write_file")[0].params["content"].encode())
+        self.assertEqual(data["EnvironmentVariables"]["AGENTMEMORY_WORKER_BIN_DIR"], "/opt/am/workers")
+        self.assertIn("PATH", data["EnvironmentVariables"])
+
+    def test_systemd_unit_gets_a_configured_worker_bin_dir(self):
+        self.exe("systemctl")
+        runner = FakeRunner({("systemctl", "--user", "show-environment"): (0, "X=1", "")})
+        env = {"PATH": self.env["PATH"], "AGENTMEMORY_WORKER_BIN_DIR": "/opt/am/workers"}
+        plan = si.plan_service(self.ctx(platform="linux", runner=runner, env=env))
+        content = self.steps(plan, "write_file")[0].params["content"]
+        self.assertIn('Environment="AGENTMEMORY_WORKER_BIN_DIR=/opt/am/workers"', content)
+
+    def test_nohup_start_passes_a_configured_worker_bin_dir_to_the_process(self):
+        si.opt_in(["service"], "t", home=self.home, env={})
+        configured = dict(self.env, AGENTMEMORY_WORKER_BIN_DIR="/opt/am/workers")
+        spawned = []
+        ctx = self.ctx(platform="linux", runner=FakeRunner(default=(1, "", "no systemd")), env=configured,
+                       spawn=lambda argv, env, log, cwd=None: spawned.append(env) or 4242,
+                       opener=lambda url, timeout: (200, '{"status":"ok"}'))
+        result = si.run_plan(si.plan_service(ctx), dry_run=False, ctx=ctx)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(spawned[0]["AGENTMEMORY_WORKER_BIN_DIR"], "/opt/am/workers")
+
+    def test_nohup_start_passes_the_auto_detected_workers_dir_to_the_process(self):
+        workers = self.home / ".agentmemory" / "workers"
+        self.exe("state", directory=workers)
+        self.exe("http", directory=workers)
+        si.opt_in(["service"], "t", home=self.home, env={})
+        spawned = []
+        ctx = self.ctx(platform="linux", runner=FakeRunner(default=(1, "", "no systemd")),
+                       spawn=lambda argv, env, log, cwd=None: spawned.append(env) or 4242,
+                       opener=lambda url, timeout: (200, '{"status":"ok"}'))
+        result = si.run_plan(si.plan_service(ctx), dry_run=False, ctx=ctx)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(spawned[0]["AGENTMEMORY_WORKER_BIN_DIR"], str(workers))
+
+    def test_a_workers_dir_without_both_binaries_is_not_passed_through(self):
+        self.exe("state", directory=self.home / ".agentmemory" / "workers")
+        plan = si.plan_service(self.ctx(platform="darwin", uid=501))
+        data = plistlib.loads(self.steps(plan, "write_file")[0].params["content"].encode())
+        self.assertNotIn("AGENTMEMORY_WORKER_BIN_DIR", data["EnvironmentVariables"])
 
     def test_write_file_action_creates_unit_file(self):
         si.opt_in(["service"], "t", home=self.home, env={})

@@ -146,6 +146,40 @@ class _Health(BaseHTTPRequestHandler):
         pass
 
 
+class _Live(BaseHTTPRequestHandler):
+    """agentmemory 0.9.34 as seen live: /agentmemory/livez is ok while /agentmemory/health wants a secret (401)."""
+
+    def do_GET(self):
+        if self.path.endswith("/agentmemory/livez"):
+            code, body = 200, b'{"service":"agentmemory","status":"ok"}'
+        else:
+            code, body = 401, b'{"error":"unauthorized"}'
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+class ScriptedOpener:
+    """Fake opener: answers by URL suffix (an exception instance is raised instead) and records each URL."""
+
+    def __init__(self, answers):
+        self.answers, self.urls = answers, []
+
+    def __call__(self, url, timeout):
+        self.urls.append(url)
+        for suffix, answer in self.answers.items():
+            if url.endswith(suffix):
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+        raise OSError("no scripted answer for %s" % url)
+
+
 class AgentmemoryHealthTests(unittest.TestCase):
     def serve(self, code=200, body=b'{"status":"ok"}'):
         handler = type("H", (_Health,), {"code": code, "body": body})
@@ -178,6 +212,52 @@ class AgentmemoryHealthTests(unittest.TestCase):
     def test_injected_opener(self):
         result = stack_probe.agentmemory_health(opener=lambda url, timeout: (200, '{"status":"ok"}'))
         self.assertTrue(result["ok"])
+
+    def test_livez_ok_is_healthy_even_when_health_wants_a_secret(self):
+        opener = ScriptedOpener({"/agentmemory/livez": (200, '{"service":"agentmemory","status":"ok"}'),
+                                 "/agentmemory/health": (401, '{"error":"unauthorized"}')})
+        result = stack_probe.agentmemory_health("http://h:3111", timeout=3, opener=opener)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["endpoint"], "livez")
+        self.assertEqual(result["status"], 200)
+
+    def test_health_200_is_the_fallback_when_livez_is_missing(self):
+        opener = ScriptedOpener({"/agentmemory/livez": (404, "{}"), "/agentmemory/health": (200, '{"status":"ok"}')})
+        result = stack_probe.agentmemory_health("http://h:3111", timeout=3, opener=opener)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["endpoint"], "health")
+
+    def test_livez_must_say_ok_and_a_401_health_stays_unhealthy(self):
+        opener = ScriptedOpener({"/agentmemory/livez": (200, '{"status":"starting"}'),
+                                 "/agentmemory/health": (401, '{"error":"unauthorized"}')})
+        result = stack_probe.agentmemory_health("http://h:3111", timeout=3, opener=opener)
+        self.assertFalse(result["ok"])
+        self.assertIn("livez", result["error"])
+        self.assertIn("401", result["error"])
+
+    def test_base_url_is_probed_at_livez_and_a_full_health_url_is_accepted(self):
+        for given in ("http://127.0.0.1:9", "http://127.0.0.1:9/", "http://127.0.0.1:9/agentmemory/health"):
+            with self.subTest(given=given):
+                opener = ScriptedOpener({"/agentmemory/livez": (200, '{"status":"ok"}')})
+                result = stack_probe.agentmemory_health(given, timeout=3, opener=opener)
+                self.assertTrue(result["ok"], result)
+                self.assertEqual(opener.urls, ["http://127.0.0.1:9/agentmemory/livez"])
+
+    def test_unreachable_server_is_unhealthy_with_no_status(self):
+        opener = ScriptedOpener({"/agentmemory/livez": OSError("refused"), "/agentmemory/health": OSError("refused")})
+        result = stack_probe.agentmemory_health("http://h:3111", timeout=3, opener=opener)
+        self.assertFalse(result["ok"])
+        self.assertIsNone(result["status"])
+        self.assertTrue(result["error"])
+
+    def test_real_http_401_on_health_is_read_and_livez_decides(self):
+        server = HTTPServer(("127.0.0.1", 0), _Live)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        result = stack_probe.agentmemory_health("http://127.0.0.1:%d" % server.server_address[1], timeout=3)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["endpoint"], "livez")
 
 
 class FakeRunner:

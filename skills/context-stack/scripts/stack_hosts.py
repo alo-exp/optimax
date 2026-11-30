@@ -298,6 +298,21 @@ def _drift(path: Path, host: str, name: str, current: Any, desired: Mapping[str,
 
 # ---------------------------------------------------------------- Claude MCP
 
+def native_connect_entry(name: str, current: Any) -> bool:
+    """True when ``current`` is the registration that the tool's own ``connect`` command writes and that launches the
+    same server as the Optimax projection, so both hosts accept it as-is (never drift, never overwritten). agentmemory
+    writes ``npx [-y] @agentmemory/mcp`` (Claude adds ``${VAR:-default}`` env placeholders; its env is not compared,
+    as for Context Mode). Context Mode's own Codex entry is accepted separately (``_cm_native_codex_entry``)."""
+    if name != "agentmemory" or not isinstance(current, Mapping):
+        return False
+    command, args = current.get("command"), current.get("args")
+    if not isinstance(command, str) or command.replace("\\", "/").rsplit("/", 1)[-1] != "npx":
+        return False
+    if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        return False
+    return (args[1:] if args[:1] == ["-y"] else args) == ["@agentmemory/mcp"]
+
+
 def _fold_entry(canonical: Mapping[str, Any], alias: Mapping[str, Any]) -> Dict[str, Any]:
     """Carry an alias entry's env and options into the canonical entry; canonical values win."""
     out = copy.deepcopy(dict(canonical))
@@ -329,6 +344,8 @@ def plan_claude_mcp(entries: Mapping[str, Mapping[str, Any]], home: Optional[Any
     new_servers = copy.deepcopy(servers)
     notes, receipts, drifts = [], [], []  # type: List[str], list, List[Change]
     for name, desired in entries.items():
+        if native_connect_entry(name, servers.get(name)):
+            continue  # agentmemory's own `connect` entry: accepted as is (no drift, no overwrite, no receipt)
         action = _decide(servers.get(name), desired, recorded.get(name), adopt)
         if action == "drift":
             drifts.append(_drift(path, "claude", name, servers.get(name), desired, text))
@@ -556,6 +573,8 @@ def plan_codex_mcp(entries: Mapping[str, Mapping[str, Any]], home: Optional[Any]
             current = stack_toml.get_server(text, name)
             if name == "context-mode" and _cm_native_codex_entry(current, desired):
                 continue
+            if native_connect_entry(name, current):
+                continue  # agentmemory's own `connect` entry: accepted as is, as on Claude
             action = _decide(current, desired, recorded.get(name), adopt)
             if action == "drift":
                 drifts.append(_drift(path, "codex", name, current, desired, original))

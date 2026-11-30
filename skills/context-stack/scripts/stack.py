@@ -656,7 +656,7 @@ class Wire:
         self.with_rtk = False
         self.host_entries = {}
         self.cm_major = None
-        self.health_url = si.AGENTMEMORY_HEALTH_URL
+        self.base_url = si.AGENTMEMORY_BASE_URL
 
 
 def _finals(changes):
@@ -836,8 +836,8 @@ def build_wire(c, view, post_install=True):
     # service (opt-in)
     if "agentmemory" in w.wire_tools:
         am_env = ((w.payload["tools"]["agentmemory"].get("env")) or {}).get("AGENTMEMORY_URL", "http://localhost:3111")
-        w.health_url = am_env.rstrip("/") + "/agentmemory/health"
-        plan = si.plan_service(c.ctx, health_url=w.health_url)
+        w.base_url = am_env.rstrip("/")
+        plan = si.plan_service(c.ctx, base_url=w.base_url)
         w.service_plan = plan
         granted = view.opt("service")
         if plan.blocked:
@@ -1087,6 +1087,13 @@ def _find_hooks(events, specs):
     return found
 
 
+# agentmemory's log markers for a failed worker download (its state/http workers come from api.workers.iii.dev).
+AGENTMEMORY_REGISTRY_MARKERS = ("Worker registry unavailable", "REGISTRY_UNREACHABLE")
+AGENTMEMORY_WORKER_HINT = ("agentmemory could not download its state/http workers from api.workers.iii.dev: allow that "
+                           "host (firewall or network policy), or build them and set AGENTMEMORY_WORKER_BIN_DIR to a "
+                           "directory containing executable `state` and `http` binaries")
+
+
 def run_verify(c, include_handshake=True):
     tools = c.tools
     checks, notes = [], []
@@ -1189,6 +1196,7 @@ def run_verify(c, include_handshake=True):
         want = rt.mcp_entries(payload, host="claude", cm_major=cm_major)
         missing = [rt.MCP_NAMES[t] for t in mcp_tools if rt.MCP_NAMES[t] not in servers]
         differ = [rt.MCP_NAMES[t] for t in mcp_tools if rt.MCP_NAMES[t] in servers and
+                  not hosts_mod.native_connect_entry(rt.MCP_NAMES[t], servers[rt.MCP_NAMES[t]]) and
                   hosts_mod._view(servers[rt.MCP_NAMES[t]], ("command", "args", "env")) !=
                   hosts_mod._view(want[rt.MCP_NAMES[t]], ("command", "args", "env"))]
         if missing:
@@ -1237,14 +1245,20 @@ def run_verify(c, include_handshake=True):
     if "agentmemory" in tools:
         base = (((payload.get("tools") or {}).get("agentmemory") or {}).get("env") or {}).get("AGENTMEMORY_URL",
                                                                                               "http://localhost:3111")
-        health = stack_probe.agentmemory_health(base.rstrip("/") + "/agentmemory/health", timeout=3, opener=c.ctx.opener)
+        health = stack_probe.agentmemory_health(base, timeout=3, opener=c.ctx.opener)
         if health["ok"]:
-            add("agentmemory-health", "pass", "agentmemory server healthy at %s" % base)
+            add("agentmemory-health", "pass", "agentmemory server healthy at %s (via /agentmemory/%s)" % (
+                base, health["endpoint"]), endpoint=health["endpoint"])
         else:
-            tail = log_tail(c.home / ".agentmemory" / "server.log")
-            add("agentmemory-health", "fail", "agentmemory server not healthy at %s: %s%s" % (
+            log = c.home / ".agentmemory" / "server.log"
+            tail = log_tail(log)
+            # matched on the whole tail window: log_tail's display limit could cut a marker off
+            registry = any(marker in line for line in log_tail_lines(log) for marker in AGENTMEMORY_REGISTRY_MARKERS)
+            hint = AGENTMEMORY_WORKER_HINT if registry else None
+            add("agentmemory-health", "fail", "agentmemory server not healthy at %s: %s%s%s" % (
                 base, health["error"], "; server.log tail: " + tail if tail else
-                "; no ~/.agentmemory/server.log (the first start downloads an `iii` engine and can take a while)"))
+                "; no ~/.agentmemory/server.log (the first start downloads an `iii` engine and can take a while)",
+                "; hint: " + hint if hint else ""), hint=hint)
         bridge = (c.home / ".agentmemory" / "bridge.py").is_file() or \
             (c.home / "Library" / "LaunchAgents" / "com.agentmemory.bridge.plist").is_file()
         if bridge:
@@ -1276,12 +1290,14 @@ def run_verify(c, include_handshake=True):
             "checks": checks, "notes": notes}
 
 
+def log_tail_lines(path, lines=6):
+    """The last non-blank lines of a server log (none when the log is absent or unreadable)."""
+    text = read_text(path) or ""
+    return [line.strip() for line in text.strip().splitlines()[-lines:] if line.strip()]
+
+
 def log_tail(path, lines=6, limit=500):
-    text = read_text(path)
-    if not text:
-        return ""
-    tail = " | ".join(line.strip() for line in text.strip().splitlines()[-lines:] if line.strip())
-    return tail[-limit:]
+    return " | ".join(log_tail_lines(path, lines))[-limit:]
 
 
 def cmd_verify(c):
