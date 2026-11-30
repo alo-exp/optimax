@@ -18,8 +18,9 @@ levels, not complexity tiers. Assessments apply each prepared run's context floo
 Status never adopts. Explicit on returns unapplied orchestrator suggestions.
 
 A ledger tracked by git in this repository is bound to its repository, not its
-path. The opt-in `sync` command commits (and with --push, reconciles against the
-remote default branch and pushes) only the exact ledger path; hooks never sync.
+path. The `sync` command, enabled per project by a committed `.optimax/team.json` with
+`"sync": "on"`, commits (and with --push, reconciles against the remote default branch and
+pushes) only the exact ledger path; hooks never sync.
 """
 import argparse
 from contextlib import contextmanager, ExitStack, nullcontext
@@ -222,18 +223,19 @@ def _projection(data):
 
 
 # ---------------------------------------------------------------- git sync helpers
-# Default sync policy. "opt-in": sync runs only with OPTIMAX_SYNC=1 or a saved
-# `on --scope ... --sync` consent record. Flip to "opt-out" to sync unless disabled.
-# OPTIMAX_SYNC=0 and OPTIMAX_AUTOACTIVATE=0 always disable it.
-SYNC_DEFAULT = "opt-in"
+# Sync is enabled per project only (0.6.0): a `.optimax/team.json` with "sync": "on" committed
+# unchanged in HEAD. OPTIMAX_AUTOACTIVATE=0 and then OPTIMAX_SYNC=0 disable it first;
+# OPTIMAX_SYNC=1 and the retired personal consent files never enable it (activation.sync_state).
+SYNC_FLAG_RETIRED = (
+    "--sync was retired in Optimax 0.6.0: ledger sync is enabled per project by committing "
+    ".optimax/team.json with \"sync\": \"on\" (for example {\"schema\":1,\"sync\":\"on\"}); "
+    "OPTIMAX_SYNC=0 opts you out")
 SYNC_COMMIT_MESSAGE = "optimax: update model-perf ledger"
 SYNC_PROTECTED = ("main", "master", "trunk", "release/*")
 PUBLICATION_NOTICE = (
     "Optimax sync commits this model-perf ledger to git. Its user id, session ids, run ids, model ids, "
     "efforts and scores become part of this repository's history and are visible to everyone who can "
     "read the repository or its pushed branches; removing them later requires rewriting history.")
-_SYNC_ON_VALUES = ("1", "true", "yes", "on")
-_SYNC_OFF_VALUES = ("0", "false", "no", "off")
 _PUSH_BACKOFF = (2, 4, 8, 16)
 _GIT_QUERY_TIMEOUT = 15
 _GIT_INDEX_TIMEOUT = 60
@@ -370,21 +372,51 @@ def _detail(text, limit=600):
     return " ".join(str(text).split())[-limit:]
 
 
+def team_committed(primary, payload):
+    """None when `.optimax/team.json` is committed in HEAD with exactly `payload`, else a reason.
+
+    `primary` is the checkout being synced (a linked worktree is checked in its own HEAD).
+    `team_unverified`: git is unavailable or that directory is not its git toplevel;
+    `team_not_committed`: HEAD has no regular file at that path (an index entry alone never
+    counts); `team_symlink`: HEAD records it as a symbolic link; `team_modified`: the working
+    file differs from the committed blob. Read-only git queries with timeouts.
+    """
+    top = _git(primary, "-c", "core.fsmonitor=false", "rev-parse", "--show-toplevel")
+    if top.returncode != 0:
+        return "team_unverified"
+    try:
+        if Path(top.stdout.decode("utf-8").strip()).resolve(strict=True) != Path(primary).resolve(strict=True):
+            return "team_unverified"
+    except (OSError, UnicodeError, ValueError, RuntimeError):
+        return "team_unverified"
+    listed = _git(primary, "-c", "core.fsmonitor=false", "ls-tree", "-z", "HEAD", "--", activation.TEAM_PATH)
+    if listed.returncode is None:
+        return "team_unverified"
+    entries = [entry for entry in listed.stdout.split(b"\0") if entry]
+    if listed.returncode != 0 or len(entries) != 1:
+        return "team_not_committed"
+    meta, _, name = entries[0].partition(b"\t")
+    fields = meta.split()
+    if name != activation.TEAM_PATH.encode("ascii") or len(fields) != 3 or fields[1] != b"blob":
+        return "team_not_committed"
+    if fields[0] == b"120000":
+        return "team_symlink"
+    if fields[0] not in (b"100644", b"100755"):
+        return "team_not_committed"
+    blob = _git(primary, "cat-file", "blob", fields[2].decode("ascii", "replace"))
+    if blob.returncode != 0:
+        return "team_unverified"
+    return None if blob.stdout == payload else "team_modified"
+
+
 def sync_gate(root, env=None, home=None):
-    """Return (enabled, reason) for ledger git sync under the current environment and consent."""
-    env = os.environ if env is None else env
-    if str(env.get("OPTIMAX_AUTOACTIVATE", "")).strip().lower() in _SYNC_OFF_VALUES:
-        return False, "kill_switch"
-    raw = str(env.get("OPTIMAX_SYNC", "")).strip().lower()
-    if raw in _SYNC_OFF_VALUES:
-        return False, "sync_off"
-    if raw in _SYNC_ON_VALUES:
-        return True, "env"
-    if activation.resolve(root, env=env, home=home).get("sync") is True:
-        return True, "consent"
-    if SYNC_DEFAULT == "opt-out":
-        return True, "default"
-    return False, "sync_disabled"
+    """Return (enabled, reason, details) for ledger git sync.
+
+    `reason` is `team` when enabled, else `kill_switch`, `sync_off` or `sync_disabled`;
+    `details` lists further reason codes (see `activation.sync_state`).
+    """
+    state = activation.sync_state(root, env=env, home=home, team_check=team_committed)
+    return state["enabled"], state["reason"], list(state["details"])
 
 
 def _protected_reason(branch, default, env):
@@ -1060,7 +1092,7 @@ class Engine:
         return dict(enabled=state["sessions"].get(session, {}).get("enabled", False),
                     session_state="unset" if latest is None else ("on" if latest["enabled"] else "off"),
                     source=self._reported_source(latest),
-                    activation=activation.resolve(self.root),
+                    activation=activation.resolve(self.root, team_check=team_committed),
                     session=session, user_id=self.user, root=str(self.root), ledger=str(self.path),
                     policy_version=state["policy_version"], tracks=tracks,
                     execution_contract=execution_contract(state["sessions"].get(session, {}).get("enabled", False)))
@@ -1099,8 +1131,8 @@ class Engine:
         `source` records how the session was enabled ("explicit" or a backed "auto:*" default).
         `scope` ("project" or "user") additionally saves a standing default after the ledger
         write. A repeated state change is idempotent: no new ledger row is written, and the
-        reported `source` stays that of the existing session event. `sync=True` (only with
-        on and a scope) also records consent to ledger git sync in that standing default.
+        reported `source` stays that of the existing session event. `sync=True` (the retired
+        `--sync` flag) is refused before any write: sync is enabled per project by team.json.
         """
         _string(session, "session")
         if type(enabled) is not bool:
@@ -1111,8 +1143,8 @@ class Engine:
             raise ValueError("source is only valid for on")
         if scope is not None and scope not in SCOPES:
             raise ValueError("scope must be project or user")
-        if type(sync) is not bool or (sync and (not enabled or scope is None)):
-            raise ValueError("--sync is only valid for on with --scope project|user")
+        if sync is not False:
+            raise ValueError(SYNC_FLAG_RETIRED)
         if scope is not None:
             activation.check_target(self.root, scope)  # fail before any ledger write
         if source != "explicit":
@@ -1154,16 +1186,13 @@ class Engine:
                 for key in ("gitignore_warning", "default_not_applied_warning"):
                     if key in saved:
                         result[key] = saved[key]
-                # Sync consent is a separate file that activation-v1 readers never open:
-                # on --sync records it, off clears it, plain on leaves it unchanged.
+                # A retired 0.4.0-0.5.0 sync consent file is ignored; an explicit off --scope removes it.
                 try:
-                    if sync:
-                        result["sync_consent"] = activation.write_sync(self.root, scope, self.user)
-                    elif not enabled and activation.clear_sync(self.root, scope):
+                    if not enabled and activation.clear_sync(self.root, scope):
                         result["sync_consent_cleared"] = True
                 except (OSError, ValueError) as error:
                     result["sync_consent_error"] = " ".join(str(error).splitlines())[:300]
-            result["activation"] = activation.resolve(self.root)
+            result["activation"] = activation.resolve(self.root, team_check=team_committed)
         return result
 
     def _transition_payload(self, platform, role, tier, step, models, available, reason, previous,
@@ -1684,19 +1713,27 @@ class Engine:
         return _git(self.root, "update-index", "--force-remove", "--", relative,
                     timeout=_GIT_INDEX_TIMEOUT).returncode == 0
 
+    def _session_on(self, rows, session):
+        """True when `session`'s latest on/off event in `rows` is on (sync only runs for an on session)."""
+        return self._state(rows)["sessions"].get(session, {}).get("enabled") is True
+
     def reconcile(self, session, env=None):
         """Main wins, replay ours: rebuild the working ledger on the fetched default branch's ledger.
 
         Uses `refs/remotes/origin/<default>` from the local origin/HEAD, as already fetched
         (no network). Only the ledger file changes; git's index and history are untouched.
+        Refused with `session_not_on` unless `session` is on in the ledger.
         """
         _string(session, "session")
         env = os.environ if env is None else env
         result = dict(status="disabled", changed=False, reasons=[])
-        enabled, reason = sync_gate(self.root, env)
+        enabled, reason, details = sync_gate(self.root, env)
         if not enabled:
-            result["reasons"].append(reason)
+            result["reasons"].extend([reason] + details)
             return result
+        result["sync_source"] = reason
+        if details:
+            result["sync_notes"] = details
         result["status"] = "refused"
         repo, why, detail = self._repository()
         if repo is None:
@@ -1714,6 +1751,8 @@ class Engine:
                 return dict(result, reasons=["ledger_invalid"], detail=_detail(error))
             if not ours:
                 return dict(result, status="no_ledger", reasons=["no_ledger"])
+            if not self._session_on(ours, session):
+                return dict(result, reasons=["session_not_on"])
             try:
                 blob = self._ref_ledger(ref)
                 if blob is None:
@@ -1730,11 +1769,12 @@ class Engine:
     def sync(self, session, push=False, env=None, sleep=None):
         """Commit the exact ledger path to the current branch; with push, reconcile and push it.
 
-        Opt-in (see `sync_gate`). Never force-pushes, never bypasses hooks, never stages
+        Enabled per project by a committed team.json (see `sync_gate`). Never force-pushes, never bypasses hooks, never stages
         another path. Refuses on a detached HEAD, the remote default branch (the local
         origin/HEAD and, with push, the remote's own answer), main, master, trunk,
-        release/* and OPTIMAX_SYNC_PROTECTED globs. On any failure after it changed the
-        ledger or its index entry, both are restored.
+        release/* and OPTIMAX_SYNC_PROTECTED globs, and with `session_not_on` unless `session`
+        is on in the ledger (during a merge, in our side of the conflicted ledger). On any
+        failure after it changed the ledger or its index entry, both are restored.
         """
         _string(session, "session")
         if type(push) is not bool:
@@ -1742,11 +1782,13 @@ class Engine:
         env = os.environ if env is None else env
         sleep = time.sleep if sleep is None else sleep
         result = dict(status="disabled", committed=False, pushed=False, branch=None, reasons=[])
-        enabled, reason = sync_gate(self.root, env)
+        enabled, reason, details = sync_gate(self.root, env)
         if not enabled:
-            result["reasons"].append(reason)
+            result["reasons"].extend([reason] + details)
             return result
         result["sync_source"] = reason
+        if details:
+            result["sync_notes"] = details
         relative = self._relative_ledger()
 
         def refuse(why, detail=None, status="refused"):
@@ -1779,6 +1821,15 @@ class Engine:
             result["publication_notice"] = PUBLICATION_NOTICE
         if repo["merging"]:
             return self._sync_merge(result, default, session, refuse)
+        # Only an on session syncs. Checked before any fetch, and again under the commit lock.
+        with self._locked() as access:
+            try:
+                current = self._load(access)
+                self._state(current)
+            except ValueError as error:
+                return refuse("ledger_invalid", error)
+            if current and not self._session_on(current, session):
+                return refuse("session_not_on")
         fetched = False
         if push:
             fetch, attempts = self._network(sleep, "fetch", "origin",
@@ -1799,6 +1850,8 @@ class Engine:
                 result["status"] = "nothing_to_commit"
                 result["reasons"].append("no_ledger")
                 return result
+            if not self._session_on(rows, session):
+                return refuse("session_not_on")
             entry = self._index_entry()
             rewritten = False
 
@@ -1878,6 +1931,9 @@ class Engine:
                 base, _ = self._parse_ledger_bytes(theirs_blob.stdout)
             except ValueError as error:
                 return refuse("ledger_invalid", error)
+            # The working ledger holds conflict markers, so the session is read from our side.
+            if not self._session_on(ours, session):
+                return refuse("session_not_on")
             if access.directory_present:
                 directory = access.directory_fd
                 try:
@@ -1932,7 +1988,7 @@ def main(argv=None):
     parser.add_argument("--source", choices=SESSION_SOURCES,
                         help="with on: how the session was enabled (auto:* requires a matching standing default)")
     parser.add_argument("--sync", action="store_true",
-                        help="with on --scope: also consent to committing and pushing the ledger with sync")
+                        help="retired in 0.6.0 and refused: commit .optimax/team.json with \"sync\": \"on\" instead")
     parser.add_argument("--push", action="store_true",
                         help="with sync: fetch the default branch, reconcile, then push the current branch")
     parser.add_argument("command", choices=("status", "on", "off", "prepare", "assess", "import-history", "adopt-policy",
@@ -1948,8 +2004,8 @@ def main(argv=None):
             raise ValueError("--scope is only valid for on and off")
         if arguments.source is not None and command != "on":
             raise ValueError("--source is only valid for on")
-        if arguments.sync and (command != "on" or arguments.scope is None):
-            raise ValueError("--sync is only valid for on with --scope project|user")
+        if arguments.sync:
+            raise ValueError(SYNC_FLAG_RETIRED)
         if arguments.push and command != "sync":
             raise ValueError("--push is only valid for sync")
         native_context = _json_object(arguments.native_context, "--native-context")

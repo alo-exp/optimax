@@ -1,5 +1,26 @@
 # Optimax verification
 
+## v0.6.0 per-project ledger sync live acceptance, 30 November 2026 (Claude Code 2.1.332, Linux)
+
+The v0.6.0 candidate archive (sha256 `92900b1883e64d9986ce413c7cd56f1f2ff4dd28d0486aab61c43031d31ba84d`) was loaded through `--plugin-dir` with `--model haiku`. Setup: a bare origin whose `main` commits `.optimax/team.json` = `{"schema":1,"sync":"on"}`, a clone on `claude/thread-a` with a logging pre-commit hook, `OPTIMAX_DEFAULT=on`, `OPTIMAX_USER` set, and `OPTIMAX_SYNC` unset.
+
+- **Startup and auto-on:** the startup hook added the fixed team-sync line, and the session auto-activated (`auto:env`). After prepare and assess, `sync --session` committed only the ledger on `claude/thread-a` with `sync_source: team` and the `publication_notice`. The pre-commit hook ran. `sync --push` pushed that branch, and origin `main` was unchanged.
+- **Refusals:**
+
+  | Case | Result |
+  |---|---|
+  | No team.json, with `OPTIMAX_SYNC=1` | `team_sync_required` |
+  | team.json edited but not committed | `team_modified` |
+  | Committed `"sync":"off"` | `team_sync_off` |
+  | `OPTIMAX_SYNC=0` | `sync_off` |
+  | `OPTIMAX_AUTOACTIVATE=0` | `kill_switch` |
+  | A session that is not on | `session_not_on` |
+  | Sync on `main` | `default_branch` |
+  | `on --scope project --sync` | refused, nothing written |
+
+- **team.json alone:** a live session with team.json but no default did not activate and created no ledger.
+- **Fresh clone:** after `claude/thread-a` was merged into `main`, a fresh clone at another path loaded the ledger.
+
 ## v0.4.0 ledger sync live acceptance, 29 November 2026 (Claude Code 2.1.332, Linux)
 
 Claude Code `2.1.332` (print mode, `--model haiku`) loaded a v0.4.0 candidate archive through `--plugin-dir`. This was a pre-review build (sha256 `5dbc65727af18201e3d6088148e35a6e6fd74d73bd164d2a29b95c3b35e958ac`). The round-2 review fixes came later and are covered by unit tests: branch detection with same-named tags, environment include filtering with the `hooks_overridden` refusal, and the re-anchor epoch conditions. The harness used a bare `origin` with `main`, two clones on `claude/thread-a` and `claude/thread-b`, a logging pre-commit hook, and `OPTIMAX_DEFAULT=on`, `OPTIMAX_USER`, `OPTIMAX_SYNC=1` and `OPTIMAX_PREFS_PATH` set to a scratch path.

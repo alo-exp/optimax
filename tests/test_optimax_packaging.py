@@ -303,7 +303,7 @@ class OptimaxPackagingTests(unittest.TestCase):
                     with self.subTest(manifest=name):
                         self.assertEqual(json.loads(plugin.read(name))['homepage'], 'https://alo-exp.github.io/optimax/')
 
-    def test_candidate_release_archive_identifies_0_5_0(self):
+    def test_candidate_release_archive_identifies_0_6_0(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
             build = subprocess.run([sys.executable, str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
@@ -311,8 +311,8 @@ class OptimaxPackagingTests(unittest.TestCase):
             with zipfile.ZipFile(output / 'optimax-plugin.zip') as plugin:
                 for name in ('.codex-plugin/plugin.json', '.claude-plugin/plugin.json'):
                     with self.subTest(manifest=name):
-                        self.assertEqual(json.loads(plugin.read(name))['version'], '0.5.0')
-            self.assertRegex((ROOT / 'CHANGELOG.md').read_text(encoding='utf-8'), r'\A# Changelog\n\n## 0\.5\.0')
+                        self.assertEqual(json.loads(plugin.read(name))['version'], '0.6.0')
+            self.assertRegex((ROOT / 'CHANGELOG.md').read_text(encoding='utf-8'), r'\A# Changelog\n\n## 0\.6\.0')
 
     def test_release_archive_ships_read_only_session_start_hook(self):
         expected_command = 'python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/activation.py" hook'
