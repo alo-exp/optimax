@@ -10,7 +10,7 @@ codex plugin add optimax@alo-labs-codex
 codex plugin list --json
 ```
 
-After installing or updating, open `/hooks` in Codex and trust the Optimax `SessionStart` hook once. Codex trusts plugin hooks per content hash and silently skips untrusted ones, so without this step the standing-default context never loads. Optimax 0.3.1 and later ship no root `plugin.json`, which would otherwise make Codex ignore the hook; the 0.3.1 package has not yet been live-tested in Codex.
+After installing or updating, open `/hooks` in Codex and trust the Optimax `SessionStart` hook once. Codex trusts plugin hooks per content hash and silently skips untrusted ones, so without this step the standing-default context never loads. Optimax 0.3.1 and later ship no root `plugin.json`, which would otherwise make Codex ignore the hook. After an update that changes the hook, `/hooks` shows it as modified; trust it again. The released v0.4.0 package was live-tested in Codex CLI 0.172.0.
 
 Then invoke `$optimax on`, `$optimax status`, or `$optimax off` in the Codex conversation. This source checkout's plugin archive also bundles Review Ladder at `skills/review-ladder/`; after host discovery, invoke `$review-ladder` with a bounded review scope. The v0.2.0 archive is published, and isolated Claude discovery listed both bundled skills. Full review-ladder execution remains a separate acceptance case.
 

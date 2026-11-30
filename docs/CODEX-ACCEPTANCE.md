@@ -1,5 +1,16 @@
 # Native Codex acceptance
 
+## Released v0.4.0 Codex live acceptance, 2026-11-30 (Codex CLI 0.172.0, macOS)
+
+`codex plugin add optimax@alo-labs-codex` installed 0.4.0 from git ref `v0.4.0` (`4349fae`) through the `alo-labs/agent-plugins` catalog (catalog commit `287fbc6`). The install has no root `plugin.json`, its `.codex-plugin/plugin.json` declares `"hooks": "./hooks/hooks.json"`, and its files are byte-identical to the release zip (sha256 `6486cc6effaf7d69ff3591d3bad328610d970128d508825b3b2c7bc6a512b59b`).
+
+- **Discovery:** app-server `hooks/list` listed `optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0`. Its command was the expanded cache path (`${CLAUDE_PLUGIN_ROOT}` expands), with matcher `startup|resume|clear|compact` and a 10 s timeout.
+- **Trust:** a trust entry saved for an earlier copy showed as `modified`, not trusted, because the content hash changed. Users who trusted an earlier version must trust it again with `/hooks` after updating. Once trusted, it reported `trusted`.
+- **Case A, no default:** no Optimax context.
+- **Case B, project default:** the hook injected the standing-default context. On a normal prompt Codex loaded the skill, ran `status`, then ran `on --source auto:project --platform codex`. `status` showed `session_state` on, source `auto:project`.
+- **Case C, `OPTIMAX_AUTOACTIVATE=0`:** no context.
+- **Sync smoke test:** the setup was a bare origin, a clone on branch `claude/x`, an unrelated staged file and `OPTIMAX_SYNC=1`. After one prepare and assess, `sync --push` committed only the ledger and pushed `claude/x`. Origin `main` was unchanged and the staged file stayed staged. `sync --push` on `main` was refused (`default_branch`). Without opt-in, sync returned `sync_disabled`.
+
 ## Codex hook discovery finding, 2026-11-29 (Codex CLI 0.172.0, macOS)
 
 On 29 November 2026, Codex CLI `0.172.0` on macOS installed the released v0.3.0 `optimax@alo-labs-codex` through the marketplace. Its `activation.py` SHA-256 (`568d5437582842558aa41ed5a1575224fd18ad9db37f330e2561c6146b7b649e`) matched the release zip (`eb41ddc9...5387`).
@@ -7,7 +18,7 @@ On 29 November 2026, Codex CLI `0.172.0` on macOS installed the released v0.3.0 
 - Root cause: Codex app-server `hooks/list` showed 0 Optimax hooks while the root `plugin.json` (the agent-plugins.org portable manifest) was present, and 1 with it removed. Variants (a `hooks` field in `.codex-plugin/plugin.json` or in the root file, as a string or an array) all gave 0 while the root file existed. Codex uses the root file and ignores both `hooks/hooks.json` and the `.codex-plugin` hooks field. With the root file gone, Codex listed the hook as `optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0`; adding `"hooks": "./hooks/hooks.json"` to `.codex-plugin/plugin.json` (root file still gone) also gave 1 hook.
 - Hook behavior on a cached copy patched to remove the root `plugin.json`, with the hook trusted through Codex's config API: `${CLAUDE_PLUGIN_ROOT}` expanded to the cache path. Case A (no default) injected no context. Case B (project default) injected 1,174 characters of context; the model ran `status` then `on --source auto:project --platform codex`, the ledger recorded source `auto:project`, and `status` showed `session_state` on. Case C (`OPTIMAX_AUTOACTIVATE=0`) injected no context.
 - Codex trusts plugin hooks per content hash, via `/hooks` or config, and skips untrusted hooks silently. Hook exit codes are not visible in Codex logs; the session files under `~/.codex/sessions` record the injected context. In a read-only sandbox the model still attempts activation but the ledger write fails, so the session stays off.
-- Fix: v0.3.1 removes the root `plugin.json` and adds the explicit hooks pointer. The 0.3.1 package itself has not yet been live-tested in Codex; the results above are from a patched v0.3.0 cache copy.
+- Fix: v0.3.1 removes the root `plugin.json` and adds the explicit hooks pointer. The results above are from a patched v0.3.0 cache copy; the released v0.4.0 package was live-tested on 2026-11-30 (see above).
 
 ## v0.3.0 note, 2026-11-29
 
