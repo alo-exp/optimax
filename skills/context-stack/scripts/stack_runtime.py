@@ -1,0 +1,488 @@
+"""Shared five-tool manifest runtime for the Optimax context stack.
+
+Pure standard library (Python >= 3.9).  The manifest is a user-global JSON file
+that records one resolved executable per tool.  Its path, schema and bytes are
+deliberately identical to what other implementations of the same
+``five-tool-stack/v1`` contract write, so any of them can reconcile the file
+without reporting a change.  Optimax-private state (consent, receipts,
+backups) lives separately under ``~/.optimax/stack``.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import stat
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional, Tuple
+
+try:  # advisory locking is unavailable on Windows; the hash check still guards writes
+    import fcntl
+except ImportError:  # pragma: no cover
+    fcntl = None  # type: ignore
+
+MANIFEST_SCHEMA = "five-tool-stack/v1"
+MANIFEST_FILENAME = "manifest.json"
+
+TOOLS = ("graphify", "agentmemory", "context_mode", "leanctx", "rtk")
+MCP_TOOLS = ("graphify", "agentmemory", "context_mode", "leanctx")
+MCP_NAMES = {"graphify": "graphify", "agentmemory": "agentmemory", "context_mode": "context-mode",
+             "leanctx": "leanctx"}
+
+TOOL_DEFINITIONS = {
+    "graphify": {"package": "graphify", "executable": "graphify-mcp", "args": ["--transport", "stdio"],
+                 "env": {}, "transport": "stdio", "capabilities": ["structural-context", "mcp"]},
+    "agentmemory": {"package": "agentmemory", "executable": "agentmemory", "args": ["mcp"],
+                    "env": {"AGENTMEMORY_URL": "http://localhost:3111"}, "transport": "stdio",
+                    "capabilities": ["durable-memory", "mcp"]},
+    "context_mode": {"package": "context-mode", "executable": "context-mode", "args": [], "env": {},
+                     "transport": "stdio", "capabilities": ["context-routing", "compression", "mcp"]},
+    "leanctx": {"package": "lean-ctx", "executable": "lean-ctx", "args": ["mcp"], "env": {},
+                "transport": "stdio", "capabilities": ["context-routing", "compression", "mcp"]},
+    "rtk": {"package": "rtk", "executable": "rtk", "args": [], "env": {}, "transport": "shell-rewrite",
+            "capabilities": ["shell-rewrite"]},
+}  # type: Dict[str, Dict[str, Any]]
+
+HOST_PROJECTIONS = {
+    "claude": {"kind": "mcp", "config": "user", "native_context_mode": False},
+    "codex": {"kind": "mcp", "config": "user", "native_context_mode": False},
+    "opencode": {"kind": "mcp-or-plugin", "config": "user", "native_context_mode": True},
+    "pi": {"kind": "extension", "config": "agent", "native_context_mode": True},
+}  # type: Dict[str, Dict[str, Any]]
+
+COORDINATION_RULES = {
+    "one_global_instance_per_tool": True,
+    "rtk_rewrite": "single",
+    "context_mode": {"native_plugin_mutually_exclusive_with_mcp": True},
+    "aliases_are_compatibility_only": True,
+}  # type: Dict[str, Any]
+
+# Package entrypoints that legitimately differ from the bare executable name.
+_ENTRYPOINT_ALIASES = {"agentmemory": {"cli"}, "context_mode": {"cli.bundle"}}
+_LAUNCHER_SUFFIXES = (".exe", ".cmd", ".ps1", ".bat", ".mjs")
+_HOST_SCOPED_PARTS = {".claude", ".codex", ".pi"}
+# Never written: Silver Bullet's state and the abandoned Optimax prototype manifest (read-only migration input).
+_FORBIDDEN_DIRS = ((".silver-bullet",), (".config", "silver-bullet"), (".local", "state", "optimax", "toolstack"))
+
+# Context Mode 2.x serves MCP through `context-mode server --agent <id>`; 1.x took no arguments.
+CONTEXT_MODE_AGENT_IDS = {"claude": "claude-code", "codex": "codex"}
+
+
+class ManifestConflict(RuntimeError):
+    """The manifest changed on disk after it was read (compare-and-swap failed)."""
+
+
+class ForbiddenPath(RuntimeError):
+    """A write was aimed at a location Optimax must never modify."""
+
+
+# ---------------------------------------------------------------- helpers
+
+def _environ(env: Optional[Mapping[str, str]]) -> Mapping[str, str]:
+    return os.environ if env is None else env
+
+
+def _home(home: Optional[Any]) -> Path:
+    return Path(home).expanduser() if home is not None else Path.home()
+
+
+def _value(env: Mapping[str, str], name: str) -> str:
+    value = env.get(name, "")
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _is_windows(platform_name: Optional[str]) -> bool:
+    return (platform_name or sys.platform).lower().startswith(("win", "msys", "cygwin"))
+
+
+# ---------------------------------------------------------------- paths
+
+def manifest_dir(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None,
+                 platform_name: Optional[str] = None) -> Path:
+    environ = _environ(env)
+    override = _value(environ, "FIVE_TOOL_STACK_HOME")
+    if override:
+        return Path(override).expanduser()
+    base = _home(home)
+    if _is_windows(platform_name):
+        root = _value(environ, "LOCALAPPDATA") or _value(environ, "APPDATA") or str(base / "AppData" / "Local")
+        return Path(root) / "five-tool-stack"
+    for variable in ("XDG_STATE_HOME", "XDG_DATA_HOME"):
+        root = _value(environ, variable)
+        if root:
+            return Path(root).expanduser() / "five-tool-stack"
+    return base / ".local" / "state" / "five-tool-stack"
+
+
+def manifest_path(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None,
+                  platform_name: Optional[str] = None) -> Path:
+    return manifest_dir(env, home, platform_name) / MANIFEST_FILENAME
+
+
+def legacy_manifest_path(home: Optional[Any] = None) -> Path:
+    """Read-only migration input from the older Silver Bullet location."""
+    return _home(home) / ".silver-bullet" / "five-tool-stack" / "instances.json"
+
+
+def prototype_manifest_path(home: Optional[Any] = None) -> Path:
+    """Manifest written by an abandoned Optimax prototype: read-only migration input, never written."""
+    return _home(home) / ".local" / "state" / "optimax" / "toolstack" / "manifest.json"
+
+
+def state_dir(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None) -> Path:
+    override = _value(_environ(env), "OPTIMAX_STACK_HOME")
+    return Path(override).expanduser() if override else _home(home) / ".optimax" / "stack"
+
+
+def consent_path(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None) -> Path:
+    return state_dir(env, home) / "consent.json"
+
+
+def receipts_path(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None) -> Path:
+    return state_dir(env, home) / "receipts.json"
+
+
+def backups_dir(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None) -> Path:
+    return state_dir(env, home) / "backups"
+
+
+def _check_not_forbidden(path: Path, home: Optional[Any], env: Optional[Mapping[str, str]]) -> None:
+    candidates = [os.path.abspath(str(path)), os.path.realpath(str(path))]
+    roots = [_home(home)]
+    xdg = _value(_environ(env), "XDG_CONFIG_HOME")
+    for target in candidates:
+        parts = Path(target).parts
+        for root in roots:
+            root_parts = Path(os.path.abspath(str(root))).parts
+            real_parts = Path(os.path.realpath(str(root))).parts
+            for base in (root_parts, real_parts):
+                for tail in _FORBIDDEN_DIRS:
+                    prefix = base + tail
+                    if parts[:len(prefix)] == prefix:
+                        raise ForbiddenPath("refusing to write under {}".format(os.sep.join(tail)))
+        if xdg:
+            prefix = Path(os.path.abspath(xdg)).parts + ("silver-bullet",)
+            if parts[:len(prefix)] == prefix:
+                raise ForbiddenPath("refusing to write under silver-bullet config")
+
+
+# ---------------------------------------------------------------- reading
+
+def _read_json(path: Path) -> Dict[str, Any]:
+    try:
+        with Path(path).open("r", encoding="utf-8", newline="") as handle:
+            value = json.load(handle)
+    except (OSError, ValueError, TypeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def load(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None,
+         path: Optional[Any] = None) -> Dict[str, Any]:
+    """Return the current manifest, or ``{}`` when absent or malformed."""
+    return _read_json(Path(path) if path else manifest_path(env, home))
+
+
+def manifest_hash(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None,
+                  path: Optional[Any] = None) -> Optional[str]:
+    """SHA-256 of the manifest bytes (the compare-and-swap token); None when absent."""
+    target = Path(path) if path else manifest_path(env, home)
+    try:
+        return hashlib.sha256(target.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+# ---------------------------------------------------------------- command selection
+
+def _host_scoped(value: str) -> bool:
+    normalized = value.replace("\\", "/").lower()
+    if {part.lower() for part in Path(normalized).parts} & _HOST_SCOPED_PARTS:
+        return True
+    return "/.config/opencode" in normalized
+
+
+def _entrypoint_name(value: str) -> str:
+    name = Path(value.replace("\\", "/")).name.lower()
+    for suffix in _LAUNCHER_SUFFIXES:
+        if name.endswith(suffix):
+            return name[: -len(suffix)]
+    return name
+
+
+def _is_global_entrypoint(tool: str, value: str) -> bool:
+    definition = TOOL_DEFINITIONS.get(tool)
+    if not definition or not value or _host_scoped(value):
+        return False
+    name = _entrypoint_name(value)
+    return name == definition["executable"].lower() or name in _ENTRYPOINT_ALIASES.get(tool, set())
+
+
+def _which(name: str, env: Optional[Mapping[str, str]]) -> Optional[str]:
+    if env is None:
+        return shutil.which(name)
+    return shutil.which(name, path=env.get("PATH", ""))
+
+
+def _stable_path(path: Path, env: Optional[Mapping[str, str]]) -> str:
+    """Absolute path that survives upgrades: resolve symlinks, but keep a stable
+    ``bin`` link instead of a versioned Homebrew keg."""
+    real = path.resolve()
+    if "Cellar" not in real.parts:
+        return str(real)
+    if "Cellar" not in path.absolute().parts:
+        return str(path.absolute())
+    linked = _which(real.name, env)
+    if linked and Path(linked).resolve() == real:
+        return linked
+    return str(real)
+
+
+def _resolve(value: str, env: Optional[Mapping[str, str]]) -> Optional[str]:
+    if not value:
+        return None
+    candidate = Path(value).expanduser()
+    if candidate.is_file() and os.access(str(candidate), os.X_OK):
+        return _stable_path(candidate, env)
+    found = _which(value, env)
+    return _stable_path(Path(found), env) if found else None
+
+
+def _prior_entry(existing: Mapping[str, Any], tool: str) -> Dict[str, Any]:
+    tools = existing.get("tools")
+    value = tools.get(tool) if isinstance(tools, dict) else None
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def _select_command(tool: str, prior: Mapping[str, Any], env: Optional[Mapping[str, str]],
+                    reselect: bool) -> str:
+    executable = TOOL_DEFINITIONS[tool]["executable"]
+    recorded = prior.get("command") if isinstance(prior.get("command"), str) else ""
+    override = _value(_environ(env), "FIVE_TOOL_{}_COMMAND".format(tool.upper()))
+    # An existing, still-resolvable global entrypoint wins unless the caller asks to reselect.
+    order = [override, executable, recorded] if reselect else [recorded, override, executable]
+    for candidate in order:
+        resolved = _resolve(candidate, env)
+        if resolved and _is_global_entrypoint(tool, resolved):
+            return resolved
+    for candidate in (override, recorded):  # not installed yet: keep a plausible recorded name
+        if candidate and _is_global_entrypoint(tool, candidate):
+            return candidate
+    return executable
+
+
+def _normalise_tool(tool: str, existing: Mapping[str, Any], env: Optional[Mapping[str, str]],
+                    versions: Mapping[str, Any], reselect: bool) -> Dict[str, Any]:
+    definition = TOOL_DEFINITIONS[tool]
+    prior = _prior_entry(existing, tool)
+    identity_prior = prior.get("identity")
+    package = identity_prior.get("package") if isinstance(identity_prior, dict) else None
+    item = {
+        "identity": {"name": tool, "package": str(package if package else definition["package"]),
+                     "executable": definition["executable"]},
+        "command": _select_command(tool, prior, env, reselect),
+        "args": list(definition["args"]),
+        "env": dict(definition["env"]),
+        "transport": definition["transport"],
+        "version": versions.get(tool, prior.get("version")),
+        "capabilities": list(definition["capabilities"]),
+    }  # type: Dict[str, Any]
+    if isinstance(prior.get("env"), dict):  # union; recorded values win
+        item["env"].update({str(k): str(v) for k, v in prior["env"].items()})
+    return item
+
+
+def plan_manifest(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None,
+                  reselect: bool = False, versions: Optional[Mapping[str, Any]] = None,
+                  platform_name: Optional[str] = None) -> Tuple[Dict[str, Any], bool]:
+    """Compute the canonical manifest without writing.  Returns ``(payload, changed)``."""
+    path = manifest_path(env, home, platform_name)
+    existing = _read_json(path)
+    migrated = False
+    if not existing:
+        for source in (legacy_manifest_path(home), prototype_manifest_path(home)):
+            legacy = _read_json(source)
+            if legacy:
+                existing, migrated = legacy, True
+                break
+    versions = versions or {}
+    payload = {
+        "schema": MANIFEST_SCHEMA,
+        "scope": "user-global",
+        "profile": "five_tool_routed",
+        "tools": {tool: _normalise_tool(tool, existing, env, versions, reselect) for tool in TOOLS},
+        "hosts": {host: dict(spec) for host, spec in HOST_PROJECTIONS.items()},
+        "coordination": json.loads(json.dumps(COORDINATION_RULES)),
+    }  # type: Dict[str, Any]
+    if migrated:
+        payload["migration"] = {"source": "legacy", "completed": True}
+    return payload, (existing != payload or not path.is_file())
+
+
+# ---------------------------------------------------------------- validation
+
+def validate(payload: Mapping[str, Any], require_commands: bool = False,
+             env: Optional[Mapping[str, str]] = None,
+             platform_name: Optional[str] = None) -> Dict[str, Any]:
+    """Structured diagnostics: ``{valid, errors, warnings}`` (plus platform/tools counts)."""
+    errors = []  # type: List[str]
+    warnings = []  # type: List[str]
+    if payload.get("schema") != MANIFEST_SCHEMA:
+        errors.append("schema must be {}".format(MANIFEST_SCHEMA))
+    if payload.get("scope") != "user-global":
+        errors.append("scope must be user-global")
+    tools = payload.get("tools")
+    if not isinstance(tools, dict):
+        errors.append("tools must be an object")
+        tools = {}
+    for tool, definition in TOOL_DEFINITIONS.items():
+        value = tools.get(tool)
+        if not isinstance(value, dict):
+            errors.append("missing tool: {}".format(tool))
+            continue
+        command = value.get("command")
+        if not isinstance(command, str) or not command:
+            errors.append("{} command is missing".format(tool))
+        elif not _is_global_entrypoint(tool, command):
+            errors.append("{} command is not a global entrypoint: {}".format(tool, command))
+        elif not _resolve(command, env):
+            (errors if require_commands else warnings).append("{} command is unavailable: {}".format(tool, command))
+        if value.get("transport") != definition["transport"]:
+            errors.append("{} transport is incorrect".format(tool))
+        if not isinstance(value.get("args"), list):
+            errors.append("{} args are missing".format(tool))
+        if not isinstance(value.get("env"), dict):
+            errors.append("{} env is missing".format(tool))
+        identity = value.get("identity")
+        if not isinstance(identity, dict):
+            errors.append("{} identity is missing".format(tool))
+        elif identity.get("name") != tool or not identity.get("package"):
+            errors.append("{} identity is malformed".format(tool))
+        if not isinstance(value.get("capabilities"), list):
+            errors.append("{} capabilities are missing".format(tool))
+    hosts = payload.get("hosts")
+    if not isinstance(hosts, dict):
+        errors.append("hosts are missing")
+    else:
+        for host in HOST_PROJECTIONS:
+            if not isinstance(hosts.get(host), dict):
+                errors.append("missing host projection: {}".format(host))
+    rules = payload.get("coordination")
+    if not isinstance(rules, dict):
+        errors.append("coordination rules are missing")
+    else:
+        if rules.get("one_global_instance_per_tool") is not True:
+            errors.append("one-global-instance rule is missing")
+        if rules.get("rtk_rewrite") != "single":
+            errors.append("RTK rewrite rule must be single")
+        cm = rules.get("context_mode")
+        if not isinstance(cm, dict) or cm.get("native_plugin_mutually_exclusive_with_mcp") is not True:
+            errors.append("Context Mode mutual-exclusion rule is missing")
+    return {"valid": not errors, "errors": errors, "warnings": warnings,
+            "platform": platform_name or sys.platform, "tools": len(tools)}
+
+
+# ---------------------------------------------------------------- writing
+
+def _encode(payload: Mapping[str, Any]) -> str:
+    persisted = {key: value for key, value in payload.items() if not str(key).startswith("_")}
+    return json.dumps(persisted, indent=2, ensure_ascii=False) + "\n"
+
+
+def write_manifest(payload: Mapping[str, Any], expected_hash: Optional[str],
+                   env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None,
+                   path: Optional[Any] = None) -> Path:
+    """Atomically write ``payload`` if the file still hashes to ``expected_hash``.
+
+    ``expected_hash`` is what :func:`manifest_hash` returned when the manifest was
+    read (``None`` for "must not exist").  Raises :class:`ManifestConflict` on a
+    mismatch, :class:`ForbiddenPath` for Silver Bullet locations and ``ValueError``
+    for an invalid payload.  File mode 0600, directory mode 0700.
+    """
+    target = Path(path) if path else manifest_path(env, home)
+    _check_not_forbidden(target, home, env)
+    verdict = validate({k: v for k, v in payload.items() if not str(k).startswith("_")})
+    if not verdict["valid"]:
+        raise ValueError("invalid manifest: " + "; ".join(verdict["errors"]))
+    encoded = _encode(payload)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        target.parent.chmod(stat.S_IRWXU)
+    except OSError:
+        pass
+    lock_handle = None
+    temporary = None  # type: Optional[Path]
+    try:
+        if fcntl is not None:
+            lock_handle = open(str(target.parent / ".manifest.lock"), "a")
+            fcntl.flock(lock_handle, fcntl.LOCK_EX)
+        if manifest_hash(path=target) != expected_hash:
+            raise ManifestConflict("manifest changed since it was read: {}".format(target))
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n", dir=str(target.parent),
+                                         prefix=".manifest-", delete=False) as handle:
+            handle.write(encoded)
+            temporary = Path(handle.name)
+        try:
+            temporary.chmod(stat.S_IRUSR | stat.S_IWUSR)
+        except OSError:
+            pass
+        os.replace(str(temporary), str(target))
+        temporary = None
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
+        if lock_handle is not None:
+            lock_handle.close()
+    return target
+
+
+def ensure_manifest(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None,
+                    reselect: bool = False, versions: Optional[Mapping[str, Any]] = None,
+                    dry_run: bool = False) -> Dict[str, Any]:
+    """Plan, then write when changed (compare-and-swap on the hash read first)."""
+    token = manifest_hash(env, home)
+    payload, changed = plan_manifest(env, home, reselect, versions)
+    if changed and not dry_run:
+        write_manifest(payload, token, env, home)
+    return {"payload": payload, "changed": changed, "path": str(manifest_path(env, home)),
+            "validation": validate(payload, env=env)}
+
+
+# ---------------------------------------------------------------- projection
+
+def launch_spec(payload: Mapping[str, Any], tool: str) -> Dict[str, Any]:
+    tools = payload.get("tools")
+    value = tools.get(tool) if isinstance(tools, dict) else None
+    if not isinstance(value, dict) or not isinstance(value.get("command"), str):
+        raise KeyError("missing tool: {}".format(tool))
+    env = value.get("env")
+    return {"command": value["command"], "args": list(value.get("args", [])),
+            "env": dict(env) if isinstance(env, dict) else {}, "transport": value.get("transport"),
+            "identity": dict(value.get("identity", {})), "capabilities": list(value.get("capabilities", []))}
+
+
+def mcp_entries(payload: Mapping[str, Any], host: Optional[str] = None,
+                cm_major: Optional[int] = None) -> Dict[str, Dict[str, Any]]:
+    """MCP server map: ``{name: {command, args, env?}}``.
+
+    With ``host`` set, Context Mode 2.x (``cm_major`` None or >= 2) is projected as
+    ``context-mode server --agent <host id>``; the manifest itself keeps ``args: []`` so it stays
+    interchangeable with other writers.  Context Mode 1.x (``cm_major == 1``) takes no arguments.
+    """
+    entries = {}  # type: Dict[str, Dict[str, Any]]
+    for tool in MCP_TOOLS:
+        spec = launch_spec(payload, tool)
+        args = list(spec["args"])
+        if tool == "context_mode" and host in CONTEXT_MODE_AGENT_IDS and (cm_major is None or cm_major >= 2):
+            args = ["server", "--agent", CONTEXT_MODE_AGENT_IDS[host]]
+        entry = {"command": spec["command"], "args": args}  # type: Dict[str, Any]
+        if spec["env"]:
+            entry["env"] = dict(spec["env"])
+        entries[MCP_NAMES[tool]] = entry
+    return entries

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Context Stack"
+  short_description: "Install, verify and operate the five-tool context and memory stack"
+  default_prompt: "Use $context-stack to check the five-tool stack, show me the plan, and wire it only after I say yes."

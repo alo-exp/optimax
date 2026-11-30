@@ -27,6 +27,22 @@ On 15 November 2026, installed Codex v0.2.0 passed discovery, session controls a
 
 Use [Review Ladder](skills/review-ladder/SKILL.md) for staged independent review, repair, and verification of a bounded scope. Once the host discovers the bundled skill, invoke `$review-ladder` in Codex or `/optimax:review-ladder` in Claude Code and supply the review scope. Short aliases depend on the host; use the discovered command name. Review Ladder follows its explicit, user-authorized model and effort sequence through the contracted rungs independently of whether Optimax's adaptive policy is on or off, subject to the host's model, effort, and delegation capabilities. Invoking it does not enable the adaptive policy or change the selected Orchestrator. The adaptive controller cannot represent every fixed review rung and has no fixed-rung override. A review with policy enabled and a valid matching pre-dispatch adaptive reservation follows ordinary adaptive eligibility rules. An unmatched fixed review, or one run when the policy is off, uses supported host dispatch and an ordinary durable review report with actual assignment IDs, requested settings, candidate/scope/pass and outcomes; these report-only reviews are excluded from adaptive learning even with a later receipt, and existing adaptive history is preserved. Unsupported fixed rungs block without substitution. Missing effective receipts remain explicit unknowns. Controller `launch` rows are reservations, and host confirmation, failure and cancellation are reported separately; see [the limited recording path](skills/optimax/references/calculator.md#fixed-review-and-dispatch-limits).
 
+## Context and memory: the five-tool stack
+
+Optimax is an exo-kernel for agent sessions: it manages **processes** (model and effort routing, above), **context** (RTK, Context Mode, LeanCTX) and **memory** (Graphify, agentmemory), and leaves the application, your Orchestrator, in charge. The bundled [Context Stack](skills/context-stack/SKILL.md) skill installs, wires, verifies and repairs those five tools on Claude Code and Codex. Invoke `/optimax:context-stack` in Claude Code or `$context-stack` in Codex.
+
+| Job | Owner |
+|---|---|
+| Graph and structure | Graphify (orient first) |
+| Memory across sessions | agentmemory |
+| Shell | RTK |
+| Sandbox, grep, slice, web fetch | Context Mode |
+| Read, AST, path jail, injection guard, wire | LeanCTX |
+
+Nothing is installed or wired without your explicit yes. `python3 skills/context-stack/scripts/stack.py plan --tools all` shows every host file diff and command first; `install`, `wire`, `repair` then need `--yes` with an explicit `--tools` list (without a TTY they only print the plan and exit 2). Consent is recorded per user in `~/.optimax/stack/consent.json`, never read from a repository. Extra steps are separate opt-ins: `disable_cm_plugin`, `remove_conflicting_hooks`, `repair_tool_config`, `service`, `project_files`. Context Mode is licensed Elastic-2.0 and must be accepted with `--accept-license context-mode=Elastic-2.0`; Graphify indexing of documentation may call an LLM API. `stack.py verify` exits nonzero on any failed check (manifest, versions, RTK identity, MCP handshakes, overlapping tool names, duplicate registrations, hook order, agentmemory health).
+
+Optimax shares the vendor-neutral `five-tool-stack/v1` manifest with Silver Bullet; when Silver Bullet is installed it owns wiring and Optimax only verifies. Context Mode 2.x is wired as `server --agent <host>`; Optimax never runs `rtk init --codex` or edits `AGENTS.md`, and after an updater such as `lean-ctx update` it restores your instruction files byte for byte and re-wires. See [INSTALL.md](INSTALL.md#context-and-memory-the-five-tool-stack) for host setup.
+
 ## Control a session
 
 In Claude Code use `/optimax:optimax on`, `/optimax:optimax off`, or `/optimax:optimax status` to control or inspect the session. In Codex, invoke `$optimax` and supply the same options. Native Codex v0.2.0 controls and isolated Claude v0.2.0 controls/resume passed on the tested clients; their dated acceptance records describe the scope. Installation alone does not enable the policy; a default you set explicitly does.

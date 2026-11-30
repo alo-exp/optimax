@@ -1,0 +1,1583 @@
+#!/usr/bin/env python3
+"""Optimax five-tool context stack CLI: status, plan, install, update, wire, verify, doctor, repair.
+
+Composes the stack_* modules (manifest runtime, host planners, probes, installer). Pure standard library,
+Python >= 3.9. Nothing is installed, wired or started without recorded consent: mutating commands show the
+plan first and then need ``--yes`` (or an interactive yes on a TTY). Without a TTY and without ``--yes`` they
+print the plan and exit 2. Exit codes: 0 success, 1 the action (or verification) failed, 2 refused or bad usage.
+
+    python3 stack.py [--home H] [--platform claude|codex|both] <command> [--tools LIST|all] [--yes]
+        [--dry-run] [--accept-license context-mode=Elastic-2.0] [--opt-in a,b] [--force] [--adopt] [--json]
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import difflib
+import json
+import os
+import re
+import shutil
+import sys
+from pathlib import Path
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:  # `python3 -I` does not put the script directory on sys.path
+    sys.path.insert(0, HERE)
+
+import stack_hosts as hosts_mod  # noqa: E402
+import stack_install as si  # noqa: E402
+import stack_probe  # noqa: E402
+import stack_runtime as rt  # noqa: E402
+import stack_toml  # noqa: E402
+
+VERSION = "0.5.0"
+EXIT_OK, EXIT_FAIL, EXIT_REFUSED = 0, 1, 2
+COMMANDS = ("status", "plan", "install", "update", "wire", "verify", "doctor", "repair")
+MCP_TOOLS = rt.MCP_TOOLS
+GATES = ("disable_cm_plugin", "remove_conflicting_hooks", "repair_tool_config", "service", "project_files")
+LEAN_LIST_KEYS = ("excluded_commands", "disabled_tools")
+ELASTIC_NOTE = ("Context Mode is licensed Elastic-2.0 (source-available, not OSI open source); installing or "
+                "wiring it needs --accept-license context-mode=Elastic-2.0")
+GRAPHIFY_NOTE = ("Graphify may call an LLM API when it indexes documentation or other non-code files; "
+                 "`graphify update . --no-cluster` builds a code-only AST index without clustering")
+RTK_NOTE = "RTK (rtk-ai/rtk) changed licence in 1.0.0; review its licence before installing"
+
+
+class UsageError(Exception):
+    pass
+
+
+# =========================================================================== helpers
+
+def resolve_cmd(value, env):
+    """Absolute path of an executable given a path or a bare name; None when unresolvable."""
+    if not value:
+        return None
+    candidate = Path(value).expanduser()
+    if candidate.is_absolute() or os.sep in value:
+        return str(candidate) if candidate.is_file() and os.access(str(candidate), os.X_OK) else None
+    return shutil.which(value, path=env.get("PATH", ""))
+
+
+def read_text(path):
+    try:
+        return Path(path).read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def read_json(path):
+    text = read_text(path)
+    if text is None:
+        return None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def unified(before, after, path):
+    a = (before or "").splitlines(keepends=True)
+    b = (after or "").splitlines(keepends=True)
+    label = str(path).lstrip("/\\")
+    return "".join(line if line.endswith("\n") else line + "\n"
+                   for line in difflib.unified_diff(a, b, "a/" + label, "b/" + label, n=2))
+
+
+def encode_manifest(payload):
+    persisted = {k: v for k, v in payload.items() if not str(k).startswith("_")}
+    return json.dumps(persisted, indent=2, ensure_ascii=False) + "\n"
+
+
+def split_csv(values):
+    out = []
+    for value in values or []:
+        out.extend(part.strip() for part in str(value).split(",") if part.strip())
+    return out
+
+
+def parse_tools(value):
+    if value is None:
+        return None
+    names = split_csv([value])
+    if not names or "all" in names:
+        return list(rt.TOOLS)
+    for name in names:
+        if name not in rt.TOOLS:
+            raise UsageError("unknown tool %r (expected one of %s or 'all')" % (name, ", ".join(rt.TOOLS)))
+    return [t for t in rt.TOOLS if t in names]
+
+
+def parse_opt_ins(values):
+    names = split_csv(values)
+    for name in names:
+        if name not in si.OPT_INS:
+            raise UsageError("unknown opt-in %r (expected one of %s)" % (name, ", ".join(si.OPT_INS)))
+    return names
+
+
+def parse_licenses(values):
+    out = []
+    for spec in values or []:
+        name, sep, value = str(spec).partition("=")
+        name, value = name.strip(), value.strip()
+        if not sep or name not in si.KNOWN_LICENSES or not value:
+            raise UsageError("licence must look like name=ID with name in %s" % ", ".join(si.KNOWN_LICENSES))
+        required = si.REQUIRED_LICENSES.get(name)
+        if required and value != required:
+            raise UsageError("%s is licensed %s; accept it as %s=%s" % (name, required, name, required))
+        out.append(spec.strip())
+    return out
+
+
+def rebase_env(env, home):
+    """Return a copy of env whose state/config overrides never point outside --home."""
+    out = dict(env)
+    out["HOME"] = str(home)
+    for name in ("XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "FIVE_TOOL_STACK_HOME", "OPTIMAX_STACK_HOME"):
+        value = out.get(name)
+        if value:
+            try:
+                inside = os.path.commonpath([os.path.abspath(value), str(home)]) == str(home)
+            except ValueError:
+                inside = False
+            if not inside:
+                del out[name]
+    return out
+
+
+# =========================================================================== controller
+
+class Controller:
+    def __init__(self, args, env, out, err, tty, input_fn, overrides):
+        self.args = args
+        self.out, self.err, self.tty, self.input_fn = out, err, tty, input_fn
+        self.overrides = dict(overrides or {})
+        base = dict(os.environ if env is None else env)
+        if args.home:
+            self.home = Path(os.path.abspath(os.path.expanduser(args.home)))
+            self.env = rebase_env(base, self.home)
+        else:
+            self.home = Path(base["HOME"]) if base.get("HOME") else Path.home()
+            self.env = base
+        self.json = bool(args.json)
+        self.plan_shown = False
+        self.opt_ins = parse_opt_ins(args.opt_in)
+        self.licenses = parse_licenses(args.accept_license)
+        self.tools_explicit = args.tools is not None
+        self.tools = parse_tools(args.tools) or list(rt.TOOLS)
+        self.hosts = self._hosts()
+        self.project = Path(os.path.abspath(args.project)) if getattr(args, "project", None) else None
+        passthrough = {k: v for k, v in self.overrides.items()
+                       if k in ("fetch", "opener", "spawn", "sleep", "clock", "uid", "pid_alive", "platform", "machine")}
+        self.ctx = si.Context(home=self.home, env=self.env, runner=self._runner, **passthrough)
+        self.handshake_timeout = float(self.env.get("OPTIMAX_STACK_HANDSHAKE_TIMEOUT", "20") or 20)
+
+    # -- environment -------------------------------------------------------------
+    def _runner(self, argv, env=None, timeout=None, cwd=None):
+        merged = dict(self.env)
+        merged.update(env or {})
+        return stack_probe._default_runner(argv, env=merged, timeout=timeout, cwd=cwd)
+
+    def child_env(self, extra=None):
+        merged = dict(self.env)
+        merged.update(extra or {})
+        return merged
+
+    def _hosts(self):
+        choice = self.args.platform
+        if choice in ("claude", "codex"):
+            return [choice]
+        if choice == "both":
+            return ["claude", "codex"]
+        found = []
+        if (self.home / ".claude").exists() or (self.home / ".claude.json").exists():
+            found.append("claude")
+        if (self.home / ".codex").exists():
+            found.append("codex")
+        return found
+
+    def manifest_env(self):
+        """env for planning the shared manifest: discovered executables become command overrides."""
+        env = dict(self.env)
+        for tool in rt.TOOLS:
+            key = "FIVE_TOOL_%s_COMMAND" % tool.upper()
+            if env.get(key):
+                continue
+            found = self.exe_path(tool)
+            if found:
+                env[key] = found
+        return env
+
+    def exe_path(self, tool):
+        """The binary the manifest records for a tool (graphify-mcp for Graphify)."""
+        exe = rt.TOOL_DEFINITIONS[tool]["executable"]
+        if tool == "context_mode":
+            wrapper = self.home / ".local" / "share" / "optimax" / "bin" / "context-mode"
+            if wrapper.is_file() and os.access(str(wrapper), os.X_OK):
+                return str(wrapper)
+        return self.ctx.which(exe)
+
+    def cli_path(self, tool, manifest=None):
+        """The tool's own CLI (used for versions and installed-ness)."""
+        if manifest and tool != "graphify":
+            command = ((manifest.get("tools") or {}).get(tool) or {}).get("command")
+            found = resolve_cmd(command, self.env)
+            if found:
+                return found
+        if tool == "graphify":
+            return self.ctx.which("graphify")
+        return self.exe_path(tool)
+
+    def manifest_file(self):
+        return rt.manifest_path(self.env, self.home)
+
+    def versions(self, tools, manifest=None):
+        commands = {t: self.cli_path(t, manifest) for t in tools}
+        commands = {t: p for t, p in commands.items() if p}
+        return stack_probe.tool_versions(commands=commands, env=self.env, runner=self.ctx.runner, tools=list(tools))
+
+    def project_dir(self):
+        return self.project or Path(os.getcwd())
+
+    # -- consent view ------------------------------------------------------------
+    def view(self, caps=(), tools=None, with_opts=True):
+        return View(self, set(caps), list(tools if tools is not None else self.tools), with_opts)
+
+    def say(self, text=""):
+        self.out.write(text + "\n")
+
+
+class View:
+    """Stored consent plus what the current command would record (for plans and dry runs)."""
+
+    def __init__(self, c, caps, tools, with_opts):
+        self.c = c
+        self.p_tools = {t: set(caps) for t in tools} if caps else {}
+        self.p_opts = set(c.opt_ins) if with_opts else set()
+        self.p_lic = {spec.partition("=")[0] for spec in c.licenses}
+
+    def tool(self, tool, cap):
+        return si.granted(tool, cap, self.c.home, self.c.env) or cap in self.p_tools.get(tool, ())
+
+    def opt(self, name):
+        return si.opted_in(name, self.c.home, self.c.env) or name in self.p_opts
+
+    def lic(self, name):
+        return si.license_accepted(name, self.c.home, self.c.env) or name in self.p_lic
+
+    def unmet(self, requires):
+        missing = []
+        for tool, caps in sorted((requires.get("tools") or {}).items()):
+            for cap in caps:
+                if not self.tool(tool, cap):
+                    missing.append("consent: %s %s" % (tool, cap))
+        for name in requires.get("opt_ins") or []:
+            if not self.opt(name):
+                missing.append("opt-in: %s" % name)
+        for spec in requires.get("licenses") or []:
+            if not self.lic(spec.partition("=")[0]):
+                missing.append("licence: %s" % spec)
+        return missing
+
+    def needed(self):
+        """What a --yes would record that the store does not yet hold."""
+        out = []
+        for tool in sorted(self.p_tools, key=rt.TOOLS.index):
+            for cap in sorted(self.p_tools[tool]):
+                if not si.granted(tool, cap, self.c.home, self.c.env):
+                    out.append("consent: %s %s" % (tool, cap))
+        for name in sorted(self.p_opts):
+            if not si.opted_in(name, self.c.home, self.c.env):
+                out.append("opt-in: %s" % name)
+        for spec in self.c.licenses:
+            if not si.license_accepted(spec.partition("=")[0], self.c.home, self.c.env):
+                out.append("licence: %s" % spec)
+        return out
+
+
+def record_consent(c, view, source):
+    """Record only what the store does not already hold (re-running a command must not churn the log)."""
+    for tool, caps in view.p_tools.items():
+        fresh = sorted(cap for cap in caps if not si.granted(tool, cap, c.home, c.env))
+        if fresh:
+            si.grant([tool], fresh, source, c.home, c.env)
+    fresh_opts = sorted(n for n in view.p_opts if not si.opted_in(n, c.home, c.env))
+    if fresh_opts:
+        si.opt_in(fresh_opts, source, c.home, c.env)
+    for spec in c.licenses:
+        if not si.license_accepted(spec.partition("=")[0], c.home, c.env):
+            si.accept_license(spec, source, c.home, c.env)
+
+
+# =========================================================================== MCP probing
+
+def major_of(version):
+    match = re.match(r"\s*v?(\d+)", str(version or ""))
+    return int(match.group(1)) if match else None
+
+
+def probe_mcp(c, payload, tools, cm_major=None):
+    """Handshake the given MCP tools in parallel. Returns {tool: {ok, tools, error, server}}."""
+    results = {}
+    jobs = {}
+    projected = rt.mcp_entries(payload, host="claude", cm_major=cm_major)
+    for tool in tools:
+        try:
+            spec = rt.launch_spec(payload, tool)
+            if tool == "context_mode":  # Context Mode 2.x needs `server --agent <id>` to speak MCP
+                spec["args"] = list(projected[rt.MCP_NAMES[tool]]["args"])
+        except KeyError:
+            results[tool] = {"ok": False, "tools": [], "error": "tool missing from manifest", "server": None}
+            continue
+        command = resolve_cmd(spec["command"], c.env)
+        if not command:
+            results[tool] = {"ok": False, "tools": [], "error": "%s is not installed (command %s not found)"
+                             % (tool, spec["command"]), "server": None}
+            continue
+        jobs[tool] = ([command] + list(spec["args"]), c.child_env(spec["env"]))
+    if jobs:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+            futures = {tool: pool.submit(stack_probe.mcp_handshake, argv, env, c.handshake_timeout)
+                       for tool, (argv, env) in jobs.items()}
+            for tool, future in futures.items():
+                got = future.result()
+                results[tool] = {"ok": got["ok"], "tools": list(got["tools"]), "error": got["error"],
+                                 "server": got["server_info"]}
+    return results
+
+
+def handshake_summary(handshakes):
+    return {tool: {"ok": h["ok"], "tools": len(h["tools"]), "error": h["error"]} for tool, h in handshakes.items()}
+
+
+# =========================================================================== lean-ctx config helpers
+
+def lean_literal(key, value):
+    if key in LEAN_LIST_KEYS:
+        return "[" + ", ".join(json.dumps(v) for v in value.split(",") if v) + "]"
+    if value in ("true", "false"):
+        return value
+    if re.fullmatch(r"-?\d+", value):
+        return value
+    return json.dumps(value)
+
+
+_HEADER = re.compile(r"^\s*\[(?!\[)(.+?)\]\s*(#.*)?$")
+
+
+def _set_toml_key(lines, table, key, literal):
+    headers = [i for i, line in enumerate(lines) if re.match(r"^\s*\[", line)]
+    if table is None:
+        start, end = 0, (headers[0] if headers else len(lines))
+        anchor = -1
+    else:
+        found = [i for i in headers if (_HEADER.match(lines[i]) or [None, None])[1] is not None
+                 and _HEADER.match(lines[i]).group(1).strip() == table]
+        if not found:
+            if lines and lines[-1].strip():
+                lines.append("")
+            lines.extend(["[%s]" % table, "%s = %s" % (key, literal)])
+            return
+        anchor = found[0]
+        start = anchor + 1
+        nxt = [i for i in headers if i > anchor]
+        end = nxt[0] if nxt else len(lines)
+    pattern = re.compile(r"^\s*%s\s*=(.*)$" % re.escape(key))
+    last = anchor
+    for i in range(start, end):
+        match = pattern.match(lines[i])
+        if match:
+            rest = match.group(1).strip()
+            if rest.startswith('"""') or rest.startswith("'''") or (rest.startswith("[") and "]" not in rest):
+                raise ValueError("%s is a multi-line value; cannot edit it structurally" % key)
+            lines[i] = "%s = %s" % (key, literal)
+            return
+        if lines[i].strip():
+            last = i
+    lines.insert(last + 1, "%s = %s" % (key, literal))
+
+
+def edit_leanctx_text(text, settings):
+    newline = "\r\n" if "\r\n" in (text or "") else "\n"
+    lines = (text or "").splitlines()
+    for key, value in settings:
+        table, _, name = key.rpartition(".")
+        _set_toml_key(lines, table or None, name, lean_literal(name, value))
+    return newline.join(lines) + newline
+
+
+def leanctx_settings(changes):
+    out = []
+    for change in changes:
+        if change.kind == "command" and change.argv and len(change.argv) >= 5:
+            out.append((change.argv[3], change.argv[4]))
+    return out
+
+
+def leanctx_state(c):
+    """(text, parsed dict, error) of lean-ctx's config.toml."""
+    path = hosts_mod.leanctx_config_path(c.home, c.env)
+    text = read_text(path)
+    if text is None or not text.strip():
+        return text, {}, None
+    if not stack_toml.TOMLLIB_AVAILABLE:
+        return text, None, "tomllib is unavailable on this Python (3.11+ needed to read lean-ctx config)"
+    try:
+        return text, stack_toml.loads(text), None
+    except stack_toml.TomlEditError as exc:
+        return text, None, str(exc).replace("config.toml is not valid TOML: ", "")
+
+
+def as_list(value):
+    if isinstance(value, str):
+        return [p.strip() for p in value.split(",") if p.strip()]
+    return [str(v) for v in value] if isinstance(value, list) else []
+
+
+# =========================================================================== install / update
+
+def install_entries(c, view, action):
+    manifest = rt.load(c.env, c.home)
+    entries = []
+    for tool in c.tools:
+        installed = c.cli_path(tool, manifest)
+        entry = {"tool": tool, "installed": bool(installed), "path": installed}
+        if action == "install" and installed:
+            entry.update(status="skipped", message="already installed (use `update` to upgrade)", plan=None, steps=[])
+            entries.append(entry)
+            continue
+        c.ctx.commands = dict(c.ctx.commands)
+        plan = si.plan_install(tool, c.ctx, action=action)
+        dry = si.run_plan(plan, dry_run=True, ctx=c.ctx)
+        missing = view.unmet(plan.requires)
+        entry.update(plan=plan, status="blocked" if plan.blocked else "planned", blocked=plan.blocked,
+                     missing=missing, notes=list(plan.notes), steps=[
+                         {"desc": s["desc"], "argv": s["argv"], "status": s["status"], "message": s["message"]}
+                         for s in dry["steps"]])
+        entries.append(entry)
+    return entries
+
+
+def public_entry(entry):
+    return {k: v for k, v in entry.items() if k != "plan"}
+
+
+def disclosures_for(c, tools=None):
+    tools = tools or c.tools
+    out = []
+    if "context_mode" in tools:
+        out.append(ELASTIC_NOTE)
+    if "graphify" in tools:
+        out.append(GRAPHIFY_NOTE)
+    if "rtk" in tools:
+        out.append(RTK_NOTE)
+    return out
+
+
+def resolve_tools_for_mutation(c, cap):
+    """Mutating commands must name tools; without --tools they act on tools that already hold consent."""
+    if c.tools_explicit:
+        return
+    c.tools = [t for t in rt.TOOLS if si.granted(t, cap, c.home, c.env)]
+    if not c.tools:
+        raise UsageError("pass --tools LIST|all: no tool holds %s consent yet" % cap)
+
+
+def approve(c, view, plan_result, source_label):
+    """Return None when approved, or an (result, code) refusal. Prompts on a TTY without --yes."""
+    if c.args.yes:
+        return None
+    if c.tty and not c.json:
+        show_plan(c, plan_result)
+        c.plan_shown = True
+        answer = str(c.input_fn("Proceed with this plan and record the consent listed above? [y/N] ")).strip().lower()
+        if answer in ("y", "yes"):
+            return None
+        return dict(plan_result, ok=False, error="aborted: no consent was recorded and nothing was changed"), EXIT_REFUSED
+    return dict(plan_result, ok=False,
+                error="refusing to %s without --yes (no TTY to confirm): the plan above was not executed. "
+                      "Review it, then re-run with --yes." % source_label), EXIT_REFUSED
+
+
+def instruction_files(c):
+    return [c.home / ".claude" / "CLAUDE.md", c.home / ".codex" / "AGENTS.md"]
+
+
+def host_config_files(c):
+    return [hosts_mod.claude_json_path(c.home), hosts_mod.claude_settings_path(c.home),
+            hosts_mod.codex_config_path(c.home), hosts_mod.codex_hooks_path(c.home)]
+
+
+def snapshot_files(c):
+    snap = {}
+    for path in instruction_files(c) + host_config_files(c):
+        try:
+            snap[str(path)] = Path(path).read_bytes()
+        except OSError:
+            snap[str(path)] = None
+    stamp = si._utc_now().replace(":", "").replace("-", "")
+    root = rt.backups_dir(c.env, c.home) / (stamp + "-pre-install")
+    for key, data in snap.items():
+        if data is not None:
+            target = root / hosts_mod._backup_name(Path(key))
+            si._atomic_write(target, data.decode("utf-8", "surrogateescape"), mode=0o600, private_dir=True)
+    return snap
+
+
+def restore_instruction_files(c, snap):
+    """Updaters (lean-ctx update, brew upgrade) rewrite CLAUDE.md and AGENTS.md; put them back byte for byte."""
+    restored = []
+    for path in instruction_files(c):
+        before = snap.get(str(path))
+        try:
+            now = path.read_bytes()
+        except OSError:
+            now = None
+        if now == before:
+            continue
+        if before is None:
+            path.unlink()
+        else:
+            si._atomic_write(path, before.decode("utf-8", "surrogateescape"), mode=path.stat().st_mode & 0o777
+                             if path.exists() else 0o644)
+        restored.append(str(path))
+    return restored
+
+
+def rewire_after_tool_change(c):
+    """Re-converge host wiring (under the consent already recorded) after an installer or updater ran."""
+    wired = [t for t in rt.TOOLS if si.granted(t, "wire", c.home, c.env)]
+    if not wired or not c.hosts:
+        return None
+    saved = c.tools
+    c.tools = wired
+    try:
+        view = c.view(())
+        w = build_wire(c, view, post_install=False)
+        if w.blocked:
+            return {"ok": False, "skipped": w.blocked}
+        outcome = execute_wire(c, view, w, post_install=False)
+    finally:
+        c.tools = saved
+    outcome["ok"] = not outcome["errors"] and not outcome["drift"]
+    return outcome
+
+
+def cmd_install(c, action):
+    resolve_tools_for_mutation(c, "install")
+    view = c.view(("install",))
+    entries = install_entries(c, view, action)
+    result = {"command": action, "ok": True, "hosts": c.hosts, "tools": c.tools, "notes": [],
+              "consent_needed": view.needed(),
+              "disclosures": disclosures_for(c), "results": [public_entry(e) for e in entries]}
+    if c.args.dry_run:
+        result["dry_run"] = True
+        result["ok"] = not any(e["status"] == "blocked" for e in entries)
+        return result, EXIT_OK if result["ok"] else EXIT_FAIL
+    refusal = approve(c, view, result, action)
+    if refusal:
+        return refusal
+    record_consent(c, view, "stack.py %s %s" % (action, "--yes" if c.args.yes else "(interactive)"))
+    result["consent_recorded"], result["consent_needed"] = result["consent_needed"], []
+    ok = True
+    snapshot = snapshot_files(c)
+    ran = False
+    for entry, shown in zip(entries, result["results"]):
+        if entry["status"] == "skipped":
+            continue
+        ran = True
+        plan = entry["plan"]
+        res = si.run_plan(plan, dry_run=False, ctx=c.ctx)
+        si.record_install(res, c.ctx)
+        shown["steps"] = [{"desc": s["desc"], "argv": s["argv"], "status": s["status"], "message": s["message"],
+                           "hint": s["hint"]} for s in res["steps"]]
+        shown["version"], shown["path"] = res["version"], res["path"]
+        if res["ok"]:
+            shown["status"] = "installed"
+        else:
+            ok = False
+            shown["status"] = "blocked" if plan.blocked else "failed"
+            shown["error"] = res["error"]
+    if ran:
+        result["instruction_files_restored"] = restore_instruction_files(c, snapshot)
+        result["host_files_changed_by_installer"] = [
+            key for key in map(str, host_config_files(c))
+            if (Path(key).read_bytes() if Path(key).is_file() else None) != snapshot.get(key)]
+        if result["instruction_files_restored"]:
+            result["notes"] = ["an installer rewrote %s; restored byte for byte" % ", ".join(result["instruction_files_restored"])]
+        if ok:
+            rewired = rewire_after_tool_change(c)
+            if rewired is not None:
+                result["rewire"] = {k: rewired.get(k) for k in ("ok", "applied", "errors", "drift", "notes", "skipped")}
+                ok = ok and bool(rewired["ok"])
+    result["ok"] = ok
+    if ok and not result.get("rewire"):
+        result["next"] = "run `stack.py wire --tools ... --yes` to wire the installed tools"
+    return result, EXIT_OK if ok else EXIT_FAIL
+
+
+# =========================================================================== wire
+
+class Wire:
+    """Everything `plan`, `wire`, `doctor` and `repair` need to know about wiring."""
+
+    def __init__(self):
+        self.blocked = None
+        self.evidence = []
+        self.wire_tools = []
+        self.skipped = {}
+        self.env2 = {}
+        self.payload = None
+        self.changed = False
+        self.before_text = None
+        self.after_text = None
+        self.token = None
+        self.handshakes = {}
+        self.disabled = None
+        self.unknown = []
+        self.items = []
+        self.notes = []
+        self.drift = []
+        self.errors = []
+        self.entries = {}
+        self.eff_changes = []
+        self.leanctx_cmd = None
+        self.leanctx_cfg = []     # command Changes (effective, gated)
+        self.leanctx_blocked = None
+        self.post_plans = []
+        self.env_plan = None
+        self.service_plan = None
+        self.gitignore_plan = None
+        self.index_plan = None
+        self.pending_gates = []
+        self.with_rtk = False
+        self.host_entries = {}
+        self.cm_major = None
+        self.health_url = si.AGENTMEMORY_HEALTH_URL
+
+
+def _finals(changes):
+    out = {}
+    for change in changes:
+        if change.kind == "write" and change.after is not None:
+            key = str(change.path)
+            out.setdefault(key, [change.before, change.after])[1] = change.after
+    return out
+
+
+def _file_item(change, gate=None, granted=True, before=None):
+    after = change.after
+    return {"id": "file:%s" % change.path, "kind": "file", "gate": gate, "granted": granted,
+            "path": str(change.path), "host": change.host, "description": change.description,
+            "diff": unified(before if before is not None else change.before, after, change.path)}
+
+
+def _command_item(argv, description, gate=None, granted=True, ident=None, path=None):
+    return {"id": ident or "cmd:%s" % " ".join(argv), "kind": "command", "gate": gate, "granted": granted,
+            "path": path, "description": description, "argv": list(argv), "diff": ""}
+
+
+def plan_hosts(c, view, w, flags):
+    return hosts_mod.plan_all(
+        w.entries, c.home, c.env, hosts=c.hosts, host_entries=w.host_entries, adopt=bool(c.args.adopt), force=True,
+        disable_cm_plugin=flags.get("disable_cm_plugin", False), with_rtk=w.with_rtk,
+        remove_conflicting_hooks=flags.get("remove_conflicting_hooks", False),
+        leanctx_disabled_tools=None, leanctx_config=False)
+
+
+def build_wire(c, view, post_install=True):
+    w = Wire()
+    w.evidence = hosts_mod.sb_ownership_evidence(c.home)
+    if w.evidence and not c.args.force:
+        w.blocked = ("Silver Bullet owns the host wiring (%s); use its installer, or pass --force to wire "
+                     "anyway" % "; ".join(w.evidence))
+        return w
+    for tool in c.tools:
+        if not view.tool(tool, "wire"):
+            w.skipped[tool] = "no wire consent"
+    manifest0 = rt.load(c.env, c.home)
+    candidates = [t for t in c.tools if t not in w.skipped]
+    w.env2 = c.manifest_env()
+    for tool in candidates:
+        if not c.cli_path(tool, manifest0) or not resolve_cmd(w.env2.get("FIVE_TOOL_%s_COMMAND" % tool.upper()), c.env):
+            w.skipped[tool] = "not installed"
+    w.wire_tools = [t for t in candidates if t not in w.skipped]
+    if not w.wire_tools:
+        w.notes.append("nothing to wire: no selected tool has both wire consent and an installed binary")
+        return w
+    versions = {t: v["version"] for t, v in c.versions(rt.TOOLS, manifest0).items() if v["ok"]}
+    token = rt.manifest_hash(c.env, c.home)
+    w.payload, w.changed = rt.plan_manifest(w.env2, c.home, versions=versions)
+    w.token = token
+    path = rt.manifest_path(w.env2, c.home)
+    w.before_text, w.after_text = read_text(path), encode_manifest(w.payload)
+    if w.changed:
+        w.items.append({"id": "manifest", "kind": "file", "gate": None, "granted": True, "path": str(path),
+                        "description": "%s the shared five-tool manifest (five-tool-stack/v1)" %
+                                       ("update" if w.before_text else "create"),
+                        "diff": unified(w.before_text, w.after_text, path)})
+    # MCP handshakes (needed to compute lean-ctx disabled tools)
+    probe = [t for t in MCP_TOOLS if t in w.wire_tools]
+    if "leanctx" in w.wire_tools:
+        probe += [t for t in ("context_mode", "agentmemory") if t not in probe and
+                  resolve_cmd(rt.launch_spec(w.payload, t)["command"], c.env)]
+    w.cm_major = major_of(versions.get("context_mode") or ((manifest0.get("tools") or {}).get("context_mode") or {}).get("version"))
+    w.handshakes = probe_mcp(c, w.payload, probe, w.cm_major)
+    lean = w.handshakes.get("leanctx")
+    if lean and lean["ok"]:
+        got = stack_probe.leanctx_disabled_tools(lean["tools"], (w.handshakes.get("context_mode") or {}).get("tools", []),
+                                                 (w.handshakes.get("agentmemory") or {}).get("tools", []))
+        w.disabled, w.unknown = list(got), list(got.unknown)
+        for other in ("context_mode", "agentmemory"):
+            if other in probe and not w.handshakes[other]["ok"]:
+                w.notes.append("disabled_tools computed without %s's tool list: %s" % (other, w.handshakes[other]["error"]))
+        if w.unknown:
+            w.notes.append("lean-ctx tools left enabled that are not known to be safe (review): " + ", ".join(w.unknown))
+    elif "leanctx" in w.wire_tools:
+        w.notes.append("lean-ctx MCP handshake failed (%s): disabled_tools cannot be computed" % (lean or {}).get("error"))
+    # host planning
+    wired_names = {rt.MCP_NAMES[t] for t in MCP_TOOLS if t in w.wire_tools}
+    w.entries = {n: e for n, e in rt.mcp_entries(w.payload).items() if n in wired_names}
+    w.host_entries = {h: {n: e for n, e in rt.mcp_entries(w.payload, host=h, cm_major=w.cm_major).items()
+                          if n in wired_names} for h in ("claude", "codex")}
+    w.with_rtk = "rtk" in w.wire_tools
+    base = plan_hosts(c, view, w, {})
+    gate_flags = {g: view.opt(g) for g in ("disable_cm_plugin", "remove_conflicting_hooks")}
+    effective = plan_hosts(c, view, w, gate_flags) if any(gate_flags.values()) else base
+    w.eff_changes = effective
+    base_finals = _finals(base)
+    for change in base:
+        if change.kind == "write" and change.changes_file:
+            if change.path and (str(change.path) not in [i["path"] for i in w.items if i["kind"] == "file"]):
+                w.items.append(_file_item(change))
+        elif change.kind == "drift":
+            w.drift.append(change.description)
+            w.items.append({"id": "drift:%s" % change.description[:60], "kind": "drift", "gate": None, "granted": True,
+                            "path": str(change.path), "description": change.description, "diff": ""})
+        elif change.kind == "blocked":
+            w.errors.append(change.description)
+            w.items.append({"id": "blocked:%s" % change.path, "kind": "blocked", "gate": None, "granted": True,
+                            "path": str(change.path), "description": change.description, "diff": ""})
+        elif change.kind == "info":
+            w.notes.append(change.description)
+    # merge per-file items: one item per path with the combined diff of the base chain
+    merged = {}
+    for item in list(w.items):
+        if item["kind"] == "file" and item["path"] != str(rt.manifest_path(w.env2, c.home)):
+            merged.setdefault(item["path"], []).append(item)
+    for path_key, group in merged.items():
+        if len(group) > 1:
+            first, final = base_finals[path_key]
+            keep = dict(group[0], description="; ".join(i["description"] for i in group),
+                        diff=unified(first, final, path_key))
+            w.items = [i for i in w.items if i not in group] + [keep]
+    for gate in ("disable_cm_plugin", "remove_conflicting_hooks"):
+        with_gate = plan_hosts(c, view, w, {gate: True})
+        gate_finals = _finals(with_gate)
+        for path_key, (before, after) in gate_finals.items():
+            prior = base_finals.get(path_key, [before, before])[1]
+            if after != prior:
+                desc = {"disable_cm_plugin": "disable the Context Mode Claude plugin (the shared MCP entry replaces it)",
+                        "remove_conflicting_hooks": "remove conflicting lean-ctx hooks (rewrite/observe on Claude; "
+                                                    "codex-pretooluse/session-start/observe on Codex)"}[gate]
+                w.items.append({"id": "gate:%s:%s" % (gate, path_key), "kind": "file", "gate": gate,
+                                "granted": view.opt(gate), "path": path_key, "description": desc,
+                                "diff": unified(prior, after, path_key)})
+                if not view.opt(gate) and gate not in w.pending_gates:
+                    w.pending_gates.append(gate)
+    # lean-ctx config (opt-in repair_tool_config)
+    if "leanctx" in w.wire_tools:
+        w.leanctx_cmd = w.payload["tools"]["leanctx"]["command"]
+        cfg = hosts_mod.plan_leanctx_config(c.home, c.env, w.disabled, command=w.leanctx_cmd)
+        granted = view.opt("repair_tool_config")
+        for change in cfg:
+            if change.kind == "command":
+                w.leanctx_cfg.append(change)
+                w.items.append(_command_item(change.argv, change.description, "repair_tool_config", granted))
+            elif change.kind == "blocked":
+                w.leanctx_blocked = change.description
+                w.items.append({"id": "blocked:leanctx-config", "kind": "blocked", "gate": "repair_tool_config",
+                                "granted": granted, "path": str(change.path), "description": change.description,
+                                "diff": ""})
+        if cfg and not granted and "repair_tool_config" not in w.pending_gates:
+            w.pending_gates.append("repair_tool_config")
+        if w.leanctx_cfg and not granted:
+            w.notes.append("lean-ctx config commands run `lean-ctx config set ...` and need --opt-in repair_tool_config")
+    # post-install host commands (wire only)
+    cmds = {t: c.cli_path(t, manifest0) for t in ("graphify", "agentmemory", "context_mode", "rtk")}
+    c.ctx.commands = {t: p for t, p in cmds.items() if p}
+    if post_install:
+        done = load_post_install(c)
+        for tool in ("graphify", "agentmemory", "context_mode"):
+            if tool in w.wire_tools:
+                plan = si.post_install_plan(tool, c.hosts, c.ctx)
+                steps = [s for s in plan.steps if " ".join(s.argv) not in done]
+                if steps:
+                    plan.steps = steps
+                    w.post_plans.append(plan)
+                    for step in steps:
+                        w.items.append(_command_item(step.argv, step.describe()))
+    # agentmemory .env block
+    if "agentmemory" in w.wire_tools:
+        env_plan = si.plan_agentmemory_env(c.ctx)
+        w.env_plan = env_plan
+        if env_plan["action"] == "skip-existing":
+            if env_plan["differing"]:
+                w.notes.append("an existing SB/graphify-am synergy_max .env block was left untouched; differing "
+                               "values: " + json.dumps(env_plan["differing"]))
+        elif env_plan["action"] not in ("unchanged",) and env_plan["text"] is not None:
+            before = read_text(env_plan["path"])
+            w.items.append({"id": "file:%s" % env_plan["path"], "kind": "file", "gate": None, "granted": True,
+                            "path": env_plan["path"], "description": "write the agentmemory .env managed block "
+                            "(restart the agentmemory server afterwards)", "diff": unified(before, env_plan["text"], env_plan["path"])})
+    # service (opt-in)
+    if "agentmemory" in w.wire_tools:
+        am_env = ((w.payload["tools"]["agentmemory"].get("env")) or {}).get("AGENTMEMORY_URL", "http://localhost:3111")
+        w.health_url = am_env.rstrip("/") + "/agentmemory/health"
+        plan = si.plan_service(c.ctx, health_url=w.health_url)
+        w.service_plan = plan
+        granted = view.opt("service")
+        if plan.blocked:
+            if granted:
+                w.errors.append("agentmemory service: %s" % plan.blocked)
+        else:
+            for step in plan.steps:
+                if step.kind == "command":
+                    w.items.append(_command_item(step.argv, step.describe(), "service", granted))
+                else:
+                    w.items.append({"id": "action:%s:%s" % (step.action, step.params.get("path", "")), "kind": "action",
+                                    "gate": "service", "granted": granted, "path": step.params.get("path"),
+                                    "description": step.describe(), "diff": ""})
+            if not granted and "service" not in w.pending_gates:
+                w.pending_gates.append("service")
+    # project files (opt-in)
+    if c.project is not None or view.opt("project_files"):
+        project = c.project_dir()
+        granted = view.opt("project_files")
+        if "agentmemory" in w.wire_tools:
+            plan = si.plan_gitignore_block(project)
+            w.gitignore_plan = plan
+            if plan["action"] == "refused":
+                w.notes.append("project .gitignore not changed: %s" % plan["reason"])
+            elif plan["action"] != "unchanged":
+                before = read_text(plan["path"])
+                w.items.append({"id": "file:%s" % plan["path"], "kind": "file", "gate": "project_files", "granted": granted,
+                                "path": plan["path"], "description": "add the agentmemory managed block to .gitignore",
+                                "diff": unified(before, plan["text"], plan["path"])})
+                if not granted and "project_files" not in w.pending_gates:
+                    w.pending_gates.append("project_files")
+        if "graphify" in w.wire_tools:
+            plan = si.plan_graphify_index(project, c.ctx)
+            w.index_plan = plan
+            if not plan.blocked:
+                for step in plan.steps:
+                    w.items.append(_command_item(step.argv, step.describe(), "project_files", granted))
+                w.notes.extend(plan.disclosures)
+                if not granted and "project_files" not in w.pending_gates:
+                    w.pending_gates.append("project_files")
+    return w
+
+
+def post_install_path(c):
+    return c.ctx.stack_home / "post_install.json"
+
+
+def load_post_install(c):
+    data = read_json(post_install_path(c))
+    return set(data.get("done", [])) if data and isinstance(data.get("done"), list) else set()
+
+
+def save_post_install(c, done):
+    si._atomic_write(post_install_path(c), json.dumps({"schema": 1, "done": sorted(done)}, indent=2) + "\n",
+                     mode=0o600, private_dir=True)
+
+
+def wire_view_result(c, w):
+    return {"items": w.items, "blocked": w.blocked, "skipped_tools": w.skipped, "evidence": w.evidence,
+            "handshakes": handshake_summary(w.handshakes), "disabled_tools": w.disabled, "notes": w.notes,
+            "pending_opt_ins": sorted(w.pending_gates)}
+
+
+def run_leanctx_config(c, w, result):
+    """Apply lean-ctx config: `lean-ctx config set` first; structural edit of config.toml when the CLI
+    lacks the verb or did not persist the change."""
+    if hosts_mod.ci_active(c.env):
+        return
+    plan = si.Plan(tool="leanctx", action="config", capability="repair_tool_config",
+                   requires={"opt_ins": ["repair_tool_config"]})
+    for change in w.leanctx_cfg:
+        plan.steps.append(si.Step(kind="command", argv=list(change.argv), desc=" ".join(change.argv), timeout=60))
+    res = si.run_plan(plan, dry_run=False, ctx=c.ctx)
+    if not res["ok"]:
+        result["notes"].append("`lean-ctx config set` did not succeed (%s); editing config.toml structurally" %
+                               (res.get("error") or "unknown error"))
+    remaining = [ch for ch in hosts_mod.plan_leanctx_config(c.home, c.env, w.disabled, command=w.leanctx_cmd)
+                 if ch.kind == "command"]
+    if remaining:
+        path = hosts_mod.leanctx_config_path(c.home, c.env)
+        before = read_text(path)
+        try:
+            after = edit_leanctx_text(before, leanctx_settings(remaining))
+        except ValueError as exc:
+            result["errors"].append("lean-ctx config: %s" % exc)
+            return
+        change = hosts_mod.Change(path, "update lean-ctx config.toml structurally", before, after, host="leanctx")
+        applied = hosts_mod.apply([change], c.env, c.home)
+        result["errors"].extend(applied.errors)
+        result["applied"].extend(applied.applied)
+        result["backups"].extend(applied.backups)
+    left = [ch for ch in hosts_mod.plan_leanctx_config(c.home, c.env, w.disabled, command=w.leanctx_cmd)
+            if ch.kind == "command"]
+    if left:
+        result["errors"].append("lean-ctx config still lacks: " + "; ".join(" ".join(ch.argv[3:]) for ch in left))
+
+
+def execute_wire(c, view, w, post_install=True):
+    result = {"applied": [], "backups": [], "errors": list(w.errors), "notes": list(w.notes), "drift": list(w.drift),
+              "host_writes_skipped": False}
+    ci = hosts_mod.ci_active(c.env)
+    # 1. shared manifest
+    result["manifest"] = {"path": str(rt.manifest_path(w.env2, c.home)), "changed": w.changed}
+    if w.changed:
+        try:
+            rt.write_manifest(w.payload, w.token, w.env2, c.home)
+            result["applied"].append(result["manifest"]["path"])
+        except (rt.ManifestConflict, rt.ForbiddenPath, ValueError, OSError) as exc:
+            result["errors"].append("manifest not written: %s" % exc)
+            return result
+    # 2. each tool's own host commands (first wiring only)
+    if post_install and w.post_plans:
+        if ci:
+            result["host_writes_skipped"] = True
+            result["notes"].append("CI/OPTIMAX_STACK_SKIP_HOST set: host commands (graphify install, agentmemory connect) skipped")
+        else:
+            done = load_post_install(c)
+            for plan in w.post_plans:
+                res = si.run_plan(plan, dry_run=False, ctx=c.ctx)
+                for step, shown in zip(plan.steps, res["steps"]):
+                    if shown["status"] == "ok":
+                        done.add(" ".join(step.argv))
+                if not res["ok"] and plan.tool == "context_mode":
+                    result["notes"].append("`context-mode setup --agents codex` failed (%s); Optimax writes its own "
+                                           "Codex MCP entry instead" % res["error"])
+                elif not res["ok"]:
+                    result["errors"].append("%s host command failed: %s" % (plan.tool, res["error"]))
+            save_post_install(c, done)
+    # 3. agentmemory .env
+    if w.env_plan and w.env_plan["action"] not in ("unchanged", "skip-existing"):
+        env_res = si.apply_agentmemory_env(c.ctx)
+        if env_res["written"]:
+            result["applied"].append(env_res["path"])
+            result["notes"].append(env_res.get("note", ""))
+    # 4. host files, planned fresh after the host commands above
+    if w.entries or w.with_rtk or view.opt("remove_conflicting_hooks"):
+        gate_flags = {g: view.opt(g) for g in ("disable_cm_plugin", "remove_conflicting_hooks")}
+        changes = plan_hosts(c, view, w, gate_flags)
+        for change in changes:
+            if change.kind == "drift" and change.description not in result["drift"]:
+                result["drift"].append(change.description)
+            elif change.kind == "blocked":
+                result["errors"].append(change.description)
+        applied = hosts_mod.apply(changes, c.env, c.home)
+        if applied.skipped:
+            result["host_writes_skipped"] = True
+            result["notes"].append(applied.reason)
+        result["applied"].extend(applied.applied)
+        result["backups"].extend(applied.backups)
+        result["errors"].extend(applied.errors)
+        result["notes"].extend(n for n in applied.notes if n not in result["notes"])
+    # 5. lean-ctx config (opt-in)
+    if view.opt("repair_tool_config") and "leanctx" in w.wire_tools:
+        if w.leanctx_blocked:
+            result["errors"].append(w.leanctx_blocked)
+        elif w.leanctx_cfg:
+            run_leanctx_config(c, w, result)
+    # 6. agentmemory service (opt-in)
+    if view.opt("service") and w.service_plan is not None and not w.service_plan.blocked:
+        if ci:
+            result["notes"].append("service not started (CI)")
+        else:
+            res = si.run_plan(w.service_plan, dry_run=False, ctx=c.ctx)
+            if not res["ok"]:
+                result["errors"].append("agentmemory service: %s" % res["error"])
+            else:
+                result["notes"].append("agentmemory service started")
+    # 7. project files (opt-in)
+    if view.opt("project_files"):
+        if w.gitignore_plan is not None and w.gitignore_plan["action"] not in ("unchanged", "refused"):
+            g = si.apply_project_gitignore(c.project_dir(), c.ctx)
+            if g["written"]:
+                result["applied"].append(g["path"])
+        if w.index_plan is not None and not w.index_plan.blocked:
+            res = si.run_plan(w.index_plan, dry_run=False, ctx=c.ctx)
+            result["notes"].extend(w.index_plan.disclosures)
+            if not res["ok"]:
+                result["errors"].append("graphify index: %s" % res["error"])
+    return result
+
+
+def cmd_wire(c, repair=False):
+    if not c.hosts:
+        raise UsageError("no Claude Code or Codex configuration directory found under %s; pass --platform "
+                         "claude|codex|both" % c.home)
+    resolve_tools_for_mutation(c, "wire")
+    caps = ("wire", "install") if repair and c.tools_explicit else ("wire",)
+    view = c.view(caps)
+    w = build_wire(c, view, post_install=not repair)
+    result = {"command": "repair" if repair else "wire", "ok": True, "hosts": c.hosts, "tools": c.tools,
+              "consent_needed": view.needed(), "disclosures": disclosures_for(c), **wire_view_result(c, w)}
+    if w.blocked:
+        result.update(ok=False, error=w.blocked, host_writes_skipped=False)
+        return result, EXIT_REFUSED
+    if c.args.dry_run:
+        result["dry_run"] = True
+        result["ok"] = not w.errors
+        return result, EXIT_OK if result["ok"] else EXIT_FAIL
+    refusal = approve(c, view, result, "repair" if repair else "wire")
+    if refusal:
+        return refusal
+    record_consent(c, view, "stack.py %s %s" % (result["command"], "--yes" if c.args.yes else "(interactive)"))
+    result["consent_recorded"], result["consent_needed"] = result["consent_needed"], []
+    pre = {"installs": []}
+    if repair:
+        missing = [t for t in c.tools if not c.cli_path(t, rt.load(c.env, c.home)) and view.tool(t, "install")]
+        for tool in missing:
+            entries = [e for e in install_entries(c, view, "install") if e["tool"] == tool]
+            for entry in entries:
+                if entry["status"] == "planned":
+                    res = si.run_plan(entry["plan"], dry_run=False, ctx=c.ctx)
+                    si.record_install(res, c.ctx)
+                    pre["installs"].append({"tool": tool, "ok": res["ok"], "error": res["error"]})
+        if missing:
+            w = build_wire(c, view, post_install=False)
+    outcome = execute_wire(c, view, w, post_install=not repair)
+    result.update(outcome)
+    result["handshakes"] = handshake_summary(w.handshakes)
+    result["disabled_tools"] = w.disabled
+    result["installs"] = pre["installs"]
+    for item in pre["installs"]:
+        if not item["ok"]:
+            result["errors"].append("install of %s failed: %s" % (item["tool"], item["error"]))
+    result["ok"] = not result["errors"] and not result["drift"]
+    if result["drift"]:
+        result["notes"].append("left drifting entries unchanged; re-run with --adopt to overwrite them")
+    if not result["ok"] and not result.get("error"):
+        result["error"] = "; ".join(result["errors"] + result["drift"])
+    return result, EXIT_OK if result["ok"] else EXIT_FAIL
+
+
+# =========================================================================== verify
+
+def _hook_events(data):
+    if not isinstance(data, dict):
+        return {}
+    return data["hooks"] if isinstance(data.get("hooks"), dict) else {k: v for k, v in data.items() if isinstance(v, list)}
+
+
+def _find_hooks(events, specs):
+    found = []
+    for event, groups in events.items():
+        for group in groups if isinstance(groups, list) else []:
+            for hook in hosts_mod._group_hooks(group):
+                if hosts_mod._hook_in(hook, specs):
+                    found.append("%s: %s" % (event, hook.get("command")))
+    return found
+
+
+def run_verify(c, include_handshake=True):
+    tools = c.tools
+    checks, notes = [], []
+
+    def add(ident, status, message, **detail):
+        checks.append({"id": ident, "status": status, "message": message, "detail": detail})
+
+    manifest = rt.load(c.env, c.home)
+    path = c.manifest_file()
+    if not manifest:
+        add("manifest", "fail", "no valid manifest at %s; run `stack.py wire --tools all --yes`" % path)
+        payload, _ = rt.plan_manifest(c.manifest_env(), c.home)
+    else:
+        verdict = rt.validate(manifest, require_commands=True, env=c.env)
+        if not verdict["valid"]:
+            add("manifest", "fail", "manifest at %s is invalid: %s" % (path, "; ".join(verdict["errors"])),
+                errors=verdict["errors"])
+        elif verdict["warnings"]:
+            add("manifest", "warn", "manifest valid with warnings: %s" % "; ".join(verdict["warnings"]))
+        else:
+            add("manifest", "pass", "manifest valid (%s)" % path)
+        payload = manifest
+    # binaries and versions
+    versions = c.versions(tools, manifest or None)
+    for tool in tools:
+        info = versions[tool]
+        if info["ok"]:
+            add("tool:%s" % tool, "pass", "%s %s (%s)" % (tool, info["version"], info["path"]))
+        else:
+            add("tool:%s" % tool, "fail", "%s: %s" % (tool, info["error"]))
+    if "rtk" in tools:
+        rtk = c.cli_path("rtk", manifest or None)
+        if not rtk:
+            add("rtk-identity", "fail", "rtk is not installed")
+        else:
+            ident = stack_probe.rtk_identity(rtk, runner=c.ctx.runner)
+            add("rtk-identity", "pass" if ident["ok"] else "fail",
+                ("rtk-ai/rtk %s" % ident["version"]) if ident["ok"] else ident["error"])
+    # MCP handshakes
+    mcp_tools = [t for t in MCP_TOOLS if t in tools]
+    lean_cfg_text, lean_cfg, lean_cfg_err = leanctx_state(c) if "leanctx" in tools else (None, {}, None)
+    disabled_cfg = set(as_list((lean_cfg or {}).get("disabled_tools"))) | set(
+        as_list(c.env.get("LEAN_CTX_DISABLED_TOOLS")))
+    cm_version = (versions.get("context_mode") or {}).get("version") if "context_mode" in versions else None
+    cm_major = major_of(cm_version or ((payload.get("tools") or {}).get("context_mode") or {}).get("version"))
+    probes = probe_mcp(c, payload, mcp_tools, cm_major) if include_handshake else {}
+    exposed = {}
+    for tool in mcp_tools:
+        got = probes[tool]
+        name = rt.MCP_NAMES[tool]
+        if not got["ok"]:
+            add("mcp:%s" % name, "fail", "%s MCP handshake failed: %s" % (name, got["error"]))
+            continue
+        names = list(got["tools"])
+        if tool == "leanctx":
+            names = [t for t in names if t not in disabled_cfg]
+        exposed[tool] = names
+        server = got["server"] or {}
+        add("mcp:%s" % name, "pass", "%s: %d tools%s" % (name, len(names), " (%s %s)" % (
+            server.get("name"), server.get("version")) if server.get("name") else ""), tools=names)
+    guarded = [t for t in ("leanctx", "context_mode", "agentmemory") if t in exposed]
+    if len(guarded) >= 2:
+        overlap = {}
+        for i, a in enumerate(guarded):
+            for b in guarded[i + 1:]:
+                for name in sorted(set(exposed[a]) & set(exposed[b])):
+                    overlap.setdefault(name, []).extend([rt.MCP_NAMES[a], rt.MCP_NAMES[b]])
+        if overlap:
+            add("mcp-overlap", "fail", "tool names exposed by more than one server: " + ", ".join(
+                "%s (%s)" % (n, "/".join(sorted(set(o)))) for n, o in sorted(overlap.items())))
+        else:
+            add("mcp-overlap", "pass", "no overlapping tool names across %s" % ", ".join(rt.MCP_NAMES[t] for t in guarded))
+    if "leanctx" in exposed:
+        still = stack_probe.leanctx_disabled_tools(exposed["leanctx"], exposed.get("context_mode", []),
+                                                   exposed.get("agentmemory", []))
+        if still:
+            add("leanctx-disabled-tools", "fail", "lean-ctx still exposes tools that overlap Context Mode/agentmemory "
+                "(disabled_tools incomplete): " + ", ".join(still), tools=list(still))
+        else:
+            add("leanctx-disabled-tools", "pass", "lean-ctx exposes only non-overlapping tools")
+        if still.unknown:
+            notes.append("lean-ctx tools not known to be safe (review): " + ", ".join(still.unknown))
+    # duplicate registrations
+    claude_json = read_json(hosts_mod.claude_json_path(c.home)) if "claude" in c.hosts else None
+    settings = read_json(hosts_mod.claude_settings_path(c.home)) if "claude" in c.hosts else None
+    project_mcp = read_json(c.project_dir() / ".mcp.json") if "claude" in c.hosts else None
+    codex_text = (read_text(hosts_mod.codex_config_path(c.home)) or "") if "codex" in c.hosts else ""
+    dups = stack_probe.duplicate_registrations(claude_json, settings, project_mcp, codex_text)
+    if not c.hosts:
+        add("duplicates", "skip", "no host selected")
+    elif not dups:
+        add("duplicates", "pass", "no duplicate registrations")
+    else:
+        text = "; ".join("%s:%s on %s (%s)" % (d["kind"], d["tool"], d["host"], ", ".join(d["names"])) for d in dups)
+        hard = any(d["kind"] in ("alias", "plugin") for d in dups)
+        add("duplicates", "fail" if hard else "warn", text, findings=dups)
+    # Claude
+    if "claude" in c.hosts:
+        servers = (claude_json or {}).get("mcpServers") if isinstance((claude_json or {}).get("mcpServers"), dict) else {}
+        want = rt.mcp_entries(payload, host="claude", cm_major=cm_major)
+        missing = [rt.MCP_NAMES[t] for t in mcp_tools if rt.MCP_NAMES[t] not in servers]
+        differ = [rt.MCP_NAMES[t] for t in mcp_tools if rt.MCP_NAMES[t] in servers and
+                  hosts_mod._view(servers[rt.MCP_NAMES[t]], ("command", "args", "env")) !=
+                  hosts_mod._view(want[rt.MCP_NAMES[t]], ("command", "args", "env"))]
+        if missing:
+            add("claude-mcp", "fail", "~/.claude.json mcpServers is missing: " + ", ".join(missing))
+        elif differ:
+            add("claude-mcp", "warn", "~/.claude.json entries differ from the manifest: " + ", ".join(differ))
+        else:
+            add("claude-mcp", "pass", "all selected MCP servers are registered in ~/.claude.json")
+        events = _hook_events(settings or {})
+        pre = events.get("PreToolUse") if isinstance(events.get("PreToolUse"), list) else []
+        if "rtk" in tools:
+            bash = [g for g in pre if hosts_mod._matches_bash(g.get("matcher") if isinstance(g, dict) else None)]
+            first_ok = bool(bash) and any(hosts_mod._hook_is(h, "rtk", hosts_mod.RTK_CLAUDE_ARGS)
+                                          for h in hosts_mod._group_hooks(bash[0]))
+            add("claude-rtk-first", "pass" if first_ok else "fail",
+                "`rtk hook claude` is the first Bash PreToolUse hook" if first_ok else
+                "`rtk hook claude` is not the first Bash PreToolUse group in ~/.claude/settings.json")
+        bad = _find_hooks(events, hosts_mod.CLAUDE_REMOVE)
+        add("claude-leanctx-hooks", "fail" if bad else "pass",
+            "lean-ctx rewrite/observe hooks present: " + "; ".join(bad) if bad else "no lean-ctx rewrite/observe hooks")
+        heal = _find_hooks(events, (hosts_mod.CM_CACHE_HEAL,))
+        if heal:
+            add("claude-cm-cache-heal", "warn", "obsolete Context Mode 1.x cache-heal hook present (remove_conflicting_hooks "
+                "removes it): " + "; ".join(heal))
+    # Codex
+    if "codex" in c.hosts:
+        names = stack_probe._codex_names(codex_text)
+        missing = [rt.MCP_NAMES[t] for t in mcp_tools if rt.MCP_NAMES[t] not in names]
+        add("codex-mcp", "fail" if missing else "pass", ("~/.codex/config.toml is missing: " + ", ".join(missing))
+            if missing else "all selected MCP servers are registered in ~/.codex/config.toml")
+        hooks = read_json(hosts_mod.codex_hooks_path(c.home))
+        events = _hook_events(hooks or {})
+        if "rtk" in tools:
+            present = any(hosts_mod._hook_is(h, "rtk", hosts_mod.RTK_CODEX_ARGS)
+                          for g in (events.get("PreToolUse") if isinstance(events.get("PreToolUse"), list) else [])
+                          for h in hosts_mod._group_hooks(g))
+            add("codex-rtk-hook", "pass" if present else "fail",
+                "`rtk hook codex` is registered in ~/.codex/hooks.json" if present else
+                "`rtk hook codex` is missing from ~/.codex/hooks.json PreToolUse")
+        bad = _find_hooks(events, hosts_mod.CODEX_REMOVE)
+        add("codex-leanctx-hooks", "fail" if bad else "pass",
+            "lean-ctx Codex hooks present: " + "; ".join(bad) if bad else "no lean-ctx Codex hooks")
+        notes.append("Codex trusts hooks by content hash and this check cannot see trust state: open Codex and run "
+                     "/hooks to review and trust ~/.codex/hooks.json after any change")
+    # agentmemory
+    if "agentmemory" in tools:
+        base = (((payload.get("tools") or {}).get("agentmemory") or {}).get("env") or {}).get("AGENTMEMORY_URL",
+                                                                                              "http://localhost:3111")
+        health = stack_probe.agentmemory_health(base.rstrip("/") + "/agentmemory/health", timeout=3, opener=c.ctx.opener)
+        if health["ok"]:
+            add("agentmemory-health", "pass", "agentmemory server healthy at %s" % base)
+        else:
+            tail = log_tail(c.home / ".agentmemory" / "server.log")
+            add("agentmemory-health", "fail", "agentmemory server not healthy at %s: %s%s" % (
+                base, health["error"], "; server.log tail: " + tail if tail else
+                "; no ~/.agentmemory/server.log (the first start downloads an `iii` engine and can take a while)"))
+        bridge = (c.home / ".agentmemory" / "bridge.py").is_file() or \
+            (c.home / "Library" / "LaunchAgents" / "com.agentmemory.bridge.plist").is_file()
+        if bridge:
+            python = shutil.which("python3", path=c.env.get("PATH", "")) or sys.executable
+            rc, _, err = c.ctx.runner([python, "-c", "import watchdog"], env=None, timeout=15)
+            add("agentmemory-bridge", "pass" if rc == 0 else "warn",
+                "agentmemory bridge present and Python `watchdog` imports" if rc == 0 else
+                "agentmemory bridge is installed but Python module `watchdog` is missing, so it will crash "
+                "(`pip install watchdog`); Optimax does not manage the bridge")
+    # lean-ctx config
+    if "leanctx" in tools:
+        if lean_cfg_err is not None:
+            add("leanctx-excluded-rtk", "fail", "lean-ctx config is not valid TOML: %s" % lean_cfg_err)
+        else:
+            excluded = as_list((lean_cfg or {}).get("excluded_commands"))
+            add("leanctx-excluded-rtk", "pass" if "rtk" in excluded else "fail",
+                "lean-ctx excluded_commands includes rtk" if "rtk" in excluded else
+                "lean-ctx excluded_commands does not include rtk (its output would be compressed twice)")
+            setup = (lean_cfg or {}).get("setup")
+            managed = isinstance(setup, dict) and setup.get("manage_hooks") is False
+            add("leanctx-manage-hooks", "pass" if managed else "warn",
+                "lean-ctx setup.manage_hooks is false" if managed else
+                "lean-ctx setup.manage_hooks is not false: lean-ctx may re-write host hooks")
+    evidence = hosts_mod.sb_ownership_evidence(c.home)
+    if evidence:
+        notes.append("Silver Bullet owns the host wiring (%s); Optimax verify only reports" % "; ".join(evidence))
+    summary = {s: sum(1 for ch in checks if ch["status"] == s) for s in ("pass", "warn", "fail", "skip")}
+    return {"command": "verify", "ok": summary["fail"] == 0, "hosts": c.hosts, "tools": tools, "summary": summary,
+            "checks": checks, "notes": notes}
+
+
+def log_tail(path, lines=6, limit=500):
+    text = read_text(path)
+    if not text:
+        return ""
+    tail = " | ".join(line.strip() for line in text.strip().splitlines()[-lines:] if line.strip())
+    return tail[-limit:]
+
+
+def cmd_verify(c):
+    result = run_verify(c)
+    return result, EXIT_OK if result["ok"] else EXIT_FAIL
+
+
+def repair_plan(c):
+    view = c.view(("wire", "install"), with_opts=False)
+    manifest = rt.load(c.env, c.home)
+    plan = {"items": [], "install": [], "notes": [], "blocked": None}
+    missing = [t for t in c.tools if not c.cli_path(t, manifest)]
+    if missing:
+        saved = c.tools
+        c.tools = missing
+        plan["install"] = [public_entry(e) for e in install_entries(c, view, "install")]
+        c.tools = saved
+    if not c.hosts:
+        plan["notes"].append("no host configuration directory found; pass --platform to plan host repairs")
+        return plan, view
+    w = build_wire(c, view, post_install=False)
+    plan["blocked"] = w.blocked
+    plan["items"] = w.items
+    plan["notes"] = w.notes
+    plan["skipped_tools"] = w.skipped
+    plan["pending_opt_ins"] = sorted(w.pending_gates)
+    plan["consent_needed"] = view.needed()
+    return plan, view
+
+
+def cmd_doctor(c):
+    result = run_verify(c)
+    result["command"] = "doctor"
+    plan, _ = repair_plan(c)
+    result["repair_plan"] = plan
+    return result, EXIT_OK if result["ok"] else EXIT_FAIL
+
+
+def cmd_repair(c):
+    result, code = cmd_wire(c, repair=True)
+    if c.args.dry_run or code == EXIT_REFUSED:
+        return result, code
+    verdict = run_verify(c)
+    result["verify"] = {"ok": verdict["ok"], "summary": verdict["summary"],
+                        "failing": [ch["id"] + ": " + ch["message"] for ch in verdict["checks"] if ch["status"] == "fail"],
+                        "notes": verdict["notes"]}
+    if not verdict["ok"]:
+        result["ok"] = False
+        result.setdefault("error", "verification still fails after repair: " + "; ".join(result["verify"]["failing"]))
+        return result, EXIT_FAIL
+    return result, code
+
+
+# =========================================================================== status / plan
+
+def cmd_status(c):
+    manifest = rt.load(c.env, c.home)
+    path = c.manifest_file()
+    verdict = rt.validate(manifest, env=c.env) if manifest else None
+    store = si.load_consent(c.home, c.env)
+    installs = read_json(c.ctx.stack_home / "installs.json") or {}
+    evidence = hosts_mod.sb_ownership_evidence(c.home)
+    result = {
+        "command": "status", "ok": True, "home": str(c.home), "hosts": c.hosts, "ci": hosts_mod.ci_active(c.env),
+        "manifest": {"path": str(path), "exists": path.is_file(), "valid": bool(verdict and verdict["valid"]),
+                     "errors": verdict["errors"] if verdict else [], "warnings": verdict["warnings"] if verdict else [],
+                     "commands": {t: v.get("command") for t, v in (manifest.get("tools") or {}).items()} if manifest else {}},
+        "consent": {"path": str(si.consent_path(c.home, c.env)),
+                    "tools": {t: {cap: si.granted(t, cap, c.home, c.env) for cap in si.CAPABILITIES} for t in rt.TOOLS},
+                    "opt_ins": {n: si.opted_in(n, c.home, c.env) for n in si.OPT_INS},
+                    "licenses": {n: si.license_accepted(n, c.home, c.env) for n in store["licenses"]}},
+        "versions": c.versions(c.tools, manifest or None),
+        "installs": installs.get("tools", {}),
+        "silver_bullet": {"owns_wiring": bool(evidence), "evidence": evidence},
+    }
+    return result, EXIT_OK
+
+
+def cmd_plan(c):
+    view = c.view(("install", "wire"))
+    manifest = rt.load(c.env, c.home)
+    install = []
+    for tool in c.tools:
+        action = "update" if c.cli_path(tool, manifest) else "install"
+        entry = install_entries(c, view, action if action == "update" else "install")
+        install.extend(public_entry(e) for e in entry if e["tool"] == tool)
+        install[-1]["action"] = action
+    w = build_wire(c, view, post_install=True)
+    result = {"command": "plan", "ok": True, "hosts": c.hosts, "tools": c.tools, "install": install,
+              "wire": wire_view_result(c, w), "consent_needed": view.needed(), "disclosures": disclosures_for(c)}
+    if not c.hosts:
+        result["wire"]["notes"].append("no Claude Code or Codex configuration directory found; pass --platform "
+                                       "claude|codex|both to plan host wiring")
+    return result, EXIT_OK
+
+
+# =========================================================================== rendering
+
+def show_plan(c, result):
+    """Human plan text for install/wire style results (items, commands, consent, disclosures)."""
+    c.say("Plan:")
+    for entry in result.get("results", []):
+        c.say("  [%s] %s: %s" % (entry["status"], entry["tool"], entry.get("message") or entry.get("blocked") or ""))
+        for step in entry.get("steps", []):
+            c.say("      $ %s" % (" ".join(step["argv"]) if step.get("argv") else step["desc"]))
+    render_items(c, result.get("items", []))
+    for key in ("consent_needed",):
+        if result.get(key):
+            c.say("Consent to be recorded by --yes:")
+            for line in result[key]:
+                c.say("  - " + line)
+    for line in result.get("disclosures", []):
+        c.say("Note: " + line)
+
+
+def render_items(c, items):
+    for item in items:
+        gate = ""
+        if item.get("gate"):
+            gate = "  [opt-in %s: %s]" % (item["gate"], "granted" if item.get("granted") else "NOT granted")
+        if item["kind"] == "command":
+            c.say("  $ %s%s" % (" ".join(item["argv"]), gate))
+        else:
+            c.say("  [%s] %s: %s%s" % (item["kind"], item.get("path") or "", item["description"], gate))
+        for line in (item.get("diff") or "").splitlines()[:60]:
+            c.say("      " + line)
+
+
+def render(c, result, code):
+    if c.json:
+        c.out.write(json.dumps(result, indent=2, sort_keys=False, default=str) + "\n")
+        return
+    name = result["command"]
+    if result.get("error") and name not in ("verify", "doctor"):
+        c.err.write("error: %s\n" % result["error"])
+    if name == "status":
+        c.say("home: %s   hosts: %s" % (result["home"], ", ".join(result["hosts"]) or "none detected"))
+        m = result["manifest"]
+        c.say("manifest: %s (%s)" % (m["path"], "valid" if m["valid"] else "present but invalid" if m["exists"] else "absent"))
+        for tool, info in result["versions"].items():
+            consent = result["consent"]["tools"][tool]
+            c.say("  %-12s %-10s install:%-3s wire:%-3s %s" % (
+                tool, info["version"] or "-", "yes" if consent["install"] else "no", "yes" if consent["wire"] else "no",
+                info["path"] or info["error"] or ""))
+        opts = [n for n, v in result["consent"]["opt_ins"].items() if v]
+        c.say("opt-ins granted: %s" % (", ".join(opts) or "none"))
+        if result["silver_bullet"]["owns_wiring"]:
+            c.say("Silver Bullet owns wiring: " + "; ".join(result["silver_bullet"]["evidence"]))
+    elif name == "plan":
+        for entry in result["install"]:
+            c.say("[%s %s] %s" % (entry.get("action", ""), entry["status"], entry["tool"]))
+            for step in entry.get("steps", []):
+                c.say("    $ %s" % (" ".join(step["argv"]) if step.get("argv") else step["desc"]))
+            if entry.get("blocked"):
+                c.say("    blocked: %s" % entry["blocked"])
+        wire = result["wire"]
+        if wire["blocked"]:
+            c.say("wire: BLOCKED - %s" % wire["blocked"])
+        render_items(c, wire["items"])
+        for note in wire["notes"]:
+            c.say("note: " + note)
+        show_tail(c, result)
+    elif name in ("install", "update"):
+        if not c.plan_shown:
+            for entry in result["results"]:
+                c.say("[%s] %s%s" % (entry["status"], entry["tool"], ": " + (entry.get("error") or entry.get("message") or "")
+                                    if entry.get("error") or entry.get("message") else ""))
+                for step in entry.get("steps", []):
+                    c.say("    $ %s  -> %s" % (" ".join(step["argv"]) if step.get("argv") else step["desc"], step["status"]))
+            show_tail(c, result)
+        else:
+            for entry in result["results"]:
+                c.say("[%s] %s%s" % (entry["status"], entry["tool"], ": " + entry["error"] if entry.get("error") else ""))
+        for note in result.get("notes", []):
+            c.say("note: " + note)
+        for path in result.get("host_files_changed_by_installer", []):
+            c.say("note: an installer changed %s" % path)
+        rewire = result.get("rewire")
+        if rewire:
+            c.say("re-wire after tool change: %s" % ("ok" if rewire.get("ok") else "FAILED: " + "; ".join(rewire.get("errors") or [])))
+        if result.get("next"):
+            c.say(result["next"])
+    elif name in ("wire", "repair"):
+        if not c.plan_shown:
+            render_items(c, result.get("items", []))
+            show_tail(c, result)
+        for path in result.get("applied", []):
+            c.say("wrote %s" % path)
+        for tool, reason in result.get("skipped_tools", {}).items():
+            c.say("skipped %s: %s" % (tool, reason))
+        for note in result.get("notes", []):
+            if note:
+                c.say("note: " + note)
+        for err in result.get("errors", []):
+            c.say("ERROR: " + err)
+        for line in result.get("drift", []):
+            c.say("DRIFT: " + line)
+        if result.get("pending_opt_ins"):
+            c.say("not done (needs opt-in): " + ", ".join(result["pending_opt_ins"]))
+        if name == "repair" and result.get("verify"):
+            c.say("verify after repair: %s" % ("ok" if result["verify"]["ok"] else "FAILING: " + "; ".join(result["verify"]["failing"])))
+    else:
+        for check in result["checks"]:
+            c.say("[%s] %s: %s" % (check["status"].upper(), check["id"], check["message"]))
+        s = result["summary"]
+        c.say("%d passed, %d warnings, %d failed, %d skipped -> %s" % (s["pass"], s["warn"], s["fail"], s["skip"],
+                                                                         "OK" if result["ok"] else "FAIL"))
+        for note in result.get("notes", []):
+            c.say("note: " + note)
+        if name == "doctor":
+            plan = result["repair_plan"]
+            c.say("Repair plan:")
+            for entry in plan.get("install", []):
+                c.say("  install %s: %s" % (entry["tool"], entry["status"]))
+            if plan.get("blocked"):
+                c.say("  BLOCKED: " + plan["blocked"])
+            render_items(c, plan["items"])
+            if plan.get("pending_opt_ins"):
+                c.say("  gated by opt-ins: " + ", ".join(plan["pending_opt_ins"]))
+            if not plan["items"] and not plan.get("install"):
+                c.say("  nothing to repair")
+
+
+def show_tail(c, result):
+    if result.get("consent_needed"):
+        c.say("Consent a --yes would record: " + "; ".join(result["consent_needed"]))
+    for line in result.get("disclosures", []):
+        c.say("note: " + line)
+
+
+# =========================================================================== entry point
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog="stack.py", description=__doc__.split("\n\n")[0],
+                                     formatter_class=argparse.RawDescriptionHelpFormatter,
+                                     epilog="Commands: " + ", ".join(COMMANDS) + ". Mutating commands (install, update, "
+                                            "wire, repair) need --yes when there is no TTY.")
+
+    def common(p, top):
+        d = (lambda value: value) if top else (lambda value: argparse.SUPPRESS)
+        p.add_argument("--home", default=d(None), help="treat this directory as HOME (tests, containers)")
+        p.add_argument("--platform", choices=("claude", "codex", "both"), default=d(None),
+                       help="host(s) to act on (default: every host whose config dir exists)")
+        p.add_argument("--tools", default=d(None), help="comma list of graphify,agentmemory,context_mode,leanctx,rtk, or all")
+        p.add_argument("--yes", action="store_true", default=d(False), help="consent to the shown plan and record it")
+        p.add_argument("--dry-run", action="store_true", default=d(False), help="show the plan only")
+        p.add_argument("--accept-license", action="append", default=d([]), metavar="NAME=ID",
+                       help="accept a licence, e.g. context-mode=Elastic-2.0")
+        p.add_argument("--opt-in", action="append", default=d([]), metavar="LIST",
+                       help="comma list of: " + ", ".join(si.OPT_INS))
+        p.add_argument("--force", action="store_true", default=d(False), help="wire even when Silver Bullet owns wiring")
+        p.add_argument("--adopt", action="store_true", default=d(False), help="overwrite MCP entries that drifted")
+        p.add_argument("--project", default=d(None), help="project root for project_files opt-in (default: cwd)")
+        p.add_argument("--json", action="store_true", default=d(False), help="machine-readable output")
+
+    common(parser, True)
+    sub = parser.add_subparsers(dest="command", required=True, metavar="{%s}" % ",".join(COMMANDS))
+    helps = {"status": "manifest, consent, versions, Silver Bullet ownership", "plan": "dry-run of install/update/wire",
+             "install": "install missing tools", "update": "upgrade tools to latest",
+             "wire": "write manifest, host configs and hooks", "verify": "check the stack end to end",
+             "doctor": "verify plus the repair plan", "repair": "re-converge under existing consent"}
+    for name in COMMANDS:
+        common(sub.add_parser(name, help=helps[name]), False)
+    return parser
+
+
+def main(argv=None, env=None, stdout=None, stderr=None, stdin_isatty=None, input_fn=None, overrides=None):
+    out = stdout if stdout is not None else sys.stdout
+    err = stderr if stderr is not None else sys.stderr
+    try:
+        args = build_parser().parse_args(argv)
+    except SystemExit as exc:
+        return exc.code if isinstance(exc.code, int) else EXIT_REFUSED
+    tty = stdin_isatty if stdin_isatty is not None else bool(getattr(sys.stdin, "isatty", lambda: False)())
+    c = None
+    try:
+        c = Controller(args, env, out, err, tty, input_fn or input, overrides)
+        handlers = {"status": cmd_status, "plan": cmd_plan, "verify": cmd_verify, "doctor": cmd_doctor,
+                    "repair": cmd_repair, "wire": cmd_wire,
+                    "install": lambda ctl: cmd_install(ctl, "install"), "update": lambda ctl: cmd_install(ctl, "update")}
+        result, code = handlers[args.command](c)
+    except UsageError as exc:
+        result, code = {"command": args.command, "ok": False, "error": str(exc)}, EXIT_REFUSED
+        if c is None:
+            err.write("error: %s\n" % exc)
+            if args.json:
+                out.write(json.dumps(result) + "\n")
+            return code
+    except Exception as exc:  # the CLI reports, never tracebacks at the user
+        result, code = {"command": args.command, "ok": False, "error": "%s: %s" % (type(exc).__name__, exc)}, EXIT_FAIL
+        if c is None:
+            err.write("error: %s\n" % result["error"])
+            return code
+    render(c, result, code)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

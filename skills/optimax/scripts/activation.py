@@ -51,6 +51,25 @@ _KILL_VALUES = ("0", "false", "no", "off")
 _PREF_LIMIT = 16384
 _STDIN_LIMIT = 65536
 
+# Five-tool context stack (Optimax context-stack skill). The hook only reads two small files to decide
+# whether to add one routing-reminder line; it never imports the skill's scripts, spawns, or touches the network.
+_STACK_SCHEMA = "five-tool-stack/v1"
+_STACK_MANIFEST_LIMIT = 262144
+_STACK_CONSENT_LIMIT = 131072
+_STACK_TOOLS = {"graphify": ("graphify-mcp", "stdio"), "agentmemory": ("agentmemory", "stdio"),
+                "context_mode": ("context-mode", "stdio"), "leanctx": ("lean-ctx", "stdio"),
+                "rtk": ("rtk", "shell-rewrite")}
+_STACK_ALIASES = {"agentmemory": ("cli",), "context_mode": ("cli.bundle",)}
+_STACK_SUFFIXES = (".exe", ".cmd", ".ps1", ".bat", ".mjs")
+_STACK_HOST_PARTS = (".claude", ".codex", ".pi")
+_STACK_HOSTS = ("claude", "codex", "opencode", "pi")
+_STACK_LINE = (
+    "Optimax context stack is wired here; route by job: orient with Graphify first (graph), agentmemory for "
+    "memory, RTK for shell, Context Mode for sandbox/grep/slice/web (ctx_fetch_and_index, never curl or wget a "
+    "large page), LeanCTX for reads, AST, pathjail, injection guard and wire. A compressed view is never source "
+    "for an edit: re-read the exact bytes first and never write compression markers. Details: the "
+    "context-stack skill (`/optimax:context-stack`, Codex `$context-stack`).")
+
 
 # ---------------------------------------------------------------- small helpers
 
@@ -626,6 +645,97 @@ def clear_default(root, scope, env=None, home=None):
 
 # ---------------------------------------------------------------- hook
 
+def _env_text(env, name):
+    try:
+        value = env.get(name)
+    except AttributeError:
+        value = None
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _stack_manifest_path(env, base):
+    override = _env_text(env, "FIVE_TOOL_STACK_HOME")
+    if override:
+        return Path(override).expanduser() / "manifest.json"
+    if sys.platform.lower().startswith(("win", "msys", "cygwin")):
+        root = _env_text(env, "LOCALAPPDATA") or _env_text(env, "APPDATA") or str(base / "AppData" / "Local")
+        return Path(root) / "five-tool-stack" / "manifest.json"
+    for variable in ("XDG_STATE_HOME", "XDG_DATA_HOME"):
+        root = _env_text(env, variable)
+        if root:
+            return Path(root).expanduser() / "five-tool-stack" / "manifest.json"
+    return base / ".local" / "state" / "five-tool-stack" / "manifest.json"
+
+
+def _stack_global_entrypoint(tool, command):
+    if not isinstance(command, str) or not command:
+        return False
+    normal = command.replace("\\", "/")
+    if {part.lower() for part in Path(normal).parts} & set(_STACK_HOST_PARTS) or "/.config/opencode" in normal.lower():
+        return False
+    name = Path(normal).name.lower()
+    for suffix in _STACK_SUFFIXES:
+        if name.endswith(suffix):
+            name = name[: -len(suffix)]
+            break
+    return name == _STACK_TOOLS[tool][0] or name in _STACK_ALIASES.get(tool, ())
+
+
+def _stack_manifest_ok(payload):
+    """Structural check mirroring the shared runtime's validate(); True only for a usable manifest."""
+    if not isinstance(payload, dict) or payload.get("schema") != _STACK_SCHEMA or payload.get("scope") != "user-global":
+        return False
+    tools = payload.get("tools")
+    if not isinstance(tools, dict):
+        return False
+    for tool, (_, transport) in _STACK_TOOLS.items():
+        value = tools.get(tool)
+        if not isinstance(value, dict) or not _stack_global_entrypoint(tool, value.get("command")):
+            return False
+        identity = value.get("identity")
+        if (value.get("transport") != transport or not isinstance(value.get("args"), list)
+                or not isinstance(value.get("env"), dict) or not isinstance(value.get("capabilities"), list)
+                or not isinstance(identity, dict) or identity.get("name") != tool or not identity.get("package")):
+            return False
+    hosts = payload.get("hosts")
+    if not isinstance(hosts, dict) or any(not isinstance(hosts.get(h), dict) for h in _STACK_HOSTS):
+        return False
+    rules = payload.get("coordination")
+    if not isinstance(rules, dict) or rules.get("one_global_instance_per_tool") is not True \
+            or rules.get("rtk_rewrite") != "single":
+        return False
+    cm = rules.get("context_mode")
+    return isinstance(cm, dict) and cm.get("native_plugin_mutually_exclusive_with_mcp") is True
+
+
+def _stack_wire_consented(env, base):
+    override = _env_text(env, "OPTIMAX_STACK_HOME")
+    path = (Path(override).expanduser() if override else base / ".optimax" / "stack") / "consent.json"
+    status, data = _read_json(str(path), _STACK_CONSENT_LIMIT, owned=True)
+    if status != "ok" or not isinstance(data, dict) or data.get("schema") != 1 or not isinstance(data.get("tools"), dict):
+        return False
+    for tool in _STACK_TOOLS:
+        record = data["tools"].get(tool)
+        wire = record.get("wire") if isinstance(record, dict) else None
+        if isinstance(wire, dict) and wire.get("decision") == "granted":
+            return True
+    return False
+
+
+def _stack_line(env, home):
+    """The routing reminder, only for a valid shared manifest plus recorded wire consent; else None."""
+    try:
+        base = _home(home)
+        if base is None:
+            return None
+        status, payload = _read_json(str(_stack_manifest_path(env, base)), _STACK_MANIFEST_LIMIT)
+        if status != "ok" or not _stack_manifest_ok(payload):
+            return None
+        return _STACK_LINE if _stack_wire_consented(env, base) else None
+    except Exception:
+        return None
+
+
 def _usable_dir(value):
     if not isinstance(value, str) or not value or len(value) > 4096 or "\x00" in value or not os.path.isabs(value):
         return None
@@ -644,9 +754,10 @@ def _display(value, placeholder):
 def _hook_text(data, env, home):
     matcher = data.get("source")
     startup = matcher in ("startup", "clear")
+    stack = _stack_line(env, home)
     base = _usable_dir(env.get("CLAUDE_PROJECT_DIR")) or _usable_dir(data.get("cwd"))
     if base is None:
-        return None
+        return stack
     root = primary_root(base)
     state = resolve(root, env=env, home=home)
     user = state["user_id"]
@@ -704,6 +815,8 @@ def _hook_text(data, env, home):
             "execution, and give a visible checkpoint before each substantive phase. If session_state is off or "
             "unset, do nothing and do not activate. This is a reminder, not enforcement.".format(
                 matcher if matcher in _MATCHERS else "resume or compact", lead, status))
+    if stack:
+        parts.append(stack)
     return "\n".join(parts) or None
 
 

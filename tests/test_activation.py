@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/optimax/scripts"
+STACK_SCRIPTS = Path(__file__).resolve().parents[1] / "skills/context-stack/scripts"
 sys.path.insert(0, str(SCRIPTS))
 import activation
 
@@ -740,6 +741,214 @@ class HookOutputTests(Sandbox):
         for source in ("startup", "clear", "resume", "compact"):
             self.hook(self.payload(source), dict(self.env, OPTIMAX_USER="alice"))
         self.assertEqual(snapshot(self.base), before)
+
+
+class StackReminderTests(Sandbox):
+    """The routing reminder appears only for a valid shared manifest plus recorded wire consent."""
+
+    def setUp(self):
+        super().setUp()
+        self.env = {"CLAUDE_PROJECT_DIR": str(self.root)}
+        sys.path.insert(0, str(STACK_SCRIPTS))
+        self.addCleanup(sys.path.remove, str(STACK_SCRIPTS))
+        import stack_runtime
+        self.rt = stack_runtime
+
+    def manifest_file(self, env=None):
+        return self.rt.manifest_path(env or {}, self.home)
+
+    def put_manifest(self, mutate=None, path=None):
+        payload, _ = self.rt.plan_manifest({"PATH": ""}, self.home)
+        if mutate:
+            mutate(payload)
+        target = path or self.manifest_file()
+        self.put(target, json.dumps(payload, indent=2) + "\n")
+        return payload
+
+    def consent_file(self):
+        return self.home / ".optimax" / "stack" / "consent.json"
+
+    def put_consent(self, tools=None, path=None):
+        tools = {"graphify": {"install": "granted", "wire": "granted"}} if tools is None else tools
+        body = {"schema": 1, "tools": {t: {c: {"decision": d, "at": "2026-11-30T00:00:00Z", "source": "t"}
+                                           for c, d in caps.items()} for t, caps in tools.items()},
+                "opt_ins": {}, "licenses": {}, "log": []}
+        self.put(path or self.consent_file(), body)
+
+    def line(self, source="startup", env=None, payload=None):
+        data = {"hook_event_name": "SessionStart", "source": source, "session_id": "s1", "cwd": str(self.root)}
+        data.update(payload or {})
+        out = self.hook(data, env=self.env if env is None else env)
+        if out is None:
+            return None
+        text = out["hookSpecificOutput"]["additionalContext"]
+        return text if "context stack" in text else None
+
+    def test_nothing_without_manifest_or_consent(self):
+        self.assertIsNone(self.hook({"source": "startup", "cwd": str(self.root)}, env=self.env))
+        self.put_manifest()
+        self.assertIsNone(self.line())
+        self.manifest_file().unlink()
+        self.put_consent()
+        self.assertIsNone(self.line())
+
+    def test_reminder_when_manifest_valid_and_wire_consented(self):
+        self.put_manifest()
+        self.put_consent()
+        for source in ("startup", "clear", "resume", "compact"):
+            with self.subTest(source=source):
+                text = self.line(source)
+                self.assertIsNotNone(text)
+                for needle in ("Graphify", "agentmemory", "RTK", "Context Mode", "LeanCTX",
+                               "re-read", "ctx_fetch_and_index", "context-stack"):
+                    self.assertIn(needle, text)
+                self.assertLess(len(text), 2000)
+
+    def test_reminder_without_a_project_directory(self):
+        self.put_manifest()
+        self.put_consent()
+        out = self.hook({"source": "startup"}, env={})
+        self.assertIn("context stack", out["hookSpecificOutput"]["additionalContext"])
+
+    def test_reminder_joins_standing_default_text_within_budget(self):
+        self.put_manifest()
+        self.put_consent()
+        self.put(self.project_file(), record("on", user="alice"))
+        text = self.line("startup")
+        self.assertIn("standing default is ON", text)
+        self.assertIn("context stack", text)
+        self.assertLess(len(text), 2000)
+
+    def test_install_only_declined_or_revoked_consent_is_not_enough(self):
+        self.put_manifest()
+        for tools in ({"graphify": {"install": "granted"}}, {"graphify": {"wire": "declined"}},
+                      {"graphify": {"wire": "revoked"}}, {}, {"unknown_tool": {"wire": "granted"}}):
+            with self.subTest(tools=tools):
+                self.put_consent(tools)
+                self.assertIsNone(self.line())
+
+    def test_any_single_tool_with_wire_consent_is_enough(self):
+        self.put_manifest()
+        self.put_consent({"rtk": {"wire": "granted"}})
+        self.assertIsNotNone(self.line())
+
+    def test_corrupt_foreign_or_wrong_schema_consent_is_ignored(self):
+        self.put_manifest()
+        for body in ("not json", "[]", json.dumps({"schema": 2, "tools": {"rtk": {"wire": {"decision": "granted"}}}}),
+                     json.dumps({"schema": 1, "tools": []}), "x" * 70000):
+            with self.subTest(body=body[:20]):
+                self.put(self.consent_file(), body)
+                self.assertIsNone(self.line())
+
+    def test_invalid_manifests_are_ignored(self):
+        self.put_consent()
+
+        def drop_tool(p):
+            del p["tools"]["rtk"]
+
+        def bad_schema(p):
+            p["schema"] = "five-tool-stack/v0"
+
+        def host_scoped(p):
+            p["tools"]["graphify"]["command"] = str(self.home / ".claude" / "plugins" / "graphify-mcp")
+
+        def wrong_transport(p):
+            p["tools"]["leanctx"]["transport"] = "http"
+
+        def no_rule(p):
+            p["coordination"]["rtk_rewrite"] = "multi"
+
+        def no_hosts(p):
+            del p["hosts"]["codex"]
+
+        for mutate in (drop_tool, bad_schema, host_scoped, wrong_transport, no_rule, no_hosts):
+            with self.subTest(mutation=mutate.__name__):
+                self.put_manifest(mutate)
+                self.assertIsNone(self.line())
+        for body in ("{", "[]", "null", "y" * 300000):
+            with self.subTest(body=body[:10]):
+                self.put(self.manifest_file(), body)
+                self.assertIsNone(self.line())
+
+    def test_validator_agrees_with_the_runtime_validator(self):
+        import copy
+        base, _ = self.rt.plan_manifest({"PATH": ""}, self.home)
+        mutations = [lambda p: None, lambda p: p.pop("hosts"), lambda p: p["tools"].pop("agentmemory"),
+                     lambda p: p["tools"]["rtk"].update(command=""), lambda p: p["tools"]["rtk"].update(args="x"),
+                     lambda p: p["tools"]["rtk"].update(env=[]), lambda p: p["tools"]["rtk"].pop("identity"),
+                     lambda p: p["tools"]["rtk"]["identity"].update(name="graphify"),
+                     lambda p: p["tools"]["rtk"].update(capabilities="x"), lambda p: p.update(scope="project"),
+                     lambda p: p["tools"]["context_mode"].update(command="/opt/x/cli.bundle.mjs"),
+                     lambda p: p["tools"]["context_mode"].update(command="/opt/x/other"),
+                     lambda p: p["tools"]["agentmemory"].update(command="/opt/x/cli.js"),
+                     lambda p: p["coordination"].pop("context_mode"), lambda p: p.update(tools=[])]
+        for index, mutate in enumerate(mutations):
+            with self.subTest(index=index):
+                payload = copy.deepcopy(base)
+                mutate(payload)
+                self.assertEqual(activation._stack_manifest_ok(payload), self.rt.validate(payload)["valid"])
+
+    def test_path_overrides_follow_the_shared_manifest_rules(self):
+        self.put_consent()
+        cases = [({"FIVE_TOOL_STACK_HOME": str(self.home / "fts")}, self.home / "fts" / "manifest.json"),
+                 ({"XDG_STATE_HOME": str(self.home / "xs")}, self.home / "xs" / "five-tool-stack" / "manifest.json"),
+                 ({"XDG_DATA_HOME": str(self.home / "xd")}, self.home / "xd" / "five-tool-stack" / "manifest.json")]
+        for extra, target in cases:
+            with self.subTest(extra=extra):
+                self.assertEqual(self.rt.manifest_path(dict(extra), self.home), target)
+                self.put_manifest(path=target)
+                self.assertIsNotNone(self.line(env=dict(self.env, **extra)))
+                self.assertIsNone(self.line())  # default location is empty
+                target.unlink()
+
+    def test_optimax_stack_home_moves_the_consent_file(self):
+        self.put_manifest()
+        elsewhere = self.home / "elsewhere" / "consent.json"
+        self.put_consent(path=elsewhere)
+        self.assertIsNone(self.line())
+        self.assertIsNotNone(self.line(env=dict(self.env, OPTIMAX_STACK_HOME=str(elsewhere.parent))))
+
+    def test_fifo_files_never_block(self):
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("no mkfifo")
+        self.put_consent()
+        target = self.manifest_file()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.mkfifo(target)
+        self.assertIsNone(self.line())
+
+    def test_reads_only_never_writes_or_spawns(self):
+        from unittest.mock import patch
+        self.put_manifest()
+        self.put_consent()
+        before = snapshot(self.base)
+        with patch("subprocess.Popen", side_effect=AssertionError("spawned")), \
+                patch("socket.socket", side_effect=AssertionError("network")):
+            for source in ("startup", "clear", "resume", "compact"):
+                self.assertIsNotNone(self.line(source))
+        self.assertEqual(snapshot(self.base), before)
+        source = SCRIPT.read_text(encoding="utf-8")
+        for name in ("subprocess", "socket", "urllib", "http", "requests"):
+            self.assertNotRegex(source, r"(?m)^\s*(import|from)\s+" + name + r"\b")
+        self.assertNotIn("stack_runtime", source)
+        self.assertNotIn("context-stack/scripts", source)
+
+    def test_hook_subprocess_under_isolated_mode(self):
+        elsewhere = self.home / "custom-state"
+        self.put_manifest(path=elsewhere / "manifest.json")  # found only through the real os.environ mapping
+        self.put_consent()
+        payload = json.dumps({"source": "startup", "session_id": "abc-1", "cwd": str(self.root)}).encode()
+        result = subprocess.run([sys.executable, "-I", str(SCRIPT), "hook"], input=payload, capture_output=True,
+                                env={"HOME": str(self.home), "PATH": os.environ.get("PATH", ""),
+                                     "FIVE_TOOL_STACK_HOME": str(elsewhere)}, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, b"")
+        self.assertIn("context stack", json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"])
+
+    def test_hook_json_matches_shipped_command_unchanged(self):
+        config = json.loads((SCRIPTS.parents[2] / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(config["hooks"]), {"SessionStart"})
+        self.assertEqual(len(config["hooks"]["SessionStart"][0]["hooks"]), 1)
 
 
 class ReviewFixTests(Sandbox):

@@ -31,6 +31,28 @@ After the host discovers the bundled review skill, invoke `/optimax:review-ladde
 
 Installation does not enable the session policy; a default you set explicitly does (below). Establish your actual stable user ID and canonical project root on first use; private learning stays under that project's `model-perf/` directory. Skill off does not uninstall the plugin or change native mode settings. A sandbox that cannot write your host configuration or skill directory cannot complete a global installation; run the appropriate command in an authorized host session.
 
+## Context and memory: the five-tool stack
+
+The plugin bundles the `context-stack` skill. It installs and wires Graphify, agentmemory, RTK, Context Mode and LeanCTX on Claude Code and Codex, and verifies the result. It runs only on your explicit yes; installing the plugin changes nothing on its own. In Claude Code invoke `/optimax:context-stack`; in Codex invoke `$context-stack`. The CLI is `skills/context-stack/scripts/stack.py` inside the installed plugin (Python 3.9 or newer; reading Codex and lean-ctx TOML needs Python 3.11 or newer).
+
+```sh
+S=<plugin dir>/skills/context-stack/scripts/stack.py
+python3 -I "$S" status
+python3 -I "$S" plan --tools all
+python3 -I "$S" install --tools all --yes --accept-license context-mode=Elastic-2.0
+python3 -I "$S" wire --tools all --yes --opt-in disable_cm_plugin,remove_conflicting_hooks,repair_tool_config
+python3 -I "$S" verify
+```
+
+- Review the `plan` output first: it lists every tool install command, every host file change as a diff, and which opt-ins gate extra work. Without a TTY, `install`, `update`, `wire` and `repair` refuse to run without `--yes` and print the plan (exit 2). Mutating commands need an explicit `--tools`.
+- Prerequisites: `uv` or `pipx` (Graphify), Node 20 or newer with `npm` (agentmemory), Homebrew or `cargo` (LeanCTX, RTK). **Context Mode needs Node 24.15 or newer**; if your default node is older the installer downloads a Node LTS from nodejs.org, verifies its SHA-256, keeps it under `~/.local/share/optimax/` and writes a `context-mode` wrapper there. It never replaces your system node. Context Mode is licensed Elastic-2.0: you must pass `--accept-license context-mode=Elastic-2.0`. Graphify indexing of documentation may call an LLM API; the project index is code-only (`graphify update . --no-cluster`).
+- Codex: after `wire` changes `~/.codex/hooks.json` (it appends `rtk hook codex` and removes lean-ctx Codex hooks), open `/hooks` in Codex and trust the updated hooks. Codex trusts hooks by content hash and silently skips changed ones; `verify` cannot see trust state. Optimax's own `hooks/hooks.json` is unchanged in 0.5.0, so its earlier trust stays valid.
+- Hosts: `--platform claude|codex|both`. By default every host whose config directory exists (`~/.claude`, `~/.codex`) is used. Start a new Claude Code or Codex session after wiring.
+- Host writes are skipped when `CI=true` or `OPTIMAX_STACK_SKIP_HOST=1`. Every edit is backed up under `~/.optimax/stack/backups/` and re-validated; a failed validation restores the backup.
+- `doctor` runs `verify` and prints the repair plan without changing anything; `repair --tools all --yes` re-converges under the consent already recorded and re-verifies.
+- Live-verified host details: Context Mode 2.x is wired as `context-mode server --agent claude-code` (Claude) and `server --agent codex` (Codex); on Codex `wire` first runs `context-mode setup --agents codex --yes --no-input` and keeps the entry it writes. Optimax never runs `rtk init --codex` and never edits `AGENTS.md` or `CLAUDE.md`. `stack.py update` snapshots those files, restores them byte for byte after `lean-ctx update`, and re-wires under your stored consent. Duplicate keys such as `lean-ctx-standalone` and `user-context-mode` are folded into the canonical entries. A prototype manifest at `~/.local/state/optimax/toolstack/manifest.json` is read once for migration and never written.
+- Coexistence with Silver Bullet: both use the shared `five-tool-stack/v1` manifest (`$FIVE_TOOL_STACK_HOME/manifest.json`, else `$XDG_STATE_HOME/five-tool-stack/`, else `~/.local/state/five-tool-stack/`). When Silver Bullet is installed and enabled it owns host wiring, and `wire` refuses unless you pass `--force`. Optimax keeps its consent under `~/.optimax/stack/` (override `OPTIMAX_STACK_HOME`) and never writes under `~/.silver-bullet`.
+
 ## Turn it on by default
 
 A standing default is never set by installation or implicit loading. You set it, and each new session then applies it through the same explicit `on` path (instruction audit, recommendation, disclosed source):

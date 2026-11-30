@@ -1,0 +1,978 @@
+"""Qualification for the five-tool consent store, install plans, services and project files."""
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import plistlib
+import stat
+import sys
+import tarfile
+import tempfile
+import unittest
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills/context-stack/scripts"
+sys.path.insert(0, str(SCRIPTS))
+import stack_install as si
+
+DENIED_PROGRAMS = {"curl", "wget", "sh", "bash", "zsh"}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name) / "home"
+        self.home.mkdir()
+        self.bin = Path(self.tmp.name) / "bin"
+        self.bin.mkdir()
+        self.env = {"PATH": str(self.bin)}
+
+    def exe(self, name, body="exit 0", directory=None):
+        path = (directory or self.bin) / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/sh\n%s\n" % body)
+        path.chmod(0o755)
+        return path
+
+    def ctx(self, **kw):
+        kw.setdefault("home", self.home)
+        kw.setdefault("env", dict(self.env))
+        kw.setdefault("platform", "linux")
+        kw.setdefault("machine", "x86_64")
+        return si.Context(**kw)
+
+
+class ConsentTests(Base):
+    def test_grant_then_granted_only_for_that_tool_and_capability(self):
+        si.grant(["graphify", "rtk"], ["install"], "test", home=self.home, env={})
+        self.assertTrue(si.granted("graphify", "install", home=self.home, env={}))
+        self.assertTrue(si.granted("rtk", "install", home=self.home, env={}))
+        self.assertFalse(si.granted("graphify", "wire", home=self.home, env={}))
+        self.assertFalse(si.granted("leanctx", "install", home=self.home, env={}))
+
+    def test_store_is_private_atomic_json_under_home(self):
+        si.grant(["rtk"], ["install", "wire"], "cli", home=self.home, env={})
+        path = self.home / ".optimax/stack/consent.json"
+        self.assertTrue(path.is_file())
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
+        data = json.loads(path.read_text())
+        self.assertEqual(data["schema"], 1)
+        self.assertEqual(data["tools"]["rtk"]["wire"]["decision"], "granted")
+        self.assertEqual(data["tools"]["rtk"]["wire"]["source"], "cli")
+        self.assertEqual(os.listdir(path.parent), ["consent.json"])
+
+    def test_stack_home_env_override(self):
+        override = Path(self.tmp.name) / "elsewhere"
+        env = {"OPTIMAX_STACK_HOME": str(override)}
+        si.grant(["rtk"], ["install"], "x", home=self.home, env=env)
+        self.assertTrue((override / "consent.json").is_file())
+        self.assertFalse((self.home / ".optimax").exists())
+
+    def test_all_expands_and_validation_rejects_unknowns(self):
+        si.grant("all", ["install"], "x", home=self.home, env={})
+        for tool in si.TOOLS:
+            self.assertTrue(si.granted(tool, "install", home=self.home, env={}))
+        with self.assertRaises(si.ConsentError):
+            si.grant(["nonsense"], ["install"], "x", home=self.home, env={})
+        with self.assertRaises(si.ConsentError):
+            si.grant(["rtk"], ["enforce"], "x", home=self.home, env={})
+
+    def test_revoke_and_granted_never_true_without_a_record(self):
+        si.grant(["rtk"], ["install"], "x", home=self.home, env={})
+        si.revoke(["rtk"], ["install"], "x", home=self.home, env={})
+        self.assertFalse(si.granted("rtk", "install", home=self.home, env={}))
+
+    def test_corrupt_store_fails_closed_and_is_preserved_on_next_grant(self):
+        path = self.home / ".optimax/stack/consent.json"
+        path.parent.mkdir(parents=True)
+        path.write_text("{not json")
+        self.assertFalse(si.granted("rtk", "install", home=self.home, env={}))
+        si.grant(["rtk"], ["install"], "x", home=self.home, env={})
+        self.assertTrue(si.granted("rtk", "install", home=self.home, env={}))
+        self.assertTrue(any(n.startswith("consent.json.corrupt") for n in os.listdir(path.parent)))
+
+    def test_global_opt_ins_and_licences(self):
+        self.assertFalse(si.opted_in("service", home=self.home, env={}))
+        si.opt_in(["service", "project_files"], "cli", home=self.home, env={})
+        self.assertTrue(si.opted_in("service", home=self.home, env={}))
+        self.assertFalse(si.opted_in("disable_cm_plugin", home=self.home, env={}))
+        with self.assertRaises(si.ConsentError):
+            si.opt_in(["rm_rf"], "cli", home=self.home, env={})
+        with self.assertRaises(si.ConsentError):
+            si.accept_license("context-mode=MIT", "cli", home=self.home, env={})
+        self.assertFalse(si.license_accepted("context-mode", home=self.home, env={}))
+        si.accept_license("context-mode=Elastic-2.0", "cli", home=self.home, env={})
+        self.assertTrue(si.license_accepted("context-mode", home=self.home, env={}))
+        si.accept_license("rtk=note", "cli", home=self.home, env={})
+        self.assertTrue(si.license_accepted("rtk", home=self.home, env={}))
+
+
+class FakeRunner:
+    def __init__(self, table=None, default=(0, "", "")):
+        self.table = table or {}
+        self.default = default
+        self.calls = []
+
+    def __call__(self, argv, env=None, timeout=None, cwd=None):
+        self.calls.append({"argv": list(argv), "env": env, "timeout": timeout, "cwd": cwd})
+        for key, value in self.table.items():
+            if tuple(argv[:len(key)]) == key:
+                if callable(value):
+                    return value(argv)
+                return value
+        return self.default
+
+    @property
+    def argvs(self):
+        return [c["argv"] for c in self.calls]
+
+
+class PlanTableTests(Base):
+    def fake_node(self, version):
+        runner = FakeRunner({("node", "--version"): (0, version + "\n", ""),
+                             (str(self.bin / "node"), "--version"): (0, version + "\n", "")})
+        return runner
+
+    def commands(self, plan):
+        return [s.argv for s in plan.steps if s.kind == "command"]
+
+    def test_graphify_prefers_uv_with_pipx_fallback(self):
+        self.exe("uv"); self.exe("pipx")
+        plan = si.plan_install("graphify", self.ctx())
+        self.assertIsNone(plan.blocked)
+        argvs = self.commands(plan)
+        self.assertEqual(argvs[0], ["uv", "tool", "install", "--upgrade", "graphifyy[mcp]"])
+        self.assertIn(["pipx", "upgrade", "graphifyy"], argvs)
+        self.assertIn(["pipx", "install", "graphifyy[mcp]"], argvs)
+        self.assertEqual(plan.requires["tools"], {"graphify": ["install"]})
+
+    def test_graphify_without_uv_or_pipx_is_blocked_with_reason(self):
+        plan = si.plan_install("graphify", self.ctx())
+        self.assertIn("uv", plan.blocked)
+
+    def test_agentmemory_requires_node_20(self):
+        self.exe("npm"); self.exe("node")
+        ok = si.plan_install("agentmemory", self.ctx(runner=self.fake_node("v20.11.0")))
+        self.assertIsNone(ok.blocked)
+        self.assertEqual(self.commands(ok)[0], ["npm", "install", "-g", "@agentmemory/agentmemory@latest"])
+        old = si.plan_install("agentmemory", self.ctx(runner=self.fake_node("v18.19.0")))
+        self.assertIn("Node", old.blocked)
+
+    def test_context_mode_with_new_enough_node_uses_plain_npm(self):
+        self.exe("npm"); self.exe("node")
+        plan = si.plan_install("context_mode", self.ctx(runner=self.fake_node("v24.15.0")))
+        self.assertIsNone(plan.blocked)
+        self.assertEqual(self.commands(plan)[0], ["npm", "install", "-g", "context-mode@latest"])
+        self.assertEqual([s.action for s in plan.steps if s.kind == "action"], ["verify_tool"])
+        self.assertEqual(plan.requires["licenses"], ["context-mode=Elastic-2.0"])
+        self.assertEqual(plan.requires["tools"], {"context_mode": ["install"]})
+
+    def test_context_mode_with_old_node_provisions_lts_and_wrapper(self):
+        self.exe("npm"); self.exe("node")
+        index = [{"version": "v26.0.0", "lts": False, "files": ["linux-x64"]},
+                 {"version": "v24.16.1", "lts": "Krypton", "files": ["linux-x64", "osx-arm64-tar"]},
+                 {"version": "v24.14.0", "lts": "Krypton", "files": ["linux-x64"]}]
+        fetched = []
+
+        def fetch(url, timeout=60):
+            fetched.append(url)
+            return json.dumps(index).encode()
+
+        plan = si.plan_install("context_mode", self.ctx(runner=self.fake_node("v22.1.0"), fetch=fetch))
+        self.assertIsNone(plan.blocked, plan.blocked)
+        self.assertEqual(fetched, ["https://nodejs.org/dist/index.json"])
+        node_dir = self.home / ".local/share/optimax/node/v24.16.1"
+        actions = [s.action for s in plan.steps if s.kind == "action"]
+        self.assertEqual(actions, ["provision_node", "write_wrapper", "verify_tool"])
+        npm = [s for s in plan.steps if s.kind == "command"][0]
+        self.assertEqual(npm.argv, [str(node_dir / "bin/npm"), "install", "-g", "context-mode@latest",
+                                    "--prefix", str(node_dir)])
+        self.assertEqual(npm.path_prepend, [str(node_dir / "bin")])
+        wrapper = [s for s in plan.steps if s.action == "write_wrapper"][0]
+        self.assertEqual(wrapper.params["wrapper"], str(self.home / ".local/share/optimax/bin/context-mode"))
+        self.assertEqual(wrapper.params["node"], str(node_dir / "bin/node"))
+        pkg = node_dir / "lib/node_modules/context-mode"
+        self.assertEqual(wrapper.params["package_dir"], str(pkg))
+        self.assertEqual(wrapper.params["entry"], str(pkg / "cli.mjs"))  # 2.x ships cli.mjs, not cli.bundle.mjs
+        self.assertEqual(plan.resolved["node"], "v24.16.1")
+
+    def test_context_mode_blocked_when_node_index_unreachable(self):
+        self.exe("npm"); self.exe("node")
+
+        def fetch(url, timeout=60):
+            raise OSError("proxy says no")
+
+        plan = si.plan_install("context_mode", self.ctx(runner=self.fake_node("v22.1.0"), fetch=fetch))
+        self.assertIn("nodejs.org", plan.blocked)
+
+    def test_leanctx_per_platform(self):
+        self.exe("brew"); self.exe("cargo")
+        darwin = si.plan_install("leanctx", self.ctx(platform="darwin"))
+        self.assertEqual(self.commands(darwin), [["brew", "upgrade", "lean-ctx"],
+                                                 ["brew", "install", "yvgude/lean-ctx/lean-ctx"]])
+        self.assertEqual([s.alt for s in darwin.steps if s.kind == "command"], ["upgrade", "install"])
+        linux = si.plan_install("leanctx", self.ctx(platform="linux"))
+        self.assertEqual(self.commands(linux)[0], ["cargo", "install", "--locked", "lean-ctx"])
+        self.assertGreaterEqual(linux.steps[0].timeout, 1800)
+
+    def test_leanctx_darwin_without_brew_uses_cargo_and_linux_falls_back_to_npm_bin(self):
+        self.exe("cargo")
+        self.assertEqual(self.commands(si.plan_install("leanctx", self.ctx(platform="darwin")))[0][:2],
+                         ["cargo", "install"])
+        (self.bin / "cargo").unlink()
+        self.exe("npm")
+        linux = si.plan_install("leanctx", self.ctx(platform="linux"))
+        self.assertEqual(self.commands(linux)[0], ["npm", "install", "-g", "lean-ctx-bin@latest"])
+        self.assertTrue(any("GitHub" in n for n in linux.notes))
+        (self.bin / "npm").unlink()
+        self.assertIn("cargo", si.plan_install("leanctx", self.ctx(platform="linux")).blocked)
+
+    def test_rtk_darwin_brew_chain(self):
+        self.exe("brew")
+        plan = si.plan_install("rtk", self.ctx(platform="darwin"))
+        self.assertEqual(self.commands(plan), [["brew", "upgrade", "rtk"], ["brew", "tap", "rtk-ai/rtk"],
+                                               ["brew", "install", "rtk"]])
+        self.assertEqual([s.alt for s in plan.steps if s.kind == "command"], ["upgrade", "tap", "tap"])
+
+    def test_rtk_linux_cargo_names_the_rtk_package_and_newest_release_tag(self):
+        self.exe("cargo"); self.exe("git")
+        refs = ("a1\trefs/tags/v1.2.9\nb2\trefs/tags/v1.3.0\nc3\trefs/tags/v1.10.0-rc1\n"
+                "d4\trefs/tags/v1.3.0-beta\ne5\trefs/tags/nightly\nf6\trefs/tags/v1.9.0\n")
+        runner = FakeRunner({("git", "ls-remote"): (0, refs, "")})
+        plan = si.plan_install("rtk", self.ctx(runner=runner))
+        self.assertEqual(runner.argvs, [["git", "ls-remote", "--tags", "--refs", "https://github.com/rtk-ai/rtk"]])
+        self.assertEqual(self.commands(plan)[0],
+                         ["cargo", "install", "--locked", "--git", "https://github.com/rtk-ai/rtk",
+                          "--tag", "v1.9.0", "rtk"])
+        self.assertEqual(plan.resolved["tag"], "v1.9.0")
+
+    def test_rtk_falls_back_to_builtin_tag_when_lookup_fails(self):
+        self.exe("cargo"); self.exe("git")
+        runner = FakeRunner({("git", "ls-remote"): (128, "", "fatal: unable to access")})
+        plan = si.plan_install("rtk", self.ctx(runner=runner))
+        self.assertEqual(self.commands(plan)[0][-2:], ["v1.3.0", "rtk"])
+        self.assertTrue(any("fallback" in n for n in plan.notes))
+
+    def test_resolve_rtk_tag_helper(self):
+        runner = FakeRunner({("git", "ls-remote"): (0, "a\trefs/tags/v0.9.0\nb\trefs/tags/v1.0.0\n", "")})
+        self.assertEqual(si.resolve_rtk_tag(runner), "v1.0.0")
+        self.assertIsNone(si.resolve_rtk_tag(FakeRunner(default=(1, "", "x"))))
+
+    def test_every_plan_is_free_of_pipe_to_shell_and_repo_supplied_commands(self):
+        for name in ("brew", "cargo", "npm", "uv", "pipx", "git", "node"):
+            self.exe(name)
+        runner = FakeRunner({("node", "--version"): (0, "v24.16.0", ""), ("git", "ls-remote"): (1, "", "")})
+        for platform in ("darwin", "linux"):
+            for tool in si.TOOLS:
+                plan = si.plan_install(tool, self.ctx(platform=platform, runner=runner))
+                for step in plan.steps:
+                    if step.kind == "command":
+                        self.assertNotIn(os.path.basename(step.argv[0]), DENIED_PROGRAMS)
+                        self.assertNotIn("|", " ".join(step.argv))
+
+    def test_update_plan_matches_install_commands(self):
+        self.exe("uv")
+        install = si.plan_install("graphify", self.ctx())
+        update = si.plan_update("graphify", self.ctx())
+        self.assertEqual(update.action, "update")
+        self.assertEqual(self.commands(update), self.commands(install))
+
+    def test_unknown_tool_raises(self):
+        with self.assertRaises(si.StackInstallError):
+            si.plan_install("nonsense", self.ctx())
+
+
+def make_tarball(top, files, extra=None):
+    """files: {relative path: (content, mode)} under a single top directory."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for rel, (content, mode) in files.items():
+            data = content.encode()
+            info = tarfile.TarInfo("%s/%s" % (top, rel))
+            info.size = len(data)
+            info.mode = mode
+            tar.addfile(info, io.BytesIO(data))
+        for name, content in (extra or {}).items():
+            data = content.encode()
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+class RunPlanTests(Base):
+    def plan(self, steps, requires=None, **kw):
+        return si.Plan(tool=kw.pop("tool", "rtk"), action="install", capability="install",
+                       requires=requires if requires is not None else {"tools": {"rtk": ["install"]}},
+                       steps=steps, **kw)
+
+    def grant(self, *tools, caps=("install",)):
+        si.grant(list(tools), list(caps), "t", home=self.home, env={})
+
+    def test_dry_run_never_calls_the_runner(self):
+        runner = FakeRunner()
+        plan = self.plan([si._cmd(["brew", "install", "rtk"])])
+        result = si.run_plan(plan, dry_run=True, ctx=self.ctx(runner=runner))
+        self.assertEqual(runner.calls, [])
+        self.assertTrue(result["dry_run"])
+        self.assertEqual(result["steps"][0]["status"], "planned")
+        self.assertEqual(result["missing"], ["consent: rtk install"])
+        self.assertFalse(result["runnable"])
+
+    def test_nothing_runs_without_consent_even_when_not_dry_run(self):
+        runner = FakeRunner()
+        result = si.run_plan(self.plan([si._cmd(["brew", "install", "rtk"])]), dry_run=False, ctx=self.ctx(runner=runner))
+        self.assertEqual(runner.calls, [])
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["steps"][0]["status"], "skipped")
+
+    def test_runs_with_consent_and_records_output(self):
+        self.grant("rtk")
+        runner = FakeRunner({("brew",): (0, "done\n", "warn\n")})
+        result = si.run_plan(self.plan([si._cmd(["brew", "install", "rtk"], timeout=77)]), dry_run=False,
+                             ctx=self.ctx(runner=runner))
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(runner.calls[0]["argv"], ["brew", "install", "rtk"])
+        self.assertEqual(runner.calls[0]["timeout"], 77)
+        self.assertEqual(result["steps"][0]["stdout"], "done\n")
+
+    def test_context_mode_needs_licence_acceptance_as_well_as_install_consent(self):
+        self.grant("context_mode")
+        runner = FakeRunner()
+        plan = self.plan([si._cmd(["npm", "install", "-g", "context-mode@latest"])],
+                         requires={"tools": {"context_mode": ["install"]}, "licenses": ["context-mode=Elastic-2.0"]},
+                         tool="context_mode")
+        result = si.run_plan(plan, dry_run=False, ctx=self.ctx(runner=runner))
+        self.assertEqual(runner.calls, [])
+        self.assertIn("licence: context-mode=Elastic-2.0", result["missing"])
+        si.accept_license("context-mode=Elastic-2.0", "t", home=self.home, env={})
+        result = si.run_plan(plan, dry_run=False, ctx=self.ctx(runner=runner))
+        self.assertTrue(result["ok"])
+        self.assertEqual(len(runner.calls), 1)
+
+    def test_alternatives_run_in_order_until_one_group_succeeds(self):
+        self.grant("rtk")
+        runner = FakeRunner({("brew", "upgrade"): (1, "", "not installed"), ("brew", "tap"): (0, "", ""),
+                             ("brew", "install"): (0, "", "")})
+        steps = [si._cmd(["brew", "upgrade", "rtk"], group="g", alt="upgrade"),
+                 si._cmd(["brew", "tap", "rtk-ai/rtk"], group="g", alt="tap"),
+                 si._cmd(["brew", "install", "rtk"], group="g", alt="tap")]
+        result = si.run_plan(self.plan(steps), dry_run=False, ctx=self.ctx(runner=runner))
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(runner.argvs, [["brew", "upgrade", "rtk"], ["brew", "tap", "rtk-ai/rtk"], ["brew", "install", "rtk"]])
+
+    def test_first_successful_alternative_skips_the_rest(self):
+        self.grant("rtk")
+        runner = FakeRunner()
+        steps = [si._cmd(["a"], group="g", alt="1"), si._cmd(["b"], group="g", alt="2")]
+        result = si.run_plan(self.plan(steps), dry_run=False, ctx=self.ctx(runner=runner))
+        self.assertEqual(runner.argvs, [["a"]])
+        self.assertEqual([s["status"] for s in result["steps"]], ["ok", "skipped"])
+
+    def test_all_alternatives_failing_fails_the_plan_and_stops(self):
+        self.grant("rtk")
+        runner = FakeRunner(default=(1, "", "boom"))
+        steps = [si._cmd(["a"], group="g", alt="1"), si._cmd(["b"], group="g", alt="2"), si._cmd(["after"])]
+        result = si.run_plan(self.plan(steps), dry_run=False, ctx=self.ctx(runner=runner))
+        self.assertFalse(result["ok"])
+        self.assertEqual(runner.argvs, [["a"], ["b"]])
+        self.assertEqual(result["steps"][-1]["status"], "skipped")
+
+    def test_timeout_and_network_hints(self):
+        self.grant("rtk")
+        runner = FakeRunner({("cargo",): (124, "", "timed out after 5s")})
+        result = si.run_plan(self.plan([si._cmd(["cargo", "install", "x"])]), dry_run=False, ctx=self.ctx(runner=runner))
+        self.assertIn("timed out", result["steps"][0]["hint"])
+        runner = FakeRunner({("cargo",): (101, "", "fatal: unable to access 'https://github.com/rtk-ai/rtk/': CONNECT tunnel failed, response 403")})
+        result = si.run_plan(self.plan([si._cmd(["cargo", "install", "x"])]), dry_run=False, ctx=self.ctx(runner=runner))
+        self.assertIn("blocked", result["steps"][0]["hint"])
+        runner = FakeRunner({("npm",): (243, "", "npm error code EACCES")})
+        result = si.run_plan(self.plan([si._cmd(["npm", "i", "-g", "x"])]), dry_run=False, ctx=self.ctx(runner=runner))
+        self.assertIn("prefix", result["steps"][0]["hint"])
+
+    def test_leanctx_setup_style_verbs_are_refused_even_with_consent(self):
+        self.grant("rtk", "leanctx", caps=("install", "wire"))
+        for argv in (["lean-ctx", "init", "--agent", "claude"], ["lean-ctx", "setup"], ["lean-ctx", "wrap", "claude"],
+                     ["/x/lean-ctx", "onboard"], ["lean-ctx", "doctor", "--fix"]):
+            runner = FakeRunner()
+            result = si.run_plan(self.plan([si._cmd(argv)]), dry_run=False, ctx=self.ctx(runner=runner))
+            self.assertEqual(runner.calls, [], argv)
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["steps"][0]["status"], "refused")
+        for argv in (["lean-ctx", "--version"], ["lean-ctx", "config", "set", "excluded_commands", "rtk"]):
+            self.assertTrue(si.run_plan(self.plan([si._cmd(argv)]), dry_run=True, ctx=self.ctx())["ok"])
+
+    def test_pipe_to_shell_programs_are_refused(self):
+        self.grant("rtk")
+        for argv in (["curl", "-fsSL", "https://x/install.sh"], ["sh", "-c", "echo hi"], ["/bin/bash", "x.sh"]):
+            runner = FakeRunner()
+            result = si.run_plan(self.plan([si._cmd(argv)]), dry_run=False, ctx=self.ctx(runner=runner))
+            self.assertEqual(runner.calls, [])
+            self.assertEqual(result["steps"][0]["status"], "refused")
+
+    def test_blocked_plans_do_not_run(self):
+        runner = FakeRunner()
+        plan = self.plan([si._cmd(["x"])], blocked="needs cargo")
+        result = si.run_plan(plan, dry_run=False, ctx=self.ctx(runner=runner))
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["blocked"], "needs cargo")
+        self.assertEqual(runner.calls, [])
+
+    def test_path_prepend_and_cwd_reach_the_runner(self):
+        self.grant("rtk")
+        runner = FakeRunner()
+        step = si._cmd(["npm", "i"], path_prepend=["/opt/n/bin"], cwd="/work")
+        si.run_plan(self.plan([step]), dry_run=False, ctx=self.ctx(runner=runner))
+        self.assertTrue(runner.calls[0]["env"]["PATH"].startswith("/opt/n/bin" + os.pathsep))
+        self.assertEqual(runner.calls[0]["cwd"], "/work")
+
+    def test_real_subprocess_runner_executes_a_fake_binary(self):
+        self.grant("rtk")
+        self.exe("faketool", 'echo "hello $1"')
+        plan = self.plan([si._cmd(["faketool", "world"])])
+        result = si.run_plan(plan, dry_run=False, ctx=self.ctx())
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["steps"][0]["stdout"].strip(), "hello world")
+
+    def test_real_runner_timeout_path(self):
+        self.grant("rtk")
+        import shutil
+        self.exe("slowtool", "exec %s 30" % shutil.which("sleep"))
+        result = si.run_plan(self.plan([si._cmd(["slowtool"], timeout=1)]), dry_run=False, ctx=self.ctx())
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["steps"][0]["rc"], 124)
+
+
+class NodeProvisionTests(Base):
+    TOP = "node-v24.16.1-linux-x64"
+    FILES = {"bin/node": ("#!/bin/sh\necho v24.16.1\n", 0o755), "bin/npm": ("#!/bin/sh\nexit 0\n", 0o755),
+             "lib/node_modules/npm/package.json": ("{}", 0o644)}
+
+    def release(self):
+        return {"version": "v24.16.1", "filename": self.TOP + ".tar.gz",
+                "url": "https://nodejs.org/dist/v24.16.1/%s.tar.gz" % self.TOP,
+                "sums_url": "https://nodejs.org/dist/v24.16.1/SHASUMS256.txt"}
+
+    def fetcher(self, tarball, sha=None, log=None):
+        sha = sha or hashlib.sha256(tarball).hexdigest()
+        release = self.release()
+        table = {release["url"]: tarball,
+                 release["sums_url"]: ("%s  %s.tar.gz\n%s  other.tar.xz\n" % (sha, self.TOP, "0" * 64)).encode()}
+
+        def fetch(url, timeout=60):
+            if log is not None:
+                log.append(url)
+            return table[url]
+        return fetch
+
+    def test_downloads_verifies_and_extracts(self):
+        dest = self.home / "node/v24.16.1"
+        ctx = self.ctx(fetch=self.fetcher(make_tarball(self.TOP, self.FILES)))
+        result = si.provision_node({"release": self.release(), "dest": str(dest)}, ctx)
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(os.access(str(dest / "bin/node"), os.X_OK))
+        self.assertTrue((dest / "lib/node_modules/npm/package.json").is_file())
+        self.assertEqual([p for p in os.listdir(dest.parent)], ["v24.16.1"])
+
+    def test_checksum_mismatch_extracts_nothing(self):
+        dest = self.home / "node/v24.16.1"
+        ctx = self.ctx(fetch=self.fetcher(make_tarball(self.TOP, self.FILES), sha="f" * 64))
+        result = si.provision_node({"release": self.release(), "dest": str(dest)}, ctx)
+        self.assertFalse(result["ok"])
+        self.assertIn("SHA256", result["message"])
+        self.assertFalse(dest.exists())
+        self.assertEqual(os.listdir(dest.parent) if dest.parent.exists() else [], [])
+
+    def test_unsafe_tar_member_is_rejected(self):
+        dest = self.home / "node/v24.16.1"
+        bad = make_tarball(self.TOP, self.FILES, extra={"../escape.txt": "x"})
+        ctx = self.ctx(fetch=self.fetcher(bad))
+        result = si.provision_node({"release": self.release(), "dest": str(dest)}, ctx)
+        self.assertFalse(result["ok"])
+        self.assertFalse(dest.exists())
+        self.assertFalse((self.home / "node/escape.txt").exists())
+
+    def test_already_provisioned_is_a_no_op(self):
+        dest = self.home / "node/v24.16.1"
+        (dest / "bin").mkdir(parents=True)
+        (dest / "bin/node").write_text("x")
+        log = []
+        ctx = self.ctx(fetch=self.fetcher(b"", log=log))
+        result = si.provision_node({"release": self.release(), "dest": str(dest)}, ctx)
+        self.assertTrue(result["ok"])
+        self.assertEqual(log, [])
+
+    def test_choose_release_filters_lts_minimum_and_platform(self):
+        index = [{"version": "v26.1.0", "lts": False, "files": ["linux-x64"]},
+                 {"version": "v26.0.0", "lts": "Next", "files": ["linux-x64", "osx-arm64-tar"]},
+                 {"version": "v24.16.1", "lts": "Krypton", "files": ["linux-x64", "osx-arm64-tar"]},
+                 {"version": "v24.15.0", "lts": "Krypton", "files": ["linux-x64", "linux-arm64"]},
+                 {"version": "v22.20.0", "lts": "Jod", "files": ["linux-x64"]}]
+        linux = si.choose_node_release(index, "linux", "x86_64")
+        self.assertEqual(linux["version"], "v24.16.1")
+        self.assertEqual(linux["filename"], "node-v24.16.1-linux-x64.tar.gz")
+        self.assertEqual(linux["sums_url"], "https://nodejs.org/dist/v24.16.1/SHASUMS256.txt")
+        self.assertEqual(si.choose_node_release(index, "linux", "aarch64")["version"], "v24.15.0")
+        self.assertEqual(si.choose_node_release(index, "darwin", "arm64")["filename"], "node-v24.16.1-darwin-arm64.tar.gz")
+        with self.assertRaises(si.StackInstallError):
+            si.choose_node_release(index, "darwin", "x86_64")
+
+    def test_wrapper_execs_provisioned_node_on_the_bundle(self):
+        entry = self.home / "pkg/cli.bundle.mjs"
+        entry.parent.mkdir(parents=True)
+        entry.write_text("")
+        node = self.bin / "fakenode"
+        node.write_text('#!/bin/sh\necho "NODE $@"\n')
+        node.chmod(0o755)
+        wrapper = self.home / ".local/share/optimax/bin/context-mode"
+        result = si.write_wrapper({"wrapper": str(wrapper), "node": str(node), "entry": str(entry)}, self.ctx())
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(os.access(str(wrapper), os.X_OK))
+        import subprocess
+        out = subprocess.run([str(wrapper), "--version", "a b"], capture_output=True, text=True).stdout.strip()
+        self.assertEqual(out, "NODE %s --version a b" % entry)
+        self.assertIn("optimax-wrapper entry=%s" % entry, wrapper.read_text())
+
+    def make_package(self, bin_field, files):
+        pkg = self.home / "pkg2"
+        pkg.mkdir(parents=True)
+        manifest = {"name": "context-mode", "version": "2.2.4"}
+        if bin_field is not None:
+            manifest["bin"] = bin_field
+        (pkg / "package.json").write_text(json.dumps(manifest))
+        for name in files:
+            (pkg / name).write_text("")
+        return pkg
+
+    def wrap(self, pkg):
+        node = self.bin / "fakenode"
+        node.write_text('#!/bin/sh\necho "NODE $@"\n')
+        node.chmod(0o755)
+        wrapper = self.home / ".local/share/optimax/bin/context-mode"
+        result = si.write_wrapper({"wrapper": str(wrapper), "node": str(node), "entry": str(pkg / "cli.bundle.mjs"),
+                                   "package_dir": str(pkg)}, self.ctx())
+        return result, wrapper
+
+    def test_wrapper_follows_the_package_bin_field(self):
+        for bin_field, files, expected in (({"context-mode": "cli.mjs"}, ["cli.mjs"], "cli.mjs"),
+                                           ("./start.mjs", ["start.mjs", "cli.mjs"], "start.mjs"),
+                                           ({"other": "x.mjs", "context-mode": "bin/cm.mjs"}, ["cli.mjs"], None)):
+            with self.subTest(bin=bin_field):
+                import shutil
+                shutil.rmtree(str(self.home / "pkg2"), ignore_errors=True)
+                pkg = self.make_package(bin_field, files)
+                if expected is None:
+                    (pkg / "bin").mkdir()
+                    (pkg / "bin" / "cm.mjs").write_text("")
+                    expected = "bin/cm.mjs"
+                result, wrapper = self.wrap(pkg)
+                self.assertTrue(result["ok"], result)
+                self.assertIn("optimax-wrapper entry=%s" % (pkg / expected), wrapper.read_text())
+
+    def test_wrapper_falls_back_to_cli_mjs_then_bundle(self):
+        import shutil
+        for files, expected in ((["cli.mjs"], "cli.mjs"), (["cli.bundle.mjs"], "cli.bundle.mjs")):
+            shutil.rmtree(str(self.home / "pkg2"), ignore_errors=True)
+            pkg = self.make_package(None, files)
+            result, wrapper = self.wrap(pkg)
+            self.assertTrue(result["ok"], result)
+            self.assertIn("entry=%s" % (pkg / expected), wrapper.read_text())
+        shutil.rmtree(str(self.home / "pkg2"), ignore_errors=True)
+        pkg = self.make_package(None, [])
+        self.assertFalse(self.wrap(pkg)[0]["ok"])
+
+    def test_wrapper_refuses_when_bundle_missing(self):
+        result = si.write_wrapper({"wrapper": str(self.home / "w"), "node": "/n", "entry": str(self.home / "missing.mjs")}, self.ctx())
+        self.assertFalse(result["ok"])
+        self.assertIn("missing.mjs", result["message"])
+        self.assertFalse((self.home / "w").exists())
+
+
+class VerifyToolTests(Base):
+    def test_records_version_and_path(self):
+        exe = self.exe("graphify", 'echo "graphify 0.9.123"')
+        self.exe("graphify-mcp")
+        result = si.verify_tool({"tool": "graphify", "also": ["graphify-mcp"]}, self.ctx())
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["version"], "0.9.123")
+        self.assertEqual(result["path"], str(exe))
+
+    def test_missing_companion_executable_fails(self):
+        self.exe("graphify", 'echo "graphify 0.9.123"')
+        result = si.verify_tool({"tool": "graphify", "also": ["graphify-mcp"]}, self.ctx())
+        self.assertFalse(result["ok"])
+        self.assertIn("graphify-mcp", result["message"])
+
+    def test_rtk_must_be_rtk_ai(self):
+        self.exe("rtk", 'if [ "$1" = gain ]; then exit 2; fi; echo "rtk 0.4.2"')
+        result = si.verify_tool({"tool": "rtk"}, self.ctx())
+        self.assertFalse(result["ok"])
+        self.assertIn("rtk-ai", result["message"])
+        self.exe("rtk", 'echo "rtk 1.3.0"')
+        self.assertEqual(si.verify_tool({"tool": "rtk"}, self.ctx())["version"], "1.3.0")
+
+    def test_found_in_user_bin_dir_off_path(self):
+        cargo_bin = self.home / ".cargo/bin"
+        self.exe("lean-ctx", 'echo "lean-ctx 3.12.9"', directory=cargo_bin)
+        result = si.verify_tool({"tool": "leanctx"}, self.ctx())
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["version"], "3.12.9")
+
+    def test_explicit_command_for_context_mode_wrapper(self):
+        pkg = self.home / "node/lib/node_modules/context-mode"
+        pkg.mkdir(parents=True)
+        (pkg / "package.json").write_text(json.dumps({"name": "context-mode", "version": "2.2.4"}))
+        (pkg / "cli.bundle.mjs").write_text("")
+        wrapper = self.home / "bin/context-mode"
+        wrapper.parent.mkdir()
+        wrapper.write_text("#!/bin/sh\n# optimax-wrapper entry=%s\nexit 0\n" % (pkg / "cli.bundle.mjs"))
+        wrapper.chmod(0o755)
+        result = si.verify_tool({"tool": "context_mode", "command": str(wrapper)}, self.ctx())
+        self.assertEqual(result["version"], "2.2.4")
+
+    def test_run_plan_surfaces_version_and_record_install_persists_it(self):
+        self.exe("rtk", 'echo "rtk 1.3.0"')
+        si.grant(["rtk"], ["install"], "t", home=self.home, env={})
+        plan = si.Plan(tool="rtk", action="install", capability="install", requires={"tools": {"rtk": ["install"]}},
+                       steps=[si._verify("rtk")], resolved={"tag": "v1.3.0"})
+        result = si.run_plan(plan, dry_run=False, ctx=self.ctx())
+        self.assertEqual(result["version"], "1.3.0")
+        si.record_install(result, self.ctx())
+        data = json.loads((self.home / ".optimax/stack/installs.json").read_text())
+        self.assertEqual(data["tools"]["rtk"]["version"], "1.3.0")
+        self.assertEqual(data["tools"]["rtk"]["resolved"], {"tag": "v1.3.0"})
+        self.assertEqual(stat.S_IMODE((self.home / ".optimax/stack/installs.json").stat().st_mode), 0o600)
+
+
+class PostInstallTests(Base):
+    def argvs(self, plan):
+        return [s.argv for s in plan.steps if s.kind == "command"]
+
+    def test_graphify_agentmemory_commands_per_platform(self):
+        self.exe("graphify"); self.exe("agentmemory")
+        g = si.post_install_plan("graphify", ("claude", "codex"), self.ctx())
+        self.assertEqual(self.argvs(g), [[str(self.bin / "graphify"), "install"],
+                                         [str(self.bin / "graphify"), "install", "--platform", "codex"]])
+        self.assertEqual(g.requires["tools"], {"graphify": ["wire"]})
+        a = si.post_install_plan("agentmemory", ("claude", "codex"), self.ctx())
+        self.assertEqual(self.argvs(a), [[str(self.bin / "agentmemory"), "connect", "claude-code"],
+                                         [str(self.bin / "agentmemory"), "connect", "codex", "--with-hooks"]])
+        only_claude = si.post_install_plan("agentmemory", ("claude",), self.ctx())
+        self.assertEqual(len(self.argvs(only_claude)), 1)
+
+    def test_rtk_init_is_optional_and_leanctx_context_mode_have_none(self):
+        self.assertEqual(self.argvs(si.post_install_plan("rtk", ("claude", "codex"), self.ctx())), [])
+        plan = si.post_install_plan("rtk", ("claude", "codex"), self.ctx(), rtk_init=True)
+        # `rtk init -g --codex` also writes RTK.md and an AGENTS.md reference: Optimax never runs it
+        self.assertEqual([a[1:] for a in self.argvs(plan)], [["init", "-g", "--auto-patch"]])
+        self.assertTrue(any("AGENTS.md" in n for n in plan.notes))
+        self.assertEqual(self.argvs(si.post_install_plan("leanctx", ("claude", "codex"), self.ctx())), [])
+
+    def test_context_mode_codex_setup_command_only_for_codex(self):
+        self.exe("context-mode")
+        both = si.post_install_plan("context_mode", ("claude", "codex"), self.ctx(commands={"context_mode": str(self.bin / "context-mode")}))
+        self.assertEqual([a[1:] for a in self.argvs(both)], [["setup", "--agents", "codex", "--yes", "--no-input"]])
+        self.assertEqual(both.requires["tools"], {"context_mode": ["wire"]})
+        self.assertEqual(self.argvs(si.post_install_plan("context_mode", ("claude",), self.ctx())), [])
+
+    def test_rtk_init_codex_is_refused_even_when_planned_by_hand(self):
+        plan = si.Plan(tool="rtk", action="wire", capability="wire", requires={})
+        plan.steps.append(si.Step(kind="command", argv=["rtk", "init", "-g", "--codex"]))
+        runner = FakeRunner()
+        result = si.run_plan(plan, dry_run=False, ctx=self.ctx(runner=runner))
+        self.assertFalse(result["ok"])
+        self.assertEqual(runner.calls, [])
+        self.assertIn("AGENTS.md", json.dumps(result["steps"]))
+
+    def test_wire_consent_gates_execution(self):
+        self.exe("graphify")
+        plan = si.post_install_plan("graphify", ("claude",), self.ctx())
+        runner = FakeRunner()
+        self.assertFalse(si.run_plan(plan, dry_run=False, ctx=self.ctx(runner=runner))["runnable"])
+        self.assertEqual(runner.calls, [])
+        si.grant(["graphify"], ["install"], "t", home=self.home, env={})  # install consent is not wire consent
+        self.assertEqual(si.run_plan(plan, dry_run=False, ctx=self.ctx(runner=runner))["ok"], False)
+        si.grant(["graphify"], ["wire"], "t", home=self.home, env={})
+        self.assertTrue(si.run_plan(plan, dry_run=False, ctx=self.ctx(runner=runner))["ok"])
+        self.assertEqual(len(runner.calls), 1)
+
+
+class ServiceTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.prefix = Path(self.tmp.name) / "opt/homebrew"
+        cellar = self.prefix / "Cellar/node/22.1.0/bin"
+        cellar.mkdir(parents=True)
+        self.exe("node", "exit 0", directory=cellar)
+        (self.prefix / "bin").mkdir()
+        (self.prefix / "bin/node").symlink_to(cellar / "node")
+        self.cellar_bin = cellar
+        lib = self.prefix / "lib/node_modules/@agentmemory/agentmemory/dist"
+        lib.mkdir(parents=True)
+        (lib / "cli.mjs").write_text("#!/usr/bin/env node\n")
+        (lib / "cli.mjs").chmod(0o755)
+        (self.prefix / "bin/agentmemory").symlink_to(lib / "cli.mjs")
+        self.env = {"PATH": os.pathsep.join([str(cellar), str(self.prefix / "bin"), str(self.bin)])}
+
+    def steps(self, plan, action=None):
+        return [s for s in plan.steps if (action is None or s.action == action)]
+
+    def test_launchd_plist_uses_stable_non_cellar_node(self):
+        plan = si.plan_service(self.ctx(platform="darwin", uid=501))
+        self.assertIsNone(plan.blocked, plan.blocked)
+        self.assertEqual(plan.requires["opt_ins"], ["service"])
+        write = self.steps(plan, "write_file")[0]
+        self.assertEqual(write.params["path"], str(self.home / "Library/LaunchAgents/com.agentmemory.server.plist"))
+        self.assertNotIn("Cellar", write.params["content"])
+        data = plistlib.loads(write.params["content"].encode())
+        self.assertEqual(data["Label"], "com.agentmemory.server")
+        self.assertEqual(data["ProgramArguments"][0], str(self.prefix / "bin/node"))
+        self.assertTrue(data["ProgramArguments"][1].endswith("agentmemory/dist/cli.mjs"))
+        self.assertTrue(data["RunAtLoad"] and data["KeepAlive"])
+        self.assertEqual(data["StandardOutPath"], str(self.home / ".agentmemory/server.log"))
+        argvs = [s.argv for s in plan.steps if s.kind == "command"]
+        plist = write.params["path"]
+        self.assertIn(["launchctl", "bootstrap", "gui/501", plist], argvs)
+        self.assertIn(["launchctl", "load", "-w", plist], argvs)
+        self.assertIn(["launchctl", "kickstart", "-k", "gui/501/com.agentmemory.server"], argvs)
+        self.assertEqual(plan.steps[-1].action, "wait_health")
+
+    def test_systemd_user_unit_when_available(self):
+        self.exe("systemctl")
+        runner = FakeRunner({("systemctl", "--user", "show-environment"): (0, "X=1", "")})
+        plan = si.plan_service(self.ctx(platform="linux", runner=runner))
+        write = self.steps(plan, "write_file")[0]
+        self.assertEqual(write.params["path"], str(self.home / ".config/systemd/user/agentmemory.service"))
+        self.assertIn("ExecStart=%s " % (self.prefix / "bin/node"), write.params["content"])
+        self.assertIn("Restart=on-failure", write.params["content"])
+        argvs = [s.argv for s in plan.steps if s.kind == "command"]
+        self.assertEqual(argvs, [["systemctl", "--user", "daemon-reload"],
+                                 ["systemctl", "--user", "enable", "--now", "agentmemory.service"]])
+
+    def test_nohup_fallback_with_pidfile_and_log(self):
+        runner = FakeRunner(default=(1, "", "no systemd"))
+        plan = si.plan_service(self.ctx(platform="linux", runner=runner))
+        spawn = self.steps(plan, "spawn_background")[0]
+        self.assertEqual(spawn.params["pidfile"], str(self.home / ".optimax/stack/agentmemory.pid"))
+        self.assertEqual(spawn.params["log"], str(self.home / ".agentmemory/server.log"))
+        self.assertEqual(spawn.params["argv"][0], str(self.prefix / "bin/node"))
+
+    def test_service_requires_opt_in_and_starts_with_health_check(self):
+        spawned = []
+        health = iter([(503, "{}"), (503, "{}"), (200, '{"status":"ok"}')])
+        sleeps = []
+        ctx = self.ctx(platform="linux", runner=FakeRunner(default=(1, "", "")),
+                       spawn=lambda argv, env, log, cwd=None: spawned.append((argv, log)) or 4242,
+                       opener=lambda url, timeout: next(health), sleep=sleeps.append)
+        plan = si.plan_service(ctx)
+        denied = si.run_plan(plan, dry_run=False, ctx=ctx)
+        self.assertFalse(denied["runnable"])
+        self.assertEqual(spawned, [])
+        si.opt_in(["service"], "t", home=self.home, env={})
+        result = si.run_plan(plan, dry_run=False, ctx=ctx)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(len(spawned), 1)
+        self.assertEqual((self.home / ".optimax/stack/agentmemory.pid").read_text().strip(), "4242")
+        self.assertEqual(len(sleeps), 2)
+
+    def test_running_pid_is_not_spawned_twice(self):
+        si.opt_in(["service"], "t", home=self.home, env={})
+        pidfile = self.home / ".optimax/stack/agentmemory.pid"
+        pidfile.parent.mkdir(parents=True, exist_ok=True)
+        pidfile.write_text("777\n")
+        spawned = []
+        ctx = self.ctx(platform="linux", runner=FakeRunner(default=(1, "", "")), pid_alive=lambda pid: True,
+                       spawn=lambda *a, **k: spawned.append(a) or 1, opener=lambda u, t: (200, "{}"))
+        result = si.run_plan(si.plan_service(ctx), dry_run=False, ctx=ctx)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(spawned, [])
+
+    def test_health_never_ok_fails_after_deadline(self):
+        si.opt_in(["service"], "t", home=self.home, env={})
+        now = [0.0]
+        ctx = self.ctx(platform="linux", runner=FakeRunner(default=(1, "", "")), spawn=lambda *a, **k: 5,
+                       opener=lambda u, t: (503, "{}"), sleep=lambda s: now.__setitem__(0, now[0] + s),
+                       clock=lambda: now[0])
+        result = si.run_plan(si.plan_service(ctx), dry_run=False, ctx=ctx)
+        self.assertFalse(result["ok"])
+        self.assertIn("health", result["steps"][-1]["message"])
+
+    def test_write_file_action_creates_unit_file(self):
+        si.opt_in(["service"], "t", home=self.home, env={})
+        self.exe("systemctl")
+        runner = FakeRunner({("systemctl", "--user", "show-environment"): (0, "", "")})
+        ctx = self.ctx(platform="linux", runner=runner, opener=lambda u, t: (200, "{}"))
+        result = si.run_plan(si.plan_service(ctx), dry_run=False, ctx=ctx)
+        self.assertTrue(result["ok"], result)
+        unit = self.home / ".config/systemd/user/agentmemory.service"
+        self.assertIn("[Service]", unit.read_text())
+        self.assertIn(["systemctl", "--user", "enable", "--now", "agentmemory.service"], runner.argvs)
+
+    def test_blocked_without_node_or_agentmemory(self):
+        ctx = self.ctx(env={"PATH": str(self.bin)})
+        self.assertIn("agentmemory", si.plan_service(ctx).blocked)
+
+
+class AgentmemoryEnvTests(Base):
+    BLOCK = ("# === optimax five-tool managed block ===\nAGENTMEMORY_INJECT_CONTEXT=true\n"
+             "AGENTMEMORY_AUTO_COMPRESS=false\nCONSOLIDATION_ENABLED=false\n"
+             "# === end optimax five-tool managed block ===\n")
+
+    def env_file(self):
+        return self.home / ".agentmemory/.env"
+
+    def write_env(self, text):
+        self.env_file().parent.mkdir(parents=True, exist_ok=True)
+        self.env_file().write_text(text)
+
+    def test_creates_block_private_file(self):
+        si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})
+        result = si.apply_agentmemory_env(self.ctx())
+        self.assertTrue(result["written"], result)
+        self.assertEqual(result["action"], "create")
+        self.assertEqual(self.env_file().read_text(), self.BLOCK)
+        self.assertEqual(stat.S_IMODE(self.env_file().stat().st_mode), 0o600)
+        self.assertNotIn("EXPORT_ROOT", self.env_file().read_text())
+
+    def test_wire_consent_required(self):
+        result = si.apply_agentmemory_env(self.ctx())
+        self.assertFalse(result["written"])
+        self.assertEqual(result["missing"], ["consent: agentmemory wire"])
+        self.assertFalse(self.env_file().exists())
+
+    def test_appends_preserving_user_lines_with_backup(self):
+        si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})
+        self.write_env("OPENAI_API_KEY=abc\nFOO=bar")
+        result = si.apply_agentmemory_env(self.ctx())
+        self.assertEqual(result["action"], "append")
+        text = self.env_file().read_text()
+        self.assertTrue(text.startswith("OPENAI_API_KEY=abc\nFOO=bar\n"))
+        self.assertTrue(text.endswith(self.BLOCK))
+        self.assertEqual((self.home / ".agentmemory/.env.bak").read_text(), "OPENAI_API_KEY=abc\nFOO=bar")
+
+    def test_idempotent_and_replaces_own_block_in_place(self):
+        si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})
+        self.write_env("A=1\n" + self.BLOCK.replace("AUTO_COMPRESS=false", "AUTO_COMPRESS=true") + "B=2\n")
+        result = si.apply_agentmemory_env(self.ctx())
+        self.assertEqual(result["action"], "replace")
+        self.assertEqual(self.env_file().read_text(), "A=1\n" + self.BLOCK + "B=2\n")
+        self.assertEqual(si.apply_agentmemory_env(self.ctx())["action"], "unchanged")
+
+    def test_existing_sb_block_is_never_touched_and_differences_reported(self):
+        si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})
+        for marker in ("SB", "graphify-am"):
+            text = ("X=1\n# === %s synergy_max managed block ===\nAGENTMEMORY_INJECT_CONTEXT=true\n"
+                    "AGENTMEMORY_AUTO_COMPRESS=true\nOBSIDIAN_AUTO_EXPORT=true\n# === end %s synergy_max managed block ===\n"
+                    % (marker, marker))
+            self.write_env(text)
+            result = si.apply_agentmemory_env(self.ctx())
+            self.assertFalse(result["written"])
+            self.assertEqual(result["action"], "skip-existing")
+            self.assertEqual(self.env_file().read_text(), text)
+            keys = {d["key"]: d for d in result["differing"]}
+            self.assertEqual(keys["AGENTMEMORY_AUTO_COMPRESS"], {"key": "AGENTMEMORY_AUTO_COMPRESS", "existing": "true", "desired": "false"})
+            self.assertEqual(keys["CONSOLIDATION_ENABLED"]["existing"], None)
+            self.assertNotIn("AGENTMEMORY_INJECT_CONTEXT", keys)
+
+    def test_user_values_outside_a_block_win_and_are_reported(self):
+        si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})
+        self.write_env("AGENTMEMORY_AUTO_COMPRESS=true\n")
+        result = si.apply_agentmemory_env(self.ctx())
+        text = self.env_file().read_text()
+        self.assertEqual(text.count("AGENTMEMORY_AUTO_COMPRESS"), 1)
+        self.assertEqual(result["kept_user_values"], ["AGENTMEMORY_AUTO_COMPRESS"])
+
+    def test_dry_run_plans_without_writing(self):
+        si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})
+        result = si.apply_agentmemory_env(self.ctx(), dry_run=True)
+        self.assertFalse(result["written"])
+        self.assertEqual(result["action"], "create")
+        self.assertFalse(self.env_file().exists())
+
+
+GITIGNORE_BLOCK = (
+    "# === agentmemory managed block ===\n# Most contents are gitignored, specific files committed\n"
+    ".agentmemory/*\n!.agentmemory/memory/\n!.agentmemory/memory/**\n!.agentmemory/snapshots/\n"
+    "!.agentmemory/snapshots/**\n!.agentmemory/profile.md\n# === end agentmemory managed block ===\n")
+
+
+class ProjectFilesTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.project = Path(self.tmp.name) / "project"
+        self.project.mkdir()
+
+    def optin(self):
+        si.opt_in(["project_files"], "t", home=self.home, env={})
+
+    def test_requires_project_files_opt_in(self):
+        result = si.apply_project_gitignore(self.project, self.ctx())
+        self.assertFalse(result["written"])
+        self.assertEqual(result["missing"], ["opt-in: project_files"])
+        self.assertFalse((self.project / ".gitignore").exists())
+
+    def test_creates_exact_block(self):
+        self.optin()
+        result = si.apply_project_gitignore(self.project, self.ctx())
+        self.assertTrue(result["written"], result)
+        self.assertEqual((self.project / ".gitignore").read_text(), GITIGNORE_BLOCK)
+
+    def test_appends_after_existing_content_and_is_idempotent(self):
+        self.optin()
+        (self.project / ".gitignore").write_text("node_modules/\n*.log")
+        si.apply_project_gitignore(self.project, self.ctx())
+        self.assertEqual((self.project / ".gitignore").read_text(), "node_modules/\n*.log\n\n" + GITIGNORE_BLOCK)
+        again = si.apply_project_gitignore(self.project, self.ctx())
+        self.assertEqual(again["action"], "unchanged")
+        self.assertFalse(again["written"])
+
+    def test_repairs_block_missing_recursive_negation(self):
+        self.optin()
+        old = GITIGNORE_BLOCK.replace("!.agentmemory/memory/**\n", "").replace("!.agentmemory/snapshots/**\n", "")
+        (self.project / ".gitignore").write_text("a\n" + old + "z\n")
+        result = si.apply_project_gitignore(self.project, self.ctx())
+        self.assertEqual(result["action"], "repair")
+        self.assertEqual((self.project / ".gitignore").read_text(), "a\n" + GITIGNORE_BLOCK + "z\n")
+
+    def test_refuses_symlink_and_non_regular_gitignore(self):
+        self.optin()
+        target = Path(self.tmp.name) / "elsewhere"
+        target.write_text("keep\n")
+        (self.project / ".gitignore").symlink_to(target)
+        result = si.apply_project_gitignore(self.project, self.ctx())
+        self.assertEqual(result["action"], "refused")
+        self.assertFalse(result["written"])
+        self.assertEqual(target.read_text(), "keep\n")
+        (self.project / ".gitignore").unlink()
+        (self.project / ".gitignore").mkdir()
+        self.assertEqual(si.apply_project_gitignore(self.project, self.ctx())["action"], "refused")
+
+    def test_dry_run_does_not_write(self):
+        self.optin()
+        result = si.apply_project_gitignore(self.project, self.ctx(), dry_run=True)
+        self.assertEqual(result["action"], "create")
+        self.assertFalse((self.project / ".gitignore").exists())
+
+    def test_graphify_index_plan_is_code_only_and_discloses_llm_use(self):
+        self.exe("graphify")
+        plan = si.plan_graphify_index(self.project, self.ctx())
+        self.assertEqual(plan.requires["opt_ins"], ["project_files"])
+        step = plan.steps[0]
+        self.assertEqual(step.argv, [str(self.bin / "graphify"), "update", ".", "--no-cluster"])
+        self.assertEqual(step.cwd, str(self.project))
+        self.assertTrue(any("LLM" in d for d in plan.disclosures))
+        runner = FakeRunner()
+        self.assertFalse(si.run_plan(plan, dry_run=False, ctx=self.ctx(runner=runner))["runnable"])
+        self.assertEqual(runner.calls, [])
+        self.optin()
+        self.assertTrue(si.run_plan(plan, dry_run=False, ctx=self.ctx(runner=runner))["ok"])
+        self.assertEqual(runner.calls[0]["cwd"], str(self.project))
+
+    def test_graphify_index_blocked_without_graphify(self):
+        self.assertIn("graphify", si.plan_graphify_index(self.project, self.ctx()).blocked)
+
+
+if __name__ == "__main__":
+    unittest.main()

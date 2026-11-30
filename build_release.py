@@ -23,6 +23,11 @@ FILES = (
     'scripts/instruction_audit.py', 'scripts/activation.py',
 )
 REVIEW_LADDER_FILES = ('SKILL.md', 'agents/openai.yaml', 'references/report-template.md')
+CONTEXT_STACK_FILES = (
+    'SKILL.md', 'agents/openai.yaml', 'references/routing.md',
+    'scripts/__init__.py', 'scripts/stack.py', 'scripts/stack_runtime.py', 'scripts/stack_toml.py',
+    'scripts/stack_hosts.py', 'scripts/stack_probe.py', 'scripts/stack_install.py',
+)
 # Never add a root `plugin.json` (the agent-plugins.org portable manifest). Codex prefers a root
 # plugin.json over `.codex-plugin/plugin.json` and then ignores both hooks/hooks.json and the hooks
 # field, so the SessionStart hook never loads (confirmed on Codex CLI 0.172.0).
@@ -96,20 +101,23 @@ def build(output):
     review_ladder = {'skills/review-ladder/' + name: read_safe(ROOT, 'skills/review-ladder/' + name)
                      for name in REVIEW_LADDER_FILES}
     _validate_skill_frontmatter(review_ladder['skills/review-ladder/SKILL.md'].decode('utf-8'), 'review-ladder')
+    context_stack = {'skills/context-stack/' + name: read_safe(ROOT, 'skills/context-stack/' + name)
+                     for name in CONTEXT_STACK_FILES}
+    _validate_skill_frontmatter(context_stack['skills/context-stack/SKILL.md'].decode('utf-8'), 'context-stack')
     license_data = read_safe(ROOT, 'LICENSE')
     manifests = {name: read_safe(ROOT, name) for name in MANIFESTS}
     root_files = {name: read_safe(ROOT, name) for name in ROOT_FILES}
     for data in manifests.values():
         if json.loads(data)['name'] != 'optimax':
             raise ValueError('invalid manifest name')
-    validate_entries({'LICENSE': license_data, **manifests, **root_files, **review_ladder,
+    validate_entries({'LICENSE': license_data, **manifests, **root_files, **review_ladder, **context_stack,
                       **{'skills/optimax/' + name: data for name, data in runtime.items()}})
     output.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix='.optimax-release-', dir=output))
     retain_recovery = False
     try:
         archives = {
-            'optimax-plugin.zip': {'LICENSE': license_data, **manifests, **root_files, **review_ladder, **{'skills/optimax/' + name: data for name, data in runtime.items()}},
+            'optimax-plugin.zip': {'LICENSE': license_data, **manifests, **root_files, **review_ladder, **context_stack, **{'skills/optimax/' + name: data for name, data in runtime.items()}},
         }
         for archive, entries in archives.items():
             with zipfile.ZipFile(staging / archive, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
