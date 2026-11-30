@@ -266,6 +266,34 @@ class ApplyTests(unittest.TestCase):
         self.assertIn('# user comment kept', text)
         self.assertIn('codex', report['restart_required'])
 
+    def test_codex_context_mode_wiring_written_by_its_own_setup_is_kept(self):
+        # `context-mode setup --agents codex` owns this entry (it also keeps hook trust hashes current);
+        # Optimax accepts it instead of re-rendering it, so the two never fight.
+        server = Path(self.tmp.name) / 'lib/node_modules/context-mode/server.mjs'
+        write(server, '// server\n')
+        node = executable(Path(self.tmp.name) / 'node')
+        vendor = ('[mcp_servers.context-mode]\nomit_tools_from = ["deferred"]\n'
+                  'default_tools_approval_mode = "approve"\ncommand = "{}"\nargs = ["{}", "--agent", "codex"]\n'
+                  ).format(node, server)
+        text = (self.fx.home / '.codex/config.toml').read_text()
+        text = text.replace('[mcp_servers.context-mode]\ncommand = "/opt/homebrew/lib/node_modules/context-mode/cli.bundle.mjs"\nargs = []\n', vendor)
+        write(self.fx.home / '.codex/config.toml', text)
+        self.apply()
+        servers = tomllib.loads((self.fx.home / '.codex/config.toml').read_text())['mcp_servers']
+        self.assertEqual(servers['context-mode']['command'], str(node))
+        self.assertEqual(servers['context-mode']['args'], [str(server), '--agent', 'codex'])
+        report = self.ts.doctor(env=self.fx.env, home=self.fx.home, probe=lambda *a, **k: None)
+        self.assertNotIn('codex_mcp_drift', {c['code'] for c in report['checks']}, report)
+
+    def test_stale_context_mode_cache_heal_hook_is_removed_on_claude(self):
+        path = self.fx.home / '.claude/settings.json'
+        data = json.loads(path.read_text())
+        data['hooks']['SessionStart'] = [{'hooks': [{'type': 'command',
+                                                     'command': '"/h/.claude/hooks/context-mode-cache-heal.mjs"'}]}]
+        path.write_text(json.dumps(data))
+        self.apply()
+        self.assertNotIn('context-mode-cache-heal', path.read_text())
+
     def test_codex_hooks_drop_lean_ctx_bash_deniers_and_ask_for_retrust(self):
         report = self.apply()
         hooks = json.loads((self.fx.home / '.codex/hooks.json').read_text())

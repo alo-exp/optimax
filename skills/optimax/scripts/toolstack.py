@@ -104,6 +104,8 @@ COORDINATION = {
 # never runs.
 CLAUDE_FORBIDDEN_HOOKS = (
     re.compile(r"\blean-?ctx\b.*\bhook\s+(rewrite|observe)\b"),
+    # Context Mode 1.x plugin-cache healer; 2.x flags it as obsolete and Optimax runs CM as MCP only.
+    re.compile(r"context-mode-cache-heal\.mjs"),
 )
 CODEX_FORBIDDEN_HOOKS = (
     re.compile(r"\blean-?ctx\b.*\bhook\s+(codex-pretooluse|codex-session-start|observe|rewrite)\b"),
@@ -660,6 +662,30 @@ def _merged_entry(rendered: Dict[str, Any], *previous: Any, keep_options: bool =
     return result
 
 
+def vendor_owned(name: str, entry: Any, host: str) -> bool:
+    """True for a Context Mode entry written by `context-mode setup` itself (node + its server.mjs).
+
+    Context Mode 2.x treats every other form as stale, and its setup keeps Codex hook trust
+    hashes current, so Optimax accepts its own wiring rather than fighting it.
+    """
+    if name != "context-mode" or not isinstance(entry, dict):
+        return False
+    args = entry.get("args")
+    if not isinstance(args, list) or len(args) != 3 or args[1:] != ["--agent", HOST_AGENT[host]]:
+        return False
+    server = str(args[0]).replace("\\", "/")
+    return (server.endswith("/context-mode/server.mjs") and os.path.isfile(args[0])
+            and _runnable(str(entry.get("command", ""))))
+
+
+def _entry_matches(name: str, entry: Any, rendered: Mapping[str, Any], host: str) -> bool:
+    if vendor_owned(name, entry, host):
+        return True
+    return isinstance(entry, dict) and entry.get("command") == rendered["command"] and \
+        entry.get("args") == rendered["args"] and all(
+            (entry.get("env") or {}).get(k) == v for k, v in rendered.get("env", {}).items())
+
+
 def _alias_names(tool_mcp: str) -> Tuple[str, ...]:
     for tool, spec in TOOLS.items():
         if spec["mcp"] == tool_mcp:
@@ -677,6 +703,8 @@ def reconcile_claude_json(text: Optional[str], data: Any, manifest, paths):
     for name, rendered in mcp_server_entries(manifest, "claude").items():
         previous = [servers.pop(alias) for alias in _alias_names(name) if alias in servers]
         notes.extend("removed duplicate Claude MCP key for {}".format(name) for _ in previous)
+        if vendor_owned(name, servers.get(name), "claude"):
+            continue
         entry = _merged_entry(rendered, servers.get(name), *previous, keep_options=True)
         if servers.get(name) != entry:
             servers[name] = entry
@@ -701,6 +729,8 @@ def reconcile_codex_config(text: Optional[str], parsed: Dict[str, Any], manifest
                 new = toml_drop_tables(new, ("mcp_servers", alias))
                 notes.append("removed duplicate Codex MCP table mcp_servers.{}".format(alias))
         current = servers.get(name) if isinstance(servers.get(name), dict) else {}
+        if vendor_owned(name, current, "codex"):
+            continue
         entry = _merged_entry(rendered, current, *previous)
         extras = {k: v for k, v in current.items() if k not in ("command", "args", "env") and not isinstance(v, dict)}
         for alias_entry in previous:
@@ -1068,10 +1098,7 @@ def doctor(env=None, home=None, probe: Optional[Callable] = None, health: bool =
                 for alias in _alias_names(name):
                     if alias in servers:
                         _check(checks, "claude_duplicate_mcp", "fail", "{} and {} both registered".format(alias, name))
-                entry = servers.get(name)
-                if not isinstance(entry, dict) or entry.get("command") != rendered["command"] or \
-                        entry.get("args") != rendered["args"] or any(
-                            (entry.get("env") or {}).get(k) != v for k, v in rendered.get("env", {}).items()):
+                if not _entry_matches(name, servers.get(name), rendered, "claude"):
                     _check(checks, "claude_mcp_drift", "fail", "mcpServers.{} differs from the manifest".format(name))
     except Refused as error:
         _check(checks, "claude_json_unreadable", "fail", str(error))
@@ -1083,10 +1110,7 @@ def doctor(env=None, home=None, probe: Optional[Callable] = None, health: bool =
                 for alias in _alias_names(name):
                     if alias in servers:
                         _check(checks, "codex_duplicate_mcp", "fail", "mcp_servers.{} duplicates {}".format(alias, name))
-                entry = servers.get(name)
-                if not isinstance(entry, dict) or entry.get("command") != rendered["command"] or \
-                        entry.get("args") != rendered["args"] or any(
-                            (entry.get("env") or {}).get(k) != v for k, v in rendered.get("env", {}).items()):
+                if not _entry_matches(name, servers.get(name), rendered, "codex"):
                     _check(checks, "codex_mcp_drift", "fail", "mcp_servers.{} differs from the manifest".format(name))
     except Refused as error:
         _check(checks, "codex_config_unreadable", "fail", str(error))

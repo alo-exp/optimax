@@ -56,7 +56,8 @@ the remaining hooks once with `/hooks`.
 | Context Mode or lean-ctx Claude plugins enabled | Disabled. Context Mode runs as an MCP server only; its plugin hooks would double-own Bash and reads. |
 | lean-ctx Codex hooks (`codex-pretooluse`, `codex-session-start`, `observe`) | Removed; they deny native Bash, so RTK never runs. |
 | Duplicate MCP keys (`lean-ctx`, `lean-ctx-standalone`, `user-context-mode`, ...) | Removed; their env and host options carry over to the canonical key. |
-| MCP entries that drift from the manifest | Re-rendered; host options such as `default_tools_approval_mode` are kept. |
+| MCP entries that drift from the manifest | Re-rendered; host options such as `default_tools_approval_mode` are kept. A Context Mode entry written by `context-mode setup` itself (`node …/context-mode/server.mjs --agent <agent>`) is accepted as is: Context Mode 2.x calls every other form stale, and on Codex its setup also keeps the hook trust hashes current. |
+| Context Mode 1.x `context-mode-cache-heal.mjs` SessionStart hook on Claude | Removed (obsolete; Context Mode runs as MCP only). |
 | LeanCTX tools that overlap other owners | Added to `disabled_tools` and `LEAN_CTX_DISABLED_TOOLS`. |
 | LeanCTX wrapping RTK output | `rtk` added to `excluded_commands`. |
 | LeanCTX re-rendering its hooks on start and update | `setup.manage_hooks = false`. |
