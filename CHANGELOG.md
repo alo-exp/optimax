@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.1
+
+- Plugin manifests, LICENSE, README and website now credit Ālo Labs as author and copyright holder, with no personal name. Both plugin manifests are 0.6.1.
+- README rewritten to match the new site.
+- No runtime or behavior change.
+
 ## 0.6.0
 
 - Ledger git sync is now enabled per project, never per person: it runs only in repositories that commit a team.json setting asking for it. `PROJECTROOT/.optimax/team.json` may contain `"sync": "on"` (for example `{"schema":1,"sync":"on"}`, with `"suggest"` optional). It enables `performance.py sync [--push]` and `reconcile` only when the file is committed in git `HEAD` (`git ls-tree HEAD -- .optimax/team.json` lists a regular file) and its blob equals the working file byte for byte. Neither the file nor `.optimax` may be a symbolic link, and `PROJECTROOT` must be the git toplevel. An uncommitted, staged-only or locally modified file is refused (`team_not_committed`, `team_modified`, `team_symlink`, `team_unverified`). `"sync": "off"` is an explicit project-level off, equivalent to absent (`team_sync_off`). The schema is strict: `schema` 1 plus at least one of `suggest` and `sync`, each `"on"` or `"off"`, and no other key; anything else has no effect (`corrupt_team`).
