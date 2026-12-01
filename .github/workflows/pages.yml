@@ -6,13 +6,20 @@ on:
     paths:
       - 'site/**'
       - '.github/workflows/pages.yml'
+  # Pull requests run the build job only; deploy stays gated to main below.
+  pull_request:
+    paths:
+      - 'site/**'
+      - '.github/workflows/pages.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# Production runs are serialized. Each pull request gets its own group so it
+# never queues behind, or holds up, a deployment.
 concurrency:
-  group: github-pages
+  group: ${{ github.event_name == 'pull_request' && format('pages-pr-{0}', github.event.number) || 'github-pages' }}
   cancel-in-progress: false
 
 jobs:
@@ -38,6 +45,9 @@ jobs:
           cache-dependency-path: site/package-lock.json
       - name: Read Pages configuration
         id: pages
+        # A pull request may lack Pages access. The build then falls back to
+        # the default project URL because SITE_URL is empty.
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
         uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
       - name: Install locked dependencies
         run: npm ci

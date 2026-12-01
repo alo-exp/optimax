@@ -1,33 +1,41 @@
-import {mkdtemp,rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {execFileSync,spawnSync} from 'node:child_process';
-import {prepareBuildFixture} from './fixture.mjs';
-import {builtBasePath} from '../scripts/preview.mjs';
+// Browser acceptance runner. Serves the built site the way Pages would, both
+// under the /optimax/ project path and at a domain root, then runs Playwright.
+// `site/dist` is tested as built (never rebuilt), so the artifact that the
+// workflow uploads is the one that was checked. `--serve` only previews dist.
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { build } from '../build.js';
+import { serve } from './server.mjs';
 
-// Run the publication candidate first, then exercise distinct alternate bases
-// in isolated fixtures without modifying the candidate.
-const site=fileURLToPath(new URL('../',import.meta.url));
-const candidate=join(site,'dist');
-const candidateBase=builtBasePath(candidate);
-function runBrowser(root){
- const result=spawnSync(process.execPath,[join(site,'node_modules/@playwright/test/cli.js'),'test'],{cwd:site,env:{...process.env,PREVIEW_ROOT:root},stdio:'inherit'});
- if(result.error)throw result.error;
- return result.status===0?0:result.status||1;
-}
-console.log(`Rendered deployment acceptance: publication candidate ${candidateBase}`);
-process.exitCode=runBrowser(candidate);
-if(process.exitCode===0){
- const workspace=await mkdtemp(join(tmpdir(),'optimax-browser-'));
- try{
-  await prepareBuildFixture(site,workspace);
-  for(const SITE_URL of ['https://optimax.alolabs.dev/','https://alo-exp.github.io/optimax/']){
-   if(new URL(SITE_URL).pathname===candidateBase)continue;
-   console.log(`Rendered deployment acceptance: ${SITE_URL}`);
-   execFileSync(process.execPath,['build.js'],{cwd:workspace,env:{...process.env,SITE_URL},stdio:'inherit'});
-   process.exitCode=runBrowser(join(workspace,'dist'));
-   if(process.exitCode!==0)break;
-  }
- }finally{await rm(workspace,{recursive:true,force:true});}
+const siteDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const dist = path.join(siteDir, 'dist');
+const PROJECT_URL = 'https://alo-exp.github.io/optimax/';
+const ROOT_URL = 'https://optimax.alolabs.dev/';
+
+if (!existsSync(path.join(dist, 'index.html'))) await build({ siteUrl: process.env.SITE_URL, outDir: dist });
+const canonical = (await readFile(path.join(dist, 'index.html'), 'utf8')).match(/<link rel="canonical" href="([^"]+)"/)?.[1];
+if (!canonical) throw new Error('dist/index.html has no canonical URL; run `npm run build` first');
+const distBase = new URL(canonical).pathname;
+
+if (process.argv.includes('--serve')) {
+  const preview = await serve(dist, distBase, Number(process.env.PORT ?? 4173));
+  console.log(`Serving site/dist at ${preview.url} (Ctrl+C to stop)`);
+} else {
+  // Build whichever deployment shape dist is not, so both are always covered.
+  const otherDir = await mkdtemp(path.join(os.tmpdir(), 'optimax-site-e2e-'));
+  const otherUrl = distBase === '/' ? PROJECT_URL : ROOT_URL;
+  await build({ siteUrl: otherUrl, outDir: otherDir });
+  const servers = [await serve(dist, distBase), await serve(otherDir, new URL(otherUrl).pathname)];
+  const targets = servers.map((server) => ({ name: new URL(server.url).pathname === '/' ? 'root' : 'project-path', url: server.url }));
+  const child = spawn(process.execPath, [path.join(siteDir, 'node_modules/@playwright/test/cli.js'), 'test', ...process.argv.slice(2)], {
+    cwd: siteDir, stdio: 'inherit', env: { ...process.env, SITE_TARGETS: JSON.stringify(targets) },
+  });
+  const code = await new Promise((resolve) => child.on('exit', (status) => resolve(status ?? 1)));
+  await Promise.all(servers.map((server) => server.close()));
+  await rm(otherDir, { recursive: true, force: true });
+  process.exit(code);
 }

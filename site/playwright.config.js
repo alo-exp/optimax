@@ -1,9 +1,14 @@
-import {defineConfig} from '@playwright/test';
-import {previewUrl} from './scripts/preview.mjs';
-const baseURL=previewUrl();
+import { defineConfig } from '@playwright/test';
+
 export default defineConfig({
- testDir:'./e2e',testMatch:'**/*.spec.js',fullyParallel:true,workers:2,
- timeout:30000,retries:0,reporter:'list',
- use:{baseURL,headless:true,channel:'chromium',screenshot:'only-on-failure',trace:'off',video:'off'},
- webServer:{command:'node scripts/preview.mjs',url:baseURL,reuseExistingServer:false,timeout:10000},
+  testDir: 'e2e',
+  outputDir: 'test-results',
+  fullyParallel: true,
+  forbidOnly: Boolean(process.env.CI),
+  reporter: 'list',
+  use: { browserName: 'chromium', screenshot: 'only-on-failure', trace: 'off' },
+  projects: [
+    { name: 'desktop', use: { viewport: { width: 1440, height: 900 } } },
+    { name: 'mobile', use: { viewport: { width: 375, height: 812 }, hasTouch: true, deviceScaleFactor: 2 } },
+  ],
 });

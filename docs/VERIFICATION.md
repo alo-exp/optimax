@@ -203,6 +203,8 @@ The private runtime ledger remains per project/user under model-perf/ and is exc
 
 See the [native Codex acceptance record](CODEX-ACCEPTANCE.md) and [deferred Claude runbook](CLAUDE-ACCEPTANCE.md). Recheck the automation state before relying on it; update qualification claims only from observed host evidence.
 
+> Note, 1 December 2026: the website described in the three historical website sections below was replaced by a new site built from scratch. The `site/` files and tests they name (including `site/MESSAGING.md`, `site/DESIGN-SYSTEM.md` and the old `site/tests/` and `site/e2e/` suites) no longer exist at this revision; they remain in git history. The current site is described in [GITHUB-PAGES.md](GITHUB-PAGES.md).
+
 ## Historical GitHub Pages migration evidence
 
 - `node --test tests/pages-paths.test.js` from `site/`: six initial tests failed before production changes on missing deployment-prefix/configuration behavior, then passed after implementation. The primary agent independently reran those regressions against archived `f6d2701` and confirmed six expected failures.
@@ -213,7 +215,7 @@ See the [native Codex acceptance record](CODEX-ACCEPTANCE.md) and [deferred Clau
 
 ## Historical purple themes and CMF messaging update
 
-The supplied Content Messaging Framework v3.0 informed the product-page definition, compact audience/problem/future sequence, mechanism, inspectable proof, benefits, objections before installation, and first-session guidance. [MESSAGING.md](../site/MESSAGING.md) records the adaptation and evidence boundaries. No conversion statistics, testimonials, scarcity or outcomes were invented. That update presented useful parallelization alongside model routing, with verified-capacity, dependency and ownership limits.
+The supplied Content Messaging Framework v3.0 informed the product-page definition, compact audience/problem/future sequence, mechanism, inspectable proof, benefits, objections before installation, and first-session guidance. `site/MESSAGING.md` (since removed) records the adaptation and evidence boundaries. No conversion statistics, testimonials, scarcity or outcomes were invented. That update presented useful parallelization alongside model routing, with verified-capacity, dependency and ownership limits.
 
 Observed TDD and regression evidence (commands from `site/`):
 
@@ -229,7 +231,7 @@ Observed TDD and regression evidence (commands from `site/`):
 
 This qualification predates preview removal and later Help, control and capture changes. Its file counts, preservation claims and test results describe that earlier candidate, not the current one; consult the independent checks for the candidate being evaluated.
 
-The user selected the existing Circuit direction. A `gpt-6.1-sol` subagent at Max rewrote the supporting homepage narrative using the supplied CMF v3.0 guide. [MESSAGING.md](../site/MESSAGING.md) maps all 14 core components and eight companion sections, including justified compression and exclusions. The approved hero and subtitle were preserved in that promotion. Seven FAQs, a direct definition, scoped evidence, free-plugin versus model-usage charges, off controls and a first-session next step replaced the former supporting copy.
+The user selected the existing Circuit direction. A `gpt-6.1-sol` subagent at Max rewrote the supporting homepage narrative using the supplied CMF v3.0 guide. `site/MESSAGING.md` (since removed) maps all 14 core components and eight companion sections, including justified compression and exclusions. The approved hero and subtitle were preserved in that promotion. Seven FAQs, a direct definition, scoped evidence, free-plugin versus model-usage charges, off controls and a first-session next step replaced the former supporting copy.
 
 Observed qualification from `site/`:
 
