@@ -286,12 +286,17 @@ class OptimaxPackagingTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout)['command'], 'status')
 
-    def test_manifests_credit_author_and_alo_labs(self):
+    def test_manifests_credit_alo_labs(self):
         for name in ('.codex-plugin/plugin.json', '.claude-plugin/plugin.json'):
             with self.subTest(manifest=name):
                 manifest = json.loads((ROOT / name).read_text(encoding='utf-8'))
-                self.assertEqual(manifest['author']['name'], 'Shafqat Ullah')
+                self.assertEqual(manifest['author']['name'], 'Ālo Labs')
                 self.assertIn('Ālo Labs', manifest['description'])
+
+    def test_readme_and_manifests_do_not_name_a_person(self):
+        for name in ('README.md', '.codex-plugin/plugin.json', '.claude-plugin/plugin.json'):
+            with self.subTest(file=name):
+                self.assertNotIn('shafqat', (ROOT / name).read_text(encoding='utf-8').lower())
 
     def test_packaged_plugin_homepages_point_to_live_site(self):
         with tempfile.TemporaryDirectory() as tmp:

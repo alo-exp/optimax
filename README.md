@@ -1,12 +1,126 @@
 # Optimax
 
-Optimax is a portable skill and thin plugin for choosing delegated Executor and Advisor models using independently assessed results. It keeps your selected orchestrator in charge and stores learning per user and project. Created by Shafqat Ullah at Ālo Labs. Source: [alo-exp/optimax](https://github.com/alo-exp/optimax); [website on GitHub Pages](https://alo-exp.github.io/optimax/). The custom hostname `optimax.alolabs.dev` awaits a separate DNS cutover.
+**An exo-kernel for AI agents.**
+
+Optimax stays thin and leaves your Orchestrator model in charge. Underneath it, one layer manages the three resources of an agent session: which model, at which effort, does each delegated task (process); what enters the context window (context); and what persists between sessions (memory). It works with Claude Code and Codex and is made by [Ālo Labs](https://alolabs.dev).
+
+- Website: [alo-exp.github.io/optimax](https://alo-exp.github.io/optimax/)
+- Source and releases: [alo-exp/optimax](https://github.com/alo-exp/optimax), [releases](https://github.com/alo-exp/optimax/releases)
+- [Changelog](CHANGELOG.md) and [install guide](INSTALL.md)
+
+The current version is 0.6.0, a [published prerelease](https://github.com/alo-exp/optimax/releases/tag/v0.6.0). Expect changes between versions.
+
+## Three managers, one thin layer
+
+An operating system kernel answers three questions about scarce resources. An agent session has the same three. Optimax answers each one with a single owner.
+
+| Manager | Question it answers | Run by |
+|---|---|---|
+| Process | Which model, at which effort, does this delegated task? | The controller and a score ledger |
+| Context | What enters the context window, and how compressed? | RTK, Context Mode and LeanCTX |
+| Memory | What persists after the session ends? | Graphify and agentmemory |
+
+The application stays above the layer. Your session model remains the Orchestrator: it plans, delegates and decides. Optimax does not change it.
+
+## Routing that learns
+
+Optimax delegates bounded work to an **Executor** and asks an **Advisor** for planning and design advice. Each has its own ladder of model and effort pairs, ordered from lowest to highest rung. The policy lives in the [Optimax skill](skills/optimax/SKILL.md).
+
+| Host | Executor Ladder |
+|---|---|
+| Claude | Haiku High → Haiku XHigh → Haiku Max → Sonnet High → Opus Medium → Opus High |
+| Codex | Terra Low → Terra Medium → Terra High → Sol Medium → Sol High → Sol XHigh → Sol Max |
+
+| Host | Advisor Ladder |
+|---|---|
+| Claude | Opus Medium → Opus High → Opus XHigh → Opus Max |
+| Codex | Sol XHigh → Sol Max → Astra Max |
+
+Each bounded Executor assignment is classified by tier. The tier sets the rung it starts on, and that rung is also its floor: results can move a task up from it, but never below it.
+
+| Tier | When it applies | Claude start and floor | Codex start and floor |
+|---|---|---|---|
+| `low` | Localized, explicit behavior, few dependencies | Haiku High | Terra Low |
+| `medium` | Connected decisions or investigation | Haiku Max | Terra Medium |
+| `high` | Substantial uncertainty, interacting invariants, consequential failure modes | Sonnet High | Terra High |
+
+A fourth tier, `business_doc`, covers generation of final PDF, Word, PowerPoint, Google Docs or Slides files. See the skill for its rungs.
+
+The Advisor has one track per host and no tier. Its minimum starting rung comes from the consultation context: Medium starts at the first rung, High at the second and Super High at the third. The Orchestrator consults the Advisor before any plan or design is finalized, including planning for a low task. It then checks the advice itself and owns the decision. The Advisor does not implement its own recommendation.
+
+### The five-run rule
+
+Every delegated result is assessed independently on a 0 to 5 rubric, defined in the [policy](skills/optimax/references/policy.md): 0 unusable, 1 major failure, 2 substantial deficiencies requiring rework, 3 useful with material gaps or incomplete verification, 4 strong with minor deficits, 5 fully verified and complete within the assigned scope. Once a track has five eligible runs, the five newest decide the next move:
+
+- Average of 4.5 or less: move up one rung.
+- Five straight 5s: move down one rung, never below the floor.
+- Anything else: stay on the same rung.
+
+Individual defects still require bounded rework whatever the average. With five whole-number scores, the highest average that triggers a move up is 4.4, so an average of 4.6 stays put.
+
+Scores are kept in a plain CSV ledger, one per user and project, at `model-perf/<user>-model-perf.csv`. Executor tracks are kept per host, tier, exact model, effort and epoch. Advisor tracks use the same key without a tier. The [controller reference](skills/optimax/references/calculator.md) describes the serialized controller that reads and writes the ledger. Keep project ledgers private.
+
+### Review Ladder
+
+The bundled [Review Ladder](skills/review-ladder/SKILL.md) skill runs staged independent review, repair and verification of a bounded scope. Once the host discovers the bundled skill, invoke `$review-ladder` in Codex or `/optimax:review-ladder` in Claude Code and supply the review scope. Short aliases depend on the host; use the discovered command name.
+
+Review Ladder follows its explicit, user-authorized model and effort sequence through the contracted rungs independently of whether Optimax's adaptive policy is on or off, subject to the host's model, effort, and delegation capabilities. Invoking it does not enable the adaptive policy or change the selected Orchestrator. The adaptive controller cannot represent every fixed review rung and has no fixed-rung override.
+
+A review with policy enabled and a valid matching pre-dispatch adaptive reservation follows ordinary adaptive eligibility rules. An unmatched fixed review, or one run when the policy is off, uses supported host dispatch and an ordinary durable review report with actual assignment IDs, requested settings, candidate/scope/pass and outcomes. These report-only reviews are excluded from adaptive learning even with a later receipt, and existing adaptive history is preserved. Unsupported fixed rungs block without substitution. Missing effective receipts remain explicit unknowns. Controller `launch` rows are reservations, and host confirmation, failure and cancellation are reported separately; see [the limited recording path](skills/optimax/references/calculator.md#fixed-review-and-dispatch-limits).
+
+## Context and memory: the five-tool stack
+
+The context and memory managers are a five-tool stack with exactly one owner per job. The bundled [Context Stack](skills/context-stack/SKILL.md) skill installs, wires, verifies and repairs it on Claude Code and Codex. Invoke `/optimax:context-stack` in Claude Code or `$context-stack` in Codex.
+
+| Job | Owner | Manager |
+|---|---|---|
+| Graph and structure (orient first) | Graphify | Memory |
+| Memory across sessions | agentmemory | Memory |
+| Shell output | RTK | Context |
+| Sandbox, grep, slice, web fetch | Context Mode | Context |
+| Read, AST, path jail, injection guard, wire | LeanCTX | Context |
+
+Nothing is installed or wired without your explicit yes. The commands are `plan`, `install`, `wire`, `verify` and `repair` on `skills/context-stack/scripts/stack.py`:
+
+- `python3 skills/context-stack/scripts/stack.py plan --tools all` shows every host file diff and command first.
+- `install`, `wire` and `repair` then need `--yes` with an explicit `--tools` list. Without a TTY they only print the plan and exit 2.
+- Consent is recorded per user in `~/.optimax/stack/consent.json`, never read from a repository. Extra steps are separate opt-ins: `disable_cm_plugin`, `remove_conflicting_hooks`, `repair_tool_config`, `service`, `project_files`.
+- Context Mode is licensed Elastic-2.0 and must be accepted with `--accept-license context-mode=Elastic-2.0`. Graphify indexing of documentation may call an LLM API.
+- `stack.py verify` exits nonzero on any failed check: manifest, versions, RTK identity, MCP handshakes, overlapping tool names, duplicate registrations, hook order and agentmemory health.
+
+Optimax shares the vendor-neutral `five-tool-stack/v1` manifest with Silver Bullet. When Silver Bullet is installed it owns wiring and Optimax only verifies. Context Mode 2.x is wired as `server --agent <host>`. Optimax never runs `rtk init --codex`, and it touches `AGENTS.md` or `CLAUDE.md` only to remove LeanCTX's marked rules block when you opt in to `repair_tool_config`. After an updater such as `lean-ctx update` it restores your instruction files byte for byte and re-wires. See [INSTALL.md](INSTALL.md#context-and-memory-the-five-tool-stack) for host setup.
+
+## Team score sync (0.6.0)
+
+Cloud sessions start from a clean checkout, and parallel threads each learn something. A repository can opt in to syncing the score ledger through git so that learning survives. To enable it, commit this file:
+
+```json
+{"schema":1,"sync":"on"}
+```
+
+Save it as `.optimax/team.json` in the project. Sync is enabled per project, never per person.
+
+- Each session's ledger is committed on its thread branch and pushed. It is reconciled against the default branch: main wins, then this session's rows are replayed on top.
+- Sync acts only in sessions that are already on. `team.json` never turns Optimax on; its `suggest` setting can only suggest a default.
+- `OPTIMAX_SYNC=0` is a personal opt-out. `OPTIMAX_AUTOACTIVATE=0` also stops it.
+- It never force-pushes, never bypasses hooks and never syncs on the default branch.
+- A synced ledger publishes user IDs, session IDs, model IDs and scores in git history, and it applies to everyone who runs Optimax in that repository. Agree on it with contributors first. The first sync reports a publication notice.
+
+The [controller reference](skills/optimax/references/calculator.md#ledger-git-sync) has the full gate rules.
 
 ## Install
 
-Optimax v0.2.0 is a [published prerelease](https://github.com/alo-exp/optimax/releases/tag/v0.2.0) from source commit `4a39c1e`; see the [release notes](CHANGELOG.md). The commands below resolve the published catalog; check the installed version because catalog resolution and host installation are separate from archive qualification. Install through the unified Ālo Labs [agent-plugins catalog](https://github.com/alo-labs/agent-plugins), with host-specific catalog entries. These commands require marketplace support in your client. This source checkout bundles two skills in `optimax-plugin.zip`: the model-selection policy at `skills/optimax/` and the staged review workflow at `skills/review-ladder/`. Claude's isolated v0.2.0 archive session discovered both skill names; discovery does not establish completion of the full review ladder. Avoid loading a second standalone copy of Optimax alongside the plugin.
+Installation alone enables nothing. Optimax applies only after you turn it on, for a session or as a standing default. Install through the unified Ālo Labs [agent-plugins catalog](https://github.com/alo-labs/agent-plugins). These commands require marketplace support in your client, and you should check the installed version afterwards, because catalog resolution and host installation are separate steps. Avoid loading a second standalone copy of Optimax alongside the plugin.
 
-For Codex, register the catalog, install, and list installed plugins:
+Claude Code:
+
+```text
+/plugin marketplace add alo-labs/agent-plugins
+/plugin install optimax@alo-labs
+/optimax:optimax on
+```
+
+Codex:
 
 ```sh
 codex plugin marketplace add alo-labs/agent-plugins
@@ -14,55 +128,47 @@ codex plugin add optimax@alo-labs-codex
 codex plugin list --json
 ```
 
-In Claude Code, use:
-
-```text
-/plugin marketplace add alo-labs/agent-plugins
-/plugin install optimax@alo-labs
-```
-
-On 15 November 2026, installed Codex v0.2.0 passed discovery, session controls and one bounded native Advisor/Executor TDD fixture on CLI `0.167.0-alpha.4.1`. Claude Code `2.1.283` passed isolated exact-archive discovery, controls/resume and a separate direct Agent TDD fixture. Claude used session-only plugin loading; this does not qualify a persistent main-profile marketplace installation. See the [Codex record](docs/CODEX-ACCEPTANCE.md), [Claude record](docs/CLAUDE-ACCEPTANCE.md) and [verification report](docs/VERIFICATION.md) for exact evidence and limits.
-
-## Run a review ladder
-
-Use [Review Ladder](skills/review-ladder/SKILL.md) for staged independent review, repair, and verification of a bounded scope. Once the host discovers the bundled skill, invoke `$review-ladder` in Codex or `/optimax:review-ladder` in Claude Code and supply the review scope. Short aliases depend on the host; use the discovered command name. Review Ladder follows its explicit, user-authorized model and effort sequence through the contracted rungs independently of whether Optimax's adaptive policy is on or off, subject to the host's model, effort, and delegation capabilities. Invoking it does not enable the adaptive policy or change the selected Orchestrator. The adaptive controller cannot represent every fixed review rung and has no fixed-rung override. A review with policy enabled and a valid matching pre-dispatch adaptive reservation follows ordinary adaptive eligibility rules. An unmatched fixed review, or one run when the policy is off, uses supported host dispatch and an ordinary durable review report with actual assignment IDs, requested settings, candidate/scope/pass and outcomes; these report-only reviews are excluded from adaptive learning even with a later receipt, and existing adaptive history is preserved. Unsupported fixed rungs block without substitution. Missing effective receipts remain explicit unknowns. Controller `launch` rows are reservations, and host confirmation, failure and cancellation are reported separately; see [the limited recording path](skills/optimax/references/calculator.md#fixed-review-and-dispatch-limits).
-
-## Context and memory: the five-tool stack
-
-Optimax is an exo-kernel for agent sessions: it manages **processes** (model and effort routing, above), **context** (RTK, Context Mode, LeanCTX) and **memory** (Graphify, agentmemory), and leaves the application, your Orchestrator, in charge. The bundled [Context Stack](skills/context-stack/SKILL.md) skill installs, wires, verifies and repairs those five tools on Claude Code and Codex. Invoke `/optimax:context-stack` in Claude Code or `$context-stack` in Codex.
-
-| Job | Owner |
-|---|---|
-| Graph and structure | Graphify (orient first) |
-| Memory across sessions | agentmemory |
-| Shell | RTK |
-| Sandbox, grep, slice, web fetch | Context Mode |
-| Read, AST, path jail, injection guard, wire | LeanCTX |
-
-Nothing is installed or wired without your explicit yes. `python3 skills/context-stack/scripts/stack.py plan --tools all` shows every host file diff and command first; `install`, `wire`, `repair` then need `--yes` with an explicit `--tools` list (without a TTY they only print the plan and exit 2). Consent is recorded per user in `~/.optimax/stack/consent.json`, never read from a repository. Extra steps are separate opt-ins: `disable_cm_plugin`, `remove_conflicting_hooks`, `repair_tool_config`, `service`, `project_files`. Context Mode is licensed Elastic-2.0 and must be accepted with `--accept-license context-mode=Elastic-2.0`; Graphify indexing of documentation may call an LLM API. `stack.py verify` exits nonzero on any failed check (manifest, versions, RTK identity, MCP handshakes, overlapping tool names, duplicate registrations, hook order, agentmemory health).
-
-Optimax shares the vendor-neutral `five-tool-stack/v1` manifest with Silver Bullet; when Silver Bullet is installed it owns wiring and Optimax only verifies. Context Mode 2.x is wired as `server --agent <host>`; Optimax never runs `rtk init --codex` or edits `AGENTS.md`, and after an updater such as `lean-ctx update` it restores your instruction files byte for byte and re-wires. See [INSTALL.md](INSTALL.md#context-and-memory-the-five-tool-stack) for host setup.
+Then, in a Codex conversation, run `$optimax on`. Codex trusts plugin hooks per content hash and silently skips untrusted ones, so open `/hooks` once after installing or updating and trust the Optimax `SessionStart` hook. The [install guide](INSTALL.md) covers cloud sessions, Claude Projects and the context stack.
 
 ## Control a session
 
-In Claude Code use `/optimax:optimax on`, `/optimax:optimax off`, or `/optimax:optimax status` to control or inspect the session. In Codex, invoke `$optimax` and supply the same options. Native Codex v0.2.0 controls and isolated Claude v0.2.0 controls/resume passed on the tested clients; their dated acceptance records describe the scope. Installation alone does not enable the policy; a default you set explicitly does.
+| Command | Effect |
+|---|---|
+| `/optimax:optimax on` or `$optimax on` | Enable the policy for this session |
+| `/optimax:optimax off` or `$optimax off` | Disable it for this session |
+| `/optimax:optimax status` or `$optimax status` | Show what applies here and why |
+| `on --scope project` | On for every new session in this project |
+| `on --scope user` | On for every project you open |
+| `off --scope project\|user` | Remove that default or override a broader one |
+| `OPTIMAX_AUTOACTIVATE=0` | Kill switch: no default applies while it is set |
 
-To turn it on once for a project, run `/optimax:optimax on --scope project`; for every project, `on --scope user`. Opt out with `off --scope project|user`, or set `OPTIMAX_AUTOACTIVATE=0` as a kill switch. Each new session then applies the default through the same explicit `on` path (instruction audit, recommendation, disclosed source). A read-only `SessionStart` plugin hook only injects context and cannot enable a session or enforce anything; a committed `.optimax/team.json` can only suggest activation, though its `"sync":"on"` turns on ledger git sync for that repository (everyone's ledger there is committed; `OPTIMAX_SYNC=0` opts out). Preferences hold consent metadata only. In cloud sessions use `OPTIMAX_DEFAULT`, `OPTIMAX_USER` or `OPTIMAX_PREFS_PATH`; see [INSTALL.md](INSTALL.md#cloud-and-claude-projects).
+A session is enabled only by an explicit `on` or by a standing default you set yourself with `on --scope`. Each new session then applies the default through the same explicit `on` path, with an instruction audit, a recommendation and a disclosed source. A read-only `SessionStart` plugin hook only injects context and cannot enable a session or enforce anything. A committed `.optimax/team.json` can only suggest activation. Preferences hold consent metadata only. In cloud sessions use `OPTIMAX_DEFAULT`, `OPTIMAX_USER` or `OPTIMAX_PREFS_PATH`; see [INSTALL.md](INSTALL.md#cloud-and-claude-projects).
 
-Each explicit activation, including repeated `on`, checks conventional host instruction candidates for potential conflicts. The host must review their applicability and priority; the audit cannot prove which files loaded or that all instructions are compatible. See [instruction audit usage and limits](skills/optimax/references/calculator.md#instruction-audit-on-activation). Status and off do not run the audit.
+Each explicit activation, including repeated `on`, checks conventional host instruction files for potential conflicts. The host must review their applicability and priority; the audit cannot prove which files loaded or that all instructions are compatible. See [instruction audit usage and limits](skills/optimax/references/calculator.md#instruction-audit-on-activation). Status and off do not run the audit.
 
-Standing defaults live outside the ledger at `PROJECTROOT/.git/optimax/activation.local.json` (project in a git checkout; `PROJECTROOT/.optimax/activation.local.json` otherwise; bound to its checkout) or `~/.optimax/activation.json` (user). The controller uses `PROJECTROOT/model-perf/<actual-user-id>-model-perf.csv`, where the project root is the canonical primary checkout and the user ID is a stable, verified identity. The rename does not reset or migrate learning: the historical `optimal-ultra-ladder-v1`, `v2`, and `v3` identifiers, lineage, events, and epochs remain intact. Keep project ledgers private.
-
-Version 0.1.1 adds Windows-compatible controller locking and filesystem handling. Windows controllers sharing a project must use the same resolved user profile with a writable `~/.optimax/locks` cache; the shared profile location keeps lock coordination independent of temporary-directory settings. Permanent lock errors fail promptly. Portable regression tests cover these paths on POSIX; native Windows execution remains untested.
+Standing defaults live outside the ledger. A project default is at `PROJECTROOT/.git/optimax/activation.local.json` in a git checkout, or `PROJECTROOT/.optimax/activation.local.json` otherwise, and is bound to its checkout. A user default is at `~/.optimax/activation.json`. The controller uses `PROJECTROOT/model-perf/<actual-user-id>-model-perf.csv`, where the project root is the canonical primary checkout and the user ID is a stable, verified identity. The rename from earlier policy names does not reset or migrate learning: the historical `optimal-ultra-ladder-v1`, `v2`, and `v3` identifiers, lineage, events, and epochs remain intact.
 
 ## Limits and verification
 
-Optimax provides instructions and a deterministic controller; it cannot guarantee model availability, force a host to follow instructions, verify hidden native workers, or change the user's orchestrator. Native orchestration is only partially optimizable when worker model, effort, or attribution is opaque. Independent review remains the orchestrator's responsibility. See the [skill](skills/optimax/SKILL.md) and its references for policy, safety, and recovery.
+Optimax provides instructions and a deterministic controller. It cannot guarantee model availability, force a host to follow instructions, verify hidden native workers, or change the user's orchestrator. Native orchestration is only partially optimizable when worker model, effort, or attribution is opaque. Independent review remains the Orchestrator's responsibility. See the [skill](skills/optimax/SKILL.md) and its references for policy, safety, and recovery.
 
-Run `python3 -m unittest discover -s tests` for the local suite. Build the allowlisted, deterministic plugin archive with `python3 build_release.py --output dist`. If that directory contains the older `optimax-skill.zip`, the builder rejects it; choose a fresh output directory instead. Use a trusted output directory under exclusive control during the build: a concurrent uncooperative replacement may be overwritten, and a normal rebuild intentionally replaces the archive. The archive excludes project ledgers, caches, tests, and session reports. Live host discovery, control behavior, and published catalog resolution are separate acceptance gates.
+Verification is dated and narrow. On 15 November 2026, installed Codex v0.2.0 passed discovery, session controls and one bounded native Advisor/Executor TDD fixture on CLI `0.167.0-alpha.4.1`, and Claude Code `2.1.283` passed isolated exact-archive discovery, controls/resume and a separate direct Agent TDD fixture. Claude used session-only plugin loading, which does not qualify a persistent main-profile marketplace installation. The released v0.4.0 package was later live-tested in Codex CLI 0.172.0, as [INSTALL.md](INSTALL.md) records. Full Ultra/Ultracode, parallel Executor scheduling, authenticated helper effort, adaptive learning, native Windows and complete ladder execution remain outside the live coverage. See the [verification report](docs/VERIFICATION.md), the [Claude acceptance record](docs/CLAUDE-ACCEPTANCE.md) and the [Codex acceptance record](docs/CODEX-ACCEPTANCE.md) for exact evidence and limits.
 
-The [verification report](docs/VERIFICATION.md) records checked revisions, artifact digests, the scope of native Codex and website qualification, and remaining coverage. The [Claude acceptance record](docs/CLAUDE-ACCEPTANCE.md) separates the 15 November isolated direct Agent result from the historical runbook. Full Ultra/Ultracode, parallel Executor scheduling, authenticated helper effort, adaptive learning, native Windows and complete ladder execution remain outside the live coverage.
+Windows controllers sharing a project must use the same resolved user profile with a writable `~/.optimax/locks` cache. Portable regression tests cover the locking paths on POSIX; native Windows execution remains untested.
 
-The website source is in [site/](site/): plain HTML, CSS and JavaScript with a small Node build script and no framework. From `site/`, run `npm ci`, `npm test`, `npm run build` and `npm run test:browser` to install the locked dependencies, test, build `site/dist` and check the rendered pages in a browser. See [website deployment](docs/GITHUB-PAGES.md).
+## Development
+
+Run the local test suite from the repository root:
+
+```sh
+python3 -m unittest discover -s tests
+python3 build_release.py --output dist
+```
+
+The second command builds the allowlisted, deterministic plugin archive. If the output directory contains the older `optimax-skill.zip`, the builder rejects it, so choose a fresh directory. Use an output directory under your exclusive control: a concurrent uncooperative replacement may be overwritten, and a normal rebuild intentionally replaces the archive. The archive excludes project ledgers, caches, tests and session reports. Live host discovery, control behavior and published catalog resolution are separate acceptance gates.
+
+The website source is in [site/](site/): plain HTML, CSS and JavaScript with a small Node build script and no framework. From `site/`, run `npm ci`, `npm test`, `npm run build` and `npm run test:browser` to install the locked dependencies, test, build `site/dist` and check the rendered pages in a browser. GitHub Pages serves it; see [website deployment](docs/GITHUB-PAGES.md). The custom hostname `optimax.alolabs.dev` awaits a separate DNS cutover.
+
+## License
 
 MIT licensed; see [LICENSE](LICENSE).

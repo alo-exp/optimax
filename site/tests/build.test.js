@@ -146,6 +146,17 @@ for (const target of TARGETS) {
       }
     });
 
+    test('credits Ālo Labs only, never a personal name', () => {
+      for (const [file, html] of [['index.html', index], ['404.html', notFound]]) {
+        assert.doesNotMatch(html, /shafqat/i, `${file} names an individual`);
+      }
+      const page = textOf(index);
+      assert.match(page, /By\s+Ālo Labs\s*\./, 'index.html no longer credits Ālo Labs');
+      assert.match(page, /MIT licensed/, 'index.html no longer states the licence');
+      const credit = tags(index).filter((t) => t.tag === 'a' && t.attrs.href === 'https://alolabs.dev');
+      assert.ok(credit.length >= 1, 'Ālo Labs credit does not link to https://alolabs.dev');
+    });
+
     test('every internal anchor resolves to a unique id', () => {
       for (const html of [index, notFound]) {
         const ids = tags(html).map((t) => t.attrs.id).filter(Boolean);
