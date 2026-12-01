@@ -1,11 +1,13 @@
-// Optimax site behaviour: theme, section menu, copy buttons and the routing
-// simulator. No dependencies and no network access.
+// Optimax site behaviour: theme, section menu, copy buttons, the layered
+// hero (scroll depth and pointer parallax) and the routing simulator.
+// No dependencies and no network access.
 (() => {
   const root = document.documentElement;
   const KEY = 'optimax-theme';
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)');
   const stored = () => { try { return localStorage.getItem(KEY); } catch { return null; } };
 
-  // Theme
+  // Theme. theme-init.js has already set data-theme before first paint.
   const themeButton = document.getElementById('theme-toggle');
   const applyTheme = (theme) => {
     root.dataset.theme = theme;
@@ -24,34 +26,33 @@
   // Section menu on narrow screens
   const menuButton = document.getElementById('menu-toggle');
   const nav = document.getElementById('site-nav');
-  const setMenu = (open) => {
-    nav.classList.toggle('open', open);
-    menuButton.setAttribute('aria-expanded', String(open));
-  };
   if (menuButton && nav) {
-    menuButton.addEventListener('click', () => setMenu(menuButton.getAttribute('aria-expanded') !== 'true'));
+    const isOpen = () => menuButton.getAttribute('aria-expanded') === 'true';
+    const setMenu = (open) => {
+      nav.classList.toggle('is-open', open);
+      menuButton.setAttribute('aria-expanded', String(open));
+    };
+    menuButton.addEventListener('click', () => setMenu(!isOpen()));
     nav.addEventListener('click', (event) => { if (event.target.closest('a')) setMenu(false); });
     document.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape' && menuButton.getAttribute('aria-expanded') === 'true') { setMenu(false); menuButton.focus(); }
+      if (event.key === 'Escape' && isOpen()) { setMenu(false); menuButton.focus(); }
     });
     document.addEventListener('click', (event) => {
-      if (!event.target.closest('.site-header')) setMenu(false);
+      if (isOpen() && !event.target.closest('.site-header')) setMenu(false);
     });
+    // Growing past the breakpoint puts the links back in the bar; forget the open state.
+    matchMedia('(min-width: 941px)').addEventListener('change', (event) => { if (event.matches) setMenu(false); });
   }
 
   // Copy buttons
   const copyText = async (text) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
+    try { await navigator.clipboard.writeText(text); return true; }
+    catch {
       const area = document.createElement('textarea');
-      area.value = text;
-      area.setAttribute('readonly', '');
-      area.style.cssText = 'position:fixed;opacity:0';
-      document.body.append(area);
-      area.select();
-      const ok = document.execCommand('copy');
+      area.value = text; area.setAttribute('readonly', ''); area.style.cssText = 'position:fixed;opacity:0';
+      document.body.append(area); area.select();
+      let ok = false;
+      try { ok = document.execCommand('copy'); } catch { ok = false; }
       area.remove();
       return ok;
     }
@@ -67,9 +68,71 @@
     });
   }
 
+  // Depth: the stack opens as you leave it, the ambient light changes per layer,
+  // and the gauge tracks how far down you are. Transform and opacity only.
+  // The gauge counts four layers (agent host, application, kernel, resources);
+  // the ambient light has three fields, so it runs on the three page strata.
+  const hero = document.getElementById('top');
+  const spread = document.getElementById('spread');
+  const tilt = document.getElementById('tilt');
+  const fill = document.getElementById('gauge-fill');
+  const gaugeLinks = [...document.querySelectorAll('.gauge a')];
+  const amb = [...document.querySelectorAll('.ambient i')];
+  const byId = (ids) => ids.map((id) => document.getElementById(id));
+  const gaugeStops = byId(['top', 'side', 'layer-kernel', 'layer-resources', 'layer-surface']);
+  const lightStops = byId(['top', 'layer-kernel', 'layer-resources', 'layer-surface']);
+  const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+  let ticking = false;
+  let activeLayer = -1;
+
+  const onScroll = () => {
+    ticking = false;
+    const y = window.scrollY;
+    const mid = y + innerHeight * 0.5;
+    // How many layers deep the middle of the viewport is, as a fraction.
+    const depthThrough = (stops) => {
+      const tops = stops.map((el) => el.getBoundingClientRect().top + y);
+      let sum = 0;
+      for (let i = 0; i < tops.length - 1; i += 1) sum += clamp((mid - tops[i]) / Math.max(1, tops[i + 1] - tops[i]));
+      return sum;
+    };
+    const gaugeDepth = depthThrough(gaugeStops);
+    const depth = depthThrough(lightStops);
+    const layer = Math.min(gaugeLinks.length - 1, Math.floor(gaugeDepth));
+    if (layer !== activeLayer) {
+      activeLayer = layer;
+      gaugeLinks.forEach((link, index) => { if (index === layer) link.setAttribute('aria-current', 'true'); else link.removeAttribute('aria-current'); });
+    }
+    if (reduce.matches) return;
+    fill.style.transform = `scaleY(${(gaugeDepth / gaugeLinks.length).toFixed(4)})`;
+    const k = clamp(1 - Math.abs(depth - 1.5) / 0.9);
+    const r = clamp((depth - 1.7) / 0.6) * clamp((3.4 - depth) / 0.5);
+    amb[0].style.opacity = clamp(1 - depth / 1.1).toFixed(3);
+    amb[1].style.opacity = k.toFixed(3);
+    amb[2].style.opacity = r.toFixed(3);
+    const h = clamp(y / Math.max(1, hero.offsetHeight));
+    if (h < 1) spread.style.transform = `scale3d(1, 1, ${(1 + h * 0.42).toFixed(4)})`;
+  };
+  const requestScroll = () => { if (!ticking) { ticking = true; requestAnimationFrame(onScroll); } };
+  addEventListener('scroll', requestScroll, { passive: true });
+  addEventListener('resize', requestScroll);
+  onScroll();
+
+  // Pointer parallax on the stack, eased so it never snaps.
+  if (matchMedia('(hover: hover) and (pointer: fine)').matches) {
+    let tx = 0, ty = 0, cx = 0, cy = 0, running = false;
+    const step = () => {
+      cx += (tx - cx) * 0.06; cy += (ty - cy) * 0.06;
+      tilt.style.transform = `rotateX(${(-cy * 5).toFixed(3)}deg) rotateY(${(cx * 7).toFixed(3)}deg)`;
+      if (Math.abs(tx - cx) + Math.abs(ty - cy) > 0.0015) requestAnimationFrame(step); else running = false;
+    };
+    const aim = (x, y) => { tx = x; ty = y; if (!running && !reduce.matches) { running = true; requestAnimationFrame(step); } };
+    hero.addEventListener('pointermove', (event) => aim(event.clientX / innerWidth - 0.5, event.clientY / innerHeight - 0.5));
+    hero.addEventListener('pointerleave', () => aim(0, 0));
+  }
+
   // Routing simulator. Ladders and class floors mirror skills/optimax/SKILL.md.
   const sim = document.getElementById('sim');
-  if (!sim) return;
   const HOSTS = {
     claude: {
       executor: ['Haiku High', 'Haiku XHigh', 'Haiku Max', 'Sonnet High', 'Opus Medium', 'Opus High'],
@@ -94,7 +157,11 @@
   };
   const ladder = () => HOSTS[state.host].executor;
   const floor = () => HOSTS[state.host].floor[state.tier];
-  const fill = (list, names) => list.replaceChildren(...names.map((name) => Object.assign(document.createElement('li'), { textContent: name })));
+  const fillList = (list, names) => list.replaceChildren(...names.map((name, index) => {
+    const item = Object.assign(document.createElement('li'), { textContent: name });
+    item.style.setProperty('--i', index);
+    return item;
+  }));
 
   const paint = () => {
     [...el.exec.children].forEach((item, index) => {
@@ -115,8 +182,8 @@
   const restart = (message) => {
     state.rung = floor();
     state.scores = [];
-    fill(el.exec, ladder());
-    fill(el.adv, HOSTS[state.host].advisor);
+    fillList(el.exec, ladder());
+    fillList(el.adv, HOSTS[state.host].advisor);
     el.verdict.textContent = message;
     paint();
   };
