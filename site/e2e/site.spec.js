@@ -83,6 +83,34 @@ for (const target of targets) {
           expect(box.y + box.height, `${where}: bottom edge`).toBeLessThanOrEqual(frame.y + frame.height);
           boxes.push(box);
         }
+        // The agent host plate's text: each line has its own row on the plate, and after the
+        // stack's foreshortening the rows are still a clear line apart on screen.
+        const lines = await page.evaluate(() => [...document.querySelectorAll('#scene [data-layer="agent-host"] .label > *')].map((line) => {
+          const rect = line.getBoundingClientRect();
+          // Which way the text runs on screen, from the first character to the last.
+          const text = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+          const nodes = []; while (text.nextNode()) nodes.push(text.currentNode);
+          const charAt = (node, offset) => { const range = document.createRange(); range.setStart(node, offset); range.setEnd(node, offset + 1); const box = range.getBoundingClientRect(); return [box.x + box.width / 2, box.y + box.height / 2]; };
+          const first = charAt(nodes[0], 0); const last = charAt(nodes.at(-1), nodes.at(-1).length - 1);
+          const run = Math.hypot(last[0] - first[0], last[1] - first[1]);
+          return {
+            along: [(last[0] - first[0]) / run, (last[1] - first[1]) / run],
+            text: line.textContent.trim(), top: line.offsetTop, bottom: line.offsetTop + line.offsetHeight,
+            x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, size: parseFloat(getComputedStyle(line).fontSize),
+            clipped: line.scrollWidth > line.clientWidth || line.offsetLeft + line.offsetWidth > line.offsetParent.clientWidth,
+          };
+        }));
+        expect(lines.length, `agent host plate lines at ${size.width}px`).toBeGreaterThanOrEqual(2);
+        expect(lines.map((line) => line.text).join(' '), `agent host plate at ${size.width}px`).toContain('Agent host');
+        for (const [i, line] of lines.entries()) {
+          expect(line.clipped, `"${line.text}" is clipped at ${size.width}px`).toBe(false);
+          if (i === 0) continue;
+          const above = lines[i - 1];
+          expect(line.top, `"${line.text}" overlaps "${above.text}" on the plate at ${size.width}px`).toBeGreaterThanOrEqual(above.bottom - 1); // whole-pixel rounding
+          // Distance between the two rows measured square to the text, as the eye reads it.
+          const pitch = Math.abs(line.along[0] * (line.y - above.y) - line.along[1] * (line.x - above.x));
+          expect(pitch / line.size, `"${line.text}" crowds "${above.text}" on screen at ${size.width}px (pitch ${pitch.toFixed(1)}px, type ${line.size.toFixed(1)}px)`).toBeGreaterThanOrEqual(0.9);
+        }
         // Stacked top to bottom on screen in layer order.
         const centres = boxes.map((box) => box.y + box.height / 2);
         expect([...centres].sort((a, b) => a - b), `layer order at ${size.width}px`).toEqual(centres);

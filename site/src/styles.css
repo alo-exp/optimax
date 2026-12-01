@@ -283,11 +283,11 @@ h1, h2, h3 { text-wrap: balance; font-variant-numeric: lining-nums; }
 .hostplate { position: absolute; inset: 0; border-radius: 1em; background: var(--host-top); border: 1px solid var(--slab-edge); box-shadow: 0 0 0 1px var(--slab-line); }
 .hostplate::before { content: ""; position: absolute; inset: .8em; border-radius: .5em; border: 1px dashed var(--host-rule); }
 .slab .label, .hostplate .label { position: absolute; left: 1.6em; bottom: 1.5em; }
-.hostplate .label { left: 2em; bottom: 1.9em; right: 2em; }
-.hostplate .label b { display: block; font-family: var(--serif); font-style: italic; font-weight: 500; font-size: 1.86em; line-height: 1.12; letter-spacing: -.015em; color: var(--ink); white-space: nowrap; }
+.hostplate .label { left: 2em; bottom: 3.7em; right: 2em; } /* sits clear of the Orchestrator port seen through the glass */
+.hostplate .label b { display: block; font-family: var(--serif); font-style: italic; font-weight: 500; font-size: 2em; line-height: 1.12; letter-spacing: -.015em; color: var(--ink); white-space: nowrap; }
 .hostplate .label b i { font-style: normal; font-weight: 400; color: var(--ink-3); margin-inline: .12em; }
-.hostplate .label span { display: block; font-size: 1em; font-weight: 500; line-height: 1.35; color: var(--ink-2); white-space: nowrap; }
-.hostplate .label .kind { margin-top: .4em; font-weight: 650; color: var(--ink); }
+/* two rows only, as on the other planes: foreshortening leaves no room for a third */
+.hostplate .label span { display: block; margin-top: .5em; font-size: 1em; font-weight: 500; line-height: 1.35; color: var(--ink-2); white-space: nowrap; }
 /* the host carries the session: hairline posts down to the Orchestrator at three corners,
    the near corner left open so the labels stay clear */
 .tether { position: absolute; width: .14em; margin-left: -.07em; height: calc(var(--z-host) - var(--z-app)); background: linear-gradient(180deg, var(--host-rule), transparent 92%); transform-origin: 50% 0; transform: translateZ(var(--z-host)) rotateX(-90deg); pointer-events: none; }
