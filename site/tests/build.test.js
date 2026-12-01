@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { before, describe, test } from 'node:test';
 import { promisify } from 'node:util';
-import { buildCli, canonical, listFiles, meta, read, repoDir, siteDir, tags, textOf } from './helpers.js';
+import { buildCli, canonical, elementsText, fontAxes, listFiles, meta, read, repoDir, siteDir, tags, textOf } from './helpers.js';
 
 const TARGETS = [
   { name: 'project path, no trailing slash', siteUrl: 'https://alo-exp.github.io/optimax', root: 'https://alo-exp.github.io/optimax/' },
@@ -170,6 +170,66 @@ for (const target of TARGETS) {
         }
       }
       assert.ok(tags(index).filter((t) => t.attrs.href?.startsWith('#')).length >= 5, 'expected in-page navigation');
+    });
+
+    test('the layer diagrams show the agent host above the Orchestrator', () => {
+      const hosts = elementsText(index, 'data-layer', 'agent-host');
+      assert.ok(hosts.length >= 2, 'expected the agent host in the hero stack and in the side view');
+      for (const text of hosts) {
+        assert.match(text, /Claude Code/, `agent host layer does not name Claude Code: "${text}"`);
+        assert.match(text, /Codex/, `agent host layer does not name Codex: "${text}"`);
+      }
+      // Top to bottom, wherever the page lists all four layers.
+      for (const layer of ['orchestrator', 'kernel', 'resources']) {
+        assert.ok(elementsText(index, 'data-layer', layer).length >= 1, `no element marked data-layer="${layer}"`);
+      }
+      const side = index.slice(index.indexOf('id="side"'));
+      const order = ['agent-host', 'orchestrator', 'kernel', 'resources'].map((layer) => side.indexOf(`data-layer="${layer}"`));
+      assert.ok(order.every((at) => at > -1), `side view is missing a layer: ${order}`);
+      assert.deepEqual([...order].sort((a, b) => a - b), order, 'side view layers are out of order');
+    });
+
+    test('fonts are self-hosted Literata and Recursive, with their licences', async () => {
+      for (const file of files.filter((f) => /\.(html|css|js|txt|xml|svg)$/.test(f))) {
+        const source = await read(dist, file);
+        assert.doesNotMatch(source, /fonts\.googleapis\.com|fonts\.gstatic\.com/, `${file} refers to Google Fonts`);
+        if (!file.startsWith('assets/fonts/')) assert.doesNotMatch(source, /Plex/i, `${file} still names IBM Plex`);
+      }
+      assert.deepEqual(files.filter((f) => /plex/i.test(f)), [], 'IBM Plex files are still shipped');
+      const css = await read(dist, files.find((f) => /^assets\/site\.[0-9a-f]{10}\.css$/.test(f)));
+      const faces = [...css.matchAll(/@font-face\s*\{([^}]*)\}/g)].map((m) => ({
+        family: m[1].match(/font-family:\s*"([^"]+)"/)?.[1],
+        style: m[1].match(/font-style:\s*(\w+)/)?.[1],
+        file: m[1].match(/url\(\s*['"]?fonts\/([^'")]+\.woff2)/)?.[1],
+      }));
+      const shipped = files.filter((f) => f.endsWith('.woff2')).map((f) => f.slice('assets/fonts/'.length)).sort();
+      assert.deepEqual(faces.map((f) => f.file).sort(), shipped, 'every shipped font is declared, and every declared font is shipped');
+      assert.deepEqual([...new Set(faces.map((f) => f.family))].sort(), ['Literata', 'Recursive']);
+      assert.ok(faces.some((f) => f.family === 'Literata' && f.style === 'italic'), 'no real Literata italic');
+      // A wght-only Recursive file would ignore `"MONO" 1` and set code in the proportional cut.
+      for (const face of faces) {
+        const axes = await fontAxes(path.join(dist, 'assets/fonts', face.file));
+        const need = face.family === 'Recursive' ? { MONO: [0, 1], wght: [300, 800] } : { opsz: [7, 72], wght: [300, 600] };
+        for (const [axis, [low, high]] of Object.entries(need)) {
+          assert.ok(axes[axis] && axes[axis][0] <= low && axes[axis][1] >= high, `${face.file} lacks ${axis} ${low}..${high}: ${JSON.stringify(axes)}`);
+        }
+      }
+      for (const face of faces) assert.match(face.file, /-latin(-ext)?-/, `${face.file} is not a latin subset`);
+      for (const family of ['literata', 'recursive']) {
+        const licence = await read(dist, `assets/fonts/LICENSE-${family}.txt`).catch(() => '');
+        assert.match(licence, /SIL Open Font License/i, `no OFL text for ${family}`);
+      }
+      const preloads = tags(index).filter((t) => t.tag === 'link' && t.attrs.rel === 'preload').map((t) => t.attrs.href);
+      assert.ok(preloads.length >= 1 && preloads.every((href) => shipped.includes(href.replace('assets/fonts/', ''))), `preloads ${preloads}`);
+    });
+
+    test('the header keeps a section menu button wired to the navigation', () => {
+      const all = tags(index);
+      const toggle = all.find((t) => t.attrs.id === 'menu-toggle');
+      assert.equal(toggle?.tag, 'button');
+      assert.equal(toggle.attrs['aria-expanded'], 'false');
+      assert.equal(toggle.attrs['aria-controls'], 'site-nav');
+      assert.equal(all.find((t) => t.attrs.id === 'site-nav')?.tag, 'nav');
     });
 
     test('has one main landmark, one h1 and a skip link', () => {

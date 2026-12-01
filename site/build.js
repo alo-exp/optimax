@@ -9,14 +9,16 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const src = path.join(here, 'src');
 const DEFAULT_SITE_URL = 'https://alo-exp.github.io/optimax/';
 const DESCRIPTION = 'Optimax is a thin exo-kernel for AI agent sessions on Claude Code and Codex. It manages process (model and effort routing), context and memory, and leaves your Orchestrator model in charge.';
+// Variable fonts, latin subsets only. Recursive's "mono" files carry the MONO
+// and wght axes (the wght-only files would ignore MONO 1 and set code in the
+// proportional cut); its latin-ext file is there for the Ā in Ālo Labs.
 const FONTS = [
-  ['ibm-plex-sans-condensed', 'ibm-plex-sans-condensed-latin-600-normal.woff2'],
-  ['ibm-plex-sans', 'ibm-plex-sans-latin-400-normal.woff2'],
-  ['ibm-plex-sans', 'ibm-plex-sans-latin-ext-400-normal.woff2'],
-  ['ibm-plex-sans', 'ibm-plex-sans-latin-600-normal.woff2'],
-  ['ibm-plex-mono', 'ibm-plex-mono-latin-400-normal.woff2'],
-  ['ibm-plex-mono', 'ibm-plex-mono-latin-500-normal.woff2'],
+  ['literata', 'literata-latin-opsz-normal.woff2'],
+  ['literata', 'literata-latin-opsz-italic.woff2'],
+  ['recursive', 'recursive-latin-mono-normal.woff2'],
+  ['recursive', 'recursive-latin-ext-mono-normal.woff2'],
 ];
+const fontPackage = (name) => path.join(here, 'node_modules', '@fontsource-variable', name);
 
 // Accepts the root with or without a trailing slash; returns it with one.
 export function normaliseSiteUrl(value) {
@@ -69,8 +71,9 @@ export async function build({ siteUrl = process.env.SITE_URL, outDir = path.join
     writeFile(path.join(outDir, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url><loc>${root}</loc></url>\n</urlset>\n`),
     cp(path.join(src, 'favicon.svg'), path.join(outDir, 'favicon.svg')),
     cp(path.join(src, 'og.png'), path.join(outDir, 'og.png')),
-    cp(path.join(here, 'node_modules', '@fontsource', 'ibm-plex-sans', 'LICENSE'), path.join(outDir, 'assets', 'fonts', 'LICENSE.txt')),
-    ...FONTS.map(([pkg, file]) => cp(path.join(here, 'node_modules', '@fontsource', pkg, 'files', file), path.join(outDir, 'assets', 'fonts', file))),
+    // Both families are under the SIL Open Font License, which travels with the files.
+    ...[...new Set(FONTS.map(([pkg]) => pkg))].map((pkg) => cp(path.join(fontPackage(pkg), 'LICENSE'), path.join(outDir, 'assets', 'fonts', `LICENSE-${pkg}.txt`))),
+    ...FONTS.map(([pkg, file]) => cp(path.join(fontPackage(pkg), 'files', file), path.join(outDir, 'assets', 'fonts', file))),
   ]);
   return { outDir, root, base, version };
 }

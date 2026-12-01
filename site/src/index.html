@@ -14,32 +14,29 @@
 <meta property="og:image" content="{{root}}og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Optimax, an exo-kernel for AI agents: a thin layer between your Orchestrator and the session's models, context window and memory.">
+<meta property="og:image:alt" content="Optimax, an exo-kernel for AI agents: inside Claude Code or Codex, a thin layer between your Orchestrator and the session's models, context window and memory.">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#f1f3f8" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0f1424" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f0f4f8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a0f1a" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="{{asset}}favicon.svg" type="image/svg+xml">
 <script>{{themeScript}}</script>
-<link rel="preload" href="{{asset}}assets/fonts/ibm-plex-sans-condensed-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="{{asset}}assets/fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="{{asset}}assets/fonts/literata-latin-opsz-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="{{asset}}assets/fonts/recursive-latin-mono-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="{{asset}}{{css}}">
 <script src="{{asset}}{{js}}" defer></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
+<div class="ambient" aria-hidden="true"><i class="amb-app"></i><i class="amb-kernel"></i><i class="amb-res"></i></div>
 
 <header class="site-header">
   <div class="wrap bar">
     <a class="brand" href="#top" aria-label="Optimax, back to top">
-      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="4" width="26" height="9" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/><rect x="3" y="15" width="26" height="3" fill="currentColor"/><rect x="3" y="21" width="7" height="7" rx="1" class="m-proc"/><rect x="12.5" y="21" width="7" height="7" rx="1" class="m-ctx"/><rect x="22" y="21" width="7" height="7" rx="1" class="m-mem"/></svg>
+      <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="4" width="26" height="9" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/><rect x="3" y="15" width="26" height="3" fill="currentColor"/><rect x="3" y="21" width="7" height="7" rx="1" class="m-proc"/><rect x="12.5" y="21" width="7" height="7" rx="1" class="m-ctx"/><rect x="22" y="21" width="7" height="7" rx="1" class="m-mem"/></svg>
       <span>Optimax</span>
     </a>
-    <span class="version" data-version="{{version}}">v{{version}} prerelease</span>
-    <button class="icon-btn menu-btn" id="menu-toggle" type="button" aria-expanded="false" aria-controls="site-nav">
-      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h14M3 10h14M3 14h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
-      <span class="sr">Sections</span>
-    </button>
+    <span class="version" data-version="{{version}}">v{{version}}</span>
     <nav id="site-nav" class="site-nav" aria-label="Sections">
       <a href="#managers">Managers</a>
       <a href="#routing">Routing</a>
@@ -47,20 +44,34 @@
       <a href="#sync">Team sync</a>
       <a href="#install">Install</a>
       <a href="#limits">Limits</a>
+      <a href="https://github.com/alo-exp/optimax" class="gh">GitHub</a>
     </nav>
-    <a class="gh" href="https://github.com/alo-exp/optimax">GitHub</a>
     <button class="icon-btn" id="theme-toggle" type="button" aria-label="Switch to dark theme">
       <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 1.8v2.4M10 15.8v2.4M1.8 10h2.4M15.8 10h2.4M4.2 4.2l1.7 1.7M14.1 14.1l1.7 1.7M4.2 15.8l1.7-1.7M14.1 5.9l1.7-1.7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
       <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M16.5 12.2A7 7 0 0 1 7.8 3.5a7 7 0 1 0 8.7 8.7z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
     </button>
+    <button class="icon-btn menu-btn" id="menu-toggle" type="button" aria-expanded="false" aria-controls="site-nav">
+      <svg class="i-open" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h14M3 10h14M3 14h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      <svg class="i-close" viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 4.5l11 11M15.5 4.5l-11 11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      <span class="sr">Sections</span>
+    </button>
   </div>
 </header>
 
+<nav class="gauge" aria-label="Depth in the stack">
+  <span class="fill" id="gauge-fill"></span>
+  <a href="#top">Agent host</a>
+  <a href="#side">Application</a>
+  <a href="#layer-kernel">Kernel</a>
+  <a href="#layer-resources">Resources</a>
+</nav>
+
 <main id="main">
 
+<div class="hero-band">
 <section class="hero wrap" id="top" aria-labelledby="hero-title">
   <div class="hero-copy">
-    <h1 id="hero-title">An <span class="nb">exo-kernel</span> for AI&nbsp;agents.</h1>
+    <h1 id="hero-title">An exo-kernel <em>for AI&nbsp;agents.</em></h1>
     <p class="lede">Optimax stays thin and leaves your Orchestrator model in charge. Underneath it, one layer manages the three resources of an agent session: which model does each delegated task, what enters the context window, and what persists between sessions.</p>
     <div class="actions">
       <a class="btn primary" href="#install">Install Optimax</a>
@@ -69,53 +80,93 @@
     <p class="fine">For Claude Code and Codex. MIT licensed. By <a href="https://alolabs.dev">Ālo Labs</a>.</p>
   </div>
 
-  <figure class="kernel" aria-labelledby="kernel-caption">
-    <div class="k-row k-app-row">
-      <span class="k-label">Application</span>
-      <div class="k-app">
-        <strong>Your Orchestrator</strong>
-        <span>The session model you chose. It plans, delegates and decides.</span>
+  <!-- scene -->
+  <div class="scene" id="scene" role="img" aria-label="Four stacked layers in perspective. On top, the agent host, Claude Code or Codex, which runs your Orchestrator session and loads Optimax. Below it, your Orchestrator. Then the thin Optimax sheet with three openings named Process, Context and Memory. At the bottom, three resources: models and effort, the context window, and memory across sessions. Light passes from the Orchestrator through each opening to its resource.">
+    <div class="tilt" id="tilt"><div class="drift"><div class="iso"><div class="spread" id="spread"><div class="open" aria-hidden="true">
+      <div class="plane p-floor"></div>
+      <div class="plane p-res under"><div class="strip s1"></div><div class="strip s2"></div><div class="strip s3"></div></div>
+      <div class="plane p-res" data-layer="resources">
+        <div class="strip s1 proc"><div class="txt"><b>Models and effort</b><small>Executor and Advisor ladders</small></div><i class="land"></i></div>
+        <div class="strip s2 ctx"><div class="txt"><b>Context window</b><small>RTK, Context Mode, LeanCTX</small></div><i class="land"></i></div>
+        <div class="strip s3 mem"><div class="txt"><b>Across sessions</b><small>Graphify, agentmemory</small></div><i class="land"></i></div>
       </div>
-    </div>
-    <div class="k-pipes" aria-hidden="true"><i class="proc"></i><i class="ctx"></i><i class="mem"></i></div>
-    <div class="k-row k-band-row">
-      <span class="k-label"><b>Optimax</b> exo-kernel</span>
-      <div class="k-band">
-        <ul>
-          <li class="proc">Process</li>
-          <li class="ctx">Context</li>
-          <li class="mem">Memory</li>
-        </ul>
+      <div class="rig">
+        <i class="beam lower r1 proc"></i><i class="beam lower x r1 proc"></i>
+        <i class="beam lower r2 ctx"></i><i class="beam lower x r2 ctx"></i>
+        <i class="beam lower r3 mem"></i><i class="beam lower x r3 mem"></i>
       </div>
-    </div>
-    <div class="k-pipes" aria-hidden="true"><i class="proc"></i><i class="ctx"></i><i class="mem"></i></div>
-    <div class="k-row k-res-row">
-      <span class="k-label">Resources</span>
-      <ul class="k-res">
-        <li class="proc">
-          <svg viewBox="0 0 96 44" aria-hidden="true"><path d="M2 42h14v-7h14v-7h14v-7h14v-7h14V7h14" fill="none" stroke="currentColor" stroke-width="2"/><rect x="44" y="15" width="14" height="6" fill="currentColor"/></svg>
-          <strong>Models and effort</strong>
-          <span>Executor and Advisor ladders</span>
-        </li>
-        <li class="ctx">
-          <svg viewBox="0 0 96 44" aria-hidden="true"><rect x="2" y="12" width="92" height="20" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><rect x="6" y="16" width="22" height="12" fill="currentColor"/><rect x="31" y="16" width="12" height="12" fill="currentColor" opacity=".6"/><rect x="46" y="16" width="7" height="12" fill="currentColor" opacity=".3"/></svg>
-          <strong>Context window</strong>
-          <span>RTK, Context Mode, LeanCTX</span>
-        </li>
-        <li class="mem">
-          <svg viewBox="0 0 96 44" aria-hidden="true"><path d="M20 10h56M20 22h56M20 34h56" stroke="currentColor" stroke-width="2"/><circle cx="20" cy="10" r="5" fill="currentColor"/><circle cx="48" cy="22" r="5" fill="currentColor"/><circle cx="76" cy="34" r="5" fill="currentColor"/><path d="M20 10l28 12 28 12" fill="none" stroke="currentColor" stroke-width="2"/></svg>
-          <strong>Across sessions</strong>
-          <span>Graphify, agentmemory</span>
-        </li>
-      </ul>
-    </div>
-    <figcaption id="kernel-caption">An exokernel does resource management and nothing else. Policy stays with the application above it.</figcaption>
-  </figure>
+      <div class="plane p-kernel" data-layer="kernel">
+        <div class="sheet">
+          <div class="name">Optimax<small>exo-kernel</small></div>
+          <i class="aperture r1 proc"><span>Process</span></i>
+          <i class="aperture r2 ctx"><span>Context</span></i>
+          <i class="aperture r3 mem"><span>Memory</span></i>
+        </div>
+      </div>
+      <div class="rig">
+        <i class="beam upper r1"></i><i class="beam upper x r1"></i>
+        <i class="beam upper r2"></i><i class="beam upper x r2"></i>
+        <i class="beam upper r3"></i><i class="beam upper x r3"></i>
+      </div>
+      <div class="plane p-app under"><div class="slab"></div></div>
+      <div class="plane p-app" data-layer="orchestrator">
+        <div class="slab">
+          <i class="port r1"></i><i class="port r2"></i><i class="port r3"></i>
+          <div class="label"><b>Your Orchestrator</b><span>Plans, delegates, decides.</span></div>
+        </div>
+      </div>
+      <div class="rig">
+        <i class="tether c1"></i><i class="tether x c1"></i>
+        <i class="tether c2"></i><i class="tether x c2"></i>
+        <i class="tether c4"></i><i class="tether x c4"></i>
+      </div>
+      <div class="plane p-host" data-layer="agent-host">
+        <div class="hostplate">
+          <div class="label"><b>Claude Code <i>·</i> Codex</b><span>Agent host</span></div>
+        </div>
+      </div>
+    </div></div></div></div></div>
+  </div>
+  <!-- /scene -->
 </section>
+</div>
+
+<section class="section wrap" id="side" aria-labelledby="side-title">
+  <div class="head">
+    <h2 id="side-title">The same stack, <em>seen from the side</em></h2>
+    <p>An exokernel does resource management and nothing else. Policy stays with the application above it, and both run inside the agent host you already use.</p>
+  </div>
+  <div class="side">
+    <p class="row-label">Agent host</p>
+    <div class="slab-host" data-layer="agent-host"><strong>Claude Code <i>·</i> Codex</strong><span>Runs your Orchestrator session and loads Optimax as a plugin.</span></div>
+    <span class="gap"></span><i class="pipe one"></i>
+    <p class="row-label">Application</p>
+    <div class="slab-app" data-layer="orchestrator"><strong>Your Orchestrator</strong><span>The session model you chose. It plans, delegates and decides.</span></div>
+    <span class="gap"></span><i class="pipe"></i><i class="pipe"></i><i class="pipe"></i>
+    <p class="row-label mid">Optimax<small>exo-kernel</small></p>
+    <div class="band" data-layer="kernel"><span class="proc">Process</span><span class="ctx">Context</span><span class="mem">Memory</span></div>
+    <span class="gap"></span><i class="pipe low proc"></i><i class="pipe low ctx"></i><i class="pipe low mem"></i>
+    <p class="row-label">Resources</p>
+    <div class="res proc" data-layer="resources">
+      <svg viewBox="0 0 96 44" aria-hidden="true"><path d="M2 42h14v-7h14v-7h14v-7h14v-7h14V7h14" fill="none" stroke="currentColor" stroke-width="2"/><rect x="44" y="15" width="14" height="6" fill="currentColor"/></svg>
+      <strong>Models and effort</strong><span>Executor and Advisor ladders</span>
+    </div>
+    <div class="res ctx" data-layer="resources">
+      <svg viewBox="0 0 96 44" aria-hidden="true"><rect x="2" y="12" width="92" height="20" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><rect x="6" y="16" width="22" height="12" fill="currentColor"/><rect x="31" y="16" width="12" height="12" fill="currentColor" opacity=".6"/><rect x="46" y="16" width="7" height="12" fill="currentColor" opacity=".3"/></svg>
+      <strong>Context window</strong><span>RTK, Context Mode, LeanCTX</span>
+    </div>
+    <div class="res mem" data-layer="resources">
+      <svg viewBox="0 0 96 44" aria-hidden="true"><path d="M20 10h56M20 22h56M20 34h56" stroke="currentColor" stroke-width="2"/><circle cx="20" cy="10" r="5" fill="currentColor"/><circle cx="48" cy="22" r="5" fill="currentColor"/><circle cx="76" cy="34" r="5" fill="currentColor"/><path d="M20 10l28 12 28 12" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+      <strong>Across sessions</strong><span>Graphify, agentmemory</span>
+    </div>
+  </div>
+</section>
+
+<div class="stratum k wrap" id="layer-kernel"><p class="edge"><b>The kernel</b><span>One layer down: the thin sheet Optimax adds.</span><i></i></p></div>
 
 <section class="section wrap" id="managers" aria-labelledby="managers-title">
   <div class="head">
-    <h2 id="managers-title">Three managers, one thin layer</h2>
+    <h2 id="managers-title">Three managers, <em>one thin layer</em></h2>
     <p>An operating system kernel answers three questions about scarce resources. An agent session has the same three, and before Optimax each one was answered ad hoc.</p>
   </div>
   <div class="managers">
@@ -142,11 +193,11 @@
 
 <section class="section wrap" id="routing" aria-labelledby="routing-title">
   <div class="head">
-    <h2 id="routing-title">Routing that learns from results</h2>
+    <h2 id="routing-title">Routing that <em>learns from results</em></h2>
     <p>Every delegated result is assessed independently on a 0 to 5 rubric. Five eligible runs decide whether the next task of that kind goes to a stronger rung, a cheaper one, or the same one.</p>
   </div>
 
-  <div class="routing" id="sim">
+  <div class="sim" id="sim">
     <div class="sim-top">
       <div class="seg" role="group" aria-label="Host">
         <button type="button" data-host="claude" aria-pressed="true">Claude Code</button>
@@ -165,25 +216,18 @@
       <ol class="ladder" id="exec-ladder" aria-labelledby="exec-title">
         <li>Haiku High</li><li>Haiku XHigh</li><li>Haiku Max</li><li>Sonnet High</li><li>Opus Medium</li><li>Opus High</li>
       </ol>
-      <p class="ladder-note"><span class="pair"><span class="key now"></span>Current rung: <output id="sim-rung" for="sim-scores">Haiku High</output></span> <span class="pair"><span class="key floor"></span>Floor for this class: <span id="sim-floor">Haiku High</span></span></p>
+      <p class="ladder-note"><span><span class="key"></span>Current rung: <output id="sim-rung" for="sim-scores">Haiku High</output></span><span><span class="key floor"></span>Floor for this class: <b id="sim-floor">Haiku High</b></span></p>
     </div>
 
     <div class="sim-run">
-      <div class="sim-window">
+      <div>
         <p class="sim-label" id="sim-window-label">Last five assessed runs</p>
-        <ol class="slots" id="sim-slots" aria-labelledby="sim-window-label">
-          <li></li><li></li><li></li><li></li><li></li>
-        </ol>
+        <ol class="slots" id="sim-slots" aria-labelledby="sim-window-label"><li></li><li></li><li></li><li></li><li></li></ol>
       </div>
-      <div class="sim-scores" id="sim-scores" role="group" aria-label="Record an assessed score">
+      <div id="sim-scores" role="group" aria-label="Record an assessed score">
         <p class="sim-label">Record a score</p>
         <div class="score-row">
-          <button type="button" data-score="0">0</button>
-          <button type="button" data-score="1">1</button>
-          <button type="button" data-score="2">2</button>
-          <button type="button" data-score="3">3</button>
-          <button type="button" data-score="4">4</button>
-          <button type="button" data-score="5">5</button>
+          <button type="button" data-score="0">0</button><button type="button" data-score="1">1</button><button type="button" data-score="2">2</button><button type="button" data-score="3">3</button><button type="button" data-score="4">4</button><button type="button" data-score="5">5</button>
         </div>
       </div>
       <p class="verdict" id="sim-verdict" role="status">Record five scores to see the controller decide.</p>
@@ -196,31 +240,31 @@
     </ul>
   </div>
 
-  <div class="routing-notes">
+  <div class="notes">
     <div>
       <h3 id="adv-title">Advisor ladder</h3>
-      <ol class="ladder advisor" id="adv-ladder" aria-labelledby="adv-title">
-        <li>Opus Medium</li><li>Opus High</li><li>Opus XHigh</li><li>Opus Max</li>
-      </ol>
+      <ol class="ladder advisor" id="adv-ladder" aria-labelledby="adv-title"><li>Opus Medium</li><li>Opus High</li><li>Opus XHigh</li><li>Opus Max</li></ol>
       <p>An Advisor is consulted before any plan or design is finalized. The Orchestrator checks the advice and owns the decision. The Advisor ladder follows the same five-run rule.</p>
     </div>
     <div>
       <h3>Where the scores live</h3>
       <p>In a plain CSV ledger, one per user and project, that you can read and diff:</p>
-      <pre class="path"><code>model-perf/&lt;user&gt;-model-perf.csv</code></pre>
+      <code class="cmdline">model-perf/&lt;user&gt;-model-perf.csv</code>
       <p>Tasks are classified low, medium or high. Each class starts on its own rung, and that rung is also its floor.</p>
     </div>
     <div>
       <h3>Review Ladder</h3>
       <p>Also bundled: a staged, independent review-and-repair sweep that takes a bounded scope through every rung of the Executor ladder.</p>
-      <pre class="path"><code>/optimax:review-ladder</code></pre>
+      <code class="cmdline">/optimax:review-ladder</code>
     </div>
   </div>
 </section>
 
+<div class="stratum wrap" id="layer-resources"><p class="edge"><b>The resources</b><span>The bottom layer: what the kernel manages.</span><i></i></p></div>
+
 <section class="section wrap" id="stack" aria-labelledby="stack-title">
   <div class="head">
-    <h2 id="stack-title">Context and memory: five tools, one owner per job</h2>
+    <h2 id="stack-title">Five tools, <em>one owner per job</em></h2>
     <p>The context and memory managers are the Silver Bullet five-tool stack. The bundled Context Stack skill installs, wires, verifies and repairs it on both hosts.</p>
   </div>
   <div class="stack">
@@ -228,11 +272,11 @@
       <caption class="sr">Which tool owns which job</caption>
       <thead><tr><th scope="col">Job</th><th scope="col">Owner</th><th scope="col">Manager</th></tr></thead>
       <tbody>
-        <tr class="mem"><td>Graph and structure, orient first</td><th scope="row">Graphify</th><td><span class="chip">Memory</span></td></tr>
-        <tr class="mem"><td>Memory across sessions</td><th scope="row">agentmemory</th><td><span class="chip">Memory</span></td></tr>
-        <tr class="ctx"><td>Shell output</td><th scope="row">RTK</th><td><span class="chip">Context</span></td></tr>
-        <tr class="ctx"><td>Sandbox, grep, slice, web fetch</td><th scope="row">Context Mode</th><td><span class="chip">Context</span></td></tr>
-        <tr class="ctx"><td>Read, AST, path jail, injection guard</td><th scope="row">LeanCTX</th><td><span class="chip">Context</span></td></tr>
+        <tr class="mem"><td>Graph and structure, orient first</td><th scope="row">Graphify</th><td>Memory</td></tr>
+        <tr class="mem"><td>Memory across sessions</td><th scope="row">agentmemory</th><td>Memory</td></tr>
+        <tr class="ctx"><td>Shell output</td><th scope="row">RTK</th><td>Context</td></tr>
+        <tr class="ctx"><td>Sandbox, grep, slice, web fetch</td><th scope="row">Context Mode</th><td>Context</td></tr>
+        <tr class="ctx"><td>Read, AST, path jail, injection guard</td><th scope="row">LeanCTX</th><td>Context</td></tr>
       </tbody>
     </table>
     <div class="stack-notes">
@@ -243,8 +287,8 @@
       <h3>Shared with Silver Bullet</h3>
       <p>Both read and write the vendor-neutral <code>five-tool-stack/v1</code> manifest. When Silver Bullet is installed it owns the wiring, and Optimax only verifies.</p>
       <dl class="invoke">
-        <div><dt>Claude Code</dt><dd><code>/optimax:context-stack</code></dd></div>
-        <div><dt>Codex</dt><dd><code>$context-stack</code></dd></div>
+        <div><dt>Claude Code</dt><dd><code class="cmdline">/optimax:context-stack</code></dd></div>
+        <div><dt>Codex</dt><dd><code class="cmdline">$context-stack</code></dd></div>
       </dl>
     </div>
   </div>
@@ -252,7 +296,7 @@
 
 <section class="section wrap" id="sync" aria-labelledby="sync-title">
   <div class="head">
-    <h2 id="sync-title">Scores that survive a fresh container</h2>
+    <h2 id="sync-title">Scores that <em>survive a fresh container</em></h2>
     <p>Added in 0.6.0. Cloud sessions start from a clean checkout, and parallel threads each learn something. A repository can opt in to syncing the score ledger through git so none of it is lost.</p>
   </div>
   <div class="sync">
@@ -262,23 +306,25 @@
       <p class="file-note">Commit this file to turn syncing on for the project.</p>
     </div>
     <ol class="flow">
-      <li><strong>Commit and push</strong> Each session's ledger is committed and pushed on its thread branch.</li>
-      <li><strong>Reconcile</strong> It is reconciled against the default branch: main wins, then this session's rows are replayed on top.</li>
+      <li><strong>Commit and push</strong> Each session’s ledger is committed and pushed on its thread branch.</li>
+      <li><strong>Reconcile</strong> It is reconciled against the default branch: main wins, then this session’s rows are replayed on top.</li>
       <li><strong>Carry on</strong> The next container, or a parallel thread, starts from what every session has learned.</li>
     </ol>
     <ul class="guards">
-      <li>Enabled per project, never per person.</li>
-      <li><code>OPTIMAX_SYNC=0</code> is a personal opt-out.</li>
-      <li>Never force-pushes.</li>
-      <li>Never bypasses hooks.</li>
-      <li>Never syncs on the default branch.</li>
+      <li>Enabled per project, never per person</li>
+      <li><code>OPTIMAX_SYNC=0</code> is a personal opt-out</li>
+      <li>Never force-pushes</li>
+      <li>Never bypasses hooks</li>
+      <li>Never syncs on the default branch</li>
     </ul>
   </div>
 </section>
 
+<div class="stratum wrap" id="layer-surface"><p class="edge"><b>Back at the surface</b><span>Bring the layer up in your own sessions.</span><i></i></p></div>
+
 <section class="section wrap" id="install" aria-labelledby="install-title">
   <div class="head">
-    <h2 id="install-title">Install</h2>
+    <h2 id="install-title">Install, <em>then switch it on</em></h2>
     <p>Installing enables nothing. Optimax applies only after you turn it on, for a session or as a standing default.</p>
   </div>
   <div class="hosts">
@@ -300,7 +346,10 @@
     </article>
   </div>
   <div class="defaults">
-    <h3>Standing defaults and controls</h3>
+    <div>
+      <h3>Standing defaults and controls</h3>
+      <p class="fine">Full instructions, including cloud sessions, are in <a href="https://github.com/alo-exp/optimax/blob/main/INSTALL.md">INSTALL.md</a>.</p>
+    </div>
     <dl>
       <div><dt><code>on --scope project</code></dt><dd>On for every new session in this project.</dd></div>
       <div><dt><code>on --scope user</code></dt><dd>On for every project you open.</dd></div>
@@ -308,19 +357,18 @@
       <div><dt><code>status</code></dt><dd>Show what applies here and why.</dd></div>
       <div><dt><code>OPTIMAX_AUTOACTIVATE=0</code></dt><dd>Kill switch. No default applies while it is set.</dd></div>
     </dl>
-    <p class="fine">Full instructions, including cloud sessions, are in <a href="https://github.com/alo-exp/optimax/blob/main/INSTALL.md">INSTALL.md</a>.</p>
   </div>
 </section>
 
 <section class="section wrap" id="limits" aria-labelledby="limits-title">
   <div class="head">
-    <h2 id="limits-title">What Optimax cannot do</h2>
+    <h2 id="limits-title">What Optimax <em>cannot do</em></h2>
     <p>Optimax is a set of instructions plus a deterministic controller. That is a deliberate design, and it has edges.</p>
   </div>
   <ul class="limits">
     <li><strong>It cannot force a host to follow instructions.</strong> The controller computes the right rung. The host model still has to act on it.</li>
     <li><strong>It cannot guarantee model availability.</strong> The ladders name models and efforts. Whether your host and plan offer them is outside its control.</li>
-    <li><strong>It cannot verify hidden native workers.</strong> Where a host does not reveal a worker's model or effort, Optimax cannot confirm what actually ran.</li>
+    <li><strong>It cannot verify hidden native workers.</strong> Where a host does not reveal a worker’s model or effort, Optimax cannot confirm what actually ran.</li>
     <li><strong>It is a prerelease.</strong> Version {{version}} is published for early use. Expect changes between versions.</li>
   </ul>
 </section>

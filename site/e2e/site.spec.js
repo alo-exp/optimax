@@ -32,12 +32,117 @@ for (const target of targets) {
       await page.goto(target.url, { waitUntil: 'networkidle' });
       await expect(page.locator('h1')).toBeVisible();
       await page.evaluate(() => document.fonts.ready);
-      expect(await page.evaluate(() => document.fonts.check('16px "IBM Plex Sans"'))).toBe(true);
+      expect(await page.evaluate(() => document.fonts.check('16px "Recursive"'))).toBe(true);
+      expect(await page.evaluate(() => document.fonts.check('40px "Literata"') && document.fonts.check('italic 40px "Literata"'))).toBe(true);
+      // Every face that loaded came from this site, and the name that needs latin-ext is not in a fallback.
+      const faces = await page.evaluate(() => [...document.fonts].filter((f) => f.status === 'loaded').map((f) => f.family.replace(/"/g, '')));
+      expect(new Set(faces)).toEqual(new Set(['Literata', 'Recursive']));
+      expect(await page.evaluate(() => document.fonts.check('16px "Recursive"', 'Ālo Labs'))).toBe(true);
+      // Recursive's MONO axis is live: code is fixed-pitch, prose is not.
+      const widths = await page.evaluate(() => {
+        const measure = (parent, text) => {
+          const probe = Object.assign(document.createElement('span'), { textContent: text });
+          probe.style.cssText = 'position:absolute;visibility:hidden;white-space:nowrap;font-size:40px;letter-spacing:0';
+          parent.append(probe);
+          const width = probe.getBoundingClientRect().width;
+          probe.remove();
+          return width;
+        };
+        const code = document.querySelector('#install .cmd code');
+        const prose = document.querySelector('.lede');
+        return { codeI: measure(code, 'iiiiiiii'), codeM: measure(code, 'mmmmmmmm'), proseI: measure(prose, 'iiiiiiii'), proseM: measure(prose, 'mmmmmmmm') };
+      });
+      expect(Math.abs(widths.codeI - widths.codeM)).toBeLessThan(1);
+      expect(widths.proseM - widths.proseI).toBeGreaterThan(40);
       await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
       expect(await overflow(page)).toBe(0);
       await page.setViewportSize({ width: 360, height: 740 });
       expect(await overflow(page), 'overflow at 360px').toBe(0);
       expect(problems).toEqual([]);
+    });
+
+    test('the hero stack shows four layers, agent host on top, without clipping', async ({ page }) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      const layers = ['agent-host', 'orchestrator', 'kernel', 'resources'];
+      for (const size of [{ width: 1440, height: 900 }, { width: 1280, height: 800 }, { width: 1024, height: 768 }, { width: 375, height: 812 }, { width: 360, height: 740 }]) {
+        await page.setViewportSize(size);
+        await page.goto(target.url, { waitUntil: 'networkidle' });
+        await page.evaluate(() => document.fonts.ready);
+        const host = page.locator('#scene [data-layer="agent-host"]');
+        await expect(host).toContainText('Claude Code');
+        await expect(host).toContainText('Codex');
+        const frame = await page.locator('.hero-band').boundingBox();
+        const boxes = [];
+        for (const layer of layers) {
+          const box = await page.locator(`#scene [data-layer="${layer}"]`).boundingBox();
+          const where = `${layer} at ${size.width}px`;
+          expect(box, where).not.toBeNull();
+          expect(box.x, `${where}: left edge`).toBeGreaterThanOrEqual(0);
+          expect(box.x + box.width, `${where}: right edge`).toBeLessThanOrEqual(size.width);
+          expect(box.y, `${where}: top edge`).toBeGreaterThanOrEqual(frame.y);
+          expect(box.y + box.height, `${where}: bottom edge`).toBeLessThanOrEqual(frame.y + frame.height);
+          boxes.push(box);
+        }
+        // The agent host plate's text: each line has its own row on the plate, and after the
+        // stack's foreshortening the rows are still a clear line apart on screen.
+        const lines = await page.evaluate(() => [...document.querySelectorAll('#scene [data-layer="agent-host"] .label > *')].map((line) => {
+          const rect = line.getBoundingClientRect();
+          // Which way the text runs on screen, from the first character to the last.
+          const text = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+          const nodes = []; while (text.nextNode()) nodes.push(text.currentNode);
+          const charAt = (node, offset) => { const range = document.createRange(); range.setStart(node, offset); range.setEnd(node, offset + 1); const box = range.getBoundingClientRect(); return [box.x + box.width / 2, box.y + box.height / 2]; };
+          const first = charAt(nodes[0], 0); const last = charAt(nodes.at(-1), nodes.at(-1).length - 1);
+          const run = Math.hypot(last[0] - first[0], last[1] - first[1]);
+          return {
+            along: [(last[0] - first[0]) / run, (last[1] - first[1]) / run],
+            text: line.textContent.trim(), top: line.offsetTop, bottom: line.offsetTop + line.offsetHeight,
+            x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, size: parseFloat(getComputedStyle(line).fontSize),
+            clipped: line.scrollWidth > line.clientWidth || line.offsetLeft + line.offsetWidth > line.offsetParent.clientWidth,
+          };
+        }));
+        expect(lines.length, `agent host plate lines at ${size.width}px`).toBeGreaterThanOrEqual(2);
+        expect(lines.map((line) => line.text).join(' '), `agent host plate at ${size.width}px`).toContain('Agent host');
+        for (const [i, line] of lines.entries()) {
+          expect(line.clipped, `"${line.text}" is clipped at ${size.width}px`).toBe(false);
+          if (i === 0) continue;
+          const above = lines[i - 1];
+          expect(line.top, `"${line.text}" overlaps "${above.text}" on the plate at ${size.width}px`).toBeGreaterThanOrEqual(above.bottom - 1); // whole-pixel rounding
+          // Distance between the two rows measured square to the text, as the eye reads it.
+          const pitch = Math.abs(line.along[0] * (line.y - above.y) - line.along[1] * (line.x - above.x));
+          expect(pitch / line.size, `"${line.text}" crowds "${above.text}" on screen at ${size.width}px (pitch ${pitch.toFixed(1)}px, type ${line.size.toFixed(1)}px)`).toBeGreaterThanOrEqual(0.9);
+        }
+        // Stacked top to bottom on screen in layer order.
+        const centres = boxes.map((box) => box.y + box.height / 2);
+        expect([...centres].sort((a, b) => a - b), `layer order at ${size.width}px`).toEqual(centres);
+        expect(await overflow(page), `overflow at ${size.width}px`).toBe(0);
+      }
+    });
+
+    test('the section menu button opens and closes the navigation on narrow screens', async ({ page }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto(target.url);
+      const menu = page.locator('#menu-toggle');
+      const link = page.locator('#site-nav a[href="#routing"]');
+      await expect(menu).toBeHidden();
+      await expect(link).toBeVisible();
+      await page.setViewportSize({ width: 375, height: 812 });
+      await expect(menu).toBeVisible();
+      await expect(menu).toHaveAttribute('aria-expanded', 'false');
+      await expect(menu).toHaveAttribute('aria-controls', 'site-nav');
+      await expect(link).toBeHidden();
+      await menu.click();
+      await expect(menu).toHaveAttribute('aria-expanded', 'true');
+      await expect(link).toBeVisible();
+      expect(await overflow(page)).toBe(0);
+      await page.keyboard.press('Escape');
+      await expect(menu).toHaveAttribute('aria-expanded', 'false');
+      await expect(link).toBeHidden();
+      await expect(menu).toBeFocused();
+      await menu.click();
+      await link.click();
+      await expect(menu).toHaveAttribute('aria-expanded', 'false');
+      await expect(link).toBeHidden();
+      await expect(page).toHaveURL(/#routing$/);
     });
 
     test('section navigation reaches every target', async ({ page }) => {
@@ -121,7 +226,7 @@ for (const target of targets) {
       const response = await page.goto(`${target.url}no/such/deep/page`, { waitUntil: 'networkidle' });
       expect(response.status()).toBe(404);
       await expect(page.locator('h1')).toBeVisible();
-      const styled = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--paper').trim());
+      const styled = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--bg').trim());
       expect(styled, 'stylesheet did not load').not.toBe('');
       expect(await overflow(page)).toBe(0);
       await page.locator('a[data-home]').click();

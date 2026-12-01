@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { mkdtemp, readdir, readFile } from 'node:fs/promises';
+import { brotliDecompressSync } from 'node:zlib';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -64,4 +65,63 @@ export function meta(html, key) {
 
 export function canonical(html) {
   return tags(html).find((t) => t.tag === 'link' && t.attrs.rel === 'canonical')?.attrs.href;
+}
+
+// Visible text of every element carrying attr="value", e.g. elementsText(html, 'data-layer', 'agent-host').
+export function elementsText(html, attr, value) {
+  const out = [];
+  const open = new RegExp(`<([a-zA-Z][\\w-]*)\\b[^>]*\\s${attr}="${value}"[^>]*>`, 'g');
+  for (const m of html.matchAll(open)) {
+    const walker = new RegExp(`<(/?)${m[1]}\\b[^>]*>`, 'g');
+    walker.lastIndex = m.index + m[0].length;
+    let depth = 1; let end = html.length;
+    for (let t = walker.exec(html); t; t = walker.exec(html)) {
+      depth += t[1] ? -1 : 1;
+      if (depth === 0) { end = t.index; break; }
+    }
+    out.push(textOf(html.slice(m.index + m[0].length, end)).trim());
+  }
+  return out;
+}
+
+// Variation axes of a WOFF2 file, e.g. { MONO: [0, 1], wght: [300, 1000] }, read from its fvar table.
+const WOFF2_TAGS = ['cmap', 'head', 'hhea', 'hmtx', 'maxp', 'name', 'OS/2', 'post', 'cvt ', 'fpgm', 'glyf', 'loca', 'prep', 'CFF ', 'VORG', 'EBDT', 'EBLC', 'gasp', 'hdmx', 'kern', 'LTSH', 'PCLT', 'VDMX', 'vhea', 'vmtx', 'BASE', 'GDEF', 'GPOS', 'GSUB', 'EBSC', 'JSTF', 'MATH', 'CBDT', 'CBLC', 'COLR', 'CPAL', 'SVG ', 'sbix', 'acnt', 'avar', 'bdat', 'bloc', 'bsln', 'cvar', 'fdsc', 'feat', 'fmtx', 'fvar', 'gvar', 'hsty', 'just', 'lcar', 'mort', 'morx', 'opbd', 'prop', 'trak', 'Zapf', 'Silf', 'Glat', 'Gloc', 'Feat', 'Sill'];
+export async function fontAxes(file) {
+  const bytes = await readFile(file);
+  if (bytes.toString('latin1', 0, 4) !== 'wOF2') throw new Error(`${file} is not WOFF2`);
+  const tableCount = bytes.readUInt16BE(12);
+  const compressedLength = bytes.readUInt32BE(20);
+  let at = 48;
+  const base128 = () => {
+    let value = 0;
+    for (let i = 0; i < 5; i += 1) { const byte = bytes[at]; at += 1; value = (value * 128) + (byte & 127); if (!(byte & 128)) break; }
+    return value;
+  };
+  const tables = [];
+  for (let i = 0; i < tableCount; i += 1) {
+    const flags = bytes[at]; at += 1;
+    let tag = WOFF2_TAGS[flags & 63];
+    if ((flags & 63) === 63) { tag = bytes.toString('latin1', at, at + 4); at += 4; }
+    let length = base128();
+    const version = flags >> 6;
+    const transformed = tag === 'glyf' || tag === 'loca' ? version === 0 : version !== 0;
+    if (transformed) length = base128();
+    tables.push({ tag, length });
+  }
+  const data = brotliDecompressSync(bytes.subarray(at, at + compressedLength));
+  let offset = 0;
+  for (const table of tables) {
+    if (table.tag === 'fvar') {
+      const fvar = data.subarray(offset, offset + table.length);
+      const first = fvar.readUInt16BE(4); const count = fvar.readUInt16BE(8); const size = fvar.readUInt16BE(10);
+      const axes = {};
+      for (let i = 0; i < count; i += 1) {
+        const a = first + i * size;
+        axes[fvar.toString('latin1', a, a + 4)] = [fvar.readInt32BE(a + 4) / 65536, fvar.readInt32BE(a + 12) / 65536];
+      }
+      return axes;
+    }
+    offset += table.length;
+  }
+  return {};
 }

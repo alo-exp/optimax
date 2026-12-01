@@ -15,7 +15,7 @@ Everything is in `site/`:
 | `tests/` | `node --test` checks of the built output and of the Pages workflow. |
 | `e2e/` | Playwright checks, a small static server that imitates Pages, and the runner. |
 
-Fonts (IBM Plex Sans, Sans Condensed and Mono) come from pinned `@fontsource` packages and are copied into the output at build time. The published site makes no requests to other hosts.
+Fonts (Literata for headings, Recursive for prose and, with its MONO axis, code) come from pinned `@fontsource-variable` packages and are copied into the output at build time, with their SIL Open Font License texts. The published site makes no requests to other hosts.
 
 ## Build and test
 
