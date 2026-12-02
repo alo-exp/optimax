@@ -39,7 +39,7 @@ For v4 → v5, compatible Codex Executor and Advisor lineage, epochs and windows
 
 If the mapped rung is unavailable, the normal capability rule moves up to the next supported rung, still with reason `policy_migrated`. It never moves down. `policy_migrated` is not a performance promotion: the new window is empty, and `previous_epoch` is the retired track's epoch. A tier with no retired track starts with reason `initial` at its floor, as before; `design` is such a tier. A v4 Claude run assessed after adoption is excluded with `policy_changed`. A v4 Codex run stays eligible. Historical v4 events are preserved, not rewritten.
 
-Forward incompatibility: Optimax versions before 0.7.2 cannot read a ledger that contains the v4 → v5 adoption row, and they report `invalid policy adoption`. Upgrade every machine and thread that shares a synced ledger together, before any of them adopts v5.
+Forward incompatibility: Optimax versions before 0.7.1 cannot read a ledger that contains the v4 → v5 adoption row, and they report `invalid policy adoption`. Upgrade every machine and thread that shares a synced ledger together, before any of them adopts v5.
 
 New transition, launch, and assessment-attribution payloads identify `policy_version` explicitly. Advisor launch provenance also records its `advice_level` and minimum rung, without adding a score track or CSV complexity tier. CSV schema 2 remains unchanged. Read [controller usage](calculator.md) for adoption and preparation commands.
 

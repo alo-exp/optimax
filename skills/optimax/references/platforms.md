@@ -1,6 +1,6 @@
 # Platform model selection
 
-Checked 2026-11-07. The Fable 5.2 entry was added in 0.7.2 and is not covered by that check. Interfaces, account access, model versions, and effort support change. At use time, prefer the runtime's actual capability listing and official documentation over this dated snapshot. A skill is instructions; it cannot add a model selector or make unsupported calls possible.
+Checked 2026-11-07. The Fable 5.2 entry was added in 0.7.1 and is not covered by that check. Interfaces, account access, model versions, and effort support change. At use time, prefer the runtime's actual capability listing and official documentation over this dated snapshot. A skill is instructions; it cannot add a model selector or make unsupported calls possible.
 
 ## Shared rules
 

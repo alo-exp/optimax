@@ -19,7 +19,7 @@ Optimax does not claim to save money, and it cannot force a host to follow its i
 - Source and releases: [alo-exp/optimax](https://github.com/alo-exp/optimax), [releases](https://github.com/alo-exp/optimax/releases)
 - [Changelog](CHANGELOG.md) and [install guide](INSTALL.md)
 
-The current version is 0.7.2. Expect changes between versions.
+The current version is 0.7.1. Expect changes between versions.
 
 ## Three managers, one for each scarce resource
 
@@ -65,9 +65,9 @@ The `business_doc` tier covers generation of final PDF, Word, PowerPoint, Google
 
 The Advisor has one track per host and no tier. Its minimum starting rung comes from the consultation context: Medium starts at the first rung, High at the second and Super High at the third. The Orchestrator consults the Advisor before any plan or design is finalized, including planning for a low task. It then checks the advice itself and owns the decision. The Advisor does not implement its own recommendation.
 
-### Policy v5 (0.7.2)
+### Policy v5 (0.7.1)
 
-Version 0.7.2 adopts policy `optimal-ultra-ladder-v5`. It adds the Fable rungs to the Claude ladders, removes Opus High from the Executor ladder and Opus High and Opus Max from the Advisor ladder, and adds the Design Ladder. The Codex ladders are unchanged. Fable 5.2 costs about twice Opus 5.5 per token. High-context Claude consultations now start at Fable Medium. Claude Executor and Advisor tracks start a fresh epoch at the nearest new rung, recorded as `policy_migrated`. That is a migration, not a performance promotion. Optimax versions before 0.7.2 cannot read a v5 ledger, so update every machine and thread that shares a synced ledger together.
+Version 0.7.1 adopts policy `optimal-ultra-ladder-v5`. It adds the Fable rungs to the Claude ladders, removes Opus High from the Executor ladder and Opus High and Opus Max from the Advisor ladder, and adds the Design Ladder. The Codex ladders are unchanged. Fable 5.2 costs about twice Opus 5.5 per token. High-context Claude consultations now start at Fable Medium. Claude Executor and Advisor tracks start a fresh epoch at the nearest new rung, recorded as `policy_migrated`. That is a migration, not a performance promotion. Optimax versions before 0.7.1 cannot read a v5 ledger, so update every machine and thread that shares a synced ledger together.
 
 ### The five-run rule
 
@@ -113,7 +113,7 @@ Upgrading from the five-tool stack: run `plan`, then `retire --tools rtk,context
 
 Optimax shares the vendor-neutral `five-tool-stack/v1` manifest with Silver Bullet, and the manifest keeps all five entries so both products keep working. When Silver Bullet is installed it owns wiring and Optimax only verifies. Optimax never runs `rtk init --codex`, and it touches `AGENTS.md` or `CLAUDE.md` only to remove LeanCTX's marked rules block when you opt in to `repair_tool_config`. After an updater such as `lean-ctx update` it restores your instruction files byte for byte and re-wires. See [INSTALL.md](INSTALL.md#context-and-memory-the-three-tool-stack) for host setup.
 
-The name `five-tool-stack/v1` is kept on purpose: the manifest is shared byte for byte with Silver Bullet, which still uses five tools, and Optimax's own validator and SessionStart check read it. Optimax 0.7.2 records all five entries but wires only the three active tools (Graphify, agentmemory and LeanCTX); RTK and Context Mode stay listed for compatibility and are retired with `stack.py retire`.
+The name `five-tool-stack/v1` is kept on purpose: the manifest is shared byte for byte with Silver Bullet, which still uses five tools, and Optimax's own validator and SessionStart check read it. Optimax 0.7.1 records all five entries but wires only the three active tools (Graphify, agentmemory and LeanCTX); RTK and Context Mode stay listed for compatibility and are retired with `stack.py retire`.
 
 ## Team score sync (0.6.0)
 

@@ -24,7 +24,7 @@ performance promotion: its window is empty and previous_epoch is the retired
 epoch. Only the first track created after retirement is policy_migrated; a tier
 with no retired track starts initial. Replay strictly re-derives it. A v4 Claude
 run assessed after adoption is excluded as policy_changed; Codex runs stay
-eligible. Optimax versions before 0.7.2 cannot read a ledger containing the v4-to-v5 adoption row.
+eligible. Optimax versions before 0.7.1 cannot read a ledger containing the v4-to-v5 adoption row.
 New Advisors carry per-consultation advice levels, not complexity tiers.
 Assessments apply each prepared run's context floor.
 Status never adopts. Explicit on returns unapplied orchestrator suggestions.

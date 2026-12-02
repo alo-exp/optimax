@@ -96,7 +96,7 @@ If a rung is unavailable on your account, the adaptive selection skips upward to
 
 ### Epochs and eligibility
 
-An **epoch** is one visit to a rung with one exact model version. A new epoch starts when the rung changes, the exact model version changes, a capability fallback happens, or the rule set changes. When Optimax 0.7.2 adopts policy v5, each Claude track that moves to its new rung starts a new epoch with reason `policy_migrated`. That is a migration, not a performance promotion, and its window starts empty. Late results from an old epoch are kept but do not count in the new window. A run counts only if it was independently reviewed, was attributed to the exact model and effort that actually ran, has a distinct execution ID and was run while Optimax was on.
+An **epoch** is one visit to a rung with one exact model version. A new epoch starts when the rung changes, the exact model version changes, a capability fallback happens, or the rule set changes. When Optimax 0.7.1 adopts policy v5, each Claude track that moves to its new rung starts a new epoch with reason `policy_migrated`. That is a migration, not a performance promotion, and its window starts empty. Late results from an old epoch are kept but do not count in the new window. A run counts only if it was independently reviewed, was attributed to the exact model and effort that actually ran, has a distinct execution ID and was run while Optimax was on.
 
 If a host cannot confirm which model and effort actually ran, work can still be dispatched with the requested settings, but that result is reported as requested only and is left out of learning. A requested Max that actually ran at High is recorded as High.
 

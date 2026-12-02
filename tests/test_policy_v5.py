@@ -21,7 +21,7 @@ CODEX = {"terra": "terra-v1", "sol": "sol-v1", "astra": "astra-v1"}
 
 
 class V4Ledger:
-    """Hand-built ledger rows as Optimax versions before 0.7.2 wrote them (frozen v4 semantics)."""
+    """Hand-built ledger rows as Optimax versions before 0.7.1 wrote them (frozen v4 semantics)."""
 
     def __init__(self, engine, version=V4):
         self.engine, self.rows, self.version = engine, [], version
