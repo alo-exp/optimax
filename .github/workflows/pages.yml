@@ -5,11 +5,13 @@ on:
     branches: [main]
     paths:
       - 'site/**'
+      - 'docs/next/**'
       - '.github/workflows/pages.yml'
   # Pull requests run the build job only; deploy stays gated to main below.
   pull_request:
     paths:
       - 'site/**'
+      - 'docs/next/**'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
