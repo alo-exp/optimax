@@ -34,7 +34,6 @@ If you used Optimax 0.5 or 0.6, go straight to [upgrading from 0.6](upgrading-fr
 | Know what Optimax cannot do, and what has been tested | [What Optimax cannot do](limits.md) |
 | Install and check Graphify, agentmemory and LeanCTX | [Context stack](context-stack.md) |
 | Remove RTK and Context Mode after upgrading | [Upgrading from 0.6](upgrading-from-0-6.md) |
-| Use it alongside Silver Bullet | [Silver Bullet](silver-bullet.md) |
 | Fix something that is not working | [Troubleshooting](troubleshooting.md) |
 | Look up a term | [Glossary](glossary.md), [FAQ](faq.md) |
 

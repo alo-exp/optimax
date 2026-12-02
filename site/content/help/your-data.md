@@ -46,7 +46,7 @@ The [context stack](context-stack.md) keeps its own records under `~/.optimax/st
 - `receipts.json` records the MCP registrations Optimax projected into your host configuration.
 - `backups/` holds a copy of every host file the stack edited, made before each edit.
 
-It also reads and writes a shared manifest at `$FIVE_TOOL_STACK_HOME/manifest.json`, else under `$XDG_STATE_HOME/five-tool-stack/`, else `~/.local/state/five-tool-stack/`. Optimax never writes under `~/.silver-bullet`.
+It also reads and writes the stack manifest, the record of which tools the stack tool manages.
 
 ## Lock files
 

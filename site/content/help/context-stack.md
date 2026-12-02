@@ -116,14 +116,13 @@ Without a terminal, a command that changes things prints the plan and exits with
 | `repair --tools all --yes` | Re-converges under the consent already recorded, then re-verifies |
 | `update --tools all --yes` | Upgrades the tools and re-wires them |
 
-`verify` checks the shared manifest, tool versions, that each tool answers over MCP, that no tool name is exposed by two servers, that no LeanCTX shell tool is exposed, that nothing from a retired tool is still wired, that LeanCTX's rules injection is off, and that agentmemory is healthy. It warns while LeanCTX telemetry is on and when host settings still hide LeanCTX's execute, search or fetch tools. `repair`, `update` and `wire` never re-wire a retired tool.
+`verify` checks the manifest, tool versions, that each tool answers over MCP, that no tool name is exposed by two servers, that no LeanCTX shell tool is exposed, that nothing from a retired tool is still wired, that LeanCTX's rules injection is off, and that agentmemory is healthy. It warns while LeanCTX telemetry is on and when host settings still hide LeanCTX's execute, search or fetch tools. `repair`, `update` and `wire` never re-wire a retired tool.
 
 ## Limits
 
 - Tool installation needs the prerequisites above. Optimax does not provide them.
 - Graphify, agentmemory and LeanCTX are separate tools with their own behavior. Optimax wires and verifies them.
 - The 0.7.0 stack changes are covered by automated tests. The verification report does not record a live-host run of them.
-- When Silver Bullet is installed and enabled it owns the wiring. See [Silver Bullet](silver-bullet.md).
 
 ## If something goes wrong
 
