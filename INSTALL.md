@@ -10,7 +10,7 @@ codex plugin add optimax@alo-labs-codex
 codex plugin list --json
 ```
 
-After installing or updating, open `/hooks` in Codex and trust the Optimax `SessionStart` hook once. Codex trusts plugin hooks per content hash and silently skips untrusted ones, so without this step the standing-default context never loads. Optimax 0.3.1 and later ship no root `plugin.json`, which would otherwise make Codex ignore the hook. After an update that changes the hook, `/hooks` shows it as modified; trust it again. The released v0.4.0 package was live-tested in Codex CLI 0.172.0.
+After installing, open `/hooks` in Codex and trust the Optimax `SessionStart` hook once. Codex trusts plugin hooks by content hash and silently skips untrusted ones, so without this step the standing-default context never loads. Optimax 0.3.1 and later ship no root `plugin.json`, which would otherwise make Codex ignore the hook. Every later upgrade resets that trust, even when the hook is unchanged; see [Upgrading](#upgrading). The released v0.4.0 package was live-tested in Codex CLI 0.172.0.
 
 Then invoke `$optimax on`, `$optimax status`, or `$optimax off` in the Codex conversation. This source checkout's plugin archive also bundles Review Ladder at `skills/review-ladder/`; after host discovery, invoke `$review-ladder` with a bounded review scope. The v0.2.0 archive is published, and isolated Claude discovery listed both bundled skills. Full review-ladder execution remains a separate acceptance case.
 
@@ -31,6 +31,16 @@ After the host discovers the bundled review skill, invoke `/optimax:review-ladde
 
 Installation does not enable the session policy; a default you set explicitly does (below). Establish your actual stable user ID and canonical project root on first use; private learning stays under that project's `model-perf/` directory. Skill off does not uninstall the plugin or change native mode settings. A sandbox that cannot write your host configuration or skill directory cannot complete a global installation; run the appropriate command in an authorized host session.
 
+## Upgrading
+
+After any Optimax upgrade on Codex, open Codex, run `/hooks`, and trust the Optimax `SessionStart` hook under the key `optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0`. If the plugin came from another marketplace, the key is `optimax@<marketplace>:hooks/hooks.json:session_start:0:0`. Then start a new session.
+
+Codex keys plugin hook trust to the plugin version as well as the hook's content, so an upgrade resets trust even when `hooks/hooks.json` is byte-identical to the previous release. The hook then shows as `modified` and Codex does not run it.
+
+The failure is silent. Optimax does not auto-activate, a standing default you set does not apply, and `codex exec` prints no warning. If a Codex session that should be on shows no Optimax context, check `/hooks` first.
+
+Claude Code needs no re-trust after an upgrade. `stack.py verify` cannot read Codex trust state; its Codex note names the same key.
+
 ## Context and memory: the three-tool stack
 
 The plugin bundles the `context-stack` skill. It installs and wires Graphify, agentmemory and LeanCTX on Claude Code and Codex, and verifies the result. It runs only on your explicit yes; installing the plugin changes nothing on its own. In Claude Code invoke `/optimax:context-stack`; in Codex invoke `$context-stack`. The CLI is `skills/context-stack/scripts/stack.py` inside the installed plugin (Python 3.9 or newer; reading Codex and lean-ctx TOML needs Python 3.11 or newer). RTK and Context Mode, part of the stack before 0.7.0, are retired: see the upgrade steps below.
@@ -47,7 +57,7 @@ python3 -I "$S" verify
 - Review the `plan` output first: it lists every tool install command, every host file change as a diff, and which opt-ins gate extra work. Without a TTY, `install`, `update`, `wire`, `repair` and `retire` refuse to run without `--yes` and print the plan (exit 2). Mutating commands need an explicit `--tools`; `all` means Graphify, agentmemory and LeanCTX.
 - Prerequisites: `uv` or `pipx` (Graphify), Node 20 or newer with `npm` (agentmemory), Homebrew or `cargo` (LeanCTX). Graphify indexing of documentation may call an LLM API; the project index is code-only (`graphify update . --no-cluster`). LeanCTX sends pseudonymous product telemetry by default; `verify` warns while it is on, and `--opt-in telemetry_off` runs `lean-ctx telemetry off`.
 - Upgrading from the five-tool stack (Optimax 0.5.x and 0.6.x wired RTK and Context Mode): run `plan --tools all`, then `retire --tools rtk,context_mode --dry-run` to see every diff, then `retire --tools rtk,context_mode --yes` (add `--opt-in disable_cm_plugin` if a Context Mode Claude plugin is enabled), then `wire --tools all --yes --opt-in remove_conflicting_hooks,repair_tool_config`, then `verify`. `retire` removes only the RTK and Context Mode hook entries and MCP registrations (every other hook and server stays), backs each file up, revokes their consent and keeps their binaries and data; it prints how to uninstall them. The `wire` step lets LeanCTX serve execution, search and fetch again by removing the overlap names the old policy had hidden from `disabled_tools`. Open Codex, run `/hooks` and trust the changed hooks, then start a new session.
-- Codex: after `wire` or `retire` changes `~/.codex/hooks.json` (`wire` removes lean-ctx Codex hooks; `retire` removes `rtk hook codex` and Context Mode's six hooks), open `/hooks` in Codex and trust the updated hooks. Codex trusts hooks by content hash and silently skips changed ones; `verify` cannot see trust state. Optimax's own `hooks/hooks.json` is unchanged in 0.7.0, so its earlier trust stays valid.
+- Codex: after `wire` or `retire` changes `~/.codex/hooks.json` (`wire` removes lean-ctx Codex hooks; `retire` removes `rtk hook codex` and Context Mode's six hooks), open `/hooks` in Codex and trust the updated hooks. Codex trusts hooks by content hash and silently skips changed ones; `verify` cannot see trust state. Optimax's own `SessionStart` hook needs re-trust after every Optimax upgrade; see [Upgrading](#upgrading).
 - Hosts: `--platform claude|codex|both`. By default every host whose config directory exists (`~/.claude`, `~/.codex`) is used. Start a new Claude Code or Codex session after wiring.
 - Host writes are skipped when `CI=true` or `OPTIMAX_STACK_SKIP_HOST=1`. Every edit is backed up under `~/.optimax/stack/backups/` and re-validated; a failed validation restores the backup.
 - `doctor` runs `verify` and prints the repair plan without changing anything; `repair --tools all --yes` re-converges under the consent already recorded and re-verifies. Neither `repair`, `update` nor `wire` ever re-wires a retired tool, even if old consent says granted.
