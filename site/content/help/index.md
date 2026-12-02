@@ -5,7 +5,7 @@ order: 0
 keywords: [help, optimax, getting started, claude code, codex, install, user guide, how to]
 ---
 
-Optimax is an exokernel for AI agents. It sits underneath the model you already chose and manages three things for a coding session: which model, at which effort level, does each delegated task; what goes into the context window; and what is remembered between sessions. Your session model stays in charge as the **Orchestrator**. Optimax routes bounded work to helper models (Executors) and asks a stronger helper (the Advisor) for planning and design advice. It scores each delegated result, and over time moves a kind of task up or down a ladder of model and effort pairs.
+Optimax is a cost-optimizing exokernel for Claude and Codex. It sits underneath the model you already chose and manages three things for a coding session: which model, at which effort level, does each delegated task; what goes into the context window; and what is remembered between sessions. Your session model stays in charge as the **Orchestrator**. Optimax routes bounded work to helper models (Executors) and asks a stronger helper (the Advisor) for planning and design advice. It scores each delegated result, and over time moves a kind of task up or down a ladder of model and effort pairs.
 
 Installing Optimax changes nothing on its own. It applies only after you turn it on for a session, or after you set a standing default yourself. Everything that installs software or edits your host configuration, such as the context and memory stack, asks for your explicit yes first. These pages are written for people using the plugin. If you want the policy, controller and file formats in depth, see the [Docs section](https://optimax.alolabs.dev/docs/).
 

@@ -11,7 +11,8 @@ const siteDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const css = await readFile(path.join(siteDir, 'src/styles.css'), 'utf8');
 const index = await readFile(path.join(siteDir, 'src/index.html'), 'utf8');
 const scene = index.match(/<!-- scene -->([\s\S]*?)<!-- \/scene -->/)?.[1];
-const brand = index.match(/<a class="brand"[\s\S]*?<\/a>/)?.[0];
+const header = await readFile(path.join(siteDir, 'src/partials/header.html'), 'utf8');
+const brand = (index.match(/<a class="brand"[\s\S]*?<\/a>/) ?? header.match(/<a class="brand"[\s\S]*?<\/a>/))?.[0]?.replace(/href="[^"]*"/, 'href="#"');
 const headline = index.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/)?.[1];
 if (!scene || !brand || !headline) throw new Error('src/index.html no longer has the hero diagram, brand or headline that the preview is drawn from');
 
@@ -23,7 +24,8 @@ html, body { width: 1200px; height: 630px; overflow: hidden; }
 .og > * { position: relative; }
 .og .brand { font-size: 24px; gap: 12px; margin-bottom: 40px; }
 .og .brand .mark { width: 30px; height: 30px; }
-.og h1 { font-size: 72px; max-width: none; }
+.og h1 { font-size: 60px; max-width: none; }
+.og h1 .nw { white-space: nowrap; }
 .og h1 .hl { display: inline-block; line-height: 1; background: var(--accent-fill); color: var(--on-accent); padding: .02em .12em .08em; margin: 0 -.04em; border-radius: .08em; }
 .og p { margin-top: 30px; font-size: 25px; line-height: 1.4; color: var(--muted); max-width: 19em; }
 .og .hero-visual { grid-column: auto; }

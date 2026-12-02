@@ -6,7 +6,7 @@ group: Getting started
 keywords: [overview, what is optimax, exokernel, orchestrator, executor, advisor, routing, context, memory, limits, verification]
 ---
 
-Optimax is an exokernel for AI agents. An operating system kernel manages scarce resources for the programs above it. An agent session has three of them, and Optimax gives each a single owner while staying thin.
+Optimax is a cost-optimizing exokernel for Claude and Codex. An operating system kernel manages scarce resources for the programs above it. An agent session has three of them, and Optimax gives each a single owner while staying thin.
 
 | Resource | Question | Who handles it |
 | --- | --- | --- |

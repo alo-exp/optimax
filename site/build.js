@@ -16,7 +16,7 @@ const src = path.join(here, 'src');
 const repoRoot = path.join(here, '..');
 const defaultContent = path.join(here, 'content');
 const DEFAULT_SITE_URL = 'https://alo-exp.github.io/optimax/';
-const DESCRIPTION = 'Optimax is an exokernel for AI agents. It manages process, context and memory for Claude Code and Codex sessions and leaves your Orchestrator model in charge.';
+const DESCRIPTION = 'Optimax is a cost-optimizing exokernel for Claude and Codex. It manages process, context and memory for Claude Code and Codex sessions and leaves your Orchestrator model in charge.';
 // Variable fonts (wght axis), latin subsets only. Hanken Grotesk sets all text and
 // also ships its latin-ext file, for the Ā in Ālo Labs; Geist Mono sets code.
 const FONTS = [

@@ -1,6 +1,6 @@
 # Optimax
 
-**An exokernel for AI agents.**
+**A cost-optimizing exokernel for Claude and Codex.**
 
 Optimax keeps the model you chose in charge. It routes each delegated task to the lightest model and effort that scores well on your own work, and gives every context and memory job one owner. It is one thin layer under your Orchestrator that manages the three resources of an agent session: which model, at which effort, does each delegated task (process); what enters the context window (context); and what persists between sessions (memory). It works with Claude Code and Codex, is MIT licensed and is made by [Ālo Labs](https://alolabs.dev).
 
