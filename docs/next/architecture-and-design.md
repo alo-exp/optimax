@@ -1,6 +1,6 @@
 # Optimax architecture and design
 
-**Status:** Draft design for the version after v0.7.0, 2026-12-02. Decisions marked Pending await the owner; the design assumes the recommended option of each.
+**Status:** Design for the version after v0.7.0, 2026-12-02. Decisions confirmed 2026-12-02.
 
 **Audience:** contributors implementing releases 0.8, 0.9, 0.10 and 1.0. **Maintainer:** [Ālo Labs](https://alolabs.dev). **Licence:** MIT.
 
@@ -8,26 +8,26 @@
 
 Optimax is an exokernel for AI agents. The agent host (Claude Code or Codex) is the mechanism: it spawns subagents, picks models, compacts context, stores memory and writes logs. Optimax is the resource policy on top. It measures what the host did, learns what works on the user's own tasks, and compiles that knowledge into static artifacts the host already reads: agent definitions, a delegation brief, rules files and recommended settings. The host decides and executes. Optimax is never a runtime, proxy, daemon or user interface.
 
-This is an evolution of the current code. The event-sourced CSV ledger, activation and consent machinery, instruction audit, work-breakdown helper, context-stack installer and deterministic release build all stay. The design adds:
+This is an evolution of the current code. The event-sourced CSV ledger, activation and consent machinery, instruction audit, work-breakdown helper, context-stack installer and deterministic release build all stay. Optimax ships as a plugin only: skills, hooks and generated native agent configuration, with standard-library Python scripts behind its skill commands. There is no separate `optimax` command-line program (D4). The design adds:
 
-1. A **meter** that turns host logs into list-price dollars and quota-weighted cost (QWC) on both hosts, with no configuration and no writes. It is the front door of the next release.
-2. A **ledger v2** (CSV schema 3) recording what actually ran, what it cost and whether the result was accepted, without reinterpreting history.
-3. A **learner v2** that minimizes cost per accepted task instead of averaging scores.
-4. A **compiler** that generates per-role agents for both hosts, with dry-run diff and revert.
-5. A **delegation brief** and an **accepted-outcome** definition: executable gates first, independent review second.
-6. A **width advisor** and a shared **contract file** for parallel work, defaulting to sequential.
-7. **Guards**: a read-only audit of settings that defeat routing, plus advisory budgets.
-8. **Team sync** through git, with pooled priors and rules written into native files.
-9. A **headroom view** across hosts and an **overhead budget** enforced in CI.
+1. A **compiler** that generates per-role agents for both hosts, with dry-run diff, revert and model read-back. This is the headline of the next release.
+2. A **delegation brief** and an **accepted-outcome** definition: executable gates first, independent review second.
+3. **Advisor yield** and **guards**: a read-only audit of settings that defeat routing, plus advisory budgets.
+4. A **meter** that turns host logs into list-price dollars and quota-weighted cost (QWC) on both hosts, with no configuration and no writes. It runs alongside routing and shows what it saved.
+5. A **ledger v2** (CSV schema 3) recording what actually ran, what it cost and whether the result was accepted, without reinterpreting history.
+6. The existing five-run **learner**, kept (D9), with tier floors and per-role agents. Cost data feeds the meter and reports, not rung moves.
+7. A **plan card** (task graph) and a shared **contract file** for parallel work: only independent parts with clear file ownership run in parallel, dependent work stays sequential (D7).
+8. **Team sync** through git, with pooled priors for reporting and rules written into native files.
+9. A **headroom view** with opt-in cross-host dispatch (D6) and an **overhead budget** enforced in CI.
 
-The public commitment (D12a, Pending) is at least 15% lower QWC per accepted task by 1.0 with no drop in acceptance. If Optimax misses it, it ships as a meter and auditor only. The design keeps that fallback cheap: the meter and audit stand alone.
+Success is tracked, not promised (D12). Section 9.4 lists the measures reported from benchmarks and A/B tests, with no fixed numeric target and no public pledge. Avoiding redundancy and friction with the hosts is an internal design principle (section 2.1).
 
 ## 2. Design principles and constraints
 
 ### 2.1 Principles
 
 1. **Measure and compile, do not execute.** Optimax reads logs and writes small static files. It does not spawn agents, switch the session model or intercept traffic.
-2. **Yield to the host.** When a host ships an equivalent feature, Optimax removes its own and measures the native one (D12b). It stays a neutral auditor: did `opusplan`, the native advisor or workflows save money on this user's tasks?
+2. **Yield to the host.** Optimax avoids redundancy and friction with Claude and Codex. When a host ships an equivalent feature, Optimax steps aside in design and measures the native one, and the redundancy map is reviewed regularly. It stays a neutral auditor: did `opusplan`, the native advisor or workflows save money on this user's tasks? Tools in the default stack are curated on evidence. This is an internal design principle, not a public commitment (D12).
 3. **Evidence over folklore.** A routing decision needs an observed model, an observed cost and an accepted outcome.
 4. **Consent before any write.** Reading is free. Writes outside Optimax's ledger and derived caches need a recorded yes, shown first as a diff. Consent is per user and never read from a repository file.
 5. **Stay thin.** Optimax's own footprint has a CI budget. A feature with zero or negative net savings is dropped.
@@ -36,12 +36,12 @@ The public commitment (D12a, Pending) is at least 15% lower QWC per accepted tas
 
 | Resource | Mechanism (host) | Policy (Optimax) |
 |---|---|---|
-| Process | Subagents with `model` and `effort`, per-invocation overrides, Codex custom agents and `[agents]`, worktrees, concurrency caps, workflows, agent teams | Which role gets which rung, when not to delegate, how wide, when to stop dispatching |
+| Process | Subagents with `model` and `effort`, per-invocation overrides, Codex custom agents and `[agents]`, worktrees, concurrency caps, workflows, agent teams | Which role gets which rung, when not to delegate, the task graph and how wide, when to stop dispatching |
 | Context | Compaction, deferred MCP tools, output limits, hook caps | Which context tools earn their cost, an audit of config that inflates context, a short brief |
 | Memory | Claude auto memory, `CLAUDE.md`, `AGENTS.md`, `.claude/rules/`, Codex Memories | Scope for the cross-host memory tool, team rules written into files the host loads |
 | Accounting | `/usage`, `/status`, OpenTelemetry, session logs | One normalized meter, cost per accepted task, Optimax's own overhead |
 
-The plain-language tagline is: the right model for every step, and proof it paid.
+The plain-language tagline is: the right model for every step, and the right width for every task.
 
 ### 2.3 Constraints
 
@@ -52,7 +52,7 @@ The plain-language tagline is: the right model for every step, and proof it paid
 | Hooks | Command hooks only; Codex runs only `command` and `mcp_tool` handlers. Output stays under the stricter host cap (section 4.9). |
 | Licence | MIT core. Only OSI-approved licences in the default stack and required dependencies. Avoid AGPL, PolyForm Non-Commercial, Elastic and Commons Clause. |
 | Telemetry | None (section 8.3). |
-| Packaging | One package for both hosts using `SKILL.md`, plugin manifests and hook files. Cowork and ChatGPT follow later through the same format; control features stay coding-first until per-subagent model control is verified there (D1). |
+| Packaging | One plugin for both hosts using `SKILL.md`, plugin manifests and hook files. Everything ships as skills, hooks and generated native agent config; there is no separate CLI. Cowork and ChatGPT follow later through the same format; control features stay coding-first until per-subagent model control is verified there (D1). |
 
 ### 2.4 Cache safety rules
 
@@ -96,16 +96,16 @@ Optimax must pay for itself visibly. Today `SKILL.md` is about 3,700 words, `pol
                                | brief, rung, width, guard findings,
                                | contract view, team rules
 +------------------------------+--------------------------------------+
-| OPTIMAX (skills + hooks + `optimax` CLI, stdlib only)               |
+| OPTIMAX (skills + hooks + stdlib scripts behind skill commands)     |
 |                                                                     |
-|  Meter ---> Ledger v2 ---> Learner v2 ---> Compiler / Router        |
+|  Meter ---> Ledger v2 ---> Learner ---> Compiler / Router           |
 |    ^          ^    ^                           |  (agents, TOML,    |
 |    |          |    |                           |   brief, diff)     |
 |    |     Gates + outcomes                      v                    |
-|    |     (Review Ladder second)       Width advisor + Contract file |
+|    |     (Review Ladder second)       Plan card + Contract file     |
 |    |                                                                |
 |  Guards (SessionStart audit, PreModelSwitch warn, budget)           |
-|  Context stack manager      Team sync      Headroom view            |
+|  Context stack manager      Team sync      Headroom + dispatch      |
 +------------------------------^--------------------------------------+
                                | reads logs and OTel (read-only)
                                | writes compiled config (consented)
@@ -119,7 +119,7 @@ Optimax must pay for itself visibly. Today `SKILL.md` is about 3,700 words, `pol
 ### 3.2 Data flow
 
 ```
-host logs / OTel --> Meter --> Ledger v2 --> Learner v2 --> compiled config + brief --> host
+host logs / OTel --> Meter --> Ledger v2 --> Learner --> compiled config + brief --> host
        ^                          ^   ^                                                  |
        |                          |   +-- gate results, review scores, reverts           |
        +----------------- observed-model read-back <----------------------------------+
@@ -136,17 +136,17 @@ The baseline is v0.7.0, assumed to reduce the context stack to Graphify, LeanCTX
 | Area | Today (0.6.1) | Next version |
 |---|---|---|
 | Ledger | Event-sourced CSV, schema 2, eleven columns, JSON `data`, `model-perf/<user>-model-perf.csv` | Same file and layout; schema 3 adds projection columns and event types; schema 2 upgrades losslessly on the next mutation |
-| Learning rule | Five-run average of 0 to 5 scores: up at 4.5 or less, down after five 5s | Cost-aware rule on acceptance and QWC (section 4.3); scores kept for diagnosis |
+| Learning rule | Five-run average of 0 to 5 scores: up at 4.5 or less, down after five 5s | Same rule, kept (section 4.3). Ledger v2 adds cost and read-back fields that feed the meter and reports, not rung moves |
 | Tracks | Per host, tier, exact model, effort, epoch; one Advisor track per host | Cells per host, role, task class and tier floor |
 | Routing | The Orchestrator reads the skill and picks a rung each time | Generated per-role agents plus a brief; rung via per-invocation model and effort |
 | Hooks | One read-only `SessionStart` hook, never writes, never runs git | Same, plus a few command hooks; the contract hook is the first that writes, only inside a run directory |
-| Parallelism | `parallel-execution.md` asks for a maximal ready set and continuous dispatch | Default width 1, evidence-gated widening (section 4.7) |
+| Parallelism | `parallel-execution.md` asks for a maximal ready set and continuous dispatch | A plan card with ownership and verdict; independent parts only, usually 3 to 5 workers; dependent work sequential (section 4.7) |
 | Delegation | Every substantive phase needs a bounded Executor owner | Delegate when substantive, verifiable and context-light; brief says when not to |
 | Release | Deterministic allowlisted zip | Same; allowlist extended; checksums and signature added |
 
 ## 4. Components
 
-Every name below is proposed unless it already exists in the repository. The `optimax` CLI is a single stdlib entry point, `skills/optimax/scripts/optimax.py`, run as `python3 -I <path> <subcommand>`. Subcommands: `meter`, `audit`, `compile`, `brief`, `width`, `contract`, `gate`, `ledger`, `learn`, `team`, `headroom`, `bench`. It dispatches to modules and leaves `performance.py` and `activation.py` in place. Whether a plugin can put a wrapper on `PATH` is unverified, so documented commands use the explicit form. The release also publishes the CLI as a standalone archive, so the meter works without the plugin (D10).
+Every name below is proposed unless it already exists in the repository. Optimax is a plugin only (D4). Its commands are skill commands: `/optimax:<name>` in Claude Code and `$<name>` in Codex, for example `/optimax:meter` and `$meter`. Each is backed by standard-library Python scripts inside the plugin (proposed under `skills/optimax/scripts/`), which the skill runs as `python3 -I <path>`. The skill commands are: `meter`, `audit`, `compile`, `brief`, `plan`, `contract`, `gate`, `ledger`, `explain`, `team`, `headroom`, `dispatch` and `bench`. They leave `performance.py` and `activation.py` in place. Whether a plugin can put a wrapper on `PATH` is unverified and not needed. There is no separate CLI and no standalone distribution; the meter ships inside the plugin and runs alongside routing.
 
 ### 4.1 Meter
 
@@ -182,7 +182,7 @@ Every name below is proposed unless it already exists in the repository. The `op
 
 **Net savings.** Observed cost and Optimax overhead are metered (tokens attributed to `plugin.name = optimax`, its skills, hook output, briefs and assessment runs). The counterfactual is harder. The everyday meter shows an upper-bound estimate that re-prices delegated tokens at the Orchestrator's model and labels it as such, since cheaper models take more turns and fail more. Only the paired A/B (section 9.3) yields a measured saving.
 
-**Status line.** `optimax meter statusline` prints one short string (session cost, cache-hit ratio, net-savings sign) for the user's own status-line command. Optimax does not take over `statusLine`. Claude Code passes `prompt_cache` and `current_usage` to status-line commands. Codex status-line integration is unverified.
+**Status line.** A status-line mode of the meter skill command (`/optimax:meter statusline`, proposed) prints one short string (session cost, cache-hit ratio, net-savings sign) for the user's own status-line command. Optimax does not take over `statusLine`. Claude Code passes `prompt_cache` and `current_usage` to status-line commands. Codex status-line integration is unverified.
 
 **Failure behaviour.** Unknown schema: refuse and explain. Missing logs: list paths checked. Unknown model price: report tokens, mark cost unknown, name the model.
 
@@ -190,7 +190,7 @@ Every name below is proposed unless it already exists in the repository. The `op
 
 ### 4.2 Ledger v2
 
-**Responsibility.** Remain the single durable store, with what the cost-aware learner needs added.
+**Responsibility.** Remain the single durable store, with the cost, read-back and width fields that the meter, reports and explain views need added.
 
 **What stays.** The path `PROJECTROOT/model-perf/<user>-model-perf.csv`, flock serialization, atomic publication, git binding, `sync` and `reconcile` ("main wins, replay ours"), the ban on hand edits and on a second score store. Git sync is unchanged: per project, enabled by a committed `.optimax/team.json`, acting only in sessions that are on.
 
@@ -201,12 +201,11 @@ Every name below is proposed unless it already exists in the repository. The `op
 | `observation` | The meter has read back a delegated run | `run_id`, observed model and effort, tokens, list cost, QWC, cache-miss QWC, wall-clock, read-back status |
 | `gate` | An executable gate ran | `run_id`, kind, result, duration, command digest |
 | `outcome` | A run is finalized, and again if later reversed | `run_id`, accepted or rejected, signal sources |
-| `probe` | The learner schedules or resolves a downward probe | Cell key, state, gap |
-| `width` | The width advisor issued a verdict | Verdict, cap, ownership result, actual width |
+| `width` | The plan card was issued and the run finished | Verdict, width, ownership result, actual width |
 
 Learner state is not stored; it is derived by replay, as transitions and epochs are today.
 
-**Migration.** The controller already reads schema 1 in memory and upgrades to schema 2 on the next real mutation, never on status. Schema 3 follows suit: a schema 2 file is read as is, and the next mutation rewrites it atomically with the new header and blank new cells. No row is edited, no attribution guessed, no historical assessment reinterpreted. A policy adoption event (the next lineage after the existing v1 to v4) marks where the cost-aware rule takes over. Earlier assessments stay as excluded history for that rule, because they have no gate, observed model or cost. `subagent-model-scores.csv` stays untouched.
+**Migration.** The controller already reads schema 1 in memory and upgrades to schema 2 on the next real mutation, never on status. Schema 3 follows suit: a schema 2 file is read as is, and the next mutation rewrites it atomically with the new header and blank new cells. No row is edited, no attribution guessed, no historical assessment reinterpreted. The five-run rule and its history are unchanged, so earlier assessments keep counting as they do today; the new cells stay blank for them and feed only reports. `subagent-model-scores.csv` stays untouched.
 
 **Mixed-version teams.** An older controller fails closed on a schema 3 header. For synced repositories, `.optimax/team.json` gains an optional minimum-version field, and sync refuses to write the upgrade until readers meet it. The exact semantics need a decision before 0.9 (section 11).
 
@@ -216,39 +215,35 @@ Learner state is not stored; it is derived by replay, as transitions and epochs 
 
 **Tests.** Extend `test_performance.py` (schema 2 to 3 upgrade, replay determinism, lossless round trip, hand-edit rejection) and `test_ledger_sync.py` (mixed-schema reconcile).
 
-### 4.3 Learner v2
+### 4.3 Learner
 
-**Responsibility.** Choose each cell's next rung to minimize QWC per accepted task without lowering acceptance (D9). The 0 to 5 score remains as a diagnostic.
+**Responsibility.** Keep the existing five-run rule (D9) and choose each cell's next rung from independently assessed scores. Cost does not move rungs.
 
 **Cell.** Host, role, task class and tier floor, plus the epoch lineage (section 6.2). Roles are the six generated agents: explorer, implementer, reviewer, verifier, researcher, writer. Task classes are a closed set of at most six to eight, with the Cowork taxonomy as the starting point for non-code work. The tier remains the floor: a cell starts on its floor rung and is never moved below it. Sparse cells are a known risk, so the default taxonomy derives tier from task class to keep the count in the tens per host.
 
-**Window.** The last five eligible runs of the cell on its current rung and epoch. A run is eligible with a confirmed read-back `observation` and a final `outcome`.
+**Window.** The last five eligible runs of the cell on its current rung and epoch. Eligibility follows today's policy, which requires a verified model. Each independently assessed run is scored 0 to 5.
 
-**Measures.** A is the acceptance rate. C is mean QWC per run, including assessment and rework. E is C divided by A (infinite if A is zero).
+**Rule.** Floors are never crossed. Every move starts a fresh window.
 
-**Rule.** First match wins. Floors are never crossed. Every move starts a fresh window.
-
-1. **Fail fast up.** If two of the last three eligible runs were rejected, move up one rung now.
-2. **Quality floor.** Five runs and A below 0.8: move up one rung.
-3. **Cost probe down.** Five runs and A equal to 1.0: run the next two tasks one rung below. Adopt the lower rung only if both are accepted and the probe E is below 0.85 times the current E. Otherwise stay and double the gap before the next probe, counted in eligible runs on the current rung: 5, then 10, then 20.
-4. **Cost up.** A at least 0.8 and below 1.0, and the rung above has a known E (own or pooled) more than 20% lower than the current E: move up one rung.
-5. **Otherwise stay.**
+1. **Move up.** With five eligible runs, an average score of 4.5 or lower moves the cell up one rung.
+2. **Move down.** Five straight 5s move the cell down one rung, never below the floor.
+3. **Otherwise stay.**
 
 Rungs come from the existing ladders in `ladder.py`. An unavailable target selects the nearest supported higher rung and records a capability fallback, as today. A changed exact model version, policy lineage or unrecoverable attribution starts a fresh epoch; old results are kept but excluded.
 
-**Probes** are announced in the brief and recorded as `probe` events. A rejected probe run also feeds rule 1. A successful adoption resets the gap for the new rung. A ceiling on the gap is an open question.
+**What the ledger adds.** Ledger v2 records list-price cost, QWC, cache-miss cost, assessment and rework cost, the observed model read back, role, task class, width and wall-clock. These feed the meter, reports and explain views. They do not feed rule 1 or 2.
 
-**Pooled priors** feed rule 4: first teammates' ledgers for the same cell (section 4.12), then the same host and role across task classes, later community priors. `learn explain` labels the source of any pooled E. A prior can justify an upward move, never a probe down, never a lower floor. Whether priors may seed starting rungs is open.
+**Pooled priors** (section 4.12) may seed visibility and reporting: teammates' ledgers for the same cell, the same host and role across task classes, and later community priors. `/optimax:explain` labels their source. Pooled priors never move a rung, never choose a starting rung and never lower a floor.
 
-**Late signals.** A revert within N commits, or a user re-request, appends an `outcome` that reverses acceptance, and replay recomputes the window. A default of N equal to 10 is proposed and should be tuned on A/B data.
+**Late signals.** A revert within N commits, or a user re-request, appends an `outcome` that reverses acceptance for reports. It does not change a recorded score or a rung move. A default of N equal to 10 is proposed and should be tuned on A/B data.
 
-**Diagnostics.** `optimax learn explain [--cell ...]` prints window, A, C, E, the rule that last fired, probe state, the pooled-prior source and the share of runs in cells with at least five runs, with an alert below 50%.
+**Diagnostics.** `/optimax:explain [cell]` prints the window, the scores and average, the rule that last fired, per-run cost and read-back from the ledger, the pooled-prior source for reporting, and the share of runs in cells with at least five runs, with an alert below 50%.
 
-**Advisor track.** The v2 rule applies to Executor cells. The Advisor track keeps its current behavior until an accepted outcome can be attributed to the plan that followed advice (open question).
+**Advisor track.** The Advisor track keeps its current behavior.
 
 **Failure behaviour.** The learner is a pure function of the replayed ledger, writing only through the controller. A ledger that fails validation produces the blocker and no recommendation.
 
-**Conformance tests.** Golden sequences per rule, precedence (rule 1 over rule 3), floors, window resets, probe backoff 5, 10, 20, pooled-prior labelling, determinism (incremental equals full replay), and property tests that no sequence crosses a floor or moves two rungs at once.
+**Conformance tests.** Golden sequences for each rule, floors, window resets, determinism (incremental equals full replay), and property tests that no sequence crosses a floor or moves two rungs at once. Two further tests: changing any cost, width or wall-clock field never changes a rung move, and pooled priors never change one.
 
 ### 4.4 Compiler and router
 
@@ -266,9 +261,9 @@ Rungs come from the existing ladders in `ladder.py`. An unavailable target selec
 
 | Command | Behavior |
 |---|---|
-| `optimax compile` | Dry run by default. Prints a unified diff of every file it would create or change and lists recommended-only settings. |
-| `optimax compile --apply` | Needs a recorded consent for the listed files. Writes with backup, re-parses the result, restores on failure, records the manifest (section 6.5). |
-| `optimax compile --revert` | Removes files whose hash still matches the manifest, restores backups, leaves user-edited files alone and reports them. Step one of uninstall. |
+| `/optimax:compile` | Dry run by default. Prints a unified diff of every file it would create or change and lists recommended-only settings. |
+| `/optimax:compile --apply` | Needs a recorded consent for the listed files. Writes with backup, re-parses the result, restores on failure, records the manifest (section 6.5). |
+| `/optimax:compile --revert` | Removes files whose hash still matches the manifest, restores backups, leaves user-edited files alone and reports them. Step one of uninstall. |
 
 This reuses the context-stack installer's pattern: plan, consent, backed-up structural edits, verify.
 
@@ -282,12 +277,12 @@ This reuses the context-stack installer's pattern: plan, consent, backed-up stru
 
 **Responsibility.** The cheapest high-value lever: one independent study attributes about 60% of its saving to the delegation instruction. A short, bounded, checkable brief, plus rules for when not to delegate.
 
-**Template** (proposed `skills/optimax/references/brief.md`, rendered by `optimax brief`):
+**Template** (proposed `skills/optimax/references/brief.md`, rendered by the brief skill command):
 
 | Field | Content |
 |---|---|
 | `run_id` | Ties the run to a cell |
-| Role and rung | Agent, per-invocation model and effort, probe flag |
+| Role and rung | Agent, per-invocation model and effort |
 | Goal | One sentence |
 | Owned paths | What the worker may write; everything else is read-only |
 | Context pointers | Where to look (graph query, paths), not pasted content |
@@ -304,9 +299,9 @@ This reuses the context-stack installer's pattern: plan, consent, backed-up stru
 
 **Accepted outcome.** A run is accepted when the executable gate passed where one exists, the assessment score is 4 or higher, there is no revert within N commits, and the user has not re-requested it. The first condition is primary; the last two arrive late and can reverse acceptance.
 
-- **Executable first.** `optimax gate record` stores the result of a test, type check or oracle the Orchestrator or worker ran through host tools. A project may declare commands in `.optimax/gates.json`. Optimax does not run them on its own initiative; an optional `optimax gate run` needs recorded consent because it executes project code.
+- **Executable first.** `/optimax:gate record` stores the result of a test, type check or oracle the Orchestrator or worker ran through host tools. A project may declare commands in `.optimax/gates.json`. Optimax does not run them on its own initiative; an optional `/optimax:gate run` needs recorded consent because it executes project code.
 - **Review Ladder second.** Where no executable gate exists, or as a second opinion, the existing Review Ladder reviews independently. Its report-only reviews stay excluded from adaptive learning unless matched to a reservation, as today.
-- **Assessment cost is priced.** The meter attributes assessor runs and C includes their QWC.
+- **Assessment cost is priced.** The meter attributes assessor runs and reports include their QWC.
 - **Sampling.** Once a cell is stable, LLM assessments are sampled (for example one run in three). Executable gates never are. An unsampled run is accepted on gate and signals alone.
 - **Grader and gate agreement.** For runs with both, record whether they agree. Below about 85% the grader is distrusted: its score can no longer overturn a gate result, and the cell assesses every run. Cells without a gate cannot measure agreement and are labelled lower confidence.
 
@@ -314,22 +309,25 @@ This reuses the context-stack installer's pattern: plan, consent, backed-up stru
 
 **Tests.** The acceptance matrix, agreement computation, sampling determinism, and late reversal changing replay.
 
-### 4.7 Width advisor and contract file
+### 4.7 Plan card and contract file
 
-**Responsibility.** Decide whether to parallelize, how wide, and whether parallel writes are safe, and hand the host constraints. No DAG engine, no workflow-script emission, no scheduler.
+**Responsibility.** Plan a task as a graph, decide which parts can safely run in parallel and how wide, and hand the host the result. The plan card is a planning artifact. The host still executes, through Claude subagents, `/batch` or workflows on Claude Code and subagents on Codex. Optimax does not run or schedule the agents itself.
 
 **Evidence.** Anthropic reports about 4 times chat tokens for agents, 15 times for multi-agent research and about 7 times for agent teams in plan mode. A 180-configuration study found coordinated gains near 81% on a parallelizable task and losses of 39% to 70% on sequential ones. CooperBench found two cooperating agents succeeded about 30% less often than one doing both tasks. Read-heavy fan-out and strictly partitioned writes are the practical wins.
+
+**Plan card.** Nodes, dependencies, file ownership, verdict, width and a rung per node.
 
 | Output | Rule |
 |---|---|
 | Verdict | `parallel`, `partial` or `sequential`, from the work breakdown |
-| Width cap | Default 1. Read-heavy fan-out (review, research, test triage): 2 to 3. Ceiling near 5. Never above the host cap |
-| Ownership check | Write sets disjoint by path (the existing `work_breakdown.py` already checks paths and shared resources) and, where Graphify's graph is available, by symbol and import. Without a graph, parallel writes are limited to width 1 |
+| Width | Parallelize only independent parts with clear file ownership, usually 3 to 5 workers, never above the host cap. Sequential and dependent work stays sequential. Learned per task type |
+| Ownership check | Write sets disjoint by path (the existing `work_breakdown.py` already checks paths and shared resources) and, where Graphify's graph is available, by symbol and import. Without a graph, nodes whose paths overlap or are unproven run sequentially |
 | Isolation | Parallel writes use worktrees (`isolation: worktree` on Claude Code; worktree flows on Codex) |
+| Rung per node | The role's current rung from the learner |
 
-The cap reaches the host as constraints: a brief line, `max_concurrent_threads_per_session` on Codex, a note in the agent instructions. Host limits (at least 20 concurrent subagents on Claude Code by default) are not the binding constraint; the plan's five-hour and weekly allowance is.
+The plan card is rendered as compact text in the brief and saved in the run directory (proposed `plan.json`). The width reaches the host as constraints: a brief line, `max_concurrent_threads_per_session` on Codex, a note in the agent instructions. Host limits (at least 20 concurrent subagents on Claude Code by default) are not the binding constraint; the plan's five-hour and weekly allowance is.
 
-**Learning width.** Each run group records actual width, wall-clock and QWC. 0.9 ships fixed caps plus recording; 0.10 specifies the adaptive per-class rule after the public benchmark supplies thresholds.
+**Learning width.** Each run group records actual width, wall-clock and QWC. Optimax learns the best width per task type from these records. 0.9 ships the plan card with starting widths from the evidence and recording; 0.10 specifies the learned per-type rule after the public benchmark supplies thresholds.
 
 **Contract file.** Per run, append-only, injected into each worker's brief and refreshed as workers finish. One experiment found a single "what changed" message resolved 82% of interference (independent preprint).
 
@@ -338,15 +336,15 @@ The cap reaches the host as constraints: a brief line, `max_concurrent_threads_p
 | Location | `PROJECTROOT/.git/optimax/runs/<run_id>/contract.jsonl` in a git checkout (git never transmits it), else `.optimax/runs/<run_id>/` (gitignored) |
 | Format | JSON Lines (section 6.3); first entry is the ownership map |
 | Rendering | Newest entries as compact text under a size bound (proposed 1,500 tokens, below Codex's hook cap); overflow reduced to pointers |
-| Injection | Claude Code: a `SubagentStart` hook adds the view as `additionalContext`. Codex: the Orchestrator embeds `optimax contract show` in the brief, because `additionalContext` on Codex `SubagentStart` is unverified |
-| Refresh | A `SubagentStop` or `TaskCompleted` hook appends the worker's contract delta. Whether hook input carries the worker's final message is unverified, so the fallback is `optimax contract add` run by the Orchestrator when it accepts a result. Codex has `SubagentStop` with the same caveat |
-| Lifecycle | `optimax width start` creates it, `width end` closes it; kept until the user deletes it; read by nothing outside the run |
+| Injection | Claude Code: a `SubagentStart` hook adds the view as `additionalContext`. Codex: the Orchestrator embeds `/optimax:contract show` (`$contract show`) in the brief, because `additionalContext` on Codex `SubagentStart` is unverified |
+| Refresh | A `SubagentStop` or `TaskCompleted` hook appends the worker's contract delta. Whether hook input carries the worker's final message is unverified, so the fallback is `/optimax:contract add` run by the Orchestrator when it accepts a result. Codex has `SubagentStop` with the same caveat |
+| Lifecycle | `/optimax:plan start` creates the run directory, `plan end` closes it; kept until the user deletes it; read by nothing outside the run |
 
 This is the first Optimax hook that writes. It writes only inside an existing run directory, only in an on session, and never runs git. Tests assert that the SessionStart hook still writes nothing.
 
-**Failure behaviour.** A hook that cannot write exits 0 and reports via `systemMessage`; failing a worker over bookkeeping is worse. If the ownership check cannot run, writes use width 1.
+**Failure behaviour.** A hook that cannot write exits 0 and reports via `systemMessage`; failing a worker over bookkeeping is worse. If the ownership check cannot run, the affected nodes run sequentially.
 
-**Tests.** Ownership overlap fixtures, verdict tables, contract append and render (ordering, size bound), hook tests with synthetic inputs.
+**Tests.** Plan card fixtures (dependency chains, independent parts, overlapping ownership), ownership overlap fixtures, verdict tables, contract append and render (ordering, size bound), hook tests with synthetic inputs.
 
 ### 4.8 Advisor yield
 
@@ -381,7 +379,7 @@ The location of every managed setting, and whether the hook process sees the hos
 
 **PreModelSwitch warn once.** On Claude Code, a command hook emits one `systemMessage` per session and direction with the estimated cache cost, and exits 0. It never blocks by default. Its inputs are unverified, so the estimate uses the meter's last observed prefix size. Codex `PreModelRequest` is diagnostic only, so Codex has no equivalent.
 
-**Advisory budget.** Users may set a QWC budget (session and daily, proposed in `~/.optimax/config.json`). `optimax brief` shows what remains, suggests a lower rung when little is left and tells the Orchestrator to stop dispatching when it is spent. A hard stop is opt-in: a `PreToolUse` command hook on the subagent-spawn tool that blocks with exit 2 (the matcher name is unverified). No guard can downshift the main session.
+**Advisory budget.** Users may set a QWC budget (session and daily, proposed in `~/.optimax/config.json`). The brief skill command shows what remains, suggests a lower rung when little is left and tells the Orchestrator to stop dispatching when it is spent. A hard stop is opt-in: a `PreToolUse` command hook on the subagent-spawn tool that blocks with exit 2 (the matcher name is unverified). No guard can downshift the main session.
 
 **Failure behaviour.** A guard that cannot read a source says so in one line and continues.
 
@@ -391,26 +389,32 @@ The location of every managed setting, and whether the hook process sees the hos
 
 The existing `context-stack` skill and `stack.py` stay. v0.7.0 narrows the stack to three OSI tools: Graphify (graph and structure), LeanCTX (reads, AST, sandbox, search, fetch) and agentmemory (memory).
 
-- **Billed-cost bar (D12b).** Each tool must lower billed cost per accepted task in the A/B harness, including the cache-hit arm, to stay in the default stack. Self-reported savings from tool authors are not evidence.
+- **Evidence review (D12).** Tools are curated on evidence. Each is reviewed in the A/B harness, including the cache-hit arm, and stays in the default stack while billed cost per accepted task supports it. Self-reported savings from tool authors are not evidence.
 - **Memory scope.** agentmemory covers cross-host, cross-machine and team memory. The audit flags overlap where Claude auto memory is on, and the tool is off by default there. On Codex, tool-assisted chats are excluded from Memories by default, which is the gap agentmemory fills. Rules belong in `AGENTS.md` or `CLAUDE.md`.
 - **Static tool set** (section 2.4).
-- **Document pack (D8).** Optional and recommended, never default: markitdown (MIT) for Office, PDF and HTML, Docling (MIT) for heavy PDFs, installed through the existing plan, consent and verify flow. Graphify indexing of documents may call an LLM API; the existing disclosure stays.
+- **Documents (D8).** There is no document tool, and the stack stays at three. Document context relies on Graphify's document mapping. Graphify calls an LLM to index documents, so indexing costs tokens and sends document content to the model provider. The existing disclosure stays.
 - **Reporting.** The meter attributes cost to `mcp_server.name`, so each tool's billed-cost view comes from the same data.
 
 **Tests.** Existing `test_stack_*` suites, plus the three-tool manifest and a lint against mid-session tool-set changes.
 
-### 4.11 Cross-host headroom view
+### 4.11 Cross-host headroom and dispatch
 
-Neither vendor publishes subscription limits in tokens, so headroom is measured locally. `optimax headroom` divides metered QWC over the trailing five hours and week by each host's calibration denominator, labelled an estimate until calibrated. It cannot see other devices or other surfaces that share the allowance (chat, Cowork, cloud tasks).
+Neither vendor publishes subscription limits in tokens, so headroom is measured locally. `/optimax:headroom` (`$headroom`) divides metered QWC over the trailing five hours and week by each host's calibration denominator, labelled an estimate until calibrated. It cannot see other devices or other surfaces that share the allowance (chat, Cowork, cloud tasks).
 
-**Advice, not dispatch (D6).** It prints advice such as "Claude window about 85%, Codex about 20%: consider `/codex:rescue`". Transports are first-party only: OpenAI's `codex-plugin-cc`, `codex exec`, and `claude -p` only after terms are verified. Anthropic's terms bar using Free, Pro or Max OAuth tokens in other products, so Optimax never proxies subscription credentials. Automatic dispatch is a later per-project opt-in.
+**Opt-in dispatch (D6).** When one plan's limits run low, Optimax suggests handing bounded tasks to the other host's own first-party CLI or plugin, for example "Claude window about 85%, Codex about 20%: consider handing this bounded task to Codex". `/optimax:dispatch` (`$dispatch`) sends the task on the user's yes, with the task written as a brief (goal, owned paths, acceptance check, report format). Dispatch is automatic only if a project opts in. That setting is per user and per project, recorded like other consent, and never read from a repository file. The result returns as a report, passes through the usual gate and is recorded in the ledger under the host that ran it.
+
+Transports are first-party only: `codex exec`, OpenAI's `codex-plugin-cc` (`/codex:rescue` from Claude Code), and `claude -p` only after Anthropic's terms are verified. Until then Codex to Claude dispatch stays off. Anthropic's terms bar using Free, Pro or Max OAuth tokens in other products, so Optimax never proxies subscription credentials. Dispatch arrives in 0.10 together with the headroom view.
+
+**Failure behaviour.** If the other host's tool is missing or its terms are unverified, Optimax says so and does not dispatch.
+
+**Tests.** Advice thresholds from fixtures, no dispatch without a recorded yes, project opt-in read only from per-user consent, and a check that no credential file is read or forwarded.
 
 ### 4.12 Team
 
 **Responsibility.** Let a team learn together without a server, and put results where the host already looks.
 
-- **Aggregation.** Each person's ledger is one append-only file under `model-perf/`, so git merges cleanly. `optimax team aggregate` reads every committed ledger and computes per-cell statistics on demand. Nothing new is stored, so there is no second store and no merge conflict.
-- **Decision rules.** `optimax team publish --dry-run` renders short rules into `.claude/rules/optimax-*.md` and a marked `AGENTS.md` section. Each carries provenance (generating version, run count, period, contributor count) and an expiry date, because stale shared notes can do more harm than none. Rules change only through pull requests. Content is aggregate with no user identifiers.
+- **Aggregation.** Each person's ledger is one append-only file under `model-perf/`, so git merges cleanly. `/optimax:team aggregate` reads every committed ledger and computes per-cell statistics on demand. Nothing new is stored, so there is no second store and no merge conflict.
+- **Decision rules.** `/optimax:team publish --dry-run` renders short rules into `.claude/rules/optimax-*.md` and a marked `AGENTS.md` section. Each carries provenance (generating version, run count, period, contributor count) and an expiry date, because stale shared notes can do more harm than none. Rules change only through pull requests. Content is aggregate with no user identifiers.
 - **Privacy.** Only derived facts are shared: task class, model, effort, outcome, cost bucket; never transcripts. The existing publication notice stays, since a synced ledger already publishes user IDs, session IDs, model IDs and scores in git history.
 - **No admin report** until requested; hosts already provide spend consoles. A host-neutral JSON summary can come later. A self-hosted sync server is designed later, outside this build scope (D3).
 
@@ -423,7 +427,7 @@ Neither vendor publishes subscription limits in tokens, so headroom is measured 
 ### 5.1 First run
 
 1. The user installs the plugin (one command per host); nothing is enabled.
-2. They run `python3 -I <plugin>/skills/optimax/scripts/optimax.py meter`.
+2. They run `/optimax:meter` in Claude Code or `$meter` in Codex (proposed names).
 3. The meter finds Claude Code logs, Codex logs or both, checks each against its pinned schema, parses without writing, and prints list-price dollars, cache-miss dollars, attribution by subagent, skill, plugin and MCP server, and its own cost.
 4. Estimates are labelled and calibration is offered. No settings change. An unknown schema is reported while the other host's numbers still print.
 
@@ -431,39 +435,39 @@ Neither vendor publishes subscription limits in tokens, so headroom is measured 
 
 1. `/optimax:optimax on` runs the existing activation flow and instruction audit.
 2. The SessionStart audit lists settings that defeat routing.
-3. `optimax compile` shows the diff of generated agents (and Codex TOML) and recommended settings.
-4. After consent, `optimax compile --apply` writes with backup and verifies.
+3. `/optimax:compile` shows the diff of generated agents (and Codex TOML) and recommended settings.
+4. After consent, `/optimax:compile --apply` writes with backup and verifies.
 5. Every cell starts at its floor; nothing moves until observed, accepted runs exist.
-6. `optimax compile --revert` undoes it all.
+6. `/optimax:compile --revert` undoes it all.
 
 ### 5.3 A delegated task end to end
 
-1. The Orchestrator classifies role, task class and tier, then calls `optimax brief`.
+1. The Orchestrator classifies role, task class and tier, then calls the brief skill command.
 2. The brief returns rung, `run_id`, owned paths, acceptance check, report format and budget.
 3. The Orchestrator spawns the role agent with per-invocation `model` and `effort`; the host executes and logs.
-4. The worker reports in the fixed format; the gate runs and `optimax gate record` stores it.
+4. The worker reports in the fixed format; the gate runs and `/optimax:gate record` stores it.
 5. The meter locates the run by `run_id` and agent identity and writes an `observation` with the observed model. A mismatch is recorded and reported.
 6. Assessment runs if sampling says so.
-7. The ledger gets an `outcome`; the learner replays and applies the rule. Any move or probe appears in the next brief.
+7. The ledger gets an `outcome`; the learner replays and applies the five-run rule. Any move appears in the next brief.
 8. A later revert or re-request appends an `outcome` that reverses acceptance.
 
 ### 5.4 Parallel read-heavy fan-out
 
-1. For a multi-module review, `optimax width` returns verdict `parallel`, cap 3, ownership trivially satisfied (read-only).
-2. `optimax width start` creates the run directory and first contract entry.
-3. The Orchestrator spawns three reviewers at the learned rung. On Claude Code a `SubagentStart` hook injects the contract view; on Codex the brief embeds it.
+1. For a multi-module review, `/optimax:plan` returns a plan card: three independent review nodes, no dependencies, ownership trivially satisfied (read-only), verdict `parallel`, width 3.
+2. `/optimax:plan start` creates the run directory and first contract entry.
+3. The Orchestrator hands the plan card to the host and spawns three reviewers at the learned rung. On Claude Code a `SubagentStart` hook injects the contract view; on Codex the brief embeds it.
 4. Each reviewer reports with a contract delta; a stop hook or the Orchestrator appends it.
 5. Later workers receive the updated contract and skip duplicate findings.
-6. The meter records per-worker QWC and wall-clock; `width end` writes the `width` event.
+6. The meter records per-worker QWC and wall-clock; `plan end` writes the `width` event.
 
-Parallel writes follow the same flow only after the ownership proof, in worktrees.
+Parallel writes follow the same flow only after the ownership proof, in worktrees. A node that depends on another waits for it.
 
 ### 5.5 Team sync
 
 1. A repository commits `.optimax/team.json` with `{"schema":1,"sync":"on"}`, plus the minimum-version field once schema 3 lands.
 2. Sessions commit their ledger on the thread branch and push, with the existing reconcile.
-3. `optimax team aggregate` computes pooled statistics, which rule 4 may use as priors.
-4. A maintainer reviews `optimax team publish --dry-run` output and merges it by pull request. Rules expire unless regenerated.
+3. `/optimax:team aggregate` computes pooled statistics, which feed reports and the explain view but never move a rung.
+4. A maintainer reviews `/optimax:team publish --dry-run` output and merges it by pull request. Rules expire unless regenerated.
 
 ## 6. Data model
 
@@ -493,8 +497,7 @@ Fields in `data` for the new events:
 | `wall_clock_s` | `observation` | Elapsed time |
 | `gate` | `gate` | Kind, result, duration, command digest (no command text) |
 | `signals` | `outcome` | Which of gate, score, revert, re-request contributed |
-| `probe` | `probe` | State (scheduled, running, adopted, rejected) and gap |
-| `verdict`, `cap`, `ownership_ok` | `width` | Advisor result |
+| `verdict`, `width_planned`, `ownership_ok` | `width` | Plan card result |
 
 `data` holds no prompt text, paths, branch names or free text. The 0 to 5 `score` stays in assessment events.
 
@@ -588,7 +591,7 @@ Local host logs, which can contain prompts, code and pasted secrets. The meter s
 | Item | Where | Consent |
 |---|---|---|
 | Ledger events | `model-perf/<user>-model-perf.csv` | Existing activation consent; derived numbers only |
-| Contract file | `.git/optimax/runs/<run_id>/` | Created by an explicit width start in an on session |
+| Contract file | `.git/optimax/runs/<run_id>/` | Created by an explicit plan start in an on session |
 | Meter cursor cache | `~/.optimax/meter/` | Off by default; first run is stateless |
 | Calibration record | `~/.optimax/meter/calibration.json` | Only on user confirmation |
 | Compiled config, manifest | Host agent directories, `~/.optimax/compile/` | Diff shown, recorded consent, backups |
@@ -603,7 +606,7 @@ Optimax sends nothing: no analytics ping, update check or crash report. Memory a
 
 ### 8.4 Community priors export (D11)
 
-Off by default and built after the 1.0 plan; the schema is reserved now. `optimax ledger export-priors --out FILE` writes a local file the user can read first; there is no automatic upload, and how contributions are submitted is a later design. The file holds per-cell aggregates: host, role, task class, tier, exact model and effort, run count, acceptance count and QWC relative to list price. It holds no user id, repository or branch name, path, free text or timestamp finer than a month. A cell is exported only above a minimum run count (proposed 20) and cost values are bucketed, so small cells cannot identify a person or project. The file carries a schema version and the generating Optimax version.
+Off by default and built after the 1.0 plan; the schema is reserved now. `/optimax:ledger export-priors --out FILE` writes a local file the user can read first; there is no automatic upload, and how contributions are submitted is a later design. The file holds per-cell aggregates: host, role, task class, tier, exact model and effort, run count, acceptance count and QWC relative to list price. It holds no user id, repository or branch name, path, free text or timestamp finer than a month. A cell is exported only above a minimum run count (proposed 20) and cost values are bucketed, so small cells cannot identify a person or project. The file carries a schema version and the generating Optimax version.
 
 ### 8.5 Supply chain
 
@@ -624,11 +627,11 @@ Every supported Claude Code and Codex version has a fixture directory (proposed 
 | `test_meter_claude.py`, `test_meter_codex.py` | Adapters, pinning, refusal, fork de-duplication |
 | `test_qwc.py` | Prices, cache rates, long-context rule, speed multipliers, calibration |
 | `test_ledger_v2.py` | Schema upgrade, new events, idempotence, mixed-schema sync |
-| `test_learner_v2.py` | Golden sequences and properties for the rule, probes, backoff, floors, priors |
+| `test_learner.py` | Golden sequences and properties for the five-run rule and floors; cost fields and pooled priors never move a rung |
 | `test_compile.py` | Golden files, dry run, apply, revert, edited-file protection, TOML round trip |
 | `test_brief.py`, `test_gates.py` | Brief rendering, acceptance matrix, sampling, agreement |
-| `test_width.py`, `test_contract.py` | Verdicts, ownership, contract, hooks |
-| `test_guards.py`, `test_team.py` | Audit findings, output size, purity; aggregation, rules, expiry |
+| `test_plan.py`, `test_contract.py` | Plan card, verdicts, ownership, contract, hooks |
+| `test_guards.py`, `test_team.py`, `test_dispatch.py` | Audit findings, output size, purity; aggregation, rules, expiry; dispatch only on a recorded yes |
 | `test_overhead_budget.py` | Section 9.6 |
 
 The learner's golden sequences are its specification; changing the rule must change a fixture on purpose.
@@ -639,24 +642,24 @@ Two tiers. Tier one needs no credentials: install the latest host CLIs where pos
 
 ### 9.3 Own-workload A/B harness
 
-`optimax bench ab` runs a paired comparison on the user's tasks, routing off against on, measured by the meter. Tasks come from a user list with an acceptance check each. Each arm runs in a fresh worktree (the cache is effectively per machine and directory). Arm order is counterbalanced and tasks repeat to estimate variance. For Codex, and Claude Code on an API key, the harness can run the first-party headless command. Whether driving `claude -p` on a subscription from Optimax is permitted is unverified, so there it prints the commands for the user to run and ingests the logs. Output is QWC per accepted task, acceptance, wall-clock and net savings including Optimax's overhead, with a confidence interval. This is the only source of a measured net-savings number.
+`/optimax:bench ab` runs a paired comparison on the user's tasks, routing off against on, measured by the meter. Tasks come from a user list with an acceptance check each. Each arm runs in a fresh worktree (the cache is effectively per machine and directory). Arm order is counterbalanced and tasks repeat to estimate variance. For Codex, and Claude Code on an API key, the harness can run the first-party headless command. Whether driving `claude -p` on a subscription from Optimax is permitted is unverified, so there it prints the commands for the user to run and ingests the logs. Output is QWC per accepted task, acceptance, wall-clock and net savings including Optimax's overhead, with a confidence interval. This is the only source of a measured net-savings number.
 
 ### 9.4 Public benchmark
 
 | Element | Design |
 |---|---|
 | Tasks | About 30, stratified between decomposable (review, research, test triage, partitionable writes) and sequential (dependency chain); fixed repositories; hidden executable tests |
-| Arms | Width 1 and 3, each with routing off and on: four arms |
+| Arms | Sequential (width 1) and the planned width, each with routing off and on: four arms |
 | Cache arm | Same tasks with and without the plugin installed, comparing cache-hit ratio |
-| Metrics | Billed cost per accepted task (API list price; QWC secondary), acceptance, wall-clock, cache-hit ratio, Optimax overhead |
+| Metrics | Billed cost per accepted task (API list price; QWC secondary), acceptance, wall-clock, cache-hit ratio, width outcomes by task type, Optimax overhead |
 | Controls | Pinned models and host versions, repeats per arm, pre-registered analysis, published cost summaries |
-| Success bar (D12a) | At least 15% lower QWC per accepted task with no drop in acceptance; "no drop" is a non-inferiority margin fixed before the first run |
+| Reporting (D12) | Results are reported as measured, with confidence intervals. No numeric success target is set. For acceptance comparisons, the non-inferiority margin is fixed before the first run |
 
 The two strata exist because parallel gains and losses depend on decomposability; a blended number would hide the result that matters. v1 lands in 0.9.
 
 ### 9.5 Honest limits
 
-Hosts and tool authors summarize their own savings. Optimax's claim is only what its harness measures, and where host behavior is unverified, the documentation and CLI say so.
+Hosts and tool authors summarize their own savings. Optimax's claim is only what its harness measures, and where host behavior is unverified, the documentation and skill output say so.
 
 ### 9.6 Overhead budget in CI
 
@@ -678,14 +681,14 @@ Hosts and tool authors summarize their own savings. Optimax's claim is only what
 | Release | Theme | Components | Exit criteria |
 |---|---|---|---|
 | Prerequisite | v0.7.0 baseline | Stack reduced to Graphify, LeanCTX, agentmemory; RTK and Context Mode removed | Three OSI tools; stack tests green |
-| 0.8 "Meter and hygiene" | Front door and trust | Standalone meter (both hosts), QWC estimate, status-line segment, read-only audit and advisor yield, ledger v2 fields and accepted-outcome definition, delegation brief, per-role config in dry run, slimmer docs with word budget, overhead CI, own-workload A/B, submission to both official marketplaces | One command shows numbers on both hosts; fixtures for current versions; overhead tests green |
-| 0.9 "Learn and width" | Routing that proves itself | Learner v2 and conformance suite, test gate wired to the ledger, `compile --apply` and read-back, width verdict, cap, ownership check and contract file (read-heavy first), advisory budget guard, public benchmark v1 | Conformance green; mismatches counted; first benchmark run done |
-| 0.10 "Team and cross-host" | Shared learning | Git aggregation and pooled priors, team rules in native files, headroom view and advice, document pack recommendation, community-priors export schema (opt-in, off), adaptive width rule | Deterministic aggregation; rules carry provenance and expiry |
-| 1.0 | Evidence | Benchmark results against the bar, schema 3 frozen, yield policy honored, support matrix pinned | Bar met, or ship as meter and auditor only |
+| 0.8 "Routing you can see" | Learned routing, with the meter alongside | Per-role compiled routing (`compile` dry run, apply, revert), delegation brief, model read-back, advisor yield and read-only audit, meter (both hosts) with QWC estimate and status-line segment, ledger v2 fields and accepted-outcome definition, slimmer docs with word budget, overhead CI, own-workload A/B, submission to both official marketplaces | Routing compiles and reverts on both hosts; read-back confirmed in fixtures; meter shows numbers on both hosts; overhead tests green |
+| 0.9 "Learn and plan" | Routing that proves itself, parallelism with limits | Learner conformance suite on ledger v2 data, test gate wired to the ledger, plan card (verdict, width, ownership check) and contract file (read-heavy first), advisory budget guard, public benchmark v1 | Conformance green; mismatches counted; plan card tests green; first benchmark run done |
+| 0.10 "Team and cross-host" | Shared learning, two plans | Git aggregation and pooled priors (reporting only), team rules in native files, headroom view with opt-in dispatch, community-priors export schema (opt-in, off), learned width per task type | Deterministic aggregation; rules carry provenance and expiry; no dispatch without a recorded yes |
+| 1.0 | Evidence | Benchmark and A/B results reported as measured, schema 3 frozen, support matrix pinned | Results published; tests green on the pinned matrix |
 
-**Deferred or cut:** automatic cross-provider dispatch, a local-model rung, an admin report, a self-hosted sync server, the explore-to-Haiku override as default, a blocking PreModelSwitch, DAG or workflow emission, Cowork control features until per-subagent model control is verified.
+**Deferred or cut:** automatic cross-provider dispatch as a default (it needs a per-project opt-in), a local-model rung, an admin report, a self-hosted sync server, the explore-to-Haiku override as default, a blocking PreModelSwitch, Cowork control features until per-subagent model control is verified.
 
-**Never rebuilt:** subagents, worktrees, parallel runners and workflows, agent teams, host memory stores, the Claude advisor, a UI, a proxy or gateway.
+**Never rebuilt:** subagents, worktrees, parallel runners and workflows, agent teams, host memory stores, the Claude advisor, running or scheduling the agents themselves, a UI, a proxy or gateway, a separate CLI.
 
 ## 11. Open questions and verification list
 
@@ -693,15 +696,14 @@ Design questions:
 
 1. **Mixed-version teams.** How the minimum-version field interacts with `sync` and `reconcile`, and what an older controller does with a schema 3 file.
 2. **Effort read-back.** Are `effort_source: requested` rows eligible, given today's stricter rule?
-3. **Probe gap ceiling.** Does the 5, 10, 20 doubling stop somewhere?
-4. **Pooled priors as seeds.** May pooled E choose a starting rung?
-5. **Cell sparsity.** The task-class taxonomy and its mapping to tiers.
-6. **Advisor learning.** Attributing an accepted outcome to the preceding advice.
-7. **Late-signal horizon.** The value of N, and how long acceptance stays provisional.
-8. **Compiled-config location** on Claude Code, and collision rules.
-9. **Release signing** mechanism.
-10. **Canary credentials** for the second tier.
-11. **Standalone distribution** of the CLI for the meter-only front door.
+3. **Cell sparsity.** The task-class taxonomy and its mapping to tiers.
+4. **Advisor learning.** Attributing an accepted outcome to the preceding advice.
+5. **Late-signal horizon.** The value of N, and how long acceptance stays provisional.
+6. **Compiled-config location** on Claude Code, and collision rules.
+7. **Release signing** mechanism.
+8. **Canary credentials** for the second tier.
+9. **Plan card handoff.** Whether each host takes the plan card as brief text only, or also through a workflow or `/batch` input.
+10. **Skill command names.** Final names for the Claude Code and Codex forms.
 
 Verification items from the research (check against primary pages before building):
 
@@ -724,26 +726,26 @@ Verification items from the research (check against primary pages before buildin
 | Plugin agents directory behavior and precedence | Compiler location |
 | `agent.spawn` plugin mod hook | A possible native routing point |
 | Whether Codex reads `.claude-plugin` | One package for both hosts |
-| Whether third-party orchestration of `claude -p` is allowed under Anthropic's terms | Transports and A/B harness |
+| Whether third-party orchestration of `claude -p` is allowed under Anthropic's terms | Dispatch transports and A/B harness |
 | Time-of-day quota effects | Scheduling advice (not used) |
 
 The research read vendor pages through a summarizing fetch and treats negative findings as "not present in the pages read", not as proof of absence. Re-check every numeric limit and version floor against the primary page before encoding it.
 
 ## 12. Decision references
 
-All twelve decisions are Pending.
+All twelve decisions were confirmed by the owner on 2026-12-02.
 
-| ID | Recommended option | Status | Components affected |
-|---|---|---|---|
-| D1 | Users: Claude Code and Codex for any work; Cowork and ChatGPT later via the same plugin format; control coding-first, meter and advice for all work | Pending | Meter, Learner (task classes), Compiler, Host matrix |
-| D2 | One cost unit showing API dollars and subscription quota (QWC) | Pending | Meter, Ledger v2, Learner, Headroom |
-| D3 | Teams git-native first; self-hosted sync server designed later | Pending | Team, Ledger v2 |
-| D4 | Plugin (skills, hooks, generated native config) plus a small `optimax` CLI; no daemon, proxy or UI | Pending | All components, Release plan |
-| D5 | Yield to the native advisor when `advisorModel` is set; Optimax Advisor otherwise and on Codex | Pending | Advisor yield, Guards, Compiler |
-| D6 | Cross-provider dispatch opt-in, first-party transports only; headroom view and advice first | Pending | Headroom view, Meter |
-| D7 | Evidence-gated parallelism: verdict, width cap (default 1), ownership check, contract file, width learned per class | Pending | Width advisor, Contract file, Brief, Compiler |
-| D8 | Optional document pack (markitdown, Docling); default stack stays at three tools | Pending | Context stack manager |
-| D9 | Cost-aware learner replaces the five-run score rule; score kept for diagnosis | Pending | Learner, Ledger v2, Gates |
-| D10 | Lead with a one-command, read-only, zero-config meter; routing is the upgrade | Pending | Meter, Release plan, Testing |
-| D11 | Community priors: opt-in export of anonymized aggregate cells; schema reserved now, built later, off by default | Pending | Ledger v2, Learner, Security |
-| D12 | (a) At least 15% lower QWC per accepted task with no drop in acceptance by 1.0, else meter and auditor only; (b) yield when a host ships an equivalent, and drop any stack tool that fails the billed-cost bar | Pending | Benchmark, Context stack manager, Release plan, Meter |
+| ID | Chosen option | Status | Rationale | Components affected |
+|---|---|---|---|---|
+| D1 | Users: Claude Code and Codex for any work; Cowork and ChatGPT later via the same plugin format; control coding-first, meter and advice for all work | Decided 2026-12-02 | Most agent use is not coding, but outcomes are only checkable where tests exist | Meter, Learner (task classes), Compiler, Host matrix |
+| D2 | One cost unit showing API dollars and subscription quota (QWC) | Decided 2026-12-02 | Subscription users cannot act on dollars | Meter, Ledger v2, Headroom |
+| D3 | Teams git-native first; self-hosted sync server designed, built later | Decided 2026-12-02 | Fits the append-only ledger with no new infrastructure | Team, Ledger v2 |
+| D4 | Plugin only: skills, hooks and generated native agent config; no separate CLI; skill commands (proposed `/optimax:meter`, `$meter`) backed by stdlib scripts; no daemon, proxy or UI | Decided 2026-12-02 | One packaging path for both hosts, cache-safe | All components, Release plan |
+| D5 | Yield to the native advisor when `advisorModel` is set; Optimax Advisor otherwise and on Codex | Decided 2026-12-02 | Two consult paths would double-bill | Advisor yield, Guards, Compiler |
+| D6 | Cross-provider dispatch is opt-in with confirmation, first-party transports only, automatic only if a project opts in; in 0.10 with the headroom view | Decided 2026-12-02 | Moves bounded work to the plan with headroom without touching subscription credentials | Headroom and dispatch, Meter, Release plan |
+| D7 | Evidence-gated width: a plan card (task graph) with ownership, verdict, width and rung per node; independent parts only, usually 3 to 5 workers; width learned per task type; the host executes | Decided 2026-12-02 | The parallel effect flips sign by task type, and parallel writers are the failure frontier | Plan card, Contract file, Brief, Compiler |
+| D8 | No document tool; the stack stays at three; document context relies on Graphify's document mapping, which calls an LLM to index documents | Decided 2026-12-02 | Keeps the stack small | Context stack manager |
+| D9 | Keep the five-run rule; cost and read-back data feed the meter and reports, not rung moves; tier floors and per-role agents kept | Decided 2026-12-02 | The existing rule is simple and tested | Learner, Ledger v2, Gates |
+| D10 | Lead with routing; the meter supports and proves it | Decided 2026-12-02 | Routing is the core job and the meter shows it paid | Compiler, Brief, Meter, Release plan |
+| D11 | Community priors: opt-in export of anonymized aggregate cells; schema reserved now, built later, off by default | Decided 2026-12-02 | Helps sparse cells show context without breaking the no-telemetry principle | Ledger v2, Security |
+| D12 | Neither a public success bar nor a public yield pledge; avoiding redundancy with the hosts, regular redundancy-map review and evidence-based tool curation are internal design principles; success is tracked and reported without a numeric target | Decided 2026-12-02 | Keeps the measures and principles without a public pledge | Benchmark, Context stack manager, Release plan, Meter |

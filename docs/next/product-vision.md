@@ -1,16 +1,18 @@
 # Optimax product vision
 
-*Draft for the version after v0.7.0, 2026-12-02. Decisions marked Pending await the owner's confirmation. Optimax is made by [Ālo Labs](https://alolabs.dev).*
+*Plan for the version after v0.7.0, 2026-12-02. Decisions confirmed 2026-12-02. Optimax is made by [Ālo Labs](https://alolabs.dev).*
 
 ## Summary
 
 Optimax helps people spend less to get the same accepted work from AI agents, and it proves the saving with their own numbers. It runs on Claude Code and Codex, and it is meant for any work these agents do, not only code.
 
-The next version changes what Optimax leads with. Until now the pitch was routing that learns. The new front door is a meter: one read-only command that shows what an agent session cost in API dollars and in subscription quota, and what Optimax itself added. Routing, safe parallelism, memory hygiene and team sharing are the upgrades that follow, each held to the same test: did billed cost per accepted result go down, with no loss in quality?
+The headline of the next version is learned routing plus parallel planning: the right model for every step, and the right width for every task. Optimax compiles what it learns on the user's own work into per-role agents, tells the orchestrating model when to delegate and when not to, reads back which model actually ran, steps aside for native features such as Claude's advisor, and audits settings that defeat routing. Optimax also produces a task graph (a plan card) that says which parts of a task are independent, who owns which files, how wide to go and which rung each node needs.
 
-The stance is the exokernel idea Optimax already uses. The hosts (Claude Code and Codex) execute. Optimax measures, and compiles what it learns into files the host already reads. Where a host ships its own version of something Optimax does, Optimax steps aside and measures the native one.
+The meter supports and proves this. It is a read-only skill command that shows what an agent session cost in API dollars and in subscription quota, and what Optimax itself added, so every routing and width choice can be checked against billed cost per accepted result. Memory hygiene, team sharing and cross-host handoff follow.
 
-By 1.0 we commit to a public bar. If Optimax does not deliver at least 15% lower quota-weighted cost per accepted task with no drop in acceptance, it ships as a meter and an auditor and nothing more.
+The stance is the exokernel idea Optimax already uses. The hosts (Claude Code and Codex) execute. Optimax measures, plans, and compiles what it learns into files the host already reads. Optimax is a plugin only: skills, hooks and generated native agent configuration, with standard-library Python scripts behind the skill commands. There is no separate command-line program, daemon, proxy or interface.
+
+Success is tracked, not promised. Cost per accepted task, acceptance, cache-hit ratio, width outcomes and adoption are reported from benchmarks and A/B tests, without a fixed numeric target. As a design principle, Optimax avoids redundancy and friction with Claude and Codex: where a host ships its own version of something Optimax does, Optimax steps aside in design and measures the native one.
 
 ## 1. The problem
 
@@ -26,7 +28,7 @@ More agents do not reliably mean faster or better work. Anthropic's own figures 
 
 Independent work agrees. A study of parallel same-model subagents measured 2.6 to 3.8 times the cost for a gain of 1 to 5 points, and at equal cost a single agent matched or beat the multi-agent setup [20]. Google Research found centralized coordination improved a parallelizable task by 80.9% but made a sequential one 39% to 70% worse [13]. In CooperBench, two cooperating agents succeeded about 30% less often than one agent doing both tasks [14].
 
-So the question is not how wide to go. It is whether to go parallel at all, for this task, and nobody is answering that with evidence.
+So the question is whether to go parallel at all for this task, which parts are truly independent, and only then how wide to go. Nobody is answering that with evidence.
 
 ### Stacking plugins adds friction and cost
 
@@ -46,10 +48,10 @@ Optimax exists so that anyone using an AI agent can see what each step cost, spe
 
 Two plain-language taglines are under consideration:
 
-- "The right model for every step, and proof it paid."
-- "Measure first. Route second."
+- "The right model for every step, and the right width for every task."
+- "Route by evidence, and show what it cost."
 
-The first is the pending favorite for non-developers. "An exokernel for AI agents" remains the description for engineers.
+The first is the favorite for non-developers. "An exokernel for AI agents" remains the description for engineers.
 
 ### The exokernel stance
 
@@ -68,7 +70,7 @@ The research found several projects using operating-system language (AIOS, aaOS 
 ## 3. Principles
 
 1. **Evidence before claims.** The unit is billed cost per accepted result, measured on the user's own work. Vendor and self-reported savings headlines are hypotheses.
-2. **Yield to native.** When a host ships an equivalent, Optimax removes its own version and measures the native one. Any default-stack tool that fails the billed-cost bar leaves the stack.
+2. **Yield to native.** Optimax avoids redundancy and friction with Claude and Codex. When a host ships an equivalent, Optimax steps aside in design and measures the native one. Tools in the default stack are curated on evidence and stay only while measurements support them. This is an internal design principle, not a public pledge.
 3. **Never break the prompt cache.** Ship skills, agents and hooks (cache-safe) instead of tool definitions, keep tool sets static in a session, avoid volatile prompt text, and route through subagents so the main conversation's cache stays intact [4].
 4. **Local-first, no telemetry, OSI-licensed curated tools.** Transcripts are read locally and only derived numbers are written. Several popular alternatives carry licences that restrict embedding or commercial use, so Optimax recommends only OSI-approved ones.
 5. **Consent before change.** Installing enables nothing. Config changes start as a dry-run diff, live in plugin-owned directories where possible, and revert cleanly on uninstall.
@@ -83,17 +85,27 @@ The research found several projects using operating-system language (AIOS, aaOS 
 | Solo developer on a Claude Max plan | Subscription window is the binding limit, parallel sessions burn it quickly | See where the window went. Stop paying for a strong model on easy subtasks. Know when parallel work is worth it. |
 | Codex Pro user | Plan allowance and credits, subagents on by default | Same visibility as on Claude. Pick the right model and reasoning effort per agent role. Compare headroom across both plans. |
 | Team lead | Several people on the same repository, host admin consoles show cost by person | Learn which model and effort works for the team's task types. Share that learning without a server. Put team decisions in files the agents already read. |
-| Knowledge worker using Claude Code or Codex for research and documents | Long documents, multi-round chats, a seat allowance shared with chat and Cowork | A plain-language view of cost. A "cheap draft, strong review" choice they can follow. Document handling that does not re-read the same PDF on every turn. |
+| Knowledge worker using Claude Code or Codex for research and documents | Long documents, multi-round chats, a seat allowance shared with chat and Cowork | A plain-language view of cost. A "cheap draft, strong review" choice they can follow. Document context through Graphify's document mapping. |
 
-The meter and the advice serve all four. Control features such as routing and width limits are built for coding first, where tests can check outcomes. Cowork and ChatGPT follow through the same plugin format once per-subagent model control there is verified (it was not confirmed in the research).
+The meter and the advice serve all four. Control features such as routing and the task graph are built for coding first, where tests can check outcomes. Cowork and ChatGPT follow through the same plugin format once per-subagent model control there is verified (it was not confirmed in the research).
 
 ## 5. What Optimax does
 
-Optimax's name reflects two jobs: **Opti** for cost and **Max** for parallel width. A third pillar handles memory and context, a fourth handles teams, and a small cross-host feature covers using two providers together.
+Optimax's name reflects two jobs: **Opti** for cost and **Max** for parallel width. A third pillar handles memory and context, a fourth handles teams, and a cross-host feature covers using two providers together.
 
 ### Opti: spend less per accepted result
 
-**The meter (built first).** A one-command, read-only, zero-config view for Claude and Codex. It reads Claude's OpenTelemetry events where enabled and its local transcripts otherwise, and Codex's session files and telemetry where available. Adapters are pinned to specific host versions and refuse to guess when a log format changes, because both vendors describe their log formats as internal and subject to change [29]. It reports:
+**Learned routing.** Optimax generates per-role agent definitions (explorer, implementer, reviewer, verifier, researcher, writer) for Claude Code and custom agent files plus `[agents]` defaults for Codex. It chooses the model and effort per invocation on the subagent call, which keeps the main conversation's cache intact. Before any result is credited to a model, Optimax reads back which model actually ran, since a forced environment variable, an allowlist substitution or a fallback chain can silently change it [6]. Optimax shows a dry-run diff first and reverts cleanly on uninstall.
+
+**The learner.** The learner keeps the existing five-run rule. For each cell (task class, role, host), every independently assessed run is scored 0 to 5. With five eligible runs on the current rung, an average of 4.5 or lower moves the cell up one rung, and five straight 5s move it down one rung, never below the tier floor. Otherwise the cell stays. Cost does not move rungs. The ledger records list-price cost, QWC, cache-miss cost, assessment and rework cost, the model read back, role, task class, width and wall-clock, and these feed the meter, reports and explain views. Pooled priors from teammates or, later, community aggregates may seed visibility and reporting, but they never move a rung. Sending exploration to Haiku is opt-in only, because Haiku's price rises about five times above a 100,000-token prompt [23].
+
+**Delegation brief.** A short template for the Orchestrator: owned files, an acceptance check and a report format. It also says when not to delegate (small tasks, late in a session, large shared context), where subagent overhead runs 2.6 to 6 times [20][21]. This is the cheapest high-value lever in the research: an independent paper attributes roughly three-fifths of its saving to a short instruction telling the main model to delegate tool-heavy legwork, and its small-model subagents collapsed without it [19].
+
+**Advisor yield.** When Claude Code's native advisor is configured (`advisorModel`), Optimax yields and does not run a second consultation. Otherwise, and on Codex, the Optimax Advisor is used.
+
+**Cache guard.** A read-only audit at session start that flags settings known to cost money or defeat routing: a forced subagent model, model allowlists, fallback chains, the agent-teams flag, skills that set their own model, non-deferred MCP servers, a native advisor already present, and auto memory already on. A model switch triggers a one-time warning with a cost estimate and never a block by default. The audit output stays under Codex's roughly 2,500-token hook cap and is re-injected after compaction [36]. Optimax also recommends a one-hour cache lifetime for long subagent fan-outs [4].
+
+**The meter (shows the results).** A read-only, zero-config skill command for Claude and Codex (proposed names: `/optimax:meter` in Claude Code and `$meter` in Codex). It reads Claude's OpenTelemetry events where enabled and its local transcripts otherwise, and Codex's session files and telemetry where available. Adapters are pinned to specific host versions and refuse to guess when a log format changes, because both vendors describe their log formats as internal and subject to change [29]. It reports:
 
 - list-price dollars and the cost of cache misses,
 - quota-weighted cost (QWC), described below,
@@ -106,40 +118,32 @@ It adds a status-line segment without taking over the user's status line, and it
 
 **Accepted outcome.** A result counts as accepted when an executable gate passes (tests, type checks or an oracle where one exists), the independent score is at least 4, it is not reverted within a set number of commits, and the user did not ask for it again.
 
-**Learned routing.** Optimax generates per-role agent definitions (explorer, implementer, reviewer, verifier, researcher, writer) for Claude Code and custom agent files plus `[agents]` defaults for Codex. It chooses the model and effort per invocation on the subagent call, which keeps the main conversation's cache intact. Before any result is credited to a model, Optimax reads back which model actually ran, since a forced environment variable, an allowlist substitution or a fallback chain can silently change it [6]. Optimax shows a dry-run diff first and reverts cleanly on uninstall.
-
-The learner replaces the older five-run average with a cost-aware rule. For each cell (task class, role, host) it tracks acceptance over the last five eligible runs and effective cost per accepted result (mean QWC including assessment and rework, divided by acceptance). Two rejects in the last three runs moves a cell up at once. Five runs below 0.8 acceptance also move it up. Five fully accepted runs trigger a probe of the rung below, adopted only if both probe runs are accepted and effective cost is under 85% of the current rung, with the gap before the next probe doubling on failure. A cheaper-looking rung above, with effective cost more than 20% lower, can also pull a cell up. Floors are never crossed and every move starts a fresh window. The 0 to 5 score stays for diagnosis. Sending exploration to Haiku is opt-in only, because Haiku's price rises about five times above a 100,000-token prompt [23].
-
-**Delegation brief.** A short template for the Orchestrator: owned files, an acceptance check and a report format. It also says when not to delegate (small tasks, late in a session, large shared context), where subagent overhead runs 2.6 to 6 times [20][21]. This is the cheapest high-value lever in the research: an independent paper attributes roughly three-fifths of its saving to a short instruction telling the main model to delegate tool-heavy legwork, and its small-model subagents collapsed without it [19].
-
-**Cache guard.** A read-only audit at session start that flags settings known to cost money or defeat routing: a forced subagent model, model allowlists, fallback chains, the agent-teams flag, skills that set their own model, non-deferred MCP servers, a native advisor already present, and auto memory already on. A model switch triggers a one-time warning with a cost estimate and never a block by default. The audit output stays under Codex's roughly 2,500-token hook cap and is re-injected after compaction [37]. Optimax also recommends a one-hour cache lifetime for long subagent fan-outs [4].
-
 **Budget advice.** Advisory by default: Optimax picks cheaper rungs and stops dispatching new delegated work as a budget runs down. A hard stop is opt-in. It cannot downshift the user's main session.
 
 ### Max: parallelism only when the evidence supports it
 
-Max decides whether to parallelize, how wide, and under what safeguards. It does not run the parallel work.
+Max plans the work as a task graph and decides what can safely run in parallel and how wide. It does not run the parallel work.
 
-- **Verdict and width.** For a task, Optimax says parallel, partly parallel or sequential, and sets a width cap. The default is 1. Two or three is allowed for read-heavy fan-out such as review, research and test triage, with a ceiling around five, which matches vendor guidance of three to five workers [3].
+- **Plan card.** For a task, Optimax produces a plan card: nodes, dependencies, file ownership, a verdict (parallel, partly parallel or sequential), a width and a rung per node. It is a planning artifact handed to the host.
+- **Width.** Optimax parallelizes only independent parts with clear file ownership, usually 3 to 5 workers, which matches vendor guidance of three to five workers [3]. Sequential and dependent work stays sequential. Width is learned per task type from the meter's wall-clock and cost data.
 - **Ownership check.** Before parallel writes, Optimax checks that workers own disjoint files and requires worktrees. Parallel writes without ownership proof are not recommended.
 - **Contract file.** A per-run, append-only file holds interface changes, decisions, the ownership map and bugs already fixed, and is injected into each worker's brief. The evidence is early: in a preprint, one message describing a concurrent change resolved 82% of interference, though the same study found interference in only 1 of 834 real pull-request pairs, so we will not over-engineer it [16].
-- **Learned width.** Width is learned per task class from the meter's wall-clock and cost data.
 
-The hosts keep doing the executing. Optimax emits no workflow scripts and builds no task-graph engine.
+The hosts keep doing the executing: Claude subagents, `/batch` or workflows on Claude Code, and subagents on Codex. Optimax does not run or schedule the agents itself.
 
-### Memory and context: three tools, held to the cost bar
+### Memory and context: three tools, curated on evidence
 
-The v0.7.0 stack is three tools, each with a single owner: Graphify for code structure, LeanCTX for reads, syntax-tree reads, sandboxed output, search and fetch, and agentmemory for memory. All are OSI-licensed. They stay only while they pass the billed-cost test on Optimax's own A/B harness.
+The v0.7.0 stack is three tools, each with a single owner: Graphify for code structure, LeanCTX for reads, syntax-tree reads, sandboxed output, search and fetch, and agentmemory for memory. All are OSI-licensed. They are reviewed on Optimax's own A/B harness and stay in the default stack only while the measurements support them.
 
-agentmemory is scoped to what the hosts' native memory cannot do: cross-host, cross-machine and team recall. Claude's auto memory is on by default and machine-local, and Codex's memories are off by default and skip chats that used MCP tools by default [36]. Where Claude's native auto memory is on, agentmemory is off by default. Rules and conventions go into AGENTS.md and CLAUDE.md, not into a third store.
+agentmemory is scoped to what the hosts' native memory cannot do: cross-host, cross-machine and team recall. Claude's auto memory is on by default and machine-local, and Codex's memories are off by default and skip chats that used MCP tools by default [35]. Where Claude's native auto memory is on, agentmemory is off by default. Rules and conventions go into AGENTS.md and CLAUDE.md, not into a third store.
 
-For documents, an optional **document pack** recommends markitdown for most conversions and Docling for heavy PDFs, both MIT-licensed [32]: convert once, cache by content hash, retrieve sections rather than whole files. The default stack stays at three tools.
+There is no separate document tool. Document context relies on Graphify's document mapping. A note on cost and privacy: Graphify calls an LLM to index documents, so indexing uses tokens and sends document content to the model provider.
 
 ### Teams: share what was learned, through git
 
 - **Git ledger.** Each person has an append-only ledger file. Syncing through git is per project, enabled by a committed `.optimax/team.json`, never per person. Today's versions already do this for one ledger per user.
-- **Ledger v2.** Adds task class (six to eight classes, borrowing the Cowork taxonomy for non-code work), role, host, the exact model observed, effort, QWC including assessment and rework, cache-miss cost, wall-clock time, width and the accept or reject result. It stores derived facts only, never transcripts.
-- **Pooled priors.** When a cell is sparse, the learner can borrow from teammates' results, from other task classes and, later, from opt-in community aggregates (off by default).
+- **Ledger v2.** Adds task class (six to eight classes, borrowing the Cowork taxonomy for non-code work), role, host, the exact model observed, effort, QWC including assessment and rework, cache-miss cost, wall-clock time, width and the accept or reject result. These feed the meter, reports and explain views, not rung moves. It stores derived facts only, never transcripts.
+- **Pooled priors.** When a cell is sparse, reports can show teammates' results, results from other task classes and, later, opt-in community aggregates (off by default). Pooled priors seed visibility and reporting only and never move a rung.
 - **Decision rules in native files.** Team decisions are written into files agents already load (`.claude/rules/optimax-*.md` and a section of AGENTS.md), with provenance and expiry. This avoids a new store, and addresses the staleness problem that the shared-memory research flags [30].
 - **No admin report yet.** Host admins already have consoles for spend. We will add a report if admins ask.
 
@@ -147,16 +151,16 @@ A self-hosted sync server is deferred and out of scope for this plan.
 
 ### Cross-host: use two plans well
 
-A headroom view shows both plans' windows side by side, with advice such as "Claude window 85%, Codex 20%: consider handing this bounded task to Codex." Transport is first-party only: the official Codex plugin for Claude Code, `codex exec`, and `claude -p` only once its terms are verified. Anthropic's terms, as reported in February 2026, bar using Free, Pro or Max OAuth tokens in other products [27], and whether a third-party tool driving `claude -p` is acceptable was not settled. Optimax never proxies subscription credentials.
+A headroom view shows both plans' windows side by side. When one plan's limits run low, Optimax suggests handing bounded tasks to the other host's own first-party CLI or plugin, for example "Claude window 85%, Codex 20%: consider handing this bounded task to Codex." On the user's yes, Optimax dispatches it. Dispatch is automatic only if a project opts in. Transport is first-party only: `codex exec`, OpenAI's `codex-plugin-cc` [28], and `claude -p` only once Anthropic's terms are verified. Anthropic's terms, as reported in February 2026, bar using Free, Pro or Max OAuth tokens in other products [27], and whether a third-party tool driving `claude -p` is acceptable was not settled. Optimax never proxies subscription credentials.
 
 ## 6. What Optimax will not do
 
-- **No runtime, scheduler, UI, daemon or proxy.** Optimax is a plugin (skills, hooks and generated host configuration) plus a small `optimax` command. A proxy risks stripping cache markers, which the vendor warns bills the whole history as uncached on every turn [4].
+- **No runtime, scheduler, UI, daemon or proxy.** Optimax is a plugin only: skills, hooks and generated host configuration, with standard-library Python scripts behind its skill commands. There is no separate `optimax` command-line program. Optimax does not run or schedule agents itself. A proxy risks stripping cache markers, which the vendor warns bills the whole history as uncached on every turn [4].
 - **No rebuilding of what hosts already provide:** subagents, worktrees, parallel runners and workflows, agent teams, native memory stores, or the Claude advisor.
 - **No shell-output compression.** See the next section.
 - **No history rewriting.** Optimax does not edit the conversation to make it smaller.
 - **No telemetry.** Not by default, and not as a hidden option.
-- **No automatic cross-provider dispatch by default.** The first release provides a headroom view and advice. Dispatch remains an opt-in with confirmation, and any automatic form is a later per-project opt-in.
+- **No cross-provider dispatch without the user's yes.** Dispatch is opt-in with confirmation, uses first-party tools only, and is automatic only where a project opts in.
 - **No blocking of model switches by default.** Warn once, with a cost estimate.
 
 ### Why shell compression was dropped
@@ -174,7 +178,7 @@ This summarizes research on what each host already does. "Defer" means use the n
 | Model and effort routing | Mechanism exists on both hosts (Claude subagent `model` and `effort`, Codex agent files and `[agents]` defaults). No cost-aware router found. | **Complement.** Generate native config from learned results. Read back the model that ran. |
 | Advisor consultation | Claude has an experimental native `advisor`. Codex has none found. | **Defer on Claude** when `advisorModel` is set. **Own on Codex** as a custom agent pattern. |
 | Outcome scoring ledger | No native equivalent. Native tools report usage and cost, not task quality. | **Own.** This is the core differentiator. |
-| Parallel execution | Native on both: Claude subagents, workflows, agent teams, worktrees; Codex subagents and cloud tasks. | **Defer** execution. **Own** the decision to parallelize and the width. |
+| Parallel execution | Native on both: Claude subagents, workflows, agent teams, worktrees; Codex subagents and cloud tasks. | **Defer** execution. **Own** the task graph (plan card), the decision to parallelize and the width. |
 | Metering | Partial. Per-host, per-machine and list-price estimates. | **Complement.** Prefer telemetry, pin log adapters, own the cross-host roll-up and the cost-per-accepted-result metric. |
 | Memory | Native on both, host-local. None crosses hosts or machines. | **Complement.** Own only cross-host, cross-machine and team scope. Put rules in AGENTS.md and CLAUDE.md. |
 | Code graph, reads, sandbox, search and fetch | Partial or native. Language-server plugins, native read and search tools and sandboxes exist; no repository-wide graph or syntax-aware reads. | **Complement** where measured savings exist, otherwise **defer**. Do not deny native tools, since denying one can invalidate the cache. |
@@ -182,24 +186,30 @@ This summarizes research on what each host already does. "Defer" means use the n
 | Session-start context | Native hooks, with different caps (10,000 characters on Claude, about 2,500 tokens on Codex). | **Own**, kept small and re-injected after compaction. |
 | Skill packaging | Shared SKILL.md standard on both hosts. | **Defer** to native packaging. One source for both hosts. |
 
-Two caveats apply. The research's "not found" results come from summarized fetches of vendor pages, so they mean "not in the pages read", not proof of absence. And both vendors move quickly, so the map is reviewed every quarter.
+Two caveats apply. The research's "not found" results come from summarized fetches of vendor pages, so they mean "not in the pages read", not proof of absence. And both vendors move quickly, so the map is reviewed regularly.
 
 ## 8. How we will know it worked
 
-### The pre-registered bar
+### Success measures
 
-By 1.0, Optimax delivers **at least 15% lower quota-weighted cost per accepted task, with no drop in acceptance**, measured on the public benchmark and on own-workload A/B tests (same tasks with routing on and off). If the bar is missed, Optimax ships as a meter and auditor only, and says so.
+Success is tracked from the public benchmark and from own-workload A/B tests (same tasks with routing on and off), and reported as measured, without a fixed numeric target. The tracked measures are:
 
-The honest context: no source measures the share of total agent spend saved by routing at equal quality on real traffic. The best published figures are a vendor's 11.9% lower cost per task from its advisor pairing [22] and an independent paper's frontier cost falling to 33% to 44% on samples of 50 to 75 benchmark tasks, with 50% more wall-clock time [19]. The research's 10% to 40% planning range is unverified. The 15% bar sits inside it and will be judged on measured results.
+- cost per accepted task, in API dollars and in QWC,
+- acceptance,
+- the cache-hit ratio with and without the plugin,
+- width outcomes (sequential against planned width, by task type),
+- adoption.
 
-The benchmark has two stages. Version 0.8 runs paired own-workload A/Bs through the meter. Version 0.9 publishes a public benchmark of about 30 tasks, split between decomposable and sequential work, at width 1 and 3, with routing on and off. It reports billed cost per accepted task and the cache-hit ratio with and without the plugin.
+The honest context: no source measures the share of total agent spend saved by routing at equal quality on real traffic. The best published figures are a vendor's 11.9% lower cost per task from its advisor pairing [22] and an independent paper's frontier cost falling to 33% to 44% on samples of 50 to 75 benchmark tasks, with 50% more wall-clock time [19]. The research's 10% to 40% planning range is unverified.
+
+The benchmark has two stages. Version 0.8 runs paired own-workload A/Bs through the meter. Version 0.9 publishes a public benchmark of about 30 tasks, split between decomposable and sequential work, at width 1 and at the planned width, with routing on and off. It reports billed cost per accepted task and the cache-hit ratio with and without the plugin.
 
 ### Adoption
 
-We will measure and publish the following, and set numeric targets after the 0.8 baseline exists. No targets are set now because the research has no baseline for a plugin like this one.
+We will measure and report the following. No numeric targets are set, because the research has no baseline for a plugin like this one.
 
-- Installs from both official marketplaces (Claude and Codex). Placement there is where the largest plugins gained reach [34].
-- The share of meter users who turn routing on afterward. This tests the "meter first, routing as the upgrade" bet.
+- Installs from both official marketplaces (Claude and Codex). Placement there is where the largest plugins gained reach [33].
+- The share of users who turn routing on and keep it on, and the share who also use the meter.
 - The share of delegated runs that fall in cells with at least five runs of history. If this falls below 50%, the learner is not converging and Optimax alerts on it.
 
 ### Trust
@@ -213,32 +223,31 @@ We will measure and publish the following, and set numeric targets after the 0.8
 
 | Version | Theme | Headline outcomes |
 |---|---|---|
-| **0.8, "Meter and hygiene"** | See the cost and stop the obvious leaks | Standalone meter for Claude and Codex. QWC (estimate until calibrated). Read-only audit and advisor yield. Ledger v2 fields and the accepted-outcome definition. Delegation brief. Per-role generated config with dry-run. Overhead CI budget and a slimmer main skill file. Own-workload A/B. Submission to both official marketplaces. |
-| **0.9, "Learn and width"** | Routing that pays, parallelism with limits | Cost-aware learner. Test results wired to the ledger. Width verdict, cap, ownership check and contract file, read-heavy work first. Advisory budget guard. Public benchmark v1. |
-| **0.10, "Team and cross-host"** | Share learning, use both plans | Git ledger aggregation and pooled priors. Team decision rules in native files. Cross-host headroom view and advice. Document pack recommendation. Community-priors export schema (opt-in, off by default). |
-| **1.0** | Prove it | Published benchmark results against the success bar. Ledger schema v2 frozen. Yield policy honored. Supported host-version matrix pinned. |
+| **0.8, "Routing you can see"** | Route by evidence, show the result | Per-role compiled routing (dry-run diff, apply, revert). Delegation brief. Model read-back. Advisor yield and the read-only audit. The meter alongside, for Claude and Codex, with QWC (estimate until calibrated). Ledger v2 fields and the accepted-outcome definition. Overhead CI budget and a slimmer main skill file. Own-workload A/B. Submission to both official marketplaces. |
+| **0.9, "Learn and plan"** | Routing that pays, parallelism with limits | Five-run learner running on the richer ledger. Test results wired to the ledger. Plan card with verdict, width, ownership check and contract file, read-heavy work first. Advisory budget guard. Public benchmark v1. |
+| **0.10, "Team and cross-host"** | Share learning, use both plans | Git ledger aggregation and pooled priors (reporting only). Team decision rules in native files. Cross-host headroom view and opt-in dispatch with confirmation. Learned width per task type. Community-priors export schema (opt-in, off by default). |
+| **1.0** | Prove it | Published benchmark and A/B results, reported as measured. Ledger schema v2 frozen. Supported host-version matrix pinned. |
 
-**Deferred or cut:** automatic cross-provider dispatch, a local-model rung, an admin report, a self-hosted sync server, the Explore-to-Haiku override as a default, blocking model-switch hooks, task-graph or workflow-script emission, and Cowork control features until per-subagent model control there is verified.
+**Deferred or cut:** automatic cross-provider dispatch as a default, a local-model rung, an admin report, a self-hosted sync server, the Explore-to-Haiku override as a default, blocking model-switch hooks, and Cowork control features until per-subagent model control there is verified.
 
 ## 10. Decision log
 
-The recommended option is shown. All are **Pending** until the owner confirms.
+All twelve decisions were confirmed by the owner on 2026-12-02.
 
-| ID | Decision | Recommended choice | Status | Why |
+| ID | Decision | Chosen option | Status | Why |
 |---|---|---|---|---|
-| D1 | Who it serves | Claude Code and Codex (CLI, desktop, cloud) for any work. Cowork and ChatGPT later via the same plugin format. Control features coding-first. | Pending | Most agent use is not coding [24], but outcomes are only checkable where tests exist. |
-| D2 | Cost unit | One meter showing API dollars and subscription quota (QWC). | Pending | Subscription users cannot act on dollars. Neither vendor publishes quota in tokens. |
-| D3 | Teams | Git-native first. Self-hosted sync server only designed later. | Pending | Fits the append-only ledger, keeps data in the team's own git host, no new infrastructure. |
-| D4 | Form | Plugin (skills, hooks, generated native config) plus a small `optimax` command. No daemon, proxy or UI. | Pending | Stays cache-safe and avoids the fragile standalone-orchestrator business. |
-| D5 | Advisor | Yield to Claude Code's native advisor when `advisorModel` is set. Optimax's advisor otherwise and on Codex. | Pending | Two consult paths would double-bill. Codex has no equivalent [5]. |
-| D6 | Cross-provider dispatch | Opt-in with confirmation, first-party transport only. Headroom view and advice first. | Pending | Subscription terms are volatile and limits are opaque. Advice carries little risk. |
-| D7 | Parallelism | Evidence-gated width: verdict, cap (default 1), ownership check and contract file, learned per task class. | Pending | The sign of the parallel effect flips by task type [13], and parallel writers are the failure frontier [14]. |
-| D8 | Documents | Optional document pack (markitdown, Docling for heavy PDFs). Default stack stays at three tools. | Pending | Mature OSS exists, and the code-centric tools do not cover documents. |
-| D9 | Learner | Cost-aware rule replaces the five-run score rule. The 0 to 5 score is kept for diagnosis. | Pending | The goal is lower cost per accepted result, not a higher average score. |
-| D10 | Lead with the meter | Next release's front door is a one-command, read-only meter. Routing is the upgrade. | Pending | Value shows in one session with no consent step. Evidence comes before claims. |
-| D11 | Community priors | Opt-in export of anonymized aggregate ledger cells. Schema reserved now, built later, off by default. | Pending | Helps sparse cells converge without compromising the no-telemetry principle. |
-| D12a | Success bar | By 1.0, at least 15% lower QWC per accepted task with no drop in acceptance. If missed, ship as meter and auditor only. | Pending | A public commitment that can fail is the differentiator against self-reported savings claims. |
-| D12b | Yield policy | When a host ships an equivalent, remove ours and measure the native one. Any stack tool failing the billed-cost bar leaves the default stack. | Pending | Applies the shell-compression lesson to everything, including Optimax itself. |
+| D1 | Who it serves | Claude Code and Codex (CLI, desktop, cloud) for any work. Cowork and ChatGPT later via the same plugin format. Control features coding-first. | Decided 2026-12-02 | Most agent use is not coding [24], but outcomes are only checkable where tests exist. |
+| D2 | Cost unit | One meter showing API dollars and subscription quota (QWC). | Decided 2026-12-02 | Subscription users cannot act on dollars. Neither vendor publishes quota in tokens. |
+| D3 | Teams | Git-native first. Self-hosted sync server designed, built later. | Decided 2026-12-02 | Fits the append-only ledger, keeps data in the team's own git host, no new infrastructure. |
+| D4 | Form | Plugin only: skills, hooks and generated native agent config. No separate `optimax` CLI. The meter, reports, compile and explain run as skill commands (proposed `/optimax:meter` in Claude Code, `$meter` in Codex) backed by stdlib Python scripts. No daemon, proxy or UI. | Decided 2026-12-02 | One packaging path for both hosts, cache-safe, and no separate program to install. |
+| D5 | Advisor | Yield to Claude Code's native advisor when `advisorModel` is set. Optimax's advisor otherwise and on Codex. | Decided 2026-12-02 | Two consult paths would double-bill. Codex has no equivalent [5]. |
+| D6 | Cross-provider dispatch | Opt-in with confirmation. When one plan's limits run low, suggest handing bounded tasks to the other host's first-party CLI or plugin and dispatch on the user's yes. Automatic only if a project opts in. Roadmap 0.10 with the headroom view. | Decided 2026-12-02 | Moves work to the plan with headroom while subscription credentials stay with each vendor's own tools. |
+| D7 | Parallelism | Evidence-gated width: a plan card (task graph) with ownership, verdict, width and rung per node. Parallelize only independent parts with clear file ownership, usually 3 to 5 workers, width learned per task type. The host executes. | Decided 2026-12-02 | The sign of the parallel effect flips by task type [13], and parallel writers are the failure frontier [14]. |
+| D8 | Documents | No document tool. The stack stays at three tools and document context relies on Graphify's document mapping, which calls an LLM to index documents. | Decided 2026-12-02 | Keeps the stack small and avoids a second document pipeline. |
+| D9 | Learner | Keep the five-run rule. Cost, read-back, role, task class, width and wall-clock are recorded for the meter and reports, not for rung moves. | Decided 2026-12-02 | The existing rule is simple, tested and already in use. |
+| D10 | Lead | Lead with routing. The headline is learned routing plus parallel planning. The meter supports and proves it. | Decided 2026-12-02 | Routing is the core job. The meter shows that it paid. |
+| D11 | Community priors | Opt-in export of anonymized aggregate ledger cells. Schema reserved now, built later, off by default. | Decided 2026-12-02 | Helps sparse cells show context without compromising the no-telemetry principle. |
+| D12 | Public commitments | Neither a public success bar nor a public yield pledge. Avoiding redundancy and friction with the hosts, regular review of the redundancy map and evidence-based tool curation stay as internal design principles. Success is tracked and reported without a numeric target. | Decided 2026-12-02 | Keeps the measures and the principles without a public pledge. |
 
 ## 11. Risks
 
@@ -246,10 +255,10 @@ The recommended option is shown. All are **Pending** until the owner confirms.
 2. **Savings credited to the wrong model.** A forced model variable, an allowlist or a fallback chain can change what ran. A ledger row counts only after the model that actually ran is read back, and unmatched rows are reported. A lenient AI grader is checked the same way: executable gates (tests, type checks, reverts) come first and grader agreement with them is measured.
 3. **Log formats change under us.** Both vendors call their log formats internal. Adapters are pinned per version, refuse unknown formats loudly, and a nightly check runs against the newest host versions.
 4. **Optimax itself causes cache misses.** Skills that set a model, mid-session tool changes and prompt text that varies per turn can all do it. Optimax lints for these and the benchmark includes a cache-hit comparison with and without the plugin.
-5. **The learner never converges.** Cells may be too sparse, and models change often. Optimax reports the share of runs that fall in cells with enough history, alerts below 50%, and borrows from pooled priors.
-6. **Width makes things more expensive.** Parallel work can raise cost without raising quality. The default is width 1, and the benchmark compares width 1 against 3.
-7. **Vendors ship the same thing.** Learned routing or a better native advisor could erase part of the value. The redundancy map is reviewed quarterly, and the yield policy means Optimax steps aside and audits instead.
-8. **Terms and supply chain.** Subscription terms are changing, and marketplace skills are a documented supply-chain route [31]. Optimax uses only first-party binaries, collects no telemetry and ships signed, pinned releases.
+5. **The learner never converges.** Cells may be too sparse, and models change often. Optimax reports the share of runs that fall in cells with enough history and alerts below 50%. Pooled priors help reporting but never move a rung.
+6. **Width makes things more expensive.** Parallel work can raise cost without raising quality. Optimax parallelizes only independent parts with clear ownership, keeps dependent work sequential, and the benchmark compares sequential against planned width.
+7. **Vendors ship the same thing.** Learned routing or a better native advisor could erase part of the value. The redundancy map is reviewed regularly, and as a design principle Optimax steps aside and audits instead.
+8. **Terms and supply chain.** Subscription terms are changing, and marketplace skills are a documented supply-chain route [31]. Dispatch uses only first-party tools, Optimax collects no telemetry and it ships signed, pinned releases.
 
 ## 12. Sources
 
@@ -294,14 +303,13 @@ Labels follow the research notes. **Vendor** means the vendor describing its own
 29. Claude Code, monitoring usage (vendor): https://code.claude.com/docs/en/monitoring-usage.md
 30. Unblocked, shared agent memory for teams (vendor-authored, with its own product to sell): https://getunblocked.com/blog/shared-agent-memory-for-teams/
 31. SentinelOne, marketplace skills and dependency hijack (independent): https://www.sentinelone.com/de/blog/marketplace-skills-and-dependency-hijack-in-claude-code/
-32. markitdown and Docling (self-reported repository pages): https://github.com/microsoft/markitdown , https://github.com/docling-project/docling
-33. Anthropic knowledge-work plugins (self-reported): https://github.com/anthropics/knowledge-work-plugins
-34. Superpowers (self-reported): https://github.com/obra/superpowers
-35. ccusage and tokscale, local meters (self-reported): https://github.com/ryoppippi/ccusage , https://github.com/junhoyeo/tokscale
-36. Claude Code, memory (vendor): https://code.claude.com/docs/en/memory
-37. Codex, hooks (vendor): https://learn.chatgpt.com/docs/hooks
-38. Codex, enterprise admin setup (vendor): https://learn.chatgpt.com/docs/enterprise/admin-setup
-39. Claude Code, plugin security (vendor): https://code.claude.com/docs/en/plugins/security
-40. Optimax source and releases: https://github.com/alo-exp/optimax
+32. Anthropic knowledge-work plugins (self-reported): https://github.com/anthropics/knowledge-work-plugins
+33. Superpowers (self-reported): https://github.com/obra/superpowers
+34. ccusage and tokscale, local meters (self-reported): https://github.com/ryoppippi/ccusage , https://github.com/junhoyeo/tokscale
+35. Claude Code, memory (vendor): https://code.claude.com/docs/en/memory
+36. Codex, hooks (vendor): https://learn.chatgpt.com/docs/hooks
+37. Codex, enterprise admin setup (vendor): https://learn.chatgpt.com/docs/enterprise/admin-setup
+38. Claude Code, plugin security (vendor): https://code.claude.com/docs/en/plugins/security
+39. Optimax source and releases: https://github.com/alo-exp/optimax
 
 The shell-compression evidence report is an internal pooled analysis that applied a pre-registered rule, and it has no public URL.
