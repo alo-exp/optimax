@@ -521,24 +521,26 @@ class PlanTests(StackCase):
         self.full_stack()
         result = self.js("plan", "--tools", "all")[1]
         gated = {item["gate"] for item in result["wire"]["items"] if item.get("gate")}
-        self.assertEqual(gated, {"remove_conflicting_hooks", "repair_tool_config"})
+        self.assertEqual(gated, {"remove_conflicting_hooks", "repair_tool_config", "telemetry_off"})
         for item in result["wire"]["items"]:
             if item.get("gate"):
                 self.assertFalse(item["granted"])
         commands = [i["argv"] for i in result["wire"]["items"] if i.get("gate") == "repair_tool_config"]
         flat = [" ".join(a) for a in commands]
-        self.assertTrue(any("excluded_commands" in c and "rtk" in c for c in flat))
+        self.assertFalse(any("excluded_commands" in c for c in flat), flat)  # RTK is retired: never touched
         self.assertTrue(any(c.endswith("config set rules_injection off") for c in flat), flat)
         self.assertTrue(any(c.endswith("config set setup.auto_inject_rules false") for c in flat), flat)
         disabled = [c for c in flat if "disabled_tools" in c][0]
         self.assertIn("ctx_shell", disabled)
-        self.assertIn("ctx_execute", disabled)
+        self.assertIn("ctx_graph", disabled)
+        self.assertNotIn("ctx_execute", disabled)  # LeanCTX serves sandbox execution and search itself now
+        self.assertNotIn("ctx_search", disabled)
         self.assertNotIn("ctx_read", disabled)
         self.assertEqual(result["wire"]["handshakes"]["leanctx"]["tools"], 7)
 
     def test_requested_opt_ins_show_as_granted_in_plan(self):
         self.full_stack()
-        result = self.js("plan", "--tools", "all", "--opt-in", self.OPT_INS)[1]
+        result = self.js("plan", "--tools", "all", "--opt-in", self.OPT_INS + ",telemetry_off")[1]
         gated = [i for i in result["wire"]["items"] if i.get("gate")]
         self.assertTrue(gated and all(i["granted"] for i in gated))
         self.assertIn("opt-in: repair_tool_config", result["consent_needed"])
@@ -668,7 +670,8 @@ class WireTests(StackCase):
         self.assertIn("lean-ctx hook rewrite", json.dumps(settings))
         self.assertIn("lean-ctx hook codex-pretooluse", self.codex_hooks.read_text())
         self.assertFalse(self.leanctx_toml.exists())
-        self.assertEqual(sorted(result["pending_opt_ins"]), ["remove_conflicting_hooks", "repair_tool_config"])
+        self.assertEqual(sorted(result["pending_opt_ins"]),
+                         ["remove_conflicting_hooks", "repair_tool_config", "telemetry_off"])
         # post-install host commands ran under wire consent
         self.assertTrue((self.home / ".graphify-installed-claude").exists())
         self.assertTrue((self.home / ".graphify-installed-codex").exists())
@@ -679,7 +682,7 @@ class WireTests(StackCase):
         self.assertFalse((self.home / ".rtk-init-called").exists())
 
     @needs_toml
-    def test_opt_ins_enable_cm_plugin_disable_hook_removal_and_leanctx_config(self):
+    def test_opt_ins_enable_hook_removal_and_leanctx_config(self):
         self.full_stack()
         code, result = self.wire_all()
         self.assertEqual(code, 0, result)
@@ -690,9 +693,9 @@ class WireTests(StackCase):
         self.assertIn("lean-ctx hook redirect", text)
         self.assertNotIn("codex-pretooluse", self.codex_hooks.read_text())
         config = tomllib.loads(self.leanctx_toml.read_text())
-        self.assertIn("rtk", config["excluded_commands"])
+        self.assertNotIn("excluded_commands", config)
         self.assertIs(config["setup"]["manage_hooks"], False)
-        self.assertEqual(set(config["disabled_tools"]), {"ctx_shell", "ctx_search", "ctx_execute", "ctx_graph"})
+        self.assertEqual(set(config["disabled_tools"]), {"ctx_shell", "ctx_graph"})
         self.assertEqual(config.get("rules_injection"), "off")
         self.assertIs(config.get("setup", {}).get("auto_inject_rules"), False)
         self.assertIn("ctx_shell", result["disabled_tools"])
@@ -771,7 +774,7 @@ class WireTests(StackCase):
         text = self.leanctx_toml.read_text()
         self.assertIn("# keep me", text)
         config = tomllib.loads(text)
-        self.assertEqual(config["excluded_commands"], ["git", "rtk"])
+        self.assertEqual(config["excluded_commands"], ["git"])  # left alone
         self.assertIs(config["setup"]["manage_hooks"], False)
         self.assertIn("ctx_shell", config["disabled_tools"])
         self.assertEqual(config.get("rules_injection"), "off")
@@ -845,7 +848,7 @@ class VerifyTests(StackCase):
         self.assertEqual((code, failing), (0, []))
         self.assertTrue(result["ok"])
         self.assertEqual(result["summary"]["fail"], 0)
-        self.assertIn("3 tools", self.check(result, "mcp:leanctx")["message"])
+        self.assertIn("5 tools", self.check(result, "mcp:leanctx")["message"])  # 7 minus ctx_shell and ctx_graph
         self.assertEqual(self.check(result, "mcp-overlap")["status"], "pass")
         self.assertTrue(any("/hooks" in n for n in result["notes"]))
         self.assertEqual(self.check(result, "agentmemory-health")["status"], "pass")
@@ -878,6 +881,7 @@ class VerifyTests(StackCase):
         self.assertIn("memory_save", overlap["message"])
         self.assertEqual(self.check(result, "leanctx-disabled-tools")["status"], "fail")
         self.assertIn("ctx_graph", self.check(result, "leanctx-disabled-tools")["message"])
+        self.assertEqual(self.check(result, "leanctx-no-shell")["status"], "fail")
 
     def test_a_missing_rtk_binary_or_namesake_no_longer_matters(self):
         self.wired()
@@ -935,13 +939,14 @@ class VerifyTests(StackCase):
     @needs_toml
     def test_leanctx_config_checks(self):
         self.wired()
-        self.leanctx_toml.write_text('excluded_commands = ["git"]\n[setup]\nmanage_hooks = false\n'
-                                     'disabled_tools = ["ctx_shell", "ctx_search", "ctx_execute", "ctx_graph"]\n')
+        self.leanctx_toml.write_text('excluded_commands = ["git"]\nrules_injection = "off"\n[setup]\nmanage_hooks = false\n'
+                                     'auto_inject_rules = false\ndisabled_tools = ["ctx_shell", "ctx_graph"]\n')
         result = self.js("verify")[1]
-        self.assertEqual(self.check(result, "leanctx-excluded-rtk")["status"], "fail")
+        self.assertNotIn("leanctx-excluded-rtk", {c["id"] for c in result["checks"]})  # excluding rtk is not required
+        self.assertEqual(self.check(result, "leanctx-config")["status"], "pass")
         self.leanctx_toml.write_text('a = 1\na = 2\n')
         result = self.js("verify")[1]
-        check = self.check(result, "leanctx-excluded-rtk")
+        check = self.check(result, "leanctx-config")
         self.assertEqual(check["status"], "fail")
         self.assertIn("not valid TOML", check["message"])
 
@@ -1002,6 +1007,200 @@ class VerifyTests(StackCase):
         code, result = self.js("verify", "--tools", "rtk")
         self.assertEqual(code, 2)
         self.assertIn("retire", result["error"])
+
+
+@needs_toml
+class LeanctxPolicyCliTests(StackCase):
+    """With Context Mode retired LeanCTX serves execution, search, fetch and index itself; shell, memory, graph and
+    session tools stay hidden (plain host shell; agentmemory; Graphify)."""
+    EXTRA = {"FAKE_LEANCTX_EXTRA_TOOLS": "ctx_url_read,ctx_session,ctx_memory,ctx_knowledge,ctx_index"}
+    OLD_POLICY = ('disabled_tools = ["ctx_shell", "ctx_search", "ctx_execute", "ctx_graph", "ctx_url_read", '
+                  '"ctx_index", "mine"]\n')
+
+    def config(self):
+        return tomllib.loads(self.leanctx_toml.read_text())
+
+    def test_only_shell_memory_knowledge_graph_and_session_tools_are_disabled(self):
+        self.full_stack()
+        code, result = self.wire_all(env=self.EXTRA)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(set(self.config()["disabled_tools"]),
+                         {"ctx_shell", "ctx_graph", "ctx_session", "ctx_memory", "ctx_knowledge"})
+        verdict = self.js("verify", env=self.EXTRA)[1]
+        exposed = self.check(verdict, "mcp:leanctx")["detail"]["tools"]
+        for name in ("ctx_read", "ctx_execute", "ctx_search", "ctx_url_read", "ctx_index"):
+            self.assertIn(name, exposed)
+        for name in ("ctx_shell", "ctx_graph", "ctx_session", "ctx_memory", "ctx_knowledge"):
+            self.assertNotIn(name, exposed)
+        self.assertEqual(self.check(verdict, "leanctx-no-shell")["status"], "pass")
+        self.assertEqual(self.check(verdict, "leanctx-disabled-tools")["status"], "pass")
+        self.assertEqual(self.check(verdict, "leanctx-hidden-tools")["status"], "pass")
+
+    def test_the_old_context_mode_overlap_names_are_removed_and_user_names_kept(self):
+        self.full_stack()
+        self.put(self.leanctx_toml, self.OLD_POLICY)
+        before = self.js("verify", env=self.EXTRA)[1]
+        self.assertEqual(self.check(before, "leanctx-hidden-tools")["status"], "warn")
+        code, result = self.wire_all(env=self.EXTRA)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.config()["disabled_tools"],
+                         ["ctx_graph", "ctx_knowledge", "ctx_memory", "ctx_session", "ctx_shell", "mine"])
+        after = self.js("verify", env=self.EXTRA)[1]
+        self.assertEqual(self.check(after, "leanctx-hidden-tools")["status"], "pass")
+
+    def test_the_shrink_is_gated_by_repair_tool_config_and_shown_in_the_plan(self):
+        self.full_stack()
+        self.put(self.leanctx_toml, self.OLD_POLICY)
+        before = self.leanctx_toml.read_text()
+        code, result = self.wire_all(opt_ins=False)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.leanctx_toml.read_text(), before)
+        self.assertIn("repair_tool_config", result["pending_opt_ins"])
+        plan = self.js("plan", "--tools", "all")[1]
+        command = [i for i in plan["wire"]["items"] if i.get("argv") and "disabled_tools" in i["argv"]][0]
+        for name in ("ctx_search", "ctx_execute", "ctx_url_read", "ctx_index"):
+            self.assertIn(name, command["description"])
+        self.assertEqual(command["argv"][-1], "ctx_graph,ctx_shell,mine")
+
+    def test_the_collision_rule_stays_live_while_context_mode_is_registered(self):
+        self.legacy_stack()
+        self.put(self.leanctx_toml, self.OLD_POLICY)
+        code, result = self.js("wire", "--tools", "all", "--yes", "--platform", "both", "--opt-in", self.OPT_INS)
+        self.assertEqual(code, 0, result)
+        disabled = set(self.config()["disabled_tools"])
+        self.assertTrue({"ctx_shell", "ctx_graph", "ctx_search", "ctx_execute", "ctx_url_read", "ctx_index", "mine"}
+                        <= disabled, disabled)
+
+    def test_retiring_context_mode_lets_the_next_repair_shrink_the_list(self):
+        self.legacy_stack()
+        self.put(self.leanctx_toml, self.OLD_POLICY)
+        self.assertEqual(self.js("retire", "--tools", "all", "--yes", "--platform", "both")[0], 0)
+        self.assertEqual(self.leanctx_toml.read_text(), self.OLD_POLICY)  # retire itself never edits LeanCTX config
+        code, result = self.js("repair", "--tools", "all", "--yes", "--platform", "both", "--opt-in", self.OPT_INS)
+        self.assertEqual(self.config()["disabled_tools"], ["ctx_graph", "ctx_shell", "mine"], result)
+
+    def test_excluded_commands_is_left_alone(self):
+        self.full_stack()
+        self.put(self.leanctx_toml, 'excluded_commands = ["git", "rtk"]\n')
+        self.assertEqual(self.wire_all()[0], 0)
+        self.assertEqual(self.config()["excluded_commands"], ["git", "rtk"])
+        self.put(self.leanctx_toml, self.leanctx_toml.read_text().replace('"rtk"', '"npm"'))
+        self.assertNotIn("leanctx-excluded-rtk", {c["id"] for c in self.js("verify")[1]["checks"]})
+
+    def test_verify_fails_while_a_shell_tool_is_exposed(self):
+        self.full_stack()
+        self.assertEqual(self.wire_all(opt_ins=False)[0], 0)
+        check = self.check(self.js("verify", env={"FAKE_LEANCTX_EXTRA_TOOLS": "shell"})[1], "leanctx-no-shell")
+        self.assertEqual(check["status"], "fail")
+        self.assertIn("ctx_shell", check["message"])
+        self.assertIn("shell", check["detail"]["tools"])
+        self.assertEqual(self.js("verify", env={"FAKE_LEANCTX_EXTRA_TOOLS": "shell"})[0], 1)
+
+    def test_host_level_settings_that_hide_execute_search_or_fetch_warn(self):
+        self.full_stack()
+        self.assertEqual(self.wire_all()[0], 0)
+        base = self.js("verify")[1]
+        self.assertEqual(self.check(base, "leanctx-hidden-tools")["status"], "pass")
+        cases = [("process env", {"env": {"LEAN_CTX_DISABLED_TOOLS": "ctx_search"}}, "LEAN_CTX_DISABLED_TOOLS"),
+                 ("process flag", {"env": {"LEANCTX_DISABLE_SANDBOX_MCP": "1"}}, "LEANCTX_DISABLE_SANDBOX_MCP"),
+                 ("process fts", {"env": {"LEANCTX_PRIMARY_FTS": "context_mode"}}, "LEANCTX_PRIMARY_FTS")]
+        for label, kw, needle in cases:
+            check = self.check(self.js("verify", **kw)[1], "leanctx-hidden-tools")
+            self.assertEqual(check["status"], "warn", label)
+            self.assertIn(needle, check["message"])
+        self.assertEqual(self.check(self.js("verify", env={"LEANCTX_DISABLE_FETCH_MCP": "0"})[1],
+                                    "leanctx-hidden-tools")["status"], "pass")  # a falsy flag hides nothing
+        claude = self.jread(self.claude_json)
+        claude["mcpServers"]["leanctx"]["env"] = {"LEANCTX_DISABLE_FETCH_MCP": "1", "LEANCTX_DISABLE_FTS": "true"}
+        claude["mcpServers"]["leanctx"]["disabledTools"] = ["mcp__leanctx__ctx_execute", "ctx_read"]
+        self.put(self.claude_json, claude)
+        check = self.check(self.js("verify")[1], "leanctx-hidden-tools")
+        self.assertEqual(check["status"], "warn")
+        for needle in ("LEANCTX_DISABLE_FETCH_MCP", "LEANCTX_DISABLE_FTS", "disabledTools", "ctx_execute"):
+            self.assertIn(needle, check["message"])
+        self.assertNotIn("ctx_read", check["message"].split("disabledTools")[1])  # not an overlap-family tool
+        self.put(self.claude_json, dict(claude, mcpServers=dict(claude["mcpServers"], leanctx={
+            "command": str(self.bin / "lean-ctx"), "args": ["mcp"]})))
+        text = self.codex_toml.read_text()
+        self.codex_toml.write_text(stack_toml.set_server(text, "leanctx", {"disabled_tools": ["ctx_search"],
+                                                                           "env": {"LEANCTX_PRIMARY_FTS": "context_mode"}}))
+        check = self.check(self.js("verify")[1], "leanctx-hidden-tools")
+        self.assertEqual(check["status"], "warn")
+        self.assertIn("disabled_tools", check["message"])
+        self.assertIn("codex", check["message"])
+
+    def test_hidden_tools_are_expected_and_not_reported_while_context_mode_is_still_registered(self):
+        self.legacy_stack()
+        self.put(self.leanctx_toml, self.OLD_POLICY)
+        check = self.check(self.js("verify", "--platform", "both")[1], "leanctx-hidden-tools")
+        self.assertEqual(check["status"], "pass")
+
+
+class LeanctxTelemetryCliTests(StackCase):
+    """LeanCTX ships pseudonymous product telemetry on by default: verify warns, `telemetry_off` is its own opt-in."""
+
+    def telemetry_state(self):
+        marker = self.home / ".fake-leanctx-telemetry"
+        return marker.read_text() if marker.exists() else "enabled"
+
+    def test_verify_warns_while_telemetry_is_on_without_failing(self):
+        self.full_stack()
+        self.assertEqual(self.wire_all()[0], 0)
+        code, result = self.js("verify")
+        check = self.check(result, "leanctx-telemetry")
+        self.assertEqual((code, check["status"]), (0, "warn"))
+        self.assertIn("telemetry_off", check["message"])
+        self.assertIn("lean-ctx telemetry off", check["message"])
+
+    def test_it_passes_once_telemetry_is_off_by_command_or_environment(self):
+        self.full_stack()
+        self.assertEqual(self.wire_all()[0], 0)
+        for env in ({"DO_NOT_TRACK": "1"}, {"LEAN_CTX_TELEMETRY": "off"}):
+            self.assertEqual(self.check(self.js("verify", env=env)[1], "leanctx-telemetry")["status"], "pass", env)
+        (self.home / ".fake-leanctx-telemetry").write_text("disabled")
+        self.assertEqual(self.check(self.js("verify")[1], "leanctx-telemetry")["status"], "pass")
+
+    def test_an_unreadable_status_is_skipped_not_guessed(self):
+        self.full_stack()
+        self.assertEqual(self.wire_all()[0], 0)
+        check = self.check(self.js("verify", env={"FAKE_LEANCTX_TELEMETRY_STATUS_FAIL": "1"})[1], "leanctx-telemetry")
+        self.assertEqual(check["status"], "skip")
+
+    def test_wire_never_turns_telemetry_off_without_its_own_opt_in(self):
+        self.full_stack()
+        code, result = self.wire_all(opt_ins=True)  # every other opt-in
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.telemetry_state(), "enabled")
+        self.assertIn("telemetry_off", result["pending_opt_ins"])
+        plan = self.js("plan", "--tools", "all")[1]
+        item = [i for i in plan["wire"]["items"] if i.get("argv", [])[-2:] == ["telemetry", "off"]]
+        self.assertEqual(len(item), 1)
+        self.assertEqual((item[0]["gate"], item[0]["granted"]), ("telemetry_off", False))
+
+    def test_the_opt_in_runs_lean_ctx_telemetry_off_once(self):
+        self.full_stack()
+        code, result = self.js("wire", "--tools", "all", "--yes", "--platform", "both", "--opt-in", "telemetry_off")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.telemetry_state(), "disabled")
+        self.assertTrue(stack.si.opted_in("telemetry_off", self.home, self.env))
+        self.assertEqual(self.check(self.js("verify")[1], "leanctx-telemetry")["status"], "pass")
+        code, result = self.js("wire", "--tools", "all", "--yes", "--platform", "both")
+        self.assertEqual((code, result["applied"]), (0, []))
+        plan = self.js("plan", "--tools", "all")[1]
+        self.assertFalse([i for i in plan["wire"]["items"] if i.get("argv", [])[-2:] == ["telemetry", "off"]])
+
+    def test_ci_skips_the_command(self):
+        self.full_stack()
+        code, result = self.js("wire", "--tools", "all", "--yes", "--platform", "both", "--opt-in", "telemetry_off",
+                               env={"CI": "true"})
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.telemetry_state(), "enabled")
+
+    def test_plans_disclose_the_telemetry_default(self):
+        self.full_stack()
+        result = self.js("plan", "--tools", "all")[1]
+        self.assertTrue(any("telemetry" in d.lower() and "telemetry_off" in d for d in result["disclosures"]),
+                        result["disclosures"])
 
 
 class RetiredWiringVerifyTests(StackCase):
@@ -1078,7 +1277,7 @@ class DoctorRepairTests(StackCase):
 
     def test_doctor_on_healthy_stack_has_empty_repair_plan(self):
         self.full_stack()
-        self.assertEqual(self.wire_all()[0], 0)
+        self.assertEqual(self.wire_all(extra=("--opt-in", "telemetry_off"))[0], 0)
         code, result = self.js("doctor")
         self.assertEqual(code, 0)
         self.assertEqual(result["repair_plan"]["items"], [])
@@ -1285,6 +1484,22 @@ class RetireCliTests(StackCase):
             self.assertEqual(code, 2, argv)
             self.assertIn("rtk", result["error"])
         self.assertEqual(self.snapshot(), before)
+
+    def test_plan_lists_leftover_retired_wiring_and_the_command_to_remove_it(self):
+        self.legacy_stack()
+        result = self.js("plan", "--tools", "all", "--platform", "both")[1]
+        self.assertEqual({f["tool"] for f in result["retired"]["findings"]}, {"rtk", "context_mode"})
+        self.assertIn("retire --tools rtk,context_mode", result["retired"]["next"])
+        self.assertEqual(self.retire()[0], 0)
+        result = self.js("plan", "--tools", "all", "--platform", "both")[1]
+        self.assertEqual(result["retired"], {"findings": [], "next": None})
+        code, out, _ = self.cli("plan", "--tools", "all", "--platform", "both")
+        self.assertNotIn("retire --tools", out)
+
+    def test_the_refusal_message_names_the_retire_command_with_rtk_first(self):
+        self.legacy_stack()
+        error = self.js("wire", "--tools", "rtk", "--yes")[1]["error"]
+        self.assertIn("stack.py retire --tools rtk,context_mode --yes", error)
 
     def test_all_means_both_retired_tools(self):
         self.legacy_stack()

@@ -426,7 +426,6 @@ class LeanctxConfigTests(HostCase):
         changes = sh.plan_leanctx_config(self.home, self.env, disabled_tools=["ctx_shell", "ctx_search"])
         argvs = [c.argv for c in changes if c.kind == "command"]
         self.assertEqual(argvs, [
-            ["lean-ctx", "config", "set", "excluded_commands", "rtk"],
             ["lean-ctx", "config", "set", "setup.manage_hooks", "false"],
             ["lean-ctx", "config", "set", "rules_injection", "off"],
             ["lean-ctx", "config", "set", "setup.auto_inject_rules", "false"],
@@ -442,10 +441,48 @@ class LeanctxConfigTests(HostCase):
     def test_existing_values_are_extended_not_replaced(self):
         self.cfg('excluded_commands = ["git"]\ndisabled_tools = ["mine"]\n[setup]\nmanage_hooks = true\n')
         argvs = [c.argv[3:] for c in sh.plan_leanctx_config(self.home, self.env, disabled_tools=["z"], command="/x/lean-ctx")]
-        self.assertEqual(argvs, [["excluded_commands", "git,rtk"], ["setup.manage_hooks", "false"],
+        self.assertEqual(argvs, [["setup.manage_hooks", "false"],
                                  ["rules_injection", "off"], ["setup.auto_inject_rules", "false"],
                                  ["disabled_tools", "mine,z"]])
         self.assertEqual(sh.plan_leanctx_config(self.home, self.env, command="/x/lean-ctx")[0].argv[0], "/x/lean-ctx")
+
+    def test_excluded_commands_is_never_planned_whatever_it_holds(self):
+        for text in ("", 'excluded_commands = ["git"]\n', 'excluded_commands = ["git", "rtk"]\n'):
+            self.cfg(text + 'rules_injection = "off"\n[setup]\nmanage_hooks = false\nauto_inject_rules = false\n')
+            self.assertEqual(sh.plan_leanctx_config(self.home, self.env), [], text)
+
+    def test_shrink_removes_only_the_overlap_names_the_old_policy_added(self):
+        self.cfg('rules_injection = "off"\ndisabled_tools = ["ctx_shell", "ctx_search", "ctx_execute", "ctx_graph", '
+                 '"ctx_url_read", "ctx_index", "ctx_memory", "ctx_session", "ctx_knowledge", "mine"]\n'
+                 '[setup]\nmanage_hooks = false\nauto_inject_rules = false\n')
+        changes = sh.plan_leanctx_config(self.home, self.env, shrink_cm_overlap=True)
+        self.assertEqual([c.argv[3:] for c in changes],
+                         [["disabled_tools", "ctx_graph,ctx_knowledge,ctx_memory,ctx_session,ctx_shell,mine"]])
+        self.assertIn("ctx_execute", changes[0].description)
+        self.assertIn("ctx_url_read", changes[0].description)
+        self.assertNotIn("ctx_shell", changes[0].description)
+
+    def test_without_the_shrink_flag_nothing_is_removed(self):
+        self.cfg('rules_injection = "off"\ndisabled_tools = ["ctx_search", "ctx_execute"]\n'
+                 '[setup]\nmanage_hooks = false\nauto_inject_rules = false\n')
+        self.assertEqual(sh.plan_leanctx_config(self.home, self.env), [])
+
+    def test_shrink_and_additions_are_one_command(self):
+        self.cfg('rules_injection = "off"\ndisabled_tools = ["ctx_search", "mine"]\n'
+                 '[setup]\nmanage_hooks = false\nauto_inject_rules = false\n')
+        changes = sh.plan_leanctx_config(self.home, self.env, disabled_tools=["ctx_shell"], shrink_cm_overlap=True)
+        self.assertEqual([c.argv[3:] for c in changes], [["disabled_tools", "ctx_shell,mine"]])
+
+    def test_shrink_with_nothing_to_remove_plans_nothing(self):
+        self.cfg('rules_injection = "off"\ndisabled_tools = ["ctx_shell", "mine"]\n'
+                 '[setup]\nmanage_hooks = false\nauto_inject_rules = false\n')
+        self.assertEqual(sh.plan_leanctx_config(self.home, self.env, shrink_cm_overlap=True), [])
+
+    def test_shrinking_to_an_empty_list_is_planned_as_an_empty_value(self):
+        self.cfg('rules_injection = "off"\ndisabled_tools = ["ctx_search"]\n'
+                 '[setup]\nmanage_hooks = false\nauto_inject_rules = false\n')
+        changes = sh.plan_leanctx_config(self.home, self.env, shrink_cm_overlap=True)
+        self.assertEqual([c.argv[3:] for c in changes], [["disabled_tools", ""]])
 
     def test_duplicate_key_is_reported_with_the_exact_problem(self):
         self.cfg('shell_activation = "a"\nshell_activation = "b"\n')

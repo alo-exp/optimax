@@ -12,8 +12,9 @@ Ownership rules enforced here:
 * MCP entries are written only when absent or still equal to a previously
   recorded Optimax projection (``receipts.json``); anything else is reported as
   ``drift`` unless ``adopt=True``.
-* Claude's RTK hook must be the first ``PreToolUse`` group whose matcher matches
-  ``Bash``; identity is the command's *program*, never its position.
+* Since 0.7.0 ``stack.py`` never wires RTK (the ``ensure_rtk`` planners remain as library code): it wires only the
+  active tools' MCP entries and unwires the retired tools with ``plan_retire_*``, which remove just their hook
+  entries and MCP registrations.  Hook identity is the command's *program*, never its position.
 * Only the built-in lean-ctx hook removal lists are ever removed; every other
   hook is left untouched.  Codex ``hooks.json`` is append-only for RTK.
 """
@@ -32,9 +33,11 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 try:
+    import stack_probe
     import stack_runtime as rt
     import stack_toml
 except ImportError:  # imported as part of a package
+    from . import stack_probe  # type: ignore
     from . import stack_runtime as rt  # type: ignore
     from . import stack_toml  # type: ignore
 
@@ -935,8 +938,13 @@ def sb_owns_wiring(home: Optional[Any] = None) -> bool:
 # ---------------------------------------------------------------- lean-ctx config
 
 def plan_leanctx_config(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None,
-                        disabled_tools: Optional[Iterable[str]] = None, command: str = "lean-ctx") -> List[Change]:
-    """Command plans (never executed here) that bring ``lean-ctx`` config in line with the stack."""
+                        disabled_tools: Optional[Iterable[str]] = None, command: str = "lean-ctx",
+                        shrink_cm_overlap: bool = False) -> List[Change]:
+    """Command plans (never executed here) that bring ``lean-ctx`` config in line with the stack.
+
+    ``excluded_commands`` is never touched (RTK is retired).  With ``shrink_cm_overlap`` (Context Mode is not
+    registered anywhere) ``disabled_tools`` also loses the names the pre-0.7.0 policy added only because Context Mode
+    overlapped them; shell, memory, knowledge, graph and session tools stay disabled and user-added names are kept."""
     path = leanctx_config_path(home, env)
     try:
         text = _read_text(path)
@@ -958,10 +966,6 @@ def plan_leanctx_config(home: Optional[Any] = None, env: Optional[Mapping[str, s
             return [p.strip() for p in value.split(",") if p.strip()]
         return [str(v) for v in value] if isinstance(value, list) else []
 
-    excluded = as_list(data.get("excluded_commands"))
-    if "rtk" not in excluded:
-        plans.append(("lean-ctx excluded_commands must include 'rtk' so RTK output is not compressed twice",
-                      ["excluded_commands", ",".join(excluded + ["rtk"])]))
     setup = data.get("setup")
     if not (isinstance(setup, dict) and setup.get("manage_hooks") is False):
         plans.append(("lean-ctx setup.manage_hooks must be false so it stops re-writing host hooks",
@@ -972,12 +976,18 @@ def plan_leanctx_config(home: Optional[Any] = None, env: Optional[Mapping[str, s
     if not (isinstance(setup, dict) and setup.get("auto_inject_rules") is False):
         plans.append(("lean-ctx setup.auto_inject_rules must be false so it stops writing those rules into "
                       "CLAUDE.md and AGENTS.md", ["setup.auto_inject_rules", "false"]))
-    if disabled_tools:
-        current = as_list(data.get("disabled_tools"))
-        missing = sorted(set(disabled_tools) - set(current))
+    current = as_list(data.get("disabled_tools"))
+    removable = stack_probe.leanctx_cm_overlap_names(current) if shrink_cm_overlap else []
+    missing = sorted(set(disabled_tools or ()) - set(current))
+    if missing or removable:
+        target = sorted((set(current) - set(removable)) | set(disabled_tools or ()))
+        reasons = []
         if missing:
-            plans.append(("lean-ctx disabled_tools must hide tools that overlap Context Mode / agentmemory: "
-                          + ", ".join(missing), ["disabled_tools", ",".join(sorted(set(current) | set(disabled_tools)))]))
+            reasons.append("hide tools that overlap agentmemory, Graphify or the host shell: " + ", ".join(missing))
+        if removable:
+            reasons.append("stop hiding tools LeanCTX now serves itself because Context Mode is retired: "
+                           + ", ".join(removable))
+        plans.append(("lean-ctx disabled_tools must " + "; ".join(reasons), ["disabled_tools", ",".join(target)]))
     return [Change(path, why, None, None, kind="command", host="leanctx", argv=[command, "config", "set"] + kv)
             for why, kv in plans]
 

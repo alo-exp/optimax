@@ -1,4 +1,4 @@
-"""Read-only probes for the five-tool stack (stdlib only, Python >= 3.9).
+"""Read-only probes for the context stack (stdlib only, Python >= 3.9).
 
 Every probe takes injectable runners/openers so tests never touch the network or the real HOME.
 """
@@ -18,7 +18,7 @@ import urllib.error
 import urllib.request
 
 PROTOCOL_VERSION = "2025-06-18"
-CLIENT_INFO = {"name": "optimax", "version": "0.5.0"}
+CLIENT_INFO = {"name": "optimax", "version": "0.7.0"}
 MAX_PAGES = 50
 TOOL_KEYS = ("graphify", "agentmemory", "context_mode", "leanctx", "rtk")
 VERSION_RE = re.compile(r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.\-+]+)?")
@@ -466,8 +466,14 @@ def duplicate_registrations(claude_json, settings_json, project_mcp_json, codex_
 
 # --------------------------------------------------------------------- lean-ctx tool routing
 
+# Name fragments that classify a lean-ctx tool. They are ordered: the first match names the category in reports.
+# Since 0.7.0 Context Mode is retired, so two groups exist: names LeanCTX now serves itself (sandbox execution, fused
+# search, web fetch, index) and names another tool owns (shell: plain host shell; memory and sessions: agentmemory;
+# graph: Graphify). The first group was disabled only to avoid colliding with Context Mode.
+CM_OVERLAP_WORDS = ("execute", "exec", "fetch", "url_read", "index", "search")
+RETAINED_WORDS = ("shell", "memory", "knowledge", "remember", "graph", "session")
 CATEGORY_WORDS = ("shell", "execute", "exec", "fetch", "url_read", "index", "search",
-                  "memory", "knowledge", "remember", "graph")
+                  "memory", "knowledge", "remember", "graph", "session")
 # lean-ctx tools that stay enabled alongside Context Mode / agentmemory / Graphify (3.12.x names)
 KNOWN_KEPT_LEANCTX = frozenset({
     "ctx_read", "ctx_multi_read", "ctx_smart_read", "ctx_read_ast", "lctx_read_ast", "ctx_tree",
@@ -485,13 +491,27 @@ class DisabledTools(list):
         self.reasons = dict(reasons or {})
 
 
-def leanctx_disabled_tools(leanctx_tools, cm_tools, am_tools):
+def leanctx_cm_overlap_names(names):
+    """Of ``names``, those the pre-0.7.0 policy disabled purely because Context Mode overlapped them (a name that
+    also carries a retained word, such as ``ctx_memory_search``, stays disabled). Sorted."""
+    out = []
+    for name in set(names or ()):
+        low = str(name).lower()
+        if any(w in low for w in CM_OVERLAP_WORDS) and not any(w in low for w in RETAINED_WORDS):
+            out.append(name)
+    return sorted(out)
+
+
+def leanctx_disabled_tools(leanctx_tools, cm_tools, am_tools, cm_active=True):
     """Tools lean-ctx must not expose: name collisions plus overlapping categories.
 
-    Returns a sorted list (``.reasons`` says why each was chosen). ``.unknown`` lists kept tools that
-    are neither known-safe nor classified, so new lean-ctx releases get reviewed.
+    With ``cm_active`` (Context Mode still registered) the old policy applies: collisions with Context Mode and its
+    overlap families are disabled too. Without it (Context Mode retired) only the retained categories are disabled and
+    the overlap families (execute, search, fetch, index) stay available. Returns a sorted list (``.reasons`` says
+    why each was chosen). ``.unknown`` lists kept tools that are neither known-safe nor classified, so new lean-ctx
+    releases get reviewed.
     """
-    cm = {str(t).lower() for t in cm_tools or ()}
+    cm = {str(t).lower() for t in cm_tools or ()} if cm_active else set()
     am = {str(t).lower() for t in am_tools or ()}
     reasons, unknown = {}, []
     for tool in sorted(set(leanctx_tools or ())):
@@ -502,9 +522,9 @@ def leanctx_disabled_tools(leanctx_tools, cm_tools, am_tools):
         if low in am:
             reasons[tool] = "collision:agentmemory"
             continue
-        word = next((w for w in CATEGORY_WORDS if w in low), None)
+        word = next((w for w in CATEGORY_WORDS if w in low and (cm_active or w in RETAINED_WORDS)), None)
         if word:
             reasons[tool] = "category:" + word
-        elif low not in KNOWN_KEPT_LEANCTX:
+        elif low not in KNOWN_KEPT_LEANCTX and not (not cm_active and any(w in low for w in CM_OVERLAP_WORDS)):
             unknown.append(tool)
     return DisabledTools(sorted(reasons), unknown, reasons)

@@ -37,10 +37,14 @@ import stack_toml  # noqa: E402
 VERSION = "0.7.0"
 EXIT_OK, EXIT_FAIL, EXIT_REFUSED = 0, 1, 2
 COMMANDS = ("status", "plan", "install", "update", "wire", "verify", "doctor", "repair", "retire")
+RETIRE_TOOLS_ARG = "rtk,context_mode"
 COMMANDS_ON_ACTIVE_TOOLS = ("plan", "install", "update", "wire", "verify", "doctor", "repair")
 MCP_TOOLS = rt.MCP_TOOLS
 GATES = ("disable_cm_plugin", "remove_conflicting_hooks", "repair_tool_config", "service", "project_files")
 LEAN_LIST_KEYS = ("excluded_commands", "disabled_tools")
+LEANCTX_TELEMETRY_NOTE = ("LeanCTX sends pseudonymous product telemetry by default (an install id, version, OS and "
+                          "per-tool call counts; no code, prompts or file names); `--opt-in telemetry_off` runs "
+                          "`lean-ctx telemetry off`")
 GRAPHIFY_NOTE = ("Graphify may call an LLM API when it indexes documentation or other non-code files; "
                  "`graphify update . --no-cluster` builds a code-only AST index without clustering")
 
@@ -243,7 +247,7 @@ class Controller:
             raise UsageError("%s %s retired in Optimax 0.7.0 and %s no longer installed, wired, updated or verified; "
                              "use `stack.py retire --tools %s --yes` to unwire %s"
                              % (", ".join(named), "is" if len(named) == 1 else "are", "is" if len(named) == 1 else "are",
-                                ",".join(rt.RETIRED_TOOLS), "it" if len(named) == 1 else "them"))
+                                RETIRE_TOOLS_ARG, "it" if len(named) == 1 else "them"))
 
     def versions(self, tools, manifest=None):
         commands = {t: self.cli_path(t, manifest) for t in tools}
@@ -448,6 +452,26 @@ def as_list(value):
     return [str(v) for v in value] if isinstance(value, list) else []
 
 
+# =========================================================================== lean-ctx telemetry
+
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def leanctx_telemetry(c, command):
+    """``on``, ``off`` or None (unknown): the environment opt-outs first, then ``lean-ctx telemetry status``."""
+    if _truthy(c.env.get("DO_NOT_TRACK")) or str(c.env.get("LEAN_CTX_TELEMETRY", "")).strip().lower() in ("off", "0", "false"):
+        return "off"
+    if not command:
+        return None
+    rc, out, _err = c.ctx.runner([command, "telemetry", "status"], env=None, timeout=15)
+    if rc != 0:
+        return None
+    match = re.search(r"preference:\s*(\w+)", ANSI.sub("", out), re.I)
+    if not match:
+        return None
+    return "on" if match.group(1).lower() in ("enabled", "on") else "off"
+
+
 # =========================================================================== install / update
 
 def install_entries(c, view, action):
@@ -481,6 +505,8 @@ def disclosures_for(c, tools=None):
     out = []
     if "graphify" in tools:
         out.append(GRAPHIFY_NOTE)
+    if "leanctx" in tools:
+        out.append(LEANCTX_TELEMETRY_NOTE)
     return out
 
 
@@ -701,6 +727,8 @@ class Wire:
         self.with_rtk = False
         self.host_entries = {}
         self.cm_major = None
+        self.telemetry = None
+        self.cm_registered = False  # Context Mode still registered with some host (so its overlap rules stay live)
         self.base_url = si.AGENTMEMORY_BASE_URL
 
 
@@ -766,15 +794,20 @@ def build_wire(c, view, post_install=True):
                         "diff": unified(w.before_text, w.after_text, path)})
     # MCP handshakes (needed to compute lean-ctx disabled tools)
     probe = [t for t in MCP_TOOLS if t in w.wire_tools]
+    w.cm_registered = hosts_mod.context_mode_registered(c.home)
     if "leanctx" in w.wire_tools:
-        probe += [t for t in ("context_mode", "agentmemory") if t not in probe and
+        # Context Mode's tool list matters only while it is still registered (not yet retired): then LeanCTX must not
+        # expose the names it serves
+        wanted = ("context_mode", "agentmemory") if w.cm_registered else ("agentmemory",)
+        probe += [t for t in wanted if t not in probe and
                   resolve_cmd(rt.launch_spec(w.payload, t)["command"], c.env)]
     w.cm_major = major_of(versions.get("context_mode") or ((manifest0.get("tools") or {}).get("context_mode") or {}).get("version"))
     w.handshakes = probe_mcp(c, w.payload, probe, w.cm_major)
     lean = w.handshakes.get("leanctx")
     if lean and lean["ok"]:
         got = stack_probe.leanctx_disabled_tools(lean["tools"], (w.handshakes.get("context_mode") or {}).get("tools", []),
-                                                 (w.handshakes.get("agentmemory") or {}).get("tools", []))
+                                                 (w.handshakes.get("agentmemory") or {}).get("tools", []),
+                                                 cm_active=w.cm_registered)
         w.disabled, w.unknown = list(got), list(got.unknown)
         for other in ("context_mode", "agentmemory"):
             if other in probe and not w.handshakes[other]["ok"]:
@@ -836,7 +869,8 @@ def build_wire(c, view, post_install=True):
     # lean-ctx config (opt-in repair_tool_config)
     if "leanctx" in w.wire_tools:
         w.leanctx_cmd = w.payload["tools"]["leanctx"]["command"]
-        cfg = hosts_mod.plan_leanctx_config(c.home, c.env, w.disabled, command=w.leanctx_cmd)
+        cfg = hosts_mod.plan_leanctx_config(c.home, c.env, w.disabled, command=w.leanctx_cmd,
+                                            shrink_cm_overlap=not w.cm_registered)
         granted = view.opt("repair_tool_config")
         for change in cfg:
             if change.kind == "command":
@@ -861,6 +895,15 @@ def build_wire(c, view, post_install=True):
         removing = any(ch.changes_file for ch in w.instruction_plans)
         if removing and not granted and "repair_tool_config" not in w.pending_gates:
             w.pending_gates.append("repair_tool_config")
+    # lean-ctx telemetry (opt-in telemetry_off)
+    if "leanctx" in w.wire_tools:
+        w.telemetry = leanctx_telemetry(c, c.cli_path("leanctx", manifest0))
+        if w.telemetry == "on":
+            granted = view.opt("telemetry_off")
+            w.items.append(_command_item([w.leanctx_cmd, "telemetry", "off"],
+                                         "turn LeanCTX's pseudonymous product telemetry off", "telemetry_off", granted))
+            if not granted and "telemetry_off" not in w.pending_gates:
+                w.pending_gates.append("telemetry_off")
     # post-install host commands (wire only)
     cmds = {t: c.cli_path(t, manifest0) for t in ("graphify", "agentmemory")}
     c.ctx.commands = {t: p for t, p in cmds.items() if p}
@@ -969,7 +1012,8 @@ def run_leanctx_config(c, w, result):
     if not res["ok"]:
         result["notes"].append("`lean-ctx config set` did not succeed (%s); editing config.toml structurally" %
                                (res.get("error") or "unknown error"))
-    remaining = [ch for ch in hosts_mod.plan_leanctx_config(c.home, c.env, w.disabled, command=w.leanctx_cmd)
+    remaining = [ch for ch in hosts_mod.plan_leanctx_config(c.home, c.env, w.disabled, command=w.leanctx_cmd,
+                                                            shrink_cm_overlap=not w.cm_registered)
                  if ch.kind == "command"]
     if remaining:
         path = hosts_mod.leanctx_config_path(c.home, c.env)
@@ -984,7 +1028,8 @@ def run_leanctx_config(c, w, result):
         result["errors"].extend(applied.errors)
         result["applied"].extend(applied.applied)
         result["backups"].extend(applied.backups)
-    left = [ch for ch in hosts_mod.plan_leanctx_config(c.home, c.env, w.disabled, command=w.leanctx_cmd)
+    left = [ch for ch in hosts_mod.plan_leanctx_config(c.home, c.env, w.disabled, command=w.leanctx_cmd,
+                                                       shrink_cm_overlap=not w.cm_registered)
             if ch.kind == "command"]
     if left:
         result["errors"].append("lean-ctx config still lacks: " + "; ".join(" ".join(ch.argv[3:]) for ch in left))
@@ -1066,6 +1111,16 @@ def execute_wire(c, view, w, post_install=True):
         result["applied"].extend(applied.applied)
         result["backups"].extend(applied.backups)
         result["errors"].extend(applied.errors)
+    # 5c. lean-ctx telemetry off (opt-in)
+    if view.opt("telemetry_off") and w.telemetry == "on":
+        if ci:
+            result["notes"].append("lean-ctx telemetry not changed (CI)")
+        else:
+            rc, _out, err = c.ctx.runner([w.leanctx_cmd, "telemetry", "off"], env=None, timeout=30)
+            if rc != 0:
+                result["errors"].append("`lean-ctx telemetry off` failed (rc=%s): %s" % (rc, err.strip()[:200]))
+            else:
+                result["notes"].append("lean-ctx telemetry is off")
     # 6. agentmemory service (opt-in)
     if view.opt("service") and w.service_plan is not None and not w.service_plan.blocked:
         if ci:
@@ -1166,6 +1221,72 @@ AGENTMEMORY_WORKER_HINT = ("agentmemory could not download its state/http worker
                            "directory containing executable `state` and `http` binaries")
 
 
+# lean-ctx environment switches that hide one of the tools Context Mode used to supply (any truthy value hides it)
+LEANCTX_HIDING_FLAGS = {"LEANCTX_DISABLE_SANDBOX_MCP": "ctx_execute", "LEANCTX_DISABLE_FETCH_MCP": "ctx_url_read",
+                        "LEANCTX_DISABLE_FTS": "ctx_search"}
+
+
+def _truthy(value):
+    return value is not None and str(value).strip().lower() not in ("", "0", "false", "no", "off")
+
+
+def _overlap_in(values):
+    """The execute/search/fetch/index family names among a host's tool lists (``mcp__leanctx__`` prefix ignored)."""
+    names = [str(v).rsplit("__", 1)[-1] for v in as_list(values)]
+    return stack_probe.leanctx_cm_overlap_names(names)
+
+
+def _env_hides(env, where):
+    out = []
+    for name, tool in LEANCTX_HIDING_FLAGS.items():
+        if name in env and _truthy(env[name]):
+            out.append("%s=%s in %s hides %s" % (name, env[name], where, tool))
+    if str(env.get("LEANCTX_PRIMARY_FTS", "")).strip().lower() == "context_mode":
+        out.append("LEANCTX_PRIMARY_FTS=context_mode in %s hands search to Context Mode" % where)
+    hidden = _overlap_in(env.get("LEAN_CTX_DISABLED_TOOLS"))
+    if hidden:
+        out.append("LEAN_CTX_DISABLED_TOOLS in %s hides %s" % (where, ", ".join(hidden)))
+    return out
+
+
+def leanctx_hidden_by_host(c, lean_cfg):
+    """Host-level settings that still hide LeanCTX's execute, search, fetch or index tools (Context Mode is retired)."""
+    found = []
+    hidden = _overlap_in((lean_cfg or {}).get("disabled_tools"))
+    if hidden:
+        found.append("lean-ctx config.toml disabled_tools hides %s (wire/repair with --opt-in repair_tool_config "
+                     "removes them)" % ", ".join(hidden))
+    found += _env_hides(c.env, "the environment")
+
+    def from_servers(servers, host, where):
+        for name, entry in (servers.items() if isinstance(servers, dict) else []):
+            if stack_probe._canonical_tool(name) != "leanctx" or not isinstance(entry, dict):
+                continue
+            found.extend(_env_hides(entry.get("env") if isinstance(entry.get("env"), dict) else {},
+                                    "%s %s entry '%s'" % (host, where, name)))
+            for key in ("disabledTools", "disabled_tools"):
+                names = _overlap_in(entry.get(key))
+                if names:
+                    found.append("%s %s entry '%s' %s hides %s" % (host, where, name, key, ", ".join(names)))
+
+    if "claude" in c.hosts:
+        claude_json = read_json(hosts_mod.claude_json_path(c.home)) or {}
+        settings = read_json(hosts_mod.claude_settings_path(c.home)) or {}
+        from_servers(claude_json.get("mcpServers"), "claude", "~/.claude.json")
+        from_servers(settings.get("mcpServers"), "claude", "settings.json")
+        names = _overlap_in(settings.get("disabledTools"))
+        if names:
+            found.append("claude settings.json disabledTools hides %s" % ", ".join(names))
+    if "codex" in c.hosts:
+        text = read_text(hosts_mod.codex_config_path(c.home)) or ""
+        if text and stack_toml.TOMLLIB_AVAILABLE:
+            try:
+                from_servers(stack_toml.loads(text).get(stack_toml.ROOT), "codex", "config.toml")
+            except stack_toml.TomlEditError:
+                pass
+    return found
+
+
 def run_verify(c, include_handshake=True):
     tools = c.tools
     checks, notes = [], []
@@ -1232,16 +1353,33 @@ def run_verify(c, include_handshake=True):
                 "%s (%s)" % (n, "/".join(sorted(set(o)))) for n, o in sorted(overlap.items())))
         else:
             add("mcp-overlap", "pass", "no overlapping tool names across %s" % ", ".join(rt.MCP_NAMES[t] for t in guarded))
+    cm_registered = hosts_mod.context_mode_registered(c.home)
     if "leanctx" in exposed:
-        still = stack_probe.leanctx_disabled_tools(exposed["leanctx"], exposed.get("context_mode", []),
-                                                   exposed.get("agentmemory", []))
-        if still:
-            add("leanctx-disabled-tools", "fail", "lean-ctx still exposes tools that overlap Context Mode/agentmemory "
-                "(disabled_tools incomplete): " + ", ".join(still), tools=list(still))
+        shell = [t for t in exposed["leanctx"] if "shell" in str(t).lower()]
+        add("leanctx-no-shell", "fail" if shell else "pass",
+            ("lean-ctx still exposes shell tools (%s): the shell is the plain host shell, so LeanCTX's compressing shell "
+             "must stay disabled (run wire/repair with --opt-in repair_tool_config)" % ", ".join(shell)) if shell else
+            "lean-ctx exposes no shell tool", tools=shell)
+        still = stack_probe.leanctx_disabled_tools(exposed["leanctx"], [], exposed.get("agentmemory", []),
+                                                   cm_active=cm_registered)
+        rest = [t for t in still if t not in shell]
+        if rest:
+            add("leanctx-disabled-tools", "fail", "lean-ctx still exposes tools that another tool owns (memory, graph, "
+                "sessions) or that collide with agentmemory (disabled_tools incomplete): " + ", ".join(rest),
+                tools=rest)
         else:
-            add("leanctx-disabled-tools", "pass", "lean-ctx exposes only non-overlapping tools")
+            add("leanctx-disabled-tools", "pass", "lean-ctx exposes only the tools it owns")
         if still.unknown:
             notes.append("lean-ctx tools not known to be safe (review): " + ", ".join(still.unknown))
+        if not cm_registered:
+            hidden = leanctx_hidden_by_host(c, lean_cfg)
+            add("leanctx-hidden-tools", "warn" if hidden else "pass",
+                ("settings still hide LeanCTX's execute, search or fetch tools, which replace Context Mode's: "
+                 + "; ".join(hidden)) if hidden else "nothing hides LeanCTX's execute, search or fetch tools",
+                findings=hidden)
+        else:
+            add("leanctx-hidden-tools", "pass", "Context Mode is still registered, so its overlap tools stay hidden "
+                "on purpose (retire it to hand them to LeanCTX)", findings=[])
     # duplicate registrations
     claude_json = read_json(hosts_mod.claude_json_path(c.home)) if "claude" in c.hosts else None
     settings = read_json(hosts_mod.claude_settings_path(c.home)) if "claude" in c.hosts else None
@@ -1345,13 +1483,19 @@ def run_verify(c, include_handshake=True):
                 "(`pip install watchdog`); Optimax does not manage the bridge")
     # lean-ctx config
     if "leanctx" in tools:
-        if lean_cfg_err is not None:
-            add("leanctx-excluded-rtk", "fail", "lean-ctx config is not valid TOML: %s" % lean_cfg_err)
+        state = leanctx_telemetry(c, c.cli_path("leanctx", manifest or None))
+        if state == "on":
+            add("leanctx-telemetry", "warn", "LeanCTX product telemetry is on (pseudonymous install id and per-tool call "
+                "counts); turn it off with `lean-ctx telemetry off`, or `stack.py wire --tools leanctx --yes --opt-in "
+                "telemetry_off`")
+        elif state == "off":
+            add("leanctx-telemetry", "pass", "LeanCTX product telemetry is off")
         else:
-            excluded = as_list((lean_cfg or {}).get("excluded_commands"))
-            add("leanctx-excluded-rtk", "pass" if "rtk" in excluded else "fail",
-                "lean-ctx excluded_commands includes rtk" if "rtk" in excluded else
-                "lean-ctx excluded_commands does not include rtk (its output would be compressed twice)")
+            add("leanctx-telemetry", "skip", "could not read `lean-ctx telemetry status`")
+        if lean_cfg_err is not None:
+            add("leanctx-config", "fail", "lean-ctx config is not valid TOML: %s" % lean_cfg_err)
+        else:
+            add("leanctx-config", "pass", "lean-ctx config.toml parses")
             setup = (lean_cfg or {}).get("setup")
             managed = isinstance(setup, dict) and setup.get("manage_hooks") is False
             add("leanctx-manage-hooks", "pass" if managed else "warn",
@@ -1555,7 +1699,8 @@ def cmd_retire(c):
     result["applied"].extend(applied.applied)
     result["backups"].extend(applied.backups)
     result["errors"].extend(applied.errors)
-    result["notes"].extend(n for n in applied.notes if n not in result["notes"])
+    result["notes"].extend(n.replace("info: ", "", 1) for n in applied.notes
+                           if n.replace("info: ", "", 1) not in result["notes"])
     source = "stack.py retire %s" % ("--yes" if c.args.yes else "(interactive)")
     for tool in tools:
         for cap in si.CAPABILITIES:
@@ -1608,8 +1753,13 @@ def cmd_plan(c):
         install.extend(public_entry(e) for e in entry if e["tool"] == tool)
         install[-1]["action"] = action
     w = build_wire(c, view, post_install=True)
+    leftovers = hosts_mod.retired_wiring(c.home, c.hosts, c.project_dir()) if c.hosts else []
+    left = [t for t in ("rtk", "context_mode") if any(f["tool"] == t and f["scope"] == "user" for f in leftovers)]
     result = {"command": "plan", "ok": True, "hosts": c.hosts, "tools": c.tools, "install": install,
-              "wire": wire_view_result(c, w), "consent_needed": view.needed(), "disclosures": disclosures_for(c)}
+              "wire": wire_view_result(c, w), "consent_needed": view.needed(), "disclosures": disclosures_for(c),
+              "retired": {"findings": leftovers,
+                          "next": ("retired tools are still wired; show `stack.py retire --tools %s --dry-run`, then "
+                                   "run it with --yes" % ",".join(left)) if left else None}}
     if not c.hosts:
         result["wire"]["notes"].append("no Claude Code or Codex configuration directory found; pass --platform "
                                        "claude|codex|both to plan host wiring")
@@ -1679,6 +1829,8 @@ def render(c, result, code):
                 c.say("    $ %s" % (" ".join(step["argv"]) if step.get("argv") else step["desc"]))
             if entry.get("blocked"):
                 c.say("    blocked: %s" % entry["blocked"])
+        if result["retired"]["next"]:
+            c.say("note: " + result["retired"]["next"])
         wire = result["wire"]
         if wire["blocked"]:
             c.say("wire: BLOCKED - %s" % wire["blocked"])
