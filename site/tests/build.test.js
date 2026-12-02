@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { before, describe, test } from 'node:test';
 import { promisify } from 'node:util';
-import { buildCli, canonical, elementsText, fontAxes, listFiles, meta, read, repoDir, siteDir, tags, textOf } from './helpers.js';
+import { buildCli, canonical, elementsText, fontAxes, isContentPage, isSearchIndex, listFiles, meta, read, repoDir, servedAt, siteDir, tags, textOf } from './helpers.js';
 
 const TARGETS = [
   { name: 'project path, no trailing slash', siteUrl: 'https://alo-exp.github.io/optimax', root: 'https://alo-exp.github.io/optimax/' },
@@ -25,12 +25,14 @@ const INSTALL_COMMANDS = [
 
 for (const target of TARGETS) {
   describe(`build for ${target.name}`, () => {
-    let dist; let files; let index; let notFound;
+    let dist; let files; let index; let notFound; let pages;
     before(async () => {
       dist = await buildCli(target.siteUrl);
       files = await listFiles(dist);
       index = await read(dist, 'index.html');
       notFound = files.includes('404.html') ? await read(dist, '404.html') : '';
+      // Every HTML page in the build: the homepage, the 404 page and each Docs and Help page.
+      pages = await Promise.all(files.filter((f) => f.endsWith('.html')).map(async (file) => ({ file, html: await read(dist, file), at: servedAt(file, target.root) })));
     });
 
     test('emits the deployable file set', () => {
@@ -57,18 +59,15 @@ for (const target of TARGETS) {
     });
 
     test('every reference resolves to a file under the base path, or is an allowed external link', async () => {
-      const pages = [
-        { file: 'index.html', html: index, at: target.root },
-        // Pages serves 404.html at any depth, so its references must survive a deep URL.
-        { file: '404.html', html: notFound, at: `${target.root}no/such/deep/page` },
-      ];
+      // Pages serves 404.html at any depth, so servedAt() checks its references from a deep URL.
+      assert.ok(pages.length >= 4, 'expected the homepage, the 404 page and the Docs and Help landings');
       const refs = [];
       for (const page of pages) {
         for (const { tag, attrs } of tags(page.html)) {
           for (const key of ['href', 'src']) {
             if (attrs[key] === undefined) continue;
             const identity = tag === 'link' && attrs.rel === 'canonical';
-            refs.push({ from: page.file, at: page.at, tag, value: attrs[key], link: tag === 'a' || identity });
+            refs.push({ from: page.file, at: page.at, tag, value: attrs[key], rel: attrs.rel ?? '', link: tag === 'a' || identity });
           }
         }
       }
@@ -88,16 +87,23 @@ for (const target of TARGETS) {
         if (!url.href.startsWith(target.root)) {
           assert.ok(ref.link, `${where} loads a resource from outside the site`);
           assert.equal(url.protocol, 'https:', where);
-          assert.ok(ALLOWED_EXTERNAL_HOSTS.has(url.hostname), `${where} is not an allowed external link`);
+          // Docs and Help pages may cite any https source in a text link, opened without an opener.
+          if (isContentPage(ref.from) && !ALLOWED_EXTERNAL_HOSTS.has(url.hostname)) assert.match(ref.rel, /\bnoopener\b/, `${where} lacks rel="noopener"`);
+          else assert.ok(ALLOWED_EXTERNAL_HOSTS.has(url.hostname), `${where} is not an allowed external link`);
           continue;
         }
-        const local = decodeURIComponent(url.pathname.slice(new URL(target.root).pathname.length)) || 'index.html';
+        let local = decodeURIComponent(url.pathname.slice(new URL(target.root).pathname.length)) || 'index.html';
+        if (local.endsWith('/')) local += 'index.html';
         assert.ok(existsSync(path.join(dist, local)), `${where} points at missing ${local}`);
+        if (url.hash && local.endsWith('.html')) {
+          const ids = tags(await read(dist, local)).map((t) => t.attrs.id);
+          assert.ok(ids.includes(decodeURIComponent(url.hash.slice(1))), `${where} points at a missing anchor in ${local}`);
+        }
       }
     });
 
     test('makes no external runtime requests', async () => {
-      for (const html of [index, notFound]) {
+      for (const { html } of pages) {
         for (const { tag, attrs } of tags(html)) {
           const loads = (tag === 'link' && attrs.rel !== 'canonical') || ['script', 'img', 'source', 'iframe', 'use'].includes(tag);
           const value = attrs.src ?? attrs.href ?? '';
@@ -108,8 +114,10 @@ for (const target of TARGETS) {
         const source = await read(dist, file);
         assert.doesNotMatch(source, /https?:\/\/|fetch\(|XMLHttpRequest|sendBeacon|import\(/, `${file} can reach the network`);
       }
-      for (const inline of index.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)) {
-        assert.doesNotMatch(inline[1], /https?:\/\/|fetch\(|import\(/);
+      for (const { html } of pages) {
+        for (const inline of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)) {
+          assert.doesNotMatch(inline[1], /https?:\/\/|fetch\(|import\(/);
+        }
       }
     });
 
@@ -119,7 +127,13 @@ for (const target of TARGETS) {
       const image = meta(index, 'og:image');
       assert.ok(image?.startsWith(target.root), `og:image ${image}`);
       assert.ok(files.includes(image.slice(target.root.length)), 'og:image file is missing');
-      assert.match(await read(dist, 'sitemap.xml'), new RegExp(`<loc>${target.root.replaceAll('.', '\\.')}</loc>`));
+      const sitemap = await read(dist, 'sitemap.xml');
+      assert.match(sitemap, new RegExp(`<loc>${target.root.replaceAll('.', '\\.')}</loc>`));
+      for (const page of pages.filter((p) => isContentPage(p.file))) {
+        assert.ok(sitemap.includes(`<loc>${page.at}</loc>`), `sitemap.xml does not list ${page.at}`);
+        assert.equal(canonical(page.html), page.at, `${page.file} canonical`);
+        assert.equal(meta(page.html, 'og:url'), page.at, `${page.file} og:url`);
+      }
       assert.match(await read(dist, 'robots.txt'), new RegExp(`^Sitemap: ${target.root.replaceAll('.', '\\.')}sitemap\\.xml$`, 'm'));
       assert.match(notFound, /<meta name="robots" content="noindex">/);
     });
@@ -133,6 +147,12 @@ for (const target of TARGETS) {
         assert.ok(text.includes(version), `displayed "${text}" lacks ${version}`);
       }
       assert.doesNotMatch(index, /\{\{|\}\}/, 'unfilled template placeholder');
+      assert.doesNotMatch(notFound, /\{\{\w+\}\}/, 'unfilled template placeholder in 404.html');
+      for (const page of pages.filter((p) => isContentPage(p.file))) {
+        // Page text may quote braces, so only the layout's own {{name}} placeholders are checked.
+        assert.doesNotMatch(page.html.replace(/<main\b[\s\S]*?<\/main>/, ''), /\{\{\w+\}\}/, `unfilled template placeholder in ${page.file}`);
+        assert.match(page.html, new RegExp(`data-version="${version.replaceAll('.', '\\.')}">v`), `${page.file} does not show the version`);
+      }
     });
 
     test('install commands are present and match the repository documentation', async () => {
@@ -146,10 +166,11 @@ for (const target of TARGETS) {
       }
     });
 
-    test('credits Ālo Labs only, never a personal name', () => {
-      for (const [file, html] of [['index.html', index], ['404.html', notFound]]) {
+    test('credits Ālo Labs only, never a personal name', async () => {
+      for (const { file, html } of pages) {
         assert.doesNotMatch(html, /shafqat/i, `${file} names an individual`);
       }
+      for (const file of files.filter(isSearchIndex)) assert.doesNotMatch(await read(dist, file), /shafqat/i, `${file} names an individual`);
       const page = textOf(index);
       assert.match(page, /By\s+Ālo Labs(?!\w)/, 'index.html no longer credits Ālo Labs');
       assert.match(page, /MIT licensed/, 'index.html no longer states the licence');
@@ -158,14 +179,14 @@ for (const target of TARGETS) {
     });
 
     test('every internal anchor resolves to a unique id', () => {
-      for (const html of [index, notFound]) {
+      for (const { file, html } of pages) {
         const ids = tags(html).map((t) => t.attrs.id).filter(Boolean);
-        assert.equal(new Set(ids).size, ids.length, 'duplicate id');
+        assert.deepEqual(ids.filter((id, i) => ids.indexOf(id) !== i), [], `duplicate id in ${file}`);
         const anchors = tags(html).map((t) => t.attrs.href).filter((h) => h?.startsWith('#'));
-        for (const href of anchors) assert.ok(ids.includes(href.slice(1)), `${href} has no target`);
+        for (const href of anchors) assert.ok(ids.includes(decodeURIComponent(href.slice(1))), `${file}: ${href} has no target`);
         for (const { attrs } of tags(html)) {
           for (const key of ['aria-controls', 'aria-labelledby', 'aria-describedby']) {
-            for (const id of (attrs[key] ?? '').split(/\s+/).filter(Boolean)) assert.ok(ids.includes(id), `${key}="${id}" has no target`);
+            for (const id of (attrs[key] ?? '').split(/\s+/).filter(Boolean)) assert.ok(ids.includes(id), `${file}: ${key}="${id}" has no target`);
           }
         }
       }
@@ -216,7 +237,8 @@ for (const target of TARGETS) {
       for (const file of files.filter((f) => /\.(html|css|js|txt|xml|svg)$/.test(f))) {
         const source = await read(dist, file);
         assert.doesNotMatch(source, /fonts\.googleapis\.com|fonts\.gstatic\.com/, `${file} refers to Google Fonts`);
-        if (!file.startsWith('assets/fonts/')) assert.doesNotMatch(source, /Plex|Literata|Recursive/i, `${file} still names a retired font`);
+        // Docs and Help prose may use the word "recursive"; the hand-built site may not name a retired font.
+        if (!file.startsWith('assets/fonts/') && !isContentPage(file) && !isSearchIndex(file)) assert.doesNotMatch(source, /Plex|Literata|Recursive/i, `${file} still names a retired font`);
       }
       assert.deepEqual(files.filter((f) => /plex|literata|recursive/i.test(f)), [], 'retired font files are still shipped');
       const css = await read(dist, files.find((f) => /^assets\/site\.[0-9a-f]{10}\.css$/.test(f)));
@@ -246,12 +268,35 @@ for (const target of TARGETS) {
     });
 
     test('the header keeps a section menu button wired to the navigation', () => {
-      const all = tags(index);
-      const toggle = all.find((t) => t.attrs.id === 'menu-toggle');
-      assert.equal(toggle?.tag, 'button');
-      assert.equal(toggle.attrs['aria-expanded'], 'false');
-      assert.equal(toggle.attrs['aria-controls'], 'site-nav');
-      assert.equal(all.find((t) => t.attrs.id === 'site-nav')?.tag, 'nav');
+      for (const { file, html } of pages.filter((p) => p.file !== '404.html')) {
+        const all = tags(html);
+        const toggle = all.find((t) => t.attrs.id === 'menu-toggle');
+        assert.equal(toggle?.tag, 'button', file);
+        assert.equal(toggle.attrs['aria-expanded'], 'false');
+        assert.equal(toggle.attrs['aria-controls'], 'site-nav');
+        assert.equal(all.find((t) => t.attrs.id === 'site-nav')?.tag, 'nav');
+      }
+    });
+
+    test('the header links Docs and Help from every page, and the homepage sections from the other pages', () => {
+      const base = new URL(target.root).pathname;
+      const navLinks = (html) => {
+        const nav = html.match(/<nav id="site-nav"[\s\S]*?<\/nav>/)?.[0] ?? '';
+        return tags(nav).filter((t) => t.tag === 'a').map((t) => t.attrs.href);
+      };
+      const home = navLinks(index);
+      for (const href of ['#how', '#managers', '#routing', '#stack', '#sync', '#limits', 'docs/', 'help/']) assert.ok(home.includes(href), `homepage nav lacks ${href}`);
+      for (const page of pages.filter((p) => isContentPage(p.file))) {
+        const links = navLinks(page.html);
+        for (const href of ['#how', '#managers', '#routing', '#stack', '#sync', '#limits', 'docs/', 'help/', '#install']) {
+          assert.ok(links.includes(base + href), `${page.file} nav lacks ${base + href}`);
+        }
+        const section = page.file.split('/')[0];
+        const current = tags(page.html.match(/<nav id="site-nav"[\s\S]*?<\/nav>/)[0]).filter((t) => t.attrs['aria-current']);
+        assert.deepEqual(current.map((t) => t.attrs.href), [`${base}${section}/`], `${page.file} does not mark its section in the header`);
+      }
+      const lost = tags(notFound).filter((t) => t.tag === 'a').map((t) => t.attrs.href);
+      for (const href of [base, `${base}docs/`, `${base}help/`]) assert.ok(lost.includes(href), `404.html lacks a link to ${href}`);
     });
 
     test('describes the three-tool context stack and nothing of the retired five-tool one', async () => {
@@ -283,7 +328,9 @@ for (const target of TARGETS) {
 
       const withoutNotes = (html) => html.replace(/<(p|div)\b[^>]*\sdata-stack-note="[^"]*"[^>]*>[\s\S]*?<\/\1>/g, ' ');
       const stale = /\bRTK\b|context[\s_-]?mode|five[\s-]tools?\b|five_tool/i;
-      for (const file of files.filter((f) => /\.(html|css|js|xml|txt|svg)$/.test(f) && !f.startsWith('assets/fonts/'))) {
+      // The homepage rule. Docs and Help pages and their search indexes carry the history and the
+      // migration steps, so the retired tools may be named there.
+      for (const file of files.filter((f) => /\.(html|css|js|xml|txt|svg)$/.test(f) && !f.startsWith('assets/fonts/') && !isContentPage(f) && !isSearchIndex(f))) {
         const body = withoutNotes(await read(dist, file));
         assert.doesNotMatch(body, stale, `${file} still mentions a retired tool or the five-tool stack`);
       }
@@ -300,13 +347,15 @@ for (const target of TARGETS) {
     });
 
     test('has one main landmark, one h1 and a skip link', () => {
-      const all = tags(index);
-      assert.equal(all.filter((t) => t.tag === 'main').length, 1);
-      assert.equal(all.filter((t) => t.tag === 'h1').length, 1);
-      for (const landmark of ['header', 'nav', 'footer']) assert.ok(all.some((t) => t.tag === landmark), `no <${landmark}>`);
-      assert.equal(all.find((t) => t.tag === 'html').attrs.lang, 'en');
-      const mainId = all.find((t) => t.tag === 'main').attrs.id;
-      assert.equal(all.find((t) => t.tag === 'a').attrs.href, `#${mainId}`, 'first link should skip to main content');
+      for (const { file, html } of pages.filter((p) => p.file !== '404.html')) {
+        const all = tags(html);
+        assert.equal(all.filter((t) => t.tag === 'main').length, 1, file);
+        assert.equal(all.filter((t) => t.tag === 'h1').length, 1, `${file} h1 count`);
+        for (const landmark of ['header', 'nav', 'footer']) assert.ok(all.some((t) => t.tag === landmark), `${file}: no <${landmark}>`);
+        assert.equal(all.find((t) => t.tag === 'html').attrs.lang, 'en');
+        const mainId = all.find((t) => t.tag === 'main').attrs.id;
+        assert.equal(all.find((t) => t.tag === 'a').attrs.href, `#${mainId}`, `${file}: first link should skip to main content`);
+      }
     });
   });
 }
@@ -370,7 +419,7 @@ describe('design system tokens', () => {
     const init = await readFile(path.join(siteDir, 'src/theme-init.js'), 'utf8');
     assert.doesNotMatch(init, /matchMedia|prefers-color-scheme/, 'theme-init.js still falls back to the system colour scheme');
     assert.match(init, /optimax-theme/, 'theme-init.js no longer reads the stored choice');
-    for (const file of ['index.html', '404.html']) {
+    for (const file of ['index.html', '404.html', 'doc.html']) {
       const html = await readFile(path.join(siteDir, 'src', file), 'utf8');
       const metas = html.match(/<meta name="theme-color"[^>]*>/g) ?? [];
       assert.deepEqual(metas, ['<meta name="theme-color" content="#f6f5f1">'], `${file} theme-color`);
