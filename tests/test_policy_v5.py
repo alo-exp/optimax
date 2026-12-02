@@ -1,4 +1,7 @@
-"""Policy v5 ledger behaviour: adoption, Claude track migration, design tier, frozen v4 replay."""
+"""Policy v5 ledger behaviour: v4-to-v5 adoption, Claude track migration, design tier, frozen v4 and v5 replay.
+
+The current policy is v6 (tests/test_policy_v6.py), so a v5 ledger is hand-built and read back with
+status (which never adopts); prepare always adopts to the current policy."""
 import csv
 import json
 from pathlib import Path
@@ -14,6 +17,7 @@ V2 = "optimal-ultra-ladder-v2"
 V3 = "optimal-ultra-ladder-v3"
 V4 = "optimal-ultra-ladder-v4"
 V5 = "optimal-ultra-ladder-v5"
+V6 = "optimal-ultra-ladder-v6"
 SESSION = "session-a"
 OLD_CLAUDE = {"haiku": "haiku-v1", "sonnet": "sonnet-v1", "opus": "opus-v1"}
 CLAUDE = dict(OLD_CLAUDE, fable="fable-v1")
@@ -104,13 +108,13 @@ class V5Base(unittest.TestCase):
 
 
 class FreshV5Tests(V5Base):
-    def test_fresh_ledger_and_prepare_use_v5(self):
+    def test_fresh_ledger_and_prepare_use_the_current_policy_with_v5_ladders(self):
         self.v5_ledger()
-        self.assertEqual(self.events()[0]["data"]["policy_version"], V5)
+        self.assertEqual(self.events()[0]["data"]["policy_version"], V6)
         run = self.prepare()
-        self.assertEqual(run["policy_version"], V5)
+        self.assertEqual(run["policy_version"], V6)
         self.assertEqual((run["step"], run["family"], run["effort"]), (3, "sonnet", "high"))
-        self.assertEqual(self.engine.adopt_policy(), dict(changed=False, policy_version=V5))
+        self.assertEqual(self.engine.adopt_policy(), dict(changed=False, policy_version=V6))
 
     def test_v5_claude_prepare_needs_a_fable_model_only_while_fable_steps_are_available(self):
         self.v5_ledger()
@@ -156,24 +160,37 @@ class DesignTierTests(V5Base):
         self.v5_ledger()
         for platform, family, effort in (("claude", "opus", "medium"), ("codex", "sol", "high")):
             design = self.prepare(platform=platform, tier="design")
-            business = self.prepare(platform=platform, tier="business_doc")
+            high = self.prepare(platform=platform, tier="high")
             self.assertEqual((design["tier"], design["step"], design["family"], design["effort"]),
                              ("design", 4, family, effort))
-            self.assertNotEqual(design["epoch"], business["epoch"])
+            self.assertNotEqual(design["epoch"], high["epoch"])
         tracks = {(t["platform"], t["tier"]) for t in self.engine.status(SESSION)["tracks"]}
-        self.assertEqual(tracks, {("claude", "design"), ("claude", "business_doc"),
-                                  ("codex", "design"), ("codex", "business_doc")})
-        self.assertEqual(self.prepare(platform="codex", tier="business_doc")["step"], 5)
+        self.assertEqual(tracks, {("claude", "design"), ("claude", "high"),
+                                  ("codex", "design"), ("codex", "high")})
+
+    def test_v5_ledger_keeps_separate_design_and_business_doc_tracks_with_their_own_floors(self):
+        ledger = V4Ledger(self.engine, V5)
+        ledger.track("claude", "executor", "design", 4, CLAUDE, list(range(8)), epoch="claude-design")
+        ledger.track("claude", "executor", "business_doc", 4, CLAUDE, list(range(8)), epoch="claude-business")
+        ledger.track("codex", "executor", "design", 4, CODEX, list(range(7)), epoch="codex-design")
+        ledger.track("codex", "executor", "business_doc", 5, CODEX, list(range(7)), epoch="codex-business")
+        before = ledger.write()
+        status = self.engine.status(SESSION)
+        self.assertEqual(status["policy_version"], V5)
+        self.assertEqual({(t["platform"], t["tier"]): t["step"] for t in status["tracks"]},
+                         {("claude", "design"): 4, ("claude", "business_doc"): 4,
+                          ("codex", "design"): 4, ("codex", "business_doc"): 5})
+        self.assertEqual(self.engine.path.read_bytes(), before)
 
     def test_design_evidence_moves_only_the_design_track(self):
         self.v5_ledger()
-        business = self.prepare(tier="business_doc")
+        high = self.prepare(tier="high")
         for _ in range(5):
             self.assess(self.prepare(tier="design"), score=4)
         tracks = {t["tier"]: t for t in self.engine.status(SESSION)["tracks"]}
         self.assertEqual((tracks["design"]["step"], tracks["design"]["family"], tracks["design"]["effort"]),
                          (5, "fable", "medium"))
-        self.assertEqual((tracks["business_doc"]["step"], tracks["business_doc"]["epoch"]), (4, business["epoch"]))
+        self.assertEqual((tracks["high"]["step"], tracks["high"]["epoch"]), (3, high["epoch"]))
         self.assertEqual(self.transitions()[-1]["reason"], "low_performance")
 
     def test_invalid_tiers_still_rejected_and_design_is_executor_only(self):
@@ -200,18 +217,18 @@ class AdoptionTests(V5Base):
         with self.assertRaisesRegex(ValueError, "policy adoption"):
             self.engine.status(SESSION)
 
-    def test_v3_ledger_adopts_through_v4_to_v5_with_two_ordered_rows_and_is_idempotent(self):
+    def test_v3_ledger_adopts_through_v6_with_three_ordered_rows_and_is_idempotent(self):
         ledger = V4Ledger(self.engine, V3)
         before = ledger.write()
         self.assertTrue(self.engine.adopt_policy()["changed"])
         rows = self.events()
         self.assertEqual([(r["data"]["from_policy_version"], r["data"]["to_policy_version"])
-                          for r in rows if r["event_type"] == "policy_adoption"], [(V3, V4), (V4, V5)])
+                          for r in rows if r["event_type"] == "policy_adoption"], [(V3, V4), (V4, V5), (V5, V6)])
         self.assertTrue(self.engine.path.read_bytes().startswith(before))
         after = self.engine.path.read_bytes()
         self.assertFalse(self.engine.adopt_policy()["changed"])
         self.assertEqual(self.engine.path.read_bytes(), after)
-        self.assertEqual(self.engine.status(SESSION)["policy_version"], V5)
+        self.assertEqual(self.engine.status(SESSION)["policy_version"], V6)
 
     def test_claude_advisor_retired_before_v4_starts_initial_not_migrated(self):
         ledger = V4Ledger(self.engine, V3)
@@ -237,7 +254,7 @@ class AdoptionTests(V5Base):
         ledger.write()
         transitions = len(self.transitions())
         launched = self.prepare("codex", "executor", "low")
-        self.assertEqual((launched["epoch"], launched["policy_version"]), ("codex-exec-v4", V5))
+        self.assertEqual((launched["epoch"], launched["policy_version"]), ("codex-exec-v4", V6))
         self.assertEqual(len(self.transitions()), transitions)
         advised = self.prepare("codex", "advisor", advice_level="high")
         self.assertEqual(advised["epoch"], "codex-adv-v4")
@@ -245,7 +262,7 @@ class AdoptionTests(V5Base):
         tracks = {(t["platform"], t["role"]): t for t in self.engine.status(SESSION)["tracks"]}
         self.assertEqual(tracks[("codex", "executor")]["eligible_count"], 1)
         self.assertEqual(tracks[("codex", "executor")]["epoch"], "codex-exec-v4")
-        self.assertEqual(self.engine.status(SESSION)["policy_version"], V5)
+        self.assertEqual(self.engine.status(SESSION)["policy_version"], V6)
 
     def test_late_v4_claude_run_is_policy_changed_and_codex_run_stays_eligible(self):
         ledger = V4Ledger(self.engine)
@@ -256,7 +273,7 @@ class AdoptionTests(V5Base):
         late = self.assess(claude)
         self.assertEqual((late["eligible"], late["exclusions"], late["transition"]), (False, ["policy_changed"], None))
         self.assertEqual(self.assess(codex)["exclusions"], [])
-        self.assertEqual(Engine(self.root, "actual-user").status(SESSION)["policy_version"], V5)
+        self.assertEqual(Engine(self.root, "actual-user").status(SESSION)["policy_version"], V6)
 
     def test_v4_claude_advisor_consultation_replays_and_prefix_is_byte_identical_after_adoption(self):
         ledger = V4Ledger(self.engine)
@@ -269,7 +286,7 @@ class AdoptionTests(V5Base):
         self.assertEqual(self.engine.path.read_bytes(), before)
         self.engine.adopt_policy()
         self.assertTrue(self.engine.path.read_bytes().startswith(before))
-        self.assertEqual(self.engine.status(SESSION)["policy_version"], V5)
+        self.assertEqual(self.engine.status(SESSION)["policy_version"], V6)
         self.assertEqual(self.assess(run)["exclusions"], ["policy_changed"])
         # The stored v4 consultation must not be re-derived with the v5 ladder.
         stored = next(row["data"] for row in self.events() if row["event_type"] == "launch")
@@ -290,10 +307,8 @@ class MigrationTests(V5Base):
             ("executor", "low", 0, [0], None, 0, ("haiku", "high")),
             ("executor", "medium", 2, [2], None, 2, ("haiku", "max")),
             ("executor", "high", 3, [3], None, 3, ("sonnet", "high")),
-            ("executor", "business_doc", 4, [4], None, 4, ("opus", "medium")),
             ("executor", "high", 4, [4], None, 4, ("opus", "medium")),
             ("executor", "high", 5, [5], None, 6, ("opus", "xhigh")),
-            ("executor", "business_doc", 5, [5], None, 6, ("opus", "xhigh")),
             ("advisor", None, 0, [0, 1, 2, 3], "medium", 0, ("opus", "medium")),
             ("advisor", None, 1, [1, 2, 3], "high", 2, ("opus", "xhigh")),
             ("advisor", None, 2, [2, 3], "super_high", 2, ("opus", "xhigh")),
@@ -309,7 +324,7 @@ class MigrationTests(V5Base):
                 run = self.prepare("claude", role, tier, **extra)
                 self.assertEqual((run["step"], (run["family"], run["effort"])), (step, rung))
                 self.assertEqual((run["reason"], run["previous_epoch"], run["policy_version"]),
-                                 ("policy_migrated", "retired-epoch", V5))
+                                 ("policy_migrated", "retired-epoch", V6))
                 self.assertNotEqual(run["epoch"], "retired-epoch")
                 track = self.engine.status(SESSION)["tracks"][0]
                 self.assertEqual((track["eligible_count"], track["window_run_ids"], track["average"]), (0, [], None))
@@ -348,7 +363,7 @@ class MigrationTests(V5Base):
     def test_tier_without_a_retired_track_starts_initial_at_its_floor(self):
         self.retire("claude", "executor", "high", 5, [5])
         self.engine.adopt_policy()
-        for tier, step in (("design", 4), ("low", 0), ("business_doc", 4)):
+        for tier, step in (("design", 4), ("low", 0)):
             run = self.prepare("claude", "executor", tier)
             self.assertEqual((run["step"], run["reason"], run["previous_epoch"]), (step, "initial", None), tier)
         self.assertEqual(self.prepare("claude", "executor", "high")["reason"], "policy_migrated")

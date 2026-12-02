@@ -308,7 +308,7 @@ class OptimaxPackagingTests(unittest.TestCase):
                     with self.subTest(manifest=name):
                         self.assertEqual(json.loads(plugin.read(name))['homepage'], 'https://alo-exp.github.io/optimax/')
 
-    def test_candidate_release_archive_identifies_0_7_1(self):
+    def test_candidate_release_archive_identifies_0_7_4(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
             build = subprocess.run([sys.executable, str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
@@ -316,11 +316,12 @@ class OptimaxPackagingTests(unittest.TestCase):
             with zipfile.ZipFile(output / 'optimax-plugin.zip') as plugin:
                 for name in ('.codex-plugin/plugin.json', '.claude-plugin/plugin.json'):
                     with self.subTest(manifest=name):
-                        self.assertEqual(json.loads(plugin.read(name))['version'], '0.7.1')
-            self.assertRegex((ROOT / 'CHANGELOG.md').read_text(encoding='utf-8'), r'\A# Changelog\n\n## 0\.7\.1')
+                        self.assertEqual(json.loads(plugin.read(name))['version'], '0.7.4')
+            self.assertRegex((ROOT / 'CHANGELOG.md').read_text(encoding='utf-8'), r'\A# Changelog\n\n## 0\.7\.4')
 
     def test_release_archive_ships_read_only_session_start_hook(self):
-        expected_command = 'python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/activation.py" hook'
+        # -B keeps the hook from writing __pycache__ into the installed plugin cache.
+        expected_command = 'python3 -I -B "${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/activation.py" hook'
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
             build = subprocess.run([sys.executable, str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
@@ -378,6 +379,14 @@ class OptimaxPackagingTests(unittest.TestCase):
             for archive, member in (('optimax-plugin.zip', 'skills/optimax/scripts/instruction_audit.py'),):
                 with self.subTest(archive=archive), zipfile.ZipFile(output / archive) as z:
                     self.assertEqual(z.read(member), (RUNTIME / 'scripts/instruction_audit.py').read_bytes())
+
+    def test_release_archives_include_receipt_finder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            build = subprocess.run([sys.executable, str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            with zipfile.ZipFile(output / 'optimax-plugin.zip') as z:
+                self.assertEqual(z.read('skills/optimax/scripts/receipt.py'), (RUNTIME / 'scripts/receipt.py').read_bytes())
 
     def test_release_archives_match_current_changelog_and_runtime_sources(self):
         release = re.search(r'^## (\d+\.\d+\.\d+)(?:\s|$)', (ROOT / 'CHANGELOG.md').read_text(encoding='utf-8'), re.MULTILINE)

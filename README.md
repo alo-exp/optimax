@@ -19,7 +19,7 @@ Optimax does not claim to save money, and it cannot force a host to follow its i
 - Source and releases: [alo-exp/optimax](https://github.com/alo-exp/optimax), [releases](https://github.com/alo-exp/optimax/releases)
 - [Changelog](CHANGELOG.md) and [install guide](INSTALL.md)
 
-The current version is 0.7.1. Expect changes between versions.
+The current version is 0.7.4. Expect changes between versions.
 
 ## Three managers, one for each scarce resource
 
@@ -47,7 +47,7 @@ Optimax delegates bounded work to an **Executor** and asks an **Advisor** for pl
 | Claude | Opus Medium → Fable Medium → Opus XHigh → Fable High |
 | Codex | Sol XHigh → Sol Max → Astra Max |
 
-| Host | Design Ladder, for visual design work |
+| Host | Design Ladder, for visual design work and final business documents |
 |---|---|
 | Claude | Opus Medium → Fable Medium → Opus XHigh → Fable High |
 | Codex | Sol High → Sol XHigh → Sol Max |
@@ -59,11 +59,15 @@ Each bounded Executor assignment is classified by tier. The tier sets the rung i
 | `low` | Localized, explicit behavior, few dependencies | Haiku High | Terra Low |
 | `medium` | Connected decisions or investigation | Haiku Max | Terra Medium |
 | `high` | Substantial uncertainty, interacting invariants, consequential failure modes | Sonnet High | Terra High |
-| `design` | Visual design work: UI and screens, web pages and landing pages, slides and decks as visuals, images, illustrations, design systems | Opus Medium | Sol High |
+| `design` | Visual design work: UI and screens, web pages and landing pages, slides and decks as visuals, images, illustrations, design systems, and final PDF, Word, PowerPoint, Google Docs or Slides files | Opus Medium | Sol High |
 
-The `business_doc` tier covers generation of final PDF, Word, PowerPoint, Google Docs or Slides files. The `design` tier uses the Design Ladder. Each tier has its own track, so design results never mix with other tiers. See the skill for the rungs and the routing rules.
+Final PDF, Word, PowerPoint, Google Docs or Slides generation runs on the `design` tier and the Design Ladder. Policy v6 merged the old `business_doc` tier into `design`. Prose and code stay on the `low`, `medium` and `high` tiers. Each tier has its own track, so design results never mix with other tiers. See the skill for the rungs and the routing rules.
 
 The Advisor has one track per host and no tier. Its minimum starting rung comes from the consultation context: Medium starts at the first rung, High at the second and Super High at the third. The Orchestrator consults the Advisor before any plan or design is finalized, including planning for a low task. It then checks the advice itself and owns the decision. The Advisor does not implement its own recommendation.
+
+### Policy v6 (0.7.4)
+
+Version 0.7.4 adopts policy `optimal-ultra-ladder-v6`. It merges the `business_doc` tier into `design`, so final PDF, Word, PowerPoint, Google Docs and Slides generation runs on the Design Ladder. Codex business-document work starts at Sol High instead of Sol XHigh. A `business_doc` track at its old floor starts at the design floor, and a track above its floor keeps its rung. The move is recorded as `policy_migrated`. It is a migration, not a performance promotion. Ladders and lineages are unchanged. Optimax versions before 0.7.4 cannot read a ledger that contains the v5 to v6 adoption, so update every machine and thread that shares a synced ledger together.
 
 ### Policy v5 (0.7.1)
 
@@ -80,6 +84,8 @@ Every delegated result is assessed independently on a 0 to 5 rubric, defined in 
 Individual defects still require bounded rework whatever the average. With five whole-number scores, the highest average that triggers a move up is 4.4, so an average of 4.6 stays put.
 
 Scores are kept in a plain CSV ledger, one per user and project, at `model-perf/<user>-model-perf.csv`. Executor tracks are kept per host, tier, exact model, effort and epoch. Advisor tracks use the same key without a tier. The [controller reference](skills/optimax/references/calculator.md) describes the serialized controller that reads and writes the ledger. Keep project ledgers private.
+
+To assess a helper, the Orchestrator needs the model and effort that actually ran. The read-only [`receipt.py`](skills/optimax/scripts/receipt.py) finds them in the host's own records (the subagent transcript on Claude Code, the child rollout on Codex) and exits nonzero when it cannot, in which case the result is reported as requested only and is not assessed. A session also never invents its ids: the session id is `$CLAUDE_CODE_SESSION_ID` on Claude Code and `$CODEX_THREAD_ID` on Codex, and the user id is `$OPTIMAX_USER` or the stable id already in the project's ledger file name.
 
 ### Review Ladder
 
@@ -106,14 +112,14 @@ Nothing is installed, wired or retired without your explicit yes. The commands a
 
 - `python3 skills/context-stack/scripts/stack.py plan --tools all` shows every host file diff and command first (`all` is Graphify, agentmemory and LeanCTX).
 - `install`, `wire`, `repair` and `retire` then need `--yes` with an explicit `--tools` list. Without a TTY they only print the plan and exit 2.
-- Consent is recorded per user in `~/.optimax/stack/consent.json`, never read from a repository. Extra steps are separate opt-ins: `disable_cm_plugin`, `remove_conflicting_hooks`, `repair_tool_config`, `telemetry_off`, `service`, `project_files`. Graphify indexing of documentation may call an LLM API, and LeanCTX sends pseudonymous telemetry by default (`telemetry_off` runs `lean-ctx telemetry off`).
-- `stack.py verify` exits nonzero on any failed check: manifest, versions, MCP handshakes, overlapping tool names, a LeanCTX shell tool left exposed, duplicate registrations, leftover RTK or Context Mode wiring, lean-ctx hooks and agentmemory health. It warns while LeanCTX telemetry is on or host settings still hide LeanCTX's execute, search or fetch tools.
+- Consent is recorded per user in `~/.optimax/stack/consent.json`, never read from a repository. Extra steps are separate opt-ins: `disable_cm_plugin`, `remove_conflicting_hooks`, `repair_tool_config`, `telemetry_off`, `leanctx_execute_languages`, `service`, `project_files`. Graphify indexing of documentation may call an LLM API, and LeanCTX sends pseudonymous telemetry by default (`telemetry_off` runs `lean-ctx telemetry off`). `ctx_execute` runs `language=shell` freely, but `python` and `javascript` return `[BLOCKED]` because LeanCTX's approval prompt cannot be shown in Claude Code or Codex; `leanctx_execute_languages` allows them, with the tradeoff that the code then runs as you outside the host's permission prompt.
+- `stack.py verify` exits nonzero on any failed check: manifest, versions, MCP handshakes, overlapping tool names, a LeanCTX shell tool left exposed, duplicate registrations, leftover RTK or Context Mode wiring, lean-ctx hooks and agentmemory health. It warns while LeanCTX telemetry is on, host settings still hide LeanCTX's execute, search or fetch tools, or `ctx_execute` is not allowed to run Python and JavaScript.
 
 Upgrading from the five-tool stack: run `plan`, then `retire --tools rtk,context_mode`, then `wire --tools all --opt-in remove_conflicting_hooks,repair_tool_config` and `verify`; trust the changed hooks with `/hooks` in Codex and start a new session. [CHANGELOG.md](CHANGELOG.md) has the full steps.
 
-Optimax shares the vendor-neutral `five-tool-stack/v1` manifest with Silver Bullet, and the manifest keeps all five entries so both products keep working. When Silver Bullet is installed it owns wiring and Optimax only verifies. Optimax never runs `rtk init --codex`, and it touches `AGENTS.md` or `CLAUDE.md` only to remove LeanCTX's marked rules block when you opt in to `repair_tool_config`. After an updater such as `lean-ctx update` it restores your instruction files byte for byte and re-wires. See [INSTALL.md](INSTALL.md#context-and-memory-the-three-tool-stack) for host setup.
+Optimax never runs `rtk init --codex`, and it touches `AGENTS.md` or `CLAUDE.md` only to remove LeanCTX's marked rules block when you opt in to `repair_tool_config`. After an updater such as `lean-ctx update` it restores your instruction files byte for byte and re-wires. See [INSTALL.md](INSTALL.md#context-and-memory-the-three-tool-stack) for host setup.
 
-The name `five-tool-stack/v1` is kept on purpose: the manifest is shared byte for byte with Silver Bullet, which still uses five tools, and Optimax's own validator and SessionStart check read it. Optimax 0.7.1 records all five entries but wires only the three active tools (Graphify, agentmemory and LeanCTX); RTK and Context Mode stay listed for compatibility and are retired with `stack.py retire`.
+**Manifest location and migration.** Optimax's manifest is `optimax-context-stack/v1` at `$OPTIMAX_STACK_HOME/manifest.json` (default `~/.optimax/stack/manifest.json`). It records the three active tools: Graphify, agentmemory and LeanCTX. An Optimax 0.5 to 0.7.2 manifest (`five-tool-stack/v1`) is read once and carried over by `stack.py migrate`, or by the next `install`, `update`, `wire` or `retire`. The old file is never changed or deleted. `status`, `plan` and `verify` report the migration as pending and write nothing. Entries for the retired RTK and Context Mode tools, if the old file had them, are kept under a `retired` key for information only.
 
 ## Team score sync (0.6.0)
 
@@ -153,7 +159,7 @@ codex plugin add optimax@alo-labs-codex
 codex plugin list --json
 ```
 
-Then, in a Codex conversation, run `$optimax on`. Codex trusts plugin hooks per content hash and silently skips untrusted ones, so open `/hooks` once after installing or updating and trust the Optimax `SessionStart` hook. The [install guide](INSTALL.md) covers cloud sessions, Claude Projects and the context stack.
+Then, in a Codex conversation, run `$optimax on`. Codex trusts plugin hooks per content hash and silently skips untrusted ones, and resets that trust on every Optimax upgrade even when the hook file is unchanged, so open `/hooks` after installing and after each upgrade and trust the Optimax `SessionStart` hook. Without it Optimax does not auto-activate and Codex prints no warning. The [install guide](INSTALL.md) covers cloud sessions, Claude Projects and the context stack.
 
 ## Control a session
 
@@ -171,7 +177,7 @@ A session is enabled only by an explicit `on` or by a standing default you set y
 
 Each explicit activation, including repeated `on`, checks conventional host instruction files for potential conflicts. The host must review their applicability and priority; the audit cannot prove which files loaded or that all instructions are compatible. See [instruction audit usage and limits](skills/optimax/references/calculator.md#instruction-audit-on-activation). Status and off do not run the audit.
 
-Standing defaults live outside the ledger. A project default is at `PROJECTROOT/.git/optimax/activation.local.json` in a git checkout, or `PROJECTROOT/.optimax/activation.local.json` otherwise, and is bound to its checkout. A user default is at `~/.optimax/activation.json`. The controller uses `PROJECTROOT/model-perf/<actual-user-id>-model-perf.csv`, where the project root is the canonical primary checkout and the user ID is a stable, verified identity. Policy versions do not rewrite history: the historical `optimal-ultra-ladder-v1` through `v4` identifiers, lineage, events and epochs remain intact. Under v5, Claude tracks start fresh epochs (`policy_migrated`), and Codex tracks continue.
+Standing defaults live outside the ledger. A project default is at `PROJECTROOT/.git/optimax/activation.local.json` in a git checkout, or `PROJECTROOT/.optimax/activation.local.json` otherwise, and is bound to its checkout. A user default is at `~/.optimax/activation.json`. The controller uses `PROJECTROOT/model-perf/<actual-user-id>-model-perf.csv`, where the project root is the canonical primary checkout and the user ID is a stable, verified identity. Policy versions do not rewrite history: the historical `optimal-ultra-ladder-v1` through `v5` identifiers, lineage, events and epochs remain intact. Under v5, Claude tracks started fresh epochs (`policy_migrated`), and Codex tracks continued. Under v6, `business_doc` tracks move to the `design` tier with reason `policy_migrated`, and every other track continues.
 
 ## Limits and verification
 

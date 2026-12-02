@@ -1,5 +1,97 @@
 # Changelog
 
+## 0.7.4
+
+Policy v6 merges the `business_doc` Executor tier into the `design` tier. Final PDF, Word and deck generation now runs on the Design Ladder, so Codex starts that work at Sol High instead of Sol XHigh. The ladders and lineages are unchanged, and both plugin manifests are 0.7.4.
+
+Why.
+
+- The `business_doc` tier was a preserved compatibility exception with its own track. The project now classifies final business-document generation as design work, so it moves onto the Design Ladder, which has its own track and five-run rule.
+- Prose and code stay on the ordinary `low`, `medium` and `high` tiers. Spreadsheets and research that feed a business document stay on those tiers too.
+
+Upgrading from 0.7.3 (steps, in order):
+
+1. Update every machine and thread that shares a synced ledger to 0.7.4 before any of them runs `adopt-policy` or `prepare`. Optimax versions before 0.7.4 cannot read a ledger that contains the v5 to v6 adoption row, and they report `invalid policy adoption`.
+2. The first `adopt-policy` or successful `prepare` appends the v6 adoption rows. Rows before adoption stay byte-identical. `status` reports `pending_migrations`, the retired tracks that the next `prepare` will move.
+3. Each `business_doc` track moves to a `design` track on the next `prepare` for its platform, with reason `policy_migrated`, a fresh epoch and an empty window. A track at its old floor starts at the design floor, so Codex Sol XHigh becomes Sol High and Claude Opus Medium stays Opus Medium. A track above its old floor keeps its rung. The move is not a performance promotion.
+4. If a `design` track already exists for that platform, it wins, and the `business_doc` track is dropped without migration.
+5. Route final PDF, Word and deck generation through `session_policy.executor_tier(complexity, work_kind="business_doc")`, which returns `design`. `prepare` rejects `tier: business_doc` under v6. A `business_doc` run assessed after adoption is excluded as `policy_changed`, even if it was prepared before the upgrade.
+
+Changes.
+
+- Policy `optimal-ultra-ladder-v6`. The v1 to v5 registries stay frozen, so historical events replay unchanged. `business_doc` is rejected under v6 with a `ValueError` that names `design`.
+- Design Ladder: final PDF, Word, PowerPoint, Google Docs and Slides generation is a `design` assignment, alongside UI, web pages, slides and decks as visuals, images, illustrations and design systems. Claude starts at Opus Medium and Codex at Sol High.
+- Migration: `business_doc` tracks retire into `design` as described in step 3. A v4 to v5 retirement that no prepare has consumed yet survives the v5 to v6 adoption, so a ledger that adopts v4 through v6 in one prepare still migrates its Claude tracks.
+- Exclusion: a `business_doc` run assessed after adoption is excluded as `policy_changed`. Other v5 runs of the same lineage stay eligible.
+- Status: `pending_migrations` lists the retired tracks that the next `prepare` will migrate, with platform, role, tier, previous epoch and step.
+- Routing helper: `session_policy.executor_tier(complexity, work_kind="business_doc")` returns `design`. `work_kind` still accepts `general`, `visual_design` and `business_doc`.
+- Lineages are unchanged: Claude `executor-v5` and `advisor-v5`, and Codex `executor-v2` and `advisor-v3`. Every track except `business_doc` keeps its epochs and windows.
+- Forward incompatibility: Optimax versions before 0.7.4 cannot read a ledger that contains the v5 to v6 adoption row. Upgrade every machine and thread that shares a synced ledger together.
+- Docs, the website and the README describe policy v6 and the merged Design Ladder. Both plugin manifests, the context-stack version string and its MCP client identity are 0.7.4, with no behavior change in the context stack.
+
+## 0.7.3
+
+Optimax now owns its context-stack manifest. It has its own schema and path, its own record of the three active tools, and an automatic, read-only migration from the 0.5 to 0.7.2 manifest. Optimax no longer checks whether another plugin is installed before it wires or retires tools.
+
+Why. The context-stack manifest was shared with another product. Optimax could not change its file without affecting that product, and it had to detect that product's plugin to decide who owned the host wiring. Optimax now keeps its own manifest and reads the old one only as a migration input.
+
+Migrating from 0.7.2 or earlier (steps, in order):
+
+1. Update to 0.7.3. Nothing else is required. The next `install`, `update`, `wire`, `retire` or `stack.py migrate` writes the new manifest to `$OPTIMAX_STACK_HOME/manifest.json` (default `~/.optimax/stack/manifest.json`).
+2. Optional: run `stack.py migrate --dry-run` to see the result, then `stack.py migrate`. It is idempotent and reports `changed`.
+3. `status`, `plan`, `verify` and any `--dry-run` write nothing. Until migration they report `manifest.source` as `legacy` and `migration_pending: true`.
+4. If you set `FIVE_TOOL_STACK_HOME` to move the manifest, set `OPTIMAX_STACK_HOME` instead. If you set a per-tool command override, rename it from `FIVE_TOOL_<TOOL>_COMMAND` to `OPTIMAX_<TOOL>_COMMAND`. The old name is still read until 1.0.
+5. Run `stack.py verify`. Expect exit 0 once the stack is clean.
+
+Changes.
+
+- Manifest: schema `optimax-context-stack/v1`, at `$OPTIMAX_STACK_HOME/manifest.json` on every OS. It holds `tools` for the three active tools (Graphify, agentmemory and LeanCTX), the `hosts` block, a `coordination` block, an optional `retired` object with informational entries for RTK and Context Mode, and an optional `migration` record.
+- Automatic migration: when the new manifest is absent, the 0.5 to 0.7.2 manifest (`five-tool-stack/v1`) is read and its three active tool entries are carried over. The old file is never changed or deleted. Other software that reads the old file will see it frozen at its last state.
+- New `stack.py migrate [--dry-run]`.
+- Plugin-ownership detection is removed. `wire` and `retire` no longer refuse because another plugin is installed. `status` has no ownership field. `verify` no longer downgrades retired-wiring to a warning for that reason. The SessionStart reminder no longer goes silent for that reason.
+- `--force` is accepted but does nothing. It will be removed in a later release.
+- agentmemory `.env` managed block: the marker is now `# === optimax context-stack managed block ===`. An old `optimax five-tool` block is renamed in place. Any other tool's managed block that sets the same keys is left untouched, and those keys are reported as differing instead of being overwritten.
+- Per-tool command override renamed to `OPTIMAX_<TOOL>_COMMAND`. The old `FIVE_TOOL_<TOOL>_COMMAND` is still read until 1.0.
+- SessionStart reminder reads the new manifest and falls back to the old one until migration.
+- `docs/review-ladder-comparison.md` is removed.
+
+### Breaking changes
+
+- The manifest moved. Its path is now `$OPTIMAX_STACK_HOME/manifest.json` and its schema is `optimax-context-stack/v1`. Optimax no longer writes `five-tool-stack/v1`, and no longer writes to `$FIVE_TOOL_STACK_HOME` or the XDG and LOCALAPPDATA locations.
+- The ownership field is removed from `status` output. Scripts that read it must stop.
+- `--force` is inert. Commands that relied on it to act while another plugin owned the wiring now act without it, and it has no other effect.
+
+## 0.7.2
+
+Live acceptance on Claude Code and Codex of 0.7.0 and 0.7.1 found five gaps. This release fixes them in two pull requests: the receipt finder and trusted-ids guidance (#32), and upgrade hygiene with an opt-in for `ctx_execute` (the second pull request). The routing policy stays `optimal-ultra-ladder-v5`, the ledger format and CSV schema are unchanged, and both plugin manifests are 0.7.2.
+
+Why.
+
+- Sessions never located the effective-model receipt for a helper they had dispatched, so no run could be assessed and learning never started. Claude Code writes the receipt under the parent session's `subagents/` directory and Codex writes it as a child rollout, and nothing told the session where to look.
+- Sessions invented session and user ids (for example a made-up `claude-session-...` string or an OS user name), which applied `on` to a phantom session and started a second ledger file.
+- Codex silently drops trust in Optimax's `SessionStart` hook after every Optimax upgrade, even when `hooks/hooks.json` is byte-identical, so Optimax stopped activating with no warning. The docs said earlier trust stayed valid, which was wrong.
+- `ctx_execute` with `language=python` or `language=javascript` always returned `[BLOCKED]`, because LeanCTX asks for approval through an MCP prompt that neither Claude Code nor Codex can show.
+- `stack.py verify` said "no lean-ctx rewrite/observe hooks" without saying that the `redirect` and `read-dedup` hooks stay by design, and its Codex note did not name the Optimax hook to re-trust.
+
+Upgrading from 0.7.1 (steps, in order):
+
+1. Update the plugin on each host, then start a new session.
+2. Codex only: open Codex, run `/hooks`, and trust the Optimax `SessionStart` hook again under the key `optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0` (for a plugin from another marketplace the key is `optimax@<marketplace>:hooks/hooks.json:session_start:0:0`). Codex keys the trust to the plugin version as well as the content, so every Optimax upgrade resets it. Until you do, Optimax does not auto-activate and `codex exec` prints no warning. Claude Code needs no re-trust.
+3. Optional: allow `ctx_execute` to run Python and JavaScript with `python3 -I "$S" wire --tools leanctx --yes --opt-in leanctx_execute_languages`, where `$S` is the path to `skills/context-stack/scripts/stack.py`. Run `plan` first to see the diff. The tradeoff is real. With the languages allowed, code the model writes for `ctx_execute` runs as you, with your files and network, outside the host's permission prompt and without a per-call approval. It is off by default, and `language=shell` keeps working without it. Start a new session afterwards.
+4. Run `stack.py verify`. It now reports the `leanctx-execute-languages` check, which warns while the opt-in is off. That warning is expected if you decline step 3.
+
+No policy adoption, ledger or schema step is needed, and ledgers written by 0.7.1 are read unchanged.
+
+Changes.
+
+- Receipt finder (#32). New read-only `skills/optimax/scripts/receipt.py` (stdlib only, shipped in the plugin archive). `receipt.py claude --agent-id ID --session-id SID` reads the subagent transcript under `~/.claude/projects/<cwd-slug>/<session id>/subagents/`, and `receipt.py codex --parent-thread ID [--task-name NAME]` scans the Codex session rollouts for a direct child of that thread. On success it prints `{effective_model_id, effective_effort, execution_id, source_path, host, record_count}` and exits 0. Otherwise it prints a JSON error on stderr and exits 1 (invalid argument), 2 (not found), 3 (ambiguous, or a resumed run), 4 (mixed or unknown model or effort), 5 (incomplete) or 6 (unrecognised record format). A nonzero exit means no receipt, so the session discloses requested-only attribution and does not assess. It is local host evidence, not provider authentication.
+- Trusted ids (#32). The Optimax skill and `references/platforms.md` name the trusted ids: the session id is `$CLAUDE_CODE_SESSION_ID` on Claude Code and `$CODEX_THREAD_ID` on Codex, and the user id is `$OPTIMAX_USER`, else the stable id already in the project's ledger file name or the hook context. A session never invents an id and never falls back to `id -un` or another OS user name. If none can be established, it asks.
+- Advisor-only consultation context (#32). `references/calculator.md` now says `purpose`, `complexity` and `needed` apply to Advisor preparation only. Executor preparation rejects them with `consultation context is Advisor-only` and carries its routing `tier` instead. The controller's behavior is unchanged; this corrects the documentation.
+- Hook command. `hooks/hooks.json` runs the `SessionStart` hook as `python3 -I -B`, so the hook no longer writes `__pycache__` into the installed plugin cache.
+- Verify wording. `stack.py verify` now says the `redirect` and `read-dedup` lean-ctx hooks stay on Claude Code by design and lists them when present, and its Codex note names the key to re-trust after an Optimax upgrade.
+- Opt-in `leanctx_execute_languages`. `stack.py wire --tools leanctx --yes --opt-in leanctx_execute_languages` adds `python` and `javascript` to `execute_allowed_languages` in `~/.config/lean-ctx/config.toml`, keeping any languages already listed, backing the file up and doing nothing when both are present. `plan` shows the diff only once the opt-in is requested. A config that is not valid TOML is left untouched and reported as blocked. `verify` adds `leanctx-execute-languages` (pass when both are allowed, warn otherwise). The context-stack skill, its routing table and INSTALL explain the `[BLOCKED]` message as LeanCTX's approval gate, not a tool failure, and tell sessions not to retry the same call.
+- Docs. INSTALL gains an "Upgrading" section for the Codex re-trust and corrects the statement that Optimax's hook trust survives an upgrade. The website and the README carry the same corrections, list the new opt-in and check, and describe the receipt finder and trusted ids. Both plugin manifests, the context-stack version string and its MCP client identity are 0.7.2.
+
 ## 0.7.1
 
 Policy v5 adds the Fable rungs to both Claude ladders, removes Opus High and Opus Max, and adds a Design Ladder for visual design work. The Codex ladders and the context stack are unchanged. Both plugin manifests are 0.7.1.

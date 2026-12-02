@@ -59,8 +59,11 @@ Testing is dated and narrow. The [verification report](https://github.com/alo-ex
 | 0.6.0 | Ledger sync is per project through a committed `.optimax/team.json`, never per person |
 | 0.7.0 | The stack is three tools (Graphify, agentmemory, LeanCTX); RTK and Context Mode are retired |
 | 0.7.1 | Policy v5: Fable rungs on the Claude ladders, Opus High and Opus Max removed, and a Design Ladder for visual design work. Claude tracks start a fresh epoch with reason `policy_migrated` |
+| 0.7.2 | A read-only receipt finder (`receipt.py`) and trusted-ID guidance, a documented Codex re-trust after every upgrade, and an opt-in that lets LeanCTX's `ctx_execute` run Python and JavaScript |
+| 0.7.3 | Optimax owns its context-stack manifest (`optimax-context-stack/v1` at `~/.optimax/stack/manifest.json`), migrated automatically from the older one, which is never changed |
+| 0.7.4 | Policy v6: the `business_doc` tier merges into `design`, so final PDF, Word, PowerPoint, Google Docs and Slides generation runs on the Design Ladder. Codex business-document work starts at Sol High. Business-document tracks move with reason `policy_migrated` |
 
-Expect changes between versions. The current version is 0.7.1.
+Expect changes between versions. The current version is 0.7.4.
 
 ## Next steps
 

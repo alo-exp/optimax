@@ -102,6 +102,7 @@ class LadderTests(unittest.TestCase):
         for platform, floors in (("claude", [0, 2, 3, 4]), ("codex", [0, 1, 2, 5])):
             for tier, floor in zip(("low", "medium", "high", "business_doc"), floors):
                 base = request(platform=platform, tier=tier, step=floor, scores=[5] * 5)
+                base["policy_version"] = "optimal-ultra-ladder-v5"  # business_doc exists through v5
                 base["available_steps"] = list(range(6 if platform == "claude" else 7))
                 with self.subTest(platform=platform, tier=tier):
                     self.assertEqual(ladder.recommend(base)["selected_step"], floor)
@@ -180,11 +181,13 @@ class LadderTests(unittest.TestCase):
         for platform, floors in [("claude", [0, 2, 3, 4]), ("codex", [0, 1, 2, 5])]:
             for tier, floor in zip(["low", "medium", "high", "business_doc"], floors):
                 with self.subTest(platform=platform, tier=tier):
-                    result = ladder.recommend(request(platform, tier=tier, step=floor, scores=[5] * 5))
+                    result = ladder.recommend(dict(request(platform, tier=tier, step=floor, scores=[5] * 5),
+                                                   policy_version="optimal-ultra-ladder-v5"))
                     self.assertEqual(result["selected_step"], floor)
                     if floor:
                         with self.assertRaises(ValueError):
-                            ladder.recommend(request(platform, tier=tier, step=floor - 1))
+                            ladder.recommend(dict(request(platform, tier=tier, step=floor - 1),
+                                                  policy_version="optimal-ultra-ladder-v5"))
 
     def test_advisor_has_one_track_without_complexity_and_rejects_supplied_tier(self):
         for platform in ["claude", "codex"]:
@@ -393,6 +396,7 @@ class LadderTests(unittest.TestCase):
 
 V4 = "optimal-ultra-ladder-v4"
 V5 = "optimal-ultra-ladder-v5"
+V6 = "optimal-ultra-ladder-v6"
 CLAUDE_V5_EXECUTOR = [("haiku", "high"), ("haiku", "xhigh"), ("haiku", "max"), ("sonnet", "high"),
                       ("opus", "medium"), ("fable", "medium"), ("opus", "xhigh"), ("fable", "high")]
 CLAUDE_V5_ADVISOR = [("opus", "medium"), ("fable", "medium"), ("opus", "xhigh"), ("fable", "high")]
@@ -406,22 +410,26 @@ def v5_request(platform="claude", role="executor", tier="high", step=3, scores=(
     size = {("claude", "executor"): 8, ("codex", "executor"): 7,
             ("claude", "advisor"): 4, ("codex", "advisor"): 3}[(platform, role)]
     base["available_steps"] = list(range(size)) if available is None else available
+    base["policy_version"] = V5  # the v5 ladder tests stay pinned to the frozen v5 registry
     base.update(extra)
     return base
 
 
 class PolicyV5LadderTests(unittest.TestCase):
     def test_policy_identifiers_and_default(self):
-        self.assertEqual(ladder.POLICY_VERSION, V5)
+        self.assertEqual(ladder.POLICY_VERSION, V6)
+        self.assertEqual(ladder.FIFTH_POLICY_VERSION, V5)
         self.assertEqual(ladder.FOURTH_POLICY_VERSION, V4)
         result = ladder.recommend(v5_request("claude", step=5))
         self.assertEqual((result["selected_family"], result["selected_effort"]), ("fable", "medium"))
-        self.assertEqual(ladder.recommend(v5_request("claude", step=5, policy_version=V5)), result)
+        default = v5_request("claude", step=5)
+        del default["policy_version"]
+        self.assertEqual(ladder.recommend(default), result)
         self.assertEqual(ladder.NEXT_POLICY, {
             "optimal-ultra-ladder-v1": "optimal-ultra-ladder-v2", "optimal-ultra-ladder-v2": "optimal-ultra-ladder-v3",
-            "optimal-ultra-ladder-v3": V4, V4: V5})
+            "optimal-ultra-ladder-v3": V4, V4: V5, V5: V6})
         self.assertEqual(ladder.CONTEXTUAL_ADVISOR_POLICIES,
-                         {"optimal-ultra-ladder-v3", V4, V5})
+                         {"optimal-ultra-ladder-v3", V4, V5, V6})
 
     def test_v5_ladders_are_exact(self):
         expected = {("claude", "executor"): CLAUDE_V5_EXECUTOR, ("codex", "executor"): CODEX_EXECUTOR,
@@ -439,7 +447,7 @@ class PolicyV5LadderTests(unittest.TestCase):
         self.assertEqual(floors, {
             "claude": {"low": 0, "medium": 2, "high": 3, "business_doc": 4, "design": 4},
             "codex": {"low": 0, "medium": 1, "high": 2, "business_doc": 5, "design": 4}})
-        self.assertIs(floors, ladder._FLOORS)
+        self.assertIs(floors, ladder._V5_FLOORS)
         for version in ("optimal-ultra-ladder-v1", "optimal-ultra-ladder-v2", "optimal-ultra-ladder-v3", V4):
             for table in ladder.policy(version)[1].values():
                 self.assertNotIn("design", table)

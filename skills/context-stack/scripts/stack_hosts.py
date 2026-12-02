@@ -893,48 +893,6 @@ def context_mode_registered(home: Optional[Any] = None) -> bool:
     return any(f["tool"] == "context_mode" and f["scope"] == "user" for f in retired_wiring(home, ("claude", "codex")))
 
 
-# ---------------------------------------------------------------- Silver Bullet ownership
-
-def sb_ownership_evidence(home: Optional[Any] = None) -> List[str]:
-    """Reasons to believe Silver Bullet's plugin owns the host wiring (empty when none)."""
-    base = _home(home)
-    evidence = []  # type: List[str]
-    try:
-        settings = json.loads((base / ".claude" / "settings.json").read_text(encoding="utf-8"))
-        plugins = settings.get("enabledPlugins") if isinstance(settings, dict) else None
-        if isinstance(plugins, dict):
-            evidence += ["Claude enabledPlugins[{}] is true".format(k) for k, v in plugins.items()
-                         if str(k).startswith("silver-bullet@") and v is True]
-    except (OSError, ValueError):
-        pass
-    try:
-        toml_text = (base / ".codex" / "config.toml").read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        toml_text = ""
-    if toml_text:
-        tables = None
-        if stack_toml.TOMLLIB_AVAILABLE:
-            try:
-                tables = stack_toml.loads(toml_text).get("plugins")
-            except stack_toml.TomlEditError:
-                tables = None
-        if isinstance(tables, dict):
-            evidence += ["Codex [plugins.\"{}\"] is enabled".format(k) for k, v in tables.items()
-                         if str(k).startswith("silver-bullet@") and isinstance(v, dict) and v.get("enabled") is not False]
-        elif re.search(r"^\s*\[plugins\.[\"']silver-bullet@", toml_text, re.M):
-            evidence.append("Codex config.toml has a silver-bullet plugin table")
-    cache = base / ".codex" / "plugins" / "cache"
-    try:
-        evidence += ["Codex plugin cache has {}".format(p) for p in sorted(cache.glob("*/silver-bullet")) if p.is_dir()]
-    except OSError:
-        pass
-    return evidence
-
-
-def sb_owns_wiring(home: Optional[Any] = None) -> bool:
-    return bool(sb_ownership_evidence(home))
-
-
 # ---------------------------------------------------------------- lean-ctx config
 
 def plan_leanctx_config(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None,
@@ -1082,17 +1040,12 @@ def plan_leanctx_instruction_blocks(targets: Iterable[Tuple[str, Any]]) -> List[
 
 def plan_all(entries: Mapping[str, Mapping[str, Any]], home: Optional[Any] = None,
              env: Optional[Mapping[str, str]] = None, hosts: Sequence[str] = ("claude", "codex"),
-             adopt: bool = False, force: bool = False, disable_cm_plugin: bool = False,
+             adopt: bool = False, disable_cm_plugin: bool = False,
              with_rtk: bool = True, remove_conflicting_hooks: bool = True,
              leanctx_disabled_tools: Optional[Iterable[str]] = None,
              leanctx_config: bool = False,
              host_entries: Optional[Mapping[str, Mapping[str, Mapping[str, Any]]]] = None) -> List[Change]:
-    """Plan every host change in dependency order.  Refuses (one ``blocked`` change) when Silver
-    Bullet owns the wiring unless ``force``."""
-    evidence = sb_ownership_evidence(home)
-    if evidence and not force:
-        return [Change(claude_settings_path(home), "blocked: Silver Bullet owns the host wiring ({}); pass "
-                       "force=True to wire anyway".format("; ".join(evidence)), None, None, kind="blocked")]
+    """Plan every host change in dependency order."""
     pending = {}  # type: Dict[str, str]
     changes = []  # type: List[Change]
 

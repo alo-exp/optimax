@@ -9,7 +9,7 @@ Network filesystems are unsupported. The trusted host resolves exact model IDs, 
 rungs, dispatches natively, and independently reviews actual execution receipts.
 This engine never launches agents or changes native/global model settings.
 
-adopt_policy() or the first successful prepare appends ordered v1-to-v2-to-v3-to-v4-to-v5
+adopt_policy() or the first successful prepare appends ordered v1-to-v2-to-v3-to-v4-to-v5-to-v6
 policy events (one row per step; skipping a version is invalid). Historical rows
 retain their original ordinal semantics. V2 retires old Executor tracks; v3
 preserves compatible Executor epochs/windows and retires old Advisor tracks. V4
@@ -25,6 +25,19 @@ epoch. Only the first track created after retirement is policy_migrated; a tier
 with no retired track starts initial. Replay strictly re-derives it. A v4 Claude
 run assessed after adoption is excluded as policy_changed; Codex runs stay
 eligible. Optimax versions before 0.7.1 cannot read a ledger containing the v4-to-v5 adoption row.
+V6 keeps the v5 ladders and lineages, so every track, epoch and window survives except
+business_doc, which merged into design. At the v5-to-v6 adoption each platform's
+business_doc source (the live business_doc track, else a pending retired one) is removed
+and, unless a live design track already exists for that platform (which wins), remembered
+as the retired source of its design track. Pending v4-to-v5 retirements survive the
+adoption, so a ledger adopting v4 through v6 in one prepare still migrates Claude tracks.
+The next prepare for design starts a fresh policy_migrated epoch, not a promotion, whose
+step maps from the source (a Claude v4 source through V4_TO_V5_STEPS, every other source
+unchanged); a business_doc source at its own old floor starts at the design floor, so
+Codex drops from Sol XHigh to Sol High while Codex above the floor keeps its rung. A
+business_doc run assessed after adoption is excluded as policy_changed, and prepare
+rejects business_doc under v6. Optimax versions before 0.7.4 cannot read a ledger
+containing the v5-to-v6 adoption row.
 New Advisors carry per-consultation advice levels, not complexity tiers.
 Assessments apply each prepared run's context floor.
 Status never adopts. Explicit on returns unapplied orchestrator suggestions.
@@ -80,7 +93,7 @@ print(json.dumps([header, rows], ensure_ascii=True, separators=(",", ":")))
 
 try:
     from .ladder import (_FLOORS, _LADDERS, _TRACK_FIELDS, _validate_fields, ADVICE_FLOORS, CONTEXTUAL_ADVISOR_POLICIES,
-                         FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS,
+                         FIFTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS,
                          policy, policy_lineage, recommend)
     from .session_policy import advisor_context, execution_contract, orchestrator_recommendation
     from .instruction_audit import audit_instructions
@@ -88,7 +101,7 @@ try:
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from ladder import (_FLOORS, _LADDERS, _TRACK_FIELDS, _validate_fields, ADVICE_FLOORS, CONTEXTUAL_ADVISOR_POLICIES,
-                        FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS,
+                        FIFTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS,
                         policy, policy_lineage, recommend)
     from session_policy import advisor_context, execution_contract, orchestrator_recommendation
     from instruction_audit import audit_instructions
@@ -223,11 +236,24 @@ def _validate_consultation(platform, consultation, advice_level, policy_version=
         raise ValueError("invalid stored consultation")
 
 
-def _migrated_step(retired, floor, available, version, advice_level):
-    """Step for the first track after a retired v4 Claude track: the mapped v5 rung, never below
-    the floor, moved up to the next supported rung when unavailable (ValueError if none)."""
-    mapped = V4_TO_V5_STEPS[(retired["platform"], retired["role"])][retired["step"]]
-    provisional = dict(platform=retired["platform"], role=retired["role"], tier=retired["tier"],
+def _migrated_step(source, tier, floor, available, version, advice_level):
+    """Step for the first track of `tier` after the retired `source` track.
+
+    The source step maps through V4_TO_V5_STEPS when it is a Claude track recorded under v4;
+    every other source (Codex at any version, Claude at v5) keeps its index because the ladders
+    did not change. A source of another tier (business_doc merging into design) that sits at
+    its own policy version's tier floor starts at the target floor instead. The result is
+    never below the target floor and moves up to the next supported rung when unavailable
+    (ValueError if none)."""
+    platform, role = source["platform"], source["role"]
+    if platform == "claude" and source["policy_version"] == FOURTH_POLICY_VERSION:
+        mapped = V4_TO_V5_STEPS[(platform, role)][source["step"]]
+    else:
+        mapped = source["step"]
+    if role == "executor" and source["tier"] != tier:
+        if source["step"] <= policy(source["policy_version"])[1][platform][source["tier"]]:
+            mapped = floor
+    provisional = dict(platform=platform, role=role, tier=tier,
                        step=max(mapped, floor), model_id="validation", epoch="validation")
     return recommend(dict(track=provisional, available_steps=available, assessments=[],
                           policy_version=version, advice_level=advice_level))["selected_step"]
@@ -887,10 +913,16 @@ class Engine:
                     kept = {key: track for key, track in state["tracks"].items()
                             if policy_lineage(previous, track["role"], track["platform"]) ==
                                policy_lineage(target, track["role"], track["platform"])}
-                    # Only the v4-to-v5 retirement is migrated; earlier retirements start fresh.
-                    state["retired"] = {} if previous != FOURTH_POLICY_VERSION else {
-                        key: track for key, track in state["tracks"].items() if key not in kept}
+                    # Only v4-to-v5 retirements (and what v5-to-v6 carries forward) are migrated;
+                    # earlier retirements start fresh.
+                    if previous == FOURTH_POLICY_VERSION:
+                        state["retired"] = {key: track for key, track in state["tracks"].items()
+                                            if key not in kept}
+                    elif previous != FIFTH_POLICY_VERSION:
+                        state["retired"] = {}
                     state["tracks"] = kept
+                    if target == POLICY_VERSION:
+                        self._merge_business_doc(state)
                 elif event == "transition":
                     version = data.get("policy_version", state["policy_version"])
                     if version != state["policy_version"]:
@@ -973,6 +1005,21 @@ class Engine:
             raise ValueError("corrupt ledger event structure") from None
         return state
 
+    @staticmethod
+    def _merge_business_doc(state):
+        """v5-to-v6: business_doc merged into design. Per platform the business_doc source (the
+        live track, else a pending retired one) is removed and becomes the retired source of the
+        design track, unless a live design track exists (it wins and the source is dropped)."""
+        for platform in ("claude", "codex"):
+            business, design = (platform, "executor", "business_doc"), (platform, "executor", "design")
+            live, pending = state["tracks"].pop(business, None), state["retired"].pop(business, None)
+            source = live if live is not None else pending
+            if source is None or design in state["tracks"]:
+                continue
+            if design in state["retired"]:
+                raise ValueError("invalid policy adoption")
+            state["retired"][design] = source
+
     def _validate_launch(self, data, state, run_policy):
         for field in ("run_id", "session", "user_id", "session_generation"):
             _string(data[field], "stored " + field)
@@ -1029,7 +1076,7 @@ class Engine:
         if previous is None and key in state["retired"]:
             # The first track after retirement is derived from the retired track, never `initial`.
             previous = state["retired"][key]
-            step, reason = _migrated_step(previous, floor, available, version, advice_level), "policy_migrated"
+            step, reason = _migrated_step(previous, tier, floor, available, version, advice_level), "policy_migrated"
         elif previous is None:
             selection = recommend(validation)
             step, reason = selection["selected_step"], "initial"
@@ -1126,6 +1173,10 @@ class Engine:
                     activation=activation.resolve(self.root, team_check=team_committed),
                     session=session, user_id=self.user, root=str(self.root), ledger=str(self.path),
                     policy_version=state["policy_version"], tracks=tracks,
+                    pending_migrations=[dict(platform=key[0], role=key[1], tier=key[2],
+                                             from_epoch=track["epoch"], from_step=track["step"])
+                                        for key, track in sorted(state["retired"].items(),
+                                                                 key=lambda item: tuple(map(str, item[0])))],
                     execution_contract=execution_contract(state["sessions"].get(session, {}).get("enabled", False)))
 
     def relocate(self, from_root):
@@ -1310,6 +1361,9 @@ class Engine:
         else:
             if tier not in ("low", "medium", "high", "business_doc", "design"):
                 raise ValueError("invalid executor tier")
+            if tier == "business_doc":
+                raise ValueError("business_doc merged into design in policy v6; use tier design "
+                                 "(session_policy.executor_tier routes business documents)")
             if advice_level is not None or purpose is not None or complexity is not None or needed:
                 raise ValueError("consultation context is Advisor-only")
         _validate_mode(platform, mode)
@@ -1335,8 +1389,8 @@ class Engine:
             track = state["tracks"].get((platform, role, tier))
             retired = state["retired"].get((platform, role, tier))
             if track is None and retired is not None:
-                # First track after a v4-to-v5 retirement: fresh epoch at the mapped rung.
-                step = _migrated_step(retired, floor, available_steps, POLICY_VERSION, advice_level)
+                # First track after a retirement: fresh epoch at the mapped rung.
+                step = _migrated_step(retired, tier, floor, available_steps, POLICY_VERSION, advice_level)
                 track = self._transition(rows, platform, role, tier, step, models, available_steps,
                                          "policy_migrated", retired, advice_level=advice_level)
             elif track is None:
@@ -1378,7 +1432,12 @@ class Engine:
         exclusions = []
         if not request["verified"]:
             exclusions.append("unverified")
-        if policy_lineage(run["policy_version"], run["role"], run["platform"]) != policy_lineage(state["policy_version"], run["role"], run["platform"]):
+        changed = (policy_lineage(run["policy_version"], run["role"], run["platform"])
+                   != policy_lineage(state["policy_version"], run["role"], run["platform"]))
+        # A tier the active policy no longer defines (business_doc after v6) cannot feed a window.
+        if run["role"] == "executor" and run["tier"] not in policy(state["policy_version"])[1][run["platform"]]:
+            changed = True
+        if changed:
             exclusions.append("policy_changed")
         if (request["effective_model_id"] != run["model_id"]
                 or request["effective_effort"] != run["effort"]):

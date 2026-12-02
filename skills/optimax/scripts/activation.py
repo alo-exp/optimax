@@ -61,18 +61,16 @@ _KILL_VALUES = ("0", "false", "no", "off")
 _PREF_LIMIT = 16384
 _STDIN_LIMIT = 65536
 
-# Context stack (Optimax context-stack skill). The shared manifest is still the five-tool-stack/v1 contract with all
-# five entries (Silver Bullet shares it), but Optimax activates three tools: Graphify, agentmemory and LeanCTX.
-# The hook only reads a few small files to decide whether to add one routing-reminder line; it never imports the
-# skill's scripts, spawns, or touches the network.
-_STACK_SCHEMA = "five-tool-stack/v1"
+# Context stack (Optimax context-stack skill). The manifest is $OPTIMAX_STACK_HOME/manifest.json (default
+# ~/.optimax/stack) and activates three tools: Graphify, agentmemory and LeanCTX. The hook only reads a few small
+# files to decide whether to add one routing-reminder line; it never imports the skill's scripts, spawns, or touches
+# the network.
+_STACK_SCHEMA = "optimax-context-stack/v1"
 _STACK_MANIFEST_LIMIT = 262144
 _STACK_CONSENT_LIMIT = 131072
-_STACK_SETTINGS_LIMIT = 262144
 _STACK_TOOLS = {"graphify": ("graphify-mcp", "stdio"), "agentmemory": ("agentmemory", "stdio"),
-                "context_mode": ("context-mode", "stdio"), "leanctx": ("lean-ctx", "stdio"),
-                "rtk": ("rtk", "shell-rewrite")}
-_STACK_ALIASES = {"agentmemory": ("cli",), "context_mode": ("cli.bundle",)}
+                "leanctx": ("lean-ctx", "stdio")}
+_STACK_ALIASES = {"agentmemory": ("cli",)}
 _STACK_SUFFIXES = (".exe", ".cmd", ".ps1", ".bat", ".mjs")
 _STACK_HOST_PARTS = (".claude", ".codex", ".pi")
 _STACK_HOSTS = ("claude", "codex", "opencode", "pi")
@@ -729,7 +727,82 @@ def _env_text(env, name):
     return value.strip() if isinstance(value, str) else ""
 
 
+def _stack_state_dir(env, base):
+    override = _env_text(env, "OPTIMAX_STACK_HOME")
+    return Path(override).expanduser() if override else base / ".optimax" / "stack"
+
+
 def _stack_manifest_path(env, base):
+    return _stack_state_dir(env, base) / "manifest.json"
+
+
+def _stack_global_entrypoint(command, expected, aliases=()):
+    if not isinstance(command, str) or not command:
+        return False
+    normal = command.replace("\\", "/")
+    if {part.lower() for part in Path(normal).parts} & set(_STACK_HOST_PARTS) or "/.config/opencode" in normal.lower():
+        return False
+    name = Path(normal).name.lower()
+    for suffix in _STACK_SUFFIXES:
+        if name.endswith(suffix):
+            name = name[: -len(suffix)]
+            break
+    return name == expected or name in aliases
+
+
+def _stack_tools_ok(tools, table, aliases):
+    if not isinstance(tools, dict):
+        return False
+    for tool, (expected, transport) in table.items():
+        value = tools.get(tool)
+        if not isinstance(value, dict) or not _stack_global_entrypoint(value.get("command"), expected,
+                                                                       aliases.get(tool, ())):
+            return False
+        identity = value.get("identity")
+        if (value.get("transport") != transport or not isinstance(value.get("args"), list)
+                or not isinstance(value.get("env"), dict) or not isinstance(value.get("capabilities"), list)
+                or not isinstance(identity, dict) or identity.get("name") != tool or not identity.get("package")):
+            return False
+    return True
+
+
+def _stack_hosts_ok(payload):
+    hosts = payload.get("hosts")
+    return isinstance(hosts, dict) and all(isinstance(hosts.get(h), dict) for h in _STACK_HOSTS)
+
+
+def _stack_manifest_ok(payload):
+    """Structural check mirroring the shared runtime's validate() for optimax-context-stack/v1; True only when usable."""
+    if not isinstance(payload, dict) or payload.get("schema") != _STACK_SCHEMA or payload.get("scope") != "user-global":
+        return False
+    if not _stack_tools_ok(payload.get("tools"), _STACK_TOOLS, _STACK_ALIASES) or not _stack_hosts_ok(payload):
+        return False
+    rules = payload.get("coordination")
+    return isinstance(rules, dict) and rules.get("one_global_instance_per_tool") is True
+
+
+def _stack_wire_consented(env, base):
+    path = _stack_state_dir(env, base) / "consent.json"
+    status, data = _read_json(str(path), _STACK_CONSENT_LIMIT, owned=True)
+    if status != "ok" or not isinstance(data, dict) or data.get("schema") != 1 or not isinstance(data.get("tools"), dict):
+        return False
+    for tool in _STACK_ACTIVE:
+        record = data["tools"].get(tool)
+        wire = record.get("wire") if isinstance(record, dict) else None
+        if isinstance(wire, dict) and wire.get("decision") == "granted":
+            return True
+    return False
+
+
+# ---- Optimax 0.5 to 0.7.2 manifest; read-only fallback; remove in 1.0
+_LEGACY_STACK_SCHEMA = "five-tool-stack/v1"
+_LEGACY_STACK_TOOLS = {"graphify": ("graphify-mcp", "stdio"), "agentmemory": ("agentmemory", "stdio"),
+                       "context_mode": ("context-mode", "stdio"), "leanctx": ("lean-ctx", "stdio"),
+                       "rtk": ("rtk", "shell-rewrite")}
+_LEGACY_STACK_ALIASES = {"agentmemory": ("cli",), "context_mode": ("cli.bundle",)}
+
+
+def _legacy_stack_manifest_path(env, base):
     override = _env_text(env, "FIVE_TOOL_STACK_HOME")
     if override:
         return Path(override).expanduser() / "manifest.json"
@@ -743,38 +816,13 @@ def _stack_manifest_path(env, base):
     return base / ".local" / "state" / "five-tool-stack" / "manifest.json"
 
 
-def _stack_global_entrypoint(tool, command):
-    if not isinstance(command, str) or not command:
+def _legacy_stack_manifest_ok(payload):
+    """Old five-tool-stack/v1 structural check: all five tools, the rtk rewrite rule and the context_mode rule."""
+    if not isinstance(payload, dict) or payload.get("schema") != _LEGACY_STACK_SCHEMA \
+            or payload.get("scope") != "user-global":
         return False
-    normal = command.replace("\\", "/")
-    if {part.lower() for part in Path(normal).parts} & set(_STACK_HOST_PARTS) or "/.config/opencode" in normal.lower():
-        return False
-    name = Path(normal).name.lower()
-    for suffix in _STACK_SUFFIXES:
-        if name.endswith(suffix):
-            name = name[: -len(suffix)]
-            break
-    return name == _STACK_TOOLS[tool][0] or name in _STACK_ALIASES.get(tool, ())
-
-
-def _stack_manifest_ok(payload):
-    """Structural check mirroring the shared runtime's validate(); True only for a usable manifest."""
-    if not isinstance(payload, dict) or payload.get("schema") != _STACK_SCHEMA or payload.get("scope") != "user-global":
-        return False
-    tools = payload.get("tools")
-    if not isinstance(tools, dict):
-        return False
-    for tool, (_, transport) in _STACK_TOOLS.items():
-        value = tools.get(tool)
-        if not isinstance(value, dict) or not _stack_global_entrypoint(tool, value.get("command")):
-            return False
-        identity = value.get("identity")
-        if (value.get("transport") != transport or not isinstance(value.get("args"), list)
-                or not isinstance(value.get("env"), dict) or not isinstance(value.get("capabilities"), list)
-                or not isinstance(identity, dict) or identity.get("name") != tool or not identity.get("package")):
-            return False
-    hosts = payload.get("hosts")
-    if not isinstance(hosts, dict) or any(not isinstance(hosts.get(h), dict) for h in _STACK_HOSTS):
+    if not _stack_tools_ok(payload.get("tools"), _LEGACY_STACK_TOOLS, _LEGACY_STACK_ALIASES) \
+            or not _stack_hosts_ok(payload):
         return False
     rules = payload.get("coordination")
     if not isinstance(rules, dict) or rules.get("one_global_instance_per_tool") is not True \
@@ -782,56 +830,26 @@ def _stack_manifest_ok(payload):
         return False
     cm = rules.get("context_mode")
     return isinstance(cm, dict) and cm.get("native_plugin_mutually_exclusive_with_mcp") is True
-
-
-def _stack_wire_consented(env, base):
-    override = _env_text(env, "OPTIMAX_STACK_HOME")
-    path = (Path(override).expanduser() if override else base / ".optimax" / "stack") / "consent.json"
-    status, data = _read_json(str(path), _STACK_CONSENT_LIMIT, owned=True)
-    if status != "ok" or not isinstance(data, dict) or data.get("schema") != 1 or not isinstance(data.get("tools"), dict):
-        return False
-    for tool in _STACK_ACTIVE:
-        record = data["tools"].get(tool)
-        wire = record.get("wire") if isinstance(record, dict) else None
-        if isinstance(wire, dict) and wire.get("decision") == "granted":
-            return True
-    return False
-
-
-_SB_CODEX_TABLE = re.compile(r"^\s*\[plugins\.[\"']silver-bullet@[^\"'\]]*[\"']\s*\]\s*(?:#.*)?$", re.M)
-_SB_CODEX_DISABLED = re.compile(r"^\s*enabled\s*=\s*false\b", re.M)
-
-
-def _stack_silver_bullet(base):
-    """True when a `silver-bullet@` plugin is enabled in Claude's settings or Codex's config: Silver Bullet then owns
-    the stack wiring and its own reminders, so Optimax adds nothing. Bounded reads; any problem reads as not enabled."""
-    status, settings = _read_json(str(base / ".claude" / "settings.json"), _STACK_SETTINGS_LIMIT)
-    plugins = settings.get("enabledPlugins") if status == "ok" and isinstance(settings, dict) else None
-    if isinstance(plugins, dict) and any(str(k).startswith("silver-bullet@") and v is True for k, v in plugins.items()):
-        return True
-    status, payload = _read_small(str(base / ".codex" / "config.toml"), _STACK_SETTINGS_LIMIT)
-    if status != "ok":
-        return False
-    text = payload.decode("utf-8", "replace")
-    for match in _SB_CODEX_TABLE.finditer(text):
-        following = re.search(r"^\s*\[", text[match.end():], re.M)
-        body = text[match.end():match.end() + following.start()] if following else text[match.end():]
-        if not _SB_CODEX_DISABLED.search(body):
-            return True
-    return False
+# ---- end Optimax 0.5 to 0.7.2 manifest
 
 
 def _stack_line(env, home):
-    """The routing reminder, only for a valid shared manifest plus recorded wire consent for an active tool, and never
-    while a Silver Bullet plugin is enabled; else None."""
+    """The routing reminder, only for a usable manifest plus recorded wire consent for an active tool; else None.
+
+    The current manifest decides whenever its file exists, valid or not. Only an absent current file falls back to the
+    legacy manifest, read-only.
+    """
     try:
         base = _home(home)
-        if base is None or _stack_silver_bullet(base):
+        if base is None:
             return None
         status, payload = _read_json(str(_stack_manifest_path(env, base)), _STACK_MANIFEST_LIMIT)
-        if status != "ok" or not _stack_manifest_ok(payload):
-            return None
-        return _STACK_LINE if _stack_wire_consented(env, base) else None
+        if status == "missing":
+            status, payload = _read_json(str(_legacy_stack_manifest_path(env, base)), _STACK_MANIFEST_LIMIT)
+            usable = status == "ok" and _legacy_stack_manifest_ok(payload)
+        else:
+            usable = status == "ok" and _stack_manifest_ok(payload)
+        return _STACK_LINE if usable and _stack_wire_consented(env, base) else None
     except Exception:
         return None
 

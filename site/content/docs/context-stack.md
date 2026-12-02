@@ -52,7 +52,7 @@ python3 -I "$S" verify
 
 | Command | What it does |
 | --- | --- |
-| `status` | Manifest, consent, versions of all five manifest tools (retired ones flagged). Read only. |
+| `status` | Manifest source (`current`, `legacy` or `none`) with `migration_pending`, consent, and the versions of the three active tools (any retired entry flagged). Read only. |
 | `plan` | Dry run of install, update and wire, with a diff of every host file and every command. Writes nothing. |
 | `install`, `update` | Install missing tools or upgrade to latest, from a built-in table only. Records install consent. |
 | `wire` | Writes the manifest, MCP entries and tool setup commands. Records wire consent. Opt-ins gate the rest. |
@@ -60,8 +60,9 @@ python3 -I "$S" verify
 | `doctor` | `verify` plus the repair plan. Writes nothing. |
 | `repair` | Re-converges under consent already recorded, then re-verifies. |
 | `retire` | Unwires RTK and Context Mode and revokes their consent. |
+| `migrate` | Writes the Optimax manifest from an Optimax 0.5 to 0.7.2 manifest. `--dry-run` shows the result first. Idempotent; reports `changed`. |
 
-Options: `--platform claude|codex|both` (default: every host whose config directory exists), `--tools graphify,agentmemory,leanctx` or `all`, `--yes`, `--dry-run`, `--opt-in LIST`, `--force`, `--adopt`, `--project DIR`, `--home DIR` and `--json`. Exit codes are 0 for success, 1 for a failure and 2 for a refusal. Without a TTY and without `--yes`, a mutating command prints its plan and exits 2. Mutating commands need an explicit `--tools`, so a bare `--yes` cannot consent to everything. Host writes are skipped when `CI=true` or `OPTIMAX_STACK_SKIP_HOST=1`.
+Options: `--platform claude|codex|both` (default: every host whose config directory exists), `--tools graphify,agentmemory,leanctx` or `all`, `--yes`, `--dry-run`, `--opt-in LIST`, `--adopt`, `--project DIR`, `--home DIR` and `--json`. Exit codes are 0 for success, 1 for a failure and 2 for a refusal. Without a TTY and without `--yes`, a mutating command prints its plan and exits 2. Mutating commands need an explicit `--tools`, so a bare `--yes` cannot consent to everything. Host writes are skipped when `CI=true` or `OPTIMAX_STACK_SKIP_HOST=1`.
 
 ## Consent model
 
@@ -82,6 +83,7 @@ The opt-ins are separate yeses:
 | `remove_conflicting_hooks` | Removes only `lean-ctx hook rewrite\|observe` hooks on Claude and the lean-ctx Codex hooks. |
 | `repair_tool_config` | Runs `lean-ctx config set` for `setup.manage_hooks`, `rules_injection`, `setup.auto_inject_rules` and the computed `disabled_tools`, and removes lean-ctx's balanced rules block from `CLAUDE.md` and `AGENTS.md`. |
 | `telemetry_off` | Runs `lean-ctx telemetry off`. |
+| `leanctx_execute_languages` | Adds `python` and `javascript` to `execute_allowed_languages` in `~/.config/lean-ctx/config.toml`, so `ctx_execute` runs them without LeanCTX's approval prompt. Existing entries are kept, the file is backed up, and an invalid config is left alone. Off by default, and shown in `plan` only once requested. With it on, code the model writes for `ctx_execute` runs as you, with your files and network, outside the host's permission prompt. |
 | `service` | Starts the agentmemory server. |
 | `project_files` | Writes the agentmemory `.gitignore` block and a Graphify index in the project. |
 
@@ -89,7 +91,17 @@ Optimax edits `AGENTS.md` or `CLAUDE.md` only to remove lean-ctx's marked rules 
 
 ## The manifest
 
-The stack tool records which tools it manages in a manifest. The manifest still lists all five tools, including the two retired ones, even though Optimax activates three; its bytes are unchanged from 0.6.1 and a test pins that output. Optimax keeps its own consent and receipts under `~/.optimax/stack/`.
+Since 0.7.3 Optimax owns its manifest. Its schema is `optimax-context-stack/v1` and it lives at `$OPTIMAX_STACK_HOME/manifest.json` on every OS (default `~/.optimax/stack/manifest.json`). It holds `tools` for the three active tools (Graphify, agentmemory and LeanCTX), the `hosts` block, a `coordination` block, an optional `retired` object with informational entries for RTK and Context Mode, and an optional `migration` record. Optimax keeps its consent and receipts in the same folder.
+
+### Migration from the five-tool-stack manifest
+
+Optimax 0.5 to 0.7.2 wrote a `five-tool-stack/v1` manifest. When the new manifest is absent, that file is read as a migration input and its three active tool entries are carried over. The old file is never changed or deleted, so other software that reads it sees it frozen at its last state.
+
+- The next `install`, `update`, `wire`, `retire` or `migrate` writes the new manifest. `migrate --dry-run` shows the result first, and `migrate` is idempotent.
+- `status`, `plan`, `verify` and any `--dry-run` write nothing. Until migration they report `manifest.source` as `legacy` and `migration_pending: true`.
+- `FIVE_TOOL_STACK_HOME` is replaced by `OPTIMAX_STACK_HOME`. The per-tool command override is now `OPTIMAX_<TOOL>_COMMAND`; the old `FIVE_TOOL_<TOOL>_COMMAND` is still read until 1.0.
+- The agentmemory `.env` managed block is marked `# === optimax context-stack managed block ===`. An old Optimax block is renamed in place, and a block another tool manages is left untouched, with any key it sets differently reported rather than overwritten.
+- The stack tool no longer checks whether another plugin is installed before it wires or retires tools, and `status` has no ownership field.
 
 `verify` and `doctor` are always safe to run.
 
@@ -106,9 +118,10 @@ Each check reports `pass`, `warn`, `fail` or `skip`, and `verify` exits nonzero 
 | `leanctx-no-shell` | fail when a LeanCTX shell tool is exposed |
 | `leanctx-disabled-tools` | fail when LeanCTX still exposes tools another owner has |
 | `leanctx-hidden-tools` | warn when host settings still hide LeanCTX's execute, search or fetch tools |
+| `leanctx-execute-languages` | warn while `python` or `javascript` is missing from `execute_allowed_languages` (see [the `[BLOCKED]` message](#ctx_execute-and-blocked)) |
 | `duplicates` | fail or warn on duplicate registrations of one tool |
 | `claude-mcp`, `codex-mcp` | fail when a selected MCP server is not registered on the host |
-| `claude-leanctx-hooks`, `codex-leanctx-hooks` | fail while lean-ctx rewrite, observe or Codex hooks remain |
+| `claude-leanctx-hooks`, `codex-leanctx-hooks` | fail while lean-ctx rewrite, observe or Codex hooks remain. The `redirect` and `read-dedup` hooks stay on Claude by design and are listed in the pass message |
 | `claude-cm-cache-heal` | warn on the obsolete Context Mode cache-heal hook |
 | `retired-wiring` | fail while RTK or Context Mode wiring is left; warn when it is project-scoped |
 | `agentmemory-health` | fail when the server is unhealthy; includes the `server.log` tail |
@@ -118,7 +131,11 @@ Each check reports `pass`, `warn`, `fail` or `skip`, and `verify` exits nonzero 
 | `leanctx-rules-injection` | fail until rules injection is off |
 | `instruction-leanctx-block` | warn while a lean-ctx rules block remains in `CLAUDE.md` or `AGENTS.md` |
 
-`verify` cannot see Codex hook trust. After any change to `~/.codex/hooks.json`, open Codex, run `/hooks` and trust the updated hooks, because Codex trusts hooks by content hash and silently skips changed ones. Start a new Claude Code or Codex session after wiring.
+`verify` cannot see Codex hook trust. After any change to `~/.codex/hooks.json`, open Codex, run `/hooks` and trust the updated hooks, because Codex trusts hooks by content hash and silently skips changed ones. Optimax's own `SessionStart` hook needs the same re-trust after every Optimax upgrade, under the key `optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0` (`optimax@<marketplace>:...` for another marketplace), and `verify` says so in its Codex note. Start a new Claude Code or Codex session after wiring.
+
+## ctx_execute and [BLOCKED]
+
+LeanCTX runs `language=python` and `language=javascript` code in `ctx_execute` only after the user approves it through an MCP prompt that neither Claude Code (it does not display it) nor Codex (0.172 rejects its schema) can show. By default those calls return `[BLOCKED] ctx_execute runs python code only after the user approves it...`. That is the approval gate working, not a tool failure, so do not retry the same call. Use `language=shell`, which runs through lean-ctx's shell allowlist and needs no approval, or opt in once with `python3 -I "$S" wire --tools leanctx --yes --opt-in leanctx_execute_languages` and start a new session. The security tradeoff belongs in your yes: with the languages allowed, code the model writes runs as you, with your files and network, outside the host's permission prompt and without a per-call approval.
 
 If the agentmemory server log shows `Worker registry unavailable` or `REGISTRY_UNREACHABLE`, the failed health check says to allow `api.workers.iii.dev` or to set `AGENTMEMORY_WORKER_BIN_DIR` to a directory with executable `state` and `http` workers.
 

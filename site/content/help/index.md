@@ -1,6 +1,6 @@
 ---
 title: Optimax Help
-summary: Task-by-task help for installing, turning on and using Optimax 0.7.1 in Claude Code or Codex.
+summary: Task-by-task help for installing, turning on and using Optimax 0.7.4 in Claude Code or Codex.
 order: 0
 keywords: [help, optimax, getting started, claude code, codex, install, user guide, how to]
 ---
@@ -12,7 +12,7 @@ Installing Optimax changes nothing on its own. It applies only after you turn it
 ## Start here
 
 1. Read [What is Optimax](what-is-optimax.md) for a two-minute picture of what it does and does not do.
-2. [Install it](install.md) in Claude Code or Codex. In Codex you must also trust the hook once.
+2. [Install it](install.md) in Claude Code or Codex. In Codex you must also trust the hook, and trust it again after every upgrade.
 3. Follow the [quick start](quick-start.md): turn it on, check status, and see what to expect.
 4. Decide whether you want it on by default, using [session controls](session-controls.md).
 5. When you are ready, set up the [context and memory stack](context-stack.md).
@@ -39,4 +39,4 @@ If you used Optimax 0.5 or 0.6, go straight to [upgrading from 0.6](upgrading-fr
 
 ## What to expect honestly
 
-Optimax is instructions plus a deterministic controller. It cannot force a host to follow its instructions, guarantee that a model is available to your account, verify what a hidden native worker did, or change the model you chose. Where a host cannot select the model or effort for a helper, Optimax says so instead of pretending. Version 0.7.0 is a prerelease, published for early use, so expect changes between versions. Testing is dated and narrow. [What Optimax cannot do](limits.md) explains each limit, what it means for you and what to do about it, and lists what has and has not been exercised on real hosts.
+Optimax is instructions plus a deterministic controller. It cannot force a host to follow its instructions, guarantee that a model is available to your account, verify what a hidden native worker did, or change the model you chose. Where a host cannot select the model or effort for a helper, Optimax says so instead of pretending. Version 0.7.4 is a prerelease, published for early use, so expect changes between versions. Testing is dated and narrow. [What Optimax cannot do](limits.md) explains each limit, what it means for you and what to do about it, and lists what has and has not been exercised on real hosts.
