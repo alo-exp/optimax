@@ -372,6 +372,37 @@ for (const target of TARGETS) {
       assert.match(install, /^## Context and memory: the three-tool stack$/m, 'INSTALL.md no longer has the heading the site links to');
     });
 
+    test('the site describes the 0.7.3 Optimax-owned manifest, its migration and the ctx_execute opt-in', async () => {
+      const page = async (file) => textOf(await read(dist, file));
+      const schema = 'optimax-context-stack/v1';
+      const where = '~/.optimax/stack/manifest.json';
+      for (const file of ['index.html', 'docs/context-stack/index.html', 'help/context-stack/index.html',
+        'help/your-data/index.html', 'help/upgrading-from-0-6/index.html', 'help/glossary/index.html']) {
+        const text = await page(file);
+        assert.ok(text.includes(schema), `${file} does not name the ${schema} manifest`);
+      }
+      for (const file of ['docs/context-stack/index.html', 'help/your-data/index.html', 'help/upgrading-from-0-6/index.html']) {
+        const text = await page(file);
+        assert.ok(text.includes(where), `${file} does not give the manifest's default path`);
+        assert.match(text, /never changed or deleted/, `${file} does not say the old manifest is left alone`);
+      }
+      const docs = await page('docs/context-stack/index.html');
+      assert.ok(!docs.includes('--force'), 'docs/context-stack still documents the inert --force option');
+      assert.match(docs, /\bmigrate\b[\s\S]*--dry-run/, 'docs/context-stack does not document stack.py migrate');
+      // The old wording said the manifest kept all five tools; 0.7.3 keeps only the three active ones.
+      for (const file of files.filter((f) => f.endsWith('.html'))) {
+        assert.doesNotMatch(await page(file), /manifest (still lists|keeps) all five|record still lists the two retired/i,
+          `${file} still says the manifest keeps the retired tools`);
+      }
+      // Help explains the ctx_execute opt-in on its own, not only in a table row.
+      const help = await read(dist, 'help/context-stack/index.html');
+      assert.match(help, /<h[23][^>]*id="let-ctx_execute-run-python-and-javascript"/, 'Help has no section on the ctx_execute opt-in');
+      assert.match(textOf(help), /leanctx_execute_languages/);
+      for (const file of ['docs/index.html', 'help/install/index.html']) {
+        assert.ok((await page(file)).includes('0.7.3'), `${file} does not state the current version 0.7.3`);
+      }
+    });
+
     test('the site makes no reference to Silver Bullet', async () => {
       // Optimax stands alone: no page, search index or sitemap may name another product it neither
       // depends on nor coordinates with, and the page that once described coexistence is not built.
