@@ -1,0 +1,66 @@
+---
+title: What is Optimax
+summary: A plain-language overview of what Optimax does, what it leaves alone, and what has been tested.
+order: 10
+group: Getting started
+keywords: [overview, what is optimax, exokernel, orchestrator, executor, advisor, routing, context, memory, limits, verification]
+---
+
+Optimax is an exokernel for AI agents. An operating system kernel manages scarce resources for the programs above it. An agent session has three of them, and Optimax gives each a single owner while staying thin.
+
+| Resource | Question | Who handles it |
+| --- | --- | --- |
+| Process | Which model, at which effort, does this delegated task? | Optimax's controller and a score ledger |
+| Context | What enters the context window, and how compressed? | LeanCTX |
+| Memory | What persists after the session ends? | Graphify and agentmemory |
+
+The model you start your session with stays the **Orchestrator**. It plans, delegates, checks results and decides. Optimax does not change it.
+
+## What it does for you
+
+- **Routes delegated work.** Optimax sends bounded tasks to an **Executor** and asks an **Advisor** for planning and design advice. Each has a ladder of model and effort pairs, from lowest rung to highest. See [how routing works](how-routing-works.md).
+- **Learns from scored results.** The Orchestrator checks each delegated result independently and gives it a score from 0 to 5. After five eligible scores for a kind of task, the ladder can move up or down one rung. The scores are kept in a plain CSV file on your machine. See [your data](your-data.md).
+- **Offers a Review Ladder.** A separate, explicitly invoked skill runs staged review, repair and verification of a scope you define. See [Review Ladder](review-ladder.md).
+- **Installs and checks a three-tool stack.** Graphify (structure), agentmemory (memory across sessions) and LeanCTX (reads, search, sandboxed execution, web fetch) are installed, wired and verified only with your explicit consent. See [context stack](context-stack.md).
+- **Can share learning across a team.** A repository can opt in to syncing the score ledger through git so cloud threads and teammates keep learning. See [team sync](team-sync.md).
+
+## What it does not do
+
+- It does not enable itself. Installation, loading the skill, a committed team setting or a teammate's choice never turn it on for you. Only an explicit `on`, or a standing default you set yourself, does.
+- It does not change your Orchestrator model, effort or native host settings. When you turn it on it can recommend a model, and you decide.
+- It cannot force a host to follow its instructions, guarantee that a model or effort is available to your account, or verify what hidden native workers did.
+- It does not install software, change your global instructions or publish anything without your authorization.
+
+Turning it off does not uninstall the plugin or change native mode settings.
+
+## Where it runs
+
+Optimax works with Claude Code and Codex. The ladders use each host's own model families: Haiku, Sonnet and Opus on Claude; Terra, Sol and Astra on Codex. A Claude Orchestrator uses the Claude ladders and a Codex Orchestrator uses the Codex ladders. Optimax never mixes providers or calls an outside paid API because a rung is missing.
+
+Windows controllers need a Python 3 interpreter. Native Windows installation and execution are untested; portable tests cover the locking paths on POSIX only.
+
+## What has been tested
+
+Testing is dated and narrow. The [verification report](https://github.com/alo-exp/optimax/blob/main/docs/VERIFICATION.md) has the exact evidence. In summary:
+
+- **Codex.** Version 0.2.0 passed discovery, session controls and one bounded native Advisor/Executor test-driven fixture on Codex CLI 0.167.0-alpha.4.1 (15 November 2026). Hook loading was investigated on Codex CLI 0.172.0 (29 November 2026), which led to the 0.3.1 fix. The released 0.4.0 package passed live Codex acceptance on 30 November 2026.
+- **Claude Code.** Version 0.2.0 passed isolated discovery, controls and resume, and a direct helper test-driven fixture on Claude Code 2.1.283. Later runs on Claude Code 2.1.332 (Linux, print mode, Haiku) exercised the startup hook, standing defaults and ledger sync. These runs loaded the plugin for one session only, which does not qualify a persistent marketplace installation.
+- **Not covered by live testing:** full Ultra or Ultracode modes, parallel Executor scheduling, authenticated helper effort, adaptive learning, native Windows, and complete ladder execution. Sync was not exercised on Codex or Windows.
+- **0.7.0 stack changes.** The move from five tools to three is covered by automated tests described in the project's development log. The verification report does not record a live-host run of those changes.
+
+## Version history that you may notice
+
+| Version | What changed for users |
+| --- | --- |
+| 0.3.0 | Standing defaults (`on --scope` with `project` or `user`), a read-only startup hook, and team-file suggestions |
+| 0.3.1 | Fixed Codex ignoring the startup hook; you must trust the hook once with `/hooks` |
+| 0.4.0 | A git-tracked ledger is bound to its repository, not its path; first opt-in ledger sync |
+| 0.5.0 | The context stack skill and `stack.py` (five tools at the time) |
+| 0.6.0 | Ledger sync is per project through a committed `.optimax/team.json`, never per person |
+| 0.7.0 | The stack is three tools (Graphify, agentmemory, LeanCTX); RTK and Context Mode are retired |
+
+Expect changes between versions. The current version is 0.7.0.
+
+## Next steps
+
+[Install Optimax](install.md), then follow the [quick start](quick-start.md). Terms such as rung, tier and epoch are explained in the [glossary](glossary.md).

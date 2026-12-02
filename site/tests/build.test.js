@@ -317,7 +317,7 @@ for (const target of TARGETS) {
       const retired = elementsText(index, 'data-stack-note', 'retired');
       assert.equal(retired.length, 1, 'expected one retirement note');
       assert.match(retired[0], /RTK and Context Mode/);
-      assert.match(retired[0], /\+2\.7% cost across 8 studies/);
+      assert.match(retired[0], /\+2\.7% cost across eight studies with usable intervals/);
       assert.match(retired[0], /source-available \(ELv2\), not OSI/);
       const migrate = elementsText(index, 'data-stack-note', 'migrate');
       assert.equal(migrate.length, 1, 'expected one migration note');

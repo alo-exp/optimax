@@ -1,0 +1,106 @@
+---
+title: Ledger and controller
+summary: The performance.py commands, the ledger's location, format and locking, policy versions, activation defaults and their precedence, and the activation instruction audit.
+order: 22
+group: Concepts
+keywords: [ledger, controller, performance.py, csv, locking, prepare, assess, activation, precedence, instruction audit, policy version, relocation]
+---
+
+The controller is [`skills/optimax/scripts/performance.py`](https://github.com/alo-exp/optimax/blob/main/skills/optimax/scripts/performance.py). It is the only writer of the score ledger and the only place that turns assessments into rung transitions. The normative reference is [`references/calculator.md`](https://github.com/alo-exp/optimax/blob/main/skills/optimax/references/calculator.md). The controller does not launch helpers, verify provider claims, authenticate users or change native settings. The host supplies trusted identity, session and receipt values.
+
+## Commands
+
+All commands take `--root` (the canonical primary project root), `--user` (the actual stable user ID) and `--session` (the host's trusted session ID). Replace the placeholders; never copy a sample identity into a real ledger.
+
+```sh
+P=/path/to/optimax/skills/optimax/scripts/performance.py
+python3 -I "$P" --root /canonical/project --user ACTUAL_USER_ID --session SESSION_ID --platform claude --complexity low on
+python3 -I "$P" --root /canonical/project --user ACTUAL_USER_ID --session SESSION_ID status
+python3 -I "$P" --root /canonical/project --user ACTUAL_USER_ID --session SESSION_ID off
+python3 -I "$P" --root /canonical/project --user ACTUAL_USER_ID --session SESSION_ID prepare prepare.json
+python3 -I "$P" --root /canonical/project --user ACTUAL_USER_ID --session SESSION_ID assess assessment.json
+python3 -I "$P" --root /canonical/project --user ACTUAL_USER_ID --session SESSION_ID adopt-policy
+```
+
+| Command | What it does |
+| --- | --- |
+| `on`, `off` | Enable or disable the policy for the session. `on` also returns an Orchestrator recommendation and runs the instruction audit. With `--scope project\|user` it also saves a standing default. |
+| `status` | Reports `session_state` (`unset`, `on`, `off`), `source`, the resolved `activation` and the execution contract. Never writes. |
+| `prepare FILE` | Selects a rung from the ledger and returns a flat reservation: `run_id`, `epoch`, `platform`, `role`, `family`, exact `model_id`, `effort` and `mode`. Adopts the current policy first if needed. |
+| `assess FILE` | Records an independently reviewed score and effective-settings receipt for a prepared run, recomputing the window and any transition. |
+| `adopt-policy` | Records adoption of the current policy version without fabricating a launch. Idempotent. |
+| `import-history FILE` | Imports historical rows from a JSON request as excluded legacy events, never as eligible assessments. Non-string keys anywhere in the payload are rejected before any mutation. |
+| `relocate FILE` | Appends an old-to-new project binding after a deliberate move. |
+| `sync [--push]`, `reconcile` | Git sync of the ledger. See [team score sync](team-sync.md). |
+
+`prepare` takes a request such as `{"platform":"codex","role":"executor","tier":"low","models":{"terra":"gpt-6.1-terra","sol":"gpt-6.1-sol"},"available_steps":[0,1,2,3,4,5,6],"mode":"direct"}`. An Advisor request omits `tier` (or sends `null`) and adds `advice_level`; when known, `purpose` (`planning`, `design` or `execution`), `complexity` and a boolean `needed` let the shared consultation gate validate the request. `mode` is `direct`, `codex-ultra` or `claude-ultracode`; it is attribution and never activates a host feature. The model IDs in the documentation are dated examples, not capability discovery.
+
+`assess` takes a run ID, an integer score from 0 to 5, `effective_model_id`, `effective_effort`, a distinct `execution_id` and an explicit boolean `verified`. Omitting `verified` rejects the request and leaves the run available for correction. `verified: false` records an unverified, ineligible outcome. Booleans are not accepted as scores. A resubmitted identical assessment does not create a second eligible result.
+
+Two further scripts are relevant. `ladder.py` is a pure calculator: given a JSON request with a track, available rungs and attributed assessments it returns `selected_step`, `selected_family`, `selected_effort`, `reason`, `eligible_count`, `excluded_count`, `window_run_ids`, `average` and `reset_required`, and it performs no writes. `work_breakdown.py` reads one JSON object on stdin and returns a readiness snapshot and execution checkpoints. See [routing policy](routing-policy.md) for the rules they implement.
+
+## Ledger location and identity
+
+The ledger is exactly `PROJECTROOT/model-perf/<actual-user-id>-model-perf.csv`. `PROJECTROOT` is the canonical primary checkout, including when work starts in a linked worktree. There is no second score store, state sidecar or transition log. The Optimax repository's own `.gitignore` excludes `model-perf/`, and project ledgers should be kept private unless the project opts in to [team score sync](team-sync.md).
+
+The user ID must be a trusted authenticated host identity or a stable identity the user supplies for this repository. A sanitized email, OS username or display name is not enough if it could collide or name the wrong person. The controller validates that the ID is a safe single filename component and rejects traversal, separators, symlink redirection and a file that belongs to another identity.
+
+## Format
+
+The schema 2 file is an append-only CSV with eleven columns:
+
+```csv
+schema_version,sequence,timestamp,event_type,user_id,platform,role,tier,run_id,epoch,data
+```
+
+`data` is compact JSON holding the event payload. Events record trusted session controls, prepare and launch contracts, role, host, routing tier, requested model and effort, rung and epoch, capability availability, assessments, effective runtime receipts and transitions. The `tier` column is the Executor's routing tier; it is blank for Advisor and non-track events. Never hand-edit rows or delete failures. The controller validates and replays the file, and versioned event validation, stable run IDs and assessment deduplication stop replayed results from inflating a window.
+
+Schema 1 ledgers are read without modification and upgraded losslessly to schema 2 on the next real mutation. Status and idempotent operations never force an upgrade. The earlier five-column `subagent-model-scores.csv` is historical evidence. It lacks reliable attribution, cannot drive new learning, and can be preserved only as excluded legacy events.
+
+## Locking and durability
+
+Writers serialize on a POSIX `flock` of the project directory, or on Windows an `msvcrt` lock on a per-project file at `~/.optimax/locks/<project-hash>.lock`. Windows controllers sharing a project must share the same resolved user profile and a writable lock cache. If the cache is unavailable the command fails without a ledger change. Lock files stay after use. The locks coordinate cooperating controllers only: a non-cooperating writer that replaces the ledger can be overwritten.
+
+On POSIX, successful mutations `fsync` the ledger directory while holding the lock. An error after publication can leave a complete, readable ledger whose durability is unconfirmed, and the controller does not roll it back. Retrying an unchanged `on`, `off`, identical assessment or `adopt-policy` re-attempts the directory sync. The Windows branch does not provide this directory-sync confirmation, and native Windows execution is untested; portable regression tests cover the locking paths on POSIX.
+
+If a CSV parse error occurs, the controller falls back to an isolated `python3 -I` child with a larger parser limit, handing it the already-open ledger descriptor. Validation stays in the parent. A field over the writer's private size ceiling raises `ValueError` and preserves the original ledger.
+
+## Repository binding and relocation
+
+A ledger records the root that created it. A git-tracked ledger is bound to its repository, not its path. A recorded root that differs from `PROJECTROOT` is accepted only when the git toplevel equals `PROJECTROOT`, the exact ledger path is committed in `HEAD` (or in `MERGE_HEAD` during a merge), and that committed copy validates for the same `user_id`, shares the working metadata row and is a prefix of the working rows. An index entry alone never counts. A copied, forged or untracked ledger at another path fails closed.
+
+For a deliberate move of an untracked ledger, `relocate` takes `{"from_root":"/verified/previous/canonical/root"}`. First verify the old and new project identities and stop controllers using the old location. The command appends the binding without rewriting prior events, and older controllers cannot read a relocated ledger. A moved or copied project also invalidates its saved project default.
+
+## Policy versions and adoption
+
+The ledger is event-sourced, and policy versions are separate from the CSV schema. The current policy is `optimal-ultra-ladder-v4`. `adopt-policy`, or the first successful `prepare`, adopts atomically, stepping through v2 and v3 to v4 when needed. Adoption preserves historical attribution and never rewrites outcomes to fit new pairs. See [routing policy](routing-policy.md#policy-versions) for what each version changed.
+
+## Activation defaults and precedence
+
+Installing the plugin enables nothing. A session is on only after an explicit `on`, or when a standing default the user set with `on --scope project|user` applies at session start. The default is applied through the same `on` path, with a fresh instruction audit and recommendation, and its source is disclosed.
+
+Each layer is tri-state (on, off, unset) and the first set layer wins:
+
+| Rank | Layer | Notes |
+| --- | --- | --- |
+| 1 | Explicit session `on` or `off` | Read from `status`; wins for that session |
+| 2 | `OPTIMAX_AUTOACTIVATE=0` | Kill switch: no default applies |
+| 3 | Project preference | `PROJECTROOT/.git/optimax/activation.local.json` in a real `.git` directory, else `PROJECTROOT/.optimax/activation.local.json` (gitignored) |
+| 4 | `OPTIMAX_DEFAULT=on\|off` | Per environment; acts like project scope in the cloud |
+| 5 | User preference | `$OPTIMAX_PREFS_PATH`, else `~/.optimax/activation.json` |
+| 6 | Built-in | Off |
+
+Properties that affect how you change this code:
+
+- **Consent record.** The saved record is `{"schema":1,"user_id","default","scope","policy_version","set_at","set_by":"explicit"}` with `policy_version` `activation-v1`, independent of the ladder policy version. Project records also carry the canonical `root` and, outside git, a `root_id`. A record from another checkout, owned by another POSIX user, saved under an older activation policy, or otherwise invalid is ignored with a reason code (`foreign_pref`, `corrupt_pref`, `user_mismatch`, `reconfirm_required`), and an invalid project preference blocks the lower layers rather than falling through. A valid project `off` wins.
+- **`on --source`.** Accepts `explicit`, `auto:project`, `auto:env` or `auto:user`. An `auto:*` source is refused unless `activation.py resolve` confirms a matching default, and is refused when the session already has any `on` or `off` event.
+- **Team file.** A committed `PROJECTROOT/.optimax/team.json` never enables activation. Its schema is strict: `{"schema":1}` plus at least one of `suggest` and `sync`, each `"on"` or `"off"`. `suggest` yields at most one line recommending `on --scope project`. `sync` is covered in [team score sync](team-sync.md).
+- **The hook.** `activation.py hook` is read-only, always exits 0 and prints only fixed-template context. On startup it tells the model to run `status` and, if the session is unset and a default is on, the explicit `on --source auto:*` flow. On resume and compaction it reminds the model to re-apply the enabled-session execution contract when a default is on or `model-perf/` exists (existence check only, never listing or reading it). This mitigates drift and is not enforcement.
+- **Resolving and clearing.** `activation.py resolve --root PROJECT` prints the resolved default as JSON, and `activation.py clear-default --root PROJECT --scope project|user` removes a saved default. `resolve` never runs git, so a team `"sync":"on"` reads as `team_unverified` there.
+- **Cloud.** `~` is ephemeral in cloud sessions. Use `OPTIMAX_DEFAULT`, `OPTIMAX_USER` or `OPTIMAX_PREFS_PATH`, as [INSTALL.md](https://github.com/alo-exp/optimax/blob/main/INSTALL.md) describes. Whether account-synced plugin hooks fire in cloud sessions is unverified.
+
+## Instruction audit
+
+Every explicit `on`, including a repeated one, performs a fresh, bounded read of instruction-file candidates and returns `instruction_audit` with `candidates`, `findings`, `coverage` (always `complete: false` with its gaps) and `host_confirmed_loaded`, which holds only host assertions. On Claude it checks conventional global and local `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md` candidates. On Codex it checks global candidates and project candidates from the nearest Git root to the current directory. `status` and `off` do no audit I/O.
+
+You can run it alone with `scripts/instruction_audit.py --platform codex|claude`, optionally with `--instruction-context` JSON of host facts. A candidate is not proof of loading, and a lack of regex hits does not establish compatibility. The host must semantically review potential conflicts about fixed helper models, delegation or Advisor limits, and assessment or storage rules against their priority and scope. The audit never edits instructions, changes models, adds an approval gate or claims interception, and a conflict blocks only the affected scope.

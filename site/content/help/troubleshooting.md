@@ -1,0 +1,184 @@
+---
+title: Troubleshooting
+summary: Fixes for the hook not loading in Codex, a policy that will not turn on, a status of off, refused sync, failed verify checks and version mismatches.
+order: 40
+group: Troubleshooting
+keywords: [troubleshooting, error, not working, hook, codex hooks, status off, auto-activation, sync refused, reason codes, verify, version mismatch, blocked]
+---
+
+Start with `status`. It tells you what applies in this session and why, and most problems below show up there.
+
+```text
+/optimax:optimax status
+```
+
+```text
+$optimax status
+```
+
+The fields to read are `session_state` (`unset`, `on` or `off`), `source`, and `activation`, which has the standing default that applies, its source, and a list of `reasons`.
+
+## The hook does not load in Codex
+
+Symptom: you set a standing default but new Codex sessions do not start with Optimax on, or `status` shows `unset`.
+
+1. **Trust the hook.** Open `/hooks` in Codex and trust the Optimax `SessionStart` hook. Codex trusts plugin hooks by content hash and silently skips ones you have not trusted, so there is no error message.
+2. **Re-trust after updates.** If an update changed the hook, `/hooks` shows it as modified. Trust it again.
+3. **Check the version.** Optimax 0.3.0 shipped a root `plugin.json` that made Codex ignore the hook. 0.3.1 and later removed it. Make sure you run 0.3.1 or later, ideally 0.7.0. See [version mismatch](#version-mismatch).
+4. **Check `python3`.** The hook runs `python3`. If your system has none on its path, the hook cannot run.
+5. **Check the sandbox.** In a read-only sandbox the ledger write fails and the session stays off.
+6. **Start a new session** after changing any of these.
+7. **See whether context was injected.** Codex logs do not show hook exit codes, but session files under `~/.codex/sessions` record the context that was injected.
+
+If it still does not load, add this line to your own `AGENTS.md`. Optimax never writes it for you, and it acts only when `status` shows the session state is unset:
+
+```text
+At session start, run `python3 /path/to/optimax/scripts/activation.py resolve --root <project root>`; if `default` is `on`, run the controller `status` and, only if it shows session_state unset, follow the explicit `$optimax on --source <resolved source> --platform codex` flow (instruction audit, recommendation, disclose the source); otherwise do nothing.
+```
+
+Replace the path and project root with your own. You can always turn it on by hand with `$optimax on`.
+
+## The policy does not activate
+
+Work through these in order.
+
+1. **Run `on` by hand.** `/optimax:optimax on` or `$optimax on`. If that works, the issue is with the automatic default.
+2. **Is the plugin loaded?** If the command or skill is not found, start a new session. A skill added while a session is running is not registered in it.
+3. **Is there a default?** Check with `python3 skills/optimax/scripts/activation.py resolve --root <project>` from the plugin folder, or read `activation` in `status`. No default means Optimax stays off. Set one with `on --scope project` or `on --scope user`.
+4. **Is the kill switch set?** `OPTIMAX_AUTOACTIVATE=0` stops every default. Unset it. The reason shows as `kill_switch`.
+5. **Is the project default invalid?** An invalid project default blocks the lower layers instead of falling through. See the table below.
+6. **Did the model skip the check?** The startup hook only gives the model context. It cannot enable a session. If the model ignores it, the session stays off. Run `on` yourself.
+7. **Is it a cloud session?** Your home folder does not persist there. See [cloud sessions](cloud-and-projects.md).
+8. **Is the folder read-only?** The ledger must be writable.
+
+These are the `reasons` you may see in `activation`:
+
+| Reason | Meaning | Fix |
+| --- | --- | --- |
+| `kill_switch` | `OPTIMAX_AUTOACTIVATE=0` is set | Unset it |
+| `reconfirm_required` | The default was saved under an older activation policy | Run `on --scope project` or `--scope user` again |
+| `corrupt_pref` | The saved default file is damaged | Replace it with `on --scope` or remove it with `clear-default` |
+| `foreign_pref` | The project default was copied from another checkout, moved with the project, or is owned by someone else | Run `on --scope project` here, or `clear-default` |
+| `user_mismatch` | The default belongs to a different user ID | Set the default again as the right user |
+| `unsafe_user_id` | The user ID is not a safe single file name | Use a different stable ID |
+| `corrupt_team`, `team_symlink` | `.optimax/team.json` is invalid or a symbolic link | Fix the file. It never affects activation, only suggestions and sync |
+
+## Status shows off or unset
+
+- `unset` means nothing has turned the session on and no standing default applies. Run `on`, or set a default.
+- `off` means something turned it off. The usual causes are an `off` you ran earlier in this session (a session `off` always wins), or a project default of `off`, which beats a user default of `on`. Run `on` again to re-enable the session, or `on --scope project` to change the default.
+- Status never turns anything on and never writes.
+
+## Auto-activation is refused
+
+Starting a session through a default uses `on --source auto:project`, `auto:env` or `auto:user`. It is refused, and writes nothing, when:
+
+- `activation.py resolve` does not report a default of `on` with that same source.
+- The default records a user ID that differs from the one you are running as. The model also checks the ID against your trusted identity and does not activate on a mismatch.
+- The session already has an `on` or `off` state. An explicit state always wins over a default.
+
+Fix the default (see the reason table above) or simply run `on` yourself.
+
+## Sync refusals
+
+`sync` reports a `status` and a list of `reasons`. A status of `refused`, `commit_failed` or `push_failed` returns exit 1.
+
+### When sync is simply off
+
+These come back as `disabled` with `sync_disabled` first, then details:
+
+| Reason | Meaning | Fix |
+| --- | --- | --- |
+| `kill_switch` | `OPTIMAX_AUTOACTIVATE=0` | Unset it |
+| `sync_off` | `OPTIMAX_SYNC=0` | Unset it if you want to sync |
+| `team_sync_required` | `OPTIMAX_SYNC=1` with no committed team setting | Commit `.optimax/team.json` with `"sync":"on"` |
+| `team_sync_off` | The team file says `"sync":"off"` | Change it and commit |
+| `team_not_committed` | The team file is not committed in `HEAD` | Commit it |
+| `team_modified` | The team file differs from the committed one | Commit or revert the change |
+| `team_symlink` | The file or `.optimax` is a symbolic link | Replace it with a regular file |
+| `team_unverified` | The folder is not the git top level, or git could not verify it | Run from the git top-level folder |
+| `corrupt_team` | The team file does not match the strict format | Fix the format (see [team sync](team-sync.md)) |
+| `invalid_env_sync` | `OPTIMAX_SYNC` has a value Optimax does not accept | Unset it or set it to `0` |
+| `sync_consent_ignored` | An old 0.4.0 or 0.5.0 consent file is present | Ignored. `clear-default` or `off --scope` removes it |
+
+`activation.py resolve` never runs git, so it always shows a team `"sync":"on"` as `team_unverified`. Read `status` instead.
+
+### When sync refuses to run
+
+| Reason | Meaning | Fix |
+| --- | --- | --- |
+| `session_not_on` | The session given to sync is not on | Run `on` |
+| `detached_head` | Git is on a detached HEAD | Check out a branch |
+| `default_branch` | You are on the remote's default branch | Work on a thread or feature branch |
+| `protected_branch` | The branch is `main`, `master`, `trunk`, `release/*` or matches `OPTIMAX_SYNC_PROTECTED` | Use another branch |
+| `default_branch_unknown` | The default branch could not be determined | Without push, run `git remote set-head origin --auto`. With push, the remote must be reachable |
+| `ledger_invalid` | The ledger failed validation | Do not edit it by hand. See [your data](your-data.md) |
+| `hooks_overridden` | Hook settings come from a place sync cannot trust (command-line configuration, or a custom global git config file) | Remove that override |
+| `merge_in_progress` | A merge is in progress without a ledger conflict | Finish the merge first |
+| `commit_failed` | A commit hook or the commit itself failed. The hook output is in `detail` | Fix what the hook reports. Sync restores your previous ledger |
+| `push_rejected` | The remote or a push hook rejected the push. It is not retried | Merge the default branch, then run `sync --push` again (see [team sync](team-sync.md#fix-a-pull-request-that-conflicts-in-the-ledger)) |
+
+A status of `nothing_to_commit` simply means the ledger had not changed. `merge_resolved` means sync resolved a ledger conflict for you and you must finish the merge with `git commit --no-edit`. Sync never bypasses hooks and never force-pushes.
+
+## Verify failures
+
+`stack.py verify` exits nonzero on any failure. Run `doctor` first to see the repair plan without changing anything:
+
+```sh
+python3 -I "$S" doctor
+```
+
+Here `$S` is the path to the stack tool, as set in [context stack](context-stack.md#start-the-skill). Common results:
+
+| Check | Meaning | Fix |
+| --- | --- | --- |
+| `retired-wiring` (fail) | RTK or Context Mode is still wired | Run [the retire steps](upgrading-from-0-6.md). It is a warning only when Silver Bullet owns the wiring or the registration is project-scoped |
+| `leanctx-no-shell` (fail) | A LeanCTX shell tool is exposed | Run `wire --tools all --yes --opt-in repair_tool_config`, or `repair` |
+| `leanctx-rules-injection` (fail) | LeanCTX rules injection is still on | Run `wire --tools all --yes --opt-in repair_tool_config` |
+| `instruction-leanctx-block` (warn) | LeanCTX's marked rules block is still in `CLAUDE.md` or `AGENTS.md` | Same `repair_tool_config` wiring removes it |
+| `leanctx-hidden-tools` (warn) | Host settings still hide LeanCTX's execute, search or fetch tools | Run `wire` with `repair_tool_config` after retiring Context Mode. Also check the environment variables and settings named in the check output |
+| `leanctx-telemetry` (warn) | LeanCTX telemetry is on | Add the `telemetry_off` opt-in, or accept the warning |
+| agentmemory health fails | The server is not healthy | Read the log tail the check prints. If it shows `Worker registry unavailable` or `REGISTRY_UNREACHABLE`, allow `api.workers.iii.dev` or set `AGENTMEMORY_WORKER_BIN_DIR` to a folder with executable `state` and `http` workers |
+
+Other things to know:
+
+- A failed `wire` or `retire` that says Silver Bullet owns the wiring is expected. See [Silver Bullet](silver-bullet.md).
+- Naming `rtk` or `context_mode` to any stack command other than `retire` and `status` exits with status 2 and points to `retire`.
+- Without a terminal and without `--yes`, a changing command prints the plan and exits 2. Add `--yes` and an explicit `--tools` list.
+- Verify cannot see whether Codex trusts your hooks. After any change to `~/.codex/hooks.json`, trust the changes in `/hooks`.
+
+## Moved or copied project
+
+The ledger is bound to the project path it was created in, so ordinary commands fail closed after you move or copy a project. A ledger that is committed in git is bound to its repository instead, so a fresh clone at another path loads without any step.
+
+- **Standing default:** a moved or copied project default is ignored (`foreign_pref`). Run `on --scope project` at the new location, or `clear-default`.
+- **Ledger:** only if you moved the project on purpose, verify the old and new locations yourself and stop any controller still using the old one. Then the controller's `relocate` command takes a small file containing `{"from_root":"/verified/previous/canonical/root"}`. It appends a binding and rewrites nothing. It cannot tell whether a copy is really the same project, so you must be sure first. Ask your agent to run it. Older Optimax versions cannot read a relocated ledger.
+
+## The ledger will not load or save
+
+The controller refuses to write when it cannot validate the ledger, resolve your identity or lock the project. It reports the exact blocker and does not create a second score file. Common causes are a read-only folder, a user ID that is not a safe file name, a ledger that was edited by hand, or on Windows an unwritable `~/.optimax/locks` folder. Controllers sharing a project on Windows must use the same user profile, and network file systems are unsupported.
+
+## Optimax says it is blocked
+
+Optimax reports a blocker instead of working around it. Common ones:
+
+- **No eligible Advisor can be called.** The dependent plan or design is left unfinalized until one can. This happens when your account or surface cannot choose the Advisor's model and effort, or access is missing.
+- **A rung is unsupported.** For adaptive routing Optimax skips upward to the next supported rung. For a fixed Review Ladder rung it blocks that rung and never substitutes.
+- **An instruction file conflicts.** The audit found something in `AGENTS.md` or `CLAUDE.md` that restricts models, delegation or score storage. Only the affected work is blocked. Review that instruction.
+- **Capacity or quota.** The work is queued or replanned. It does not move to the Orchestrator on its own. If you want the Orchestrator to do the work itself, you must say so explicitly.
+
+Read the stated blocker first. It names what to grant or change.
+
+## Version mismatch
+
+Installing from the catalog and installing in your host are separate steps, so the loaded version can differ from what you expect.
+
+1. Check the installed version: in Codex, `codex plugin list --json`. In Claude Code, use your client's plugin manager.
+2. Update through your host's plugin commands. See [install](install.md#update).
+3. Make sure only one copy of Optimax is loaded. A second standalone copy can conflict with the plugin.
+4. Start a new session.
+5. Remember compatibility between versions. Older controllers (0.3.0 to 0.5.0) cannot read a relocated ledger. They read a `team.json` with a `sync` key as invalid, which does not change their activation.
+
+## Still stuck
+
+Open an issue on the [Optimax repository](https://github.com/alo-exp/optimax/issues) and include the `status` output, your host and its version, and the plugin version.

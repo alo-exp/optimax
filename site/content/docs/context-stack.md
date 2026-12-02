@@ -1,0 +1,145 @@
+---
+title: Context stack
+summary: The three-tool stack (Graphify, agentmemory, LeanCTX), what each owns, how stack.py installs and verifies it under explicit consent, and how to retire RTK and Context Mode.
+order: 23
+group: Concepts
+keywords: [context stack, graphify, agentmemory, leanctx, stack.py, consent, manifest, verify, retire, rtk, context mode, silver bullet]
+---
+
+The context and memory managers are a three-tool stack in which every job has exactly one owner, so two tools never compress, index or remember the same thing twice. The bundled `context-stack` skill installs, wires, verifies and repairs it on Claude Code and Codex. Invoke it as `/optimax:context-stack` in Claude Code or `$context-stack` in Codex. Discovery alone authorizes nothing, and the skill never changes the Orchestrator or the model policy.
+
+The tools are Graphify, agentmemory and LeanCTX. The evidence for the choice, and for removing the two tools that used to be part of the stack, is in the [three-tool stack research report](research/three-tool-stack.md).
+
+## Routing
+
+| Job | Owner | Manager |
+| --- | --- | --- |
+| Graph and structure; orient first | Graphify | Memory |
+| Memory across sessions | agentmemory | Memory |
+| Reads, AST views, path jail, injection guard, sandboxed execution, search, web fetch | LeanCTX | Context |
+| Shell commands | The plain host shell, with no compressor | Context |
+
+Operating rules from [`references/routing.md`](https://github.com/alo-exp/optimax/blob/main/skills/context-stack/references/routing.md):
+
+1. Orient with Graphify before reading many files; fall back to LeanCTX search only when the graph is missing or stale.
+2. A compressed or summarized view is a map, not the file. Re-read the exact bytes before editing, and never write a compression marker such as `[lean-ctx: ...]` into a file.
+3. Long jobs get one PID, one log and one exit marker: start once, detached, then poll.
+4. Fetch web content with `ctx_url_read` instead of `curl` or `wget` of a large page.
+5. Run shell commands in the plain host shell. Keep large output out of context with `ctx_execute` (only its stdout enters context), a redirect to a file, or `head` and `tail`.
+6. Memory is for durable facts such as decisions, conventions and fixes. It is not a transcript store, and secrets are never saved.
+7. If a tool is missing, unhealthy or blocked, say which one, what `verify` reported and what you did instead.
+
+The overlap between LeanCTX and the other owners is resolved by `disabled_tools` in `~/.config/lean-ctx/config.toml`, computed from live MCP tool lists. It hides only what another owner has: LeanCTX's shell tools (`ctx_shell`, `shell`), memory, knowledge and session tools (agentmemory), and the graph tool (Graphify). LeanCTX's execute, search and fetch tools stay available.
+
+## Retired in 0.7.0
+
+RTK (shell-output compression) and Context Mode (sandbox, search, fetch) were part of an earlier five-tool stack. The 0.7.0 changelog records the reasons: an evidence review found no net billed-cost saving from shell-output compression (pooled +2.7% cost, interval -0.9% to +6.3%, across 8 independent studies, with hidden exit codes and raw re-runs unresolved); LeanCTX already provides sandboxed execution that returns only stdout, fused search, URL fetch and automatic externalizing of oversized output; and Context Mode is licensed Elastic-2.0, which is source-available rather than OSI open source.
+
+`stack.py` refuses to name `rtk` or `context_mode` in any command except `status` and `retire` (exit 2, with a pointer to `retire`), and stored consent for them is ignored, so they are never re-wired.
+
+## The CLI
+
+Run the script from the skill's `scripts/` directory, resolved from the installed plugin, never from the working tree being edited. It needs Python 3.9 or newer, and reading the Codex and lean-ctx TOML needs Python 3.11 or newer. It uses only the standard library.
+
+```sh
+S=<plugin dir>/skills/context-stack/scripts/stack.py
+python3 -I "$S" status
+python3 -I "$S" plan --tools all
+python3 -I "$S" install --tools all --yes
+python3 -I "$S" wire --tools all --yes --opt-in remove_conflicting_hooks,repair_tool_config
+python3 -I "$S" verify
+```
+
+| Command | What it does |
+| --- | --- |
+| `status` | Manifest, consent, versions of all five manifest tools (retired ones flagged) and Silver Bullet ownership. Read only. |
+| `plan` | Dry run of install, update and wire, with a diff of every host file and every command. Writes nothing. |
+| `install`, `update` | Install missing tools or upgrade to latest, from a built-in table only. Records install consent. |
+| `wire` | Writes the shared manifest, MCP entries and tool setup commands. Records wire consent. Opt-ins gate the rest. |
+| `verify` | Checks the stack end to end; exits nonzero on any failure. |
+| `doctor` | `verify` plus the repair plan. Writes nothing. |
+| `repair` | Re-converges under consent already recorded, then re-verifies. |
+| `retire` | Unwires RTK and Context Mode and revokes their consent. |
+
+Options: `--platform claude|codex|both` (default: every host whose config directory exists), `--tools graphify,agentmemory,leanctx` or `all`, `--yes`, `--dry-run`, `--opt-in LIST`, `--force`, `--adopt`, `--project DIR`, `--home DIR` and `--json`. Exit codes are 0 for success, 1 for a failure and 2 for a refusal. Without a TTY and without `--yes`, a mutating command prints its plan and exits 2. Mutating commands need an explicit `--tools`, so a bare `--yes` cannot consent to everything. Host writes are skipped when `CI=true` or `OPTIMAX_STACK_SKIP_HOST=1`.
+
+## Consent model
+
+Consent comes before every mutation, and it is never taken from a repository file.
+
+1. Run `status` and `plan` and show the whole plan: tools to install, every host file change as a diff, every command and the opt-ins that gate extra work.
+2. Disclose two things before asking. Graphify indexing of documentation and other non-code files may call an LLM API (the code-only `graphify update . --no-cluster` index does not cluster). LeanCTX sends pseudonymous product telemetry by default (an install ID, version, OS and per-tool call counts, no code, prompts or file names).
+3. Get an explicit yes naming the tools and each opt-in. `--yes` records consent for exactly the `--tools` and `--opt-in` values on that command line.
+4. Run `verify` and report failures plainly. A stack is not wired until `verify` exits 0.
+
+Consent lives per user in `~/.optimax/stack/consent.json` (override with `OPTIMAX_STACK_HOME`). Every edit to a host file is backed up under `~/.optimax/stack/backups/` and re-validated, and a failed validation restores the backup.
+
+The opt-ins are separate yeses:
+
+| Opt-in | Effect |
+| --- | --- |
+| `disable_cm_plugin` | Turns off an enabled `lean-ctx@*` Claude plugin once the shared MCP entry replaces it, and under `retire` an enabled Context Mode plugin. |
+| `remove_conflicting_hooks` | Removes only `lean-ctx hook rewrite\|observe` hooks on Claude and the lean-ctx Codex hooks. |
+| `repair_tool_config` | Runs `lean-ctx config set` for `setup.manage_hooks`, `rules_injection`, `setup.auto_inject_rules` and the computed `disabled_tools`, and removes lean-ctx's balanced rules block from `CLAUDE.md` and `AGENTS.md`. |
+| `telemetry_off` | Runs `lean-ctx telemetry off`. |
+| `service` | Starts the agentmemory server. |
+| `project_files` | Writes the agentmemory `.gitignore` block and a Graphify index in the project. |
+
+Optimax edits `AGENTS.md` or `CLAUDE.md` only to remove lean-ctx's marked rules block under `repair_tool_config`, because that block routes agents to `ctx_shell` and `ctx_search` instead of this stack's tools. It never runs `rtk init --codex`. When `lean-ctx update` rewrites instruction files and hooks, `stack.py update` snapshots them first, restores the instruction files byte for byte and re-wires under stored consent.
+
+## The shared manifest
+
+Optimax and Silver Bullet share a vendor-neutral manifest, `five-tool-stack/v1`, at `$FIVE_TOOL_STACK_HOME/manifest.json`, else `$XDG_STATE_HOME/five-tool-stack/`, else `~/.local/state/five-tool-stack/`. Both products write byte-compatible files so neither reports a change on the other's output. The manifest still records all five tools, because Silver Bullet and older Optimax readers require them, even though Optimax activates three; its bytes are unchanged from 0.6.1 and a test pins that output. Optimax keeps its own consent and receipts under `~/.optimax/stack/` and never writes under `~/.silver-bullet`.
+
+When Silver Bullet is installed and enabled it owns host wiring. `wire` and `retire` then refuse unless you pass `--force`, `status` says why, and the `SessionStart` reminder stays silent. `verify` and `doctor` are always safe to run.
+
+## What verify checks
+
+Each check reports `pass`, `warn`, `fail` or `skip`, and `verify` exits nonzero when any check fails. Check IDs are stable in `--json` output.
+
+| Check | Status when not clean |
+| --- | --- |
+| `manifest` | fail when absent or invalid, warn when valid with warnings |
+| `tool:<name>` | fail when the binary or version cannot be established |
+| `mcp:<name>` | fail when the MCP handshake fails; a pass reports the tool count |
+| `mcp-overlap` | fail when two servers expose the same tool name |
+| `leanctx-no-shell` | fail when a LeanCTX shell tool is exposed |
+| `leanctx-disabled-tools` | fail when LeanCTX still exposes tools another owner has |
+| `leanctx-hidden-tools` | warn when host settings still hide LeanCTX's execute, search or fetch tools |
+| `duplicates` | fail or warn on duplicate registrations of one tool |
+| `claude-mcp`, `codex-mcp` | fail when a selected MCP server is not registered on the host |
+| `claude-leanctx-hooks`, `codex-leanctx-hooks` | fail while lean-ctx rewrite, observe or Codex hooks remain |
+| `claude-cm-cache-heal` | warn on the obsolete Context Mode cache-heal hook |
+| `retired-wiring` | fail while RTK or Context Mode wiring is left; warn when Silver Bullet owns it or it is project-scoped |
+| `agentmemory-health` | fail when the server is unhealthy; includes the `server.log` tail |
+| `agentmemory-bridge` | warn when the bridge is installed but Python `watchdog` is missing |
+| `leanctx-telemetry` | warn while telemetry is on |
+| `leanctx-config`, `leanctx-manage-hooks` | fail on invalid TOML, warn when `setup.manage_hooks` is not false |
+| `leanctx-rules-injection` | fail until rules injection is off |
+| `instruction-leanctx-block` | warn while a lean-ctx rules block remains in `CLAUDE.md` or `AGENTS.md` |
+
+`verify` cannot see Codex hook trust. After any change to `~/.codex/hooks.json`, open Codex, run `/hooks` and trust the updated hooks, because Codex trusts hooks by content hash and silently skips changed ones. Start a new Claude Code or Codex session after wiring.
+
+If the agentmemory server log shows `Worker registry unavailable` or `REGISTRY_UNREACHABLE`, the failed health check says to allow `api.workers.iii.dev` or to set `AGENTMEMORY_WORKER_BIN_DIR` to a directory with executable `state` and `http` workers.
+
+## Migrating from the five-tool stack
+
+If you wired RTK and Context Mode with Optimax 0.5.x or 0.6.x:
+
+```sh
+python3 -I "$S" plan --tools all
+python3 -I "$S" retire --tools rtk,context_mode --dry-run
+python3 -I "$S" retire --tools rtk,context_mode --yes
+python3 -I "$S" wire --tools all --yes --opt-in remove_conflicting_hooks,repair_tool_config
+python3 -I "$S" verify
+```
+
+Add `--opt-in disable_cm_plugin` to the `retire` step if a Context Mode Claude plugin is enabled. Then trust the changed hooks with `/hooks` in Codex and start a new session.
+
+`retire` removes only the retired tools' entries and leaves every sibling hook and server alone: Claude's `rtk hook claude` entry, Context Mode's obsolete Claude cache-heal hook, Codex's `rtk hook codex`, the six Codex `hook.mjs` hooks that `context-mode setup` registers, and Context Mode's MCP registrations in `~/.claude.json`, Claude `settings.json` and Codex `config.toml`. It reports project-scoped registrations without editing them, backs up every touched file, forgets recorded MCP projections in `receipts.json`, revokes the retired tools' install and wire consent, and is idempotent. It never uninstalls anything: binaries and data stay, and it prints how to remove them. The `wire` step then removes the `disabled_tools` names that the old policy added only for Context Mode, once Context Mode is not registered anywhere, so `ctx_execute`, `ctx_search` and `ctx_url_read` become available.
+
+## Limits
+
+- The install guide and changelog record specific host behaviours as live-verified. The dated acceptance report does not, however, contain a live acceptance run of the 0.7.0 stack as a whole, and the stack's automated tests use temporary home directories, fake binaries and fake MCP servers. See [testing and verification](testing-and-verification.md). The red and green development log for 0.7.0 is [`docs/dev/three-tool-tdd-log.md`](https://github.com/alo-exp/optimax/blob/main/docs/dev/three-tool-tdd-log.md).
+- `verify` reports configuration and health. It does not prove the models will use the tools as the routing table intends.
+- LeanCTX telemetry is on until the user turns it off, and Graphify documentation indexing may send content to an LLM provider. These are disclosed in every plan because the stack's consent depends on it.
