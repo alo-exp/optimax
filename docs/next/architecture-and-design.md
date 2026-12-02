@@ -1,6 +1,6 @@
 # Optimax architecture and design
 
-**Status:** Design for the version after v0.7.0, 2026-12-02; revised 2026-12-02 (enforcement, Agent Plugins 1.0). Decisions D1 to D14 confirmed 2026-12-02.
+**Status:** Design for the version after v0.7.0, 2026-12-02; revised 2026-12-02 (enforcement, Agent Plugins 1.0, ledger concurrency). Decisions D1 to D15 confirmed 2026-12-02.
 
 **Audience:** contributors implementing releases 0.8, 0.9, 0.10 and 1.0. **Maintainer:** [Ālo Labs](https://alolabs.dev). **Licence:** MIT.
 
@@ -210,7 +210,7 @@ Every name below is proposed unless it already exists in the repository. Optimax
 
 **Responsibility.** Remain the single durable store, with the cost, read-back and width fields that the meter, reports and explain views need added.
 
-**What stays.** The path `PROJECTROOT/model-perf/<user>-model-perf.csv`, flock serialization, atomic publication, git binding, `sync` and `reconcile` ("main wins, replay ours"), the ban on hand edits and on a second score store. Git sync keeps its scope: per project, enabled by a committed `.optimax/team.json`, acting only in sessions that are on. It now needs no model-run step. When `team.json` is committed with sync on, the hooks turn sync on automatically for each on session (the personal opt-out `OPTIMAX_SYNC=0` still wins), and the publication notice is shown once at session start (a dogfooding lesson). A committed `team.json` still never turns activation on. When sync is on, the Stop gate blocks while the ledger is ahead of the last-sync marker (section 4.13), so a cloud session cannot end with unpushed rows.
+**What stays.** Git binding, the ban on hand edits and on a second score store, and the 0.7 per-user file `PROJECTROOT/model-perf/<user>-model-perf.csv`, which is frozen as the genesis segment. Everything that concerned concurrent writers changes: new rows go to per-session shards instead of that file, the project-wide flock and atomic rewrite are replaced by a per-shard append lock, and `reconcile` ("main wins, replay ours") survives only to import the legacy tail. Section 4.15 is the design and the reasons. Git sync keeps its scope: per project, enabled by a committed `.optimax/team.json`, acting only in sessions that are on. It now needs no model-run step. When `team.json` is committed with sync on, the hooks turn sync on automatically for each on session (the personal opt-out `OPTIMAX_SYNC=0` still wins), and the publication notice is shown once at session start (a dogfooding lesson). A committed `team.json` still never turns activation on. When sync is on, the Stop gate blocks while any of the session's shards is ahead of its pushed-offset marker (sections 4.13 and 4.15), so a cloud session cannot end with unpushed rows.
 
 **What changes.** `schema_version` moves from 2 to 3. Projection columns sit before `data` so the most inspected fields need no JSON parsing, as `tier` did in schema 2. New event types (added to `EVENT_TYPES`):
 
@@ -231,13 +231,13 @@ Learner state is not stored; it is derived by replay, as transitions and epochs 
 
 **Migration.** The controller already reads schema 1 in memory and upgrades to schema 2 on the next real mutation, never on status. Schema 3 follows suit: a schema 2 file is read as is, and the next mutation rewrites it atomically with the new header and blank new cells. No row is edited, no attribution guessed, no historical assessment reinterpreted. The five-run rule and its history are unchanged, so earlier assessments keep counting as they do today; the new cells stay blank for them and feed only reports. `subagent-model-scores.csv` stays untouched.
 
-**Mixed-version teams.** An older controller fails closed on a schema 3 header. For synced repositories, `.optimax/team.json` gains an optional minimum-version field, and sync refuses to write the upgrade until readers meet it. The exact semantics need a decision before 0.9 (section 11).
+**Mixed-version teams.** An older controller fails closed on a schema 3 header. Section 4.15 makes the `min_version` gate mandatory for the shard layout, so a 0.7 controller refuses to write once a repository has migrated. For synced repositories, `.optimax/team.json` gains an optional minimum-version field, and sync refuses to write the upgrade until readers meet it. The exact semantics need a decision before 0.9 (section 11).
 
 **Community priors.** Export is built later (D11), but cell key, exact model, run counts, acceptance counts and QWC are already columns or fixed `data` fields, and `data` carries no free text (section 8.4).
 
 **Failure behaviour.** A malformed row or column mismatch fails closed with the blocker, as today. `observation` events are idempotent per `run_id` and source; replaying a log adds nothing.
 
-**Tests.** Extend `test_performance.py` (schema 2 to 3 upgrade, replay determinism, lossless round trip, hand-edit rejection) and `test_ledger_sync.py` (mixed-schema reconcile).
+**Tests.** Extend `test_performance.py` (schema 2 to 3 upgrade, replay determinism, lossless round trip, hand-edit rejection) and `test_ledger_sync.py` (mixed-schema reconcile). The concurrency tests are listed in section 4.15.
 
 ### 4.3 Learner
 
@@ -252,6 +252,8 @@ Learner state is not stored; it is derived by replay, as transitions and epochs 
 1. **Move up.** With five eligible runs, an average score of 4.5 or lower moves the cell up one rung.
 2. **Move down.** Five straight 5s move the cell down one rung, never below the floor.
 3. **Otherwise stay.**
+
+Window order is the fold order of section 4.15: (`hlc`, `event_id`), not wall-clock timestamp and not a global sequence. Rung moves are derived at fold time, and an assessment whose run used a rung other than the derived current rung is excluded as `off_rung`, not dropped. The thresholds are exactly as above.
 
 Rungs come from the existing ladders in `ladder.py`. An unavailable target selects the nearest supported higher rung and records a capability fallback, as today. A changed exact model version, policy lineage or unrecoverable attribution starts a fresh epoch; old results are kept but excluded.
 
@@ -268,6 +270,21 @@ Rungs come from the existing ladders in `ladder.py`. An unavailable target selec
 **Failure behaviour.** The learner is a pure function of the replayed ledger, writing only through the controller. A ledger that fails validation produces the blocker and no recommendation.
 
 **Conformance tests.** Golden sequences for each rule, floors, window resets, determinism (incremental equals full replay), and property tests that no sequence crosses a floor or moves two rungs at once. Two further tests: changing any cost, width or wall-clock field never changes a rung move, and pooled priors never change one.
+
+#### Pinned runs (pending owner decision)
+
+**Status: recommended, not decided.** This subsection records the Advisor's recommendation for Fable 5.2 and the choice the owner has still to make. Nothing here is built until the owner decides.
+
+**Recommended: a pinned track, not a new rung.** When the user explicitly sets a model or effort (a user token, section 4.13), the run lands in a `pinned` cell keyed by host, role, task class, exact model and effort. A pinned run is reserved, read back, assessed and windowed exactly like a ladder run, so the meter reports real QWC and scores for it. It never moves a ladder and never feeds one. This leaves the five-run rule untouched (D9), honours "never block the user's own choices" (section 4.13), adds no automatic spend, and works the same way for any future pin. Pinned results are reported as measured, with no claims (D12).
+
+**Why this matters for Fable 5.2.** `claude-fable-5-2` lists at $8 input and $40 output per million tokens, against $4 and $20 for Opus 5.5, so about twice the cost per token; cache reads cost the same $0.20 (section 6.4). The price was read from the claude-api skill cache dated 2026-11-03 and must be re-checked (section 11).
+
+**Alternatives, not chosen:**
+
+1. **A Fable top rung** (an Executor rung above Opus High, or an Advisor rung above Opus Max). Five-run climbs would then escalate failing cells to twice the cost without a person deciding, and nobody yet knows whether Fable Medium beats Opus High, so the ladder might not ascend in quality. It also needs a new policy version that keeps lower step indices, so the executor-v2 lineage survives.
+2. **A design ladder** (domain ladders by kind of work). This multiplies cells and worsens sparsity, which section 4.3 already alerts on below 50% of runs in cells with five or more runs. A `design` task class inside the closed set of six to eight does the same job at lower cost.
+
+**The choice is pending.** The owner decides: (a) whether pinned-track evidence can ever justify a new rung, by a deliberate policy bump and never automatically; (b) whether the ladder may ever reach Fable unattended, and if so that the 0.9 budget guard caps it; (c) whether `design` is one of the task classes.
 
 ### 4.4 Compiler and router
 
@@ -441,7 +458,7 @@ Transports are first-party only: `codex exec`, OpenAI's `codex-plugin-cc` (`/cod
 
 **Responsibility.** Let a team learn together without a server, and put results where the host already looks.
 
-- **Aggregation.** Each person's ledger is one append-only file under `model-perf/`, so git merges cleanly. `/optimax:team aggregate` reads every committed ledger and computes per-cell statistics on demand. Nothing new is stored, so there is no second store and no merge conflict.
+- **Aggregation.** Each session writes its own append-only shard under `model-perf/<user>/<yyyy-mm>/`, so two sessions or machines never touch the same file and git merges the union of shards without conflict (section 4.15). The 0.7 layout does not have this property: it keeps one file per user, and two appended tails of that file conflict (`calculator.md:88` says so). `/optimax:team aggregate` folds every committed shard and segment in (`hlc`, `event_id`) order and computes per-cell statistics on demand. Nothing new is stored, so there is no second store.
 - **Decision rules.** `/optimax:team publish --dry-run` renders short rules into `.claude/rules/optimax-*.md` and a marked `AGENTS.md` section. Each carries provenance (generating version, run count, period, contributor count) and an expiry date, because stale shared notes can do more harm than none. Rules change only through pull requests. Content is aggregate with no user identifiers.
 - **Sync.** Ledger sync turns on automatically in on sessions when `.optimax/team.json` is committed, with no model-run step, and the Stop gate holds the session open until the ledger is pushed (sections 4.2 and 4.13).
 - **Privacy.** Only derived facts are shared: task class, model, effort, outcome, cost bucket; never transcripts. The existing publication notice stays, since a synced ledger already publishes user IDs, session IDs, model IDs and scores in git history.
@@ -510,7 +527,7 @@ The compliance rate reported by `/optimax:audit` is the honest product claim. Th
 | **SubagentStop** | Receipt: the observed model from the agent transcript and the final report. Marks the run `awaiting_assessment`. Blocks once (exit 2) if the report lacks the fixed sections. Never blocks over Optimax's own bookkeeping. Parses a reviewer's structured score line and records the assessment. | Same, with the same caveats on input fields. |
 | **PreToolUse root-write gate** (`Edit\|Write\|MultiEdit\|NotebookEdit\|Bash\|mcp__.*(write\|edit\|create\|delete\|move\|patch).*`) | Root versus subagent: the hook input's `agent_id` and `agent_type` (verify), cross-checked against the live set. **Allowed:** subagent writes; root writes to Optimax run and plan files; a deterministic small-edit allowance (proposed at most 1 file and 10 changed lines per phase, measured from the Edit input), logged as a `direct` event; root integration commands `git commit`, `merge` and `push`, with a trailer added through `updatedInput`. **Denied:** larger edits, and Bash matching a mutation list (`>`, `tee`, `sed -i`, `rm`, `mv`, `git apply`, `git checkout --`, package installs). Uses hooks, not permission rules (section 2.4, rule 7). **Strict from 0.8.** | Edits go through `apply_patch` and the shell. Whether PreToolUse fires for `apply_patch` is a key verify item; if not, Codex is audit-only for root writes. |
 | **Self-protection** | Denies root writes, including through Bash, to `model-perf/*.csv`, `~/.optimax/`, `.git/optimax/`, `.claude/settings*.json`, `~/.claude/`, plugin directories, `~/.codex/config.toml` and hook files. The ledger is mutated only through `performance.py`, which validates. A model-run `performance.py off` is refused without a user token. | Same, as shell patterns. |
-| **Stop** | Blocks (exit 2 or `decision:block`) while runs are `awaiting_assessment`, subject to sampling (D9, section 4.6). The assessment must cite a reviewer `run_id` or a gate record; a root-only score is stored as `self` and is ineligible. Also blocks when sync is on and the ledger is ahead of the last-sync marker (a file compare, no git). Loop guard: `stop_hook_active` plus at most 2 blocks per unchanged pending set; then Stop proceeds, `unassessed` events are written and the status shows red. | Stop exists; blocking semantics need verification. |
+| **Stop** | Blocks (exit 2 or `decision:block`) while runs are `awaiting_assessment`, subject to sampling (D9, section 4.6). The assessment must cite a reviewer `run_id` or a gate record; a root-only score is stored as `self` and is ineligible. Also blocks when sync is on and a shard's byte size is ahead of its pushed-offset marker in `.git/optimax/` (a stat, no git call; section 4.15). Loop guard: `stop_hook_active` plus at most 2 blocks per unchanged pending set; then Stop proceeds, `unassessed` events are written and the status shows red. | Stop exists; blocking semantics need verification. |
 | **Plan and advisor gate** | `PreToolUse` on `ExitPlanMode`, and on the first high-tier executor spawn of a phase, denies until an Advisor run or native-advisor yield is recorded. | Spawn gate only, if spawn is hookable. |
 | **PreCompact and PostCompact** | No blocking. State lives in files, and the SessionStart `compact` matcher re-injects pending runs. | `continue:false` is not used. |
 | **PreModelSwitch** | Warn once, never block. The Orchestrator is the user's choice. | Diagnostic only. |
@@ -519,6 +536,10 @@ The compliance rate reported by `/optimax:audit` is the honest product claim. Th
 | **Managed or org** | Managed settings: force-enable the plugin, `allowManagedHooksOnly`, env `OPTIMAX_DEFAULT=on`, and whether users can be prevented from setting `disableAllHooks` (verify). This is the only real can't-skip tier. | `requirements.toml` or managed hooks (verify). |
 | **Status line** | `OPTIMAX on·strict · 3 runs · 1 awaiting review · 0 bypass`. Its visibility is part of the enforcement. Plugins may not be able to set `statusLine`; then the compiler prints a recommendation (verify). | No equivalent; use `systemMessage`. |
 | **Git and CI** | The trailer `Optimax-Session: <id>` is added to root `git commit` through `updatedInput`. An opt-in, consented `/optimax:ci` installs a pre-push hook and a CI script: every commit with the trailer must map to ledger runs with outcomes, otherwise warn or fail. Optimax never installs git hooks unasked. | Same CI check. Codex commits get no trailer unless the shell hook fires. |
+
+#### Hook write path and the ledger
+
+Every hook event that writes a row (`reservation`, `receipt`, `gate`, `direct`, `hook_error`, `unassessed`) appends to the session's own shard under a lock on that shard file alone: read the tail, make one `O_APPEND` write, fsync. It never takes a project-wide lock, never replays the ledger and never rewrites a file, so it is O(1) and fits the 150 ms gate budget. The `event_id` is derived from the hook's stable input, so a double-fired hook writes the same ID and the reader dedupes it. The Stop gate checks the pushed-offset marker described above; the full design is section 4.15.
 
 #### Modes, session level and run state
 
@@ -589,7 +610,7 @@ reserved -> running -> reported -> awaiting_assessment -> assessed
 | Hooks disabled, plugin off, Codex untrusted | No heartbeat while the transcript shows the skill loaded, so `/optimax:audit` reports enforcement `none`. |
 | Model override env (`CLAUDE_CODE_SUBAGENT_MODEL_FORCE`, `availableModels`, fallback) | Read-back mismatch (section 4.4). |
 | Rubber-stamp reviewer | Reviewers are read-only and see the diff plus the acceptance check, not the executor's narrative. Grader and gate agreement below 85% flags the cell (section 4.6). |
-| Cloud ledger lost | The Stop block on unsynced rows, plus the CI trailer check. |
+| Cloud ledger lost | The Stop block on unpushed shard bytes, push rebase-retry (section 4.15), plus the CI trailer check. |
 
 **Audit and the compliance rate.** `/optimax:audit` joins transcripts and the ledger. It counts subagents without rows, root edit calls by class, overrides, `hook_error`, `unassessed` and `unattributed_change`, and prints a compliance rate. That rate is the product's claim and is reported as measured, with no numeric target (D12).
 
@@ -648,6 +669,138 @@ Managed settings are the only true can't-skip tier, because they are admin conse
 
 **Tests.** Drift check between the root manifest and the shim, version single-source, schema validation against `https://agent-plugins.org/schemas/1.0.0/plugin.schema.json`, a hook-load test per host version, and the inverted root-file checks.
 
+### 4.15 Ledger concurrency
+
+**Question answered.** Multiple sessions can write the scoring ledger at once without overwriting each other because each session appends only to its own shard file, `model-perf/<user>/<yyyy-mm>/<session>.csv`, so no two writers ever share a file. Every row carries a hybrid-logical-clock `event_id`, readers merge all shards by that ID, deduplicate repeats and send true conflicts to quarantine, and git merges the shards as a union of files. This replaces the 0.7 design, where every session on a machine contends for one directory lock and every session on different machines contends for one CSV in git.
+
+**Status.** Recommended by the Advisor and adopted by the Orchestrator as D16. It is a design decision made on Advisor advice, not an owner decision (section 12).
+
+#### How v0.7.0 behaves today
+
+- **One CSV per user** at `model-perf/<user>-model-perf.csv` (`performance.py:454-455`).
+- **POSIX lock:** `flock(LOCK_EX)` on the project root directory (`performance.py:458-475`). **Windows lock:** `msvcrt.locking` on `~/.optimax/locks/<sha256(lower(root))[:32]>.lock` (`:478-504`), chosen by the `fcntl` import fallback (`:33-35`). WSL and Windows on one checkout use disjoint lock namespaces and nothing bridges them (inferred from the code).
+- **Global sequence:** `sequence` must equal the row index (`:650`); `_append` sets length plus one (`:745`); reconcile re-sequences (`:1432-1434`). It is a position, not an identity.
+- **Sync** is enabled by a committed `team.json` (`:225-232`, `:375-420`; `calculator.md:46`). In 0.7 hooks never sync (`:21-23`, `calculator.md:48`); the Orchestrator runs `sync` after each assessment and `sync --push` before its final reply.
+- **"Main wins, replay ours"** (`:1490-1600`): take the longest common prefix, replay our suffix through validation, and drop rows that do not replay, counting them in `dropped_rows` (`:1501-1507`; `calculator.md:77-86`).
+- **Sync sequence:** fetch runs outside the lock (`:1834-1842`); reconcile, add and commit run under it (`:1843-1896`); push runs after the lock is released (`:1897-1912`). A rejected push matches `_NO_RETRY` (`:255`, `:360-366`) and returns `push_rejected` with no fetch and retry (`calculator.md:71`).
+- **Git bypasses the lock.** `git pull` and `checkout` never take the flock, and `calculator.md:5` concedes that non-cooperating writers can overwrite. Pull-request conflicts on the file are expected (`calculator.md:88`).
+- **Five-run window** sorts by (timestamp, seq) and keeps the last 5 (`:1060-1064`). Transitions are stored rows, and replay rejects one that "does not follow from the merged window" (`:1595`).
+- **Worktrees:** `calculator.md:46` says a linked worktree follows its own branch, while `:63` says work in one "is not synced to that worktree's branch". The two statements contradict each other.
+
+#### Failure modes, ranked
+
+1. **Same user on two machines or cloud sessions, both pushing.** Every pull request conflicts on the ledger, and the losing session has its non-replayable rows (transitions, mismatched launches) silently reduced to a count. Hooks make this happen in most sessions.
+2. **Stop gate plus `push_rejected` with no retry.** A cloud session loops on the Stop gate until the loop guard releases it, then ends with rows that were never pushed. This is data loss, and enforcement makes it routine under contention.
+3. **Parallel sessions or worktrees on one machine.** They serialize on one directory lock, and each hook write is a full load, replay and atomic rewrite. That is O(N) per hook and breaks the 1 s budget as the ledger grows.
+4. **Double-fired hooks.** With no event identity, a duplicate either fails replay (`duplicate stored run`, `:894`) or is appended twice.
+5. **WSL plus Windows on one checkout.** Lost updates through rename-over.
+6. **`git pull` or `checkout` during a write.** The atomic rename is overwritten, or the checkout clobbers a fresh write.
+7. **Clock skew.** Window order uses wall-clock timestamps from different machines.
+
+#### Why enforcement hooks make this urgent
+
+In 0.7 the ledger is written a few times per task, by the Orchestrator, one session at a time in practice. Section 4.13 changes that: hooks write `reservation`, `receipt`, `gate`, `direct`, `hook_error` and `unassessed` rows on every spawn, every subagent stop and every Stop, from several parallel subagents, and the Stop gate holds a cloud session open until its rows are pushed. That makes concurrent writers the normal case, makes failure modes 1 to 4 frequent, and puts the write on the hot path, where the budgets are 150 ms for gates and 1 s for spawn, Stop and SubagentStop. A design that rewrites the whole file under a project lock cannot meet them. The core of this section is therefore a precondition for hooks writing rows, not an extra.
+
+#### Recommended design: per-session append-only shards
+
+**Layout.** `model-perf/<user>/<yyyy-mm>/<session>.csv`. Each file has exactly one writer session. Shards turn the merge into a union of files, and the HLC gives that union one deterministic order.
+
+**Row identity.** Schema 3 gains these columns before it is frozen in 1.0 (section 6.1):
+
+- `event_id`: a 48-bit HLC in milliseconds, a 16-bit logical counter and an 80-bit hash of (session, natural key).
+- `hlc`: the clock value alone, for sorting.
+- `shard_seq`: contiguous within the shard, to detect truncation and hand edits.
+- `natural_key`: the event type and `run_id` for run events.
+
+The global `sequence` is retired. The last row of a shard is a `seal`, written at Stop after the push. A shard without a seal is live.
+
+**Duplicates and conflicts.** The reader dedupes by `event_id`. Two rows with the same natural key and different content (for example two different scores for one `run_id`) are quarantined: excluded from windows and listed by `/optimax:audit`. They are never silently picked, which matches `calculator.md:268`.
+
+**Write path (hooks).**
+
+1. Take a flock (POSIX) or `msvcrt` lock on the shard file itself, with no project-wide lock, so double-fires and parallel SubagentStops in one session serialize.
+2. Read the shard tail for `shard_seq` and the last HLC.
+3. Make one `O_APPEND` write, then fsync.
+
+This is O(1) and takes a few milliseconds. The `event_id` hashes the hook's stable input (`tool_use_id` or `agent_id` plus event type), so a double fire yields the same ID. Sessions are different files, so WSL and Windows no longer share a lock.
+
+**HLC.** Each writer takes max(wall clock, last HLC + 1) and folds in the largest HLC it has seen in shards it has read. Order inside a session, and causal order across machines through committed shards, is preserved. Skew reorders only genuinely concurrent events, and the order stays deterministic, so every clone converges.
+
+**Sync path.**
+
+1. Stage only this session's own shard paths.
+2. Commit and push to the thread branch.
+3. On a non-fast-forward rejection: fetch, rebase onto `origin/<branch>` (it cannot conflict, because the files are new or append-only with a single writer) and push again, up to 3 times with jitter.
+4. Never retry a hook-declined push or a 4xx response.
+5. Never hold a lock across the network.
+
+The Stop gate compares each shard's byte size with a pushed-offset marker in `.git/optimax/`, which is a stat with no git call. Reconcile is deleted for shards and kept only for the legacy file during migration.
+
+**Read path.**
+
+- Fold the union of segments and shards in (`hlc`, `event_id`) order, deduping by `event_id`.
+- **Rung moves are derived at fold time**, not read from stored transitions. A reservation stores the rung actually used, which is a fact. An assessment whose run's rung differs from the derived current rung at that point in the order becomes `off_rung`: excluded from the window, kept in history and counted in `excluded_count`. This replaces today's `mismatched_launch` drop with an exclusion.
+- **The five-run rule is unchanged (D9):** up at average 4.5 or lower, down after five 5s, floors never crossed, cost never moves a rung.
+- A late shard can shift a derived move. That is the price of convergence, and `/optimax:explain` shows the shift.
+- **Projection cache:** `~/.optimax/cache/<root-digest>/<host>/projection.json`, keyed by a manifest of (path, size, inode, mtime). Spawn, Stop and SubagentStop fold only the new tail bytes, and gates read the JSON alone. A full rebuild happens only when the cache is missing.
+
+**Compaction.** `/optimax:compact` runs from a maintainer pull request or on the default branch, never from a hook.
+
+- It takes sealed shards older than 30 days and writes `model-perf/<user>/segments/<yyyy-mm>-<hash-of-input-set>.csv`, sorted and deduped, and deletes those shards in the same commit.
+- It is deterministic, so two concurrent compactions of the same set produce byte-identical files, and git sees "deleted on main, unchanged on branch" as a clean delete.
+- A late shard for an already compacted month stays loose, and dedupe covers any overlap.
+- Unsealed shards are never compacted.
+- Read-cost target: about 12 segments per user per year plus live shards.
+
+**Migration.**
+
+- On the first 0.8 mutation, the legacy CSV is frozen in place as `genesis`. Its rows get `event_id = hash(user, legacy sequence)` and HLCs from their timestamps. Its stored transitions stay authoritative up to the genesis tip, and derived rungs start from there.
+- `team.json` `min_version` (section 4.2) makes 0.7 controllers refuse to write.
+- Legacy-tail rows that arrive from unmigrated branches are imported once, by the existing reconcile, into a `legacy-tail` shard.
+- No historical row is edited.
+
+**Server path (D3, built later).** The server is an append-only event store keyed by `event_id`. Clients `PUT` the unsent tail of each shard (idempotent) and pull the others. Ordering stays HLC, so git clones and server clients compute identical windows. The server adds instant cross-device visibility, server-side compaction and signed projection snapshots. It changes neither the data model nor the shard format, which is why the format must be fixed now.
+
+#### Options considered and rejected
+
+- **Hold the lock across push:** puts network latency inside every hook's critical section and does nothing across machines.
+- **Custom git merge driver:** needs `.git/config` on every clone and is not honoured by server-side pull request merges.
+- **`merge=union`:** interleaves lines and duplicates sequence numbers, so the strict validator fails closed.
+- **Push retry with rebase-replay alone:** keeps the O(N) rewrite and the row dropping.
+
+#### Tests and latency budgets
+
+Tests, in `test_ledger_v2.py`, `test_ledger_sync.py` and `test_learner.py`:
+
+- Fold determinism under any permutation of shards (property test).
+- Double-fire dedupe, and quarantine of conflicting natural keys.
+- HLC under plus or minus 10 minutes of injected clock skew.
+- Off-rung exclusion goldens.
+- Incremental fold equals full fold.
+- Deterministic compaction, with concurrent compaction merging clean.
+- Push rejection, then rebase and retry, against a local bare remote with two clones.
+- WSL and Windows dual writer, run as two sessions.
+- Migration round trip and legacy-tail import.
+- Hand-edit and truncation detection through `shard_seq`.
+
+Latency CI budgets: append at most 20 ms; gate at most 150 ms; cold rebuild of 100k rows in 2 s or less; fold of 100k rows at most 1 s; warm incremental fold at most 50 ms. They join section 9.6.
+
+#### Releases
+
+- **0.8:** shard writer, HLC IDs, idempotency, fold and projection cache, push rebase-retry, Stop marker, and migration with `min_version`. Reconcile stays for the legacy file only. The core is in 0.8 because it is a precondition for hooks writing rows.
+- **0.9:** off-rung derivation in learner conformance, `/optimax:compact`, quarantine in `/optimax:audit`, and `/optimax:team aggregate` over shards.
+- **0.10 and 1.0:** schema frozen including `event_id` and `hlc`; a server protocol spec published but not built; a fixture conformance suite shared by git and server clients.
+
+#### Open verify items
+
+- Whether GitHub's server-side merge honours `merge=union` (relevant only if someone proposes it as a stopgap).
+- Whether hook inputs carry a stable `tool_use_id` or `agent_id` on both hosts, so idempotency keys can be built (section 11.1).
+- Whether flock and `O_APPEND` behave correctly on WSL drvfs (`/mnt/c`) and on network filesystems.
+- Real rows per session under the section 4.13 hooks, to size compaction.
+- Whether the cloud host lets a thread branch be fetched and rebased (credentials and the proxy).
+- Whether session IDs are unique across resume and fork, since shards are keyed on session.
+- Fable 5.2 pricing against the live page, and the `advisorModel` pairing rules for a Fable Orchestrator (D5); see the pinned-runs subsection in section 4.3.
+
 ## 5. Key flows
 
 ### 5.1 First run
@@ -696,8 +849,8 @@ Parallel writes follow the same flow only after the ownership proof, in worktree
 ### 5.5 Team sync
 
 1. A repository commits `.optimax/team.json` with `{"schema":1,"sync":"on"}`, plus the minimum-version field once schema 3 lands. Sync then turns on automatically for every on session, with no extra step.
-2. Sessions commit their ledger on the thread branch and push, with the existing reconcile. The Stop gate holds a session open until the ledger is pushed.
-3. `/optimax:team aggregate` computes pooled statistics, which feed reports and the explain view but never move a rung.
+2. Each session commits only its own shards on the thread branch and pushes. A rejected push is fetched, rebased and retried up to 3 times with jitter, and never while holding a lock. The Stop gate holds the session open until every shard's pushed-offset marker has caught up (section 4.15).
+3. `/optimax:team aggregate` folds all shards and segments and computes pooled statistics, which feed reports and the explain view but never move a rung.
 4. A maintainer reviews `/optimax:team publish --dry-run` output and merges it by pull request. Rules expire unless regenerated.
 
 ## 6. Data model
@@ -706,7 +859,13 @@ Parallel writes follow the same flow only after the ownership proof, in worktree
 
 | Column | New | Applies to | Notes |
 |---|---|---|---|
-| `schema_version`, `sequence`, `timestamp`, `event_type`, `user_id` | no | all | Unchanged; version is 3 |
+| `schema_version`, `timestamp`, `event_type`, `user_id` | no | all | Unchanged; version is 3 |
+| `sequence` | retired | all | The global row index is replaced by `event_id` and `shard_seq`; legacy rows keep theirs in the genesis segment |
+| `event_id` | yes | all | HLC (48-bit milliseconds, 16-bit counter) plus an 80-bit hash of (session, natural key); the dedupe key (section 4.15) |
+| `hlc` | yes | all | The clock value alone; fold order is (`hlc`, `event_id`) |
+| `shard_seq` | yes | all | Contiguous within a shard; detects truncation and hand edits |
+| `natural_key` | yes | run events | Event type plus `run_id`; two rows with one key and different content are quarantined |
+| `pinned` | yes | run events | Set for runs in a pinned cell (pending owner decision, section 4.3) |
 | `platform` | no | all | The host: `claude` or `codex` |
 | `role` | no | track events | Now the generated role, plus the existing Advisor role |
 | `tier`, `run_id`, `epoch` | no | run events | Unchanged |
@@ -737,7 +896,7 @@ Fields in `data` for the new events:
 | `run_id`, `reason` | `unassessed` | A finished run that left Stop without an assessment (loop guard, session end) |
 | `assessor` | assessment events | `reviewer`, `gate` or `self`; `self` is ineligible for learning |
 
-The new event types are `reservation` (`auto` or `orphan`), `receipt`, `direct`, `override`, `bypass`, `hook_error` and `unassessed`. `data` holds no prompt text, paths, branch names, command text or free text. The 0 to 5 `score` stays in assessment events.
+The new event types are `reservation` (`auto` or `orphan`), `receipt`, `direct`, `override`, `bypass`, `hook_error`, `unassessed` and `seal` (the last row of a finished shard). `off_rung` is not stored: it is the state the fold gives an assessment whose run used a rung other than the derived one. `data` holds no prompt text, paths, branch names, command text or free text. The 0 to 5 `score` stays in assessment events.
 
 ### 6.2 Cell key
 
@@ -748,6 +907,7 @@ The new event types are `reservation` (`auto` or `orphan`), `receipt`, `direct`,
 | Task class | `task_class` | Closed set |
 | Tier | `tier` | The floor |
 | Rung | Learner position on the host's Executor ladder | Exact model and effort recorded per run |
+| Pinned | `pinned` | Pending owner decision (section 4.3): a pinned run is keyed by exact model and effort and never moves a ladder |
 | Epoch | `epoch` | Fresh on rung change, exact-model change, capability fallback, policy lineage change or unrecoverable attribution |
 
 ### 6.3 Contract file format
@@ -878,7 +1038,7 @@ Every supported Claude Code and Codex version has a fixture directory (proposed 
 |---|---|
 | `test_meter_claude.py`, `test_meter_codex.py` | Adapters, pinning, refusal, fork de-duplication |
 | `test_qwc.py` | Prices, cache rates, long-context rule, speed multipliers, calibration |
-| `test_ledger_v2.py` | Schema upgrade, new events, idempotence, mixed-schema sync |
+| `test_ledger_v2.py` | Schema upgrade, new events, idempotence, mixed-schema sync; shard layout, HLC and skew, dedupe and quarantine, fold determinism under shard permutation, incremental equals full fold, deterministic compaction, migration and legacy-tail import (section 4.15) |
 | `test_learner.py` | Golden sequences and properties for the five-run rule and floors; cost fields and pooled priors never move a rung |
 | `test_compile.py` | Golden files, dry run, apply, revert, edited-file protection, TOML round trip |
 | `test_brief.py`, `test_gates.py` | Brief rendering, acceptance matrix, sampling, agreement |
@@ -930,6 +1090,8 @@ Hosts and tool authors summarize their own savings. Optimax's claim is only what
 | SessionStart output | Characters and tokens | to be measured | under the Codex cap |
 | Hot-path hook latency (root-write gate, `PreToolUse`) | p95 wall-clock | to be measured | under 150 ms |
 | Spawn, Stop and SubagentStop latency | p95 wall-clock | to be measured | under 1 s |
+| Ledger append (shard lock, tail read, `O_APPEND`, fsync) | p95 wall-clock | not applicable | at most 20 ms |
+| Ledger fold | Wall-clock at 100k rows | not applicable | cold rebuild at most 2 s; fold at most 1 s; warm incremental fold at most 50 ms |
 | Hook latency, all other hooks | Wall-clock | to be measured | ceiling from baseline |
 | Injected text | Characters | to be measured | SessionStart state block at most about 1,500; deny reason under 300; `systemMessage` one line |
 | Brief template | Words | none | fixed ceiling |
@@ -944,10 +1106,10 @@ Strict gates are only acceptable if they almost never block legitimate work. The
 | Release | Theme | Components | Exit criteria |
 |---|---|---|---|
 | Prerequisite | v0.7.0 baseline | Stack reduced to Graphify, LeanCTX, agentmemory; RTK and Context Mode removed | Three OSI tools; stack tests green |
-| 0.8 "Routing you can't skip" | Learned routing that cannot be skipped, with the meter alongside | Per-role compiled routing (`compile` dry run, apply, revert), delegation brief, model read-back, advisor yield and read-only audit, meter (both hosts) with QWC estimate and status-line segment, ledger v2 fields and accepted-outcome definition. **Enforcement (D13), Claude Code:** spawn router, SubagentStart and SubagentStop receipts, Stop gate, user-only off, self-protection, root-write gate strict by default (allowance of at most 1 file and 10 lines per phase, logged; `/optimax:direct`), status line, commit trailer, `/optimax:audit` with the compliance rate. **Codex:** partial/audit with the parity table. **Packaging (D14):** Agent Plugins 1.0 root `plugin.json`, generated Claude Code shim with drift check, vendor namespaces for hooks and agents, `.codex-plugin` for older Codex. **Dogfooding lessons:** one-step `on` with user and ledger inference in cloud sessions, automatic sync, `SKILL.md` cut to about 1,000 words. Slimmer policy docs with word budget, overhead CI, own-workload A/B, submission to both official marketplaces | Routing compiles and reverts on both hosts; read-back confirmed in fixtures; meter shows numbers on both hosts; overhead tests green; the false-block corpus shows near-zero false blocks (section 9.7); hook latency under budget; the hook-input verification items that the gates depend on are confirmed (section 11.1); manifest drift check green and Codex hook loading under the new manifest tested |
-| 0.9 "Learn and plan" | Routing that proves itself, parallelism with limits | Learner conformance suite on ledger v2 data, test gate wired to the ledger, plan card (verdict, width, ownership check) and contract file (read-heavy first), advisory budget guard (hard stop in the spawn hook), public benchmark v1, and the enforcement extras: opt-in `/optimax:ci` trailer check, the optional strict `optimax-orchestrator` profile and the team `TaskCompleted` gate (proposed placement) | Conformance green; mismatches counted; plan card tests green; first benchmark run done |
-| 0.10 "Team and cross-host" | Shared learning, two plans | Git aggregation and pooled priors (reporting only), team rules in native files, headroom view with opt-in dispatch, community-priors export schema (opt-in, off), learned width per task type | Deterministic aggregation; rules carry provenance and expiry; no dispatch without a recorded yes |
-| 1.0 | Evidence | Benchmark and A/B results reported as measured, schema 3 frozen, support matrix pinned | Results published; tests green on the pinned matrix |
+| 0.8 "Routing you can't skip" | Learned routing that cannot be skipped, with the meter alongside | Per-role compiled routing (`compile` dry run, apply, revert), delegation brief, model read-back, advisor yield and read-only audit, meter (both hosts) with QWC estimate and status-line segment, ledger v2 fields and accepted-outcome definition. **Enforcement (D13), Claude Code:** spawn router, SubagentStart and SubagentStop receipts, Stop gate, user-only off, self-protection, root-write gate strict by default (allowance of at most 1 file and 10 lines per phase, logged; `/optimax:direct`), status line, commit trailer, `/optimax:audit` with the compliance rate. **Codex:** partial/audit with the parity table. **Packaging (D14):** Agent Plugins 1.0 root `plugin.json`, generated Claude Code shim with drift check, vendor namespaces for hooks and agents, `.codex-plugin` for older Codex. **Ledger concurrency (section 4.15):** per-session shards, HLC `event_id`, idempotent hook writes, fold with projection cache, push rebase-retry, Stop pushed-offset marker, and migration gated by `min_version`; it is a precondition for hooks writing rows. **Dogfooding lessons:** one-step `on` with user and ledger inference in cloud sessions, automatic sync, `SKILL.md` cut to about 1,000 words. Slimmer policy docs with word budget, overhead CI, own-workload A/B, submission to both official marketplaces | Routing compiles and reverts on both hosts; read-back confirmed in fixtures; meter shows numbers on both hosts; overhead tests green; the false-block corpus shows near-zero false blocks (section 9.7); hook latency under budget; the hook-input verification items that the gates depend on are confirmed (section 11.1); the ledger concurrency tests and latency budgets pass (section 4.15); manifest drift check green and Codex hook loading under the new manifest tested |
+| 0.9 "Learn and plan" | Routing that proves itself, parallelism with limits | Learner conformance suite on ledger v2 data, test gate wired to the ledger, plan card (verdict, width, ownership check) and contract file (read-heavy first), advisory budget guard (hard stop in the spawn hook), public benchmark v1, off-rung derivation in learner conformance, `/optimax:compact`, quarantine in `/optimax:audit` and `/optimax:team aggregate` over shards (section 4.15), and the enforcement extras: opt-in `/optimax:ci` trailer check, the optional strict `optimax-orchestrator` profile and the team `TaskCompleted` gate (proposed placement) | Conformance green; mismatches counted; plan card tests green; first benchmark run done |
+| 0.10 "Team and cross-host" | Shared learning, two plans | Git aggregation and pooled priors (reporting only), team rules in native files, headroom view with opt-in dispatch, community-priors export schema (opt-in, off), learned width per task type | Deterministic aggregation over shards; rules carry provenance and expiry; no dispatch without a recorded yes |
+| 1.0 | Evidence | Benchmark and A/B results reported as measured, schema 3 frozen including `event_id` and `hlc`, shard server protocol spec published (not built) with a shared fixture conformance suite, support matrix pinned | Results published; tests green on the pinned matrix |
 
 **Placement of enforcement.** Enforcement is part of the 0.8 headline. It fits D10 because the spawn hook is the router: "routing you can't skip" is still routing first, and the meter still supports and proves it. If 0.8 scope has to give, move the own-workload A/B and the marketplace submission, not enforcement. The Codex gap is stated in the release notes and the parity table (section 4.13).
 
@@ -977,6 +1139,8 @@ Design questions:
 16. **Orphan-run noise floor.** How many `orphan` reservations from workflows, `/batch` and forks are normal, and how the audit avoids alarming on them.
 17. **Codex hooks under the root manifest.** Whether Codex loads hooks declared in vendor namespaces or `extensions` (section 4.14).
 18. **Release placement of extras.** `/optimax:ci`, the strict `optimax-orchestrator` profile and team gates are placed in 0.9 here; the source design did not fix their release.
+19. **Pinned track and Fable 5.2.** The owner's choice among the pinned track, a Fable top rung and a design ladder (section 4.3, pending).
+20. **Ledger concurrency details.** The open verify items in section 4.15: GitHub's `merge=union` behaviour, stable hook IDs for idempotency, flock and `O_APPEND` on WSL drvfs and network filesystems, rows per session for compaction sizing, and session ID uniqueness across resume and fork.
 
 Verification items from the research (check against primary pages before building):
 
@@ -1041,10 +1205,11 @@ The research read vendor pages through a summarizing fetch and treats negative f
 - **Orphan-run noise.** Workflows, `/batch` and forks create orphan reservations that can swamp the audit.
 - **Trust re-prompts on every Codex update.** A changed hook hash needs re-trust; per-host hook files limit the blast radius.
 - **Root-manifest hook loss on Codex.** Section 4.14.
+- **Ledger concurrency.** A late shard can shift a derived rung move (shown by `/optimax:explain`); a migrated repository locks out 0.7 controllers by design; flock and `O_APPEND` are unverified on WSL drvfs and network filesystems; hook ID stability decides whether idempotency works (section 4.15).
 
 ## 12. Decision references
 
-D1 to D12 were confirmed by the owner on 2026-12-02. D13 and D14 were typed by the owner the same day.
+D1 to D12 were confirmed by the owner on 2026-12-02. D13 and D14 were typed by the owner the same day. D15 was decided by the owner on a decision card the same day. D16 was made by the Orchestrator on Advisor advice and has not been put to the owner.
 
 | ID | Chosen option | Status | Rationale | Components affected |
 |---|---|---|---|---|
@@ -1062,3 +1227,5 @@ D1 to D12 were confirmed by the owner on 2026-12-02. D13 and D14 were typed by t
 | D12 | Neither a public success bar nor a public yield pledge; avoiding redundancy with the hosts, regular redundancy-map review and evidence-based tool curation are internal design principles; success is tracked and reported without a numeric target | Decided 2026-12-02 | Keeps the measures and principles without a public pledge | Benchmark, Context stack manager, Release plan, Meter |
 | D13 | Enforcement: agents cannot skip Optimax instructions, using every mechanism available. Hooks automate bookkeeping (activation, reservation, rung, receipts, checkpoints) and block only at a few choke points (spawn without role and tier, large root edits, high-tier spawn without Advisor, Stop with unassessed runs or unpushed rows, writes to control files, model-run off). Root-write gate strict from 0.8 (at most 1 file and 10 lines allowed and logged; user `/optimax:direct`), gated on a near-zero false-block corpus. Codex ships partial/audit with a parity table. Only the managed tier is truly can't-skip. Headline of 0.8, "routing you can't skip" | Decided 2026-12-02 (typed by the owner) | Compliance is free and skipping is never silent; the compliance rate is the honest claim | Enforcement (new), Router, Learner eligibility, Ledger v2, Stop and guards, Release plan, Tests |
 | D14 | Manifest: Agent Plugins 1.0 root `plugin.json` is canonical; portable skills are the core; host hooks and agents live in vendor namespaces and `extensions`; generated Claude Code shim with CI drift check, dropped when Claude Code adopts the standard; `.codex-plugin` only for Codex older than 0.147; `alo-labs/agent-plugins` marketplace unchanged; ships in 0.8 | Decided 2026-12-02 (typed by the owner) | Use the cross-agent standard; hooks are not portable in 1.0, so enforcement stays per host | Manifest and packaging (new), Release plan, Host matrix, Tests |
+| D15 | Root-write gate default: Strict from 0.8. Large edits by the main agent are blocked; edits of at most 1 file and 10 lines per phase are allowed and logged, and a user-typed `/optimax:direct` gets through. 0.8 is not released until the false-block corpus of real sessions shows near-zero false blocks. | Decided 2026-12-02 (owner, on a decision card) | The owner asked for every enforcement mechanism; testing against the false-block corpus before release limits user friction. | Enforcement, Release plan, Tests |
+| D16 | Ledger concurrency: per-session shards. Append-only shards under `model-perf/<user>/<yyyy-mm>/<session>.csv`, HLC `event_id`, `shard_seq` and a seal row, dedupe by `event_id`, conflicting natural keys quarantined; per-shard lock with `O_APPEND` and fsync; sync stages only own shards and retries a rejected push up to 3 times after fetch and rebase; fold-time rung derivation with the five-run rule unchanged (D9); legacy CSV frozen as genesis, gated by `min_version`; core in 0.8 | **Made by the Orchestrator on Advisor advice, not decided by the owner.** The owner can overturn it | Concurrent writers are the normal case once hooks write rows (D13), and the 0.7 single-file design loses data under contention | Ledger v2, Learner, Team, Enforcement, Release plan, Tests |
