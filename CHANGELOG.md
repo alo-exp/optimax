@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.7.3
+
+Optimax now owns its context-stack manifest. It has its own schema and path, its own record of the three active tools, and an automatic, read-only migration from the 0.5 to 0.7.2 manifest. Optimax no longer checks whether another plugin is installed before it wires or retires tools.
+
+Why. The context-stack manifest was shared with another product. Optimax could not change its file without affecting that product, and it had to detect that product's plugin to decide who owned the host wiring. Optimax now keeps its own manifest and reads the old one only as a migration input.
+
+Migrating from 0.7.2 or earlier (steps, in order):
+
+1. Update to 0.7.3. Nothing else is required. The next `install`, `update`, `wire`, `retire` or `stack.py migrate` writes the new manifest to `$OPTIMAX_STACK_HOME/manifest.json` (default `~/.optimax/stack/manifest.json`).
+2. Optional: run `stack.py migrate --dry-run` to see the result, then `stack.py migrate`. It is idempotent and reports `changed`.
+3. `status`, `plan`, `verify` and any `--dry-run` write nothing. Until migration they report `manifest.source` as `legacy` and `migration_pending: true`.
+4. If you set `FIVE_TOOL_STACK_HOME` to move the manifest, set `OPTIMAX_STACK_HOME` instead. If you set a per-tool command override, rename it from `FIVE_TOOL_<TOOL>_COMMAND` to `OPTIMAX_<TOOL>_COMMAND`. The old name is still read until 1.0.
+5. Run `stack.py verify`. Expect exit 0 once the stack is clean.
+
+Changes.
+
+- Manifest: schema `optimax-context-stack/v1`, at `$OPTIMAX_STACK_HOME/manifest.json` on every OS. It holds `tools` for the three active tools (Graphify, agentmemory and LeanCTX), the `hosts` block, a `coordination` block, an optional `retired` object with informational entries for RTK and Context Mode, and an optional `migration` record.
+- Automatic migration: when the new manifest is absent, the 0.5 to 0.7.2 manifest (`five-tool-stack/v1`) is read and its three active tool entries are carried over. The old file is never changed or deleted. Other software that reads the old file will see it frozen at its last state.
+- New `stack.py migrate [--dry-run]`.
+- Plugin-ownership detection is removed. `wire` and `retire` no longer refuse because another plugin is installed. `status` has no ownership field. `verify` no longer downgrades retired-wiring to a warning for that reason. The SessionStart reminder no longer goes silent for that reason.
+- `--force` is accepted but does nothing. It will be removed in a later release.
+- agentmemory `.env` managed block: the marker is now `# === optimax context-stack managed block ===`. An old `optimax five-tool` block is renamed in place. Any other tool's managed block that sets the same keys is left untouched, and those keys are reported as differing instead of being overwritten.
+- Per-tool command override renamed to `OPTIMAX_<TOOL>_COMMAND`. The old `FIVE_TOOL_<TOOL>_COMMAND` is still read until 1.0.
+- SessionStart reminder reads the new manifest and falls back to the old one until migration.
+- `docs/review-ladder-comparison.md` is removed.
+
+### Breaking changes
+
+- The manifest moved. Its path is now `$OPTIMAX_STACK_HOME/manifest.json` and its schema is `optimax-context-stack/v1`. Optimax no longer writes `five-tool-stack/v1`, and no longer writes to `$FIVE_TOOL_STACK_HOME` or the XDG and LOCALAPPDATA locations.
+- The ownership field is removed from `status` output. Scripts that read it must stop.
+- `--force` is inert. Commands that relied on it to act while another plugin owned the wiring now act without it, and it has no other effect.
+
 ## 0.7.2
 
 Live acceptance on Claude Code and Codex of 0.7.0 and 0.7.1 found five gaps. This release fixes them in two pull requests: the receipt finder and trusted-ids guidance (#32), and upgrade hygiene with an opt-in for `ctx_execute` (the second pull request). The routing policy stays `optimal-ultra-ladder-v5`, the ledger format and CSV schema are unchanged, and both plugin manifests are 0.7.2.

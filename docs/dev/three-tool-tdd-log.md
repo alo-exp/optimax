@@ -1,5 +1,7 @@
 # Three-tool stack (0.7.0): TDD log
 
+Note (0.7.3): plugin-ownership detection described below was removed; see CHANGELOG.
+
 Test runner: `python3 -B -m unittest discover -s tests` (the project's documented command; 883 tests, 5 skipped, 162 s
 on the 0.6.1 baseline before any change). Focused runs below use `python3 -B -m unittest <module or dotted test>`.
 Each slice: tests written or updated first and run red for a behavioral reason, then the smallest implementation, then
@@ -51,9 +53,8 @@ Claude cache-heal hook; Context Mode MCP registrations under the canonical key, 
 `server.mjs` entry in `~/.claude.json`, `settings.json` and Codex `config.toml`; an enabled Context Mode plugin only under the
 existing `disable_cm_plugin` opt-in), takes a diff plan, backs every touched file up under `~/.optimax/stack/backups/`, forgets
 the recorded projections in `receipts.json`, revokes install and wire consent for the retired tools, keeps binaries and data
-(reporting how to remove them), refuses under Silver Bullet ownership without `--force`, and is idempotent. `verify` gains a
-`retired-wiring` check: FAIL while Optimax-style wiring remains, WARN when Silver Bullet owns the wiring or the registration is
-project-scoped.
+(reporting how to remove them), and is idempotent. `verify` gains a
+`retired-wiring` check: FAIL while Optimax-style wiring remains, WARN when the registration is project-scoped.
 
 - Fixtures are sanitized copies of real shapes: the real `~/.claude/settings.json` hook layout (RTK group first in `PreToolUse`,
   agentmemory and lean-ctx siblings), the six Codex `node .../context-mode/hook.mjs --agent codex` hooks (with `timeout` and a
@@ -107,12 +108,11 @@ opt-in that makes `wire`/`repair` plan and run `lean-ctx telemetry off`; plans d
 
 Behavior: the reminder routes graph to Graphify, memory to agentmemory, reads/AST/sandbox/search/web fetch (`ctx_url_read`) to
 LeanCTX and shell to the plain host shell with no compressor; the consent check counts only Graphify, agentmemory and LeanCTX
-(`_STACK_ACTIVE`); a `silver-bullet@` plugin enabled in Claude `settings.json` or Codex `config.toml` silences the stack line only;
-`_stack_manifest_ok` still requires the five-entry manifest (checked by the existing validator-agreement test); the hook stays
+(`_STACK_ACTIVE`); `_stack_manifest_ok` still requires the five-entry manifest (checked by the existing validator-agreement test); the hook stays
 read-only (no subprocess, network or writes).
 
 - Red: `python3 -B -m unittest tests.test_activation.StackReminderTests` -> `FAILED (failures=10)` (old text still names RTK and
-  Context Mode; retired-tool consent still counted; no Silver Bullet suppression).
+  Context Mode; retired-tool consent still counted).
 - Green: same command -> `Ran 21 tests ... OK`; `tests.test_activation` -> `Ran 139 tests ... OK`.
 
 ## Slice 7: version, changelog and docs

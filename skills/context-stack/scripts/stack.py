@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Optimax context stack CLI: status, plan, install, update, wire, verify, doctor, repair, retire.
+"""Optimax context stack CLI: status, plan, install, update, wire, verify, doctor, repair, retire, migrate.
 
-Three tools are active (Graphify, agentmemory, LeanCTX). RTK and Context Mode are retired since 0.7.0: they stay in
-the shared five-tool manifest, but ``retire`` unwires them and no other command installs, wires or verifies them.
+Three tools are active (Graphify, agentmemory, LeanCTX). RTK and Context Mode are retired since 0.7.0: a legacy
+manifest's entries for them are kept under ``retired``, ``retire`` unwires them and no other command installs, wires
+or verifies them. ``migrate`` writes the Optimax-owned context-stack manifest from a manifest left by Optimax 0.5 to
+0.7.2 (never modifying the old file); read-only commands report ``manifest.source`` and ``migration_pending``.
 
 Composes the stack_* modules (manifest runtime, host planners, probes, installer). Pure standard library,
 Python >= 3.9. Nothing is installed, wired or started without recorded consent: mutating commands show the
@@ -10,7 +12,7 @@ plan first and then need ``--yes`` (or an interactive yes on a TTY). Without a T
 print the plan and exit 2. Exit codes: 0 success, 1 the action (or verification) failed, 2 refused or bad usage.
 
     python3 stack.py [--home H] [--platform claude|codex|both] <command> [--tools LIST|all] [--yes]
-        [--dry-run] [--opt-in a,b] [--force] [--adopt] [--json]
+        [--dry-run] [--opt-in a,b] [--adopt] [--json]
 """
 from __future__ import annotations
 
@@ -34,10 +36,11 @@ import stack_probe  # noqa: E402
 import stack_runtime as rt  # noqa: E402
 import stack_toml  # noqa: E402
 
-VERSION = "0.7.2"
+VERSION = "0.7.3"
 EXIT_OK, EXIT_FAIL, EXIT_REFUSED = 0, 1, 2
-COMMANDS = ("status", "plan", "install", "update", "wire", "verify", "doctor", "repair", "retire")
+COMMANDS = ("status", "plan", "install", "update", "wire", "verify", "doctor", "repair", "retire", "migrate")
 RETIRE_TOOLS_ARG = "rtk,context_mode"
+ALL_TOOLS = tuple(rt.ACTIVE_TOOLS) + tuple(rt.RETIRED_TOOLS)  # every tool a command may name (retired ones are refused)
 COMMANDS_ON_ACTIVE_TOOLS = ("plan", "install", "update", "wire", "verify", "doctor", "repair")
 MCP_TOOLS = rt.MCP_TOOLS
 GATES = ("disable_cm_plugin", "remove_conflicting_hooks", "repair_tool_config", "service", "project_files")
@@ -109,16 +112,16 @@ def split_csv(values):
 
 
 def parse_tools(value, command=None):
-    """``all`` is the three active tools (the two retired ones for ``retire``); every manifest tool may be named."""
+    """``all`` is the three active tools (the two retired ones for ``retire``); any known tool may be named."""
     if value is None:
         return None
     names = split_csv([value])
     if not names or "all" in names:
         return list(rt.RETIRED_TOOLS if command == "retire" else rt.ACTIVE_TOOLS)
     for name in names:
-        if name not in rt.MANIFEST_TOOLS:
-            raise UsageError("unknown tool %r (expected one of %s or 'all')" % (name, ", ".join(rt.MANIFEST_TOOLS)))
-    return [t for t in rt.MANIFEST_TOOLS if t in names]
+        if name not in ALL_TOOLS:
+            raise UsageError("unknown tool %r (expected one of %s or 'all')" % (name, ", ".join(ALL_TOOLS)))
+    return [t for t in ALL_TOOLS if t in names]
 
 
 def parse_opt_ins(values):
@@ -147,6 +150,7 @@ def rebase_env(env, home):
     """Return a copy of env whose state/config overrides never point outside --home."""
     out = dict(env)
     out["HOME"] = str(home)
+    # FIVE_TOOL_STACK_HOME and the XDG variables only locate the legacy manifest (Optimax 0.5 to 0.7.2; remove in 1.0)
     for name in ("XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "FIVE_TOOL_STACK_HOME", "OPTIMAX_STACK_HOME"):
         value = out.get(name)
         if value:
@@ -213,13 +217,12 @@ class Controller:
     def manifest_env(self):
         """env for planning the shared manifest: discovered executables become command overrides."""
         env = dict(self.env)
-        for tool in rt.TOOLS:
-            key = "FIVE_TOOL_%s_COMMAND" % tool.upper()
-            if env.get(key):
+        for tool in rt.ACTIVE_TOOLS:
+            if rt.command_override(tool, env):  # OPTIMAX_<TOOL>_COMMAND, or its legacy name
                 continue
             found = self.exe_path(tool)
             if found:
-                env[key] = found
+                env[rt.command_override_name(tool)] = found
         return env
 
     def exe_path(self, tool):
@@ -234,8 +237,7 @@ class Controller:
     def cli_path(self, tool, manifest=None):
         """The tool's own CLI (used for versions and installed-ness)."""
         if manifest and tool != "graphify":
-            command = ((manifest.get("tools") or {}).get(tool) or {}).get("command")
-            found = resolve_cmd(command, self.env)
+            found = resolve_cmd(recorded_entry(manifest, tool).get("command"), self.env)
             if found:
                 return found
         if tool == "graphify":
@@ -244,6 +246,13 @@ class Controller:
 
     def manifest_file(self):
         return rt.manifest_path(self.env, self.home)
+
+    def manifest(self):
+        """The manifest to read: the current one, else a legacy one (read-only); ``{}`` when neither exists."""
+        return rt.load_with_source(self.env, self.home)[0]
+
+    def manifest_source(self):
+        return rt.load_with_source(self.env, self.home)[1]
 
     def refuse_retired(self):
         """RTK and Context Mode are retired: only `retire` (and read-only `status`) may name them."""
@@ -305,7 +314,7 @@ class View:
     def needed(self):
         """What a --yes would record that the store does not yet hold."""
         out = []
-        for tool in sorted(self.p_tools, key=rt.TOOLS.index):
+        for tool in sorted(self.p_tools, key=ALL_TOOLS.index):
             for cap in sorted(self.p_tools[tool]):
                 if not si.granted(tool, cap, self.c.home, self.c.env):
                     out.append("consent: %s %s" % (tool, cap))
@@ -333,6 +342,17 @@ def record_consent(c, view, source):
 
 
 # =========================================================================== MCP probing
+
+def recorded_entry(payload, tool):
+    """A tool's recorded entry: ``tools`` first, then ``retired`` (a migrated or legacy manifest keeps Context Mode
+    and RTK there); ``{}`` when the manifest knows nothing about it."""
+    for key in ("tools", "retired"):
+        group = (payload or {}).get(key)
+        entry = group.get(tool) if isinstance(group, dict) else None
+        if isinstance(entry, dict):
+            return entry
+    return {}
+
 
 def major_of(version):
     match = re.match(r"\s*v?(\d+)", str(version or ""))
@@ -502,7 +522,7 @@ def leanctx_telemetry(c, command):
 # =========================================================================== install / update
 
 def install_entries(c, view, action):
-    manifest = rt.load(c.env, c.home)
+    manifest = c.manifest()
     entries = []
     for tool in c.tools:
         installed = c.cli_path(tool, manifest)
@@ -723,7 +743,6 @@ class Wire:
 
     def __init__(self):
         self.blocked = None
-        self.evidence = []
         self.wire_tools = []
         self.skipped = {}
         self.env2 = {}
@@ -782,7 +801,7 @@ def _command_item(argv, description, gate=None, granted=True, ident=None, path=N
 
 def plan_hosts(c, view, w, flags):
     return hosts_mod.plan_all(
-        w.entries, c.home, c.env, hosts=c.hosts, host_entries=w.host_entries, adopt=bool(c.args.adopt), force=True,
+        w.entries, c.home, c.env, hosts=c.hosts, host_entries=w.host_entries, adopt=bool(c.args.adopt),
         disable_cm_plugin=flags.get("disable_cm_plugin", False), with_rtk=w.with_rtk,
         remove_conflicting_hooks=flags.get("remove_conflicting_hooks", False),
         leanctx_disabled_tools=None, leanctx_config=False)
@@ -790,25 +809,20 @@ def plan_hosts(c, view, w, flags):
 
 def build_wire(c, view, post_install=True):
     w = Wire()
-    w.evidence = hosts_mod.sb_ownership_evidence(c.home)
-    if w.evidence and not c.args.force:
-        w.blocked = ("Silver Bullet owns the host wiring (%s); use its installer, or pass --force to wire "
-                     "anyway" % "; ".join(w.evidence))
-        return w
     for tool in c.tools:
         if not view.tool(tool, "wire"):
             w.skipped[tool] = "no wire consent"
-    manifest0 = rt.load(c.env, c.home)
+    manifest0 = c.manifest()
     candidates = [t for t in c.tools if t not in w.skipped]
     w.env2 = c.manifest_env()
     for tool in candidates:
-        if not c.cli_path(tool, manifest0) or not resolve_cmd(w.env2.get("FIVE_TOOL_%s_COMMAND" % tool.upper()), c.env):
+        if not c.cli_path(tool, manifest0) or not resolve_cmd(rt.command_override(tool, w.env2), c.env):
             w.skipped[tool] = "not installed"
     w.wire_tools = [t for t in candidates if t not in w.skipped]
     if not w.wire_tools:
         w.notes.append("nothing to wire: no selected tool has both wire consent and an installed binary")
         return w
-    versions = {t: v["version"] for t, v in c.versions(rt.TOOLS, manifest0).items() if v["ok"]}
+    versions = {t: v["version"] for t, v in c.versions(rt.ACTIVE_TOOLS, manifest0).items() if v["ok"]}
     token = rt.manifest_hash(c.env, c.home)
     w.payload, w.changed = rt.plan_manifest(w.env2, c.home, versions=versions)
     w.token = token
@@ -816,7 +830,7 @@ def build_wire(c, view, post_install=True):
     w.before_text, w.after_text = read_text(path), encode_manifest(w.payload)
     if w.changed:
         w.items.append({"id": "manifest", "kind": "file", "gate": None, "granted": True, "path": str(path),
-                        "description": "%s the shared five-tool manifest (five-tool-stack/v1)" %
+                        "description": "%s the Optimax context-stack manifest (optimax-context-stack/v1)" %
                                        ("update" if w.before_text else "create"),
                         "diff": unified(w.before_text, w.after_text, path)})
     # MCP handshakes (needed to compute lean-ctx disabled tools)
@@ -828,7 +842,7 @@ def build_wire(c, view, post_install=True):
         wanted = ("context_mode", "agentmemory") if w.cm_registered else ("agentmemory",)
         probe += [t for t in wanted if t not in probe and
                   resolve_cmd(rt.launch_spec(w.payload, t)["command"], c.env)]
-    w.cm_major = major_of(versions.get("context_mode") or ((manifest0.get("tools") or {}).get("context_mode") or {}).get("version"))
+    w.cm_major = major_of(versions.get("context_mode") or recorded_entry(manifest0, "context_mode").get("version"))
     w.handshakes = probe_mcp(c, w.payload, probe, w.cm_major)
     lean = w.handshakes.get("leanctx")
     if lean and lean["ok"]:
@@ -961,8 +975,8 @@ def build_wire(c, view, post_install=True):
         w.env_plan = env_plan
         if env_plan["action"] == "skip-existing":
             if env_plan["differing"]:
-                w.notes.append("an existing SB/graphify-am synergy_max .env block was left untouched; differing "
-                               "values: " + json.dumps(env_plan["differing"]))
+                w.notes.append("an existing managed block from another tool sets these keys; it was left untouched; "
+                               "differing values: " + json.dumps(env_plan["differing"]))
         elif env_plan["action"] not in ("unchanged",) and env_plan["text"] is not None:
             before = read_text(env_plan["path"])
             w.items.append({"id": "file:%s" % env_plan["path"], "kind": "file", "gate": None, "granted": True,
@@ -1031,7 +1045,7 @@ def save_post_install(c, done):
 
 
 def wire_view_result(c, w):
-    return {"items": w.items, "blocked": w.blocked, "skipped_tools": w.skipped, "evidence": w.evidence,
+    return {"items": w.items, "blocked": w.blocked, "skipped_tools": w.skipped,
             "handshakes": handshake_summary(w.handshakes), "disabled_tools": w.disabled, "notes": w.notes,
             "pending_opt_ins": sorted(w.pending_gates)}
 
@@ -1220,7 +1234,7 @@ def cmd_wire(c, repair=False):
     result["consent_recorded"], result["consent_needed"] = result["consent_needed"], []
     pre = {"installs": []}
     if repair:
-        missing = [t for t in c.tools if not c.cli_path(t, rt.load(c.env, c.home)) and view.tool(t, "install")]
+        missing = [t for t in c.tools if not c.cli_path(t, c.manifest()) and view.tool(t, "install")]
         for tool in missing:
             entries = [e for e in install_entries(c, view, "install") if e["tool"] == tool]
             for entry in entries:
@@ -1348,9 +1362,13 @@ def run_verify(c, include_handshake=True):
     def add(ident, status, message, **detail):
         checks.append({"id": ident, "status": status, "message": message, "detail": detail})
 
-    manifest = rt.load(c.env, c.home)
+    manifest, source = rt.load_with_source(c.env, c.home)
     path = c.manifest_file()
-    if not manifest:
+    if source == "legacy":
+        add("manifest", "warn", "only the legacy %s manifest exists (%s); run `stack.py migrate` to write %s"
+            % (rt.LEGACY_MANIFEST_SCHEMA, rt.legacy_manifest_path(c.env, c.home), path))
+        payload, _ = rt.plan_manifest(c.manifest_env(), c.home)
+    elif not manifest:
         add("manifest", "fail", "no valid manifest at %s; run `stack.py wire --tools all --yes`" % path)
         payload, _ = rt.plan_manifest(c.manifest_env(), c.home)
     else:
@@ -1379,7 +1397,7 @@ def run_verify(c, include_handshake=True):
     disabled_cfg = set(as_list((lean_cfg or {}).get("disabled_tools"))) | set(
         as_list(c.env.get("LEAN_CTX_DISABLED_TOOLS")))
     cm_version = (versions.get("context_mode") or {}).get("version") if "context_mode" in versions else None
-    cm_major = major_of(cm_version or ((payload.get("tools") or {}).get("context_mode") or {}).get("version"))
+    cm_major = major_of(cm_version or recorded_entry(payload, "context_mode").get("version"))
     probes = probe_mcp(c, payload, mcp_tools, cm_major) if include_handshake else {}
     exposed = {}
     for tool in mcp_tools:
@@ -1494,7 +1512,6 @@ def run_verify(c, include_handshake=True):
     findings = hosts_mod.retired_wiring(c.home, c.hosts, c.project_dir()) if c.hosts else []
     user_scope = [f for f in findings if f["scope"] == "user"]
     project_scope = [f for f in findings if f["scope"] == "project"]
-    owner = hosts_mod.sb_ownership_evidence(c.home)
     if user_scope:
         left = [t for t in ("rtk", "context_mode") if any(f["tool"] == t for f in user_scope)]
         by_file = {}
@@ -1502,12 +1519,8 @@ def run_verify(c, include_handshake=True):
             by_file.setdefault((f["path"], f["tool"], f["host"]), []).append("%s %s" % (f["kind"], f["detail"]))
         text = "retired tools are still wired: " + "; ".join(
             "%s on %s in %s: %s" % (tool, host, path, ", ".join(details)) for (path, tool, host), details in by_file.items())
-        if owner:
-            add("retired-wiring", "warn", "%s; Silver Bullet owns the host wiring (%s), so Optimax only reports it"
-                % (text, "; ".join(owner)), findings=findings)
-        else:
-            add("retired-wiring", "fail", "%s; run `stack.py retire --tools %s --yes`" % (text, ",".join(left)),
-                findings=findings)
+        add("retired-wiring", "fail", "%s; run `stack.py retire --tools %s --yes`" % (text, ",".join(left)),
+            findings=findings)
     elif project_scope:
         add("retired-wiring", "warn", "retired tools are registered in project scope (Optimax does not edit these): "
             + "; ".join("%s (%s: %s)" % (f["tool"], f["path"], f["detail"]) for f in project_scope), findings=findings)
@@ -1584,9 +1597,6 @@ def run_verify(c, include_handshake=True):
                     allowed=allowed, missing=absent)
         status, message = instruction_block_verdict(c)
         add("instruction-leanctx-block", status, message)
-    evidence = hosts_mod.sb_ownership_evidence(c.home)
-    if evidence:
-        notes.append("Silver Bullet owns the host wiring (%s); Optimax verify only reports" % "; ".join(evidence))
     summary = {s: sum(1 for ch in checks if ch["status"] == s) for s in ("pass", "warn", "fail", "skip")}
     return {"command": "verify", "ok": summary["fail"] == 0, "hosts": c.hosts, "tools": tools, "summary": summary,
             "checks": checks, "notes": notes}
@@ -1609,7 +1619,7 @@ def cmd_verify(c):
 
 def repair_plan(c):
     view = c.view(("wire", "install"), with_opts=False)
-    manifest = rt.load(c.env, c.home)
+    manifest = c.manifest()
     plan = {"items": [], "install": [], "notes": [], "blocked": None}
     missing = [t for t in c.tools if not c.cli_path(t, manifest)]
     if missing:
@@ -1714,17 +1724,12 @@ def cmd_retire(c):
         raise UsageError("%s %s not retired; `retire` takes only %s" % (
             ", ".join(not_retired), "is" if len(not_retired) == 1 else "are", " and ".join(rt.RETIRED_TOOLS[::-1])))
     tools = list(c.tools)
-    manifest = rt.load(c.env, c.home)
-    evidence = hosts_mod.sb_ownership_evidence(c.home)
+    manifest = c.manifest()
     result = {"command": "retire", "ok": True, "hosts": c.hosts, "tools": tools, "items": [], "notes": [],
               "consent_changes": [], "consent_revoked": [], "pending_opt_ins": [], "applied": [], "backups": [],
               "errors": [], "host_writes_skipped": False,
               "uninstall_hints": {t: retire_uninstall_hints(c, t, manifest) for t in tools},
               "data_dirs": {t: retire_data_dirs(c, t) for t in tools}, "disclosures": []}
-    if evidence and not c.args.force:
-        result.update(ok=False, error="Silver Bullet owns the host wiring (%s); retire it with Silver Bullet's own "
-                                      "tooling, or pass --force to unwire anyway" % "; ".join(evidence))
-        return result, EXIT_REFUSED
     view = c.view((), tools=[])
     gate = view.opt("disable_cm_plugin")
     base = hosts_mod.plan_retire_all(c.home, c.env, tools, c.hosts, False)
@@ -1791,35 +1796,67 @@ def cmd_retire(c):
     return result, EXIT_OK if result["ok"] else EXIT_FAIL
 
 
-# =========================================================================== status / plan
+# =========================================================================== migrate / status / plan
+
+def report_manifest_source(c, result):
+    """Add ``manifest.source`` ("current" | "legacy" | "none") and ``migration_pending`` to a command result."""
+    source = c.manifest_source()
+    manifest = result.get("manifest")
+    if isinstance(manifest, dict):
+        manifest.setdefault("source", source)
+    elif manifest is None:
+        result["manifest"] = {"source": source}
+    result.setdefault("migration_pending", source == "legacy")
+
+
+def cmd_migrate(c):
+    """Write the new manifest from a legacy one (Optimax 0.5 to 0.7.2). The legacy file is never touched."""
+    _, source = rt.load_with_source(c.env, c.home)
+    path = c.manifest_file()
+    result = {"command": "migrate", "ok": True, "source": source, "path": str(path), "changed": False,
+              "legacy_path": str(rt.legacy_manifest_path(c.env, c.home))}
+    if c.args.dry_run:
+        result["dry_run"] = True
+    if source != "legacy":
+        result["message"] = ("nothing to migrate: the context-stack manifest already exists at %s" % path
+                             if source == "current" else "nothing to migrate: no manifest found")
+        return result, EXIT_OK
+    token = rt.manifest_hash(c.env, c.home)
+    payload, changed = rt.plan_manifest(c.manifest_env(), c.home)
+    result["changed"] = changed
+    result["tools"] = list(payload["tools"])
+    result["retired"] = sorted(payload.get("retired", {}))
+    if changed and not c.args.dry_run:
+        rt.write_manifest(payload, token, c.manifest_env(), c.home)
+    result["message"] = "%s %s from %s" % ("would write" if c.args.dry_run else "wrote", path, result["legacy_path"])
+    return result, EXIT_OK
+
 
 def cmd_status(c):
-    manifest = rt.load(c.env, c.home)
+    manifest = c.manifest()
     path = c.manifest_file()
     verdict = rt.validate(manifest, env=c.env) if manifest else None
     store = si.load_consent(c.home, c.env)
     installs = read_json(c.ctx.stack_home / "installs.json") or {}
-    evidence = hosts_mod.sb_ownership_evidence(c.home)
     result = {
         "command": "status", "ok": True, "home": str(c.home), "hosts": c.hosts, "ci": hosts_mod.ci_active(c.env),
         "manifest": {"path": str(path), "exists": path.is_file(), "valid": bool(verdict and verdict["valid"]),
                      "errors": verdict["errors"] if verdict else [], "warnings": verdict["warnings"] if verdict else [],
                      "commands": {t: v.get("command") for t, v in (manifest.get("tools") or {}).items()} if manifest else {}},
         "consent": {"path": str(si.consent_path(c.home, c.env)),
-                    "tools": {t: {cap: si.granted(t, cap, c.home, c.env) for cap in si.CAPABILITIES} for t in rt.MANIFEST_TOOLS},
+                    "tools": {t: {cap: si.granted(t, cap, c.home, c.env) for cap in si.CAPABILITIES} for t in ALL_TOOLS},
                     "opt_ins": {n: si.opted_in(n, c.home, c.env) for n in si.OPT_INS},
                     "licenses": {n: si.license_accepted(n, c.home, c.env) for n in store["licenses"]}},
         "active_tools": list(rt.ACTIVE_TOOLS), "retired_tools": list(rt.RETIRED_TOOLS),
-        "versions": c.versions(c.tools if c.tools_explicit else list(rt.MANIFEST_TOOLS), manifest or None),
+        "versions": c.versions(c.tools if c.tools_explicit else list(ALL_TOOLS), manifest or None),
         "installs": installs.get("tools", {}),
-        "silver_bullet": {"owns_wiring": bool(evidence), "evidence": evidence},
     }
     return result, EXIT_OK
 
 
 def cmd_plan(c):
     view = c.view(("install", "wire"))
-    manifest = rt.load(c.env, c.home)
+    manifest = c.manifest()
     install = []
     for tool in c.tools:
         action = "update" if c.cli_path(tool, manifest) else "install"
@@ -1894,8 +1931,10 @@ def render(c, result, code):
                 info["path"] or info["error"] or ""))
         opts = [n for n, v in result["consent"]["opt_ins"].items() if v]
         c.say("opt-ins granted: %s" % (", ".join(opts) or "none"))
-        if result["silver_bullet"]["owns_wiring"]:
-            c.say("Silver Bullet owns wiring: " + "; ".join(result["silver_bullet"]["evidence"]))
+        if result.get("migration_pending"):
+            c.say("migration pending: run `stack.py migrate` to write the context-stack manifest")
+    elif name == "migrate":
+        c.say(result["message"])
     elif name == "plan":
         for entry in result["install"]:
             c.say("[%s %s] %s" % (entry.get("action", ""), entry["status"], entry["tool"]))
@@ -2026,18 +2065,19 @@ def build_parser():
                        help="accept a licence (none of the active tools needs one)")
         p.add_argument("--opt-in", action="append", default=d([]), metavar="LIST",
                        help="comma list of: " + ", ".join(si.OPT_INS))
-        p.add_argument("--force", action="store_true", default=d(False), help="wire even when Silver Bullet owns wiring")
+        p.add_argument("--force", action="store_true", default=d(False), help=argparse.SUPPRESS)  # inert; accepted for one release
         p.add_argument("--adopt", action="store_true", default=d(False), help="overwrite MCP entries that drifted")
         p.add_argument("--project", default=d(None), help="project root for project_files opt-in (default: cwd)")
         p.add_argument("--json", action="store_true", default=d(False), help="machine-readable output")
 
     common(parser, True)
     sub = parser.add_subparsers(dest="command", required=True, metavar="{%s}" % ",".join(COMMANDS))
-    helps = {"status": "manifest, consent, versions, Silver Bullet ownership", "plan": "dry-run of install/update/wire",
+    helps = {"status": "manifest, consent, versions", "plan": "dry-run of install/update/wire",
              "install": "install missing tools", "update": "upgrade tools to latest",
              "wire": "write manifest, host configs and hooks", "verify": "check the stack end to end",
              "doctor": "verify plus the repair plan", "repair": "re-converge under existing consent",
-             "retire": "unwire the retired tools (rtk, context_mode) and revoke their consent"}
+             "retire": "unwire the retired tools (rtk, context_mode) and revoke their consent",
+             "migrate": "write the context-stack manifest from a legacy manifest (--dry-run to preview)"}
     for name in COMMANDS:
         common(sub.add_parser(name, help=helps[name]), False)
     return parser
@@ -2055,11 +2095,12 @@ def main(argv=None, env=None, stdout=None, stderr=None, stdin_isatty=None, input
     try:
         c = Controller(args, env, out, err, tty, input_fn or input, overrides)
         handlers = {"status": cmd_status, "plan": cmd_plan, "verify": cmd_verify, "doctor": cmd_doctor,
-                    "repair": cmd_repair, "wire": cmd_wire, "retire": cmd_retire,
+                    "repair": cmd_repair, "wire": cmd_wire, "retire": cmd_retire, "migrate": cmd_migrate,
                     "install": lambda ctl: cmd_install(ctl, "install"), "update": lambda ctl: cmd_install(ctl, "update")}
         if args.command in COMMANDS_ON_ACTIVE_TOOLS:
             c.refuse_retired()
         result, code = handlers[args.command](c)
+        report_manifest_source(c, result)
     except UsageError as exc:
         result, code = {"command": args.command, "ok": False, "error": str(exc), "usage_error": True}, EXIT_REFUSED
         if c is None:
