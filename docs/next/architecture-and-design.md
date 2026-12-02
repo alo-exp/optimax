@@ -1,16 +1,16 @@
 # Optimax architecture and design
 
-**Status:** Design for the version after v0.7.0, 2026-12-02; revised 2026-12-02 (enforcement, Agent Plugins 1.0, ledger concurrency, Fable ladders, Design Ladder). Decisions D1 to D18 are recorded: D1 to D15 and D17 confirmed 2026-12-02 (D17 on a decision card), D18 typed by the owner with its Codex start chosen on a decision card, D16 made by the Orchestrator.
+**Status:** Design for the version after v0.7.0, 2026-12-02; revised 2026-12-03 (deep research folded in). Decisions D1 to D18 are recorded: D1 to D15 and D17 confirmed 2026-12-02 (D17 on a decision card, implemented in 0.7.1 as policy v5), D18 typed by the owner with its Codex start chosen on a decision card (implemented in 0.7.1), D16 made by the Orchestrator. D13 is refined with the T9 findings of 2026-12-03. D14 is pending an owner card, as are the design classification and the `business_doc` question. The research is the deep research report (project files, 2026-12-03).
 
 **Audience:** contributors implementing releases 0.8, 0.9, 0.10 and 1.0. **Maintainer:** [Ālo Labs](https://alolabs.dev). **Licence:** MIT.
 
 ## 1. Summary
 
-Optimax is an exokernel for AI agents. The agent host (Claude Code or Codex) is the mechanism: it spawns subagents, picks models, compacts context, stores memory and writes logs. Optimax is the resource policy on top. It measures what the host did, learns what works on the user's own tasks, and compiles that knowledge into static artifacts the host already reads: agent definitions, a delegation brief, rules files and recommended settings. The host decides and executes. Optimax is never a runtime, proxy, daemon or user interface. It still never launches agents, but its hooks now act as the controller: they do the bookkeeping and gate the few steps that cannot be automated, so that an agent cannot skip Optimax instructions (D13, section 4.13).
+Optimax is an exokernel for AI agents. The agent host (Claude Code or Codex) is the mechanism: it spawns subagents, picks models, compacts context, stores memory and writes logs. Optimax is the resource policy on top. It measures what the host did, learns what works on the user's own tasks, and compiles that knowledge into static artifacts the host already reads: agent definitions, a delegation brief, rules files and recommended settings. The host decides and executes. Optimax is never a runtime, proxy, daemon or user interface. It still never launches agents, but its hooks now act as the controller: they do the bookkeeping and gate the few steps that cannot be automated, so that an agent cannot skip Optimax instructions silently (D13, section 4.13). A hook may apply a compiled decision to one call and block a stop until a gate is met; it never starts agents, changes the session model or edits the conversation.
 
-This is an evolution of the current code. The event-sourced CSV ledger, activation and consent machinery, instruction audit, work-breakdown helper, context-stack installer and deterministic release build all stay. Optimax ships as a plugin only: skills, hooks and generated native agent configuration, with standard-library Python scripts behind its skill commands. There is no separate `optimax` command-line program (D4). The canonical manifest is an Agent Plugins 1.0 root `plugin.json`, with a generated Claude Code shim and per-host enforcement hooks in vendor namespaces (D14, section 4.14). The design adds:
+This is an evolution of the current code. The event-sourced CSV ledger, activation and consent machinery, instruction audit, work-breakdown helper, context-stack installer and deterministic release build all stay. Optimax ships as a plugin only: skills, hooks and generated native agent configuration, with standard-library Python scripts behind its skill commands. There is no separate `optimax` command-line program (D4). Host manifests stay authoritative, the Agent Plugins 1.0 manifest ships only in a separate skills-only artifact, and enforcement hooks are written per host (D14, pending an owner card, section 4.14). The design adds:
 
-1. A **compiler** that generates per-role agents for both hosts, with dry-run diff, revert and model read-back, and an **enforcement layer** (item 10) that applies the learned rung through the spawn hook so routing cannot be skipped. Together they are the headline of the next release: "routing you can't skip" (D10, D13).
+1. A **compiler** that generates per-role agents for both hosts, with dry-run diff, revert and model read-back, and an **enforcement layer** (item 10) that applies the learned rung through the spawn hook, so that skipping routing is never silent. Together they are the headline of the next release (D10, D13). The internal theme is "routing you can't skip". Public copy says "routing that is never skipped silently", because the research shows a true can't-skip tier exists only under managed policy and D12 rules out public pledges. This is an Orchestrator choice.
 2. A **delegation brief** and an **accepted-outcome** definition: executable gates first, independent review second.
 3. **Advisor yield** and **guards**: a read-only audit of settings that defeat routing, plus advisory budgets.
 4. A **meter** that turns host logs into list-price dollars and quota-weighted cost (QWC) on both hosts, with no configuration and no writes. It runs alongside routing and shows what it saved.
@@ -19,8 +19,8 @@ This is an evolution of the current code. The event-sourced CSV ledger, activati
 7. A **plan card** (task graph) and a shared **contract file** for parallel work: only independent parts with clear file ownership run in parallel, dependent work stays sequential (D7).
 8. **Team sync** through git, with pooled priors for reporting and rules written into native files.
 9. A **headroom view** with opt-in cross-host dispatch (D6) and an **overhead budget** enforced in CI.
-10. An **enforcement layer** (D13): hooks that reserve runs, set the rung, record receipts and gate the choke points, with `strict | audit | off` modes, user-only off and an audit that reports a compliance rate (section 4.13).
-11. An **Agent Plugins 1.0 manifest** (D14): a root `plugin.json` as the canonical source, a generated Claude Code shim and a CI drift check (section 4.14).
+10. An **enforcement layer** (D13): hooks that reserve runs, set the rung, record receipts and gate the choke points, with `strict | audit | off` modes, user-only off and an audit that reports a compliance rate and which enforcement layers are off (section 4.13). Managed-policy templates and a git and CI backstop follow in 0.9.
+11. A **manifest policy** (D14, pending an owner card): host manifests stay authoritative, a skills-only Agent Plugins 1.0 artifact ships in 0.9, and 0.8 adds a CI probe and a build guard (section 4.14).
 
 Enforcement is stated honestly. Compliance is free, because hooks do the bookkeeping, and skipping is never silent, because the remaining choke points block and anything that gets past them is recorded and shown. The compliance rate that `/optimax:audit` reports is the product claim. Optimax does not claim that nothing can bypass it. Only the managed or organisation tier is a true can't-skip tier.
 
@@ -30,7 +30,7 @@ Success is tracked, not promised (D12). Section 9.4 lists the measures reported 
 
 ### 2.1 Principles
 
-1. **Measure, compile and gate; never run agents.** Optimax reads logs, writes small static files and Optimax state, and uses hooks as the controller: they reserve runs, set the rung per invocation, record receipts and block the few steps that cannot be automated. It never launches agents, switches the session model or intercepts traffic. Hooks write only Optimax state (section 4.13).
+1. **Measure, compile and gate; never run agents.** Optimax reads logs, writes small static files and Optimax state, and uses hooks as the controller: they reserve runs, set the rung per invocation, record receipts and block the few steps that cannot be automated. It never launches agents, switches the session model or intercepts traffic. A hook may apply a compiled decision to one call and may block a stop until a gate is met; it never starts agents, never changes the session model and never edits the conversation. Hooks write only Optimax state (section 4.13).
 2. **Yield to the host.** Optimax avoids redundancy and friction with Claude and Codex. When a host ships an equivalent feature, Optimax steps aside in design and measures the native one, and the redundancy map is reviewed regularly. It stays a neutral auditor: did `opusplan`, the native advisor or workflows save money on this user's tasks? Tools in the default stack are curated on evidence. This is an internal design principle, not a public commitment (D12).
 3. **Evidence over folklore.** A routing decision needs an observed model, an observed cost and an accepted outcome.
 4. **Consent before any write.** Reading is free. Writes outside Optimax's ledger and derived caches need a recorded yes, shown first as a diff. Consent is per user and never read from a repository file. Hooks write only Optimax state (ledger, run files, session state, heartbeat); this principle is unchanged.
@@ -41,7 +41,7 @@ Success is tracked, not promised (D12). Section 9.4 lists the measures reported 
 
 | Resource | Mechanism (host) | Policy (Optimax) |
 |---|---|---|
-| Process | Subagents with `model` and `effort`, per-invocation overrides, Codex custom agents and `[agents]`, worktrees, concurrency caps, workflows, agent teams | Which role gets which rung (applied per invocation by the spawn hook), when not to delegate, the task graph and how wide, when to stop dispatching |
+| Process | Subagents with `model` and `effort`, per-invocation overrides, Codex custom agents and `[agents]`, worktrees, concurrency caps, workflows, agent teams | Which role gets which rung (applied per invocation by the spawn hook and checked at stop), when not to delegate, the task graph and how wide, when to stop dispatching |
 | Context | Compaction, deferred MCP tools, output limits, hook caps | Which context tools earn their cost, an audit of config that inflates context, a short brief |
 | Memory | Claude auto memory, `CLAUDE.md`, `AGENTS.md`, `.claude/rules/`, Codex Memories | Scope for the cross-host memory tool, team rules written into files the host loads |
 | Accounting | `/usage`, `/status`, OpenTelemetry, session logs | One normalized meter, cost per accepted task, Optimax's own overhead |
@@ -57,7 +57,7 @@ The plain-language tagline is: the right model for every step, and the right wid
 | Hooks | Command hooks only; Codex runs only `command` and `mcp_tool` handlers. Hooks may write Optimax state (ledger events, run files, session state, heartbeat) and may run one read-only `git status --porcelain` in the Stop hook; nothing else spawns a subprocess or runs git. Hot-path gates use the standard library only and never replay the ledger. Output stays under the stricter host cap (sections 4.9 and 4.13). |
 | Licence | MIT core. Only OSI-approved licences in the default stack and required dependencies. Avoid AGPL, PolyForm Non-Commercial, Elastic and Commons Clause. |
 | Telemetry | None (section 8.3). |
-| Packaging | One plugin for both hosts. The canonical manifest is an Agent Plugins 1.0 root `plugin.json` (https://agent-plugins.org). Portable skills are the core; host enforcement (hooks, agents) lives in reverse-domain vendor namespaces and `extensions`, because hooks are not portable in 1.0 (D14, section 4.14). A generated `.claude-plugin/plugin.json` shim covers Claude Code, which does not implement the standard; `.codex-plugin/plugin.json` is kept only for Codex older than 0.147. Everything ships as skills, hooks and generated native agent config; there is no separate CLI. Cowork and ChatGPT follow later through the same format; control features stay coding-first until per-subagent model control is verified there (D1). |
+| Packaging | One plugin for both hosts. **Pending owner decision (card), D14.** Recommended: host manifests stay authoritative (`.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`), and no root `plugin.json` ships in the main package. The Agent Plugins 1.0 manifest (https://agent-plugins.org) ships only in a separate skills-only artifact, `optimax-agent-plugins`, from 0.9. Portable skills are the core; host enforcement (hooks, agents) is written per host, because hooks are not portable in 1.0. The variant if the owner keeps a canonical root manifest is in section 4.14. Everything ships as skills, hooks and generated native agent config; there is no separate CLI. Cowork and ChatGPT follow later through the same format; control features stay coding-first until per-subagent model control is verified there (D1). |
 
 ### 2.4 Cache safety rules
 
@@ -70,6 +70,7 @@ At Opus 5.5 and Sonnet 5.5 prices a cache read costs 0.05 times base input and a
 5. No timestamps or per-turn varying text in system prompts or tool descriptions. Dynamic state (contract, budget) arrives as messages.
 6. Recommend `subagentPromptCacheTtl=1h` (or per-subagent `cacheTtl`) for long fan-outs, because subagent caches default to 5 minutes. A 1-hour write costs 2 times base input and pays back after two reads, so the advice is conditional.
 7. Enforce with hooks, not permission deny rules. A deny rule removes a tool definition, which breaks the cache when tool search is off and would also bind subagents. Hook text (deny reasons, `additionalContext`, `systemMessage`) arrives as appended messages, never as system-prompt edits, and `updatedInput` changes only the subagent's own prompt and cache. No injection happens on every turn (section 4.13).
+8. **What is cache-safe and what is not (deep research, 2026-12-03).** A per-call rewrite picks the subagent's model before its first request, so the main cache is untouched; this is reasoned from vendor documentation and was not measured. Plugin hooks do not invalidate the cache (vendor documentation, verified). SessionStart and UserPromptSubmit context lands in the message layer: experiment E3 on Claude Code 2.1.326 read the same 27,010 cached tokens with and without the hook (local experiment, partial, because the two runs shared a cache). Stop continuations append messages. Guards deny calls, never whole tools. What does break the cache: `/model` or `/effort` in the main thread, tool-set changes, and plugin mods that set `breakPromptCache` or reroute with `turn.step`. A cache-stable layout lint and a cache-hit arm in the A/B harness check Optimax's own footprint (0.8; sections 4.9 and 9.3). The evidence that this layout saves money, as opposed to caching in general, is vendor statement only; the independent caching study measures caching in general from usage and price schedules, and is partial.
 
 ### 2.5 Support matrix
 
@@ -84,7 +85,10 @@ A data file (proposed: `skills/optimax/data/support-matrix.json`) lists tested h
 | Per-subagent `cacheTtl` | Claude Code 2.1.248 | Claude Code docs |
 | `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` | Claude Code 2.1.257 | Claude Code docs |
 | Codex subagents, hooks, plugins | Live-tested on CLI 0.172.0 | `INSTALL.md`, Codex docs |
-| Agent Plugins 1.0 root `plugin.json` on Codex | CLI 0.147.0 (third-party blog; verify). Codex 0.172.0 ignored hooks when a root file existed (section 4.14) | https://agent-plugins.org, `docs/CODEX-ACCEPTANCE.md` |
+| Agent Plugins 1.0 root `plugin.json` on Codex | Support added in 0.146.0 by commit ancestry, skills only. Tested on 0.172.0 with the loader probe (`plugin/read`; the live install was refused): skills load, hooks and MCP servers come back empty. Claude Code 2.1.326 ignores a root manifest (section 4.14) | Deep research report, T10; `docs/CODEX-ACCEPTANCE.md` |
+| `Agent` PreToolUse rewrite of `model` and `effort`; matcher name `Agent` | Tested on Claude Code 2.1.326 and 2.1.334, from project-settings hooks, one run per condition. Auto mode needs `permissionDecision: "allow"`. Plugin delivery untested (0.8 entry gate) | Deep research report, T9 (E1, E1b, E9) |
+| Stop and SubagentStop block continues the work | Tested on Claude Code 2.1.326, from project-settings hooks. Documented host cap: default 8 | Deep research report, T9 (E2) |
+| Plugin-shipped deny and SessionStart hooks | Tested on Claude Code 2.1.326 with a plugin loaded from a directory | Deep research report, T9 (E5) |
 | Hook input fields used by the gates (`agent_id`, `agent_type`, subagent transcript path, `stop_hook_active`) | Unverified on both hosts; pinned per host version once confirmed (section 11.1) | Claude Code and Codex hook docs |
 
 ### 2.6 Overhead budget
@@ -126,7 +130,7 @@ Optimax must pay for itself visibly. Today `SKILL.md` is about 3,700 words, `pol
 +---------------------------------------------------------------------+
 ```
 
-**Enforcement hooks layer.** Between the Orchestrator and the host sits a set of command hooks that act as the controller. They write session state, reserve runs, set the per-invocation model and effort, record receipts, gate the few choke points and emit one-line checkpoints. The Orchestrator model keeps only three jobs: choosing the role and tier in one header line, writing the brief, and accepting or rejecting work on the evidence of a reviewer run or a gate. Details are in section 4.13.
+**Enforcement hooks layer.** Between the Orchestrator and the host sits a set of command hooks that act as the controller. They write session state, reserve runs, set the per-invocation model and effort, record receipts, gate the few choke points and emit one-line checkpoints. The Orchestrator model keeps only three jobs: choosing the role and tier in one header line, writing the brief, and accepting or rejecting work on the evidence of a reviewer run or a gate. Details are in section 4.13. Managed policy and a git and CI backstop sit outside Optimax, next to the host (0.9).
 
 ### 3.2 Data flow
 
@@ -156,11 +160,11 @@ The baseline is v0.7.0, assumed to reduce the context stack to Graphify, LeanCTX
 | Activation | `on` is a model-run step with recorded source; cloud and ephemeral sessions need extra steps | One step: the hook turns `on` itself when a standing default exists, and in cloud or ephemeral sessions infers the user and ledger path (section 5.2) |
 | Enforcement | Instructions in `SKILL.md`; nothing stops a skipped step | Compliance is automated by hooks; blocking at a few choke points; audit of everything else (section 4.13) |
 | Skill size | `SKILL.md` about 3,700 words with controller work in the model's instructions | About 1,000 words; controller work lives in hooks |
-| Manifest | `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`, no root file | Agent Plugins 1.0 root `plugin.json` canonical; generated Claude Code shim with a CI drift check; `.codex-plugin` only for Codex older than 0.147 (section 4.14) |
+| Manifest | `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`, no root file | Host manifests stay authoritative (D14, pending an owner card). A skills-only Agent Plugins 1.0 artifact in 0.9. In 0.8, a CI probe, the existing build guard against a root file kept, and `homepage`, `repository` and `license` added to the Codex manifest (section 4.14) |
 | Parallelism | `parallel-execution.md` asks for a maximal ready set and continuous dispatch | A plan card with ownership and verdict; independent parts only, usually 3 to 5 workers; dependent work sequential (section 4.7) |
 | Delegation | Every substantive phase needs a bounded Executor owner | Delegate when substantive, verifiable and context-light; brief says when not to |
 | Team sync | Enabled only by a `.optimax/team.json` committed unchanged in `HEAD`; the model runs the sync steps | Turns on automatically for on sessions when `.optimax/team.json` is committed, with no model-run step; `OPTIMAX_SYNC=0` stays a personal opt-out; the Stop gate checks the ledger is pushed (sections 4.2, 4.13) |
-| Release | Deterministic allowlisted zip | Same; allowlist extended (root `plugin.json`, vendor namespaces); checksums and signature added |
+| Release | Deterministic allowlisted zip | Same; allowlist extended (new hook, probe and skills-only artifact files; a root `plugin.json` stays excluded from the main package); checksums and signature added |
 
 ## 4. Components
 
@@ -200,6 +204,8 @@ Every name below is proposed unless it already exists in the repository. Optimax
 
 **Net savings.** Observed cost and Optimax overhead are metered (tokens attributed to `plugin.name = optimax`, its skills, hook output, briefs and assessment runs). The counterfactual is harder. The everyday meter shows an upper-bound estimate that re-prices delegated tokens at the Orchestrator's model and labels it as such, since cheaper models take more turns and fail more. Only the paired A/B (section 9.3) yields a measured saving.
 
+**Local executor accounting (1.0, learn-from).** If a local rung is ever added, price it by total cost of ownership and rework, not by electricity per token. This is an accounting rule only; the local rung itself stays deferred. Measurer: independent, one developer, non-randomised, so a prior and not a result.
+
 **Status line.** A status-line mode of the meter skill command (`/optimax:meter statusline`, proposed) prints one short string (session cost, cache-hit ratio, net-savings sign) for the user's own status-line command. Optimax does not take over `statusLine`. Claude Code passes `prompt_cache` and `current_usage` to status-line commands. Codex status-line integration is unverified.
 
 **Failure behaviour.** Unknown schema: refuse and explain. Missing logs: list paths checked. Unknown model price: report tokens, mark cost unknown, name the model.
@@ -223,7 +229,7 @@ Every name below is proposed unless it already exists in the repository. Optimax
 | `reservation` | The spawn hook reserved a run (`auto`), or SubagentStart found a spawn that bypassed it (`orphan`) | `run_id`, source, role, tier, rung, session enforcement level |
 | `receipt` | SubagentStop read the finished run | `run_id`, observed model, report completeness |
 | `direct`, `override`, `bypass` | A user-typed `/optimax:direct`, an explicit model from the orchestrator, a detected bypass | Reason class, counts; no command text |
-| `hook_error`, `unassessed` | A hook failed open, or a finished run left Stop without an assessment | Hook, event, error class; `run_id` |
+| `hook_error`, `unassessed` | A hook failed open, or a finished run left Stop without an assessment. `unassessed` is also the ledgered enforcement failure when the Stop loop guard releases (no separate event type) | Hook, event, error class; `run_id` |
 
 Section 6.1 lists the fields. Every row also carries the session enforcement level.
 
@@ -273,7 +279,7 @@ Rungs come from the existing ladders in `ladder.py`. An unavailable target selec
 
 #### Fable rungs (D17)
 
-**Decided 2026-12-02 by the owner on a decision card.** This supersedes the pinned-track recommendation that stood here before: no pinned track, cell or `pinned` value is built.
+**Decided 2026-12-02 by the owner on a decision card. Implemented in 0.7.1 as policy `optimal-ultra-ladder-v5` (`POLICY_VERSION` in `skills/optimax/scripts/ladder.py` on this branch).** This supersedes the pinned-track recommendation that stood here before: no pinned track, cell or `pinned` value is built. v5 is no longer part of the 0.8 scope; the 0.8 work is to keep these documents in line with it.
 
 **Ladders.** Above Opus 5.5 Medium, both Claude ladders now continue: Opus 5.5 Medium > Fable 5.2 Medium > Opus 5.5 XHigh > Fable 5.2 High.
 
@@ -282,15 +288,28 @@ Rungs come from the existing ladders in `ladder.py`. An unavailable target selec
 
 **Floors.** Advisor context floors: Medium = 0 (Opus Medium), High = 1 (Fable Medium), Super High = 2 (Opus XHigh). Executor tier floors are unchanged by index: low 0, medium 2, high 3 (Sonnet High), business_doc 4 (Opus Medium).
 
-**Policy v5 and epochs.** This needs a new policy version, v5, in the controller code. Lower step indices are preserved, so lineage below Opus Medium survives. Any track whose rung or lineage changes starts a fresh epoch (section 6.2). D17 does not say where a track already sitting on a removed rung (Opus High, Opus Max) goes; that mapping is to be decided and recorded before v5 ships.
+**Policy v5, lineage and the removed-rung mapping.** Checked in `ladder.py` and `performance.py`. v5 keeps the Codex ladders as the frozen v4 objects, so Codex lineage stays `executor-v2` and `advisor-v3` with its epochs and windows intact. v5 replaces only the two Claude ladders, and their lineage becomes `executor-v5` and `advisor-v5`. Each retired Claude track starts a fresh epoch on the next prepare, with reason `policy_migrated`, at the mapped rung (`V4_TO_V5_STEPS`), raised to the tier or consultation floor and moved up if the rung is unavailable, never down. The migration is not a performance promotion and its window starts empty. A v4 Claude run assessed after adoption is excluded as `policy_changed`; a v4 Codex run stays eligible. A tier with no retired track, such as `design`, starts as `initial` at its floor. Versions before 0.7.1 cannot read a ledger that holds the v5 adoption row, so synced teams update together (`CHANGELOG.md`). This replaces the earlier statement here that lower step indices keep their lineage: the indices survive, the lineage does not.
+
+| Track | v4 rung | v5 rung |
+|---|---|---|
+| Claude Executor | 0 to 4 (Haiku High to Opus Medium) | Same index |
+| Claude Executor | 5 Opus High | 6 Opus XHigh |
+| Claude Advisor | 0 Opus Medium | 0 Opus Medium |
+| Claude Advisor | 1 Opus High | 2 Opus XHigh |
+| Claude Advisor | 2 Opus XHigh | 2 Opus XHigh |
+| Claude Advisor | 3 Opus Max | 3 Fable High |
+
+The mapping moves up, to the rung nearest at or above the retired rung's quality. It settles the question that D17 left open.
 
 **Cost.** Fable 5.2 lists at $8 input and $40 output per million tokens, against $4 and $20 for Opus 5.5: about twice the cost per token. Cache reads are $0.20 on both (section 6.4). These prices were read from the claude-api skill cache dated 2026-11-03 and must be re-checked before release (section 11). The five-run rule (D9) is unchanged, so a struggling cell can now climb to Fable automatically, without a person deciding each step. Cost still never moves a rung (D9). The 0.9 budget guard (section 4.9) is the planned cap on that spend.
 
-**Verify item.** With the API advisor tool, a Fable executor accepts only Fable or Mythos advisors. Check how this applies to Claude Code's native advisor (D5), including whether the Opus rungs of the Advisor ladder can pair with a Fable executor, before the Fable rungs are built.
+**Verify item.** With the API advisor tool, a Fable executor accepts only Fable or Mythos advisors. Check how this applies to Claude Code's native advisor (D5), including whether the Opus rungs of the Advisor ladder can pair with a Fable executor. The rungs have shipped, and this check is still open.
+
+**Open question for the learner: Haiku-floored tiers on large prompts.** The `low` and `medium` tiers floor on Haiku rungs (index 0 and 2 of the Claude Executor ladder), and Haiku 5.5 prices about five times higher above a 100,000-token prompt (section 6.4). Whether a large-prompt cell on those tiers should start one rung higher or accept the price is not decided here. The brief already marks Haiku rungs unsuitable for large expected prompts (section 4.4). See section 11.
 
 #### Design Ladder (D18)
 
-**Decided 2026-12-02 by the owner: he typed the requirement, and chose the Codex start on a decision card.** It ships in policy v5 together with D17 (the Fable rungs above).
+**Decided 2026-12-02 by the owner: he typed the requirement, and chose the Codex start on a decision card. Implemented in 0.7.1 in policy v5, together with D17 (the Fable rungs above).** Checked in `ladder.py`: `design` is accepted only from v5 (v1 to v4 reject it), its floor is index 4 on both platforms, its ladder is the suffix of the Executor ladder from that floor, and its performance track is separate from every other tier.
 
 **Tier.** A separate Executor tier, `design`, for visual design work. It sits alongside `low`, `medium`, `high` and `business_doc`, and has its own score tracks under the same five-run rule (D9).
 
@@ -306,9 +325,9 @@ Rungs come from the existing ladders in `ladder.py`. An unavailable target selec
 
 The index in brackets is the step index in the full ladder for that host. The full Claude Executor ladder is Haiku High > Haiku XHigh > Haiku Max > Sonnet High > Opus Medium > Fable Medium > Opus XHigh > Fable High. The full Codex ladder is Terra Low > Terra Medium > Terra High > Sol Medium > Sol High > Sol XHigh > Sol Max.
 
-**Classification (proposed, not decided).** Visual design work covers UI, web pages, slides, images and design systems. It does not cover prose or code. The rule against relabelling work to get a preferred model applies, so a task is not moved into `design` to reach a higher rung. Open item 21 (section 11).
+**Classification (pending owner card).** Recommended text: visual design work is UI, web pages, slides and deck visuals, images and illustrations, and design systems. It is not prose or code. The rule against relabelling work to get a preferred model applies, so a task is not moved into `design` to reach a higher rung. A new task class or a plan-card tag may be needed, and the task-class cap of six to eight needs a count check. Open item 21 (section 11).
 
-**business_doc.** Stays a separate tier unless the owner decides otherwise. Open item 22 (section 11).
+**business_doc (pending owner card).** The recommendation is to keep it a separate tier. `ladder.py` still defines it as its own executor tier, with floor 4 on Claude and 5 on Codex. Open item 22 (section 11).
 
 ### 4.4 Compiler and router
 
@@ -316,13 +335,13 @@ The index in brackets is the step index in the full ladder for that host. The fu
 
 **Per-role agents, rung per invocation.** One agent per role, not per rung. A definition holds the role's instructions, tool allowlist and a default model and effort at the role floor. The learned rung travels with each delegation as per-invocation `model` and `effort`. Definitions change rarely, so diffs are small and caches stable. A per-invocation `model` beats frontmatter, which beats `CLAUDE_CODE_SUBAGENT_MODEL`, which beats the parent model, and the subagent's own cache absorbs the change.
 
-**The router is the spawn hook.** In the earlier design the router lived in the brief and the Orchestrator applied it. Now a `PreToolUse` hook on the subagent-spawn tool (`Agent|Task`, name to verify) reads the role from `subagent_type` and the tier from a one-line header in the spawn prompt, runs `prepare` against a cached projection, sets the per-invocation `model` and `effort` through `updatedInput` and prepends the `run_id`. The model only names role and tier. This is D10 routing made unskippable (section 4.13).
+**The router is the spawn hook.** In the earlier design the router lived in the brief and the Orchestrator applied it. Now a `PreToolUse` hook on the subagent-spawn tool (matcher `Agent`, tested on Claude Code 2.1.326 and 2.1.334; `spawn_agent` on Codex, documentation only) reads the role from `subagent_type` and the tier from a one-line header in the spawn prompt, runs `prepare` against a cached projection, sets the per-invocation `model` and `effort` through `updatedInput` and prepends the `run_id`. The model only names role and tier. This is D10 routing applied at the spawn call (section 4.13). The hook always returns `permissionDecision: "allow"` together with `updatedInput`, because a bare `updatedInput` is refused in auto mode (tested on 2.1.334). It adds a context line naming the routed model, since the rewrite does not show in the model's transcript, and it stays inert until routing consent is recorded. Route at spawn and after compaction only, never mid-conversation (learn-from item 7, 0.8). Measurer: self-reported production A/B on another product, with the cost figure only partly verified; the principle is already rule 4 of section 2.4.
 
-**Claude Code output.** Agent files with `name`, `description`, `tools`, `model`, `effort` and optionally `experimental.cacheTtl`. Plugin-shipped agents ignore `hooks`, `mcpServers` and `permissionMode`, so guard rails never rely on agent frontmatter. They do honour `tools`, so the reviewer and advisor agents get read-only allowlists and their independence is structural. Generated agents belong to the Claude Code vendor namespace of the plugin (section 4.14). Whether generated files can live in the plugin directory (replaced on update) or must go to a user-level agents directory, and how scopes resolve name collisions, is unverified and is the first 0.8 task. The working assumption is a manifest-owned set of files with an `optimax-` prefix and an ownership marker in the user's agents directory. Settings such as `subagentPromptCacheTtl` are printed as recommendations, not written.
+**Claude Code output.** Agent files with `name`, `description`, `tools`, `model`, `effort` and optionally `experimental.cacheTtl`. Plugin-shipped agents ignore `hooks`, `mcpServers` and `permissionMode`, so guard rails never rely on agent frontmatter. They do honour `tools`, so the reviewer and advisor agents get read-only allowlists and their independence is structural. Generated agents are written for Claude Code and referenced from its own manifest (section 4.14). Whether generated files can live in the plugin directory (replaced on update) or must go to a user-level agents directory, and how scopes resolve name collisions, is unverified and is the first 0.8 task. The working assumption is a manifest-owned set of files with an `optimax-` prefix and an ownership marker in the user's agents directory. Settings such as `subagentPromptCacheTtl` are printed as recommendations, not written.
 
 **Codex output.** One custom agent TOML per role in `~/.codex/agents/` or `.codex/agents/` with `name`, `description`, `developer_instructions` and optional `model` and `model_reasoning_effort`; the file wins over `[agents]` defaults. Custom agents cannot override sandbox, approvals, provider or MCP servers. An optional `[agents]` block sets `default_subagent_model`, `default_subagent_reasoning_effort` and `max_concurrent_threads_per_session` (the width cap), edited with the existing round-trip-checked TOML editor; on Python below 3.11 the compiler prints the snippet. Codex skills have no per-skill model or effort, so all Codex routing runs through agents and per-request parameters.
 
-**Cautions built in.** The explore-to-Haiku override is opt-in only: Haiku 5.5 prices about five times higher above a 100,000-token prompt, so the brief marks Haiku rungs unsuitable for large expected prompts. When agent teams are on, named subagents launch as teammates, so the compiler warns first.
+**Cautions built in.** The explore-to-Haiku override is opt-in only: Haiku 5.5 prices about five times higher above a 100,000-token prompt, so the brief marks Haiku rungs unsuitable for large expected prompts. When agent teams are on, named subagents launch as teammates, so the compiler warns first. The spawn hook does not cover forks, teammates and resumes, and `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` and `CLAUDE_CODE_EFFORT_LEVEL` outrank it (section 4.13).
 
 **Dry run, apply, revert.**
 
@@ -334,7 +353,7 @@ The index in brackets is the step index in the full ladder for that host. The fu
 
 This reuses the context-stack installer's pattern: plan, consent, backed-up structural edits, verify.
 
-**Model read-back (mandatory).** After each delegated run the meter finds the model that actually served it (OTel `model` and `agent_id`, or the transcript equivalent) and writes it to the `observation`. The SubagentStop hook records the observed model as the run's `receipt`, and the meter cross-checks it. A row counts toward learning only when read-back is confirmed. Causes of mismatch include `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`, `availableModels` substitution, fallback chains and safety fallback. Where logs do not record the effective effort, the observation carries `effort_source: requested`; whether those rows are eligible is open, because today's policy excludes unverifiable effort.
+**Model read-back (mandatory).** After each delegated run the model that actually served it is read back, first from the `PostToolUse` hook on `Agent` (`resolvedModel` and the rewritten `tool_input`), with the meter's OTel (`model` and `agent_id`) or transcript read as the fallback, and written to the `observation`. The SubagentStop hook records the observed model as the run's `receipt`, and the meter cross-checks it. A row counts toward learning only when read-back is confirmed. Causes of mismatch include `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`, `availableModels` substitution, fallback chains and safety fallback. Where logs do not record the effective effort, the observation carries `effort_source: requested`; whether those rows are eligible is open, because today's policy excludes unverifiable effort. The subagent's own hook events carry `effort.level`, a second effort signal that bears on this question; it is the harness's report, not the API request.
 
 **Failure behaviour.** Unsupported host version: refuse and name the missing capability. Name collision with a user's agent: do not overwrite, print the conflict. Partial failure: restore backups, leave the manifest unchanged.
 
@@ -353,12 +372,17 @@ This reuses the context-stack installer's pattern: plan, consent, backed-up stru
 | Goal | One sentence |
 | Owned paths | What the worker may write; everything else is read-only |
 | Context pointers | Where to look (graph query, paths), not pasted content |
+| Scout handoff | Optional. Verified, structured findings from an explorer run that ran before this dispatch (0.8) |
+| Interface first | For width above 1, the interfaces the workers share, written before the fan-out (0.8) |
 | Acceptance check | A command or observable condition, executable where possible |
+| Self-check | One line: run the project's existing tests before reporting, and do not write new tests unless the brief asks (0.8) |
 | Report format | Fixed short sections: result, evidence, changed files, open risks, contract delta when width is above 1 |
 | Stop conditions | When to stop and report |
 | Contract and budget | Contract path if any; remaining advisory budget |
 
 **When not to delegate.** Small tasks where the brief costs about as much as the work; late delegation when the Orchestrator already holds the context; fan-out over a large shared context. Independent measurements put that tax at roughly 2.6 to 6 times. Numeric thresholds are policy parameters set from meter data, not constants here.
+
+**Additions from the deep research, none a proven saving.** Scout handoff (0.8): a cheap scout explores and hands a verified brief to the executor. Measurer: self-reported, the authors' own harness and one benchmark; the paper's scout is a small local model, and a hosted scout is untested. Interface first (0.8): write the shared interfaces before fanning out. Measurer: self-reported, quality only, no cost number. Existing tests are the gate, and ad hoc test writing is a cost knob (0.9): prompting agents to write or skip their own tests barely moved what they solved while token use differed. Measurer: independent, raw tokens, one scaffold and one benchmark, not billed cost. The 0.8 self-check line above is the cheap form of this.
 
 **Tests.** Rendering per role, a word-budget test, and a check that every field the learner needs is present.
 
@@ -370,6 +394,7 @@ This reuses the context-stack installer's pattern: plan, consent, backed-up stru
 - **Review Ladder second.** Where no executable gate exists, or as a second opinion, the existing Review Ladder reviews independently. Its report-only reviews stay excluded from adaptive learning unless matched to a reservation, as today.
 - **Assessment cost is priced.** The meter attributes assessor runs and reports include their QWC.
 - **Hook-recorded assessment.** A reviewer's structured score line is parsed by the SubagentStop hook and recorded automatically. The Stop gate (section 4.13) accepts an assessment only if it cites a reviewer `run_id` or a gate record. A score the root model gives itself is stored as `self` and is ineligible for learning.
+- **Advisory stop nudge (0.9).** A learned rule may suggest stopping once the same patch has passed its own tests twice. It is advisory and never blocking, and false stops are ledgered. It is separate from the deterministic Stop gate of section 4.13, which checks for a missing row. Measurer: self-reported, modelled cost on a replay of recorded runs, with quality non-inferiority not shown.
 - **Sampling.** Once a cell is stable, LLM assessments are sampled (for example one run in three). Executable gates never are. An unsampled run is accepted on gate and signals alone, and the Stop gate does not wait on it.
 - **Grader and gate agreement.** For runs with both, record whether they agree. Below about 85% the grader is distrusted: its score can no longer overturn a gate result, and the cell assesses every run. Cells without a gate cannot measure agreement and are labelled lower confidence.
 
@@ -382,6 +407,13 @@ This reuses the context-stack installer's pattern: plan, consent, backed-up stru
 **Responsibility.** Plan a task as a graph, decide which parts can safely run in parallel and how wide, and hand the host the result. The plan card is a planning artifact. The host still executes, through Claude subagents, `/batch` or workflows on Claude Code and subagents on Codex. Optimax does not run or schedule the agents itself.
 
 **Evidence.** Anthropic reports about 4 times chat tokens for agents, 15 times for multi-agent research and about 7 times for agent teams in plan mode. A 180-configuration study found coordinated gains near 81% on a parallelizable task and losses of 39% to 70% on sequential ones. CooperBench found two cooperating agents succeeded about 30% less often than one doing both tasks. Read-heavy fan-out and strictly partitioned writes are the practical wins.
+
+**Deep research additions (0.9 unless stated; one line each, none a proven saving).**
+
+- *Dependency-aware width.* Build the dependency graph, run independent parts in parallel, serialise shared writes and the final integration. Measurer: self-reported results from other papers, in function-calling and benchmark settings; no billed cost.
+- *Evidence-artifact fan-out.* Give each research worker non-overlapping evidence questions, and score citations apart from the synthesis. Measurer: vendor only (Anthropic's own system, verified quotes); no independent billed-cost result.
+- *Research cost gate.* Use the vendor's measured token multiples, about 4 times chat for an agent and about 15 times for multi-agent research, as a prior that gates fan-out on task value, and log the multiple per run to learn Optimax's own. Measurer: vendor, verified; the gate itself is unmeasured.
+- *Interface-first contract (0.8).* The contract's first entries are the ownership map and the shared interfaces (below).
 
 **Plan card.** Nodes, dependencies, file ownership, verdict, width and a rung per node.
 
@@ -402,7 +434,7 @@ The plan card is rendered as compact text in the brief and saved in the run dire
 | Property | Design |
 |---|---|
 | Location | `PROJECTROOT/.git/optimax/runs/<run_id>/contract.jsonl` in a git checkout (git never transmits it), else `.optimax/runs/<run_id>/` (gitignored) |
-| Format | JSON Lines (section 6.3); first entry is the ownership map |
+| Format | JSON Lines (section 6.3); first entry is the ownership map, followed by the shared interfaces written before the fan-out (0.8) |
 | Rendering | Newest entries as compact text under a size bound (proposed 1,500 tokens, below Codex's hook cap); overflow reduced to pointers |
 | Injection | Claude Code: a `SubagentStart` hook adds the view as `additionalContext`. Codex: the Orchestrator embeds `/optimax:contract show` (`$contract show`) in the brief, because `additionalContext` on Codex `SubagentStart` is unverified |
 | Refresh | A `SubagentStop` or `TaskCompleted` hook appends the worker's contract delta. Whether hook input carries the worker's final message is unverified, so the fallback is `/optimax:contract add` run by the Orchestrator when it accepts a result. Codex has `SubagentStop` with the same caveat |
@@ -441,14 +473,17 @@ Claude Code's native `advisor` tool (experimental: `/advisor`, `advisorModel`, `
 | `advisorModel` present | Triggers advisor yield |
 | Auto memory on with agentmemory enabled | Duplicate recall and injection |
 | `CLAUDE_CODE_EFFORT_LEVEL` | Can override a helper's effort |
+| `disableAllHooks`, `--bare`, `--safe-mode` | Remove every non-managed hook; routing and gates are off |
+| `allowManagedHooksOnly` state | Shows whether a managed policy pins the hook set |
+| Codex hook trust state | Untrusted hooks are skipped silently, and a changed hook needs a new review |
 
 The location of every managed setting, and whether the hook process sees the host environment (assumed), must be verified.
 
 **Output budget.** Claude Code caps hook `additionalContext`, `systemMessage` and stdout at 10,000 characters. Codex saves hook output above about 2,500 tokens to disk with a preview. Optimax targets the Codex cap on both hosts: a handful of short lines. The SessionStart state block stays under about 1,500 characters, deny reasons under 300 characters and `systemMessage` to one line. The existing `compact` matcher re-runs the hook after compaction, so findings and the execution contract return.
 
-**PreModelSwitch warn once.** On Claude Code, a command hook emits one `systemMessage` per session and direction with the estimated cache cost, and exits 0. It never blocks by default. Its inputs are unverified, so the estimate uses the meter's last observed prefix size. Codex `PreModelRequest` is diagnostic only, so Codex has no equivalent.
+**PreModelSwitch warn once (0.8, Claude Code only).** A command hook emits one `systemMessage` per session and direction with the estimated cache cost, and exits 0. Measurer: vendor documentation, verified, that a `/model` switch makes the next request read the whole history with no cache hits; a documented fact, not a measured saving. It never blocks by default. Its inputs are unverified, so the estimate uses the meter's last observed prefix size. Codex `PreModelRequest` is diagnostic only, so Codex has no equivalent.
 
-**Advisory budget.** Users may set a QWC budget (session and daily, proposed in `~/.optimax/config.json`). The brief skill command shows what remains, suggests a lower rung when little is left and tells the Orchestrator to stop dispatching when it is spent. The hard stop is on by default in strict mode: the same `PreToolUse` spawn hook that routes blocks new spawns with exit 2 once the budget is spent, and reviewers and advisors are always exempt so a run can still be assessed (section 4.13; the matcher name is unverified). It applies only when the user has set a budget. No guard can downshift the main session.
+**Advisory budget.** Users may set a QWC budget (session and daily, proposed in `~/.optimax/config.json`). The brief skill command shows what remains, suggests a lower rung when little is left and tells the Orchestrator to stop dispatching when it is spent. The hard stop is on by default in strict mode: the same `PreToolUse` spawn hook that routes blocks new spawns with exit 2 once the budget is spent, and reviewers and advisors are always exempt so a run can still be assessed (section 4.13; matcher `Agent` on Claude Code, tested, and `spawn_agent` on Codex, documentation only). It applies only when the user has set a budget. No guard can downshift the main session. A budget-aware early stop, where the agent predicts that it cannot finish within the remaining budget and alerts, is a 0.10 learn-from item. Measurer: self-reported, raw tokens, offline replay; the host's own budget flag checks only after each call.
 
 **Failure behaviour.** A guard that cannot read a source says so in one line and continues.
 
@@ -501,7 +536,7 @@ Transports are first-party only: `codex exec`, OpenAI's `codex-plugin-cc` (`/cod
 
 The compliance rate reported by `/optimax:audit` is the honest product claim. The design is not a guarantee that nothing can bypass Optimax.
 
-**What enforcement cannot guarantee.** A model can still change files through Bash (`python -c`, codegen, `make`), through MCP write tools (including LeanCTX) or through native paths that never pass the spawn tool (workflows, `/batch`, teams). Users can disable hooks or plugins. Codex hooks need trust and do not run in cloud orchestration. The only true can't-skip tier is managed or organisation settings, which is admin consent and not a repository file (below).
+**What enforcement cannot guarantee.** A model can still change files through Bash (`python -c`, codegen, `make`), through MCP write tools (including LeanCTX) or through native paths that never pass the spawn tool (workflows, `/batch`, teams). Users can disable hooks or plugins. Codex hooks need trust and do not run in cloud orchestration. The only true can't-skip tier is managed or organisation settings, which is admin consent and not a repository file (below). The deep research confirms it: anyone who controls their own settings can switch hooks off, so plugin-shipped hooks make skipping hard and visible, not impossible.
 
 **Two things enforcement must not do.**
 
@@ -520,7 +555,7 @@ The compliance rate reported by `/optimax:audit` is the honest product claim. Th
 - recording gate results,
 - user-visible checkpoints, emitted as `systemMessage`,
 - the status line,
-- commit trailers,
+- commit trailers, only where `allow` on `git commit` is tested safe (open question 13),
 - heartbeat and audit events.
 
 **Left to the model:**
@@ -546,20 +581,33 @@ The compliance rate reported by `/optimax:audit` is the honest product claim. Th
 |---|---|---|
 | **SessionStart** | Writes session state `on` itself when a standing default exists, so the model takes no step. It may write session state and a heartbeat but still runs no git and no subprocess. Injects one short state block (about 1,500 characters at most). Matcher `startup\|resume\|clear\|compact` re-injects after compaction. | Same command hook. Works only after the user trusts it, and an update changes the content hash and re-prompts. Org path: managed or `requirements.toml` hooks, which skip trust review (verify). |
 | **UserPromptSubmit** | The only authentic user channel. Records typed `/optimax:off`, `/optimax:on`, `/optimax:direct` and explicit user model instructions as one-turn tokens. Adds context only when state changes, never every turn. | Same. |
-| **PreToolUse on spawn** (`Agent\|Task`) | The router. Reads the role from `subagent_type` (generated `optimax-<role>` agents) and the tier from the header line `optimax: tier=... class=...`. If either is missing it denies once and the reason gives the exact header. Otherwise it runs `prepare` (cached projection, no full replay), sets per-invocation `model` and `effort` through `updatedInput` and prepends the `run_id`. An explicit `model` from the model is allowed only with a user token; otherwise it is recorded as `orchestrator_override` and excluded from learning. The budget hard stop exempts reviewers. | Depends on whether the spawn tool fires PreToolUse and whether `updatedInput` can set model and reasoning effort (verify). If not, use the static role agent TOML plus SubagentStart capture: audited, not enforced. |
+| **PreToolUse on spawn** (`Agent`, tested) | The router. Reads the role from `subagent_type` (generated `optimax-<role>` agents) and the tier from the header line `optimax: tier=... class=...`. If either is missing it denies once and the reason gives the exact header. Otherwise it runs `prepare` (cached projection, no full replay), sets per-invocation `model` and `effort` through `updatedInput` and prepends the `run_id`. It always returns `permissionDecision: "allow"` with the rewrite (a bare `updatedInput` is refused in auto mode), logs `PermissionDenied` events and adds a context line naming the routed model. It stays inert until routing consent exists. An explicit `model` from the model is allowed only with a user token; otherwise it is recorded as `orchestrator_override` and excluded from learning. The budget hard stop exempts reviewers. | `spawn_agent` is documented to fire PreToolUse and accept `updatedInput`, but this was not tested, and the only Codex run showed untrusted hooks being skipped (0.9 entry gate below). If the live test fails, use the static role agent TOML plus SubagentStart capture: audited, not enforced. |
+| **PostToolUse on `Agent`** | Reads back `resolvedModel` and the rewritten `tool_input` into the run's row, with the subagent's `effort.level` as a second effort signal. It is the first read-back source and the transcript is the fallback (section 4.4). | Not studied; verify. |
 | **SubagentStart** | Creates a late or orphan reservation for spawns that bypassed the tool (workflows, `/batch`, forks, failed-open hooks). Injects the contract view. Keeps a live `agent_id` set. | Same. Whether `additionalContext` works here is unverified. |
-| **SubagentStop** | Receipt: the observed model from the agent transcript and the final report. Marks the run `awaiting_assessment`. Blocks once (exit 2) if the report lacks the fixed sections. Never blocks over Optimax's own bookkeeping. Parses a reviewer's structured score line and records the assessment. | Same, with the same caveats on input fields. |
-| **PreToolUse root-write gate** (`Edit\|Write\|MultiEdit\|NotebookEdit\|Bash\|mcp__.*(write\|edit\|create\|delete\|move\|patch).*`) | Root versus subagent: the hook input's `agent_id` and `agent_type` (verify), cross-checked against the live set. **Allowed:** subagent writes; root writes to Optimax run and plan files; a deterministic small-edit allowance (proposed at most 1 file and 10 changed lines per phase, measured from the Edit input), logged as a `direct` event; root integration commands `git commit`, `merge` and `push`, with a trailer added through `updatedInput`. **Denied:** larger edits, and Bash matching a mutation list (`>`, `tee`, `sed -i`, `rm`, `mv`, `git apply`, `git checkout --`, package installs). Uses hooks, not permission rules (section 2.4, rule 7). **Strict from 0.8.** | Edits go through `apply_patch` and the shell. Whether PreToolUse fires for `apply_patch` is a key verify item; if not, Codex is audit-only for root writes. |
+| **SubagentStop** | Receipt: the observed model from the agent transcript and the final report. Marks the run `awaiting_assessment`. Blocks (exit 2) if the report lacks the fixed sections, at most 2 times, then ledgers an enforcement failure. In auto mode it reads the helper's report from `SubagentHandback`, not `last_assistant_message`. Never blocks over Optimax's own bookkeeping. Parses a reviewer's structured score line and records the assessment. | Same, with the same caveats on input fields. |
+| **PreToolUse root-write gate** (`Edit\|Write\|MultiEdit\|NotebookEdit\|Bash\|mcp__.*(write\|edit\|create\|delete\|move\|patch).*`) | Root versus subagent: the hook input's `agent_id` and `agent_type` (verify), cross-checked against the live set. **Allowed:** subagent writes; root writes to Optimax run and plan files; a deterministic small-edit allowance (proposed at most 1 file and 10 changed lines per phase, measured from the Edit input), logged as a `direct` event; root integration commands `git commit`, `merge` and `push`, with a trailer added through `updatedInput` where tested safe (see the Git and CI row). **Denied:** larger edits, and Bash matching a mutation list (`>`, `tee`, `sed -i`, `rm`, `mv`, `git apply`, `git checkout --`, package installs). Uses hooks, not permission rules (section 2.4, rule 7). **Strict from 0.8.** | Edits go through `apply_patch` and the shell. Whether PreToolUse fires for `apply_patch` is a key verify item; if not, Codex is audit-only for root writes. |
 | **Self-protection** | Denies root writes, including through Bash, to `model-perf/*.csv`, `~/.optimax/`, `.git/optimax/`, `.claude/settings*.json`, `~/.claude/`, plugin directories, `~/.codex/config.toml` and hook files. The ledger is mutated only through `performance.py`, which validates. A model-run `performance.py off` is refused without a user token. | Same, as shell patterns. |
-| **Stop** | Blocks (exit 2 or `decision:block`) while runs are `awaiting_assessment`, subject to sampling (D9, section 4.6). The assessment must cite a reviewer `run_id` or a gate record; a root-only score is stored as `self` and is ineligible. Also blocks when sync is on and a shard's byte size is ahead of its pushed-offset marker in `.git/optimax/` (a stat, no git call; section 4.15). Loop guard: `stop_hook_active` plus at most 2 blocks per unchanged pending set; then Stop proceeds, `unassessed` events are written and the status shows red. | Stop exists; blocking semantics need verification. |
-| **Plan and advisor gate** | `PreToolUse` on `ExitPlanMode`, and on the first high-tier executor spawn of a phase, denies until an Advisor run or native-advisor yield is recorded. | Spawn gate only, if spawn is hookable. |
+| **Stop** | Blocks (exit 2 or `decision:block`) while runs are `awaiting_assessment`, subject to sampling (D9, section 4.6). The assessment must cite a reviewer `run_id` or a gate record; a root-only score is stored as `self` and is ineligible. Also blocks when sync is on and a shard's byte size is ahead of its pushed-offset marker in `.git/optimax/` (a stat, no git call; section 4.15). Loop guard: at most 2 blocks per turn, then Stop proceeds and the failure is ledgered as an `unassessed` event and surfaced, with the status red. A per-turn bound caps cost and stays below the host cap, which a per-set bound could approach. Whether the hook input carries `stop_hook_active` is a verify item. The host cap (documented default 8) is a hard ceiling: in one run the host overrode a block-always hook with the cap set to 3 (partial; the block count was recounted), so the bound of 2 sits below every value observed, and it is retested each release. Each continuation is an extra turn, ledgered as enforcement overhead (section 6.1). Blocking is the default; the `audit` mode is the documented opt-out. | Stop exists; blocking semantics are documented but untested, and the 0.9 entry gate covers them. |
+| **Plan and advisor gate** | The advisor gate at spawn rides the tested `Agent` hook: the first high-tier executor spawn of a phase is denied until an Advisor run or native-advisor yield is recorded (0.8). The `ExitPlanMode` half waits on verify item 7 in section 11.1, with 0.10 as the target. | Spawn gate only, if spawn is hookable. |
 | **PreCompact and PostCompact** | No blocking. State lives in files, and the SessionStart `compact` matcher re-injects pending runs. | `continue:false` is not used. |
 | **PreModelSwitch** | Warn once, never block. The Orchestrator is the user's choice. | Diagnostic only. |
 | **TaskCreated, TaskCompleted, TeammateIdle** | When teams are on, TaskCompleted exits 2 until the teammate's run has a receipt. The `agent.spawn` mod hook sets the teammate model (verify). | Not applicable. |
 | **Plugin agents** | Role agents with `tools` allowlists: reviewer and advisor read-only, so their independence is structural. Never relies on agent `hooks` or `permissionMode`, which plugin agents ignore. Optional **strict profile** for teams: run the main thread as `optimax-orchestrator` (`--agent` or the settings `agent` key, `model: inherit`, `disallowedTools: Edit, Write, MultiEdit, NotebookEdit`). It is set at session start, so it is cache-safe. It is offered, not the default, because it applies even when Optimax is off. | Custom agent TOML only; it cannot restrict sandbox or approvals. |
-| **Managed or org** | Managed settings: force-enable the plugin, `allowManagedHooksOnly`, env `OPTIMAX_DEFAULT=on`, and whether users can be prevented from setting `disableAllHooks` (verify). This is the only real can't-skip tier. | `requirements.toml` or managed hooks (verify). |
+| **Managed or org** | Managed settings: force-enable the plugin, `allowManagedHooksOnly`, env `OPTIMAX_DEFAULT=on`, and whether users can be prevented from setting `disableAllHooks` (verify). This is the only real can't-skip tier. Templates in 0.9, GA in 1.0. | `requirements.toml` or managed hooks (`allow_managed_hooks_only`, `prefix_rules`), documentation only and not testable in the lab. Templates in 0.9, GA in 1.0. |
 | **Status line** | `OPTIMAX on·strict · 3 runs · 1 awaiting review · 0 bypass`. Its visibility is part of the enforcement. Plugins may not be able to set `statusLine`; then the compiler prints a recommendation (verify). | No equivalent; use `systemMessage`. |
-| **Git and CI** | The trailer `Optimax-Session: <id>` is added to root `git commit` through `updatedInput`. An opt-in, consented `/optimax:ci` installs a pre-push hook and a CI script: every commit with the trailer must map to ledger runs with outcomes, otherwise warn or fail. Optimax never installs git hooks unasked. | Same CI check. Codex commits get no trailer unless the shell hook fires. |
+| **Git and CI** | The trailer `Optimax-Session: <id>` is added to root `git commit` through `updatedInput` only where `allow` on `git commit` is tested safe. The rewrite needs `permissionDecision: "allow"`, which skips the user's permission prompt for that commit, and it was not tested on Bash; otherwise the trailer is skipped in auto mode (open question 13). An opt-in, consented `/optimax:ci` (0.9) installs a pre-push hook and a CI script: every commit with the trailer must map to ledger runs with outcomes, otherwise warn or fail. Optimax never installs git hooks unasked. `--no-verify` skips a local pre-push hook, so a required CI check is the backstop. | Same CI check. Codex commits get no trailer unless the shell hook fires. |
+
+#### Tested facts (deep research, 2026-12-03)
+
+Local experiments on Claude Code 2.1.326 and 2.1.334, run from project-settings hooks, one run per condition. They show that a behaviour exists, not how often a model complies. Measurer: local experiment, mostly re-checked against the raw logs by a second model family.
+
+- The `Agent` PreToolUse rewrite of model and effort worked in default and manual mode, and in auto mode only with `permissionDecision: "allow"`. A requested sonnet at xhigh effort ran as haiku at low effort, confirmed by `resolvedModel`, the subagent's own message model and its `effort.level`.
+- A deny and an exit 2 both refused the spawn, and Claude did not route around it.
+- A Stop block and a SubagentStop block each kept the work going until the required token appeared.
+- Frontmatter is a default, not enforcement: a pinned definition still ran at the model and effort the call asked for.
+- A plugin loaded from a directory ran its PreToolUse deny hook and its SessionStart hook.
+- **Untested: plugin delivery of the rewrite and of the Stop block.** This is the **0.8 entry gate**: before 0.8 ships, a conformance test must show both working when shipped from the plugin. The conformance tests E1 to E3, E5 and E7 also run on every release to catch host drift (section 9.1).
+- Codex: documentation plus one run (E4), in which untrusted hooks were skipped. Managed `requirements.toml`, trusted hooks and `spawn_agent` rewrites are untested.
 
 #### Hook write path and the ledger
 
@@ -572,7 +620,7 @@ Every hook event that writes a row (`reservation`, `receipt`, `gate`, `direct`, 
 | Mode | Behavior | Default |
 |---|---|---|
 | `strict` | Gates deny at the choke points above. Bookkeeping hooks run. | **Default from 0.8 on Claude Code**: spawn router, receipts, Stop gate, user-only off, self-protection and the root-write gate |
-| `audit` | Gates do not deny. Each would-be denial is recorded as a `bypass` event and shown in the status line. | Codex in 0.8, where hooks cannot yet block (see the parity table) |
+| `audit` | Gates do not deny. Each would-be denial is recorded as a `bypass` event and shown in the status line. This is also the documented user opt-out from blocking on Claude Code; it is ledgered, and managed policy can pin the mode. | Codex in 0.8, where hooks cannot yet block (see the parity table) |
 | `off` | Every gate checks `off` first, reads one small JSON file and exits. Set only by the user. | Never the default |
 
 The mode is chosen with the standing default (consented like other defaults, never read from a repository file).
@@ -622,7 +670,7 @@ reserved -> running -> reported -> awaiting_assessment -> assessed
   - Spawn, Stop and SubagentStop stay under 1 s, using a cached projection file.
   - Enforced in CI (section 9.6).
 - **Output caps.** Deny reasons under 300 characters, `additionalContext` under 1,500 characters (below Codex's cap of about 2,500 tokens), `systemMessage` one line.
-- **Cache safety.** No tool-definition changes (hooks, not deny rules); injected text arrives as appended messages; `updatedInput` changes only the subagent's own prompt and cache; no per-turn injection; no `model:` in skills (section 2.4).
+- **Cache safety.** No tool-definition changes (hooks, not deny rules); injected text arrives as appended messages; `updatedInput` changes only the subagent's own prompt and cache; no per-turn injection; no `model:` in skills (section 2.4, rules 7 and 8).
 
 #### What can still be bypassed, and how it is detected
 
@@ -632,11 +680,19 @@ reserved -> running -> reported -> awaiting_assessment -> assessed
 | MCP write tools not matched | A matcher list maintained per stack tool; the audit counts MCP write calls from transcripts. |
 | Host spawn paths that skip the tool | SubagentStart and TaskCreated capture; orphan rows are counted. |
 | Hooks disabled, plugin off, Codex untrusted | No heartbeat while the transcript shows the skill loaded, so `/optimax:audit` reports enforcement `none`. |
-| Model override env (`CLAUDE_CODE_SUBAGENT_MODEL_FORCE`, `availableModels`, fallback) | Read-back mismatch (section 4.4). |
+| Model and effort override env (`CLAUDE_CODE_SUBAGENT_MODEL_FORCE`, `CLAUDE_CODE_EFFORT_LEVEL`), `availableModels` and fallback chains | These outrank a hook's choice. The SessionStart audit declares routing not enforceable while one is present, and read-back records a mismatch (section 4.4). |
 | Rubber-stamp reviewer | Reviewers are read-only and see the diff plus the acceptance check, not the executor's narrative. Grader and gate agreement below 85% flags the cell (section 4.6). |
 | Cloud ledger lost | The Stop block on unpushed shard bytes, push rebase-retry (section 4.15), plus the CI trailer check. |
+| `disableAllHooks`, `--bare`, `--safe-mode` | These remove every hook for anyone who controls their own settings. The audit reports them, and only managed `allowManagedHooksOnly` prevents them. |
+| Forks, teammates and resumes | Forks ignore `model` and offer no effort field, and the spawn hook does not cover teammates or resumes. SubagentStart orphan capture counts them. An optional `agent.spawn` mod is not a default. |
+| Host cap on consecutive Stop blocks, interrupts and API errors | These end the turn whatever a gate says. The loop guard stays below the cap, the gate is idempotent, and the failure is ledgered. |
+| Codex fail-open on hook error | A PreToolUse error, timeout or malformed output lets the tool run, and hosted tools such as web search have no hook path. Recorded as `hook_error` where visible; the audit reports it. |
+| `@` file mentions on Claude Code | Not hooked. No mitigation; the audit does not claim coverage. |
+| Several `Agent` calls in one auto-mode response | The docs say a denial can appear when an earlier call in the same response was changed by a hook. Untested; the hook always sends `allow` and logs denials. |
+| `acceptEdits` mode | Reported itself as default in the hook input, so it counts as a second default sample. Retest. |
+| Interactive trust dialogs | `-p` mode treats the folder as trusted, so interactive trust prompts were not tested. Interactive test before 0.9. |
 
-**Audit and the compliance rate.** `/optimax:audit` joins transcripts and the ledger. It counts subagents without rows, root edit calls by class, overrides, `hook_error`, `unassessed` and `unattributed_change`, and prints a compliance rate. That rate is the product's claim and is reported as measured, with no numeric target (D12).
+**Audit and the compliance rate.** `/optimax:audit` joins transcripts and the ledger. It counts subagents without rows, root edit calls by class, overrides, `hook_error`, `unassessed` and `unattributed_change`, and prints a compliance rate. That rate is the product's claim and is reported as measured, with no numeric target (D12). It also reports which enforcement layers are off (the research's "doctor"): `disableAllHooks`, the `allowManagedHooksOnly` state, Codex hook trust, the mode in force and any opt-out.
 
 #### Codex parity
 
@@ -651,47 +707,70 @@ Codex ships in 0.8 as partial/audit. This table is the explicit parity statement
 | Advisor gate | Enforced | Spawn gate only if hookable | As for the spawn router |
 | User-only off | Enforced | Enforced where UserPromptSubmit shows typed commands (verify) | Same verification |
 | Self-protection | Enforced | Audited unless the shell hook fires | Shell coverage |
-| Commit trailer | Enforced | None unless the shell hook fires | Shell coverage |
+| Commit trailer | Enforced only where `allow` on `git commit` is tested safe | None unless the shell hook fires | Shell coverage |
 | Status line | Recommendation | `systemMessage` only | A Codex status surface |
 | Managed tier | Managed settings | `requirements.toml` or managed hooks (verify) | Verification |
 | Cloud tasks | Not yet verified | Hooks do not run in cloud orchestration: audit only | Host support |
 
 On a host with no hook support Optimax runs in "advisory, unverified" mode, and its ledger says so. It never claims enforcement it cannot do.
 
+**0.9 entry gate for Codex enforcement.** Before Codex routing enforcement ships, run a four-step test on the newest Codex in an isolated `CODEX_HOME`, with the hook trusted the normal way or delivered as a managed hook: (1) a PreToolUse hook on `spawn_agent` rewrites a requested model and effort; (2) the rollout log confirms the spawned agent ran the rewritten model and effort; (3) a deny stops the spawn, and an erroring hook is recorded as fail-open; (4) a changed hook script needs re-trust. If the test fails, 0.9 ships Codex without routing enforcement: compiled agent TOML, the meter, the audit and the Stop gate if its own test passes.
+
 #### Managed or organisation tier
 
-Managed settings are the only true can't-skip tier, because they are admin consent that users cannot edit away. On Claude Code the tier uses force-enabled plugins, `allowManagedHooksOnly`, `OPTIMAX_DEFAULT=on` in the environment and, if the host allows, a block on `disableAllHooks` (verify). On Codex it uses `requirements.toml` or managed hooks, which may skip trust review (verify). Outside this tier, users and projects can disable Optimax, and the design treats that as the user's right and records it rather than fighting it.
+Managed settings are the only true can't-skip tier, because they are admin consent that users cannot edit away. On Claude Code the tier uses force-enabled plugins, `allowManagedHooksOnly`, `OPTIMAX_DEFAULT=on` in the environment and, if the host allows, a block on `disableAllHooks` (verify). On Codex it uses `requirements.toml` or managed hooks, which may skip trust review (verify). Outside this tier, users and projects can disable Optimax, and the design treats that as the user's right and records it rather than fighting it. Managed-policy templates (Claude managed settings with `allowManagedHooksOnly` and a force-enabled plugin; Codex `requirements.toml` managed hooks) land in 0.9 and reach GA in 1.0. The force-enabled-plugin setting has no verified claim of its own and stays verify. The git and CI backstop is `/optimax:ci` in 0.9, and `--no-verify` is a known bypass of the local hook. Managed policy needs an administrator, so it does not help a solo developer. Cowork VM and remote sessions have no managed policy.
 
 **Failure behaviour.** A hook error never fails a worker over bookkeeping. Every failure is recorded as `hook_error`, and the session level drops accordingly.
 
-**Tests.** Section 9.1 and 9.7: synthetic hook-input fixtures per event and host, the false-block corpus, loop-guard tests, latency in CI and a test that no gate can be satisfied by model-minted tokens.
+**Tests.** Section 9.1 and 9.7: the per-release conformance tests E1 to E3, E5 and E7, the plugin-delivery test, synthetic hook-input fixtures per event and host, the false-block corpus, loop-guard tests, latency in CI and a test that no gate can be satisfied by model-minted tokens.
 
 ### 4.14 Manifest and packaging (Agent Plugins 1.0)
 
-**Responsibility.** Use the recent cross-agent plugin standard for the manifest (D14), and keep enforcement per host because the standard does not make hooks portable.
+**Status: pending owner decision (card).** The owner typed D14 on 2026-12-02: use the recent cross-agent plugin standard for the manifest, with a root `plugin.json` as canonical. The deep research (T10) tested that plan and found it does not work on today's hosts. The text below is the recommended "alongside" outcome. The "canonical" variant is in the note at the end of this section. One sentence holds in both: **no root `plugin.json` ships in any package that Codex installs until the CI probe shows hooks load.**
 
-**The standard.** Agent Plugins 1.0.0 was released on 6 August 2026 (https://agent-plugins.org). It is governed by an independent technical steering committee and is not an AAIF project. Clients named by Vercel's guide include VS Code, Cursor, GitHub Copilot, OpenAI Codex and Kiro; a third-party blog dates Codex support to CLI 0.147.0 (verify). Claude Code does not implement it as of December 2026: its plugin reference still uses `.claude-plugin/plugin.json`. The standard requires only a root `plugin.json` with a closed set of ten top-level fields (`$schema`, `name`, `version`, `description`, `author`, `homepage`, `repository`, `license`, `keywords`, `extensions`). Portable components are `skills/<name>/SKILL.md` and a root `mcp.json`. Hooks, commands, agents, rules and UI are not portable in 1.0 and go in reverse-domain vendor directories and `extensions` keys. AAIF's stated reason is that hooks "do not yet have consistent semantics or security models across clients". The spec defines no marketplace or registry, and no install, permission, signing or provenance model.
+**Responsibility.** Use the cross-agent standard where hosts read it, and keep enforcement per host because the standard does not make hooks portable.
 
-**Design.**
+**The standard.** Agent Plugins 1.0.0 was released on 6 August 2026 (https://agent-plugins.org; repository `agentplugins/agent-plugins-spec`, tag v1.0.0). It is governed by an independent charter with a five-person steering committee (Amazon, Cursor, Microsoft, OpenAI, Vercel). Anthropic is not on it, and it is not an AAIF project. Clients named by Vercel's guide include VS Code, Cursor, GitHub Copilot, OpenAI Codex and Kiro (documentation only; versions not stated). The standard requires only a root `plugin.json` with a closed set of ten top-level fields (`$schema`, `name`, `version`, `description`, `author`, `homepage`, `repository`, `license`, `keywords`, `extensions`). Only skills (`skills/<name>/SKILL.md`) and a root `mcp.json` are portable. Hooks, commands, agents, rules and UI are not portable in 1.0. AAIF's stated reason is that hooks "do not yet have consistent semantics or security models across clients". The spec defines no marketplace or registry, and no install, permission, signing or provenance model. A 1.1.0 draft adds portable hooks with five events and no matcher language, which cannot express the `startup|resume|clear|compact` matcher; it stays on the watch list and is not adopted.
+
+**What the T10 tests found.** Measurer: local load tests, one run per case. Codex runtime in a live session was not tested: the install command was refused by the host's classifier, so the Codex result is the loader projection (`plugin/read`). Of 23 T10 claims, 2 are verified, 1 is partial and 20 have no verifier verdict.
+
+| Host | Result |
+|---|---|
+| Claude Code 2.1.326 | Loads from `.claude-plugin/plugin.json`. A root manifest is ignored, and hooks and MCP servers declared in it did not run. An open request (anthropics/claude-code#88906) was closed by a stale bot on 2026-11-28. |
+| Codex 0.172.0 (support added in 0.146.0, by commit ancestry) | Loads a root 1.0.0 manifest and its skills. Hooks and MCP servers came back empty in every root-manifest case, while a legacy `.codex-plugin` control returned 1 hook and 1 MCP server. The 1.1.0-draft schema was rejected. |
+| Cowork | None found; documentation only, no manifest test. |
+| Cursor, VS Code, Copilot CLI, Kiro | Partial or full for 1.0 by documentation (skills and MCP only; hooks only through host-specific keys). Not tested. |
+| Gemini CLI, OpenCode | None found. The OpenCode maintainer said the standard is not something they plan to build (2026-11-12). |
+
+**Design (recommended "alongside").**
 
 | Part | Decision |
 |---|---|
-| Canonical manifest | A root `plugin.json` is the single source for name, version and metadata. Under D4 no `mcp.json` is planned |
-| Portable core | `skills/` (the Optimax skill, `context-stack`, `review-ladder` and the meter and plan commands), identical on every host |
-| Host enforcement | Hooks, agents and output style for Claude Code, and hooks and agent TOML for Codex, live in reverse-domain vendor namespaces and `extensions` (proposed namespaces `com.anthropic.claude-code` and `com.openai.codex`). Hook commands keep each host's own root variable, since the standard's `${PLUGIN_ROOT}` is not what Claude Code expands |
-| Claude Code shim | A generated `.claude-plugin/plugin.json`, because Claude Code does not read the standard. A build script generates it from the root manifest and CI fails on drift. The shim is dropped when Claude Code adopts the standard |
-| Codex | Loads the root manifest natively from 0.147. `.codex-plugin/plugin.json` is kept only while Codex older than 0.147 is supported |
-| Marketplace | `alo-labs/agent-plugins` is unchanged, because the spec defines no registry. Entries point at the same repository and version tag |
-| Versioning | One version, in the root manifest, with a CI single-source check |
-| Release | 0.8. This is a packaging change with low behavioral risk, except for the Codex hook risk below |
+| Host manifests | `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json` stay authoritative. One version, with a CI single-source check |
+| Main package | No root `plugin.json`. The existing guard in `build_release.py` and `tests/test_optimax_packaging.py` stays and is not inverted |
+| Portable core | `skills/` (the Optimax skill, `context-stack`, `review-ladder` and the meter and plan commands), identical on every host. Skills are validated against Agent Skills in CI |
+| Host enforcement | Hooks, agents and output style are written per host and referenced from that host's own manifest. A Claude-only hook change never forces Codex users to re-trust |
+| Skills-only artifact (0.9) | A separate `optimax-agent-plugins` artifact: a root `plugin.json` with `$schema` 1.0.0 plus `skills/`, no hooks, for Cursor, VS Code, Copilot CLI and Kiro. The main package is unchanged |
+| Marketplace | `alo-labs/agent-plugins` is unchanged, because the spec defines no registry |
 
-**Hooks are not portable, so enforcement is per host.** The skills are portable and identical on every host. Enforcement (hooks that block, rewrite and record) is written once per host in its vendor namespace. A host with no hook support gets the portable skills and runs in "advisory, unverified" mode.
+**Changes by release.**
 
-**Known risk: a root manifest hid hooks on Codex.** Optimax 0.3.1 removed an earlier root `plugin.json` because Codex CLI 0.172.0 preferred it and then ignored both `hooks/hooks.json` and the `.codex-plugin` hooks field (`CHANGELOG.md`, `docs/CODEX-ACCEPTANCE.md`). `build_release.py` and `tests/test_optimax_packaging.py` currently refuse to build with a root file, and these checks must be inverted. The first 0.8 packaging task is to test, on the latest Codex, whether hooks declared under `extensions` or a vendor namespace load. If they do not, the Codex-facing package ships without the root file (or with another layout Codex honours) until they do, and Codex enforcement stays "audit". Whether Claude Code accepts a manifest `hooks` or `agents` path outside the default location, without double-loading, is also unverified.
+| Release | Change |
+|---|---|
+| 0.8 | CI probe: build a temporary package with a root `plugin.json` and assert the Codex `plugin/read` hook count. The same guard in `build_release.py`. Add `homepage`, `repository` and `license` to the Codex manifest. Validate `skills/*/SKILL.md` against Agent Skills. Record the decision. |
+| 0.9 | Publish the skills-only `optimax-agent-plugins` artifact. |
+| 0.10 | Re-run the probe. If Codex loads hooks and MCP servers from `extensions.com.openai`, move Codex to a root manifest with an overlay and drop `.codex-plugin` after one release. Evaluate the 1.1.0 portable hooks for new-session activation only. |
+| 1.0 | Collapse to one root manifest plus overlays only if Claude Code reads a root `plugin.json`. Otherwise keep `.claude-plugin/plugin.json` and say so in the README. **No single-manifest promise before 1.0.** |
 
-**Failure behaviour.** A manifest drift or a missing version in any file fails the build.
+**Hooks are not portable, so enforcement is per host.** The skills are portable and identical on every host. Enforcement (hooks that block, rewrite and record) is written once per host. A host with no hook support gets the portable skills and runs in "advisory, unverified" mode.
 
-**Tests.** Drift check between the root manifest and the shim, version single-source, schema validation against `https://agent-plugins.org/schemas/1.0.0/plugin.schema.json`, a hook-load test per host version, and the inverted root-file checks.
+**Known risk, now measured.** Optimax 0.3.1 removed an earlier root `plugin.json` because Codex CLI 0.172.0 preferred it and then ignored both `hooks/hooks.json` and the `.codex-plugin` hooks field (`CHANGELOG.md`, `docs/CODEX-ACCEPTANCE.md`). The T10 probe reproduced the same result through the loader. The guard in `build_release.py` and the packaging test therefore stay.
+
+**Failure behaviour.** A manifest drift, a missing version in any file, or a root `plugin.json` in the main package fails the build.
+
+**Tests.** Version single-source, the root-file guard, the T10 probe, Agent Skills validation, schema validation of the skills-only artifact against `https://agent-plugins.org/schemas/1.0.0/plugin.schema.json`, and a hook-load test per host version.
+
+> **Variant if the owner keeps "canonical" (D14 as first recorded).** A root `plugin.json` is the single build-time source for name, version and metadata, and a build script generates every host manifest from it. No Codex-facing package carries the root file until the CI probe shows hooks load, so Codex stays on a layout where hooks load (and stays audit-only for enforcement) until then. Replace "loads natively from 0.147" with "0.146.0 by commit ancestry, skills only". Host enforcement lives in reverse-domain vendor namespaces and `extensions` (proposed `com.anthropic.claude-code` and `com.openai.codex`), the generated `.claude-plugin/plugin.json` shim carries a CI drift check and is dropped when Claude Code adopts the standard, and `.codex-plugin/plugin.json` is kept for Codex until the probe passes. The build guard stays until then. The T10 findings above are recorded as a dissent.
 
 ### 4.15 Ledger concurrency
 
@@ -917,7 +996,8 @@ Fields in `data` for the new events:
 | `report_ok`, `observed_model` | `receipt` | Whether the fixed report sections were present; model read from the subagent transcript |
 | `reason_class`, `count` | `direct`, `override`, `bypass` | Class only (small edit, user `/optimax:direct`, orchestrator model override, unlisted Bash mutation, unmatched MCP write); never command text |
 | `hook`, `event`, `error_class` | `hook_error` | A hook that failed open |
-| `run_id`, `reason` | `unassessed` | A finished run that left Stop without an assessment (loop guard, session end) |
+| `run_id`, `reason` | `unassessed` | A finished run that left Stop without an assessment (loop guard, session end). The loop-guard release is the ledgered enforcement failure |
+| `continuations`, `enforcement_qwc` | `receipt`, `unassessed` | Stop or SubagentStop blocks for the run, and the QWC of those extra turns, counted as enforcement overhead against savings (proposed fields) |
 | `assessor` | assessment events | `reviewer`, `gate` or `self`; `self` is ineligible for learning |
 
 The new event types are `reservation` (`auto` or `orphan`), `receipt`, `direct`, `override`, `bypass`, `hook_error`, `unassessed` and `seal` (the last row of a finished shard). `off_rung` is not stored: it is the state the fold gives an assessment whose run used a rung other than the derived one. `data` holds no prompt text, paths, branch names, command text or free text. The 0 to 5 `score` stays in assessment events.
@@ -994,19 +1074,21 @@ Proposed, outside the ledger because it is per session and disposable: a small J
 | Hooks | 34 events (SessionStart, SubagentStart and Stop, TaskCreated and Completed, PreModelSwitch, PreCompact and more); handlers command, http, mcp_tool, prompt, agent (experimental) | About 14 events (SessionStart, SessionEnd, UserPromptSubmit, PreToolUse, PostToolUse, PermissionRequest, PreCompact, PostCompact, SubagentStart and Stop, Stop, Interrupt, PreModelRequest, PostModelRequest); only command and mcp_tool run | Enforced / audited (needs trust) |
 | Hook output cap | 10,000 characters; overflow saved with a 2,000-character preview | About 2,500 tokens; overflow saved to disk with a preview | Enforced by output caps and CI tests / same |
 | Hook trust | Plugin hooks load from the plugin | Non-managed hooks need user review, trusted per content hash; untrusted skipped silently; cloud orchestration supports only global MCP hooks; a PreToolUse error can let the tool run | Not applicable / none for user hooks; managed path unverified |
-| Spawn and tool hooks | `PreToolUse` on the spawn tool (`Agent` or `Task`, to verify) with `updatedInput` for `model`, `effort` and `prompt`; `agent_id` and `agent_type` on tool events fired in subagents (verify); `SubagentStart` and `SubagentStop`; `TaskCreated`, `TaskCompleted`, `TeammateIdle`; `ExitPlanMode` hookable (verify) | `PreToolUse`, `SubagentStart` and `SubagentStop` exist; whether PreToolUse covers `apply_patch` and the spawn tool, and whether `updatedInput` sets model and effort, is unverified | Enforced / audited |
+| Spawn and tool hooks | `PreToolUse` on the spawn tool (matcher `Agent`, tested) with `updatedInput` for `model` and `effort` (`prompt` untested); `agent_id` and `agent_type` on tool events fired in subagents (verify); `SubagentStart` and `SubagentStop`; `TaskCreated`, `TaskCompleted`, `TeammateIdle`; `ExitPlanMode` hookable (verify) | `PreToolUse`, `SubagentStart` and `SubagentStop` exist; whether PreToolUse covers `apply_patch` and the spawn tool, and whether `updatedInput` sets model and effort, is unverified | Enforced / audited |
 | Managed tier | Managed settings: force-enabled plugins, `allowManagedHooksOnly`, `disableAllHooks` control (verify) | `requirements.toml` and managed hooks, trust bypass (verify) | Enforced (the only can't-skip tier) / enforced if verified |
-| Model choice from a hook | None; `PreModelSwitch` can only block or confirm. A plugin mod `agent.spawn` hook can set a teammate model (not studied) | None; `PreModelRequest` is diagnostic | None (warn only) / none |
+| Managed `requirements.toml` | Not applicable | Pins approval and sandbox modes, the MCP allowlist and feature flags, and carries managed hooks (`allow_managed_hooks_only`, `prefix_rules`). Documentation only; the files are system or MDM files and could not be tested in the lab | None / enforced if verified (template in 0.9) |
+| Enforcement bypasses | `disableAllHooks`, `--bare`, `--safe-mode`, env force variables, forks, teammates, resumes, the host cap, `@` mentions | Untrusted hooks skipped; fail-open on hook error; no hook path for hosted tools | Audited (section 4.13) / audited |
+| Model choice from a hook | A `PreToolUse` hook on `Agent` can set the subagent's model and effort through `updatedInput` (tested on 2.1.326 and 2.1.334; auto mode needs `permissionDecision: "allow"`). `PreModelSwitch` can only block or confirm. A plugin mod `agent.spawn` hook can set a teammate model (not studied) | Documented for `spawn_agent`, not tested; `PreModelRequest` is diagnostic | Enforced (spawn hook) / audited |
 | Logs | `~/.claude/projects/*/*.jsonl`, internal; 30-day default cleanup | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`, `archived_sessions/`; forks replay history | Audited / audited |
 | OpenTelemetry | Metrics and events in section 4.1; exporter variables not settable from repository settings | Config keys exist; names unverified | Audited / audited |
 | Advisor | Native, experimental, API-only, rank-checked, cache-safe toggle | None found (unverified) | Enforced through the advisor gate / spawn gate only if hookable |
 | Memory | Auto memory on by default (index: first 200 lines or 25 KB); off in background-spawned sessions; `AGENTS.md` read only without `CLAUDE.md` unless configured | Memories off by default, machine-local; MCP chats excluded by default | None / none |
 | Cache controls | Model switch, non-deferred MCP changes, compaction, upgrade and TTL expiry invalidate; skills, agents, hooks, advisor toggle, subagent spawn do not; `subagentPromptCacheTtl`, `promptCacheTtl`, `cacheTtl` | Cached input at 0.1 times (0.05 on 6.2 Astra); write and TTL behavior unverified | Audited (lint and tests) / audited |
 | Skills | Frontmatter `model`, `effort`, `context: fork` (Optimax must not use `model`) | No per-skill model or effort; skills budget about 2% of context | Audited (no-`model:` lint) / audited |
-| Plugins | `.claude-plugin/plugin.json`, marketplaces, managed force-install; the Agent Plugins 1.0 root manifest is not implemented (as of December 2026) | `.codex-plugin/plugin.json`; the root Agent Plugins manifest loads natively from CLI 0.147.0 (third-party blog; verify), but on 0.172.0 a root `plugin.json` hid hooks (`build_release.py`, `docs/CODEX-ACCEPTANCE.md`); reading `.claude-plugin` unverified | Enforced by the CI drift check / enforced by the packaging tests |
+| Plugins | `.claude-plugin/plugin.json`, marketplaces, managed force-install. The Agent Plugins 1.0 root manifest is ignored (tested on 2.1.326; hooks and MCP servers in it did not run) | `.codex-plugin/plugin.json`. A root 1.0.0 manifest loads skills but returns no hooks and no MCP servers (T10 loader probe on 0.172.0; support from 0.146.0 by commit ancestry); `build_release.py` and `docs/CODEX-ACCEPTANCE.md` record the same loss in 0.3.1. Reading `.claude-plugin` unverified | Enforced by the build guard and the CI probe / enforced by the packaging tests |
 | Cowork, ChatGPT | Cowork per-subagent control unverified | ChatGPT agent quotas unverified; no hooks in cloud-orchestrated ChatGPT Work | None / none |
 
-Packaging consequence: Codex trusts hooks per content hash and supports a different event set, and hooks are not portable in Agent Plugins 1.0 (https://agent-plugins.org). Each host therefore gets its own hook file in its own vendor namespace (proposed `com.anthropic.claude-code/hooks/` and `com.openai.codex/hooks/`, referenced from `extensions` in the root `plugin.json`, from the generated Claude Code shim and, for Codex older than 0.147, from `.codex-plugin/plugin.json`). A Claude-only hook change then never forces Codex users to re-trust. Every Codex update that changes hook content re-prompts for trust, which is a known enforcement cost (section 11, risks). The manifest design is in section 4.14.
+Packaging consequence: Codex trusts hooks per content hash and supports a different event set, and hooks are not portable in Agent Plugins 1.0 (https://agent-plugins.org). Each host therefore gets its own hook file, referenced from its own host manifest (`.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`). A Claude-only hook change then never forces Codex users to re-trust. Every Codex update that changes hook content re-prompts for trust, which is a known enforcement cost (section 11, risks). The manifest policy is in section 4.14 (D14, pending an owner card); under the "canonical" variant the hook files live in vendor namespaces referenced from `extensions`.
 
 ## 8. Security, privacy and consent
 
@@ -1027,7 +1109,7 @@ Local host logs, which can contain prompts, code and pasted secrets. The meter s
 | Context-stack changes | Host config files | Existing plan, consent, verify |
 | Session state, heartbeat, run files | `.git/optimax/` or `.optimax/` (section 6.6) | Optimax's own state, covered by activation consent; never prompt text |
 | Hook-written ledger events | `model-perf/<user>-model-perf.csv` | Existing activation consent; derived facts only |
-| Commit trailer `Optimax-Session` | Root `git commit`, through `updatedInput` | Disclosed when Optimax is turned on; whether this needs its own consent is open (section 11) |
+| Commit trailer `Optimax-Session` | Root `git commit`, through `updatedInput`, only where `allow` on `git commit` is tested safe | Disclosed when Optimax is turned on. The rewrite needs `allow`, which skips the user's permission prompt for that commit, so whether this needs its own consent is open (section 11) |
 | Git pre-push hook and CI script | `.git/hooks/`, CI config | Opt-in `/optimax:ci` with a recorded yes; never installed unasked |
 
 Consent records live per user, as the stack consent does, and are never read from a repository. A committed `team.json` may suggest but never enable activation.
@@ -1069,9 +1151,10 @@ Every supported Claude Code and Codex version has a fixture directory (proposed 
 | `test_plan.py`, `test_contract.py` | Plan card, verdicts, ownership, contract, hooks |
 | `test_guards.py`, `test_team.py`, `test_dispatch.py` | Audit findings, output size, purity (SessionStart writes only session state and a heartbeat, runs no git or subprocess); aggregation, rules, expiry; dispatch only on a recorded yes |
 | `test_hooks_claude.py`, `test_hooks_codex.py` | Synthetic hook-input fixtures per event and host: router, root-write gate, receipts, Stop gate, self-protection, SessionStart state write |
-| `test_loop_guard.py`, `test_user_tokens.py` | `stop_hook_active` plus at most 2 blocks, `unassessed` events, deny text after 2 identical denials, off-first checks, no model-minted tokens |
+| `test_loop_guard.py`, `test_user_tokens.py` | At most 2 blocks per turn, then the ledgered `unassessed` failure; deny text after 2 identical denials, off-first checks, no model-minted tokens |
 | `test_false_blocks.py` | The false-block corpus (section 9.7) |
-| `test_manifest.py` | Root `plugin.json` schema, shim drift check, version single-source, hook-load per host version |
+| `test_manifest.py` | Host manifests, version single-source, the root-file guard (kept, not inverted), the T10 probe (a temporary package with a root `plugin.json`; assert the Codex `plugin/read` hook count), Agent Skills validation of `skills/*/SKILL.md`, and the schema check of the skills-only artifact |
+| `test_conformance_hooks.py` | Per-release host-drift tests E1 to E3, E5 and E7 (the rewrite, the blocks, hook context, plugin-shipped hooks and the deny rule), and the plugin-delivery test that the router rewrite and the Stop block work when shipped from the plugin (the 0.8 entry gate) |
 | `test_overhead_budget.py` | Section 9.6 |
 
 The learner's golden sequences are its specification; changing the rule must change a fixture on purpose.
@@ -1082,7 +1165,7 @@ Two tiers. Tier one needs no credentials: install the latest host CLIs where pos
 
 ### 9.3 Own-workload A/B harness
 
-`/optimax:bench ab` runs a paired comparison on the user's tasks, routing off against on, measured by the meter. Tasks come from a user list with an acceptance check each. Each arm runs in a fresh worktree (the cache is effectively per machine and directory). Arm order is counterbalanced and tasks repeat to estimate variance. For Codex, and Claude Code on an API key, the harness can run the first-party headless command. Whether driving `claude -p` on a subscription from Optimax is permitted is unverified, so there it prints the commands for the user to run and ingests the logs. Output is QWC per accepted task, acceptance, wall-clock and net savings including Optimax's overhead, with a confidence interval. This is the only source of a measured net-savings number.
+`/optimax:bench ab` runs a paired comparison on the user's tasks, routing off against on, measured by the meter. Tasks come from a user list with an acceptance check each. Each arm runs in a fresh worktree (the cache is effectively per machine and directory). Arm order is counterbalanced and tasks repeat to estimate variance. For Codex, and Claude Code on an API key, the harness can run the first-party headless command. Whether driving `claude -p` on a subscription from Optimax is permitted is unverified, so there it prints the commands for the user to run and ingests the logs. It includes a cache-hit arm: the same tasks with and without the plugin installed, comparing the cache-hit ratio, which checks Optimax's own footprint (0.8). Output is QWC per accepted task, acceptance, wall-clock, cache-hit ratio and net savings including Optimax's overhead and its enforcement continuations, with a confidence interval. This is the only source of a measured net-savings number.
 
 ### 9.4 Public benchmark
 
@@ -1100,6 +1183,10 @@ The two strata exist because parallel gains and losses depend on decomposability
 ### 9.5 Honest limits
 
 Hosts and tool authors summarize their own savings. Optimax's claim is only what its harness measures, and where host behavior is unverified, the documentation and skill output say so.
+
+**Evidence honesty (deep research, 2026-12-03).** The research produced 934 claims. Of these, 155 claim a saving and 31 of those are verified. Only 2 are independent, and both come from one study of observation masking (arXiv 2611.22238), which found that masking raised cost when cache reads are cheap (independent, verified). No verified, independent measurement of billed cost per accepted task exists, and 514 of the 934 claims never received a verifier verdict. Every saving figure in this design is therefore a hypothesis for the 0.8 own-workload A/B, and none is a promise. The enforcement evidence has its own limits: single runs, one model pair, lab evidence on Claude Code only, Codex evidence from documentation plus one run, plugin delivery of the rewrite and the Stop block untested, and managed policy untested. The research's scores are model judgements; no human reviewed individual verdicts.
+
+**Methodology pointer.** Seven research lanes ran on one brief without seeing each other, plus two dedicated studies: T9 (enforcement, with local experiments) and T10 (plugin manifest). Findings were deduplicated, verified across model families (each worklist item was checked by the other family), adjudicated, scored on a six-criterion rubric and demoted by code gates when they lacked verified evidence. The method, counts and limitations are in section 9 of the deep research report (project files, 2026-12-03).
 
 ### 9.6 Overhead budget in CI
 
@@ -1129,15 +1216,32 @@ Strict gates are only acceptable if they almost never block legitimate work. The
 
 | Release | Theme | Components | Exit criteria |
 |---|---|---|---|
-| Prerequisite | v0.7.0 baseline | Stack reduced to Graphify, LeanCTX, agentmemory; RTK and Context Mode removed | Three OSI tools; stack tests green |
-| 0.8 "Routing you can't skip" | Learned routing that cannot be skipped, with the meter alongside | Per-role compiled routing (`compile` dry run, apply, revert), policy v5 Fable ladders (D17) and Design Ladder tier (D18), delegation brief, model read-back, advisor yield and read-only audit, meter (both hosts) with QWC estimate and status-line segment, ledger v2 fields and accepted-outcome definition. **Enforcement (D13), Claude Code:** spawn router, SubagentStart and SubagentStop receipts, Stop gate, user-only off, self-protection, root-write gate strict by default (allowance of at most 1 file and 10 lines per phase, logged; `/optimax:direct`), status line, commit trailer, `/optimax:audit` with the compliance rate. **Codex:** partial/audit with the parity table. **Packaging (D14):** Agent Plugins 1.0 root `plugin.json`, generated Claude Code shim with drift check, vendor namespaces for hooks and agents, `.codex-plugin` for older Codex. **Ledger concurrency (section 4.15):** per-session shards, HLC `event_id`, idempotent hook writes, fold with projection cache, push rebase-retry, Stop pushed-offset marker, and migration gated by `min_version`; it is a precondition for hooks writing rows. **Dogfooding lessons:** one-step `on` with user and ledger inference in cloud sessions, automatic sync, `SKILL.md` cut to about 1,000 words. Slimmer policy docs with word budget, overhead CI, own-workload A/B, submission to both official marketplaces | Routing compiles and reverts on both hosts; read-back confirmed in fixtures; meter shows numbers on both hosts; overhead tests green; the false-block corpus shows near-zero false blocks (section 9.7); hook latency under budget; the hook-input verification items that the gates depend on are confirmed (section 11.1); the ledger concurrency tests and latency budgets pass (section 4.15); manifest drift check green and Codex hook loading under the new manifest tested |
-| 0.9 "Learn and plan" | Routing that proves itself, parallelism with limits | Learner conformance suite on ledger v2 data, test gate wired to the ledger, plan card (verdict, width, ownership check) and contract file (read-heavy first), advisory budget guard (hard stop in the spawn hook), public benchmark v1, off-rung derivation in learner conformance, `/optimax:compact`, quarantine in `/optimax:audit` and `/optimax:team aggregate` over shards (section 4.15), and the enforcement extras: opt-in `/optimax:ci` trailer check, the optional strict `optimax-orchestrator` profile and the team `TaskCompleted` gate (proposed placement) | Conformance green; mismatches counted; plan card tests green; first benchmark run done |
-| 0.10 "Team and cross-host" | Shared learning, two plans | Git aggregation and pooled priors (reporting only), team rules in native files, headroom view with opt-in dispatch, community-priors export schema (opt-in, off), learned width per task type | Deterministic aggregation over shards; rules carry provenance and expiry; no dispatch without a recorded yes |
-| 1.0 | Evidence | Benchmark and A/B results reported as measured, schema 3 frozen including `event_id` and `hlc`, shard server protocol spec published (not built) with a shared fixture conformance suite, support matrix pinned | Results published; tests green on the pinned matrix |
+| Prerequisite | v0.7.0 baseline, then v0.7.1 | Stack reduced to Graphify, LeanCTX, agentmemory; RTK and Context Mode removed. v0.7.1 shipped policy v5: the Fable ladders (D17) and the `design` tier (D18) | Three OSI tools; stack tests green; v5 checked in `ladder.py` |
+| 0.8 "Routing you can't skip" (internal theme; public copy "routing that is never skipped silently") | Learned routing that is never skipped silently, with the meter alongside | Per-role compiled routing (`compile` dry run, apply, revert), delegation brief with the scout handoff, interface-first and self-check fields, route at spawn and after compaction only, model read-back (first from PostToolUse on `Agent`), advisor yield and read-only audit, model-switch warn-once on Claude Code, cache-stable layout lint, meter (both hosts) with QWC estimate and status-line segment, ledger v2 fields and accepted-outcome definition. **Enforcement (D13), Claude Code:** spawn router (matcher `Agent`; always `allow` with `updatedInput`), the advisor gate at spawn, SubagentStart and SubagentStop receipts, Stop and SubagentStop gates blocking by default with a loop guard of 2 blocks per turn, user-only off, self-protection, root-write gate strict by default (allowance of at most 1 file and 10 lines per phase, logged; `/optimax:direct`), status line, commit trailer only where tested safe, `/optimax:audit` with the compliance rate and the enforcement-layer report. **Codex:** partial/audit with the parity table. **Packaging (D14, pending owner card):** CI probe and a `build_release.py` guard against a root `plugin.json` (the existing guard stays), `homepage`, `repository` and `license` in the Codex manifest, Agent Skills validation. **Ledger concurrency (section 4.15):** per-session shards, HLC `event_id`, idempotent hook writes, fold with projection cache, push rebase-retry, Stop pushed-offset marker, and migration gated by `min_version`; it is a precondition for hooks writing rows. **Dogfooding lessons:** one-step `on` with user and ledger inference in cloud sessions, automatic sync, `SKILL.md` cut to about 1,000 words. Slimmer policy docs with word budget, overhead CI, own-workload A/B with a cache-hit arm, submission to both official marketplaces | Routing compiles and reverts on both hosts; read-back confirmed in fixtures; meter shows numbers on both hosts; overhead tests green; the false-block corpus shows near-zero false blocks (section 9.7); hook latency under budget; **the plugin-delivery entry gate passes: the router rewrite and the Stop block work when shipped from the plugin, not only from project settings (section 4.13)**; the hook-input verification items that the gates depend on are confirmed (section 11.1); the ledger concurrency tests and latency budgets pass (section 4.15); CI probe and build guard green |
+| 0.9 "Learn and plan" | Routing that proves itself, parallelism with limits | Learner conformance suite on ledger v2 data, test gate wired to the ledger, plan card (verdict, width, ownership check) and contract file (read-heavy first), advisory budget guard (hard stop in the spawn hook), public benchmark v1, off-rung derivation in learner conformance, `/optimax:compact`, quarantine in `/optimax:audit` and `/optimax:team aggregate` over shards (section 4.15), and the enforcement extras: opt-in `/optimax:ci` backstop (trailer check and a required CI check), the optional strict `optimax-orchestrator` profile and the team `TaskCompleted` gate (proposed placement), managed-policy templates (GA in 1.0), Codex enforcement after its entry gate (section 4.13), and the skills-only `optimax-agent-plugins` artifact (D14, pending owner card). Learn-from items: advisory stop nudge, evidence-artifact fan-out, dependency-aware width, research cost gate, ad hoc test writing as a cost knob | Conformance green; mismatches counted; plan card tests green; first benchmark run done; the Codex four-step entry gate passed, or Codex ships without routing enforcement |
+| 0.10 "Team and cross-host" | Shared learning, two plans | Git aggregation and pooled priors (reporting only), team rules in native files, headroom view with opt-in dispatch, community-priors export schema (opt-in, off), learned width per task type, the `ExitPlanMode` plan gate (after verify item 7), budget-aware early stop and a Codex manifest re-probe (section 4.14) | Deterministic aggregation over shards; rules carry provenance and expiry; no dispatch without a recorded yes |
+| 1.0 | Evidence | Benchmark and A/B results reported as measured, schema 3 frozen including `event_id` and `hlc`, shard server protocol spec published (not built) with a shared fixture conformance suite, support matrix pinned, managed-policy templates GA with tamper checks, enterprise and Cowork tier docs, a red-team bypass suite, the local-executor accounting rule, and a single root manifest only if Claude Code reads one | Results published; tests green on the pinned matrix |
 
-**Placement of enforcement.** Enforcement is part of the 0.8 headline. It fits D10 because the spawn hook is the router: "routing you can't skip" is still routing first, and the meter still supports and proves it. If 0.8 scope has to give, move the own-workload A/B and the marketplace submission, not enforcement. The Codex gap is stated in the release notes and the parity table (section 4.13).
+**Placement of enforcement.** Enforcement is part of the 0.8 headline. It fits D10 because the spawn hook is the router: routing that is never skipped silently is still routing first, and the meter still supports and proves it. If 0.8 scope has to give, move the own-workload A/B and the marketplace submission, not enforcement. The Codex gap is stated in the release notes and the parity table (section 4.13).
 
-**Deferred or cut:** automatic cross-provider dispatch as a default (it needs a per-project opt-in), a local-model rung, an admin report, a self-hosted sync server, the explore-to-Haiku override as default, a blocking PreModelSwitch, Cowork control features until per-subagent model control is verified.
+**Deep research learn-from items by release.** Each item's measurer is in the section named. None is a proven saving, and none carries a headline number.
+
+| # | Item | Section | Release |
+|---|---|---|---|
+| 1 | Cache-stable layout lint, plus a cache-hit arm in the A/B harness | 2.4, 4.9, 9.3 | 0.8 |
+| 4 | Scout handoff field | 4.5 | 0.8 |
+| 7 | Route at spawn and after compaction only | 4.4 | 0.8 |
+| 8 | Interface-first field; ownership map first in the contract | 4.5, 4.7 | 0.8 |
+| 11 | Model-switch warn-once (Claude Code only) | 4.9 | 0.8 |
+| 5 | Existing tests are the gate; ad hoc test writing is a cost knob (self-check line in 0.8) | 4.5, 4.6 | 0.9 |
+| 2 | Advisory stop nudge, never blocking, false stops ledgered | 4.6 | 0.9 |
+| 3 | Evidence-artifact fan-out | 4.7 | 0.9 |
+| 6 | Dependency-aware width | 4.7 | 0.9 |
+| 9 | Research cost gate (4x and 15x as a prior) | 4.7 | 0.9 |
+| 12 | Budget-aware early stop | 4.9 | 0.10 |
+| 10 | Local-executor accounting rule only; the local rung stays deferred | 4.1 | 1.0 |
+
+**Deferred or cut:** automatic cross-provider dispatch as a default (it needs a per-project opt-in), a local-model rung, an admin report, a self-hosted sync server, the explore-to-Haiku override as default, a blocking PreModelSwitch, Cowork control features until per-subagent model control is verified, plugin mods as a default, the Agent Plugins 1.1.0 portable hooks (watch only) and any single-manifest promise before 1.0.
 
 **Never rebuilt:** subagents, worktrees, parallel runners and workflows, agent teams, host memory stores, the Claude advisor, running or scheduling the agents themselves, a UI, a proxy or gateway, a separate CLI.
 
@@ -1146,7 +1250,7 @@ Strict gates are only acceptable if they almost never block legitimate work. The
 Design questions:
 
 1. **Mixed-version teams.** How the minimum-version field interacts with `sync` and `reconcile`, and what an older controller does with a schema 3 file.
-2. **Effort read-back.** Are `effort_source: requested` rows eligible, given today's stricter rule?
+2. **Effort read-back.** Are `effort_source: requested` rows eligible, given today's stricter rule? The subagent's `effort.level` hook field is a second signal (section 4.4).
 3. **Cell sparsity.** The task-class taxonomy and its mapping to tiers.
 4. **Advisor learning.** Attributing an accepted outcome to the preceding advice.
 5. **Late-signal horizon.** The value of N, and how long acceptance stays provisional.
@@ -1157,16 +1261,17 @@ Design questions:
 10. **Skill command names.** Final names for the Claude Code and Codex forms.
 11. **Phase boundary and allowance.** What counts as a "phase" for the small-edit allowance and for `/optimax:direct` (proposed: one user request, between two UserPromptSubmit events), and the final numbers, which the false-block corpus must set.
 12. **One-step `on` in cloud and ephemeral sessions.** Which sources the hook uses to infer the user and the ledger path, how stable that identity is across sessions, and how the inference is disclosed.
-13. **Commit trailer consent.** Whether adding `Optimax-Session` to root commits through `updatedInput` needs its own recorded yes, or is covered by activation.
+13. **Commit trailer consent.** Whether adding `Optimax-Session` to root commits through `updatedInput` needs its own recorded yes, or is covered by activation. The rewrite also needs `permissionDecision: "allow"`, which skips the user's permission prompt for that `git commit`, and that was not tested on Bash. Orchestrator choice: add the trailer only where `allow` on `git commit` is tested safe, and otherwise skip it in auto mode.
 14. **Automatic sync consent.** Whether the once-per-session publication notice is enough when sync turns on without a model-run step, particularly in cloud sessions that push on the user's behalf.
 15. **Learning from unenforced rows.** The enforcement level lets learning "weight or exclude" rows. D9 keeps the five-run rule as is, so only exclusion fits; weighting would need a decision.
 16. **Orphan-run noise floor.** How many `orphan` reservations from workflows, `/batch` and forks are normal, and how the audit avoids alarming on them.
-17. **Codex hooks under the root manifest.** Whether Codex loads hooks declared in vendor namespaces or `extensions` (section 4.14).
+17. **Codex hooks under a root manifest.** Tested on 0.172.0: a root 1.0.0 manifest returned no hooks and no MCP servers in every case tried. Open: whether a newer Codex loads hooks declared under `extensions.com.openai`, which is the 0.10 re-probe (section 4.14).
 18. **Release placement of extras.** `/optimax:ci`, the strict `optimax-orchestrator` profile and team gates are placed in 0.9 here; the source design did not fix their release.
-19. **Fable 5.2 on the ladders.** Decided as D17 (section 4.3): Fable rungs sit on both Claude ladders, and the pinned track is superseded. Open: the API advisor pairing for a Fable executor, and the mapping of tracks on removed rungs.
+19. **Fable 5.2 on the ladders.** Decided as D17 and implemented in 0.7.1 (section 4.3): Fable rungs sit on both Claude ladders, and the pinned track is superseded. The mapping of tracks on removed rungs is settled. Open: the API advisor pairing for a Fable executor, and a re-check of Fable 5.2 pricing.
 20. **Ledger concurrency details.** The open verify items in section 4.15: GitHub's `merge=union` behaviour, stable hook IDs for idempotency, flock and `O_APPEND` on WSL drvfs and network filesystems, rows per session for compaction sizing, and session ID uniqueness across resume and fork.
-21. **Design Ladder classification.** Proposed, not decided (section 4.3): visual design work covers UI, web pages, slides, images and design systems, and not prose or code. The owner needs to confirm the rule, including how the rule against relabelling applies.
-22. **business_doc tier.** Stays a separate tier unless the owner decides otherwise (section 4.3, D18). Open.
+21. **Design Ladder classification. Pending owner card.** Recommended text (section 4.3): visual design work is UI, web pages, slides and deck visuals, images and illustrations, and design systems. It is not prose or code. The owner needs to confirm the rule, including how the rule against relabelling applies and whether a new task class or plan-card tag is needed.
+22. **business_doc tier. Pending owner card.** The recommendation is to keep it a separate tier (section 4.3, D18).
+23. **Haiku-floored tiers on large prompts.** Whether `low` and `medium` cells with a large expected prompt start one rung higher or accept the price of Haiku above 100,000 tokens. Left open for the learner; no decision is made (section 4.3).
 
 Verification items from the research (check against primary pages before building):
 
@@ -1184,10 +1289,17 @@ Verification items from the research (check against primary pages before buildin
 | Hook-readable window percentages | Automatic calibration |
 | `SubagentStop` and `TaskCompleted` input; `additionalContext` on Codex `SubagentStart` | Contract refresh and injection |
 | `PreModelSwitch` input fields | Warn-once estimate |
-| Matcher name for the subagent-spawn tool | Hard budget stop |
 | JSONL fields for subagent linkage and effort | Transcript attribution |
 | Plugin agents directory behavior and precedence | Compiler location |
 | `agent.spawn` plugin mod hook | A possible native routing point |
+| Plugin delivery of the router rewrite and the Stop block | The 0.8 entry gate (section 4.13) |
+| Codex trusted-hook rewrite (four-step test) | The 0.9 entry gate for Codex enforcement |
+| Several `Agent` calls in one auto-mode response | Whether a hook-changed call causes later denials |
+| Auto-mode retry path, interactive denial text | What the model does after a refusal |
+| `acceptEdits` mode; interactive trust dialogs | Whether they behave as default and `-p` mode |
+| Stop cap behaviour on newer versions | The loop guard's ceiling |
+| Teammate and resume coverage | Gaps in the spawn hook |
+| Haiku large-prompt cells | Rung choice and cost for low and medium tiers |
 | Whether Codex reads `.claude-plugin` | One package for both hosts |
 | Whether third-party orchestration of `claude -p` is allowed under Anthropic's terms | Dispatch transports and A/B harness |
 | Time-of-day quota effects | Scheduling advice (not used) |
@@ -1196,11 +1308,11 @@ The research read vendor pages through a summarizing fetch and treats negative f
 
 ### 11.1 Enforcement and manifest: verify against primary documents before building
 
-1. Claude hook input `agent_id` and `agent_type` on tool events fired inside subagents, and absent at root.
-2. The spawn tool matcher name (`Agent` or `Task`), and whether `updatedInput` may set `model`, `effort` and `prompt`.
+1. Claude hook input `agent_id` and `agent_type` on tool events fired inside subagents, and absent at root. The research did not test this, and the root-write gate depends on it.
+2. Resolved for Claude Code: the matcher is `Agent`, and `updatedInput` set `model` and `effort` in tests on 2.1.326 and 2.1.334. Still open: whether `updatedInput` may also set `prompt` (for the `run_id` prefix), and the Codex `spawn_agent` equivalent.
 3. Whether PreToolUse fires for workflow `agent()`, `/batch`, fork (`/subtask`) and teammate spawns, and whether SubagentStart fires for all of them.
 4. SubagentStop and TaskCompleted input: final message, agent transcript path and `agent_id`.
-5. Stop and SubagentStop block semantics and `stop_hook_active` on both hosts.
+5. Tested for Claude Code: a Stop and a SubagentStop block continue the work (from project-settings hooks). Still open: plugin delivery, `stop_hook_active`, and Codex block semantics.
 6. Whether UserPromptSubmit fires for typed slash or skill commands and shows the raw text, and `disable-model-invocation` for plugin skills.
 7. Whether `ExitPlanMode` is hookable.
 8. Whether a native `advisor` call is visible to any hook or to the transcript (for yield detection).
@@ -1221,6 +1333,8 @@ The research read vendor pages through a summarizing fetch and treats negative f
 16. Whether Codex, on the latest version, loads hooks declared under `extensions` or a vendor namespace when a root `plugin.json` exists (0.172.0 did not load `hooks/hooks.json` with a root file).
 17. Whether Claude Code accepts `hooks` and `agents` paths in a manifest that point outside the default directories, without double-loading.
 18. The Agent Plugins 1.0 schema's treatment of unknown top-level keys and of `extensions` keys, against the published schema.
+19. Plugin delivery of the router rewrite and of the Stop block on Claude Code (the 0.8 entry gate).
+20. The Codex four-step trusted-hook test (the 0.9 entry gate, section 4.13).
 
 ### 11.2 Enforcement risks
 
@@ -1230,12 +1344,14 @@ The research read vendor pages through a summarizing fetch and treats negative f
 - **An enforcement gap on Codex and cloud.** The parity table states it, and marketing must not hide it.
 - **Orphan-run noise.** Workflows, `/batch` and forks create orphan reservations that can swamp the audit.
 - **Trust re-prompts on every Codex update.** A changed hook hash needs re-trust; per-host hook files limit the blast radius.
-- **Root-manifest hook loss on Codex.** Section 4.14.
+- **Root-manifest hook loss on Codex.** Section 4.14: a root manifest returned no hooks on 0.172.0, so none ships in a Codex-facing package until the probe passes.
+- **Enforcement cost.** Each Stop or SubagentStop continuation is an extra model turn, and no run measured its cost. The loop guard of 2 blocks per turn, the ledgered enforcement overhead and the `audit` opt-out limit it. A deterministic check can still misfire: a turn that legitimately needs no row costs up to two extra turns, and a junk row could satisfy the check (untested).
+- **Defeated enforcement.** Host caps, trust prompts and user settings can defeat enforcement outside managed policy (section 4.13).
 - **Ledger concurrency.** A late shard can shift a derived rung move (shown by `/optimax:explain`); a migrated repository locks out 0.7 controllers by design; flock and `O_APPEND` are unverified on WSL drvfs and network filesystems; hook ID stability decides whether idempotency works (section 4.15).
 
 ## 12. Decision references
 
-D1 to D12 were confirmed by the owner on 2026-12-02. D13 and D14 were typed by the owner the same day. D15 was decided by the owner on a decision card the same day. D16 was made by the Orchestrator on Advisor advice and has not been put to the owner. D17 was decided by the owner on a decision card the same day, and it supersedes the pinned-track recommendation in section 4.3. D18 was typed by the owner the same day, with its Codex start chosen on a decision card.
+D1 to D12 were confirmed by the owner on 2026-12-02. D13 and D14 were typed by the owner the same day. D13 was refined on 2026-12-03 with the T9 findings, which changes no part of the owner's intent. D14 is amended on 2026-12-03 on the T10 findings and is **pending an owner card**. D15 was decided by the owner on a decision card the same day. D16 was made by the Orchestrator on Advisor advice and has not been put to the owner. D17 was decided by the owner on a decision card the same day, supersedes the pinned-track recommendation in section 4.3, and was implemented in 0.7.1. D18 was typed by the owner the same day, with its Codex start chosen on a decision card, and was implemented in 0.7.1; its classification and the `business_doc` question are pending owner cards.
 
 | ID | Chosen option | Status | Rationale | Components affected |
 |---|---|---|---|---|
@@ -1251,9 +1367,9 @@ D1 to D12 were confirmed by the owner on 2026-12-02. D13 and D14 were typed by t
 | D10 | Lead with routing; the meter supports and proves it | Decided 2026-12-02 | Routing is the core job and the meter shows it paid | Compiler, Brief, Meter, Release plan |
 | D11 | Community priors: opt-in export of anonymized aggregate cells; schema reserved now, built later, off by default | Decided 2026-12-02 | Helps sparse cells show context without breaking the no-telemetry principle | Ledger v2, Security |
 | D12 | Neither a public success bar nor a public yield pledge; avoiding redundancy with the hosts, regular redundancy-map review and evidence-based tool curation are internal design principles; success is tracked and reported without a numeric target | Decided 2026-12-02 | Keeps the measures and principles without a public pledge | Benchmark, Context stack manager, Release plan, Meter |
-| D13 | Enforcement: agents cannot skip Optimax instructions, using every mechanism available. Hooks automate bookkeeping (activation, reservation, rung, receipts, checkpoints) and block only at a few choke points (spawn without role and tier, large root edits, high-tier spawn without Advisor, Stop with unassessed runs or unpushed rows, writes to control files, model-run off). Root-write gate strict from 0.8 (at most 1 file and 10 lines allowed and logged; user `/optimax:direct`), gated on a near-zero false-block corpus. Codex ships partial/audit with a parity table. Only the managed tier is truly can't-skip. Headline of 0.8, "routing you can't skip" | Decided 2026-12-02 (typed by the owner) | Compliance is free and skipping is never silent; the compliance rate is the honest claim | Enforcement (new), Router, Learner eligibility, Ledger v2, Stop and guards, Release plan, Tests |
-| D14 | Manifest: Agent Plugins 1.0 root `plugin.json` is canonical; portable skills are the core; host hooks and agents live in vendor namespaces and `extensions`; generated Claude Code shim with CI drift check, dropped when Claude Code adopts the standard; `.codex-plugin` only for Codex older than 0.147; `alo-labs/agent-plugins` marketplace unchanged; ships in 0.8 | Decided 2026-12-02 (typed by the owner) | Use the cross-agent standard; hooks are not portable in 1.0, so enforcement stays per host | Manifest and packaging (new), Release plan, Host matrix, Tests |
+| D13 | Enforcement: agents cannot skip Optimax instructions, using every mechanism available. Hooks automate bookkeeping (activation, reservation, rung, receipts, checkpoints) and block only at a few choke points (spawn without role and tier, large root edits, high-tier spawn without Advisor, Stop with unassessed runs or unpushed rows, writes to control files, model-run off). Root-write gate strict from 0.8 (at most 1 file and 10 lines allowed and logged; user `/optimax:direct`), gated on a near-zero false-block corpus. Codex ships partial/audit with a parity table. Only the managed tier is truly can't-skip. Internal headline theme of 0.8, "routing you can't skip"; public copy "routing that is never skipped silently" (Orchestrator choice). **Refined 2026-12-03 from T9:** Stop and SubagentStop block by default, bounded by at most 2 blocks per turn and then a ledgered enforcement failure, with `audit` mode as the documented opt-out; the spawn hook returns `allow` with `updatedInput`; 0.8 has an entry gate (the rewrite and the Stop block must work when shipped from the plugin); managed templates in 0.9, GA in 1.0 | Decided 2026-12-02 (typed by the owner); refined 2026-12-03 from T9, with no change to the owner's intent | Compliance is free and skipping is never silent; the compliance rate is the honest claim. Only managed policy is can't-skip, and D12 rules out public pledges | Enforcement (new), Router, Learner eligibility, Ledger v2, Stop and guards, Release plan, Tests |
+| D14 | Manifest. **Recommended "alongside" outcome (pending owner card):** host manifests (`.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`) stay authoritative and no root `plugin.json` ships in the main package. The Agent Plugins 1.0 manifest ships only in a separate skills-only artifact, `optimax-agent-plugins`, in 0.9. 0.8 adds a CI probe and a `build_release.py` guard against a root file (the existing guard stays), `homepage`, `repository` and `license` in the Codex manifest, and Agent Skills validation. 0.10 re-probes Codex; 1.0 collapses only if Claude Code reads a root manifest; no single-manifest promise before 1.0. The `alo-labs/agent-plugins` marketplace is unchanged. History: originally (2026-12-02, typed by the owner) a root `plugin.json` as canonical, a generated Claude Code shim and `.codex-plugin` only for older Codex, shipping in 0.8 | **Pending owner decision (card).** Originally decided 2026-12-02 (typed by the owner); amended 2026-12-03 on the T10 findings | Use the cross-agent standard (the owner's intent), shipped where hosts read it. The T10 loader probe found that Claude Code 2.1.326 ignores a root manifest and that Codex 0.172.0 loads its skills but returns no hooks and no MCP servers, so a canonical root file would hide Optimax's hooks on Codex. Hooks are not portable in 1.0, so enforcement stays per host. If the owner keeps "canonical", this finding is a recorded dissent and the build guard stays until the probe passes (section 4.14) | Manifest and packaging, Release plan, Host matrix, Tests |
 | D15 | Root-write gate default: Strict from 0.8. Large edits by the main agent are blocked; edits of at most 1 file and 10 lines per phase are allowed and logged, and a user-typed `/optimax:direct` gets through. 0.8 is not released until the false-block corpus of real sessions shows near-zero false blocks. | Decided 2026-12-02 (owner, on a decision card) | The owner asked for every enforcement mechanism; testing against the false-block corpus before release limits user friction. | Enforcement, Release plan, Tests |
 | D16 | Ledger concurrency: per-session shards. Append-only shards under `model-perf/<user>/<yyyy-mm>/<session>.csv`, HLC `event_id`, `shard_seq` and a seal row, dedupe by `event_id`, conflicting natural keys quarantined; per-shard lock with `O_APPEND` and fsync; sync stages only own shards and retries a rejected push up to 3 times after fetch and rebase; fold-time rung derivation with the five-run rule unchanged (D9); legacy CSV frozen as genesis, gated by `min_version`; core in 0.8 | **Made by the Orchestrator on Advisor advice, not decided by the owner.** The owner can overturn it | Concurrent writers are the normal case once hooks write rows (D13), and the 0.7 single-file design loses data under contention | Ledger v2, Learner, Team, Enforcement, Release plan, Tests |
-| D17 | Fable ladder: above Opus 5.5 Medium both Claude ladders continue, Fable 5.2 Medium, Opus 5.5 XHigh, Fable 5.2 High. Executor: Haiku High > Haiku XHigh > Haiku Max > Sonnet High > Opus Medium > Fable Medium > Opus XHigh > Fable High, Opus High removed. Advisor: Opus Medium > Fable Medium > Opus XHigh > Fable High, Opus High and Opus Max removed. Advisor context floors Medium 0, High 1, Super High 2; executor tier floors unchanged by index. Policy v5 keeps lower step indices; changed tracks start a fresh epoch. The pinned track is superseded. | Decided 2026-12-02 (typed by the owner; scope chosen on a decision card) | Fable 5.2 costs about 2x Opus 5.5 per token. The five-run rule (D9) is unchanged, so a struggling cell can climb to Fable automatically. The Fable executor and advisor pairing is a verify item (section 4.3). | Learner, Compiler and router, Ledger v2 (epoch), Advisor, Release plan, Tests |
-| D18 | Design Ladder: a separate Executor tier `design` for visual design work (UI, web pages, slides, images, design systems), alongside `low`, `medium`, `high` and `business_doc`, with its own score tracks under the five-run rule. Claude starts and floors at Opus 5.5 Medium: Opus Medium > Fable 5.2 Medium > Opus 5.5 XHigh > Fable 5.2 High. Codex starts and floors at Sol High: Sol High > Sol XHigh > Sol Max. Ships in policy v5 with D17. Classification is proposed, not decided. `business_doc` stays a separate tier unless the owner decides otherwise. | Decided 2026-12-02 (typed by the owner; Codex start chosen on a decision card). Classification and `business_doc` are open (section 11) | Keeps visual design scores apart from prose and code tracks. The five-run rule (D9) is unchanged. | Learner, Compiler and router, Policy v5, Release plan, Tests |
+| D17 | Fable ladder: above Opus 5.5 Medium both Claude ladders continue, Fable 5.2 Medium, Opus 5.5 XHigh, Fable 5.2 High. Executor: Haiku High > Haiku XHigh > Haiku Max > Sonnet High > Opus Medium > Fable Medium > Opus XHigh > Fable High, Opus High removed. Advisor: Opus Medium > Fable Medium > Opus XHigh > Fable High, Opus High and Opus Max removed. Advisor context floors Medium 0, High 1, Super High 2; executor tier floors unchanged by index. Policy v5 keeps lower step indices and Codex lineage; each retired Claude track starts a fresh epoch at the mapped rung (Opus High to Opus XHigh; Advisor Opus Max to Fable High). The pinned track is superseded. | Decided 2026-12-02 (typed by the owner; scope chosen on a decision card). Implemented in 0.7.1 (policy v5) | Fable 5.2 costs about 2x Opus 5.5 per token. The five-run rule (D9) is unchanged, so a struggling cell can climb to Fable automatically. The Fable executor and advisor pairing is a verify item (section 4.3). | Learner, Compiler and router, Ledger v2 (epoch), Advisor, Release plan, Tests |
+| D18 | Design Ladder: a separate Executor tier `design` for visual design work (classification pending an owner card), alongside `low`, `medium`, `high` and `business_doc`, with its own score tracks under the five-run rule. Claude starts and floors at Opus 5.5 Medium: Opus Medium > Fable 5.2 Medium > Opus 5.5 XHigh > Fable 5.2 High. Codex starts and floors at Sol High: Sol High > Sol XHigh > Sol Max. Implemented in 0.7.1 in policy v5 with D17. Classification (recommended: UI, web pages, slides and deck visuals, images and illustrations, design systems; not prose or code) and `business_doc` (recommended: keep separate) are pending owner cards. | Decided 2026-12-02 (typed by the owner; Codex start chosen on a decision card). Implemented in 0.7.1. Classification and `business_doc`: pending owner card (section 11) | Keeps visual design scores apart from prose and code tracks. The five-run rule (D9) is unchanged. | Learner, Compiler and router, Policy v5, Release plan, Tests |
