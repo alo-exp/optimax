@@ -1236,6 +1236,182 @@ class LeanctxTelemetryCliTests(StackCase):
                         result["disclosures"])
 
 
+class LeanctxExecuteLanguagesCliTests(StackCase):
+    """`ctx_execute` runs python/javascript only after an approval neither host can show, unless the global lean-ctx
+    config lists the language in `execute_allowed_languages`: an opt-in gate sets it, verify reports it."""
+
+    GATE = "leanctx_execute_languages"
+    KEY = "execute_allowed_languages"
+    USER_CONFIG = ('# my lean-ctx config\ntool_profile = "power"\nrules_injection = "off"\n\n'
+                   '[telemetry]\nenabled = false  # keep off\n')
+
+    def config_with(self, line):
+        """USER_CONFIG with a top-level line added (before its first table)."""
+        return self.USER_CONFIG.replace("\n[telemetry]", line + "\n\n[telemetry]", 1).replace("\n\n\n", "\n\n")
+
+    def edit_wired_config(self, line=None):
+        """The config the full wire left behind, without any execute_allowed_languages line, plus ``line`` on top."""
+        kept = [ln for ln in self.leanctx_toml.read_text().splitlines() if not ln.startswith(self.KEY)]
+        self.put(self.leanctx_toml, "\n".join(([line] if line else []) + kept) + "\n")
+
+    def wire_gate(self, *extra, env=None):
+        return self.js("wire", "--tools", "all", "--yes", "--platform", "both", "--opt-in", self.GATE, *extra, env=env)
+
+    def allowed(self):
+        return tomllib.loads(self.leanctx_toml.read_text()).get(self.KEY)
+
+    def leanctx_backups(self):
+        root = self.home / ".optimax" / "stack" / "backups"
+        return [p for p in root.rglob("*") if p.is_file() and p.name.endswith("lean-ctx__config.toml")]
+
+    def test_verify_warns_and_names_the_way_out_while_the_languages_are_not_allowed(self):
+        self.full_stack()
+        self.assertEqual(self.wire_all()[0], 0)
+        self.edit_wired_config()
+        code, result = self.js("verify", "--platform", "both")
+        check = self.check(result, "leanctx-execute-languages")
+        self.assertEqual(check["status"], "warn")
+        for needle in ("[BLOCKED]", "language=shell", self.GATE, "python", "javascript"):
+            self.assertIn(needle, check["message"])
+        self.assertEqual(code, 0)  # a warning never fails verify
+
+    def test_verify_passes_and_lists_the_allowed_languages(self):
+        self.full_stack()
+        self.assertEqual(self.wire_all()[0], 0)
+        self.edit_wired_config('%s = ["python", "javascript"]' % self.KEY)
+        check = self.check(self.js("verify", "--platform", "both")[1], "leanctx-execute-languages")
+        self.assertEqual(check["status"], "pass")
+        self.assertIn("python", check["message"])
+        self.assertIn("javascript", check["message"])
+
+    def test_verify_warns_for_the_missing_one_when_only_python_is_allowed(self):
+        self.full_stack()
+        self.assertEqual(self.wire_all()[0], 0)
+        self.edit_wired_config('%s = ["python"]' % self.KEY)
+        check = self.check(self.js("verify", "--platform", "both")[1], "leanctx-execute-languages")
+        self.assertEqual(check["status"], "warn")
+        self.assertIn("javascript", check["message"])
+        self.assertIn("python", check["message"])
+
+    @needs_toml
+    def test_wire_never_allows_languages_without_its_own_opt_in(self):
+        self.full_stack()
+        self.put(self.leanctx_toml, self.USER_CONFIG)
+        code, result = self.wire_all()  # every other opt-in
+        self.assertEqual(code, 0, result)
+        self.assertNotIn(self.KEY, tomllib.loads(self.leanctx_toml.read_text()))
+        self.assertNotIn(self.GATE, result["pending_opt_ins"])
+        self.assertFalse(stack.si.opted_in(self.GATE, self.home, self.env))
+
+    @needs_toml
+    def test_the_opt_in_sets_both_languages_and_changes_nothing_else(self):
+        self.full_stack()
+        self.put(self.leanctx_toml, self.USER_CONFIG)
+        code, result = self.wire_gate()
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.allowed(), ["python", "javascript"])
+        before_lines = self.USER_CONFIG.splitlines()
+        after_lines = self.leanctx_toml.read_text().splitlines()
+        self.assertEqual([ln for ln in after_lines if ln not in before_lines],
+                         ['%s = ["python", "javascript"]' % self.KEY])
+        self.assertEqual([ln for ln in after_lines if ln in before_lines], before_lines)  # comments and order kept
+        self.assertTrue(stack.si.opted_in(self.GATE, self.home, self.env))
+        self.assertIn(str(self.leanctx_toml), result["applied"])
+        # the pre-image is backed up like every other host-file edit
+        self.assertEqual([p.read_text() for p in self.leanctx_backups()], [self.USER_CONFIG])
+        self.assertEqual(self.check(self.js("verify", "--platform", "both")[1],
+                                    "leanctx-execute-languages")["status"], "pass")
+
+    @needs_toml
+    def test_it_creates_the_config_when_there_is_none(self):
+        self.full_stack()
+        self.assertFalse(self.leanctx_toml.exists())
+        self.assertEqual(self.wire_gate()[0], 0)
+        self.assertEqual(self.allowed(), ["python", "javascript"])
+
+    @needs_toml
+    def test_it_is_idempotent(self):
+        self.full_stack()
+        self.put(self.leanctx_toml, self.USER_CONFIG)
+        self.assertEqual(self.wire_gate()[0], 0)
+        first = self.leanctx_toml.read_bytes()
+        backups = len(self.leanctx_backups())
+        code, result = self.wire_gate()
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.leanctx_toml.read_bytes(), first)
+        self.assertNotIn(str(self.leanctx_toml), result["applied"])
+        self.assertEqual(len(self.leanctx_backups()), backups)
+
+    @needs_toml
+    def test_it_keeps_languages_the_user_already_listed(self):
+        self.full_stack()
+        self.put(self.leanctx_toml, self.config_with('%s = ["ruby", "python"]' % self.KEY))
+        self.assertEqual(self.wire_gate()[0], 0)
+        self.assertEqual(self.allowed(), ["ruby", "python", "javascript"])
+        self.assertEqual(self.leanctx_toml.read_text().count(self.KEY), 1)
+
+    @needs_toml
+    def test_it_leaves_a_complete_list_untouched(self):
+        self.full_stack()
+        text = self.config_with('%s = ["javascript", "typescript", "python"]  # mine' % self.KEY)
+        self.put(self.leanctx_toml, text)
+        code, result = self.wire_gate()
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.leanctx_toml.read_text(), text)
+
+    @needs_toml
+    def test_a_plan_shows_the_gated_edit_and_writes_nothing(self):
+        self.full_stack()
+        self.put(self.leanctx_toml, self.USER_CONFIG)
+        before = self.snapshot()
+        plan = self.js("plan", "--tools", "all", "--platform", "both", "--opt-in", self.GATE)[1]
+        items = [i for i in plan["wire"]["items"] if i.get("gate") == self.GATE]
+        self.assertEqual(len(items), 1, plan["wire"]["items"])
+        self.assertEqual(items[0]["path"], str(self.leanctx_toml))
+        self.assertTrue(items[0]["granted"])
+        self.assertIn('+%s = ["python", "javascript"]' % self.KEY, items[0]["diff"])
+        self.assertEqual(self.snapshot(), before)
+        plain = self.js("plan", "--tools", "all", "--platform", "both")[1]
+        self.assertFalse([i for i in plain["wire"]["items"] if i.get("gate") == self.GATE])
+
+    @needs_toml
+    def test_dry_run_and_ci_write_nothing(self):
+        self.full_stack()
+        self.put(self.leanctx_toml, self.USER_CONFIG)
+        self.assertEqual(self.wire_gate("--dry-run")[0], 0)
+        self.assertEqual(self.leanctx_toml.read_text(), self.USER_CONFIG)
+        self.assertEqual(self.wire_gate(env={"CI": "true"})[0], 0)
+        self.assertEqual(self.leanctx_toml.read_text(), self.USER_CONFIG)
+
+    @needs_toml
+    def test_a_stored_consent_lets_repair_restore_the_key_after_lean_ctx_drops_it(self):
+        self.full_stack()
+        self.assertEqual(self.wire_all(extra=("--opt-in", self.GATE))[0], 0)
+        self.assertEqual(self.allowed(), ["python", "javascript"])
+        self.edit_wired_config()  # an upgrade rewrote the config and dropped the key
+        self.assertIsNone(self.allowed())
+        code, result = self.js("repair", "--tools", "all", "--yes", "--platform", "both")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.allowed(), ["python", "javascript"])
+
+    def test_a_multi_line_value_is_reported_and_left_alone(self):
+        self.full_stack()
+        text = self.USER_CONFIG.replace("[telemetry]", '%s = [\n  "ruby",\n]\n\n[telemetry]' % self.KEY)
+        self.put(self.leanctx_toml, text)
+        code, result = self.wire_gate()
+        self.assertNotEqual(code, 0)
+        self.assertTrue(any(self.KEY in e for e in result["errors"]), result["errors"])
+        self.assertEqual(self.leanctx_toml.read_text(), text)
+
+    def test_an_invalid_config_is_never_rewritten(self):
+        self.full_stack()
+        text = 'tool_profile = "power\n[oops\n'
+        self.put(self.leanctx_toml, text)
+        code, result = self.wire_gate()
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.leanctx_toml.read_text(), text)
+
+
 class RetiredWiringVerifyTests(StackCase):
     """verify fails while Optimax's own wiring of a retired tool is still in place (warns when Silver Bullet owns it)."""
 
