@@ -33,12 +33,12 @@ Optimax runs on Claude Code and Codex, and the two hosts differ in how helpers a
 
 ## Hook trust and manifest packaging
 
-The plugin ships one read-only `SessionStart` hook. Its matcher is `startup|resume|clear|compact`, its command is `python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/activation.py" hook`, and its timeout is 10 seconds.
+The plugin ships one read-only `SessionStart` hook. Its matcher is `startup|resume|clear|compact`, its command is `python3 -I -B "${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/activation.py" hook` (`-B` keeps it from writing `__pycache__` into the installed plugin cache), and its timeout is 10 seconds.
 
 | Behaviour | Claude Code | Codex |
 | --- | --- | --- |
 | Hook discovery | Auto-discovers `hooks/hooks.json` | Needs `.codex-plugin/plugin.json` to declare `"hooks": "./hooks/hooks.json"` |
-| Trust | No separate trust step is recorded in the acceptance files | The user must trust the plugin hook once in `/hooks`. Codex trusts hooks per content hash and silently skips untrusted or modified ones, so trust it again after an update that changes the hook. |
+| Trust | No separate trust step is recorded in the acceptance files | The user must trust the plugin hook in `/hooks`. Codex trusts hooks by content hash and by plugin version, and silently skips untrusted or modified ones, so trust it again after every Optimax upgrade even when the hook file is unchanged. The key is `optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0`. |
 | Variable | `${CLAUDE_PLUGIN_ROOT}` | `${CLAUDE_PLUGIN_ROOT}` is provided for compatibility and expanded to the cache path |
 | In a read-only sandbox | Not recorded | The model attempts activation but the ledger write fails, so the session stays off |
 
@@ -61,9 +61,12 @@ The mode labels `direct`, `codex-ultra` and `claude-ultracode` attribute a prepa
 
 The host then calls the actual tool with the checked arguments and retains the returned assignment ID. `validate_receipt` checks that a receipt matches the run, epoch and requested settings and has a nonempty execution ID. That is a consistency check, not provider authentication, and the persistent ledger separately enforces execution ID uniqueness across assessments.
 
+To find the receipt for a direct Claude Agent or Codex `spawn_agent` helper, run the read-only finder `skills/optimax/scripts/receipt.py` after the helper completes. `receipt.py claude --agent-id ID --session-id "$CLAUDE_CODE_SESSION_ID"` reads the subagent transcript Claude Code writes under the parent session's `subagents/` directory, and `receipt.py codex --parent-thread "$CODEX_THREAD_ID" --task-name NAME` finds the child rollout under `~/.codex/sessions`. On exit 0 it prints the effective model, effort and execution ID to pass to `assess`. A nonzero exit (1 invalid argument, 2 not found, 3 ambiguous or resumed, 4 mixed or unknown settings, 5 incomplete, 6 unrecognised format) means there is no receipt, so the result is reported as requested only and is not assessed. It reads local host records, so it is evidence, not provider authentication, and the record formats it reads were observed on Claude Code 2.1.326 and Codex CLI 0.173.0.
+
 ### Ownership, receipts and hidden workers
 
 - Each bounded stage has one execution owner, native or direct. Never mirror a native subtree with competing direct workers, and treat an opaque subtree as one work-breakdown stage unlocked by the Orchestrator's acceptance.
+- Trusted ids. The session ID is `$CLAUDE_CODE_SESSION_ID` on Claude Code and `$CODEX_THREAD_ID` on Codex, and the user ID is `$OPTIMAX_USER` when set, otherwise the stable ID already in the project's ledger file name or the hook context. A session never invents an ID and never falls back to an OS user name; it asks instead.
 - Missing effective receipts alone do not block permitted dispatch. Report requested-only attribution and exclude the result from learning.
 - Hidden or opaque native workers cannot be selected or verified, so they are not scored. Optimization of a native mode is only partial.
 - Cached or replayed results are evidence reuse. Never generate a new execution ID to make a cached result count again.

@@ -34,14 +34,19 @@ import stack_probe  # noqa: E402
 import stack_runtime as rt  # noqa: E402
 import stack_toml  # noqa: E402
 
-VERSION = "0.7.1"
+VERSION = "0.7.2"
 EXIT_OK, EXIT_FAIL, EXIT_REFUSED = 0, 1, 2
 COMMANDS = ("status", "plan", "install", "update", "wire", "verify", "doctor", "repair", "retire")
 RETIRE_TOOLS_ARG = "rtk,context_mode"
 COMMANDS_ON_ACTIVE_TOOLS = ("plan", "install", "update", "wire", "verify", "doctor", "repair")
 MCP_TOOLS = rt.MCP_TOOLS
 GATES = ("disable_cm_plugin", "remove_conflicting_hooks", "repair_tool_config", "service", "project_files")
-LEAN_LIST_KEYS = ("excluded_commands", "disabled_tools")
+LEAN_LIST_KEYS = ("excluded_commands", "disabled_tools", "execute_allowed_languages")
+# `ctx_execute` runs python/javascript only after a LeanCTX MCP approval prompt that neither Claude Code nor Codex can
+# show; this key (opt-in `leanctx_execute_languages`) is LeanCTX's own switch to allow a language for good.
+LEANCTX_EXECUTE_KEY = "execute_allowed_languages"
+LEANCTX_EXECUTE_LANGUAGES = ("python", "javascript")
+LEANCTX_EXECUTE_GATE = "leanctx_execute_languages"
 LEANCTX_TELEMETRY_NOTE = ("LeanCTX sends pseudonymous product telemetry by default (an install id, version, OS and "
                           "per-tool call counts; no code, prompts or file names); `--opt-in telemetry_off` runs "
                           "`lean-ctx telemetry off`")
@@ -450,6 +455,28 @@ def as_list(value):
     if isinstance(value, str):
         return [p.strip() for p in value.split(",") if p.strip()]
     return [str(v) for v in value] if isinstance(value, list) else []
+
+
+def plan_leanctx_execute_languages(c):
+    """The write that adds python and javascript to lean-ctx's ``execute_allowed_languages`` (a union: languages the
+    user already listed stay, in order). None when both are already allowed; a ``blocked`` Change when the config
+    cannot be edited safely. Pure: writes nothing."""
+    path = hosts_mod.leanctx_config_path(c.home, c.env)
+    text, data, err = leanctx_state(c)
+    if err is not None:
+        return hosts_mod.Change(path, "blocked: lean-ctx config is not valid TOML (%s); refusing to edit it" % err,
+                                text, text, kind="blocked", host="leanctx")
+    current = as_list((data or {}).get(LEANCTX_EXECUTE_KEY))
+    have = {name.lower() for name in current}
+    missing = [name for name in LEANCTX_EXECUTE_LANGUAGES if name not in have]
+    if not missing:
+        return None
+    try:
+        after = edit_leanctx_text(text, [(LEANCTX_EXECUTE_KEY, ",".join(current + missing))])
+    except ValueError as exc:
+        return hosts_mod.Change(path, "blocked: lean-ctx config: %s" % exc, text, text, kind="blocked", host="leanctx")
+    return hosts_mod.Change(path, "let LeanCTX ctx_execute run %s without an approval prompt (%s = [...])" % (
+        " and ".join(missing), LEANCTX_EXECUTE_KEY), text, after, host="leanctx")
 
 
 # =========================================================================== lean-ctx telemetry
@@ -904,6 +931,16 @@ def build_wire(c, view, post_install=True):
                                          "turn LeanCTX's pseudonymous product telemetry off", "telemetry_off", granted))
             if not granted and "telemetry_off" not in w.pending_gates:
                 w.pending_gates.append("telemetry_off")
+    # lean-ctx ctx_execute languages (opt-in leanctx_execute_languages; shown only once requested or consented: it
+    # relaxes a security control, so it is never offered as a pending gate)
+    if "leanctx" in w.wire_tools and view.opt(LEANCTX_EXECUTE_GATE):
+        change = plan_leanctx_execute_languages(c)
+        if change is not None and change.kind == "blocked":
+            w.errors.append(change.description)
+            w.items.append({"id": "blocked:leanctx-execute-languages", "kind": "blocked", "gate": LEANCTX_EXECUTE_GATE,
+                            "granted": True, "path": str(change.path), "description": change.description, "diff": ""})
+        elif change is not None:
+            w.items.append(_file_item(change, gate=LEANCTX_EXECUTE_GATE, granted=True))
     # post-install host commands (wire only)
     cmds = {t: c.cli_path(t, manifest0) for t in ("graphify", "agentmemory")}
     c.ctx.commands = {t: p for t, p in cmds.items() if p}
@@ -1121,6 +1158,19 @@ def execute_wire(c, view, w, post_install=True):
                 result["errors"].append("`lean-ctx telemetry off` failed (rc=%s): %s" % (rc, err.strip()[:200]))
             else:
                 result["notes"].append("lean-ctx telemetry is off")
+    # 5d. lean-ctx ctx_execute languages (opt-in; planned fresh because step 5 may have rewritten the config)
+    if view.opt(LEANCTX_EXECUTE_GATE) and "leanctx" in w.wire_tools:
+        change = plan_leanctx_execute_languages(c)
+        if change is not None and change.kind == "blocked":
+            result["errors"].append(change.description)
+        elif change is not None:
+            applied = hosts_mod.apply([change], c.env, c.home)
+            if applied.skipped:
+                result["host_writes_skipped"] = True
+                result["notes"].append(applied.reason)
+            result["applied"].extend(applied.applied)
+            result["backups"].extend(applied.backups)
+            result["errors"].extend(applied.errors)
     # 6. agentmemory service (opt-in)
     if view.opt("service") and w.service_plan is not None and not w.service_plan.blocked:
         if ci:
@@ -1202,6 +1252,10 @@ def _hook_events(data):
     if not isinstance(data, dict):
         return {}
     return data["hooks"] if isinstance(data.get("hooks"), dict) else {k: v for k, v in data.items() if isinstance(v, list)}
+
+
+# lean-ctx hooks that stay wired on Claude by design: hosts_mod.CLAUDE_REMOVE never removes them.
+CLAUDE_KEPT_HOOKS = (("lean-ctx", ("hook", "redirect")), ("lean-ctx", ("hook", "read-dedup")))
 
 
 def _find_hooks(events, specs):
@@ -1411,8 +1465,11 @@ def run_verify(c, include_handshake=True):
             add("claude-mcp", "pass", "all selected MCP servers are registered in ~/.claude.json")
         events = _hook_events(settings or {})
         bad = _find_hooks(events, hosts_mod.CLAUDE_REMOVE)
+        kept = _find_hooks(events, CLAUDE_KEPT_HOOKS)
+        verdict = ("no conflicting lean-ctx hooks (rewrite/observe absent; redirect/read-dedup kept by design)"
+                   + ("; kept hooks present: " + "; ".join(kept) if kept else ""))
         add("claude-leanctx-hooks", "fail" if bad else "pass",
-            "lean-ctx rewrite/observe hooks present: " + "; ".join(bad) if bad else "no lean-ctx rewrite/observe hooks")
+            "lean-ctx rewrite/observe hooks present: " + "; ".join(bad) if bad else verdict)
         heal = _find_hooks(events, (hosts_mod.CM_CACHE_HEAL,))
         if heal:
             add("claude-cm-cache-heal", "warn", "obsolete Context Mode 1.x cache-heal hook present (remove_conflicting_hooks "
@@ -1428,8 +1485,11 @@ def run_verify(c, include_handshake=True):
         bad = _find_hooks(events, hosts_mod.CODEX_REMOVE)
         add("codex-leanctx-hooks", "fail" if bad else "pass",
             "lean-ctx Codex hooks present: " + "; ".join(bad) if bad else "no lean-ctx Codex hooks")
-        notes.append("Codex trusts hooks by content hash and this check cannot see trust state: open Codex and run "
-                     "/hooks to review and trust ~/.codex/hooks.json after any change")
+        notes.append("Codex trusts hooks by content hash and this check cannot see trust state: open Codex, run /hooks, "
+                     "and trust ~/.codex/hooks.json after any change. Re-trust the Optimax SessionStart hook after every "
+                     "Optimax upgrade (key optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0, or "
+                     "optimax@<marketplace>:hooks/hooks.json:session_start:0:0 for another marketplace); until then "
+                     "Optimax does not auto-activate and codex exec gives no warning")
     # retired tools (RTK, Context Mode) must not stay wired
     findings = hosts_mod.retired_wiring(c.home, c.hosts, c.project_dir()) if c.hosts else []
     user_scope = [f for f in findings if f["scope"] == "user"]
@@ -1508,6 +1568,20 @@ def run_verify(c, include_handshake=True):
             add("leanctx-rules-injection", "fail" if missing else "pass",
                 ("lean-ctx config lacks %s, so lean-ctx keeps writing its routing rules into CLAUDE.md and AGENTS.md"
                  % ", ".join(missing)) if missing else "lean-ctx rules injection is off")
+            allowed = [name.lower() for name in as_list((lean_cfg or {}).get(LEANCTX_EXECUTE_KEY))]
+            absent = [name for name in LEANCTX_EXECUTE_LANGUAGES if name not in allowed]
+            if not absent:
+                add("leanctx-execute-languages", "pass",
+                    "lean-ctx ctx_execute runs %s without an approval prompt (%s); that code runs as you, outside the "
+                    "host's permission prompt" % (", ".join(allowed), LEANCTX_EXECUTE_KEY), allowed=allowed)
+            else:
+                add("leanctx-execute-languages", "warn",
+                    "lean-ctx ctx_execute allows %s without an approval prompt; %s needs LeanCTX's approval, which "
+                    "neither Claude Code nor Codex can show, so ctx_execute returns [BLOCKED]: use language=shell, or "
+                    "opt in with `stack.py wire --tools leanctx --yes --opt-in %s` (python and javascript then run as "
+                    "you, outside the host's permission prompt)" % (
+                        ", ".join(allowed) or "no interpreted language", " and ".join(absent), LEANCTX_EXECUTE_GATE),
+                    allowed=allowed, missing=absent)
         status, message = instruction_block_verdict(c)
         add("instruction-leanctx-block", status, message)
     evidence = hosts_mod.sb_ownership_evidence(c.home)

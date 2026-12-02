@@ -10,7 +10,7 @@ The controller is [`skills/optimax/scripts/performance.py`](https://github.com/a
 
 ## Commands
 
-All commands take `--root` (the canonical primary project root), `--user` (the actual stable user ID) and `--session` (the host's trusted session ID). Replace the placeholders; never copy a sample identity into a real ledger.
+All commands take `--root` (the canonical primary project root), `--user` (the actual stable user ID) and `--session` (the host's trusted session ID). Replace the placeholders; never copy a sample identity into a real ledger. The trusted session ID is `$CLAUDE_CODE_SESSION_ID` on Claude Code and `$CODEX_THREAD_ID` on Codex, and the user ID is `$OPTIMAX_USER` when set, otherwise the stable ID already in the project's ledger file name or the hook context. Do not invent an ID: a wrong session ID applies `on` to a phantom session, and a wrong user ID starts a second ledger file.
 
 ```sh
 P=/path/to/optimax/skills/optimax/scripts/performance.py
@@ -27,7 +27,7 @@ python3 -I "$P" --root /canonical/project --user ACTUAL_USER_ID --session SESSIO
 | `on`, `off` | Enable or disable the policy for the session. `on` also returns an Orchestrator recommendation and runs the instruction audit. With `--scope project\|user` it also saves a standing default. |
 | `status` | Reports `session_state` (`unset`, `on`, `off`), `source`, the resolved `activation` and the execution contract. Never writes. |
 | `prepare FILE` | Selects a rung from the ledger and returns a flat reservation: `run_id`, `epoch`, `platform`, `role`, `family`, exact `model_id`, `effort` and `mode`. Adopts the current policy first if needed. |
-| `assess FILE` | Records an independently reviewed score and effective-settings receipt for a prepared run, recomputing the window and any transition. |
+| `assess FILE` | Records an independently reviewed score and effective-settings receipt for a prepared run, recomputing the window and any transition. The receipt comes from the host's own records, found with the read-only `scripts/receipt.py` (see [hosts and native modes](hosts-and-native-modes.md#dispatch-adapter)). |
 | `adopt-policy` | Records adoption of the current policy version without fabricating a launch. Idempotent. |
 | `import-history FILE` | Imports historical rows from a JSON request as excluded legacy events, never as eligible assessments. Non-string keys anywhere in the payload are rejected before any mutation. |
 | `relocate FILE` | Appends an old-to-new project binding after a deliberate move. |
@@ -43,7 +43,7 @@ Two further scripts are relevant. `ladder.py` is a pure calculator: given a JSON
 
 The ledger is exactly `PROJECTROOT/model-perf/<actual-user-id>-model-perf.csv`. `PROJECTROOT` is the canonical primary checkout, including when work starts in a linked worktree. There is no second score store, state sidecar or transition log. The Optimax repository's own `.gitignore` excludes `model-perf/`, and project ledgers should be kept private unless the project opts in to [team score sync](team-sync.md).
 
-The user ID must be a trusted authenticated host identity or a stable identity the user supplies for this repository. A sanitized email, OS username or display name is not enough if it could collide or name the wrong person. The controller validates that the ID is a safe single filename component and rejects traversal, separators, symlink redirection and a file that belongs to another identity.
+The user ID must be a trusted authenticated host identity or a stable identity the user supplies for this repository. A sanitized email, OS username or display name is not enough if it could collide or name the wrong person, and a session must never fall back to `id -un` or invent one. The controller validates that the ID is a safe single filename component and rejects traversal, separators, symlink redirection and a file that belongs to another identity.
 
 ## Format
 
