@@ -15,6 +15,7 @@ Optimax does not claim to save money, and it cannot force a host to follow its i
 - [Docs](https://optimax.alolabs.dev/docs/): architecture, routing policy, the ledger and controller, and contributing, for contributors and technical readers
 - [Help](https://optimax.alolabs.dev/help/): [install](https://optimax.alolabs.dev/help/install/), [quick start](https://optimax.alolabs.dev/help/quick-start/), [troubleshooting](https://optimax.alolabs.dev/help/troubleshooting/) and [what Optimax cannot do](https://optimax.alolabs.dev/help/limits/), for people using Optimax
 - Research: [Why three tools: the evidence behind the context stack](https://optimax.alolabs.dev/docs/research/three-tool-stack/)
+- Plans for the next version (not yet shipped): [product vision](https://optimax.alolabs.dev/docs/vision/) and [architecture and design](https://optimax.alolabs.dev/docs/architecture-and-design/)
 - Source and releases: [alo-exp/optimax](https://github.com/alo-exp/optimax), [releases](https://github.com/alo-exp/optimax/releases)
 - [Changelog](CHANGELOG.md) and [install guide](INSTALL.md)
 
