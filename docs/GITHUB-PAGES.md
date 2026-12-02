@@ -1,6 +1,6 @@
 # Website deployment
 
-The Optimax website is deployed through GitHub Pages at **https://alo-exp.github.io/optimax/**. It is a single page plus a styled 404 page. The site was rebuilt from scratch on 1 December 2026; the earlier multi-page site and its design documents remain only in git history.
+The Optimax website is deployed through GitHub Pages at **https://optimax.alolabs.dev/**; the project address `https://alo-exp.github.io/optimax/` redirects there. It is a single page plus a styled 404 page. The site was rebuilt from scratch on 1 December 2026; the earlier multi-page site and its design documents remain only in git history.
 
 ## Source
 
@@ -32,7 +32,7 @@ npm run test:browser
 
 `npm run build` writes `site/dist/`: `index.html`, `404.html`, `favicon.svg`, `og.png`, `robots.txt`, `sitemap.xml`, and `assets/` with the fonts and one stylesheet and one script whose file names contain a hash of their content, so a new deployment is never served from a stale cache. The version shown on the page is read from `.claude-plugin/plugin.json`.
 
-`SITE_URL` selects the HTTPS deployment root, with or without a trailing slash. Unset or empty, it defaults to `https://alo-exp.github.io/optimax/`. Use `https://optimax.alolabs.dev/` when the custom domain is ready. It sets the canonical, Open Graph, sitemap and robots URLs and the base path used by `404.html`, which Pages serves at any depth and which therefore uses base-prefixed absolute paths. `index.html` uses relative asset URLs. The output always goes to `site/dist/`; the URL prefix does not create a subdirectory. A URL that is not HTTPS, or that has a query or fragment, fails the build.
+`SITE_URL` selects the HTTPS deployment root, with or without a trailing slash. Unset or empty, it defaults to `https://alo-exp.github.io/optimax/`. The Pages workflow passes the configured base URL, which is now `https://optimax.alolabs.dev/`. It sets the canonical, Open Graph, sitemap and robots URLs and the base path used by `404.html`, which Pages serves at any depth and which therefore uses base-prefixed absolute paths. `index.html` uses relative asset URLs. The output always goes to `site/dist/`; the URL prefix does not create a subdirectory. A URL that is not HTTPS, or that has a query or fragment, fails the build.
 
 `npm test` builds for both the project path and the custom-domain root and checks the file set and allowed file types, that every link and asset stays under the base path or is an allowed external link, the absolute URLs, the displayed version, that the install commands match `README.md` and `INSTALL.md`, anchors and landmarks, and that nothing loads from another host.
 
@@ -48,4 +48,4 @@ A successful upload is not acceptance. After a deployment, check the live GitHub
 
 ## Custom domain
 
-The hostname `optimax.alolabs.dev` is a separate pending cutover. Its CNAME target is `alo-exp.github.io`. Configure and verify the GitHub Pages domain and DNS together when ready; attaching a custom domain redirects the default `github.io` address, and the workflow then builds for the root path automatically. Private credentials, project learning and source or configuration directories must never be included in the published artifact.
+The site is served at `optimax.alolabs.dev` since 3 December 2026. DNS is a Cloudflare CNAME to `alo-exp.github.io`, not proxied; GitHub Pages issued the Let's Encrypt certificate and enforces HTTPS. The `github.io` project address and plain HTTP both redirect to `https://optimax.alolabs.dev/`, and the workflow builds for the root path. Private credentials, project learning and source or configuration directories must never be included in the published artifact.
