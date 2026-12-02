@@ -1,6 +1,6 @@
 # Optimax architecture and design
 
-**Status:** Design for the version after v0.7.0, 2026-12-02; revised 2026-12-02 (enforcement, Agent Plugins 1.0, ledger concurrency). Decisions D1 to D15 confirmed 2026-12-02.
+**Status:** Design for the version after v0.7.0, 2026-12-02; revised 2026-12-02 (enforcement, Agent Plugins 1.0, ledger concurrency, Fable ladders). Decisions D1 to D17 are recorded: D1 to D15 and D17 confirmed 2026-12-02 (D17 on a decision card), D16 made by the Orchestrator.
 
 **Audience:** contributors implementing releases 0.8, 0.9, 0.10 and 1.0. **Maintainer:** [Ālo Labs](https://alolabs.dev). **Licence:** MIT.
 
@@ -271,20 +271,22 @@ Rungs come from the existing ladders in `ladder.py`. An unavailable target selec
 
 **Conformance tests.** Golden sequences for each rule, floors, window resets, determinism (incremental equals full replay), and property tests that no sequence crosses a floor or moves two rungs at once. Two further tests: changing any cost, width or wall-clock field never changes a rung move, and pooled priors never change one.
 
-#### Pinned runs (pending owner decision)
+#### Fable rungs (D17)
 
-**Status: recommended, not decided.** This subsection records the Advisor's recommendation for Fable 5.2 and the choice the owner has still to make. Nothing here is built until the owner decides.
+**Decided 2026-12-02 by the owner on a decision card.** This supersedes the pinned-track recommendation that stood here before: no pinned track, cell or `pinned` value is built.
 
-**Recommended: a pinned track, not a new rung.** When the user explicitly sets a model or effort (a user token, section 4.13), the run lands in a `pinned` cell keyed by host, role, task class, exact model and effort. A pinned run is reserved, read back, assessed and windowed exactly like a ladder run, so the meter reports real QWC and scores for it. It never moves a ladder and never feeds one. This leaves the five-run rule untouched (D9), honours "never block the user's own choices" (section 4.13), adds no automatic spend, and works the same way for any future pin. Pinned results are reported as measured, with no claims (D12).
+**Ladders.** Above Opus 5.5 Medium, both Claude ladders now continue: Opus 5.5 Medium > Fable 5.2 Medium > Opus 5.5 XHigh > Fable 5.2 High.
 
-**Why this matters for Fable 5.2.** `claude-fable-5-2` lists at $8 input and $40 output per million tokens, against $4 and $20 for Opus 5.5, so about twice the cost per token; cache reads cost the same $0.20 (section 6.4). The price was read from the claude-api skill cache dated 2026-11-03 and must be re-checked (section 11).
+- **Claude Executor:** Haiku High > Haiku XHigh > Haiku Max > Sonnet High > Opus Medium > Fable Medium > Opus XHigh > Fable High. Opus High is removed.
+- **Claude Advisor:** Opus Medium > Fable Medium > Opus XHigh > Fable High. Opus High and Opus Max are removed.
 
-**Alternatives, not chosen:**
+**Floors.** Advisor context floors: Medium = 0 (Opus Medium), High = 1 (Fable Medium), Super High = 2 (Opus XHigh). Executor tier floors are unchanged by index: low 0, medium 2, high 3 (Sonnet High), business_doc 4 (Opus Medium).
 
-1. **A Fable top rung** (an Executor rung above Opus High, or an Advisor rung above Opus Max). Five-run climbs would then escalate failing cells to twice the cost without a person deciding, and nobody yet knows whether Fable Medium beats Opus High, so the ladder might not ascend in quality. It also needs a new policy version that keeps lower step indices, so the executor-v2 lineage survives.
-2. **A design ladder** (domain ladders by kind of work). This multiplies cells and worsens sparsity, which section 4.3 already alerts on below 50% of runs in cells with five or more runs. A `design` task class inside the closed set of six to eight does the same job at lower cost.
+**Policy v5 and epochs.** This needs a new policy version, v5, in the controller code. Lower step indices are preserved, so lineage below Opus Medium survives. Any track whose rung or lineage changes starts a fresh epoch (section 6.2). D17 does not say where a track already sitting on a removed rung (Opus High, Opus Max) goes; that mapping is to be decided and recorded before v5 ships.
 
-**The choice is pending.** The owner decides: (a) whether pinned-track evidence can ever justify a new rung, by a deliberate policy bump and never automatically; (b) whether the ladder may ever reach Fable unattended, and if so that the 0.9 budget guard caps it; (c) whether `design` is one of the task classes.
+**Cost.** Fable 5.2 lists at $8 input and $40 output per million tokens, against $4 and $20 for Opus 5.5: about twice the cost per token. Cache reads are $0.20 on both (section 6.4). These prices were read from the claude-api skill cache dated 2026-11-03 and must be re-checked before release (section 11). The five-run rule (D9) is unchanged, so a struggling cell can now climb to Fable automatically, without a person deciding each step. Cost still never moves a rung (D9). The 0.9 budget guard (section 4.9) is the planned cap on that spend.
+
+**Verify item.** With the API advisor tool, a Fable executor accepts only Fable or Mythos advisors. Check how this applies to Claude Code's native advisor (D5), including whether the Opus rungs of the Advisor ladder can pair with a Fable executor, before the Fable rungs are built.
 
 ### 4.4 Compiler and router
 
@@ -799,7 +801,7 @@ Latency CI budgets: append at most 20 ms; gate at most 150 ms; cold rebuild of 1
 - Real rows per session under the section 4.13 hooks, to size compaction.
 - Whether the cloud host lets a thread branch be fetched and rebased (credentials and the proxy).
 - Whether session IDs are unique across resume and fork, since shards are keyed on session.
-- Fable 5.2 pricing against the live page, and the `advisorModel` pairing rules for a Fable Orchestrator (D5); see the pinned-runs subsection in section 4.3.
+- Fable 5.2 pricing against the live page, and the `advisorModel` pairing rules for a Fable Orchestrator (D5); see the Fable rungs subsection (D17) in section 4.3.
 
 ## 5. Key flows
 
@@ -865,7 +867,7 @@ Parallel writes follow the same flow only after the ownership proof, in worktree
 | `hlc` | yes | all | The clock value alone; fold order is (`hlc`, `event_id`) |
 | `shard_seq` | yes | all | Contiguous within a shard; detects truncation and hand edits |
 | `natural_key` | yes | run events | Event type plus `run_id`; two rows with one key and different content are quarantined |
-| `pinned` | yes | run events | Set for runs in a pinned cell (pending owner decision, section 4.3) |
+| `pinned` | yes | run events | Superseded by D17 (section 4.3): no pinned track is built, so this value is not written |
 | `platform` | no | all | The host: `claude` or `codex` |
 | `role` | no | track events | Now the generated role, plus the existing Advisor role |
 | `tier`, `run_id`, `epoch` | no | run events | Unchanged |
@@ -907,7 +909,7 @@ The new event types are `reservation` (`auto` or `orphan`), `receipt`, `direct`,
 | Task class | `task_class` | Closed set |
 | Tier | `tier` | The floor |
 | Rung | Learner position on the host's Executor ladder | Exact model and effort recorded per run |
-| Pinned | `pinned` | Pending owner decision (section 4.3): a pinned run is keyed by exact model and effort and never moves a ladder |
+| Pinned | `pinned` | Superseded by D17 (section 4.3): there is no pinned cell; Fable runs are ladder rungs |
 | Epoch | `epoch` | Fresh on rung change, exact-model change, capability fallback, policy lineage change or unrecoverable attribution |
 
 ### 6.3 Contract file format
@@ -1106,7 +1108,7 @@ Strict gates are only acceptable if they almost never block legitimate work. The
 | Release | Theme | Components | Exit criteria |
 |---|---|---|---|
 | Prerequisite | v0.7.0 baseline | Stack reduced to Graphify, LeanCTX, agentmemory; RTK and Context Mode removed | Three OSI tools; stack tests green |
-| 0.8 "Routing you can't skip" | Learned routing that cannot be skipped, with the meter alongside | Per-role compiled routing (`compile` dry run, apply, revert), delegation brief, model read-back, advisor yield and read-only audit, meter (both hosts) with QWC estimate and status-line segment, ledger v2 fields and accepted-outcome definition. **Enforcement (D13), Claude Code:** spawn router, SubagentStart and SubagentStop receipts, Stop gate, user-only off, self-protection, root-write gate strict by default (allowance of at most 1 file and 10 lines per phase, logged; `/optimax:direct`), status line, commit trailer, `/optimax:audit` with the compliance rate. **Codex:** partial/audit with the parity table. **Packaging (D14):** Agent Plugins 1.0 root `plugin.json`, generated Claude Code shim with drift check, vendor namespaces for hooks and agents, `.codex-plugin` for older Codex. **Ledger concurrency (section 4.15):** per-session shards, HLC `event_id`, idempotent hook writes, fold with projection cache, push rebase-retry, Stop pushed-offset marker, and migration gated by `min_version`; it is a precondition for hooks writing rows. **Dogfooding lessons:** one-step `on` with user and ledger inference in cloud sessions, automatic sync, `SKILL.md` cut to about 1,000 words. Slimmer policy docs with word budget, overhead CI, own-workload A/B, submission to both official marketplaces | Routing compiles and reverts on both hosts; read-back confirmed in fixtures; meter shows numbers on both hosts; overhead tests green; the false-block corpus shows near-zero false blocks (section 9.7); hook latency under budget; the hook-input verification items that the gates depend on are confirmed (section 11.1); the ledger concurrency tests and latency budgets pass (section 4.15); manifest drift check green and Codex hook loading under the new manifest tested |
+| 0.8 "Routing you can't skip" | Learned routing that cannot be skipped, with the meter alongside | Per-role compiled routing (`compile` dry run, apply, revert), policy v5 Fable ladders (D17), delegation brief, model read-back, advisor yield and read-only audit, meter (both hosts) with QWC estimate and status-line segment, ledger v2 fields and accepted-outcome definition. **Enforcement (D13), Claude Code:** spawn router, SubagentStart and SubagentStop receipts, Stop gate, user-only off, self-protection, root-write gate strict by default (allowance of at most 1 file and 10 lines per phase, logged; `/optimax:direct`), status line, commit trailer, `/optimax:audit` with the compliance rate. **Codex:** partial/audit with the parity table. **Packaging (D14):** Agent Plugins 1.0 root `plugin.json`, generated Claude Code shim with drift check, vendor namespaces for hooks and agents, `.codex-plugin` for older Codex. **Ledger concurrency (section 4.15):** per-session shards, HLC `event_id`, idempotent hook writes, fold with projection cache, push rebase-retry, Stop pushed-offset marker, and migration gated by `min_version`; it is a precondition for hooks writing rows. **Dogfooding lessons:** one-step `on` with user and ledger inference in cloud sessions, automatic sync, `SKILL.md` cut to about 1,000 words. Slimmer policy docs with word budget, overhead CI, own-workload A/B, submission to both official marketplaces | Routing compiles and reverts on both hosts; read-back confirmed in fixtures; meter shows numbers on both hosts; overhead tests green; the false-block corpus shows near-zero false blocks (section 9.7); hook latency under budget; the hook-input verification items that the gates depend on are confirmed (section 11.1); the ledger concurrency tests and latency budgets pass (section 4.15); manifest drift check green and Codex hook loading under the new manifest tested |
 | 0.9 "Learn and plan" | Routing that proves itself, parallelism with limits | Learner conformance suite on ledger v2 data, test gate wired to the ledger, plan card (verdict, width, ownership check) and contract file (read-heavy first), advisory budget guard (hard stop in the spawn hook), public benchmark v1, off-rung derivation in learner conformance, `/optimax:compact`, quarantine in `/optimax:audit` and `/optimax:team aggregate` over shards (section 4.15), and the enforcement extras: opt-in `/optimax:ci` trailer check, the optional strict `optimax-orchestrator` profile and the team `TaskCompleted` gate (proposed placement) | Conformance green; mismatches counted; plan card tests green; first benchmark run done |
 | 0.10 "Team and cross-host" | Shared learning, two plans | Git aggregation and pooled priors (reporting only), team rules in native files, headroom view with opt-in dispatch, community-priors export schema (opt-in, off), learned width per task type | Deterministic aggregation over shards; rules carry provenance and expiry; no dispatch without a recorded yes |
 | 1.0 | Evidence | Benchmark and A/B results reported as measured, schema 3 frozen including `event_id` and `hlc`, shard server protocol spec published (not built) with a shared fixture conformance suite, support matrix pinned | Results published; tests green on the pinned matrix |
@@ -1139,7 +1141,7 @@ Design questions:
 16. **Orphan-run noise floor.** How many `orphan` reservations from workflows, `/batch` and forks are normal, and how the audit avoids alarming on them.
 17. **Codex hooks under the root manifest.** Whether Codex loads hooks declared in vendor namespaces or `extensions` (section 4.14).
 18. **Release placement of extras.** `/optimax:ci`, the strict `optimax-orchestrator` profile and team gates are placed in 0.9 here; the source design did not fix their release.
-19. **Pinned track and Fable 5.2.** The owner's choice among the pinned track, a Fable top rung and a design ladder (section 4.3, pending).
+19. **Fable 5.2 on the ladders.** Decided as D17 (section 4.3): Fable rungs sit on both Claude ladders, and the pinned track is superseded. Open: the API advisor pairing for a Fable executor, and the mapping of tracks on removed rungs.
 20. **Ledger concurrency details.** The open verify items in section 4.15: GitHub's `merge=union` behaviour, stable hook IDs for idempotency, flock and `O_APPEND` on WSL drvfs and network filesystems, rows per session for compaction sizing, and session ID uniqueness across resume and fork.
 
 Verification items from the research (check against primary pages before building):
@@ -1209,7 +1211,7 @@ The research read vendor pages through a summarizing fetch and treats negative f
 
 ## 12. Decision references
 
-D1 to D12 were confirmed by the owner on 2026-12-02. D13 and D14 were typed by the owner the same day. D15 was decided by the owner on a decision card the same day. D16 was made by the Orchestrator on Advisor advice and has not been put to the owner.
+D1 to D12 were confirmed by the owner on 2026-12-02. D13 and D14 were typed by the owner the same day. D15 was decided by the owner on a decision card the same day. D16 was made by the Orchestrator on Advisor advice and has not been put to the owner. D17 was decided by the owner on a decision card the same day, and it supersedes the pinned-track recommendation in section 4.3.
 
 | ID | Chosen option | Status | Rationale | Components affected |
 |---|---|---|---|---|
@@ -1229,3 +1231,4 @@ D1 to D12 were confirmed by the owner on 2026-12-02. D13 and D14 were typed by t
 | D14 | Manifest: Agent Plugins 1.0 root `plugin.json` is canonical; portable skills are the core; host hooks and agents live in vendor namespaces and `extensions`; generated Claude Code shim with CI drift check, dropped when Claude Code adopts the standard; `.codex-plugin` only for Codex older than 0.147; `alo-labs/agent-plugins` marketplace unchanged; ships in 0.8 | Decided 2026-12-02 (typed by the owner) | Use the cross-agent standard; hooks are not portable in 1.0, so enforcement stays per host | Manifest and packaging (new), Release plan, Host matrix, Tests |
 | D15 | Root-write gate default: Strict from 0.8. Large edits by the main agent are blocked; edits of at most 1 file and 10 lines per phase are allowed and logged, and a user-typed `/optimax:direct` gets through. 0.8 is not released until the false-block corpus of real sessions shows near-zero false blocks. | Decided 2026-12-02 (owner, on a decision card) | The owner asked for every enforcement mechanism; testing against the false-block corpus before release limits user friction. | Enforcement, Release plan, Tests |
 | D16 | Ledger concurrency: per-session shards. Append-only shards under `model-perf/<user>/<yyyy-mm>/<session>.csv`, HLC `event_id`, `shard_seq` and a seal row, dedupe by `event_id`, conflicting natural keys quarantined; per-shard lock with `O_APPEND` and fsync; sync stages only own shards and retries a rejected push up to 3 times after fetch and rebase; fold-time rung derivation with the five-run rule unchanged (D9); legacy CSV frozen as genesis, gated by `min_version`; core in 0.8 | **Made by the Orchestrator on Advisor advice, not decided by the owner.** The owner can overturn it | Concurrent writers are the normal case once hooks write rows (D13), and the 0.7 single-file design loses data under contention | Ledger v2, Learner, Team, Enforcement, Release plan, Tests |
+| D17 | Fable ladder: above Opus 5.5 Medium both Claude ladders continue, Fable 5.2 Medium, Opus 5.5 XHigh, Fable 5.2 High. Executor: Haiku High > Haiku XHigh > Haiku Max > Sonnet High > Opus Medium > Fable Medium > Opus XHigh > Fable High, Opus High removed. Advisor: Opus Medium > Fable Medium > Opus XHigh > Fable High, Opus High and Opus Max removed. Advisor context floors Medium 0, High 1, Super High 2; executor tier floors unchanged by index. Policy v5 keeps lower step indices; changed tracks start a fresh epoch. The pinned track is superseded. | Decided 2026-12-02 (typed by the owner; scope chosen on a decision card) | Fable 5.2 costs about 2x Opus 5.5 per token. The five-run rule (D9) is unchanged, so a struggling cell can climb to Fable automatically. The Fable executor and advisor pairing is a verify item (section 4.3). | Learner, Compiler and router, Ledger v2 (epoch), Advisor, Release plan, Tests |
