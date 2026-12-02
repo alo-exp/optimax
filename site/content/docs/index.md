@@ -5,7 +5,7 @@ order: 0
 keywords: [optimax, documentation, exokernel, architecture, contributing, agent plugins, claude code, codex, model routing]
 ---
 
-Optimax is an exokernel for AI agents. It stays thin and leaves your session model in charge, and under it one layer manages the three scarce resources of an agent session: which model at which effort does each delegated task (process), what enters the context window (context), and what persists between sessions (memory). It runs on Claude Code and Codex. The current version is 0.7.0, it is MIT licensed, and it is made by Ālo Labs. Expect changes between versions.
+Optimax is a cost-optimizing exokernel for Claude and Codex. It stays thin and leaves your session model in charge, and under it one layer manages the three scarce resources of an agent session: which model at which effort does each delegated task (process), what enters the context window (context), and what persists between sessions (memory). It runs on Claude Code and Codex. The current version is 0.7.0, it is MIT licensed, and it is made by Ālo Labs. Expect changes between versions.
 
 These pages are for contributors and technical readers. They describe what the repository ships and how it behaves, and they say plainly where something is only instructions, only planned, or not verified.
 

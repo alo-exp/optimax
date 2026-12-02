@@ -227,7 +227,8 @@ for (const target of TARGETS) {
     test('the headline highlights "exokernel", and the hyphenated spelling appears nowhere', async () => {
       const h1 = index.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/)?.[1] ?? '';
       assert.match(h1, /<span class="hl">exokernel<\/span>/, `h1 does not highlight exokernel: ${h1}`);
-      assert.equal(textOf(h1).trim(), 'An exokernel for AI agents');
+      assert.equal(textOf(h1).trim(), 'A cost-optimizing exokernel for Claude and Codex');
+      assert.match(await read(dist, 'index.html'), /<title>Optimax: a cost-optimizing exokernel for Claude and Codex<\/title>/);
       for (const file of files.filter((f) => /\.(html|css|js|txt|xml|svg)$/.test(f))) {
         assert.doesNotMatch(await read(dist, file), /exo-kernel/i, `${file} spells it exo-kernel`);
       }

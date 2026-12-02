@@ -201,7 +201,8 @@ main > section.alt{background:var(--bg-2)}
   transition:border-color .2s, color .2s}
 .pill:hover{border-color:var(--ink); color:var(--ink)}
 .pill i{width:6px; height:6px; border-radius:50%; background:var(--accent-fill)}
-.hero h1{max-width:11ch}
+.hero h1{max-width:15ch; font-size:calc(var(--t-h1) * .86)}
+.hero h1 .nw{white-space:nowrap}
 .hero h1 .hl{display:inline-block; line-height:1; background:var(--accent-fill); color:var(--on-accent); padding:.02em .12em .08em; margin:0 -.04em; border-radius:.08em}
 .hero .lead{margin-top:28px; color:var(--muted); max-width:52ch}
 .hero .lead strong{color:var(--ink); font-weight:500}
