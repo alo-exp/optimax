@@ -14,19 +14,21 @@ Request schema:
 
 Executor tracks require a tier; advisor tracks require tier=null and have one
 ladder per platform with no complexity tiers. Business-document and design tiers
-are executor-only, and the design tier (visual design work) exists only from v5:
-v1-v4 reject it with ValueError. Indices are zero-based. Executor steps must meet
-the tier floor. For v3/v4/v5 Advisors, supply the actual recorded step even below a newly raised
+are executor-only. The design tier (visual design work and, from v6, final
+business-document generation) exists only from v5: v1-v4 reject it with
+ValueError. The business_doc tier exists only in v1-v5: v6 merged it into design
+and rejects it with ValueError. Indices are zero-based. Executor steps must meet
+the tier floor. For v3-v6 Advisors, supply the actual recorded step even below a newly raised
 consultation floor; the lowest supported rung at or above the floor is selected
 with context_floor_raised and reset_required. Both track.step and assessment.step describe
 the independently established effective model/effort rung, rather than only a
 requested rung. The caller supplies verified exact model IDs; this helper does
 not verify provider identity or resolve aliases. Logical families below contain
 no fixed versions. Optional request.policy_version selects a frozen v1-v4
-registry for historical replay; the default is optimal-ultra-ladder-v5. Unknown
+registry for historical replay; the default is optimal-ultra-ladder-v6. Unknown
 policy versions are rejected.
 
-Registry. v1-v4 are frozen for replay. v5 (current) keeps the Codex ladders and
+Registry. v1-v5 are frozen for replay. v5 keeps the Codex ladders and
 replaces only the two Claude ladders, adding the logical family fable (current
 target Claude Fable 5.2; no version is fixed here). Claude Executor: haiku high,
 haiku xhigh, haiku max, sonnet high, opus medium, fable medium, opus xhigh, fable
@@ -34,7 +36,14 @@ high. Claude Advisor: opus medium, fable medium, opus xhigh, fable high. The
 design tier starts at index 4 on both platforms (Claude Opus Medium, Codex Sol
 High), so its ladder is the suffix of the Executor ladder from that floor and its
 performance track is separate from every other tier. V4_TO_V5_STEPS maps a
-retired v4 Claude step to its v5 step, never lower in quality. Contextual Advisor requests (CONTEXTUAL_ADVISOR_POLICIES: v3, v4, v5) accept advice_level
+retired v4 Claude step to its v5 step, never lower in quality.
+
+v6 (current) keeps all four ladders identical to v5 and merges the business_doc
+Executor tier into design: the floors are claude low 0, medium 2, high 3, design 4
+and codex low 0, medium 1, high 2, design 4, so final PDF, Word and deck generation
+runs on design (Claude Opus Medium, Codex Sol High). The v5 floors, which still
+define business_doc, stay frozen for replay. Lineages are unchanged from v5, so
+only business_doc tracks are retired at adoption. Contextual Advisor requests (CONTEXTUAL_ADVISOR_POLICIES: v3, v4, v5, v6) accept advice_level
 medium/high/super_high (default medium), constraining the minimum supported rung
 to 0/1/2 without creating separate performance tracks.
 
@@ -69,14 +78,17 @@ LEGACY_POLICY_VERSION = "optimal-ultra-ladder-v1"
 SECOND_POLICY_VERSION = "optimal-ultra-ladder-v2"
 THIRD_POLICY_VERSION = "optimal-ultra-ladder-v3"
 FOURTH_POLICY_VERSION = "optimal-ultra-ladder-v4"
-POLICY_VERSION = "optimal-ultra-ladder-v5"
+FIFTH_POLICY_VERSION = "optimal-ultra-ladder-v5"
+POLICY_VERSION = "optimal-ultra-ladder-v6"
 NEXT_POLICY = {
     LEGACY_POLICY_VERSION: SECOND_POLICY_VERSION,
     SECOND_POLICY_VERSION: THIRD_POLICY_VERSION,
     THIRD_POLICY_VERSION: FOURTH_POLICY_VERSION,
-    FOURTH_POLICY_VERSION: POLICY_VERSION,
+    FOURTH_POLICY_VERSION: FIFTH_POLICY_VERSION,
+    FIFTH_POLICY_VERSION: POLICY_VERSION,
 }
-CONTEXTUAL_ADVISOR_POLICIES = frozenset({THIRD_POLICY_VERSION, FOURTH_POLICY_VERSION, POLICY_VERSION})
+CONTEXTUAL_ADVISOR_POLICIES = frozenset({THIRD_POLICY_VERSION, FOURTH_POLICY_VERSION,
+                                         FIFTH_POLICY_VERSION, POLICY_VERSION})
 ADVICE_FLOORS = {"medium": 0, "high": 1, "super_high": 2}
 _LEGACY_LADDERS = {
     ("claude", "executor"): (
@@ -124,6 +136,7 @@ _V4_LADDERS = dict(_V3_LADDERS)
 _V4_LADDERS[("claude", "advisor")] = (*_V3_LADDERS[("claude", "advisor")], ("opus", "max"))
 
 # v5 replaces only the Claude ladders; the Codex ladders are the frozen v4 objects.
+# v6 reuses all four v5 ladders unchanged.
 _LADDERS = dict(_V4_LADDERS)
 _LADDERS[("claude", "executor")] = (
     ("haiku", "high"), ("haiku", "xhigh"), ("haiku", "max"), ("sonnet", "high"),
@@ -133,7 +146,10 @@ _LADDERS[("claude", "advisor")] = (
     ("opus", "medium"), ("fable", "medium"), ("opus", "xhigh"), ("fable", "high"),
 )
 # The design tier exists only from v5; v1-v4 floor tables deliberately lack it.
-_FLOORS = {platform: dict(tiers, design=4) for platform, tiers in _V2_FLOORS.items()}
+_V5_FLOORS = {platform: dict(tiers, design=4) for platform, tiers in _V2_FLOORS.items()}
+# v6 merges business_doc into design: its floor table has no business_doc tier.
+_FLOORS = {platform: {tier: floor for tier, floor in tiers.items() if tier != "business_doc"}
+           for platform, tiers in _V5_FLOORS.items()}
 # Retired v4 Claude step -> v5 step: the rung nearest at or above its quality.
 V4_TO_V5_STEPS = {
     ("claude", "executor"): {0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 6},
@@ -148,7 +164,7 @@ def policy_lineage(version, role, platform=None):
         raise ValueError("invalid role")
     if platform is not None and platform not in ("claude", "codex"):
         raise ValueError("invalid platform")
-    if version == POLICY_VERSION:
+    if version in (FIFTH_POLICY_VERSION, POLICY_VERSION):
         if platform is None:
             raise ValueError("platform required for current lineage")
         if role == "executor":
@@ -173,6 +189,8 @@ def policy(version=POLICY_VERSION):
         return _V3_LADDERS, _V2_FLOORS
     if version == FOURTH_POLICY_VERSION:
         return _V4_LADDERS, _V2_FLOORS
+    if version == FIFTH_POLICY_VERSION:
+        return _LADDERS, _V5_FLOORS
     if version == POLICY_VERSION:
         return _LADDERS, _FLOORS
     raise ValueError("unsupported policy version")
@@ -199,7 +217,7 @@ def _validate_fields(record, ladders, floors=None):
     """Validate present fields; absent assessment attribution remains excludable.
 
     When floors (the policy's tier floors) are supplied, an executor tier that policy
-    does not define, such as design before v5, is rejected."""
+    does not define, such as design before v5 or business_doc from v6, is rejected."""
     for key in ("platform", "role", "model_id", "epoch", "run_id"):
         if key in record:
             _nonempty_string(record[key], key)

@@ -46,7 +46,7 @@ codex plugin add optimax@alo-labs-codex
 codex plugin list --json
 ```
 
-Expected result: the plugin list includes Optimax. Confirm that it reports version 0.7.2 (see [check the installed version](#check-the-installed-version)).
+Expected result: the plugin list includes Optimax. Confirm that it reports version 0.7.4 (see [check the installed version](#check-the-installed-version)).
 
 ### Trust the hook in Codex
 
@@ -71,10 +71,10 @@ Use `$review-ladder` and `$context-stack` for the bundled skills once Codex has 
 
 The version you installed can differ from what the catalog advertises, so check it:
 
-- Codex: run `codex plugin list --json` and look for `optimax` at 0.7.2.
+- Codex: run `codex plugin list --json` and look for `optimax` at 0.7.4.
 - Claude Code: check the installed version in the plugin manager of your client. Optimax does not document a dedicated version command.
 
-If the version is older than 0.7.1, [update](#update) before following these pages. The context stack and team sync behavior described here arrived in 0.7.0, and the routing policy in [how routing works](how-routing-works.md) is policy v5, which arrived in 0.7.1.
+If the version is older than 0.7.4, [update](#update) before following these pages. The context stack and team sync behavior described here arrived in 0.7.0, and the routing policy in [how routing works](how-routing-works.md) is policy v6, which arrived in 0.7.4.
 
 ## Update
 
@@ -83,7 +83,7 @@ If the version is older than 0.7.1, [update](#update) before following these pag
 3. In Codex, open `/hooks` and trust the Optimax `SessionStart` hook again, every time you upgrade. Codex resets the trust on each upgrade even when the hook file is unchanged, and the hook then shows as modified. Until you do, Optimax does not auto-activate and Codex prints no warning.
 4. Start a new session. A running session does not register newly added skills.
 5. If you used Optimax 0.5 or 0.6, follow [upgrading from 0.6](upgrading-from-0-6.md).
-6. If you share a synced ledger, update every machine and thread that shares it to 0.7.1 before any of them adopts policy v5. Optimax versions before 0.7.1 cannot read a ledger that contains the v5 adoption.
+6. If you share a synced ledger, update every machine and thread that shares it to 0.7.4 before any of them adopts policy v6. Optimax versions before 0.7.4 cannot read a ledger that contains the v5 to v6 adoption.
 
 ## If something goes wrong
 

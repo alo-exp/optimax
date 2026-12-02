@@ -740,7 +740,7 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
                              {key: value for key, value in current.items() if key != "schema_version"})
         self.assertFalse(self.engine.adopt_policy()["changed"])
         status = Engine(self.root, "actual-user").status(self.session)
-        self.assertEqual(status["policy_version"], "optimal-ultra-ladder-v5")
+        self.assertEqual(status["policy_version"], "optimal-ultra-ladder-v6")
         tracks = {(t["platform"], t["role"]): t for t in status["tracks"]}
         self.assertEqual((tracks[("codex", "executor")]["epoch"], tracks[("codex", "executor")]["eligible_count"]), ("executor-v1", 3))
         self.assertEqual((tracks[("codex", "advisor")]["epoch"], tracks[("codex", "advisor")]["eligible_count"]), ("codex-v3-epoch", 1))
@@ -1374,12 +1374,12 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
             self.prepare(),
             self.prepare(tier="medium"),
             self.prepare(tier="high"),
-            self.prepare(tier="business_doc"),
+            self.prepare(tier="design"),
             self.prepare(role="advisor", tier=None, available_steps=[0, 1]),
             self.prepare(platform="claude", models=CLAUDE_MODELS, available_steps=list(range(6))),
             self.prepare(platform="claude", role="advisor", tier=None, models=CLAUDE_MODELS, available_steps=[0, 1]),
         ]
-        self.assertEqual([run["step"] for run in reservations], [0, 1, 2, 5, 0, 0, 0])
+        self.assertEqual([run["step"] for run in reservations], [0, 1, 2, 4, 0, 0, 0])
         self.assertEqual(len(self.engine.status(self.session)["tracks"]), 7)
         self.assertEqual(len({run["epoch"] for run in reservations}), 7)
 
@@ -2371,7 +2371,7 @@ else:
             self.prepare()
         self.assertEqual(self.engine.path.read_bytes(), before)
 
-    def test_sequential_v1_to_v5_adoption_preserves_history_and_retires_changed_roles(self):
+    def test_sequential_v1_to_v6_adoption_preserves_history_and_retires_changed_roles(self):
         old_executor = write_policy_one_fixture(self.engine, self.session)
         before = self.engine.path.read_bytes()
         historical = self.events()
@@ -2380,11 +2380,11 @@ else:
         self.assertEqual(self.engine.path.read_bytes(), before)
         adopted = self.engine.adopt_policy()
         self.assertTrue(adopted["changed"])
-        self.assertEqual(adopted["policy_version"], "optimal-ultra-ladder-v5")
+        self.assertEqual(adopted["policy_version"], "optimal-ultra-ladder-v6")
         self.assertEqual([row["data"]["to_policy_version"] for row in self.events()
                           if row["event_type"] == "policy_adoption"],
                          ["optimal-ultra-ladder-v2", "optimal-ultra-ladder-v3", "optimal-ultra-ladder-v4",
-                          "optimal-ultra-ladder-v5"])
+                          "optimal-ultra-ladder-v5", "optimal-ultra-ladder-v6"])
         self.assertEqual(self.events()[:len(historical)], historical)
         after = self.engine.path.read_bytes()
         self.assertFalse(self.engine.adopt_policy()["changed"])
@@ -2417,7 +2417,7 @@ else:
         self.assertEqual(self.engine.path.read_bytes(), before)
         self.engine.prepare(self.session, "codex", "executor", "medium",
                             {"terra": "terra-new", "sol": "sol-new"}, list(range(7)))
-        self.assertEqual(sum(row["event_type"] == "policy_adoption" for row in self.events()), 4)
+        self.assertEqual(sum(row["event_type"] == "policy_adoption" for row in self.events()), 5)
         events = self.events()
         events[0]["data"]["policy_version"] = "unknown-policy"
         self.write_events(events)
@@ -2444,7 +2444,7 @@ else:
         first = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(first.returncode, 0, first.stderr)
         self.assertEqual(json.loads(first.stdout),
-                         {"changed": True, "policy_version": "optimal-ultra-ladder-v5"})
+                         {"changed": True, "policy_version": "optimal-ultra-ladder-v6"})
         before = self.engine.path.read_bytes()
         second = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(second.returncode, 0, second.stderr)
@@ -2536,7 +2536,7 @@ else:
         launched = self.engine.prepare(self.session, "codex", "executor", "medium",
                                         {"terra": "terra-old", "sol": "sol-old"}, list(range(7)))
         self.assertEqual(launched["epoch"], "executor-v1")
-        self.assertEqual(launched["policy_version"], "optimal-ultra-ladder-v5")
+        self.assertEqual(launched["policy_version"], "optimal-ultra-ladder-v6")
         self.assertEqual(self.assess(launched)["transition"]["step"], 2)
         advisor = self.engine.prepare(self.session, "codex", "advisor",
                                       models={"sol": "sol-old", "astra": "astra-new"},
@@ -2705,7 +2705,7 @@ else:
 
     def test_policy_version_is_explicit(self):
         self.enable()
-        self.assertEqual(self.events()[0]["data"]["policy_version"], "optimal-ultra-ladder-v5")
+        self.assertEqual(self.events()[0]["data"]["policy_version"], "optimal-ultra-ladder-v6")
 
     def test_cli_json_success_and_clean_errors(self):
         common = [sys.executable, str(SCRIPT), "--root", str(self.root),

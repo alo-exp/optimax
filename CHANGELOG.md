@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.7.4
+
+Policy v6 merges the `business_doc` Executor tier into the `design` tier. Final PDF, Word and deck generation now runs on the Design Ladder, so Codex starts that work at Sol High instead of Sol XHigh. The ladders and lineages are unchanged, and both plugin manifests are 0.7.4.
+
+Why.
+
+- The `business_doc` tier was a preserved compatibility exception with its own track. The project now classifies final business-document generation as design work, so it moves onto the Design Ladder, which has its own track and five-run rule.
+- Prose and code stay on the ordinary `low`, `medium` and `high` tiers. Spreadsheets and research that feed a business document stay on those tiers too.
+
+Upgrading from 0.7.2 (steps, in order):
+
+1. Update every machine and thread that shares a synced ledger to 0.7.4 before any of them runs `adopt-policy` or `prepare`. Optimax versions before 0.7.4 cannot read a ledger that contains the v5 to v6 adoption row, and they report `invalid policy adoption`.
+2. The first `adopt-policy` or successful `prepare` appends the v6 adoption rows. Rows before adoption stay byte-identical. `status` reports `pending_migrations`, the retired tracks that the next `prepare` will move.
+3. Each `business_doc` track moves to a `design` track on the next `prepare` for its platform, with reason `policy_migrated`, a fresh epoch and an empty window. A track at its old floor starts at the design floor, so Codex Sol XHigh becomes Sol High and Claude Opus Medium stays Opus Medium. A track above its old floor keeps its rung. The move is not a performance promotion.
+4. If a `design` track already exists for that platform, it wins, and the `business_doc` track is dropped without migration.
+5. Route final PDF, Word and deck generation through `session_policy.executor_tier(complexity, work_kind="business_doc")`, which returns `design`. `prepare` rejects `tier: business_doc` under v6. A `business_doc` run assessed after adoption is excluded as `policy_changed`, even if it was prepared before the upgrade.
+
+Changes.
+
+- Policy `optimal-ultra-ladder-v6`. The v1 to v5 registries stay frozen, so historical events replay unchanged. `business_doc` is rejected under v6 with a `ValueError` that names `design`.
+- Design Ladder: final PDF, Word, PowerPoint, Google Docs and Slides generation is a `design` assignment, alongside UI, web pages, slides and decks as visuals, images, illustrations and design systems. Claude starts at Opus Medium and Codex at Sol High.
+- Migration: `business_doc` tracks retire into `design` as described in step 3. A v4 to v5 retirement that no prepare has consumed yet survives the v5 to v6 adoption, so a ledger that adopts v4 through v6 in one prepare still migrates its Claude tracks.
+- Exclusion: a `business_doc` run assessed after adoption is excluded as `policy_changed`. Other v5 runs of the same lineage stay eligible.
+- Status: `pending_migrations` lists the retired tracks that the next `prepare` will migrate, with platform, role, tier, previous epoch and step.
+- Routing helper: `session_policy.executor_tier(complexity, work_kind="business_doc")` returns `design`. `work_kind` still accepts `general`, `visual_design` and `business_doc`.
+- Lineages are unchanged: Claude `executor-v5` and `advisor-v5`, and Codex `executor-v2` and `advisor-v3`. Every track except `business_doc` keeps its epochs and windows.
+- Forward incompatibility: Optimax versions before 0.7.4 cannot read a ledger that contains the v5 to v6 adoption row. Upgrade every machine and thread that shares a synced ledger together.
+- Docs, the website and the README describe policy v6 and the merged Design Ladder. Both plugin manifests, the context-stack version string and its MCP client identity are 0.7.4, with no behavior change in the context stack.
+
 ## 0.7.2
 
 Live acceptance on Claude Code and Codex of 0.7.0 and 0.7.1 found five gaps. This release fixes them in two pull requests: the receipt finder and trusted-ids guidance (#32), and upgrade hygiene with an opt-in for `ctx_execute` (the second pull request). The routing policy stays `optimal-ultra-ladder-v5`, the ledger format and CSV schema are unchanged, and both plugin manifests are 0.7.2.

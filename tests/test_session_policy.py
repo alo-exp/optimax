@@ -120,10 +120,10 @@ class SessionPolicyTests(unittest.TestCase):
             self.assertEqual(policy.executor_tier(complexity), complexity)
             self.assertEqual(policy.executor_tier(complexity, "general"), complexity)
             self.assertEqual(policy.executor_tier(complexity, "visual_design"), "design")
-            self.assertEqual(policy.executor_tier(complexity, "business_doc"), "business_doc")
+            self.assertEqual(policy.executor_tier(complexity, "business_doc"), "design")
         self.assertEqual(policy.executor_tier(None), "medium")
         self.assertEqual(policy.executor_tier(None, "visual_design"), "design")
-        self.assertEqual(policy.executor_tier(None, "business_doc"), "business_doc")
+        self.assertEqual(policy.executor_tier(None, "business_doc"), "design")
 
     def test_executor_tier_rejects_invalid_input(self):
         for complexity in ("", "super_high", "Low", 0, True, [], {}):

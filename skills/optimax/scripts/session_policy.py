@@ -108,23 +108,22 @@ def advisor_context(platform, complexity, purpose, needed=False, policy_version=
 def executor_tier(complexity, work_kind="general"):
     """Return the Executor performance tier for a task.
 
-    work_kind is general (the default), visual_design, or business_doc. Visual design
-    work (UI and screens, web pages, slides and decks as visual artifacts, images,
-    illustrations, diagrams as visuals, design systems, visual styling) routes to the
-    design tier whatever its complexity; prose, non-visual code, back-end work and
-    architecture documents do not, and mixed tasks are split first. business_doc
-    routes to the business-document tier. General work uses its complexity tier
-    (low, medium, high); None conservatively assumes medium. Invalid values raise
+    work_kind is general (the default), visual_design, or business_doc. The design
+    tier (policy v6) covers UI and web pages, slide and deck visuals, images and
+    illustrations, design systems, and final business-document generation (PDF,
+    Word, deck). Both visual_design and business_doc route to design whatever the
+    complexity. Prose, non-visual code, back-end work and architecture documents stay
+    on the ordinary complexity tiers, and mixed tasks are split first. General work
+    uses its complexity tier (low, medium, high); None conservatively assumes medium.
+    Invalid values raise
     ValueError; super_high is an Advisor level, not an Executor tier.
     """
     if not isinstance(work_kind, str) or work_kind not in WORK_KINDS:
         raise ValueError("work_kind must be general, visual_design, or business_doc")
     if complexity is not None and (not isinstance(complexity, str) or complexity not in ("low", "medium", "high")):
         raise ValueError("complexity must be low, medium, high, or None")
-    if work_kind == "visual_design":
+    if work_kind in ("visual_design", "business_doc"):
         return "design"
-    if work_kind == "business_doc":
-        return "business_doc"
     return "medium" if complexity is None else complexity
 
 

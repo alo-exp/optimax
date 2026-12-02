@@ -18,7 +18,7 @@ import urllib.error
 import urllib.request
 
 PROTOCOL_VERSION = "2025-06-18"
-CLIENT_INFO = {"name": "optimax", "version": "0.7.2"}
+CLIENT_INFO = {"name": "optimax", "version": "0.7.4"}
 MAX_PAGES = 50
 TOOL_KEYS = ("graphify", "agentmemory", "context_mode", "leanctx", "rtk")
 VERSION_RE = re.compile(r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.\-+]+)?")

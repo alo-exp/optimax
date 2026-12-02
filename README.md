@@ -19,7 +19,7 @@ Optimax does not claim to save money, and it cannot force a host to follow its i
 - Source and releases: [alo-exp/optimax](https://github.com/alo-exp/optimax), [releases](https://github.com/alo-exp/optimax/releases)
 - [Changelog](CHANGELOG.md) and [install guide](INSTALL.md)
 
-The current version is 0.7.2. Expect changes between versions.
+The current version is 0.7.4. Expect changes between versions.
 
 ## Three managers, one for each scarce resource
 
@@ -47,7 +47,7 @@ Optimax delegates bounded work to an **Executor** and asks an **Advisor** for pl
 | Claude | Opus Medium → Fable Medium → Opus XHigh → Fable High |
 | Codex | Sol XHigh → Sol Max → Astra Max |
 
-| Host | Design Ladder, for visual design work |
+| Host | Design Ladder, for visual design work and final business documents |
 |---|---|
 | Claude | Opus Medium → Fable Medium → Opus XHigh → Fable High |
 | Codex | Sol High → Sol XHigh → Sol Max |
@@ -59,11 +59,15 @@ Each bounded Executor assignment is classified by tier. The tier sets the rung i
 | `low` | Localized, explicit behavior, few dependencies | Haiku High | Terra Low |
 | `medium` | Connected decisions or investigation | Haiku Max | Terra Medium |
 | `high` | Substantial uncertainty, interacting invariants, consequential failure modes | Sonnet High | Terra High |
-| `design` | Visual design work: UI and screens, web pages and landing pages, slides and decks as visuals, images, illustrations, design systems | Opus Medium | Sol High |
+| `design` | Visual design work: UI and screens, web pages and landing pages, slides and decks as visuals, images, illustrations, design systems, and final PDF, Word, PowerPoint, Google Docs or Slides files | Opus Medium | Sol High |
 
-The `business_doc` tier covers generation of final PDF, Word, PowerPoint, Google Docs or Slides files. The `design` tier uses the Design Ladder. Each tier has its own track, so design results never mix with other tiers. See the skill for the rungs and the routing rules.
+Final PDF, Word, PowerPoint, Google Docs or Slides generation runs on the `design` tier and the Design Ladder. Policy v6 merged the old `business_doc` tier into `design`. Prose and code stay on the `low`, `medium` and `high` tiers. Each tier has its own track, so design results never mix with other tiers. See the skill for the rungs and the routing rules.
 
 The Advisor has one track per host and no tier. Its minimum starting rung comes from the consultation context: Medium starts at the first rung, High at the second and Super High at the third. The Orchestrator consults the Advisor before any plan or design is finalized, including planning for a low task. It then checks the advice itself and owns the decision. The Advisor does not implement its own recommendation.
+
+### Policy v6 (0.7.4)
+
+Version 0.7.4 adopts policy `optimal-ultra-ladder-v6`. It merges the `business_doc` tier into `design`, so final PDF, Word, PowerPoint, Google Docs and Slides generation runs on the Design Ladder. Codex business-document work starts at Sol High instead of Sol XHigh. A `business_doc` track at its old floor starts at the design floor, and a track above its floor keeps its rung. The move is recorded as `policy_migrated`. It is a migration, not a performance promotion. Ladders and lineages are unchanged. Optimax versions before 0.7.4 cannot read a ledger that contains the v5 to v6 adoption, so update every machine and thread that shares a synced ledger together.
 
 ### Policy v5 (0.7.1)
 
@@ -113,9 +117,9 @@ Nothing is installed, wired or retired without your explicit yes. The commands a
 
 Upgrading from the five-tool stack: run `plan`, then `retire --tools rtk,context_mode`, then `wire --tools all --opt-in remove_conflicting_hooks,repair_tool_config` and `verify`; trust the changed hooks with `/hooks` in Codex and start a new session. [CHANGELOG.md](CHANGELOG.md) has the full steps.
 
-Optimax shares the vendor-neutral `five-tool-stack/v1` manifest with Silver Bullet, and the manifest keeps all five entries so both products keep working. When Silver Bullet is installed it owns wiring and Optimax only verifies. Optimax never runs `rtk init --codex`, and it touches `AGENTS.md` or `CLAUDE.md` only to remove LeanCTX's marked rules block when you opt in to `repair_tool_config`. After an updater such as `lean-ctx update` it restores your instruction files byte for byte and re-wires. See [INSTALL.md](INSTALL.md#context-and-memory-the-three-tool-stack) for host setup.
+Optimax shares the vendor-neutral `five-tool-stack/v1` manifest with another product, and the manifest keeps all five entries so both products keep working. When that product is installed it owns wiring and Optimax only verifies. Optimax never runs `rtk init --codex`, and it touches `AGENTS.md` or `CLAUDE.md` only to remove LeanCTX's marked rules block when you opt in to `repair_tool_config`. After an updater such as `lean-ctx update` it restores your instruction files byte for byte and re-wires. See [INSTALL.md](INSTALL.md#context-and-memory-the-three-tool-stack) for host setup.
 
-The name `five-tool-stack/v1` is kept on purpose: the manifest is shared byte for byte with Silver Bullet, which still uses five tools, and Optimax's own validator and SessionStart check read it. Optimax 0.7.2 records all five entries but wires only the three active tools (Graphify, agentmemory and LeanCTX); RTK and Context Mode stay listed for compatibility and are retired with `stack.py retire`.
+The name `five-tool-stack/v1` is kept on purpose: the manifest is shared byte for byte with another product, which still uses five tools, and Optimax's own validator and SessionStart check read it. Optimax 0.7.4 records all five entries but wires only the three active tools (Graphify, agentmemory and LeanCTX); RTK and Context Mode stay listed for compatibility and are retired with `stack.py retire`.
 
 ## Team score sync (0.6.0)
 
@@ -173,7 +177,7 @@ A session is enabled only by an explicit `on` or by a standing default you set y
 
 Each explicit activation, including repeated `on`, checks conventional host instruction files for potential conflicts. The host must review their applicability and priority; the audit cannot prove which files loaded or that all instructions are compatible. See [instruction audit usage and limits](skills/optimax/references/calculator.md#instruction-audit-on-activation). Status and off do not run the audit.
 
-Standing defaults live outside the ledger. A project default is at `PROJECTROOT/.git/optimax/activation.local.json` in a git checkout, or `PROJECTROOT/.optimax/activation.local.json` otherwise, and is bound to its checkout. A user default is at `~/.optimax/activation.json`. The controller uses `PROJECTROOT/model-perf/<actual-user-id>-model-perf.csv`, where the project root is the canonical primary checkout and the user ID is a stable, verified identity. Policy versions do not rewrite history: the historical `optimal-ultra-ladder-v1` through `v4` identifiers, lineage, events and epochs remain intact. Under v5, Claude tracks start fresh epochs (`policy_migrated`), and Codex tracks continue.
+Standing defaults live outside the ledger. A project default is at `PROJECTROOT/.git/optimax/activation.local.json` in a git checkout, or `PROJECTROOT/.optimax/activation.local.json` otherwise, and is bound to its checkout. A user default is at `~/.optimax/activation.json`. The controller uses `PROJECTROOT/model-perf/<actual-user-id>-model-perf.csv`, where the project root is the canonical primary checkout and the user ID is a stable, verified identity. Policy versions do not rewrite history: the historical `optimal-ultra-ladder-v1` through `v5` identifiers, lineage, events and epochs remain intact. Under v5, Claude tracks started fresh epochs (`policy_migrated`), and Codex tracks continued. Under v6, `business_doc` tracks move to the `design` tier with reason `policy_migrated`, and every other track continues.
 
 ## Limits and verification
 
