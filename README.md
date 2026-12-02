@@ -8,7 +8,7 @@ Optimax stays thin and leaves your Orchestrator model in charge. Underneath it, 
 - Source and releases: [alo-exp/optimax](https://github.com/alo-exp/optimax), [releases](https://github.com/alo-exp/optimax/releases)
 - [Changelog](CHANGELOG.md) and [install guide](INSTALL.md)
 
-The current version is 0.6.0, a [published prerelease](https://github.com/alo-exp/optimax/releases/tag/v0.6.0). Expect changes between versions.
+The current version is 0.7.0. Expect changes between versions.
 
 ## Three managers, one thin layer
 
@@ -17,7 +17,7 @@ An operating system kernel answers three questions about scarce resources. An ag
 | Manager | Question it answers | Run by |
 |---|---|---|
 | Process | Which model, at which effort, does this delegated task? | The controller and a score ledger |
-| Context | What enters the context window, and how compressed? | RTK, Context Mode and LeanCTX |
+| Context | What enters the context window, and how compressed? | LeanCTX |
 | Memory | What persists after the session ends? | Graphify and agentmemory |
 
 The application stays above the layer. Your session model remains the Orchestrator: it plans, delegates and decides. Optimax does not change it.
@@ -68,27 +68,29 @@ Review Ladder follows its explicit, user-authorized model and effort sequence th
 
 A review with policy enabled and a valid matching pre-dispatch adaptive reservation follows ordinary adaptive eligibility rules. An unmatched fixed review, or one run when the policy is off, uses supported host dispatch and an ordinary durable review report with actual assignment IDs, requested settings, candidate/scope/pass and outcomes. These report-only reviews are excluded from adaptive learning even with a later receipt, and existing adaptive history is preserved. Unsupported fixed rungs block without substitution. Missing effective receipts remain explicit unknowns. Controller `launch` rows are reservations, and host confirmation, failure and cancellation are reported separately; see [the limited recording path](skills/optimax/references/calculator.md#fixed-review-and-dispatch-limits).
 
-## Context and memory: the five-tool stack
+## Context and memory: the three-tool stack
 
-The context and memory managers are a five-tool stack with exactly one owner per job. The bundled [Context Stack](skills/context-stack/SKILL.md) skill installs, wires, verifies and repairs it on Claude Code and Codex. Invoke `/optimax:context-stack` in Claude Code or `$context-stack` in Codex.
+The context and memory managers are a three-tool stack with exactly one owner per job. The bundled [Context Stack](skills/context-stack/SKILL.md) skill installs, wires, verifies and repairs it on Claude Code and Codex. Invoke `/optimax:context-stack` in Claude Code or `$context-stack` in Codex.
 
 | Job | Owner | Manager |
 |---|---|---|
 | Graph and structure (orient first) | Graphify | Memory |
 | Memory across sessions | agentmemory | Memory |
-| Shell output | RTK | Context |
-| Sandbox, grep, slice, web fetch | Context Mode | Context |
-| Read, AST, path jail, injection guard, wire | LeanCTX | Context |
+| Read, AST, path jail, injection guard, sandbox execution, search, web fetch | LeanCTX | Context |
+| Shell commands | the plain host shell (no compressor) | Context |
 
-Nothing is installed or wired without your explicit yes. The commands are `plan`, `install`, `wire`, `verify` and `repair` on `skills/context-stack/scripts/stack.py`:
+RTK and Context Mode were part of an earlier five-tool stack and are retired in 0.7.0. An evidence review found that shell-output compression gives no net billed-cost saving (pooled +2.7% cost, interval -0.9% to +6.3%, across 8 independent studies, with hidden exit codes and raw re-runs unresolved), and LeanCTX already provides sandboxed execution that returns only stdout, fused search, URL fetch and automatic externalizing of oversized output. Context Mode is also licensed Elastic-2.0, which is source-available rather than OSI open source. `stack.py retire --tools rtk,context_mode` unwires them from an existing setup; their binaries and data stay until you remove them.
 
-- `python3 skills/context-stack/scripts/stack.py plan --tools all` shows every host file diff and command first.
-- `install`, `wire` and `repair` then need `--yes` with an explicit `--tools` list. Without a TTY they only print the plan and exit 2.
-- Consent is recorded per user in `~/.optimax/stack/consent.json`, never read from a repository. Extra steps are separate opt-ins: `disable_cm_plugin`, `remove_conflicting_hooks`, `repair_tool_config`, `service`, `project_files`.
-- Context Mode is licensed Elastic-2.0 and must be accepted with `--accept-license context-mode=Elastic-2.0`. Graphify indexing of documentation may call an LLM API.
-- `stack.py verify` exits nonzero on any failed check: manifest, versions, RTK identity, MCP handshakes, overlapping tool names, duplicate registrations, hook order and agentmemory health.
+Nothing is installed, wired or retired without your explicit yes. The commands are `plan`, `install`, `wire`, `verify`, `repair` and `retire` on `skills/context-stack/scripts/stack.py`:
 
-Optimax shares the vendor-neutral `five-tool-stack/v1` manifest with Silver Bullet. When Silver Bullet is installed it owns wiring and Optimax only verifies. Context Mode 2.x is wired as `server --agent <host>`. Optimax never runs `rtk init --codex`, and it touches `AGENTS.md` or `CLAUDE.md` only to remove LeanCTX's marked rules block when you opt in to `repair_tool_config`. After an updater such as `lean-ctx update` it restores your instruction files byte for byte and re-wires. See [INSTALL.md](INSTALL.md#context-and-memory-the-five-tool-stack) for host setup.
+- `python3 skills/context-stack/scripts/stack.py plan --tools all` shows every host file diff and command first (`all` is Graphify, agentmemory and LeanCTX).
+- `install`, `wire`, `repair` and `retire` then need `--yes` with an explicit `--tools` list. Without a TTY they only print the plan and exit 2.
+- Consent is recorded per user in `~/.optimax/stack/consent.json`, never read from a repository. Extra steps are separate opt-ins: `disable_cm_plugin`, `remove_conflicting_hooks`, `repair_tool_config`, `telemetry_off`, `service`, `project_files`. Graphify indexing of documentation may call an LLM API, and LeanCTX sends pseudonymous telemetry by default (`telemetry_off` runs `lean-ctx telemetry off`).
+- `stack.py verify` exits nonzero on any failed check: manifest, versions, MCP handshakes, overlapping tool names, a LeanCTX shell tool left exposed, duplicate registrations, leftover RTK or Context Mode wiring, lean-ctx hooks and agentmemory health. It warns while LeanCTX telemetry is on or host settings still hide LeanCTX's execute, search or fetch tools.
+
+Upgrading from the five-tool stack: run `plan`, then `retire --tools rtk,context_mode`, then `wire --tools all --opt-in remove_conflicting_hooks,repair_tool_config` and `verify`; trust the changed hooks with `/hooks` in Codex and start a new session. [CHANGELOG.md](CHANGELOG.md) has the full steps.
+
+Optimax shares the vendor-neutral `five-tool-stack/v1` manifest with Silver Bullet, and the manifest keeps all five entries so both products keep working. When Silver Bullet is installed it owns wiring and Optimax only verifies. Optimax never runs `rtk init --codex`, and it touches `AGENTS.md` or `CLAUDE.md` only to remove LeanCTX's marked rules block when you opt in to `repair_tool_config`. After an updater such as `lean-ctx update` it restores your instruction files byte for byte and re-wires. See [INSTALL.md](INSTALL.md#context-and-memory-the-three-tool-stack) for host setup.
 
 ## Team score sync (0.6.0)
 

@@ -415,6 +415,18 @@ class DuplicateRegistrationTests(unittest.TestCase):
         self.assertEqual(found[0]["host"], "codex")
 
 
+class LeanctxCmOverlapNamesTests(unittest.TestCase):
+    def test_only_names_the_old_policy_disabled_purely_for_context_mode_overlap(self):
+        names = ["ctx_execute", "ctx_search", "ctx_url_read", "ctx_index", "ctx_fetch", "ctx_exec_file", "ctx_shell",
+                 "ctx_memory", "ctx_memory_search", "ctx_graph", "ctx_graph_index", "ctx_session", "ctx_read", "mine"]
+        self.assertEqual(stack_probe.leanctx_cm_overlap_names(names),
+                         ["ctx_exec_file", "ctx_execute", "ctx_fetch", "ctx_index", "ctx_search", "ctx_url_read"])
+
+    def test_empty_and_none(self):
+        self.assertEqual(stack_probe.leanctx_cm_overlap_names([]), [])
+        self.assertEqual(stack_probe.leanctx_cm_overlap_names(None), [])
+
+
 class LeanctxDisabledToolsTests(unittest.TestCase):
     def test_collisions_and_category_words(self):
         leanctx = ["ctx_read", "ctx_shell", "ctx_execute", "ctx_search", "ctx_tree", "ctx_graph",
@@ -427,6 +439,29 @@ class LeanctxDisabledToolsTests(unittest.TestCase):
         self.assertEqual(disabled.reasons["ctx_session"], "collision:agentmemory")
         self.assertEqual(disabled.reasons["ctx_execute"], "collision:context-mode")
         self.assertEqual(disabled.reasons["ctx_shell"], "category:shell")
+
+    def test_session_tools_are_a_retained_category(self):
+        disabled = stack_probe.leanctx_disabled_tools(["ctx_session", "ctx_read"], [], [])
+        self.assertEqual(list(disabled), ["ctx_session"])
+        self.assertEqual(disabled.reasons["ctx_session"], "category:session")
+
+    def test_without_context_mode_only_shell_memory_graph_and_session_stay_disabled(self):
+        leanctx = ["ctx_read", "ctx_shell", "shell", "ctx_execute", "ctx_search", "ctx_url_read", "ctx_index",
+                   "ctx_fetch", "ctx_graph", "ctx_memory", "ctx_knowledge", "ctx_remember", "ctx_session", "ctx_tree"]
+        cm = ["ctx_execute", "ctx_search", "ctx_batch_execute"]  # ignored: Context Mode is not registered
+        disabled = stack_probe.leanctx_disabled_tools(leanctx, cm, ["memory_save"], cm_active=False)
+        self.assertEqual(list(disabled), sorted(["ctx_shell", "shell", "ctx_graph", "ctx_memory", "ctx_knowledge",
+                                                 "ctx_remember", "ctx_session"]))
+        self.assertEqual(disabled.unknown, [])  # the kept overlap-family tools are intended, not unknown
+
+    def test_without_context_mode_a_name_with_a_retained_word_stays_disabled(self):
+        disabled = stack_probe.leanctx_disabled_tools(["ctx_memory_search", "ctx_graph_index", "ctx_shell_exec"], [], [],
+                                                      cm_active=False)
+        self.assertEqual(list(disabled), ["ctx_graph_index", "ctx_memory_search", "ctx_shell_exec"])
+
+    def test_without_context_mode_new_unclassified_tools_are_still_reported_unknown(self):
+        disabled = stack_probe.leanctx_disabled_tools(["ctx_read", "ctx_frobnicate"], [], [], cm_active=False)
+        self.assertEqual((list(disabled), disabled.unknown), ([], ["ctx_frobnicate"]))
 
     def test_new_unclassified_tools_are_reported_unknown(self):
         disabled = stack_probe.leanctx_disabled_tools(["ctx_read", "ctx_tree", "ctx_frobnicate"], [], [])

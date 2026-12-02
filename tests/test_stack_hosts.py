@@ -426,7 +426,6 @@ class LeanctxConfigTests(HostCase):
         changes = sh.plan_leanctx_config(self.home, self.env, disabled_tools=["ctx_shell", "ctx_search"])
         argvs = [c.argv for c in changes if c.kind == "command"]
         self.assertEqual(argvs, [
-            ["lean-ctx", "config", "set", "excluded_commands", "rtk"],
             ["lean-ctx", "config", "set", "setup.manage_hooks", "false"],
             ["lean-ctx", "config", "set", "rules_injection", "off"],
             ["lean-ctx", "config", "set", "setup.auto_inject_rules", "false"],
@@ -442,10 +441,48 @@ class LeanctxConfigTests(HostCase):
     def test_existing_values_are_extended_not_replaced(self):
         self.cfg('excluded_commands = ["git"]\ndisabled_tools = ["mine"]\n[setup]\nmanage_hooks = true\n')
         argvs = [c.argv[3:] for c in sh.plan_leanctx_config(self.home, self.env, disabled_tools=["z"], command="/x/lean-ctx")]
-        self.assertEqual(argvs, [["excluded_commands", "git,rtk"], ["setup.manage_hooks", "false"],
+        self.assertEqual(argvs, [["setup.manage_hooks", "false"],
                                  ["rules_injection", "off"], ["setup.auto_inject_rules", "false"],
                                  ["disabled_tools", "mine,z"]])
         self.assertEqual(sh.plan_leanctx_config(self.home, self.env, command="/x/lean-ctx")[0].argv[0], "/x/lean-ctx")
+
+    def test_excluded_commands_is_never_planned_whatever_it_holds(self):
+        for text in ("", 'excluded_commands = ["git"]\n', 'excluded_commands = ["git", "rtk"]\n'):
+            self.cfg(text + 'rules_injection = "off"\n[setup]\nmanage_hooks = false\nauto_inject_rules = false\n')
+            self.assertEqual(sh.plan_leanctx_config(self.home, self.env), [], text)
+
+    def test_shrink_removes_only_the_overlap_names_the_old_policy_added(self):
+        self.cfg('rules_injection = "off"\ndisabled_tools = ["ctx_shell", "ctx_search", "ctx_execute", "ctx_graph", '
+                 '"ctx_url_read", "ctx_index", "ctx_memory", "ctx_session", "ctx_knowledge", "mine"]\n'
+                 '[setup]\nmanage_hooks = false\nauto_inject_rules = false\n')
+        changes = sh.plan_leanctx_config(self.home, self.env, shrink_cm_overlap=True)
+        self.assertEqual([c.argv[3:] for c in changes],
+                         [["disabled_tools", "ctx_graph,ctx_knowledge,ctx_memory,ctx_session,ctx_shell,mine"]])
+        self.assertIn("ctx_execute", changes[0].description)
+        self.assertIn("ctx_url_read", changes[0].description)
+        self.assertNotIn("ctx_shell", changes[0].description)
+
+    def test_without_the_shrink_flag_nothing_is_removed(self):
+        self.cfg('rules_injection = "off"\ndisabled_tools = ["ctx_search", "ctx_execute"]\n'
+                 '[setup]\nmanage_hooks = false\nauto_inject_rules = false\n')
+        self.assertEqual(sh.plan_leanctx_config(self.home, self.env), [])
+
+    def test_shrink_and_additions_are_one_command(self):
+        self.cfg('rules_injection = "off"\ndisabled_tools = ["ctx_search", "mine"]\n'
+                 '[setup]\nmanage_hooks = false\nauto_inject_rules = false\n')
+        changes = sh.plan_leanctx_config(self.home, self.env, disabled_tools=["ctx_shell"], shrink_cm_overlap=True)
+        self.assertEqual([c.argv[3:] for c in changes], [["disabled_tools", "ctx_shell,mine"]])
+
+    def test_shrink_with_nothing_to_remove_plans_nothing(self):
+        self.cfg('rules_injection = "off"\ndisabled_tools = ["ctx_shell", "mine"]\n'
+                 '[setup]\nmanage_hooks = false\nauto_inject_rules = false\n')
+        self.assertEqual(sh.plan_leanctx_config(self.home, self.env, shrink_cm_overlap=True), [])
+
+    def test_shrinking_to_an_empty_list_is_planned_as_an_empty_value(self):
+        self.cfg('rules_injection = "off"\ndisabled_tools = ["ctx_search"]\n'
+                 '[setup]\nmanage_hooks = false\nauto_inject_rules = false\n')
+        changes = sh.plan_leanctx_config(self.home, self.env, shrink_cm_overlap=True)
+        self.assertEqual([c.argv[3:] for c in changes], [["disabled_tools", ""]])
 
     def test_duplicate_key_is_reported_with_the_exact_problem(self):
         self.cfg('shell_activation = "a"\nshell_activation = "b"\n')
@@ -766,6 +803,295 @@ class ContextModeAndAliasTests(HostCase):
         change = self.only(sh.plan_claude_plugin(self.home, self.env, disable_cm_plugin=True))
         self.assertEqual(self.written(change)["enabledPlugins"], {"lean-ctx@lean-ctx": False, "other@x": True})
         self.assertIn("lean-ctx@lean-ctx", change.description)
+
+
+# ===================================================================== retiring RTK and Context Mode (0.7.0)
+NODE = '"/opt/homebrew/opt/node/bin/node"'
+CM_HOOK = NODE + ' "/opt/homebrew/lib/node_modules/context-mode/hook.mjs" --agent codex'
+AM_HOOK = 'node "/opt/homebrew/lib/node_modules/@agentmemory/agentmemory/plugin/scripts/%s.mjs"'
+LEAN_REDIRECT = "/Users/u/.local/bin/lean-ctx hook redirect"
+CM_MATCHER = "^(Bash|apply_patch|mcp__context_mode__ctx_.*)$"
+
+
+def real_codex_hooks():
+    """Shape of a real ~/.codex/hooks.json after `context-mode setup --agents codex` + `rtk hook codex`."""
+    cm_timed = {"type": "command", "command": CM_HOOK, "timeout": 5}
+    cm_plain = {"command": CM_HOOK, "type": "command"}
+    return {"hooks": {
+        "PostToolUse": [{"hooks": [dict(cm_timed)], "matcher": CM_MATCHER},
+                        {"hooks": [{"type": "command", "command": AM_HOOK % "post-tool-use"}]}],
+        "PreCompact": [{"hooks": [dict(cm_plain)]}, {"hooks": [{"type": "command", "command": AM_HOOK % "pre-compact"}]}],
+        "PreToolUse": [{"hooks": [dict(cm_timed)], "matcher": CM_MATCHER},
+                       {"matcher": "Bash", "hooks": [{"type": "command", "command": "rtk hook codex"}]},
+                       {"hooks": [{"type": "command", "command": AM_HOOK % "pre-tool-use"}],
+                        "matcher": "Edit|Write|Read|Glob|Grep"}],
+        "SessionStart": [{"hooks": [{"command": '"/opt/homebrew/bin/node" "/home/u/.codex/hooks/gsd-check-update.js"',
+                                     "type": "command"}]},
+                         {"hooks": [dict(cm_timed)]},
+                         {"hooks": [{"type": "command", "command": AM_HOOK % "session-start",
+                                     "statusMessage": "agentmemory: loading session context"}]}],
+        "Stop": [{"hooks": [dict(cm_plain)]}, {"hooks": [{"type": "command", "command": AM_HOOK % "stop"}]}],
+        "UserPromptSubmit": [{"hooks": [dict(cm_plain)]},
+                             {"hooks": [{"type": "command", "command": AM_HOOK % "prompt-submit"}]}],
+    }}
+
+
+def real_claude_settings():
+    return {"theme": "dark", "enabledPlugins": {"context-mode@context-mode": False, "lean-ctx@lean-ctx": False,
+                                                 "frontend-design@claude-plugins-official": True},
+            "hooks": {
+                "PostToolUse": [{"hooks": [{"type": "command", "command": AM_HOOK % "post-tool-use"}]},
+                                {"matcher": "Read", "hooks": [{"type": "command",
+                                                               "command": "/Users/u/.local/bin/lean-ctx hook read-dedup"}]}],
+                "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "rtk hook claude"}]},
+                               {"matcher": "Edit|Write|Read|Glob|Grep",
+                                "hooks": [{"type": "command", "command": AM_HOOK % "pre-tool-use"}]},
+                               {"matcher": "Read|Grep|Glob", "hooks": [{"type": "command", "command": LEAN_REDIRECT}]}],
+                "SessionStart": [{"hooks": [{"type": "command", "command": AM_HOOK % "session-start"}]}]}}
+
+
+CODEX_CM_TOML = (
+    '# my codex config\nmodel = "gpt-5.5"\n\n'
+    '[mcp_servers.context-mode]\ncommand = "/opt/homebrew/opt/node/bin/node"\n'
+    'args = ["/opt/homebrew/lib/node_modules/context-mode/server.mjs", "--agent", "codex"]\n'
+    'omit_tools_from = ["deferred"]\ndefault_tools_approval_mode = "approve"\n\n'
+    '[mcp_servers.context-mode.env]\nCTX_X = "1"\n\n'
+    '[mcp_servers.user-context-mode]\ncommand = "context-mode"\nargs = []\n\n'
+    '[mcp_servers.graphify]\ncommand = "/b/graphify-mcp"\nargs = ["--transport", "stdio"]\n')
+
+
+class RetireClaudeTests(HostCase):
+    ALL = ("rtk", "context_mode")
+
+    def test_removes_only_the_rtk_hook_and_keeps_every_sibling(self):
+        self.put(self.settings, real_claude_settings())
+        change = self.only(sh.plan_retire_claude(self.home, self.env, self.ALL))
+        data = self.written(change)
+        pre = data["hooks"]["PreToolUse"]
+        self.assertEqual(self.commands(pre), [[AM_HOOK % "pre-tool-use"], [LEAN_REDIRECT]])  # RTK group was only RTK
+        self.assertEqual(data["hooks"]["PostToolUse"], real_claude_settings()["hooks"]["PostToolUse"])
+        self.assertEqual(data["hooks"]["SessionStart"], real_claude_settings()["hooks"]["SessionStart"])
+        self.assertEqual(data["enabledPlugins"], real_claude_settings()["enabledPlugins"])
+        self.assertEqual(data["theme"], "dark")
+        self.assertIn("rtk hook claude", change.description)
+
+    def test_a_sibling_in_the_same_group_survives(self):
+        self.put(self.settings, {"hooks": {"PreToolUse": [group("Bash", "echo before", "rtk hook claude", "echo after")]}})
+        change = self.only(sh.plan_retire_claude(self.home, self.env, self.ALL))
+        self.assertEqual(self.commands(self.pre_groups(change)), [["echo before", "echo after"]])
+
+    def test_an_rtk_hook_with_a_path_or_env_prefix_is_found_but_other_rtk_commands_are_not(self):
+        self.put(self.settings, {"hooks": {"PreToolUse": [group("Bash", "/opt/homebrew/bin/rtk hook claude",
+                                                                "FOO=1 rtk hook claude", "rtk gain")]}})
+        change = self.only(sh.plan_retire_claude(self.home, self.env, self.ALL))
+        self.assertEqual(self.commands(self.pre_groups(change)), [["rtk gain"]])
+
+    def test_removes_the_obsolete_context_mode_cache_heal_hook(self):
+        heal = 'node "/h/.claude/plugins/cache/context-mode/context-mode/1.0.9/hooks/context-mode-cache-heal.mjs"'
+        self.put(self.settings, {"hooks": {"SessionStart": [group("startup", heal, "echo keep")]}})
+        change = self.only(sh.plan_retire_claude(self.home, self.env, self.ALL))
+        self.assertEqual(self.commands(self.written(change)["hooks"]["SessionStart"]), [["echo keep"]])
+
+    def test_the_tools_argument_limits_what_is_removed(self):
+        heal = 'node "/h/context-mode/hooks/context-mode-cache-heal.mjs"'
+        self.put(self.settings, {"hooks": {"PreToolUse": [group("Bash", "rtk hook claude")],
+                                           "SessionStart": [group("startup", heal)]}})
+        change = self.only(sh.plan_retire_claude(self.home, self.env, ("rtk",)))
+        self.assertNotIn("PreToolUse", self.written(change)["hooks"])
+        self.assertIn("SessionStart", self.written(change)["hooks"])
+        change = self.only(sh.plan_retire_claude(self.home, self.env, ("context_mode",)))
+        self.assertIn("PreToolUse", self.written(change)["hooks"])
+        self.assertNotIn("SessionStart", self.written(change)["hooks"])
+
+    def test_removes_every_context_mode_registration_and_keeps_the_rest(self):
+        self.put(self.claude_json, {"numStartups": 3, "mcpServers": {
+            "context-mode": {"command": "/b/context-mode", "args": ["server", "--agent", "claude-code"]},
+            "user-context-mode": {"command": "context-mode", "args": [], "env": {"K": "v"}},
+            "native-cm": {"command": "node", "args": ["/h/lib/node_modules/context-mode/server.mjs"]},
+            "graphify": {"command": "/b/graphify-mcp", "args": []},
+            "leanctx": {"command": "/b/lean-ctx", "args": ["mcp"]}},
+            "projects": {"/work/app": {"mcpServers": {"context-mode": {"command": "context-mode"}}}}})
+        change = self.only(sh.plan_retire_claude(self.home, self.env, self.ALL))
+        data = self.written(change)
+        self.assertEqual(set(data["mcpServers"]), {"graphify", "leanctx"})
+        self.assertEqual(data["numStartups"], 3)
+        self.assertEqual(data["projects"]["/work/app"]["mcpServers"], {"context-mode": {"command": "context-mode"}})
+        self.assertIn(("claude", "context-mode", None), change.receipts)
+
+    def test_an_enabled_context_mode_plugin_is_only_disabled_under_the_opt_in(self):
+        settings = real_claude_settings()
+        settings["enabledPlugins"]["context-mode@context-mode"] = True
+        self.put(self.settings, settings)
+        changes = sh.plan_retire_claude(self.home, self.env, self.ALL)  # hooks change, plugin key does not
+        self.assertTrue(self.written(self.only(changes))["enabledPlugins"]["context-mode@context-mode"])
+        self.assertTrue(any("plugin" in c.description for c in changes if c.kind == "info"))
+        changes = sh.plan_retire_claude(self.home, self.env, self.ALL, disable_cm_plugin=True)
+        self.assertIs(self.written(self.only(changes))["enabledPlugins"]["context-mode@context-mode"], False)
+
+    def test_a_disabled_plugin_stays_disabled_and_is_reported_not_changed(self):
+        self.put(self.settings, {"enabledPlugins": {"context-mode@context-mode": False}})
+        self.assertEqual([c.kind for c in sh.plan_retire_claude(self.home, self.env, self.ALL, disable_cm_plugin=True)], [])
+
+    def test_is_idempotent(self):
+        self.put(self.settings, real_claude_settings())
+        change = self.only(sh.plan_retire_claude(self.home, self.env, self.ALL))
+        self.settings.write_text(change.after)
+        self.assertEqual(sh.plan_retire_claude(self.home, self.env, self.ALL), [])
+
+    def test_preserves_indentation_and_newline_style(self):
+        self.put(self.settings, json.dumps(real_claude_settings(), indent=4) + "\n")
+        change = self.only(sh.plan_retire_claude(self.home, self.env, self.ALL))
+        self.assertTrue(change.after.startswith('{\n    "'))
+        self.assertTrue(change.after.endswith("\n"))
+
+    def test_invalid_json_is_blocked_and_never_rewritten(self):
+        self.put(self.settings, "{not json")
+        changes = sh.plan_retire_claude(self.home, self.env, self.ALL)
+        self.assertEqual([c.kind for c in changes], ["blocked"])
+
+    def test_missing_files_plan_nothing(self):
+        self.assertEqual(sh.plan_retire_claude(self.home, self.env, self.ALL), [])
+
+
+class RetireCodexTests(HostCase):
+    ALL = ("rtk", "context_mode")
+
+    def test_removes_the_six_context_mode_hooks_and_the_rtk_hook_and_keeps_the_rest(self):
+        self.put(self.codex_hooks, real_codex_hooks())
+        change = self.only(sh.plan_retire_codex(self.home, self.env, self.ALL))
+        hooks = self.written(change)["hooks"]
+        text = json.dumps(hooks)
+        self.assertNotIn("context-mode", text)
+        self.assertNotIn("rtk", text)
+        self.assertEqual(self.commands(hooks["PreToolUse"]), [[AM_HOOK % "pre-tool-use"]])
+        self.assertEqual(self.commands(hooks["SessionStart"]),
+                         [['"/opt/homebrew/bin/node" "/home/u/.codex/hooks/gsd-check-update.js"'],
+                          [AM_HOOK % "session-start"]])
+        self.assertEqual(self.commands(hooks["PostToolUse"]), [[AM_HOOK % "post-tool-use"]])
+        self.assertEqual(set(hooks), {"PostToolUse", "PreCompact", "PreToolUse", "SessionStart", "Stop", "UserPromptSubmit"})
+        self.assertEqual(hooks["SessionStart"][1]["hooks"][0]["statusMessage"], "agentmemory: loading session context")
+        self.assertEqual(len([c for c in change.description.split(";") if "hook.mjs" in c]), 6)
+
+    def test_a_retrust_note_accompanies_a_hooks_change(self):
+        self.put(self.codex_hooks, real_codex_hooks())
+        changes = sh.plan_retire_codex(self.home, self.env, self.ALL)
+        self.assertTrue(any(c.kind == "info" and "/hooks" in c.description for c in changes))
+
+    def test_the_tools_argument_limits_the_removal_on_codex(self):
+        self.put(self.codex_hooks, real_codex_hooks())
+        text = json.dumps(self.written(self.only(sh.plan_retire_codex(self.home, self.env, ("rtk",)))))
+        self.assertNotIn("rtk hook codex", text)
+        self.assertIn("context-mode/hook.mjs", text)
+        text = json.dumps(self.written(self.only(sh.plan_retire_codex(self.home, self.env, ("context_mode",)))))
+        self.assertIn("rtk hook codex", text)
+        self.assertNotIn("context-mode/hook.mjs", text)
+
+    def test_hooks_without_the_wrapping_object_are_handled(self):
+        self.put(self.codex_hooks, {"PreToolUse": [group("Bash", "rtk hook codex", "echo keep")]})
+        change = self.only(sh.plan_retire_codex(self.home, self.env, self.ALL))
+        self.assertEqual(self.commands(self.written(change)["PreToolUse"]), [["echo keep"]])
+
+    @needs_toml
+    def test_removes_the_native_context_mode_table_its_subtables_and_the_alias_only(self):
+        self.put(self.codex_toml, CODEX_CM_TOML)
+        change = self.only(sh.plan_retire_codex(self.home, self.env, self.ALL))
+        servers = tomllib.loads(change.after)["mcp_servers"]
+        self.assertEqual(list(servers), ["graphify"])
+        self.assertIn("# my codex config", change.after)
+        self.assertIn('model = "gpt-5.5"', change.after)
+        self.assertIn(("codex", "context-mode", None), change.receipts)
+
+    @needs_toml
+    def test_is_idempotent(self):
+        self.put(self.codex_toml, CODEX_CM_TOML)
+        self.put(self.codex_hooks, real_codex_hooks())
+        for change in sh.plan_retire_codex(self.home, self.env, self.ALL):
+            if change.kind == "write":
+                change.path.write_text(change.after)
+        self.assertEqual(sh.plan_retire_codex(self.home, self.env, self.ALL), [])
+
+    def test_missing_files_plan_nothing(self):
+        self.assertEqual(sh.plan_retire_codex(self.home, self.env, self.ALL), [])
+
+
+class RetireOrchestrationTests(HostCase):
+    ALL = ("rtk", "context_mode")
+
+    @needs_toml
+    def test_plan_retire_all_covers_both_hosts_and_respects_the_host_list(self):
+        self.put(self.settings, real_claude_settings())
+        self.put(self.codex_hooks, real_codex_hooks())
+        self.put(self.codex_toml, CODEX_CM_TOML)
+        both = sh.plan_retire_all(self.home, self.env, self.ALL, hosts=("claude", "codex"))
+        self.assertEqual({str(c.path) for c in both if c.kind == "write"},
+                         {str(self.settings), str(self.codex_hooks), str(self.codex_toml)})
+        claude_only = sh.plan_retire_all(self.home, self.env, self.ALL, hosts=("claude",))
+        self.assertEqual({str(c.path) for c in claude_only if c.kind == "write"}, {str(self.settings)})
+
+    def test_chained_changes_to_one_file_apply_in_order(self):
+        settings = real_claude_settings()
+        settings["enabledPlugins"]["context-mode@context-mode"] = True
+        self.put(self.settings, settings)
+        self.put(self.claude_json, {"mcpServers": {"context-mode": {"command": "context-mode"}}})
+        changes = sh.plan_retire_all(self.home, self.env, self.ALL, hosts=("claude",), disable_cm_plugin=True)
+        result = sh.apply(changes, self.env, self.home)
+        self.assertEqual(result.errors, [])
+        self.assertIs(self.jread(self.settings)["enabledPlugins"]["context-mode@context-mode"], False)
+        self.assertNotIn("rtk hook claude", self.settings.read_text())
+        self.assertEqual(self.jread(self.claude_json)["mcpServers"], {})
+        self.assertEqual(len(result.backups), 2)
+
+    def test_the_receipt_of_the_retired_projection_is_forgotten(self):
+        sh.record_receipts([("claude", "context-mode", {"command": "x"}), ("claude", "graphify", {"command": "g"})],
+                           self.env, self.home)
+        self.put(self.claude_json, {"mcpServers": {"context-mode": {"command": "x"}}})
+        sh.apply(sh.plan_retire_all(self.home, self.env, self.ALL, hosts=("claude",)), self.env, self.home)
+        projections = sh.load_receipts(self.env, self.home)["projections"]["claude"]
+        self.assertNotIn("context-mode", projections)
+        self.assertIn("graphify", projections)
+
+
+class RetiredWiringFindingsTests(HostCase):
+    @needs_toml
+    def test_reports_every_remnant_with_tool_host_and_scope(self):
+        settings = real_claude_settings()
+        settings["enabledPlugins"]["context-mode@context-mode"] = True
+        self.put(self.settings, settings)
+        self.put(self.claude_json, {"mcpServers": {"context-mode": {"command": "context-mode"}},
+                                    "projects": {"/work/app": {"mcpServers": {"context-mode": {"command": "x"}}}}})
+        self.put(self.codex_hooks, real_codex_hooks())
+        self.put(self.codex_toml, CODEX_CM_TOML)
+        found = sh.retired_wiring(self.home, ("claude", "codex"))
+        by = {(f["tool"], f["host"], f["kind"], f["scope"]) for f in found}
+        self.assertIn(("rtk", "claude", "hook", "user"), by)
+        self.assertIn(("rtk", "codex", "hook", "user"), by)
+        self.assertIn(("context_mode", "claude", "mcp", "user"), by)
+        self.assertIn(("context_mode", "claude", "plugin", "user"), by)
+        self.assertIn(("context_mode", "claude", "mcp", "project"), by)
+        self.assertIn(("context_mode", "codex", "hook", "user"), by)
+        self.assertIn(("context_mode", "codex", "mcp", "user"), by)
+        self.assertEqual(len([f for f in found if f["tool"] == "context_mode" and f["host"] == "codex"
+                              and f["kind"] == "hook"]), 6)
+
+    def test_a_clean_home_has_none(self):
+        self.put(self.settings, {"enabledPlugins": {"context-mode@context-mode": False}})
+        self.assertEqual(sh.retired_wiring(self.home, ("claude", "codex")), [])
+
+    def test_host_list_scopes_the_search(self):
+        self.put(self.settings, real_claude_settings())
+        self.put(self.codex_hooks, real_codex_hooks())
+        self.assertEqual({f["host"] for f in sh.retired_wiring(self.home, ("claude",))}, {"claude"})
+        self.assertEqual({f["host"] for f in sh.retired_wiring(self.home, ("codex",))}, {"codex"})
+
+    def test_context_mode_registered_anywhere_is_its_own_question(self):
+        self.assertFalse(sh.context_mode_registered(self.home))
+        self.put(self.claude_json, {"mcpServers": {"user-context-mode": {"command": "x"}}})
+        self.assertTrue(sh.context_mode_registered(self.home))
+        self.claude_json.unlink()
+        settings = real_claude_settings()
+        settings["enabledPlugins"]["context-mode@context-mode"] = True
+        self.put(self.settings, settings)
+        self.assertTrue(sh.context_mode_registered(self.home))
 
 
 # ===================================================================== agentmemory connect entries
