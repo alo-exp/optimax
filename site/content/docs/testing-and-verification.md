@@ -32,10 +32,10 @@ Run it from the repository root with `python3 -m unittest discover -s tests`. A 
 | `test_stack_hosts.py` | 126 | Claude and Codex host planners and the atomic applier |
 | `test_stack_install.py` | 88 | The consent store, install plans, services and project files |
 | `test_stack_probe.py` | 42 | MCP handshakes, health, identity, versions and duplicate detection |
-| `test_stack_runtime.py` | 45 | The shared manifest runtime |
+| `test_stack_runtime.py` | 45 | The manifest runtime |
 | `test_stack_toml.py` | 39 | The structural, text-preserving Codex `config.toml` editor |
 
-The module docstrings of the stack tests still use the older "five-tool" wording. The suites also cover the current three-tool behaviour and the retirement of the other two. A compatibility fixture, `tests/fixtures/manifest-v0.6.1.json`, pins the shared manifest's bytes.
+The module docstrings of the stack tests still use the older "five-tool" wording. The suites also cover the current three-tool behaviour and the retirement of the other two. A compatibility fixture, `tests/fixtures/manifest-v0.6.1.json`, pins the manifest's bytes.
 
 Limits of this suite:
 

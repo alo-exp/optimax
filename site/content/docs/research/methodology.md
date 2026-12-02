@@ -14,8 +14,8 @@ The landscape study ran seven independent lanes against one brief, one 60-featur
 
 | Lane | Family | Method | Vendors named | Matrix rows | Mean pairwise agreement | Weight |
 |---|---|---|---:|---:|---:|---|
-| sb-pi-opus | Claude | Ultradeep research on Pi, Opus 5.5 | 35 | 343 | 0.944 | Full |
-| sb-pi-sol | OpenAI | Ultradeep research on Pi, GPT-6.2 Sol | 31 | 263 | 0.946 | Partial (about 32 sources) |
+| deep-pi-opus | Claude | Deep research on Pi, Opus 5.5 | 35 | 343 | 0.944 | Full |
+| deep-pi-sol | OpenAI | Deep research on Pi, GPT-6.2 Sol | 31 | 263 | 0.946 | Partial (about 32 sources) |
 | hr-pi-opus | Claude | HyperResearch on Pi, Opus 5.5 | 55 | 551 | 0.929 | Full |
 | hr-pi-sol | OpenAI | HyperResearch on Pi, GPT-6.2 Sol | 23 | 183 | 0.954 | Full |
 | anthropic-dr | Claude | Anthropic deep-research skill | 89 | 936 | 0.913 | Full |
@@ -114,7 +114,7 @@ Separately, 68 savings and cost claims from the lanes were checked against their
 
 The sweep's question was whether shell-output compression produces a net saving in billed cost or tokens in real use. Its rule was fixed before pooling and is stated on the [main page](three-tool-stack.md).
 
-1. Four lanes wrote evidence rows to a fixed schema: an ultradeep research run on Opus 5.5, a Codex deep-research run on GPT-6.2 Sol, a Hacker News and GitHub harvester, and a six-model Perplexity steelman panel. That gave 351 rows.
+1. Four lanes wrote evidence rows to a fixed schema: a deep research run on Opus 5.5, a Codex deep-research run on GPT-6.2 Sol, a Hacker News and GitHub harvester, and a six-model Perplexity steelman panel. That gave 351 rows.
 2. Rows were merged by canonical source, author and claim into 271 items. Every cited source was re-fetched on 2026-12-01 and 243 of 271 quotes were re-checked against the live page. The other 28 are stored as paraphrase evidence and are not used.
 3. Items were graded A to D. 150 were re-graded blind by an independent GPT-6.2 Sol run in five shards, covering every item graded A or B by any lane, every B and C boundary item and every net-saving item. 44 items were adjudicated by opening the source.
 4. A pooling script applied the rule exactly. One estimate was taken per campaign and pooled by random effects (DerSimonian-Laird), with self-run studies at half weight. Its unit tests were written before the code, and a second independent implementation agreed to nine decimals.

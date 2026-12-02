@@ -71,12 +71,11 @@ S=<plugin dir>/skills/context-stack/scripts/stack.py
 
 - From 0.7.0, naming `rtk` or `context_mode` to any stack command other than `retire` and `status` is refused with exit 2 and a pointer to `retire`. Stored consent for them is ignored, so `wire`, `repair` and `update` never bring them back.
 - Registrations in project scope (`.mcp.json`, or project entries in `~/.claude.json`) are reported, never edited. Remove them yourself.
-- If Silver Bullet owns your host wiring, `retire` refuses unless you pass `--force`. See [Silver Bullet](silver-bullet.md).
-- The shared manifest keeps all five tool entries unchanged, so other products that read it keep working.
+- The manifest keeps all five tool entries unchanged.
 - There is no documented restore command. The backups are copies you can restore from by hand if you must.
 
 ## If something goes wrong
 
 - `verify` still fails with retired wiring: [troubleshooting](troubleshooting.md#verify-failures).
-- `retire` refused: [troubleshooting](troubleshooting.md#verify-failures) and [Silver Bullet](silver-bullet.md).
+- `retire` refused: [troubleshooting](troubleshooting.md#verify-failures).
 - A Codex hook does not run: [troubleshooting](troubleshooting.md#the-hook-does-not-load-in-codex).

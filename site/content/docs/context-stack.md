@@ -3,7 +3,7 @@ title: Context stack
 summary: The three-tool stack (Graphify, agentmemory, LeanCTX), what each owns, how stack.py installs and verifies it under explicit consent, and how to retire RTK and Context Mode.
 order: 23
 group: Concepts
-keywords: [context stack, graphify, agentmemory, leanctx, stack.py, consent, manifest, verify, retire, rtk, context mode, silver bullet]
+keywords: [context stack, graphify, agentmemory, leanctx, stack.py, consent, manifest, verify, retire, rtk, context mode]
 ---
 
 The context and memory managers are a three-tool stack in which every job has exactly one owner, so two tools never compress, index or remember the same thing twice. The bundled `context-stack` skill installs, wires, verifies and repairs it on Claude Code and Codex. Invoke it as `/optimax:context-stack` in Claude Code or `$context-stack` in Codex. Discovery alone authorizes nothing, and the skill never changes the Orchestrator or the model policy.
@@ -52,10 +52,10 @@ python3 -I "$S" verify
 
 | Command | What it does |
 | --- | --- |
-| `status` | Manifest, consent, versions of all five manifest tools (retired ones flagged) and Silver Bullet ownership. Read only. |
+| `status` | Manifest, consent, versions of all five manifest tools (retired ones flagged). Read only. |
 | `plan` | Dry run of install, update and wire, with a diff of every host file and every command. Writes nothing. |
 | `install`, `update` | Install missing tools or upgrade to latest, from a built-in table only. Records install consent. |
-| `wire` | Writes the shared manifest, MCP entries and tool setup commands. Records wire consent. Opt-ins gate the rest. |
+| `wire` | Writes the manifest, MCP entries and tool setup commands. Records wire consent. Opt-ins gate the rest. |
 | `verify` | Checks the stack end to end; exits nonzero on any failure. |
 | `doctor` | `verify` plus the repair plan. Writes nothing. |
 | `repair` | Re-converges under consent already recorded, then re-verifies. |
@@ -87,11 +87,11 @@ The opt-ins are separate yeses:
 
 Optimax edits `AGENTS.md` or `CLAUDE.md` only to remove lean-ctx's marked rules block under `repair_tool_config`, because that block routes agents to `ctx_shell` and `ctx_search` instead of this stack's tools. It never runs `rtk init --codex`. When `lean-ctx update` rewrites instruction files and hooks, `stack.py update` snapshots them first, restores the instruction files byte for byte and re-wires under stored consent.
 
-## The shared manifest
+## The manifest
 
-Optimax and Silver Bullet share a vendor-neutral manifest, `five-tool-stack/v1`, at `$FIVE_TOOL_STACK_HOME/manifest.json`, else `$XDG_STATE_HOME/five-tool-stack/`, else `~/.local/state/five-tool-stack/`. Both products write byte-compatible files so neither reports a change on the other's output. The manifest still records all five tools, because Silver Bullet and older Optimax readers require them, even though Optimax activates three; its bytes are unchanged from 0.6.1 and a test pins that output. Optimax keeps its own consent and receipts under `~/.optimax/stack/` and never writes under `~/.silver-bullet`.
+The stack tool records which tools it manages in a manifest. The manifest still lists all five tools, including the two retired ones, even though Optimax activates three; its bytes are unchanged from 0.6.1 and a test pins that output. Optimax keeps its own consent and receipts under `~/.optimax/stack/`.
 
-When Silver Bullet is installed and enabled it owns host wiring. `wire` and `retire` then refuse unless you pass `--force`, `status` says why, and the `SessionStart` reminder stays silent. `verify` and `doctor` are always safe to run.
+`verify` and `doctor` are always safe to run.
 
 ## What verify checks
 
@@ -110,7 +110,7 @@ Each check reports `pass`, `warn`, `fail` or `skip`, and `verify` exits nonzero 
 | `claude-mcp`, `codex-mcp` | fail when a selected MCP server is not registered on the host |
 | `claude-leanctx-hooks`, `codex-leanctx-hooks` | fail while lean-ctx rewrite, observe or Codex hooks remain |
 | `claude-cm-cache-heal` | warn on the obsolete Context Mode cache-heal hook |
-| `retired-wiring` | fail while RTK or Context Mode wiring is left; warn when Silver Bullet owns it or it is project-scoped |
+| `retired-wiring` | fail while RTK or Context Mode wiring is left; warn when it is project-scoped |
 | `agentmemory-health` | fail when the server is unhealthy; includes the `server.log` tail |
 | `agentmemory-bridge` | warn when the bridge is installed but Python `watchdog` is missing |
 | `leanctx-telemetry` | warn while telemetry is on |

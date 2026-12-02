@@ -372,6 +372,17 @@ for (const target of TARGETS) {
       assert.match(install, /^## Context and memory: the three-tool stack$/m, 'INSTALL.md no longer has the heading the site links to');
     });
 
+    test('the site makes no reference to Silver Bullet', async () => {
+      // Optimax stands alone: no page, search index or sitemap may name another product it neither
+      // depends on nor coordinates with, and the page that once described coexistence is not built.
+      const forbidden = /silver[\s_-]?bullet|\bSB\b/i;
+      assert.ok(!files.some((f) => /silver-bullet/i.test(f)), 'a Silver Bullet page is still built');
+      assert.ok(!files.includes('help/silver-bullet/index.html'), '/help/silver-bullet/ is still built');
+      for (const file of files.filter((f) => /\.(html|js|xml|txt|svg)$/.test(f))) {
+        assert.doesNotMatch(await read(dist, file), forbidden, `${file} mentions Silver Bullet`);
+      }
+    });
+
     test('the homepage copy links to Docs, Help and the limits page', () => {
       // Beyond the header and footer navigation: the page's own copy sends readers on.
       const main = index.match(/<main\b[\s\S]*?<\/main>/)?.[0] ?? '';

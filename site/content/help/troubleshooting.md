@@ -132,7 +132,7 @@ Here `$S` is the path to the stack tool, as set in [context stack](context-stack
 
 | Check | Meaning | Fix |
 | --- | --- | --- |
-| `retired-wiring` (fail) | RTK or Context Mode is still wired | Run [the retire steps](upgrading-from-0-6.md). It is a warning only when Silver Bullet owns the wiring or the registration is project-scoped |
+| `retired-wiring` (fail) | RTK or Context Mode is still wired | Run [the retire steps](upgrading-from-0-6.md). It is a warning only when the registration is project-scoped |
 | `leanctx-no-shell` (fail) | A LeanCTX shell tool is exposed | Run `wire --tools all --yes --opt-in repair_tool_config`, or `repair` |
 | `leanctx-rules-injection` (fail) | LeanCTX rules injection is still on | Run `wire --tools all --yes --opt-in repair_tool_config` |
 | `instruction-leanctx-block` (warn) | LeanCTX's marked rules block is still in `CLAUDE.md` or `AGENTS.md` | Same `repair_tool_config` wiring removes it |
@@ -142,7 +142,6 @@ Here `$S` is the path to the stack tool, as set in [context stack](context-stack
 
 Other things to know:
 
-- A failed `wire` or `retire` that says Silver Bullet owns the wiring is expected. See [Silver Bullet](silver-bullet.md).
 - Naming `rtk` or `context_mode` to any stack command other than `retire` and `status` exits with status 2 and points to `retire`.
 - Without a terminal and without `--yes`, a changing command prints the plan and exits 2. Add `--yes` and an explicit `--tools` list.
 - Verify cannot see whether Codex trusts your hooks. After any change to `~/.codex/hooks.json`, trust the changes in `/hooks`.
