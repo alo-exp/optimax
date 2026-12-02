@@ -1,6 +1,6 @@
 # Optimax
 
-**An exo-kernel for AI agents.**
+**An exokernel for AI agents.**
 
 Optimax stays thin and leaves your Orchestrator model in charge. Underneath it, one layer manages the three resources of an agent session: which model, at which effort, does each delegated task (process); what enters the context window (context); and what persists between sessions (memory). It works with Claude Code and Codex and is made by [Ālo Labs](https://alolabs.dev).
 

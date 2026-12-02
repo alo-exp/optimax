@@ -8,15 +8,13 @@ import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const src = path.join(here, 'src');
 const DEFAULT_SITE_URL = 'https://alo-exp.github.io/optimax/';
-const DESCRIPTION = 'Optimax is a thin exo-kernel for AI agent sessions on Claude Code and Codex. It manages process (model and effort routing), context and memory, and leaves your Orchestrator model in charge.';
-// Variable fonts, latin subsets only. Recursive's "mono" files carry the MONO
-// and wght axes (the wght-only files would ignore MONO 1 and set code in the
-// proportional cut); its latin-ext file is there for the Ā in Ālo Labs.
+const DESCRIPTION = 'Optimax is an exokernel for AI agents. It manages process, context and memory for Claude Code and Codex sessions and leaves your Orchestrator model in charge.';
+// Variable fonts (wght axis), latin subsets only. Hanken Grotesk sets all text and
+// also ships its latin-ext file, for the Ā in Ālo Labs; Geist Mono sets code.
 const FONTS = [
-  ['literata', 'literata-latin-opsz-normal.woff2'],
-  ['literata', 'literata-latin-opsz-italic.woff2'],
-  ['recursive', 'recursive-latin-mono-normal.woff2'],
-  ['recursive', 'recursive-latin-ext-mono-normal.woff2'],
+  ['hanken-grotesk', 'hanken-grotesk-latin-wght-normal.woff2'],
+  ['hanken-grotesk', 'hanken-grotesk-latin-ext-wght-normal.woff2'],
+  ['geist-mono', 'geist-mono-latin-wght-normal.woff2'],
 ];
 const fontPackage = (name) => path.join(here, 'node_modules', '@fontsource-variable', name);
 
@@ -34,15 +32,12 @@ export function normaliseSiteUrl(value) {
 
 const escapeHtml = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const hashed = (name, ext, content) => `assets/${name}.${createHash('sha256').update(content).digest('hex').slice(0, 10)}.${ext}`;
-const command = (text) => `<div class="cmd"><code>${escapeHtml(text)}</code><button type="button" data-copy="${escapeHtml(text)}">Copy</button></div>`;
 
 function render(template, values) {
-  return template
-    .replace(/\{\{cmd:([^}]+)\}\}/g, (_, text) => command(text))
-    .replace(/\{\{(\w+)\}\}/g, (match, key) => {
-      if (!(key in values)) throw new Error(`Unknown template value ${match}`);
-      return values[key];
-    });
+  return template.replace(/\{\{(\w+)\}\}/g, (match, key) => {
+    if (!(key in values)) throw new Error(`Unknown template value ${match}`);
+    return values[key];
+  });
 }
 
 export async function build({ siteUrl = process.env.SITE_URL, outDir = path.join(here, 'dist') } = {}) {

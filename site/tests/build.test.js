@@ -151,7 +151,7 @@ for (const target of TARGETS) {
         assert.doesNotMatch(html, /shafqat/i, `${file} names an individual`);
       }
       const page = textOf(index);
-      assert.match(page, /By\s+Ālo Labs\s*\./, 'index.html no longer credits Ālo Labs');
+      assert.match(page, /By\s+Ālo Labs(?!\w)/, 'index.html no longer credits Ālo Labs');
       assert.match(page, /MIT licensed/, 'index.html no longer states the licence');
       const credit = tags(index).filter((t) => t.tag === 'a' && t.attrs.href === 'https://alolabs.dev');
       assert.ok(credit.length >= 1, 'Ālo Labs credit does not link to https://alolabs.dev');
@@ -189,50 +189,55 @@ for (const target of TARGETS) {
       assert.ok(order.every((at) => at > -1), `side view is missing a layer: ${order}`);
       assert.deepEqual([...order].sort((a, b) => a - b), order, 'side view layers are out of order: the agent host belongs at the bottom');
 
-      const gauge = index.match(/<nav class="gauge"[\s\S]*?<\/nav>/)?.[0] ?? '';
-      const links = [...gauge.matchAll(/<a href="#([^"]+)"[^>]*>([^<]+)<\/a>/g)].map((m) => ({ id: m[1], text: m[2].trim() }));
-      assert.deepEqual(links.map((link) => link.text), ['Application', 'Kernel', 'Resources', 'Agent host'], 'depth gauge order');
-      // Each gauge link points further down the page than the one before it.
-      const targets = links.map((link) => index.indexOf(`id="${link.id}"`));
-      assert.ok(targets.every((at) => at > -1), `a gauge link has no target: ${targets}`);
-      assert.deepEqual([...new Set(targets)].sort((a, b) => a - b), targets, 'gauge links are not in page order');
-
-      // The scene's description names the layers in the same order, the agent host at the base.
+      // The diagram's description names the layers in the same order, the agent host at the base.
       const label = tags(index).find((t) => t.attrs.id === 'scene')?.attrs['aria-label'] ?? '';
-      const named = [/Orchestrator/, /Optimax sheet/, /three resources/i, /agent host/i].map((re) => label.search(re));
+      const named = [/Orchestrator/, /Optimax, the exokernel/, /Resources/, /agent host/i].map((re) => label.search(re));
       assert.ok(named.every((at) => at > -1), `scene description is missing a layer: ${named}`);
       assert.deepEqual([...named].sort((a, b) => a - b), named, 'scene description lists the layers out of order');
       assert.match(label, /At the base, the agent host/, 'scene description does not put the agent host at the base');
       assert.doesNotMatch(index, /On top, the agent host|agent host above|bottom layer: what the kernel manages/i, 'copy still describes the old layer order');
+      // In the hero diagram itself the four layers come in the same order.
+      const scene = index.slice(index.indexOf('id="scene"'), index.indexOf('id="side"'));
+      const drawn = layers.map((layer) => scene.indexOf(`data-layer="${layer}"`));
+      assert.ok(drawn.every((at) => at > -1), `hero diagram is missing a layer: ${drawn}`);
+      assert.deepEqual([...drawn].sort((a, b) => a - b), drawn, 'hero diagram layers are out of order');
     });
 
-    test('fonts are self-hosted Literata and Recursive, with their licences', async () => {
+    test('the headline highlights "exokernel", and the hyphenated spelling appears nowhere', async () => {
+      const h1 = index.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/)?.[1] ?? '';
+      assert.match(h1, /<span class="hl">exokernel<\/span>/, `h1 does not highlight exokernel: ${h1}`);
+      assert.equal(textOf(h1).trim(), 'An exokernel for AI agents');
+      for (const file of files.filter((f) => /\.(html|css|js|txt|xml|svg)$/.test(f))) {
+        assert.doesNotMatch(await read(dist, file), /exo-kernel/i, `${file} spells it exo-kernel`);
+      }
+    });
+
+    test('fonts are self-hosted Hanken Grotesk and Geist Mono, with their licences', async () => {
       for (const file of files.filter((f) => /\.(html|css|js|txt|xml|svg)$/.test(f))) {
         const source = await read(dist, file);
         assert.doesNotMatch(source, /fonts\.googleapis\.com|fonts\.gstatic\.com/, `${file} refers to Google Fonts`);
-        if (!file.startsWith('assets/fonts/')) assert.doesNotMatch(source, /Plex/i, `${file} still names IBM Plex`);
+        if (!file.startsWith('assets/fonts/')) assert.doesNotMatch(source, /Plex|Literata|Recursive/i, `${file} still names a retired font`);
       }
-      assert.deepEqual(files.filter((f) => /plex/i.test(f)), [], 'IBM Plex files are still shipped');
+      assert.deepEqual(files.filter((f) => /plex|literata|recursive/i.test(f)), [], 'retired font files are still shipped');
       const css = await read(dist, files.find((f) => /^assets\/site\.[0-9a-f]{10}\.css$/.test(f)));
       const faces = [...css.matchAll(/@font-face\s*\{([^}]*)\}/g)].map((m) => ({
         family: m[1].match(/font-family:\s*"([^"]+)"/)?.[1],
-        style: m[1].match(/font-style:\s*(\w+)/)?.[1],
         file: m[1].match(/url\(\s*['"]?fonts\/([^'")]+\.woff2)/)?.[1],
+        display: m[1].match(/font-display:\s*(\w+)/)?.[1],
       }));
       const shipped = files.filter((f) => f.endsWith('.woff2')).map((f) => f.slice('assets/fonts/'.length)).sort();
       assert.deepEqual(faces.map((f) => f.file).sort(), shipped, 'every shipped font is declared, and every declared font is shipped');
-      assert.deepEqual([...new Set(faces.map((f) => f.family))].sort(), ['Literata', 'Recursive']);
-      assert.ok(faces.some((f) => f.family === 'Literata' && f.style === 'italic'), 'no real Literata italic');
-      // A wght-only Recursive file would ignore `"MONO" 1` and set code in the proportional cut.
+      assert.deepEqual([...new Set(faces.map((f) => f.family))].sort(), ['Geist Mono', 'Hanken Grotesk']);
+      // The page sets weights 400 to 600; both families ship as one variable file per subset.
       for (const face of faces) {
         const axes = await fontAxes(path.join(dist, 'assets/fonts', face.file));
-        const need = face.family === 'Recursive' ? { MONO: [0, 1], wght: [300, 800] } : { opsz: [7, 72], wght: [300, 600] };
-        for (const [axis, [low, high]] of Object.entries(need)) {
-          assert.ok(axes[axis] && axes[axis][0] <= low && axes[axis][1] >= high, `${face.file} lacks ${axis} ${low}..${high}: ${JSON.stringify(axes)}`);
-        }
+        assert.ok(axes.wght && axes.wght[0] <= 400 && axes.wght[1] >= 600, `${face.file} lacks wght 400..600: ${JSON.stringify(axes)}`);
+        assert.equal(face.display, 'swap', `${face.file} blocks text while loading`);
+        assert.match(face.file, /-latin(-ext)?-/, `${face.file} is not a latin subset`);
       }
-      for (const face of faces) assert.match(face.file, /-latin(-ext)?-/, `${face.file} is not a latin subset`);
-      for (const family of ['literata', 'recursive']) {
+      // The Ā in Ālo Labs is outside basic latin, so the text face needs its latin-ext file.
+      assert.ok(faces.some((f) => f.family === 'Hanken Grotesk' && /-latin-ext-/.test(f.file)), 'no latin-ext Hanken Grotesk for the Ā in Ālo Labs');
+      for (const family of ['hanken-grotesk', 'geist-mono']) {
         const licence = await read(dist, `assets/fonts/LICENSE-${family}.txt`).catch(() => '');
         assert.match(licence, /SIL Open Font License/i, `no OFL text for ${family}`);
       }
@@ -288,5 +293,56 @@ describe('SITE_URL handling', () => {
       );
     }
     assert.ok(!existsSync(path.join(siteDir, 'test-results', 'rejected', 'index.html')), 'wrote output for a rejected URL');
+  });
+});
+
+describe('design system tokens', () => {
+  const THEMES = {
+    light: { '--accent-fill': '#D2400C', '--accent': '#AE3306', '--on-accent': '#FFFFFF' },
+    dark: { '--accent-fill': '#FF6B35', '--accent': '#FF8A5C', '--on-accent': '#160703' },
+  };
+  let css; let project;
+  before(async () => {
+    css = await readFile(path.join(siteDir, 'src/styles.css'), 'utf8');
+    project = css.match(/\/\* =+ PROJECT TOKENS[\s\S]*?\/\* =+ END PROJECT TOKENS =+ \*\//)?.[0] ?? '';
+  });
+
+  test('the project tokens sit in one delimited block, declared for light and both dark selectors', () => {
+    assert.ok(project, 'styles.css has no PROJECT TOKENS block');
+    const blocks = [...project.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ selector: m[1].replace(/\/\*[\s\S]*?\*\//g, '').replace(/@media[^{]*\{?/, '').trim(), body: m[2] }));
+    const expected = [[':root', 'light'], [':root:not([data-theme="light"])', 'dark'], [':root[data-theme="dark"]', 'dark']];
+    assert.deepEqual(blocks.map((b) => b.selector), expected.map(([selector]) => selector));
+    assert.match(project, /@media \(prefers-color-scheme: dark\)\s*\{\s*:root:not\(\[data-theme="light"\]\)/);
+    for (const [i, [selector, theme]] of expected.entries()) {
+      const declared = Object.fromEntries([...blocks[i].body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
+      assert.deepEqual(Object.keys(declared).sort(), ['--accent', '--accent-fill', '--accent-soft', '--on-accent'], `${selector} tokens`);
+      for (const [name, value] of Object.entries(THEMES[theme])) assert.equal(declared[name].toUpperCase(), value.toUpperCase(), `${selector} ${name}`);
+    }
+  });
+
+  test('the accent is set nowhere else, and no accent colour is hard-coded outside the block', () => {
+    const house = css.replace(project, '');
+    assert.doesNotMatch(house, /--(accent|accent-fill|accent-soft|on-accent)\s*:/, 'an accent token is declared outside the project block');
+    assert.doesNotMatch(house, /#(D2400C|AE3306|FF6B35|FF8A5C)|210,\s*64,\s*12|255,\s*107,\s*53/i, 'an accent colour is hard-coded in the house styles');
+    assert.match(css, /\/\* =+ HOUSE[\s\S]*\/\* =+ PROJECT TOKENS/, 'the house section should come first, then the project tokens');
+  });
+
+  test('accent pairs keep 4.5:1 contrast in both themes', () => {
+    const lum = (hex) => {
+      const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const ratio = (a, b) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
+    const token = (block, name) => block.match(new RegExp(`${name}:\\s*(#[0-9a-fA-F]{6})`))?.[1];
+    const light = css.match(/:root\s*\{[^}]*--bg:[^}]*\}/)[0];
+    const dark = css.match(/:root\[data-theme="dark"\]\s*\{[^}]*--bg:[^}]*\}/)[0];
+    for (const [name, house, theme] of [['light', light, THEMES.light], ['dark', dark, THEMES.dark]]) {
+      assert.ok(ratio(theme['--accent-fill'], theme['--on-accent']) >= 4.5, `${name}: text on the accent fill`);
+      for (const surface of ['--bg', '--bg-2', '--surface']) {
+        assert.ok(ratio(theme['--accent'], token(house, surface)) >= 4.5, `${name}: accent text on ${surface}`);
+        assert.ok(ratio(token(house, '--muted'), token(house, surface)) >= 4.5, `${name}: muted text on ${surface}`);
+        assert.ok(ratio(token(house, '--ink'), token(house, surface)) >= 4.5, `${name}: ink on ${surface}`);
+      }
+    }
   });
 });
