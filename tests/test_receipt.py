@@ -35,6 +35,7 @@ CHILD_B2 = "01a237b0-86af-7243-a844-b2e7c5719bde"
 CHILD_B3 = "01a237b1-2023-7141-9b9e-c5c50380448c"
 MIXED_PARENT = "01a22ec8-2cf9-7481-b10c-f67178579d51"
 CHILD_A_REL = "2026/12/03/rollout-2026-12-03T03-53-07-" + CHILD_A + ".jsonl"
+FIXTURE_NOW = "2026-12-03T12:00:00Z"  # Midday on the fixture's date folder, so "today" is fixed.
 RECEIPT_KEYS = {"effective_model_id", "effective_effort", "execution_id", "source_path", "host", "record_count"}
 
 
@@ -83,7 +84,9 @@ class ReceiptTestCase(unittest.TestCase):
         return self.run_script("claude", "--agent-id", agent, "--projects-dir", str(self.projects), *extra)
 
     def codex(self, parent, *extra, tz=None):
-        return self.run_script("codex", "--parent-thread", parent, "--sessions-dir", str(self.sessions), *extra, tz=tz)
+        # Pin "today" to the fixture day so the scan never depends on the machine clock.
+        now = () if "--now" in extra else ("--now", FIXTURE_NOW)
+        return self.run_script("codex", "--parent-thread", parent, "--sessions-dir", str(self.sessions), *now, *extra, tz=tz)
 
     def assertError(self, result, code, error):
         returncode, out, err = result
