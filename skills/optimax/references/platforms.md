@@ -18,6 +18,14 @@ Select model and effort on the **helper invocation or helper definition**. Never
 
 Use [native-mode integration](native-modes.md) for direct, Codex native, and Claude Ultracode stage contracts. Native-mode labels do not select models. Apply [the two-branch fixed-review contract](calculator.md#fixed-review-and-dispatch-limits): policy enabled with a valid matching pre-dispatch adaptive reservation follows existing adaptive eligibility rules. An unmatched fixed review, or one run when the policy is off, uses supported host dispatch and the ordinary durable report-only path, with no controller run/epoch or adaptive assessment even with a later receipt. Prepare adaptive runs through the durable controller; report-only fixed reviews need no fabricated reservation. For either branch apply only fields accepted by the actual interface, preserve host controls and existing adaptive history, and obtain an effective receipt when exposed. If the native path lacks supported requested controls for the required pair or has a known conflicting override, use a supported direct helper. Missing effective receipts alone do not block permitted dispatch: disclose requested-only attribution and exclude that result from learning. If neither path can request the pair, report the capability blocker; do not automatically move substantive work to the root. Keep opaque runtime workers outside policy learning and disclose that coverage.
 
+## Trusted ids
+
+The controller's `--session` and `--user` must be real, stable ids; a wrong one silently applies `on` to a phantom session and starts a second ledger file.
+
+- Session id. Claude Code: `$CLAUDE_CODE_SESSION_ID`, which is also the directory name of the session transcript (`~/.claude/projects/<cwd-slug>/<session id>/`). Codex: `$CODEX_THREAD_ID`. Read the variable with a shell command; do not guess a similar name.
+- User id. `$OPTIMAX_USER` when set. Otherwise the stable id already recorded for this project: the `<user>` part of an existing `model-perf/<user>-model-perf.csv`, or the user id named in the hook context or by `activation.py resolve`.
+- Never invent an id (for example `claude-session-…`) and never fall back to `id -un`, `$USER` or another OS user name. If an id cannot be established, ask the user before running `on` or `prepare`.
+
 ## Claude
 
 The target families are Haiku 5.5, Sonnet 5.5, Opus 5.5, and Fable 5.2, or their latest available successors within the same family. The Fable family is the logical `fable` family: its current target is Claude Fable 5.2, with the API identifier `claude-fable-5-2` and the Agent-tool alias `fable`. Resolve actual API/provider identifiers from the runtime; do not construct IDs from marketing names. Examples documented for Anthropic include `claude-opus-5-5`; gateways and cloud providers can use deployment identifiers instead.
@@ -57,3 +65,20 @@ At session start, run `python3 /path/to/optimax/scripts/activation.py resolve --
 ```
 
 Official source: [Codex subagents and model/reasoning selection](https://developers.openai.com/codex/multi-agent/).
+
+## Receipts
+
+An effective receipt is what the host itself recorded about the helper run that actually executed: model, effort, and a distinct execution id. Find it with the bundled read-only finder after the helper completes, and submit `assess` only when it exits 0:
+
+```sh
+python3 -I -B /path/to/optimax/scripts/receipt.py claude --agent-id AGENT_ID --session-id "$CLAUDE_CODE_SESSION_ID"
+python3 -I -B /path/to/optimax/scripts/receipt.py codex --parent-thread "$CODEX_THREAD_ID" --task-name /root/TASK_NAME
+```
+
+On success it prints one JSON object `{effective_model_id, effective_effort, execution_id, source_path, host, record_count}`. Otherwise it prints a JSON error on stderr and exits 1 (invalid argument), 2 (not found), 3 (ambiguous, or a resumed/re-prompted run), 4 (mixed or unknown model/effort), 5 (incomplete: still running or stopped) or 6 (unrecognised record format). Any nonzero exit means no receipt: disclose requested-only attribution and do not assess. Never edit a receipt to match the requested rung; a receipt whose effective settings differ is still the honest one to submit.
+
+This is local host evidence, not provider authentication: it shows what the local client wrote, which the user or another process could alter. The formats below were observed on Claude Code 2.1.326 and Codex CLI 0.173.0 (checked 2026-12-03) and can change.
+
+Claude Code. Each subagent writes `~/.claude/projects/<cwd-slug>/<session id>/subagents/agent-<agentId>.jsonl` (under `$CLAUDE_CONFIG_DIR/projects` when that is set) plus a sibling `agent-<agentId>.meta.json`. The Agent tool result ends with `agentId: <id> (use SendMessage ...)`; that agentId is the execution id to pass to `receipt.py`, even though the harness labels it internal. It is not shown to the user, only passed to the script. The session id is `$CLAUDE_CODE_SESSION_ID`, the parent session that owns the `subagents/` directory. Assistant records carry `message.model` and `effort` (and `perTurnEffort`); the finder skips `<synthetic>` API-error records and compaction records, refuses a transcript with a second prompt segment (a resumed or re-prompted agent), and treats the run as complete when the meta file has `finished: true`, or, without that field, when the transcript ends with a final reply or a completed report handback. The meta file's `model`/`effort` are requested settings, not a receipt.
+
+Codex. Each child thread writes `~/.codex/sessions/YYYY/MM/DD/rollout-<local time>-<thread id>.jsonl` (under `$CODEX_HOME/sessions` when set); the date folder is the writer's local date, which can differ from the UTC date in the record. The first record is `session_meta`, whose `id` is the execution id and whose `parent_thread_id` and `agent_path` identify the parent thread and the task (`agent_path` equals the `task_name` that `spawn_agent` returned, such as `/root/executor_one`). The parent's own thread id is `$CODEX_THREAD_ID`. `turn_context` records carry `model` and `effort`; `thread_settings_applied` repeats them; `task_complete` marks the end of a turn. `spawn_agent`, `wait_agent` and `list_agents` do not return model, effort or thread id, so the rollout is the receipt. By default the finder scans today's and yesterday's folders in UTC and local time; pass `--since` with the dispatch time for older runs, and `--task-name` when the parent has several children.
