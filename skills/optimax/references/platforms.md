@@ -1,6 +1,6 @@
 # Platform model selection
 
-Checked 2026-11-07. Interfaces, account access, model versions, and effort support change. At use time, prefer the runtime's actual capability listing and official documentation over this dated snapshot. A skill is instructions; it cannot add a model selector or make unsupported calls possible.
+Checked 2026-11-07. The Fable 5.2 entry was added in 0.7.2 and is not covered by that check. Interfaces, account access, model versions, and effort support change. At use time, prefer the runtime's actual capability listing and official documentation over this dated snapshot. A skill is instructions; it cannot add a model selector or make unsupported calls possible.
 
 ## Shared rules
 
@@ -8,7 +8,7 @@ On each explicit activation, use the bounded [instruction audit](calculator.md#i
 
 Select helpers from the host's ladder, independently of the Orchestrator model family. A user-selected Claude Orchestrator uses the Claude helper ladders; a Codex Orchestrator uses the Codex helper ladders. Do not mix providers or invoke an external paid API merely because a requested rung is missing.
 
-Resolve the latest available version within Haiku, Sonnet, Opus, Terra, Sol, or Astra as applicable. Preserve explicit user version pins. Record the exact requested model ID and effort at dispatch, and the verified effective pair only when an actual receipt establishes it. A family alias or a requested setting alone does not prove what ran. Use stable versions unless the user explicitly permits previews. Newer unrelated families do not enter the ladder automatically.
+Resolve the latest available version within Haiku, Sonnet, Opus, Fable, Terra, Sol, or Astra as applicable. Preserve explicit user version pins. Record the exact requested model ID and effort at dispatch, and the verified effective pair only when an actual receipt establishes it. A family alias or a requested setting alone does not prove what ran. Use stable versions unless the user explicitly permits previews. Newer unrelated families do not enter the ladder automatically.
 
 If the runtime exposes only an alias, use it only when official mapping or launch metadata establishes its exact version. If the actual version or effort remains unverifiable, report that limit and exclude the result from performance windows. Do not label inherited defaults as an explicitly selected rung.
 
@@ -20,13 +20,13 @@ Use [native-mode integration](native-modes.md) for direct, Codex native, and Cla
 
 ## Claude
 
-The target families are Haiku 5.5, Sonnet 5.5, and Opus 5.5, or their latest available successors within the same family. Resolve actual API/provider identifiers from the runtime; do not construct IDs from marketing names. Examples documented for Anthropic include `claude-opus-5-5`; gateways and cloud providers can use deployment identifiers instead.
+The target families are Haiku 5.5, Sonnet 5.5, Opus 5.5, and Fable 5.2, or their latest available successors within the same family. The Fable family is the logical `fable` family: its current target is Claude Fable 5.2, with the API identifier `claude-fable-5-2` and the Agent-tool alias `fable`. Resolve actual API/provider identifiers from the runtime; do not construct IDs from marketing names. Examples documented for Anthropic include `claude-opus-5-5`; gateways and cloud providers can use deployment identifiers instead.
 
 Activation hook: Claude Code auto-discovers the plugin's `hooks/hooks.json` and expands `${CLAUDE_PLUGIN_ROOT}` in its command. It registers one read-only `SessionStart` hook (matcher `startup|resume|clear|compact`) that injects fixed context when a standing default applies, and, on resume and compaction when a default is on or the project has a `model-perf/` directory, emits a reminder to re-apply the execution contract. It is not an enforcement hook. Verify live firing, context delivery and `python3` availability on your client before relying on it; this document does not record that verification.
 
 Claude Code supports helper `model` and `effort` fields, with explicit per-invocation effort on supported clients. Prefer a non-fork helper with both settings specified. The official documentation states that per-invocation effort requires Claude Code v2.1.292 or later, and Haiku 5.5 requires v2.1.293 or later. These are dated compatibility checks, not an instruction to update the user's client.
 
-For a supported Agent tool, use its actual schema: typically `model: "haiku"`, `"sonnet"`, or `"opus"`, plus `effort: "low" | "medium" | "high" | "xhigh" | "max"`. Resolve aliases and verify effective settings. A configured helper definition can supply `model` and `effort` when the invocation schema cannot. Do not send invented fields to a tool.
+For a supported Agent tool, use its actual schema: typically `model: "haiku"`, `"sonnet"`, `"opus"`, or `"fable"`, plus `effort: "low" | "medium" | "high" | "xhigh" | "max"`. Resolve aliases and verify effective settings. A configured helper definition can supply `model` and `effort` when the invocation schema cannot. Do not send invented fields to a tool.
 
 The docs list all five effort levels on Haiku/Sonnet/Opus 5.5. Older models and account policies can differ. Claude Code can silently reduce unsupported effort, and `CLAUDE_CODE_EFFORT_LEVEL` can override a helper's effort. Verify the effective effort; if a requested Max actually ran at High, record High and do not count it as a Max result. Report the mismatch and use a compatible invocation without changing the Orchestrator's settings.
 
@@ -35,6 +35,8 @@ Claude chat/Cowork surfaces may not expose controllable model/effort pairs for e
 For Ultracode Workflow stages, verify the live schema separately: direct Agent support does not prove Workflow exposes an equivalent effort argument. The [SDK WorkflowInput](https://code.claude.com/docs/en/agent-sdk/typescript#workflow) describes script, name, scriptPath and args, not a flat model/effort/prompt helper call. The unsupported flat `claude-workflow` adapter route is not available; direct `claude-agent` remains supported. Use a controller bridge to preselect stages and collect receipts; do not import Python/filesystem operations into restricted Workflow JavaScript. This package does not claim universal native interception or verified live Claude execution.
 
 Claude child skills are not automatically inherited, and configurable child spawn depth does not give the root per-worker control. Official sources: [Claude Code subagents](https://code.claude.com/docs/en/sub-agents), [model and effort configuration](https://code.claude.com/docs/en/model-config), [model identifiers](https://platform.claude.com/docs/en/about-claude/models/overview).
+
+Fable 5.2 advisor pairing: the Optimax Advisor is a separate subagent invocation, so this rule does not constrain it. Claude Code's native advisor (`/advisor`, `advisorModel`, `--advisor`) runs on the Claude API advisor tool, where a Fable 5.2 executor accepts only `claude-fable-5-2` or `claude-mythos-5-2` as its advisor and any other advisor returns HTTP 400. Claude Code skips an advisor that ranks below the model and resends a refused pairing without it, so a Fable Executor rung under an Opus `advisorModel` runs without native advisor calls rather than failing; `--advisor` at launch errors only when the main model does not support the advisor. Only a host that calls the API advisor tool directly must treat a Fable rung it cannot pair with Fable 5.2 or Mythos 5.2 as unavailable: omit it from `available_steps` so the capability rule moves up, never down.
 
 ## Codex
 

@@ -24,17 +24,17 @@ Every explicit bare invocation or `on`, including an idempotent `on`, requires a
 While off, stop policy-driven dispatch, required Advisor consultation, and score learning for this session. Preserve all prior evidence and let useful in-flight work finish safely. Do not change native orchestration, the chosen Orchestrator, or host settings. Work completed while off remains evidence, but must not be silently ingested as learned scores. Report off status and any work still in flight.
 
 1. Identify the host, trusted session ID, user-selected Orchestrator, canonical primary project root, actual stable user identity, existing assignments, accepted candidate, evidence, and remaining deliverables. Reuse valid work and running checks.
-2. Read [the policy](references/policy.md) and resolve `PROJECTROOT/model-perf/<actual-user-id>-model-perf.csv`. Recover roles, tiers, exact models, effective efforts, epochs, and transitions from this durable ledger. A five-column historical CSV or session memory alone cannot establish continuity. Adopt current policy v4 through the controller's explicit adoption event or first successful preparation; do not reinterpret historical rung indices. V4 preserves compatible Executor and Codex Advisor lineage/windows; the changed Claude Advisor starts a fresh selection and epoch at the next consultation floor. If attribution is missing, preserve it and begin a fresh window without inventing an old average.
+2. Read [the policy](references/policy.md) and resolve `PROJECTROOT/model-perf/<actual-user-id>-model-perf.csv`. Recover roles, tiers, exact models, effective efforts, epochs, and transitions from this durable ledger. A five-column historical CSV or session memory alone cannot establish continuity. Adopt current policy v5 through the controller's explicit adoption event or first successful preparation; do not reinterpret historical rung indices. V5 keeps the Codex Executor and Advisor lineage, epochs and windows. The Claude Executor and Advisor tracks migrate to a fresh epoch at the nearest v5 rung at or above their old rung, with reason `policy_migrated`. That migration is never a performance promotion, and its new window starts empty. Optimax versions before 0.7.2 cannot read a ledger that contains the v5 adoption, so update every machine and thread that shares a synced ledger together. If attribution is missing, preserve it and begin a fresh window without inventing an old average.
 3. Read [platform selection](references/platforms.md) and [native-mode integration](references/native-modes.md). Discover actual supported per-helper model/effort pairs and resolve the latest available version **within the prescribed family**. Do not replace a family with a different flagship or claim control of opaque native workers.
 4. Select through [the persistent controller](references/calculator.md), consult the current Advisor before finalizing a plan/design or material replan, then delegate bounded Executor assignments and independently accept or reject their work.
 
 ## Executor Ladder
 
-The arrows mean successive rungs upward. `xhigh` means Extra High; `medium` means Med. Use the latest verified available version of each family; current targets are Claude 5.5, GPT-6.1 Terra, GPT-6.1 Sol, and GPT-6 Astra for the Advisor's final Codex rung.
+The arrows mean successive rungs upward. `xhigh` means Extra High; `medium` means Med. Use the latest verified available version of each family; current targets are Claude 5.5, Claude Fable 5.2, GPT-6.1 Terra, GPT-6.1 Sol, and GPT-6 Astra for the Advisor's final Codex rung.
 
 | Host | Executor Ladder, lowest to highest rung |
 | --- | --- |
-| Claude | Haiku High → Haiku XHigh → Haiku Max → Sonnet High → Opus Medium → Opus High |
+| Claude | Haiku High → Haiku XHigh → Haiku Max → Sonnet High → Opus Medium → Fable Medium → Opus XHigh → Fable High |
 | Codex | Terra Low → Terra Medium → Terra High → Sol Medium → Sol High → Sol XHigh → Sol Max |
 
 Classify each **Executor bounded assignment**, not the entire project. The user-directed low, medium, and high ladders use the following starting rungs and downward floors. Each is the corresponding suffix of the host's Executor Ladder; performance cannot lower it below that starting rung:
@@ -45,31 +45,41 @@ Classify each **Executor bounded assignment**, not the entire project. The user-
 | `medium` | Connected decisions or investigation | Haiku Max (2) | Terra Medium (1) |
 | `high` | Substantial uncertainty, interacting invariants, consequential failure modes | Sonnet High (3) | Terra High (2) |
 | `business_doc` | Preserved final PDF, Word, PowerPoint, Google Docs or Slides generation exception | Opus Medium (4) | Sol XHigh (5) |
+| `design` | Visual design work: UI and screen design, web pages and landing pages, slides and decks as visual artifacts, images, illustrations, diagrams as visuals, design systems and visual styling. Not prose, copy, non-visual code, back-end work or architecture documents. Mixed tasks are split, and only the visual part is `design`. | Opus Medium (4) | Sol High (4) |
 
 Spreadsheets and research/content drafting feeding a business artifact use ordinary complexity tiers. Do not relabel work to obtain a preferred model. The three ordinary ladders reflect the user's adopted policy; a tier can move down only to its floor. The separate `business_doc` exception remains pending the user's decision on its removal. Its Claude floor moves to Opus Medium because the old Sonnet XHigh rung was removed; its Codex floor preserves the Sol XHigh pair at the new index 5.
 
-The three ordinary Executor ladders are explicit:
+The three ordinary Executor ladders and the Design Ladder are explicit:
 
 | Executor tier | Claude progression | Codex progression |
 | --- | --- | --- |
-| `low` | Haiku High → Haiku XHigh → Haiku Max → Sonnet High → Opus Medium → Opus High | Terra Low → Terra Medium → Terra High → Sol Medium → Sol High → Sol XHigh → Sol Max |
-| `medium` | Haiku Max → Sonnet High → Opus Medium → Opus High | Terra Medium → Terra High → Sol Medium → Sol High → Sol XHigh → Sol Max |
-| `high` | Sonnet High → Opus Medium → Opus High | Terra High → Sol Medium → Sol High → Sol XHigh → Sol Max |
+| `low` | Haiku High → Haiku XHigh → Haiku Max → Sonnet High → Opus Medium → Fable Medium → Opus XHigh → Fable High | Terra Low → Terra Medium → Terra High → Sol Medium → Sol High → Sol XHigh → Sol Max |
+| `medium` | Haiku Max → Sonnet High → Opus Medium → Fable Medium → Opus XHigh → Fable High | Terra Medium → Terra High → Sol Medium → Sol High → Sol XHigh → Sol Max |
+| `high` | Sonnet High → Opus Medium → Fable Medium → Opus XHigh → Fable High | Terra High → Sol Medium → Sol High → Sol XHigh → Sol Max |
+| `design` | Opus Medium → Fable Medium → Opus XHigh → Fable High | Sol High → Sol XHigh → Sol Max |
+
+**Design Ladder.** The `design` tier has its own Executor track, separate from every other tier. Its rungs are the suffix of the host Executor ladder from its floor: Claude Opus Medium → Fable Medium → Opus XHigh → Fable High, and Codex Sol High → Sol XHigh → Sol Max. Route visual design work through `session_policy.executor_tier(complexity, work_kind="visual_design")`, which returns `design` regardless of complexity. The other `work_kind` values are `general`, the default, which uses the complexity tier (a missing complexity counts as medium), and `business_doc`. A `work_breakdown.readiness` item may carry the same optional `work_kind`. Do not relabel work to obtain a preferred model.
 
 ## Advisor Ladder
 
 | Host | Advisor Ladder, lowest to highest rung |
 | --- | --- |
-| Claude | Opus Medium → Opus High → Opus XHigh → Opus Max |
+| Claude | Opus Medium → Fable Medium → Opus XHigh → Fable High |
 | Codex | Sol XHigh → Sol Max → Astra Max |
 
-The Advisor has **one performance track per host and no complexity tier**. Its starting selection is adjustable through the same independently assessed five-run promotion/demotion policy; it is not fixed permanently. Use the consultation context to establish its minimum starting rung: **Medium → 0**, **High → 1**, **Super High → 2**. That means Claude Opus Medium/High/XHigh and Codex Sol XHigh/Sol Max/Astra Max respectively. Claude Opus Max is the fourth escalation rung, reached through normal performance or capability rules; it does not introduce a fourth context level. These context levels are `advice_level` provenance, not separate score tracks or Executor complexity tiers. A higher context raises a too-low selection; lowering context alone never demotes an already selected Advisor. Keep Advisor history separate from every Executor track, even when model and effort coincide. Omit `tier` or use `null` in controller Advisor requests.
+The Advisor has **one performance track per host and no complexity tier**. Its starting selection is adjustable through the same independently assessed five-run promotion/demotion policy; it is not fixed permanently. Use the consultation context to establish its minimum starting rung: **Medium → 0**, **High → 1**, **Super High → 2**. That means Claude Opus Medium, Fable Medium and Opus XHigh, and Codex Sol XHigh, Sol Max and Astra Max, respectively. Claude Fable High is the fourth escalation rung, reached through normal performance or capability rules; it does not introduce a fourth context level. These context levels are `advice_level` provenance, not separate score tracks or Executor complexity tiers. A higher context raises a too-low selection; lowering context alone never demotes an already selected Advisor. Keep Advisor history separate from every Executor track, even when model and effort coincide. Omit `tier` or use `null` in controller Advisor requests.
 
 **Root Orchestrator consultation is mandatory for every plan or design**, including planning for a Low task, architecture, implementation plans, material replanning, and substantive design changes. Low-task planning uses the Medium advisory baseline. Outside planning/design, consult as needed for Medium-or-higher issues, such as unresolved uncertainty, conflicting evidence, repeated failed repairs, or a consequential decision the Orchestrator cannot assess. Routine Low execution needs no consultation. A bounded leaf may reason locally about implementation without spawning another Advisor; the root owns planning and design consultation. Reuse still-applicable advice for ordinary updates; changed premises require fresh consultation.
 
 Send a bounded, read-only brief containing the objective, constraints, raw evidence, alternatives or open questions, and requested recommendation with assumptions, tradeoffs, failure modes, and checks. Use a separate invocation of the selected Advisor; the Orchestrator thinking alone is not consultation, even if it uses the same model. Accept advice only from an actual Advisor Ladder model. Executor outputs can supply evidence, but cannot satisfy this consultation requirement.
 
 The Orchestrator independently checks the advice, resolves disagreements, and owns the decision. Do not blindly follow the Advisor or let it approve itself. An Advisor does not implement its own recommendation in that advisory run. If no eligible Advisor can be invoked, report the exact capability or access blocker, continue independent authorized work, and leave the dependent plan/design unfinalized unless the user explicitly grants an exception. Do not imply that a skill can create missing model-selection capabilities.
+
+### Fable rungs: cost and native advisor caveat
+
+Fable 5.2 costs about twice Opus 5.5 per token: $8 and $40 per million input and output tokens, against $4 and $20. High-context Claude consultations now start at Fable Medium, and Fable High is the escalation rung.
+
+The Optimax Advisor is a separate subagent invocation, so this pairing rule does not constrain it. Claude Code's native advisor (`/advisor`, `advisorModel`, `--advisor`) runs on the Claude API advisor tool, where a Fable 5.2 executor accepts only `claude-fable-5-2` or `claude-mythos-5-2` as its advisor and any other advisor returns HTTP 400. Claude Code does not attach an advisor that ranks below the model, and it resends a refused pairing without the advisor, so a Fable Executor rung under an Opus `advisorModel` runs with no advisor calls and no error. Only a caller that uses the API advisor tool directly must pair Fable with Fable 5.2 or Mythos 5.2; if it cannot, treat that rung as unavailable, omit it from `available_steps`, and let the capability rule move up, never down.
 
 ## Performance loop
 

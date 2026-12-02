@@ -22,15 +22,22 @@ A ladder is an ordered list of model and effort pairs, from the lowest rung to t
 
 | Host | Rungs, lowest to highest |
 | --- | --- |
-| Claude | Haiku High, Haiku XHigh, Haiku Max, Sonnet High, Opus Medium, Opus High |
+| Claude | Haiku High, Haiku XHigh, Haiku Max, Sonnet High, Opus Medium, Fable Medium, Opus XHigh, Fable High |
 | Codex | Terra Low, Terra Medium, Terra High, Sol Medium, Sol High, Sol XHigh, Sol Max |
 
 **Advisor ladder**
 
 | Host | Rungs, lowest to highest |
 | --- | --- |
-| Claude | Opus Medium, Opus High, Opus XHigh, Opus Max |
+| Claude | Opus Medium, Fable Medium, Opus XHigh, Fable High |
 | Codex | Sol XHigh, Sol Max, Astra Max |
+
+**Design Ladder**, for visual design work
+
+| Host | Rungs, lowest to highest |
+| --- | --- |
+| Claude | Opus Medium, Fable Medium, Opus XHigh, Fable High |
+| Codex | Sol High, Sol XHigh, Sol Max |
 
 ## Task tiers and starting rungs
 
@@ -42,8 +49,9 @@ The Orchestrator classifies each bounded Executor assignment, not the whole proj
 | `medium` | Connected decisions or investigation | Haiku Max | Terra Medium |
 | `high` | Substantial uncertainty, interacting invariants, consequential failure modes | Sonnet High | Terra High |
 | `business_doc` | Creating final PDF, Word, PowerPoint, Google Docs or Slides files | Opus Medium | Sol XHigh |
+| `design` | Visual design work: UI and screens, web pages and landing pages, slides and decks as visuals, images, illustrations, design systems | Opus Medium | Sol High |
 
-Spreadsheets and research that feed a business file use the ordinary tiers. Optimax does not allow relabeling work to get a preferred model.
+Spreadsheets and research that feed a business file use the ordinary tiers. Optimax does not allow relabeling work to get a preferred model. Visual design work uses the `design` tier, with its own track, and the Design Ladder. Mixed tasks are split, so only the visual part is `design`.
 
 ## How the Advisor is chosen
 
@@ -52,10 +60,10 @@ The Advisor has one track per host and no tier. Its starting rung depends on how
 | Consultation level | Claude minimum | Codex minimum |
 | --- | --- | --- |
 | Medium | Opus Medium | Sol XHigh |
-| High | Opus High | Sol Max |
+| High | Fable Medium | Sol Max |
 | Super High | Opus XHigh | Astra Max |
 
-Claude Opus Max is the fourth rung, reached through ordinary performance or capability rules, not by a consultation level. A harder question raises a too-low selection. An easier question alone never lowers an Advisor that has already earned a higher rung.
+Claude Fable High is the fourth rung, reached through ordinary performance or capability rules, not by a consultation level. Fable 5.2 costs about twice Opus 5.5 per token. High-context Claude consultations now start at Fable Medium. A harder question raises a too-low selection. An easier question alone never lowers an Advisor that has already earned a higher rung.
 
 The Orchestrator must consult the Advisor, in a separate invocation, before it finalizes any plan or design, including planning for a low task. It also consults when it hits unresolved uncertainty, conflicting evidence, repeated failed repairs or a consequential decision it cannot assess. Routine low-complexity execution needs no consultation. If no eligible Advisor can be called, Optimax reports the exact blocker and leaves the dependent plan unfinalized rather than substituting the Orchestrator's own thinking.
 
@@ -88,7 +96,7 @@ If a rung is unavailable on your account, the adaptive selection skips upward to
 
 ### Epochs and eligibility
 
-An **epoch** is one visit to a rung with one exact model version. A new epoch starts when the rung changes, the exact model version changes, a capability fallback happens, or the rule set changes. Late results from an old epoch are kept but do not count in the new window. A run counts only if it was independently reviewed, was attributed to the exact model and effort that actually ran, has a distinct execution ID and was run while Optimax was on.
+An **epoch** is one visit to a rung with one exact model version. A new epoch starts when the rung changes, the exact model version changes, a capability fallback happens, or the rule set changes. When Optimax 0.7.2 adopts policy v5, each Claude track that moves to its new rung starts a new epoch with reason `policy_migrated`. That is a migration, not a performance promotion, and its window starts empty. Late results from an old epoch are kept but do not count in the new window. A run counts only if it was independently reviewed, was attributed to the exact model and effort that actually ran, has a distinct execution ID and was run while Optimax was on.
 
 If a host cannot confirm which model and effort actually ran, work can still be dispatched with the requested settings, but that result is reported as requested only and is left out of learning. A requested Max that actually ran at High is recorded as High.
 

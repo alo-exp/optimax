@@ -116,7 +116,7 @@
       </div>
       <div class="cards">
         <article class="card">
-          <div class="viz" aria-hidden="true"><div class="viz-ladder"><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
+          <div class="viz" aria-hidden="true"><div class="viz-ladder"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
           <p class="label">Process</p>
           <h3>Which model, at which effort, does this delegated task?</h3>
           <p>Your session model stays the Orchestrator. Delegated work goes to an Executor ladder and an Advisor ladder, and each rung is earned from independently assessed results.</p>
@@ -197,13 +197,15 @@
       <div class="sub">
         <div>
           <h3>Advisor ladder</h3>
-          <p class="measure">An Advisor is consulted before any plan or design is finalized. The Orchestrator checks the advice and owns the decision. The Advisor ladder follows the same five-run rule.</p>
-          <dl class="chain"><dt>Claude Code</dt><dd>Opus Medium</dd><dd>Opus High</dd><dd>Opus XHigh</dd><dd>Opus Max</dd></dl>
+          <p class="measure">An Advisor is consulted before any plan or design is finalized. The Orchestrator checks the advice and owns the decision. The Advisor ladder follows the same five-run rule. Fable 5.2 costs about twice Opus 5.5 per token. High-context Claude consultations now start at Fable Medium.</p>
+          <dl class="chain"><dt>Claude Code</dt><dd>Opus Medium</dd><dd>Fable Medium</dd><dd>Opus XHigh</dd><dd>Fable High</dd></dl>
           <dl class="chain"><dt>Codex</dt><dd>Sol XHigh</dd><dd>Sol Max</dd><dd>Astra Max</dd></dl>
         </div>
         <div>
           <h3>Review Ladder</h3>
           <p>Also bundled: a staged, independent review-and-repair sweep that takes a bounded scope through every rung of the Executor ladder. <code>/optimax:review-ladder</code></p>
+          <h3>Design Ladder</h3>
+          <p>Visual design work, such as UI, web pages, slides and images, has its own tier and five-run track. Claude starts at Opus Medium and Codex at Sol High.</p>
         </div>
       </div>
     </div>

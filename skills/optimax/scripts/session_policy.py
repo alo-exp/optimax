@@ -1,4 +1,14 @@
 """Pure policy suggestions; no native settings or performance ledgers are changed."""
+from pathlib import Path
+import sys
+
+try:
+    from .ladder import CONTEXTUAL_ADVISOR_POLICIES, POLICY_VERSION, policy as _ladder_policy
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from ladder import CONTEXTUAL_ADVISOR_POLICIES, POLICY_VERSION, policy as _ladder_policy
+
+WORK_KINDS = ("general", "visual_design", "business_doc")
 
 
 def _validate(platform, complexity):
@@ -56,12 +66,16 @@ def orchestrator_recommendation(platform, complexity=None, native_context=None):
     }
 
 
-def advisor_context(platform, complexity, purpose, needed=False):
+def advisor_context(platform, complexity, purpose, needed=False, policy_version=None):
     """Describe advisory eligibility and the starting family/effort suggestion.
 
     Planning and design always require consultation, with low using the medium
     advice baseline. Execution permits consultation at medium or above only,
     and consults when needed is True. None assumes medium. needed must be bool.
+    The three starting rungs are the first three Advisor rungs of the ladder for
+    policy_version (default: the current policy), so historical consultations can
+    be replayed against the ladder that was current when they were recorded. Only
+    contextual Advisor policies (v3 and later) are accepted.
     Invalid arguments raise ValueError. Results are fresh dictionaries.
     No advisor is invoked; advisor steps are not performance complexity tiers.
     """
@@ -70,16 +84,15 @@ def advisor_context(platform, complexity, purpose, needed=False):
         raise ValueError("purpose must be planning, design, or execution")
     if type(needed) is not bool:
         raise ValueError("needed must be a boolean")
+    version = POLICY_VERSION if policy_version is None else policy_version
+    ladders, _ = _ladder_policy(version)
+    if version not in CONTEXTUAL_ADVISOR_POLICIES:
+        raise ValueError("policy version has no contextual Advisor ladder")
     required = purpose in ("planning", "design")
     allowed = required or complexity != "low"
     advice_level = "medium" if complexity in (None, "low") else complexity
     step = ("medium", "high", "super_high").index(advice_level)
-    ladder = (
-        (("opus", "medium"), ("opus", "high"), ("opus", "xhigh"))
-        if platform == "claude"
-        else (("sol", "xhigh"), ("sol", "max"), ("astra", "max"))
-    )
-    family, effort = ladder[step]
+    family, effort = ladders[(platform, "advisor")][:3][step]
     return {
         "required": required,
         "allowed": allowed,
@@ -90,6 +103,29 @@ def advisor_context(platform, complexity, purpose, needed=False):
         "effort": effort,
         **_assumption(complexity),
     }
+
+
+def executor_tier(complexity, work_kind="general"):
+    """Return the Executor performance tier for a task.
+
+    work_kind is general (the default), visual_design, or business_doc. Visual design
+    work (UI and screens, web pages, slides and decks as visual artifacts, images,
+    illustrations, diagrams as visuals, design systems, visual styling) routes to the
+    design tier whatever its complexity; prose, non-visual code, back-end work and
+    architecture documents do not, and mixed tasks are split first. business_doc
+    routes to the business-document tier. General work uses its complexity tier
+    (low, medium, high); None conservatively assumes medium. Invalid values raise
+    ValueError; super_high is an Advisor level, not an Executor tier.
+    """
+    if not isinstance(work_kind, str) or work_kind not in WORK_KINDS:
+        raise ValueError("work_kind must be general, visual_design, or business_doc")
+    if complexity is not None and (not isinstance(complexity, str) or complexity not in ("low", "medium", "high")):
+        raise ValueError("complexity must be low, medium, high, or None")
+    if work_kind == "visual_design":
+        return "design"
+    if work_kind == "business_doc":
+        return "business_doc"
+    return "medium" if complexity is None else complexity
 
 
 SUBSTANTIVE_ACTIVITIES = (

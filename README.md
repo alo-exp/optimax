@@ -11,7 +11,7 @@ Optimax stays thin and leaves your Orchestrator model in charge. Underneath it, 
 - Source and releases: [alo-exp/optimax](https://github.com/alo-exp/optimax), [releases](https://github.com/alo-exp/optimax/releases)
 - [Changelog](CHANGELOG.md) and [install guide](INSTALL.md)
 
-The current version is 0.7.0. Expect changes between versions.
+The current version is 0.7.2. Expect changes between versions.
 
 ## Three managers, one thin layer
 
@@ -31,13 +31,18 @@ Optimax delegates bounded work to an **Executor** and asks an **Advisor** for pl
 
 | Host | Executor Ladder |
 |---|---|
-| Claude | Haiku High → Haiku XHigh → Haiku Max → Sonnet High → Opus Medium → Opus High |
+| Claude | Haiku High → Haiku XHigh → Haiku Max → Sonnet High → Opus Medium → Fable Medium → Opus XHigh → Fable High |
 | Codex | Terra Low → Terra Medium → Terra High → Sol Medium → Sol High → Sol XHigh → Sol Max |
 
 | Host | Advisor Ladder |
 |---|---|
-| Claude | Opus Medium → Opus High → Opus XHigh → Opus Max |
+| Claude | Opus Medium → Fable Medium → Opus XHigh → Fable High |
 | Codex | Sol XHigh → Sol Max → Astra Max |
+
+| Host | Design Ladder, for visual design work |
+|---|---|
+| Claude | Opus Medium → Fable Medium → Opus XHigh → Fable High |
+| Codex | Sol High → Sol XHigh → Sol Max |
 
 Each bounded Executor assignment is classified by tier. The tier sets the rung it starts on, and that rung is also its floor: results can move a task up from it, but never below it.
 
@@ -46,10 +51,15 @@ Each bounded Executor assignment is classified by tier. The tier sets the rung i
 | `low` | Localized, explicit behavior, few dependencies | Haiku High | Terra Low |
 | `medium` | Connected decisions or investigation | Haiku Max | Terra Medium |
 | `high` | Substantial uncertainty, interacting invariants, consequential failure modes | Sonnet High | Terra High |
+| `design` | Visual design work: UI and screens, web pages and landing pages, slides and decks as visuals, images, illustrations, design systems | Opus Medium | Sol High |
 
-A fourth tier, `business_doc`, covers generation of final PDF, Word, PowerPoint, Google Docs or Slides files. See the skill for its rungs.
+The `business_doc` tier covers generation of final PDF, Word, PowerPoint, Google Docs or Slides files. The `design` tier uses the Design Ladder. Each tier has its own track, so design results never mix with other tiers. See the skill for the rungs and the routing rules.
 
 The Advisor has one track per host and no tier. Its minimum starting rung comes from the consultation context: Medium starts at the first rung, High at the second and Super High at the third. The Orchestrator consults the Advisor before any plan or design is finalized, including planning for a low task. It then checks the advice itself and owns the decision. The Advisor does not implement its own recommendation.
+
+### Policy v5 (0.7.2)
+
+Version 0.7.2 adopts policy `optimal-ultra-ladder-v5`. It adds the Fable rungs to the Claude ladders, removes Opus High from the Executor ladder and Opus High and Opus Max from the Advisor ladder, and adds the Design Ladder. The Codex ladders are unchanged. Fable 5.2 costs about twice Opus 5.5 per token. High-context Claude consultations now start at Fable Medium. Claude Executor and Advisor tracks start a fresh epoch at the nearest new rung, recorded as `policy_migrated`. That is a migration, not a performance promotion. Optimax versions before 0.7.2 cannot read a v5 ledger, so update every machine and thread that shares a synced ledger together.
 
 ### The five-run rule
 
@@ -95,7 +105,7 @@ Upgrading from the five-tool stack: run `plan`, then `retire --tools rtk,context
 
 Optimax shares the vendor-neutral `five-tool-stack/v1` manifest with Silver Bullet, and the manifest keeps all five entries so both products keep working. When Silver Bullet is installed it owns wiring and Optimax only verifies. Optimax never runs `rtk init --codex`, and it touches `AGENTS.md` or `CLAUDE.md` only to remove LeanCTX's marked rules block when you opt in to `repair_tool_config`. After an updater such as `lean-ctx update` it restores your instruction files byte for byte and re-wires. See [INSTALL.md](INSTALL.md#context-and-memory-the-three-tool-stack) for host setup.
 
-The name `five-tool-stack/v1` is kept on purpose: the manifest is shared byte for byte with Silver Bullet, which still uses five tools, and Optimax's own validator and SessionStart check read it. Optimax 0.7.0 records all five entries but wires only the three active tools (Graphify, agentmemory and LeanCTX); RTK and Context Mode stay listed for compatibility and are retired with `stack.py retire`.
+The name `five-tool-stack/v1` is kept on purpose: the manifest is shared byte for byte with Silver Bullet, which still uses five tools, and Optimax's own validator and SessionStart check read it. Optimax 0.7.2 records all five entries but wires only the three active tools (Graphify, agentmemory and LeanCTX); RTK and Context Mode stay listed for compatibility and are retired with `stack.py retire`.
 
 ## Team score sync (0.6.0)
 
@@ -153,7 +163,7 @@ A session is enabled only by an explicit `on` or by a standing default you set y
 
 Each explicit activation, including repeated `on`, checks conventional host instruction files for potential conflicts. The host must review their applicability and priority; the audit cannot prove which files loaded or that all instructions are compatible. See [instruction audit usage and limits](skills/optimax/references/calculator.md#instruction-audit-on-activation). Status and off do not run the audit.
 
-Standing defaults live outside the ledger. A project default is at `PROJECTROOT/.git/optimax/activation.local.json` in a git checkout, or `PROJECTROOT/.optimax/activation.local.json` otherwise, and is bound to its checkout. A user default is at `~/.optimax/activation.json`. The controller uses `PROJECTROOT/model-perf/<actual-user-id>-model-perf.csv`, where the project root is the canonical primary checkout and the user ID is a stable, verified identity. The rename from earlier policy names does not reset or migrate learning: the historical `optimal-ultra-ladder-v1`, `v2`, and `v3` identifiers, lineage, events, and epochs remain intact.
+Standing defaults live outside the ledger. A project default is at `PROJECTROOT/.git/optimax/activation.local.json` in a git checkout, or `PROJECTROOT/.optimax/activation.local.json` otherwise, and is bound to its checkout. A user default is at `~/.optimax/activation.json`. The controller uses `PROJECTROOT/model-perf/<actual-user-id>-model-perf.csv`, where the project root is the canonical primary checkout and the user ID is a stable, verified identity. Policy versions do not rewrite history: the historical `optimal-ultra-ladder-v1` through `v4` identifiers, lineage, events and epochs remain intact. Under v5, Claude tracks start fresh epochs (`policy_migrated`), and Codex tracks continue.
 
 ## Limits and verification
 

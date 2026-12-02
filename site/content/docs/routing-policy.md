@@ -14,7 +14,7 @@ The routing policy decides which model and effort a delegated helper requests. I
 - **Executor**: does bounded, delegated work such as implementation, tests, research and documentation.
 - **Advisor**: gives planning, design and difficult-problem advice. It does not implement its own recommendation, and the Orchestrator checks the advice and owns the decision.
 
-Exact model versions are resolved at use time within the family (Haiku, Sonnet, Opus, Terra, Sol, Astra). The skill names the current targets as Claude 5.5, GPT-6.1 Terra, GPT-6.1 Sol and GPT-6 Astra for the Advisor's final Codex rung, and says to use the latest verified available version of each family. Newer unrelated families do not enter a ladder automatically.
+Exact model versions are resolved at use time within the family (Haiku, Sonnet, Opus, Fable, Terra, Sol, Astra). The skill names the current targets as Claude 5.5, Claude Fable 5.2, GPT-6.1 Terra, GPT-6.1 Sol and GPT-6 Astra for the Advisor's final Codex rung, and says to use the latest verified available version of each family. Newer unrelated families do not enter a ladder automatically.
 
 ## The ladders
 
@@ -22,13 +22,18 @@ Rungs run from lowest to highest, and arrows mean successive rungs upward. `xhig
 
 | Host | Executor Ladder |
 | --- | --- |
-| Claude | Haiku High → Haiku XHigh → Haiku Max → Sonnet High → Opus Medium → Opus High |
+| Claude | Haiku High → Haiku XHigh → Haiku Max → Sonnet High → Opus Medium → Fable Medium → Opus XHigh → Fable High |
 | Codex | Terra Low → Terra Medium → Terra High → Sol Medium → Sol High → Sol XHigh → Sol Max |
 
 | Host | Advisor Ladder |
 | --- | --- |
-| Claude | Opus Medium → Opus High → Opus XHigh → Opus Max |
+| Claude | Opus Medium → Fable Medium → Opus XHigh → Fable High |
 | Codex | Sol XHigh → Sol Max → Astra Max |
+
+| Host | Design Ladder, for visual design work |
+| --- | --- |
+| Claude | Opus Medium → Fable Medium → Opus XHigh → Fable High |
+| Codex | Sol High → Sol XHigh → Sol Max |
 
 ## Executor tiers and floors
 
@@ -40,8 +45,11 @@ Each bounded Executor assignment is classified, not the whole project. The tier 
 | `medium` | Connected decisions or investigation | Haiku Max (2) | Terra Medium (1) |
 | `high` | Substantial uncertainty, interacting invariants, consequential failure modes | Sonnet High (3) | Terra High (2) |
 | `business_doc` | Final PDF, Word, PowerPoint, Google Docs or Slides generation | Opus Medium (4) | Sol XHigh (5) |
+| `design` | Visual design work: UI and screens, web pages and landing pages, slides and decks as visuals, images, illustrations, design systems | Opus Medium (4) | Sol High (4) |
 
 `business_doc` is a preserved compatibility exception. The skill says it remains pending the user's decision on its removal, and that its Claude floor moved to Opus Medium because the earlier Sonnet XHigh rung was removed. Spreadsheets and research or content drafting that feed a business artifact use ordinary complexity tiers. Do not relabel work to obtain a preferred model.
+
+`design` is a separate tier for visual design work, not a complexity level. Its track is separate from every other tier, and its rungs are the suffix of the host ladder from its floor: Claude Opus Medium, Fable Medium, Opus XHigh and Fable High, or Codex Sol High, Sol XHigh and Sol Max. Mixed tasks are split, so only the visual part is `design`. The routing helper `session_policy.executor_tier` takes a `work_kind` of `general`, `visual_design` or `business_doc`.
 
 ## Advisor track and consultation
 
@@ -54,10 +62,10 @@ The consultation context (`advice_level`) sets a minimum starting rung:
 | Advice level | Floor rung | Claude Advisor | Codex Advisor |
 | --- | --- | --- | --- |
 | `medium` | 0 | Opus Medium | Sol XHigh |
-| `high` | 1 | Opus High | Sol Max |
+| `high` | 1 | Fable Medium | Sol Max |
 | `super_high` | 2 | Opus XHigh | Astra Max |
 
-Claude Opus Max is the fourth escalation rung. It is reached through normal performance or capability rules and is not a fourth context level. The advice level is provenance recorded on each prepared run. It is not a separate score track and not an Executor tier. Raising the level enforces its floor; lowering it alone never demotes an already selected Advisor. Low-task planning uses the Medium baseline.
+Claude Fable High is the fourth escalation rung. It is reached through normal performance or capability rules and is not a fourth context level. Fable 5.2 costs about twice Opus 5.5 per token, and high-context Claude consultations now start at Fable Medium. The advice level is provenance recorded on each prepared run. It is not a separate score track and not an Executor tier. Raising the level enforces its floor; lowering it alone never demotes an already selected Advisor. Low-task planning uses the Medium baseline.
 
 If no eligible Advisor can be invoked, the skill requires reporting the exact blocker, continuing independent authorized work and leaving the dependent plan or design unfinalized unless the user grants an exception.
 
@@ -103,6 +111,8 @@ An epoch identifies one visit to a rung with one exact model version. A fresh ep
 
 A return to a previously used rung also starts fresh. A changed advice level that keeps the rung preserves the epoch and window. Late results from an old epoch are kept as history but excluded from the new window, and unrelated runs never reset or advance a track.
 
+On the move to policy v5, each retired Claude track starts a fresh epoch with reason `policy_migrated`. That is a migration, not a performance promotion, and its window starts empty.
+
 ## Capability gaps
 
 Discover supported model and effort pairs before launch.
@@ -122,4 +132,6 @@ These are instructions to the model. The only enforcement-adjacent code is the p
 
 ## Policy versions
 
-The current policy is `optimal-ultra-ladder-v4`. Frozen v1, v2 and v3 registries validate historical events against the policy that produced them. Version 2 adopted the current Executor ladders, version 3 the expanded Advisor ladders and consultation floors, and version 4 added Claude Opus Max as the fourth Advisor rung. On adoption, compatible Executor and Codex Advisor lineage and windows are preserved, while the changed Claude Advisor starts a fresh selection and epoch at the next consultation's floor. The earlier policy names are not migrated: the historical `optimal-ultra-ladder-v1`, `v2` and `v3` identifiers remain intact.
+The current policy is `optimal-ultra-ladder-v5`. Frozen v1, v2, v3 and v4 registries validate historical events against the policy that produced them. Version 2 adopted the Executor ladders, version 3 the expanded Advisor ladders and consultation floors, and version 4 added Claude Opus Max as the fourth Advisor rung. Version 5 adds the Fable rungs, removes Opus High from the Claude Executor ladder, removes Opus High and Opus Max from the Claude Advisor ladder, and adds the `design` tier, which exists only under v5.
+
+On adoption, compatible Codex Executor and Advisor lineage and windows are preserved. The Claude Executor tiers and the Claude Advisor track retire their v4 lineage and start a fresh epoch at the nearest v5 rung at or above their old rung, with reason `policy_migrated`. Executor v4 Opus High maps to Opus XHigh. Advisor v4 Opus High maps to Opus XHigh, and Advisor v4 Opus Max maps to Fable High. A v4 Claude run assessed after adoption is excluded. Optimax versions before 0.7.2 cannot read a v5 ledger, so upgrade every machine and thread that shares a synced ledger together before any of them adopts v5. The historical `optimal-ultra-ladder-v1` through `v4` identifiers remain intact.

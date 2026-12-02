@@ -7,10 +7,10 @@ from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
 try:
-    from .session_policy import ROOT_ACTIVITIES, SUBSTANTIVE_ACTIVITIES, execution_contract
+    from .session_policy import ROOT_ACTIVITIES, SUBSTANTIVE_ACTIVITIES, WORK_KINDS, execution_contract
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from session_policy import ROOT_ACTIVITIES, SUBSTANTIVE_ACTIVITIES, execution_contract
+    from session_policy import ROOT_ACTIVITIES, SUBSTANTIVE_ACTIVITIES, WORK_KINDS, execution_contract
 
 
 def _execution_metadata(ident, value):
@@ -148,7 +148,9 @@ def readiness(plan, accepted, running, capacity, other_inflight=None, *, enabled
 
     Plan is a list of records with nonempty id, outcome and acceptance strings,
     complexity (low/medium/high), and lists of dependencies, write_paths and
-    exclusive resources. Lists may be empty. Paths use one lexical POSIX namespace:
+    exclusive resources. Lists may be empty. An optional work_kind (general,
+    visual_design, or business_doc; default general) is validated for Executor tier
+    routing via session_policy.executor_tier and never changes readiness output. Paths use one lexical POSIX namespace:
     project-relative paths confined to root, or absolute paths. NUL, multiple leading
     slashes, relative escapes and mixed namespaces are invalid.
     accepted and running are collections of IDs; only accepted dependencies
@@ -192,6 +194,8 @@ def readiness(plan, accepted, running, capacity, other_inflight=None, *, enabled
             raise ValueError("duplicate task ID")
         if item.get("complexity") not in ("low", "medium", "high"):
             raise ValueError("invalid complexity")
+        if "work_kind" in item and (not isinstance(item["work_kind"], str) or item["work_kind"] not in WORK_KINDS):
+            raise ValueError("work_kind must be general, visual_design, or business_doc")
         deps = strings(item.get("dependencies"), "dependencies")
         paths = strings(item.get("write_paths"), "write_paths")
         resources = strings(item.get("resources"), "resources")

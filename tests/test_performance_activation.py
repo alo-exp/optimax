@@ -351,7 +351,7 @@ class ActivationControllerTests(unittest.TestCase):
 
     # --- old reader compatibility -----------------------------------------
 
-    def test_released_v020_controller_reads_ledger_with_source(self):
+    def old_controller(self):
         old = Path(self.temp.name) / "old"
         old.mkdir()
         for name in ("performance.py", "ladder.py", "session_policy.py", "instruction_audit.py"):
@@ -361,17 +361,41 @@ class ActivationControllerTests(unittest.TestCase):
             if shown.returncode != 0:
                 self.skipTest("release commit %s unavailable" % OLD_COMMIT)
             (old / name).write_bytes(shown.stdout)
+        return old
+
+    def run_old(self, old, *arguments, session="s2"):
+        # v0.2.0 predates the -I import fix, so it is run without isolated mode.
+        return subprocess.run([sys.executable, str(old / "performance.py"), "--root", str(self.root),
+                               "--user", "alice", "--session", session, *arguments],
+                              text=True, capture_output=True, env=self.env)
+
+    def ledger_events(self):
+        with self.ledger().open(newline="", encoding="utf-8") as stream:
+            return [row["event_type"] for row in csv.DictReader(stream)]
+
+    def test_released_v020_controller_reads_ledger_with_source(self):
+        old = self.old_controller()
+        # The older controller creates the ledger, so its metadata carries that release's policy version; the
+        # current controller's session commands must not adopt policy v5, which the older one would reject.
+        created = self.run_old(old, "on", session="s0")
+        self.assertEqual(created.returncode, 0, created.stderr)
         self.ok("on", "--scope", "project")
         self.ok("off")
         activation.write_default(self.root, "project", "alice", True)
         self.ok("on", "--source", "auto:project", session="s2")
         self.assertEqual(self.session_rows()[-1]["source"], "auto:project")
-        # v0.2.0 predates the -I import fix, so it is run without isolated mode.
-        result = subprocess.run([sys.executable, str(old / "performance.py"), "--root", str(self.root),
-                                 "--user", "alice", "--session", "s2", "status"],
-                                text=True, capture_output=True, env=self.env)
+        self.assertNotIn("policy_adoption", self.ledger_events())
+        result = self.run_old(old, "status")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(json.loads(result.stdout)["enabled"])
+
+    def test_released_v020_controller_rejects_a_ledger_created_with_current_policy(self):
+        """Documented forward incompatibility: v5 metadata is refused by older controllers."""
+        old = self.old_controller()
+        self.ok("on", session="s2")
+        result = self.run_old(old, "status")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unsupported policy version", result.stderr)
 
 
 if __name__ == "__main__":
