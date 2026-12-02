@@ -1,4 +1,5 @@
-"""Qualification for the five-tool stack CLI (stack.py): temp HOMEs, fake binaries, fake MCP servers."""
+"""Qualification for the context-stack CLI (stack.py): temp HOMEs, fake binaries, fake MCP servers."""
+import hashlib
 import io
 import json
 import os
@@ -307,7 +308,8 @@ class StackCase(unittest.TestCase):
         self.codex_toml = self.home / ".codex" / "config.toml"
         self.codex_hooks = self.home / ".codex" / "hooks.json"
         self.leanctx_toml = self.home / ".config" / "lean-ctx" / "config.toml"
-        self.manifest = self.home / ".local" / "state" / "five-tool-stack" / "manifest.json"
+        self.manifest = self.home / ".optimax" / "stack" / "manifest.json"
+        self.legacy_manifest = self.home / ".local" / "state" / "five-tool-stack" / "manifest.json"
         self.consent = self.home / ".optimax" / "stack" / "consent.json"
 
     # ---------------------------------------------------------------- fakes
@@ -446,9 +448,9 @@ class StackCase(unittest.TestCase):
 
     def mf_env(self):
         env = dict(self.env)
-        for tool in rt.TOOLS:
+        for tool in rt.ACTIVE_TOOLS:
             exe = rt.TOOL_DEFINITIONS[tool]["executable"]
-            env["FIVE_TOOL_%s_COMMAND" % tool.upper()] = str(self.bin / exe)
+            env["OPTIMAX_%s_COMMAND" % tool.upper()] = str(self.bin / exe)
         return env
 
 
@@ -460,7 +462,8 @@ class StatusTests(StackCase):
         self.assertEqual(result["command"], "status")
         self.assertFalse(result["manifest"]["exists"])
         self.assertEqual(result["hosts"], [])
-        self.assertFalse(result["silver_bullet"]["owns_wiring"])
+        self.assertEqual(result["manifest"]["source"], "none")
+        self.assertFalse(result["migration_pending"])
         self.assertEqual(result["consent"]["tools"]["rtk"], {"install": False, "wire": False})
         self.assertFalse(self.consent.exists())
 
@@ -470,15 +473,13 @@ class StatusTests(StackCase):
         self.assertEqual(self.js("status", "--platform", "codex")[1]["hosts"], ["codex"])
         self.assertEqual(self.js("status", "--platform", "both")[1]["hosts"], ["claude", "codex"])
 
-    def test_reports_versions_manifest_and_silver_bullet(self):
+    def test_reports_versions_and_manifest_without_any_ownership_detection(self):
         self.fake_tools()
         self.hosts()
-        self.put(self.settings, {"enabledPlugins": {"silver-bullet@alo-labs": True}})
+        self.put(self.settings, {"enabledPlugins": {"some-plugin@market": True}})
         result = self.js("status")[1]
         self.assertEqual(result["versions"]["leanctx"]["version"], "3.12.9")
         self.assertEqual(result["versions"]["context_mode"]["version"], "2.2.4")
-        self.assertTrue(result["silver_bullet"]["owns_wiring"])
-        self.assertTrue(result["silver_bullet"]["evidence"])
 
     def test_global_flags_work_after_the_subcommand(self):
         code, result = self.js("status", "--home", str(self.home), "--platform", "claude", home=False)
@@ -546,11 +547,12 @@ class PlanTests(StackCase):
         self.assertIn("opt-in: repair_tool_config", result["consent_needed"])
         self.assertFalse(self.consent.exists())
 
-    def test_plan_blocked_when_silver_bullet_owns_wiring(self):
+    def test_plan_is_never_blocked_by_an_enabled_third_party_plugin(self):
         self.full_stack()
-        self.put(self.settings, {"enabledPlugins": {"silver-bullet@alo-labs": True}})
+        self.put(self.settings, {"enabledPlugins": {"some-plugin@market": True}})
         result = self.js("plan", "--tools", "all")[1]
-        self.assertIn("Silver Bullet", result["wire"]["blocked"])
+        self.assertIsNone(result["wire"]["blocked"])
+        self.assertTrue(result["wire"]["items"])
 
 
 # ===================================================================== install / update
@@ -649,10 +651,10 @@ class WireTests(StackCase):
         manifest = self.jread(self.manifest)
         self.assertTrue(rt.validate(manifest, require_commands=True, env=self.env)["valid"])
         self.assertEqual(manifest["tools"]["agentmemory"]["env"]["AGENTMEMORY_URL"], self.health_url)
-        # the shared manifest keeps all five entries (Silver Bullet shares it) even though only three are wired
-        self.assertEqual(manifest["tools"]["context_mode"]["command"], str(self.bin / "context-mode"))
-        self.assertEqual(manifest["tools"]["rtk"]["command"], str(self.bin / "rtk"))
-        self.assertEqual(list(manifest["tools"]), list(rt.MANIFEST_TOOLS))
+        self.assertEqual(manifest["schema"], rt.MANIFEST_SCHEMA)
+        self.assertEqual(list(manifest["tools"]), list(rt.ACTIVE_TOOLS))
+        self.assertNotIn("rtk_rewrite", manifest["coordination"])
+        self.assertNotIn("context_mode", manifest["coordination"])
         servers = self.jread(self.claude_json)["mcpServers"]
         self.assertEqual(set(servers), {"graphify", "agentmemory", "leanctx"})
         self.assertEqual(servers["leanctx"], {"command": str(self.bin / "lean-ctx"), "args": ["mcp"]})
@@ -677,7 +679,7 @@ class WireTests(StackCase):
         self.assertTrue((self.home / ".graphify-installed-codex").exists())
         self.assertTrue((self.home / ".agentmemory-connected-claude-code").exists())
         # agentmemory env block
-        self.assertIn("optimax five-tool managed block", (self.home / ".agentmemory" / ".env").read_text())
+        self.assertIn("optimax context-stack managed block", (self.home / ".agentmemory" / ".env").read_text())
         self.assertFalse((self.home / ".cm-setup-args").exists())  # Context Mode is retired: no setup command
         self.assertFalse((self.home / ".rtk-init-called").exists())
 
@@ -711,19 +713,37 @@ class WireTests(StackCase):
         self.assertEqual(result["applied"], [])
         self.assertEqual(self.snapshot(), first)
 
-    def test_refuses_when_silver_bullet_owns_wiring_unless_forced(self):
+    def test_an_enabled_third_party_plugin_does_not_stop_wiring_and_force_is_inert(self):
         self.full_stack()
         settings = self.jread(self.settings)
-        settings.setdefault("enabledPlugins", {})["silver-bullet@alo-labs"] = True
+        settings.setdefault("enabledPlugins", {})["some-plugin@market"] = True
         self.put(self.settings, settings)
-        before = self.snapshot()
-        code, result = self.wire_all()
-        self.assertEqual(code, 2)
-        self.assertIn("Silver Bullet", result["error"])
-        self.assertEqual(self.snapshot(), before)
         code, result = self.wire_all(extra=("--force",))
         self.assertEqual(code, 0, result)
-        self.assertIn("mcpServers", self.jread(self.claude_json))
+        self.assertEqual(set(self.jread(self.claude_json)["mcpServers"]), {"graphify", "agentmemory", "leanctx"})
+
+    def test_force_is_accepted_but_hidden_from_help(self):
+        parser = stack.build_parser()
+        self.assertTrue(parser.parse_args(["--force", "wire"]).force)
+        self.assertTrue(parser.parse_args(["wire", "--force"]).force)
+        for text in (parser.format_help(), parser._subparsers._group_actions[0].choices["wire"].format_help()):
+            self.assertNotIn("--force", text)
+            self.assertNotIn("Silver", text)
+
+    def test_a_same_named_entry_optimax_did_not_write_is_never_overwritten_without_adopt(self):
+        self.full_stack()
+        claude = self.jread(self.claude_json)
+        claude["mcpServers"] = {"leanctx": {"command": "/their/lean-ctx", "args": ["serve"]}}
+        self.put(self.claude_json, claude)
+        for flags in ((), ("--force",)):
+            code, result = self.wire_all(opt_ins=False, extra=flags)
+            self.assertEqual(code, 1, result)
+            self.assertTrue(any("leanctx" in d for d in result["drift"]), result["drift"])
+            self.assertEqual(self.jread(self.claude_json)["mcpServers"]["leanctx"],
+                             {"command": "/their/lean-ctx", "args": ["serve"]})
+        code, result = self.wire_all(opt_ins=False, extra=("--adopt",))
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.jread(self.claude_json)["mcpServers"]["leanctx"]["command"], str(self.bin / "lean-ctx"))
 
     def test_reports_drift_and_adopts_on_request(self):
         self.full_stack()
@@ -811,14 +831,15 @@ class WireTests(StackCase):
         self.wire_all(opt_ins=False, extra=("--project", str(self.proj)))
         self.assertFalse((self.proj / ".gitignore").exists())
 
-    def test_existing_synergy_env_block_is_respected(self):
+    def test_existing_foreign_env_block_is_respected(self):
         self.full_stack()
         env_file = self.home / ".agentmemory" / ".env"
-        block = ("# === SB synergy_max managed block ===\nAGENTMEMORY_INJECT_CONTEXT=true\n"
-                 "# === end SB synergy_max managed block ===\n")
+        block = ("# === other-tool managed block ===\nAGENTMEMORY_INJECT_CONTEXT=true\n"
+                 "# === end other-tool managed block ===\n")
         self.put(env_file, block)
-        self.wire_all(opt_ins=False)
+        result = self.wire_all(opt_ins=False)[1]
         self.assertEqual(env_file.read_text(), block)
+        self.assertTrue(any("another tool" in n and "left untouched" in n for n in result["notes"]), result["notes"])
 
     def test_no_host_found_is_an_error(self):
         self.fake_tools()
@@ -1413,7 +1434,7 @@ class LeanctxExecuteLanguagesCliTests(StackCase):
 
 
 class RetiredWiringVerifyTests(StackCase):
-    """verify fails while Optimax's own wiring of a retired tool is still in place (warns when Silver Bullet owns it)."""
+    """verify fails while a retired tool's wiring is still in place at user scope (project scope only warns)."""
 
     def test_a_clean_stack_passes_the_check(self):
         self.full_stack()
@@ -1446,14 +1467,14 @@ class RetiredWiringVerifyTests(StackCase):
         self.assertEqual(check["status"], "fail")
         self.assertIn("plugin", check["message"])
 
-    def test_silver_bullet_owned_wiring_is_a_warning_not_a_failure(self):
+    def test_an_unrelated_enabled_plugin_does_not_soften_the_failure(self):
         self.legacy_stack()
         settings = self.jread(self.settings)
-        settings["enabledPlugins"]["silver-bullet@alo-labs"] = True
+        settings["enabledPlugins"]["some-plugin@market"] = True
         self.put(self.settings, settings)
         check = self.check(self.js("verify", "--platform", "both")[1], "retired-wiring")
-        self.assertEqual(check["status"], "warn")
-        self.assertIn("Silver Bullet", check["message"])
+        self.assertEqual(check["status"], "fail")
+        self.assertNotIn("owns", check["message"])
 
     def test_project_scope_registrations_only_warn(self):
         self.full_stack()
@@ -1673,13 +1694,132 @@ class ActiveToolScopeTests(StackCase):
         result = self.js("status")[1]
         self.assertEqual(result["active_tools"], ["graphify", "agentmemory", "leanctx"])
         self.assertEqual(result["retired_tools"], ["context_mode", "rtk"])
-        self.assertEqual(set(result["versions"]), set(rt.MANIFEST_TOOLS))
+        self.assertEqual(set(result["versions"]), set(rt.ACTIVE_TOOLS) | set(rt.RETIRED_TOOLS))
         self.assertEqual(result["consent"]["tools"]["rtk"], {"install": False, "wire": False})
+
+
+# ===================================================================== manifest migration
+class MigrationTests(StackCase):
+    """A manifest from Optimax 0.5 to 0.7.2 (five-tool-stack/v1) is read, never modified, and migrated on demand."""
+
+    def put_legacy(self):
+        self.fake_tools()
+        payload, _ = rt.plan_manifest(self.mf_env(), self.home)
+        legacy = {"schema": rt.LEGACY_MANIFEST_SCHEMA, "scope": "user-global", "profile": "five_tool_stack",
+                  "tools": dict(payload["tools"]), "hosts": payload["hosts"],
+                  "coordination": dict(payload["coordination"], rtk_rewrite="shell-rewrite-only")}
+        for tool in rt.RETIRED_TOOLS:
+            definition = rt.TOOL_DEFINITIONS[tool]
+            legacy["tools"][tool] = {"identity": {"name": tool, "package": definition["package"],
+                                                  "executable": definition["executable"]},
+                                     "command": str(self.bin / definition["executable"]), "args": definition["args"],
+                                     "env": {}, "transport": definition["transport"], "version": "2.2.4",
+                                     "capabilities": definition["capabilities"]}
+        self.put(self.legacy_manifest, legacy)
+        return hashlib.sha256(self.legacy_manifest.read_bytes()).hexdigest()
+
+    def test_read_only_commands_report_the_legacy_source_and_write_nothing(self):
+        self.put_legacy()
+        self.hosts()
+        before = self.snapshot()
+        for argv in (("status",), ("plan", "--tools", "all"), ("migrate", "--dry-run")):
+            code, result = self.js(*argv)
+            self.assertEqual(code, 0, (argv, result))
+            self.assertEqual(result["manifest"]["source"], "legacy", argv)
+            self.assertTrue(result["migration_pending"], argv)
+            self.assertEqual(self.snapshot(), before, argv)
+        self.assertFalse((self.home / ".optimax").exists())
+
+    def test_verify_reports_the_pending_migration_and_writes_nothing(self):
+        self.put_legacy()
+        before = self.snapshot()
+        code, result = self.js("verify", "--tools", "all")
+        manifest = self.check(result, "manifest")
+        self.assertEqual(manifest["status"], "warn")
+        self.assertIn("migrate", manifest["message"])
+        self.assertEqual(result["manifest"]["source"], "legacy")
+        self.assertTrue(result["migration_pending"])
+        self.assertEqual(self.snapshot(), before)
+
+    def test_status_with_no_manifest_has_nothing_pending(self):
+        result = self.js("status")[1]
+        self.assertEqual(result["manifest"]["source"], "none")
+        self.assertFalse(result["migration_pending"])
+
+    def test_migrate_writes_the_new_manifest_and_never_touches_the_legacy_file(self):
+        digest = self.put_legacy()
+        code, result = self.js("migrate")
+        self.assertEqual(code, 0, result)
+        self.assertTrue(result["changed"])
+        self.assertEqual(result["source"], "legacy")
+        self.assertEqual(result["path"], str(self.manifest))
+        manifest = self.jread(self.manifest)
+        self.assertEqual(manifest["schema"], rt.MANIFEST_SCHEMA)
+        self.assertEqual(list(manifest["tools"]), list(rt.ACTIVE_TOOLS))
+        self.assertEqual(set(manifest["retired"]), set(rt.RETIRED_TOOLS))
+        self.assertEqual(manifest["migration"], {"from_schema": rt.LEGACY_MANIFEST_SCHEMA,
+                                                 "from_path": str(self.legacy_manifest), "completed": True})
+        self.assertNotIn("rtk_rewrite", manifest["coordination"])
+        self.assertEqual(hashlib.sha256(self.legacy_manifest.read_bytes()).hexdigest(), digest)
+        after = self.js("status")[1]
+        self.assertEqual(after["manifest"]["source"], "current")
+        self.assertFalse(after["migration_pending"])
+
+    def test_migrate_is_idempotent(self):
+        digest = self.put_legacy()
+        self.assertTrue(self.js("migrate")[1]["changed"])
+        first = self.snapshot()
+        code, result = self.js("migrate")
+        self.assertEqual(code, 0, result)
+        self.assertFalse(result["changed"])
+        self.assertEqual(self.snapshot(), first)
+        self.assertEqual(hashlib.sha256(self.legacy_manifest.read_bytes()).hexdigest(), digest)
+
+    def test_migrate_with_no_manifest_at_all_reports_nothing_to_migrate(self):
+        before = self.snapshot()
+        code, result = self.js("migrate")
+        self.assertEqual(code, 0, result)
+        self.assertFalse(result["changed"])
+        self.assertEqual(result["source"], "none")
+        self.assertIn("nothing to migrate", result["message"])
+        self.assertEqual(self.snapshot(), before)
+
+    def test_a_mutating_command_migrates_as_a_side_effect(self):
+        self.full_stack()
+        self.manifest.unlink()
+        digest = self.put_legacy()
+        code, result = self.wire_all(opt_ins=False)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.jread(self.manifest)["migration"]["from_schema"], rt.LEGACY_MANIFEST_SCHEMA)
+        self.assertEqual(hashlib.sha256(self.legacy_manifest.read_bytes()).hexdigest(), digest)
+
+    def test_the_current_manifest_wins_over_a_legacy_one(self):
+        self.put_legacy()
+        self.js("migrate")
+        self.legacy_manifest.write_text("{}")
+        result = self.js("status")[1]
+        self.assertEqual(result["manifest"]["source"], "current")
+
+    def test_the_per_tool_command_override_has_a_new_name_and_keeps_the_old_one_as_a_fallback(self):
+        alt = self.base / "alt"
+        alt.mkdir()
+        write_exe(alt / "lean-ctx", STASH_SOURCES["lean-ctx"])
+        for name in ("OPTIMAX_LEANCTX_COMMAND", "FIVE_TOOL_LEANCTX_COMMAND"):
+            with self.subTest(name=name):
+                self.put_legacy()
+                legacy = self.jread(self.legacy_manifest)
+                legacy["tools"]["leanctx"]["command"] = str(self.base / "gone" / "lean-ctx")  # no longer resolvable
+                self.put(self.legacy_manifest, legacy)
+                if self.manifest.exists():
+                    self.manifest.unlink()
+                code, result = self.js("migrate", env={name: str(alt / "lean-ctx")})
+                self.assertEqual(code, 0, result)
+                self.assertEqual(self.jread(self.manifest)["tools"]["leanctx"]["command"], str(alt / "lean-ctx"))
 
 
 # ===================================================================== retire
 class RetireCliTests(StackCase):
-    """A real-shaped 0.6.1 five-tool wiring (StackCase.legacy_stack), then `retire`."""
+    """A real-shaped 0.6.1 wiring of all five tools (StackCase.legacy_stack), then `retire`."""
 
     def retire(self, *extra, tools="rtk,context_mode", **kwargs):
         return self.js("retire", "--tools", tools, "--yes", "--platform", "both", *extra, **kwargs)
@@ -1839,20 +1979,15 @@ class RetireCliTests(StackCase):
         self.assertIn("rtk hook codex", self.codex_hooks.read_text())
         self.assertIn("context-mode", self.codex_toml.read_text())
 
-    def test_refuses_when_silver_bullet_owns_the_wiring_unless_forced(self):
+    def test_an_unrelated_enabled_plugin_never_refuses_retire_and_force_is_inert(self):
         self.legacy_stack()
         settings = self.jread(self.settings)
-        settings["enabledPlugins"]["silver-bullet@alo-labs"] = True
+        settings["enabledPlugins"]["some-plugin@market"] = True
         self.put(self.settings, settings)
-        before = self.snapshot()
-        code, result = self.retire()
-        self.assertEqual(code, 2)
-        self.assertIn("Silver Bullet", result["error"])
-        self.assertEqual(self.snapshot(), before)
-        self.assertTrue(stack.si.granted("rtk", "wire", self.home, self.env))
         code, result = self.retire("--force")
         self.assertEqual(code, 0, result)
         self.assertNotIn("rtk hook", self.settings.read_text())
+        self.assertIs(self.jread(self.settings)["enabledPlugins"]["some-plugin@market"], True)
 
     def test_an_enabled_plugin_needs_its_own_opt_in(self):
         self.legacy_stack()

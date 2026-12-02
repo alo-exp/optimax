@@ -46,7 +46,9 @@ The [context stack](context-stack.md) keeps its own records under `~/.optimax/st
 - `receipts.json` records the MCP registrations Optimax projected into your host configuration.
 - `backups/` holds a copy of every host file the stack edited, made before each edit.
 
-It also reads and writes the stack manifest, the record of which tools the stack tool manages.
+- `manifest.json` is the stack manifest, the record of which tools the stack manages. Its schema is `optimax-context-stack/v1`, and the default path is `~/.optimax/stack/manifest.json`.
+
+If you used Optimax 0.5 to 0.7.2, an older manifest (`five-tool-stack/v1`) may exist elsewhere on your machine. Since 0.7.3 Optimax reads it once, carries the three active tools over into its own manifest, and leaves the old file as it is: it is never changed or deleted. Commands that only look, such as `status`, `plan` and `verify`, write nothing and report the migration as pending until the first command that writes.
 
 ## Lock files
 

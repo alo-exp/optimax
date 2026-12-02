@@ -283,35 +283,18 @@ class ClaudePluginTests(HostCase):
         self.assertEqual(sh.plan_claude_plugin(self.home, self.env, disable_cm_plugin=True, mcp_present=True), [])
 
 
-# ===================================================================== SB ownership
-class SilverBulletDetectionTests(HostCase):
-    def test_none_by_default(self):
-        self.assertFalse(sh.sb_owns_wiring(self.home))
+# ===================================================================== no ownership detection
+class NoOwnershipDetectionTests(HostCase):
+    def test_no_plugin_ownership_api_remains(self):
+        self.assertEqual([n for n in dir(sh) if n.startswith("sb_")], [])
+        import inspect
+        self.assertNotIn("force", inspect.signature(sh.plan_all).parameters)
 
-    def test_claude_enabled_plugin(self):
-        self.put(self.settings, {"enabledPlugins": {"silver-bullet@alo-labs": True}})
-        self.assertTrue(sh.sb_owns_wiring(self.home))
-        self.put(self.settings, {"enabledPlugins": {"silver-bullet@alo-labs": False, "x@y": True}})
-        self.assertFalse(sh.sb_owns_wiring(self.home))
-
-    @needs_toml
-    def test_codex_plugin_table_enabled(self):
-        self.put(self.codex_toml, '[plugins."silver-bullet@alo-labs-codex"]\nenabled = true\n')
-        self.assertTrue(sh.sb_owns_wiring(self.home))
-        self.put(self.codex_toml, '[plugins."silver-bullet@alo-labs-codex"]\nenabled = false\n')
-        self.assertFalse(sh.sb_owns_wiring(self.home))
-
-    def test_codex_plugin_cache_directory(self):
-        (self.home / ".codex/plugins/cache/some-market/silver-bullet").mkdir(parents=True)
-        self.assertTrue(sh.sb_owns_wiring(self.home))
-        self.assertTrue(any("cache" in e for e in sh.sb_ownership_evidence(self.home)))
-
-    def test_plan_all_refuses_unless_forced(self):
-        self.put(self.settings, {"enabledPlugins": {"silver-bullet@x": True}})
+    def test_an_enabled_third_party_plugin_never_blocks_wiring(self):
+        self.put(self.settings, {"enabledPlugins": {"some-plugin@market": True}})
         changes = sh.plan_all(ENTRIES, self.home, self.env, hosts=("claude",))
-        self.assertEqual([c.kind for c in changes], ["blocked"])
-        forced = sh.plan_all(ENTRIES, self.home, self.env, hosts=("claude",), force=True)
-        self.assertTrue(any(c.kind == "write" for c in forced))
+        self.assertEqual([c for c in changes if c.kind == "blocked"], [])
+        self.assertTrue(any(c.kind == "write" for c in changes))
 
 
 # ===================================================================== Codex MCP
@@ -1170,13 +1153,13 @@ class EndToEndTests(HostCase):
         self.assertEqual([c for c in again if c.kind == "write" and c.before != c.after], [])
         self.assertEqual([c for c in again if c.kind in ("drift", "blocked")], [])
 
-    def test_never_touches_silver_bullet_paths_or_real_home(self):
-        sb = self.home / ".silver-bullet"
-        sb.mkdir()
-        (sb / "keep").write_text("x")
+    def test_never_touches_unrelated_directories(self):
+        other = self.home / ".other-tool"
+        other.mkdir()
+        (other / "keep").write_text("x")
         sh.apply(sh.plan_all(ENTRIES, self.home, self.env), self.env, self.home)
-        self.assertEqual([p.name for p in sb.iterdir()], ["keep"])
-        self.assertFalse((self.home / ".config" / "silver-bullet").exists())
+        self.assertEqual([p.name for p in other.iterdir()], ["keep"])
+        self.assertFalse((self.home / ".config" / "other-tool").exists())
 
 
 if __name__ == "__main__":

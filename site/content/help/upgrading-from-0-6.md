@@ -3,7 +3,7 @@ title: Upgrading from 0.6
 summary: Retire RTK and Context Mode, re-wire LeanCTX, and verify the three-tool stack after upgrading from Optimax 0.5 or 0.6.
 order: 31
 group: Context and memory
-keywords: [upgrade, migrate, upgrade from 0.6, upgrade from 0.5, retire, rtk, context mode, five-tool, three-tool, leanctx, version 0.7.0]
+keywords: [upgrade, migrate, manifest, optimax-context-stack, upgrade from 0.6, retire, rtk, context mode, five-tool, three-tool, version 0.7.3]
 ---
 
 Optimax 0.5.x and 0.6.x wired a five-tool stack that included RTK (shell-output compression) and Context Mode (sandbox, search and fetch). In 0.7.0 both are retired and the stack is Graphify, agentmemory and LeanCTX. Upgrading the plugin does not unwire anything by itself. This page takes you through it step by step.
@@ -71,8 +71,19 @@ S=<plugin dir>/skills/context-stack/scripts/stack.py
 
 - From 0.7.0, naming `rtk` or `context_mode` to any stack command other than `retire` and `status` is refused with exit 2 and a pointer to `retire`. Stored consent for them is ignored, so `wire`, `repair` and `update` never bring them back.
 - Registrations in project scope (`.mcp.json`, or project entries in `~/.claude.json`) are reported, never edited. Remove them yourself.
-- The manifest keeps all five tool entries unchanged.
+- Since 0.7.3 Optimax keeps its own manifest, `optimax-context-stack/v1` at `~/.optimax/stack/manifest.json`, with entries for the three active tools only. The older five-tool manifest is read once as a migration input and is never changed or deleted. See [the manifest](#the-optimax-manifest).
 - There is no documented restore command. The backups are copies you can restore from by hand if you must.
+
+## The Optimax manifest
+
+Since 0.7.3 you do not need to do anything. The first command that writes (`install`, `update`, `wire`, `retire` or `migrate`) creates the Optimax manifest at `~/.optimax/stack/manifest.json` from the older one. The old file is never changed or deleted. To see the result first:
+
+```sh
+python3 -I "$S" migrate --dry-run
+python3 -I "$S" migrate
+```
+
+Until then, `status` reports the manifest source as `legacy` with `migration_pending: true`. If you had set `FIVE_TOOL_STACK_HOME`, set `OPTIMAX_STACK_HOME` instead. A per-tool override named `FIVE_TOOL_<TOOL>_COMMAND` becomes `OPTIMAX_<TOOL>_COMMAND`; the old name is still read until 1.0. Finish with `verify`.
 
 ## If something goes wrong
 
