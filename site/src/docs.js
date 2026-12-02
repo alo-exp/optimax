@@ -4,7 +4,7 @@
 (() => {
   // ----- Scorer: pure functions, also unit-tested in tests/search.test.js. -----
   const WEIGHTS = { title: 5, keywords: 4, headings: 2, summary: 2, body: 1 };
-  const EXACT = 1; const PREFIX = 0.7; const TYPO = 0.45; const TYPO_IN_PREFIX = 0.35; const TWO_TYPOS = 0.25;
+  const EXACT = 1; const PREFIX = 0.7; const TYPO = 0.45; const TYPO_IN_PREFIX = 0.35; const TWO_TYPOS = 0.25; const TWO_TYPOS_IN_PREFIX = 0.2;
   const WORD = /[\p{L}\p{N}]+/gu;
 
   // Lowercase, without diacritics: "Ālo" and "alo" are the same word.
@@ -18,8 +18,8 @@
   const tokenise = (text) => words(text).map((word) => word.norm);
 
   // Damerau-Levenshtein (optimal string alignment): insert, delete, substitute, or swap two neighbours.
-  function distance(a, b) {
-    if (a === b) return 0;
+  // The last row of the table: row[j] is the distance from a to the first j letters of b.
+  function distances(a, b) {
     let before = null;
     let previous = Array.from({ length: b.length + 1 }, (_, j) => j);
     for (let i = 1; i <= a.length; i += 1) {
@@ -33,18 +33,43 @@
       before = previous;
       previous = row;
     }
-    return previous[b.length];
+    return previous;
   }
+  const distance = (a, b) => (a === b ? 0 : distances(a, b)[b.length]);
 
-  // How well a query term matches one word: 1 exact, less for a prefix, less again for a typo, 0 for no match.
+  // How well a query term matches one word: 1 exact, less for a prefix, less again for a typo in the
+  // whole word, less again for a typo in a word that is still being typed, 0 for no match.
   function quality(term, word) {
     if (word === term) return EXACT;
     if (word.startsWith(term)) return PREFIX;
     if (term.length < 4) return 0;
+    const key = `${term} ${word}`;
+    let value = remembered.get(key);
+    if (value === undefined) {
+      if (remembered.size >= 20000) remembered.clear();
+      value = fuzzy(term, word);
+      remembered.set(key, value);
+    }
+    return value;
+  }
+  // The same term meets the same words in every field and again when the result is marked: work it out once.
+  const remembered = new Map();
+  function fuzzy(term, word) {
+    // A typo may add or drop a letter, so the term is compared with the word's prefixes that are up to
+    // `reach` letters shorter or longer than it. One table over the start of the word gives them all.
+    const reach = term.length >= 8 ? 2 : 1;
+    const row = distances(term, word.slice(0, term.length + reach));
+    const within = (edits) => {
+      for (let length = Math.max(1, term.length - edits); length <= term.length + edits && length < word.length; length += 1) {
+        if (row[length] <= edits) return true;
+      }
+      return false;
+    };
     const gap = Math.abs(word.length - term.length);
-    if (gap <= 1 && distance(term, word) <= 1) return TYPO;
-    if (word.length > term.length && distance(term, word.slice(0, term.length)) <= 1) return TYPO_IN_PREFIX;
-    if (term.length >= 8 && gap <= 2 && distance(term, word) <= 2) return TWO_TYPOS;
+    if (gap <= 1 && row[word.length] <= 1) return TYPO;
+    if (within(1)) return TYPO_IN_PREFIX;
+    if (reach === 2 && gap <= 2 && row[word.length] <= 2) return TWO_TYPOS;
+    if (reach === 2 && within(2)) return TWO_TYPOS_IN_PREFIX;
     return 0;
   }
   const best = (term, list) => {

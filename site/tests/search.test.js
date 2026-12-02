@@ -71,6 +71,51 @@ describe('search', () => {
     assert.deepEqual(urls('ladder', index), ['exact/', 'prefix/', 'typo/']);
   });
 
+  describe('a typo inside a partly typed word', () => {
+    const help = { section: 'help', pages: [
+      page('troubleshooting/', { title: 'Troubleshooting', summary: 'When something goes wrong.', body: 'Start with the troubleshooting checklist before anything else.' }),
+      page('install/', { title: 'Install Optimax', body: 'Run the install command.' }),
+    ] };
+    test('one typo in a prefix still finds the word', () => {
+      assert.deepEqual(urls('troublsh', help), ['troubleshooting/']);
+      assert.deepEqual(urls('troublshoot', help), ['troubleshooting/']);
+      assert.deepEqual(urls('trubleshoo', help), ['troubleshooting/'], 'a letter left out near the start');
+      assert.deepEqual(urls('troubbleshoo', help), ['troubleshooting/'], 'a letter typed twice');
+    });
+    test('the title and the snippet mark the word the typo-prefix matched', () => {
+      const [hit] = search(help, 'troublsh');
+      assert.deepEqual(hit.titleParts, [{ text: 'Troubleshooting', hit: true }]);
+      assert.deepEqual(hit.snippet.filter((s) => s.hit).map((s) => s.text), ['troubleshooting']);
+      assert.ok(hit.snippet.map((s) => s.text).join('').includes('Start with the troubleshooting checklist'));
+    });
+    test('a plain prefix outranks a typo-prefix', () => {
+      const index = { section: 'docs', pages: [
+        page('typo-prefix/', { title: 'Insatllation' }), page('prefix/', { title: 'Installation' }),
+      ] };
+      assert.deepEqual(urls('instal', index), ['prefix/', 'typo-prefix/']);
+    });
+    test('ranking: exact, then prefix, then a whole-word typo, then a typo-prefix', () => {
+      const index = { section: 'docs', pages: [
+        page('typo-prefix/', { title: 'Laderring' }), page('typo/', { title: 'Lader' }),
+        page('prefix/', { title: 'Laddering' }), page('exact/', { title: 'Ladder' }),
+      ] };
+      assert.deepEqual(urls('ladder', index), ['exact/', 'prefix/', 'typo/', 'typo-prefix/']);
+      const scores = search(index, 'ladder').map((r) => r.score);
+      assert.deepEqual([...scores].sort((a, b) => b - a), scores);
+      assert.equal(new Set(scores).size, 4, 'each kind of match has its own score');
+    });
+    test('a term of three letters gets no typo-prefix matching', () => {
+      assert.deepEqual(urls('trp', help), []);
+      assert.deepEqual(urls('tru', help), []);
+      assert.deepEqual(urls('tro', help), ['troubleshooting/'], 'a plain prefix of three letters still matches');
+    });
+    test('words that only share a few letters do not match', () => {
+      assert.deepEqual(urls('zzzqq', help), []);
+      assert.deepEqual(urls('trombone', help), []);
+      assert.deepEqual(urls('installer', { section: 'docs', pages: [page('a/', { title: 'Instrument' })] }), []);
+    });
+  });
+
   test('every term must match; when no page has them all, the best partial matches come back marked', () => {
     const both = search(INDEX, 'controller scores');
     assert.deepEqual(both.map((r) => r.url), ['controller/']);

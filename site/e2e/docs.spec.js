@@ -122,6 +122,18 @@ for (const target of fixtures) {
       await expect(page.locator('#codex')).toBeInViewport();
     });
 
+    test('a typo in a word that is still being typed finds the page', async ({ page }) => {
+      await page.goto(`${target.url}help/`);
+      for (const query of ['troublsh', 'troublshoot']) {
+        await input(page).fill(query);
+        await expect(options(page).first().locator('.doc-hit-title')).toHaveText('Troubleshooting');
+        await expect(options(page).first().locator('.doc-hit-title mark')).toHaveText('Troubleshooting');
+        await expect(page.locator('#doc-search-status')).toHaveText(/^\d+ results?$/);
+      }
+      await page.keyboard.press('Enter');
+      await expect(page).toHaveURL(`${target.url}help/troubleshooting/`);
+    });
+
     test('Escape closes the results, and they never run page text as markup', async ({ page }) => {
       await page.goto(`${target.url}docs/`);
       await input(page).fill('ladder');
