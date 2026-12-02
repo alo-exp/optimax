@@ -1,11 +1,11 @@
 ---
 title: Optimax documentation
-summary: Technical documentation for contributors and engineers on how Optimax 0.7.3 routes models, manages context and memory, and how to change it safely.
+summary: Technical documentation for contributors and engineers on how Optimax 0.7.4 routes models, manages context and memory, and how to change it safely.
 order: 0
 keywords: [optimax, documentation, exokernel, architecture, contributing, agent plugins, claude code, codex, model routing]
 ---
 
-Optimax is a cost-optimizing exokernel for Claude and Codex. It stays thin and leaves your session model in charge, and under it one layer manages the three scarce resources of an agent session: which model at which effort does each delegated task (process), what enters the context window (context), and what persists between sessions (memory). It runs on Claude Code and Codex. The current version is 0.7.3, it is MIT licensed, and it is made by Ālo Labs. Expect changes between versions.
+Optimax is a cost-optimizing exokernel for Claude and Codex. It stays thin and leaves your session model in charge, and under it one layer manages the three scarce resources of an agent session: which model at which effort does each delegated task (process), what enters the context window (context), and what persists between sessions (memory). It runs on Claude Code and Codex. The current version is 0.7.4, it is MIT licensed, and it is made by Ālo Labs. Expect changes between versions.
 
 These pages are for contributors and technical readers. They describe what the repository ships and how it behaves, and they say plainly where something is only instructions, only planned, or not verified.
 
@@ -13,7 +13,7 @@ These pages are for contributors and technical readers. They describe what the r
 
 Optimax is a plugin for Claude Code and Codex. It is made of four kinds of artifact:
 
-- **Skills**: Markdown instruction packages the host loads. Three ship in 0.7.3: `optimax` (routing policy), `review-ladder` (staged review and repair) and `context-stack` (installs and verifies the three-tool stack).
+- **Skills**: Markdown instruction packages the host loads. Three ship in 0.7.4: `optimax` (routing policy), `review-ladder` (staged review and repair) and `context-stack` (installs and verifies the three-tool stack).
 - **Standard-library Python scripts**: a serialized controller (`performance.py`), a pure ladder calculator, an activation resolver, an instruction audit, helpers for scheduling and native dispatch, and the context-stack installer `stack.py`.
 - **One hook**: a read-only `SessionStart` hook that injects fixed context. It cannot enable anything.
 - **A plain CSV ledger** per user and project, which holds the scores that drive routing.

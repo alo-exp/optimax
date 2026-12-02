@@ -72,7 +72,7 @@ See [what has been tested](what-is-optimax.md#what-has-been-tested). Live testin
 
 ### What can Optimax not do?
 
-It cannot force a host to follow its instructions, guarantee that a model is available to your account, or verify what a hidden native worker did, and version 0.7.3 is a prerelease. [What Optimax cannot do](limits.md) explains each limit and what to do about it.
+It cannot force a host to follow its instructions, guarantee that a model is available to your account, or verify what a hidden native worker did, and version 0.7.4 is a prerelease. [What Optimax cannot do](limits.md) explains each limit and what to do about it.
 
 ## Privacy and data
 

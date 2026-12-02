@@ -1,6 +1,6 @@
 ---
 title: Optimax Help
-summary: Task-by-task help for installing, turning on and using Optimax 0.7.3 in Claude Code or Codex.
+summary: Task-by-task help for installing, turning on and using Optimax 0.7.4 in Claude Code or Codex.
 order: 0
 keywords: [help, optimax, getting started, claude code, codex, install, user guide, how to]
 ---
@@ -39,4 +39,4 @@ If you used Optimax 0.5 or 0.6, go straight to [upgrading from 0.6](upgrading-fr
 
 ## What to expect honestly
 
-Optimax is instructions plus a deterministic controller. It cannot force a host to follow its instructions, guarantee that a model is available to your account, verify what a hidden native worker did, or change the model you chose. Where a host cannot select the model or effort for a helper, Optimax says so instead of pretending. Version 0.7.0 is a prerelease, published for early use, so expect changes between versions. Testing is dated and narrow. [What Optimax cannot do](limits.md) explains each limit, what it means for you and what to do about it, and lists what has and has not been exercised on real hosts.
+Optimax is instructions plus a deterministic controller. It cannot force a host to follow its instructions, guarantee that a model is available to your account, verify what a hidden native worker did, or change the model you chose. Where a host cannot select the model or effort for a helper, Optimax says so instead of pretending. Version 0.7.4 is a prerelease, published for early use, so expect changes between versions. Testing is dated and narrow. [What Optimax cannot do](limits.md) explains each limit, what it means for you and what to do about it, and lists what has and has not been exercised on real hosts.

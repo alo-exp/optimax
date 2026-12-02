@@ -28,7 +28,7 @@ Order ranges. Docs: index 0; research 10-19; everything else 20-99. Help: index 
 - Links to an external doc source (below): the same form, using its slug as the file name, from `docs/`: `[vision](vision.md)`, `[design](architecture-and-design.md#4-components)`.
 - Links to files in the repository: full GitHub URL, e.g. `https://github.com/alo-exp/optimax/blob/main/skills/optimax/SKILL.md`.
 - External links: full `https://` URLs are allowed in text links (citations). Never embed external resources.
-- Spelling: "exokernel" (one word). Credit only "Ālo Labs". Current version is 0.7.3.
+- Spelling: "exokernel" (one word). Credit only "Ālo Labs". Current version is 0.7.4.
 
 ## External doc sources
 Two Docs pages are not files in this folder. The build reads them from the repository at build time, so a revision there is published by the next deployment; do not copy them here. The list is `EXTERNAL_DOCS` in `site/scripts/content.mjs`:

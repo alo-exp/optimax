@@ -150,7 +150,8 @@ def readiness(plan, accepted, running, capacity, other_inflight=None, *, enabled
     complexity (low/medium/high), and lists of dependencies, write_paths and
     exclusive resources. Lists may be empty. An optional work_kind (general,
     visual_design, or business_doc; default general) is validated for Executor tier
-    routing via session_policy.executor_tier and never changes readiness output. Paths use one lexical POSIX namespace:
+    routing via session_policy.executor_tier (both visual_design and business_doc
+    route to the design tier from policy v6) and never changes readiness output. Paths use one lexical POSIX namespace:
     project-relative paths confined to root, or absolute paths. NUL, multiple leading
     slashes, relative escapes and mixed namespaces are invalid.
     accepted and running are collections of IDs; only accepted dependencies

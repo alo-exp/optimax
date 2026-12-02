@@ -33,7 +33,7 @@ keywords: [glossary, terms, definitions, orchestrator, executor, advisor, rung, 
 | Ladder | An ordered list of model and effort pairs for a host, lowest to highest. There is an Executor ladder, an Advisor ladder and, for visual design work, a Design Ladder |
 | Rung | One position on a ladder, such as Haiku High or Sol Max |
 | Effort | The reasoning effort setting of a helper call: Low, Medium, High, XHigh or Max, subject to what the model supports |
-| Tier | The complexity class of an Executor assignment: `low`, `medium`, `high`, `business_doc` for final business files, or `design` for visual design work. It sets the starting rung |
+| Tier | The complexity class of an Executor assignment: `low`, `medium` or `high`, or `design` for visual design work and final business files. It sets the starting rung |
 | Floor | The lowest rung a task may be moved to. For an Executor it equals its tier's starting rung. For the Advisor it comes from the consultation level |
 | Advice level | How hard a consultation is: Medium, High or Super High. It sets the Advisor's minimum rung |
 | Track | One combination of host, role, tier (Executors only), exact model, effort and epoch whose scores are counted together |

@@ -30,7 +30,7 @@ Rungs run from lowest to highest, and arrows mean successive rungs upward. `xhig
 | Claude | Opus Medium → Fable Medium → Opus XHigh → Fable High |
 | Codex | Sol XHigh → Sol Max → Astra Max |
 
-| Host | Design Ladder, for visual design work |
+| Host | Design Ladder, for visual design work and final business documents |
 | --- | --- |
 | Claude | Opus Medium → Fable Medium → Opus XHigh → Fable High |
 | Codex | Sol High → Sol XHigh → Sol Max |
@@ -44,12 +44,11 @@ Each bounded Executor assignment is classified, not the whole project. The tier 
 | `low` | Localized, explicit behavior, few dependencies | Haiku High (0) | Terra Low (0) |
 | `medium` | Connected decisions or investigation | Haiku Max (2) | Terra Medium (1) |
 | `high` | Substantial uncertainty, interacting invariants, consequential failure modes | Sonnet High (3) | Terra High (2) |
-| `business_doc` | Final PDF, Word, PowerPoint, Google Docs or Slides generation | Opus Medium (4) | Sol XHigh (5) |
-| `design` | Visual design work: UI and screens, web pages and landing pages, slides and decks as visuals, images, illustrations, design systems | Opus Medium (4) | Sol High (4) |
+| `design` | Visual design work: UI and screens, web pages and landing pages, slides and decks as visuals, images, illustrations, design systems, and final PDF, Word, PowerPoint, Google Docs or Slides generation | Opus Medium (4) | Sol High (4) |
 
-`business_doc` is a preserved compatibility exception. The skill says it remains pending the user's decision on its removal, and that its Claude floor moved to Opus Medium because the earlier Sonnet XHigh rung was removed. Spreadsheets and research or content drafting that feed a business artifact use ordinary complexity tiers. Do not relabel work to obtain a preferred model.
+Policy v6 merged the former `business_doc` tier into `design`, so final PDF, Word, PowerPoint, Google Docs and Slides generation runs on the Design Ladder. Spreadsheets and research or content drafting that feed a business artifact use ordinary complexity tiers, and prose and code stay on the `low`, `medium` and `high` tiers. Do not relabel work to obtain a preferred model.
 
-`design` is a separate tier for visual design work, not a complexity level. Its track is separate from every other tier, and its rungs are the suffix of the host ladder from its floor: Claude Opus Medium, Fable Medium, Opus XHigh and Fable High, or Codex Sol High, Sol XHigh and Sol Max. Mixed tasks are split, so only the visual part is `design`. The routing helper `session_policy.executor_tier` takes a `work_kind` of `general`, `visual_design` or `business_doc`.
+`design` is a separate tier for visual design work and for final business-document generation, not a complexity level. Its track is separate from every other tier, and its rungs are the suffix of the host ladder from its floor: Claude Opus Medium, Fable Medium, Opus XHigh and Fable High, or Codex Sol High, Sol XHigh and Sol Max. Mixed tasks are split, so only the visual or final-document part is `design`. The routing helper `session_policy.executor_tier` takes a `work_kind` of `general`, `visual_design` or `business_doc`, and the last two both return `design`.
 
 ## Advisor track and consultation
 
@@ -111,7 +110,7 @@ An epoch identifies one visit to a rung with one exact model version. A fresh ep
 
 A return to a previously used rung also starts fresh. A changed advice level that keeps the rung preserves the epoch and window. Late results from an old epoch are kept as history but excluded from the new window, and unrelated runs never reset or advance a track.
 
-On the move to policy v5, each retired Claude track starts a fresh epoch with reason `policy_migrated`. That is a migration, not a performance promotion, and its window starts empty.
+On the move to policy v5, each retired Claude track starts a fresh epoch with reason `policy_migrated`. That is a migration, not a performance promotion, and its window starts empty. On the move to policy v6, each `business_doc` track moves to the `design` tier with reason `policy_migrated`. A track at its old floor starts at the design floor, so Codex Sol XHigh becomes Sol High, and a track above its floor keeps its rung. If a `design` track already exists for that platform, it wins and nothing moves. This is also a migration, not a performance promotion, and its window starts empty.
 
 ## Capability gaps
 
@@ -132,6 +131,8 @@ These are instructions to the model. The only enforcement-adjacent code is the p
 
 ## Policy versions
 
-The current policy is `optimal-ultra-ladder-v5`. Frozen v1, v2, v3 and v4 registries validate historical events against the policy that produced them. Version 2 adopted the Executor ladders, version 3 the expanded Advisor ladders and consultation floors, and version 4 added Claude Opus Max as the fourth Advisor rung. Version 5 adds the Fable rungs, removes Opus High from the Claude Executor ladder, removes Opus High and Opus Max from the Claude Advisor ladder, and adds the `design` tier, which exists only under v5.
+The current policy is `optimal-ultra-ladder-v6`. Frozen v1 through v5 registries validate historical events against the policy that produced them. Version 2 adopted the Executor ladders, version 3 the expanded Advisor ladders and consultation floors, and version 4 added Claude Opus Max as the fourth Advisor rung. Version 5 adds the Fable rungs, removes Opus High from the Claude Executor ladder, removes Opus High and Opus Max from the Claude Advisor ladder, and adds the `design` tier. Version 6 merges the `business_doc` tier into `design` and rejects `business_doc`. The `design` tier exists under v5 and v6 only.
 
-On adoption, compatible Codex Executor and Advisor lineage and windows are preserved. The Claude Executor tiers and the Claude Advisor track retire their v4 lineage and start a fresh epoch at the nearest v5 rung at or above their old rung, with reason `policy_migrated`. Executor v4 Opus High maps to Opus XHigh. Advisor v4 Opus High maps to Opus XHigh, and Advisor v4 Opus Max maps to Fable High. A v4 Claude run assessed after adoption is excluded. Optimax versions before 0.7.1 cannot read a v5 ledger, so upgrade every machine and thread that shares a synced ledger together before any of them adopts v5. The historical `optimal-ultra-ladder-v1` through `v4` identifiers remain intact.
+On adoption, compatible Codex Executor and Advisor lineage and windows are preserved. The Claude Executor tiers and the Claude Advisor track retire their v4 lineage and start a fresh epoch at the nearest v5 rung at or above their old rung, with reason `policy_migrated`. Executor v4 Opus High maps to Opus XHigh. Advisor v4 Opus High maps to Opus XHigh, and Advisor v4 Opus Max maps to Fable High. A v4 Claude run assessed after adoption is excluded. Optimax versions before 0.7.1 cannot read a v5 ledger, so upgrade every machine and thread that shares a synced ledger together before any of them adopts v5. Optimax versions before 0.7.4 cannot read a ledger that contains the v5 to v6 adoption, so do the same before any of them adopts v6. The historical `optimal-ultra-ladder-v1` through `v5` identifiers remain intact.
+
+On adoption of policy v6, every track except the `business_doc` tracks is kept with its epochs and windows. Each `business_doc` track moves to `design` on the next prepare for its platform unless a live `design` track already exists there. `status` reports the pending moves as `pending_migrations`. A `business_doc` run assessed after adoption is excluded with `policy_changed`, and `prepare` rejects `business_doc`.
