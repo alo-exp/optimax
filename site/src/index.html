@@ -4,18 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Optimax: an exokernel for AI agents</title>
-<meta name="description" content="{{description}}">
+<meta name="description" content="Optimax keeps the model you chose in charge and sends delegated work to the lightest model that scores well on your own tasks. For Claude Code and Codex.">
 <link rel="canonical" href="{{root}}">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Optimax">
 <meta property="og:title" content="Optimax: an exokernel for AI agents">
-<meta property="og:description" content="{{description}}">
+<meta property="og:description" content="Optimax keeps the model you chose in charge and sends delegated work to the lightest model that scores well on your own tasks. For Claude Code and Codex.">
 <meta property="og:url" content="{{root}}">
 <meta property="og:image" content="{{root}}og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Optimax, an exokernel for AI agents. A layer diagram: your Orchestrator on top, Optimax with its process, context and memory managers, the resources they manage, and the agent host, Claude Code or Codex, at the base.">
 <meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:description" content="Optimax keeps the model you chose in charge and sends delegated work to the lightest model that scores well on your own tasks. For Claude Code and Codex.">
 <meta name="color-scheme" content="light">
 <meta name="theme-color" content="#f6f5f1">
 <link rel="icon" href="{{asset}}favicon.svg" type="image/svg+xml">
@@ -34,10 +35,10 @@
       <div class="hero-copy">
         <a class="pill e" href="https://github.com/alo-exp/optimax/blob/main/CHANGELOG.md"><i aria-hidden="true"></i><span data-version="{{version}}">v{{version}} · MIT · Claude Code and Codex</span></a>
         <h1 id="h-hero" class="e e2">An <span class="hl">exokernel</span> for AI agents</h1>
-        <p class="lead e e3">Optimax stays thin and leaves your Orchestrator model in charge. It manages the three resources of an agent session: <strong>process</strong>, <strong>context</strong> and <strong>memory</strong>.</p>
+        <p class="lead e e3">Keep the model you chose in charge. Optimax routes each delegated task to the lightest model and effort that scores well on your own work, and gives every <strong>context</strong> and <strong>memory</strong> job one&nbsp;owner.</p>
         <div class="actions e e4">
-          <a class="btn" href="#install">Install Optimax <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></a>
-          <a class="btn btn--ghost" href="https://github.com/alo-exp/optimax">Read the source</a>
+          <a class="btn" href="#install">Install in three commands <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></a>
+          <a class="btn btn--ghost" href="{{asset}}docs/">Read the docs</a>
         </div>
       </div>
 
@@ -80,29 +81,29 @@
   <section id="how" class="alt" aria-labelledby="h-how">
     <div class="wrap">
       <div class="sec-head">
-        <h2 id="h-how">Four layers, with the agent host at the base</h2>
-        <p class="lead">An exokernel does resource management and nothing else. Policy stays with the application above it, and the whole stack runs on the agent host you already use.</p>
+        <h2 id="h-how">A thin layer under the model you chose</h2>
+        <p class="lead">Why “exokernel”? It manages resources and leaves the decisions to the application above it. Your Orchestrator keeps planning and deciding, on the host you already&nbsp;use.</p>
       </div>
       <div class="rows" id="side">
         <div class="row" data-layer="orchestrator">
           <span class="n">01</span><span class="k">Application</span>
           <h3>Your Orchestrator</h3>
-          <p>The session model you chose. It plans, delegates and decides, and Optimax never replaces it.</p>
+          <p>The session model you chose. It plans, delegates, reviews every result and decides. Optimax never changes it.</p>
         </div>
         <div class="row row--kernel" data-layer="kernel">
           <span class="n">02</span><span class="k">Kernel</span>
           <h3>Optimax <small>exokernel</small></h3>
-          <p>One thin layer with three managers: process, context and memory. It is instructions plus a deterministic controller.</p>
+          <p>Three managers in one layer: process, context and memory. Under the hood it is instructions plus a deterministic controller.</p>
         </div>
         <div class="row" data-layer="resources">
           <span class="n">03</span><span class="k">Resources</span>
           <h3>Models, context, memory</h3>
-          <p>Models and effort through the Executor and Advisor ladders. The context window through LeanCTX. Memory across sessions through Graphify and agentmemory.</p>
+          <p>Models and effort, through the Executor and Advisor ladders. The context window, through LeanCTX. Memory across sessions, through Graphify and agentmemory.</p>
         </div>
         <div class="row" data-layer="agent-host">
           <span class="n">04</span><span class="k">Agent host</span>
           <h3>Claude Code · Codex</h3>
-          <p>The base everything stands on. It runs your Orchestrator session and loads Optimax as a plugin.</p>
+          <p>The host you already work in. It runs your session and loads Optimax as a&nbsp;plugin.</p>
         </div>
       </div>
     </div>
@@ -111,29 +112,29 @@
   <section id="managers" aria-labelledby="h-managers">
     <div class="wrap">
       <div class="sec-head">
-        <h2 id="h-managers">Three managers in one thin layer</h2>
-        <p class="lead">An operating system kernel answers three questions about scarce resources. An agent session has the same three, and before Optimax each one was answered ad hoc.</p>
+        <h2 id="h-managers">Three managers, one for each scarce resource</h2>
+        <p class="lead">A session has three scarce resources: models and effort, the context window and memory. Left alone, each is handled ad hoc. Optimax gives each one a single&nbsp;owner.</p>
       </div>
       <div class="cards">
         <article class="card">
           <div class="viz" aria-hidden="true"><div class="viz-ladder"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
           <p class="label">Process</p>
-          <h3>Which model, at which effort, does this delegated task?</h3>
-          <p>Your session model stays the Orchestrator. Delegated work goes to an Executor ladder and an Advisor ladder, and each rung is earned from independently assessed results.</p>
+          <h3>The lightest model and effort that does each task well</h3>
+          <p>Your session model stays the Orchestrator. Bounded work goes to an Executor, and planning advice comes from an Advisor. Each has its own ladder, and a kind of task changes rung only when independently reviewed results call for&nbsp;it.</p>
           <div class="runby"><div>Run by <b>the controller and a score ledger</b></div></div>
         </article>
         <article class="card">
           <div class="viz" aria-hidden="true"><div class="viz-ctx"><i></i><i></i><i></i><i></i><b></b></div></div>
           <p class="label">Context</p>
-          <h3>What enters the context window, and how compressed?</h3>
-          <p>File reads, AST views, searches, web pages and sandboxed runs go through one tool, and a sandboxed run returns only its stdout. Commands run in the plain host shell with no compressor.</p>
+          <h3>One tool decides what enters the context window</h3>
+          <p>File reads, AST views, search, web fetch and sandboxed runs go through LeanCTX, and a sandboxed run returns only its stdout. Shell commands run in the plain host shell, with nothing compressing their&nbsp;output.</p>
           <div class="runby"><div>Run by <b>LeanCTX</b></div></div>
         </article>
         <article class="card">
           <div class="viz" aria-hidden="true"><div class="viz-mem"><i></i><i></i><i></i></div></div>
           <p class="label">Memory</p>
-          <h3>What persists after the session ends?</h3>
-          <p>A graph of the repository to orient in before reading files, and a store of decisions that the next session can recall.</p>
+          <h3>Structure and decisions that outlast the session</h3>
+          <p>Graphify keeps a graph of the repository to orient in before reading files. agentmemory stores decisions, conventions and fixes for the next session to&nbsp;recall.</p>
           <div class="runby"><div>Run by <b>Graphify and agentmemory</b></div></div>
         </article>
       </div>
@@ -143,8 +144,8 @@
   <section id="routing" class="alt" aria-labelledby="h-routing">
     <div class="wrap">
       <div class="sec-head">
-        <h2 id="h-routing">Routing that learns from results</h2>
-        <p class="lead">Every delegated result is assessed independently on a 0 to 5 rubric. Five eligible runs decide whether the next task of that kind goes to a stronger rung, a cheaper one, or the same one.</p>
+        <h2 id="h-routing">Routing that learns from your results</h2>
+        <p class="lead">Each delegated result is reviewed independently and scored from 0 to 5. Once a kind of task has five eligible runs, the newest five decide its next rung: up, down or the same. Try the rule in the&nbsp;simulator.</p>
       </div>
       <div class="routing">
         <div class="frame" id="sim">
@@ -165,7 +166,7 @@
           <div class="sim">
             <div class="sim-ladder">
               <p class="label"><span>Stronger at the top</span></p>
-              <ol class="ladder" id="sim-ladder" aria-label="Executor rungs, cheapest first"></ol>
+              <ol class="ladder" id="sim-ladder" aria-label="Executor rungs, lowest first"></ol>
             </div>
             <div class="sim-panel">
               <div>
@@ -179,7 +180,7 @@
                 </div>
               </div>
               <div class="verdict">
-                <p id="sim-verdict" aria-live="polite">Record five scores to see the controller decide.</p>
+                <p id="sim-verdict" aria-live="polite">Score five runs to see the next rung.</p>
                 <button class="text-btn" id="sim-reset" type="button">Reset ladder</button>
               </div>
             </div>
@@ -191,19 +192,20 @@
             <li><b>Five straight 5s</b><span>Move down one rung, never below the floor.</span></li>
             <li><b>Anything else</b><span>Stay on the same rung.</span></li>
           </ul>
-          <p class="note">Tasks are classified low, medium or high. Each class starts on its own rung, and that rung is also its floor. Scores live in a plain CSV ledger you can read and diff: <code>model-perf/&lt;user&gt;-model-perf.csv</code></p>
+          <p class="note">Each task is classed low, medium or high. The class sets its starting rung, which is also its floor. Cost, speed and a helper’s own confidence never count as a score. Scores live in a plain CSV ledger you can read and diff:<br><code>model-perf/&lt;user&gt;-model-perf.csv</code></p>
+          <p class="note"><a class="link" href="{{asset}}help/how-routing-works/">How routing works</a></p>
         </aside>
       </div>
       <div class="sub">
         <div>
           <h3>Advisor ladder</h3>
-          <p class="measure">An Advisor is consulted before any plan or design is finalized. The Orchestrator checks the advice and owns the decision. The Advisor ladder follows the same five-run rule. Fable 5.2 costs about twice Opus 5.5 per token. High-context Claude consultations now start at Fable Medium.</p>
+          <p class="measure">Before any plan or design is finalized, the Orchestrator consults an Advisor on a separate ladder, then checks the advice itself and owns the decision. The Advisor ladder follows the same five-run rule. Fable 5.2 costs about twice Opus 5.5 per token, so high-context Claude consultations start at Fable Medium.</p>
           <dl class="chain"><dt>Claude Code</dt><dd>Opus Medium</dd><dd>Fable Medium</dd><dd>Opus XHigh</dd><dd>Fable High</dd></dl>
           <dl class="chain"><dt>Codex</dt><dd>Sol XHigh</dd><dd>Sol Max</dd><dd>Astra Max</dd></dl>
         </div>
         <div>
           <h3>Review Ladder</h3>
-          <p>Also bundled: a staged, independent review-and-repair sweep that takes a bounded scope through every rung of the Executor ladder. <code>/optimax:review-ladder</code></p>
+          <p>Also bundled: a staged, independent review-and-repair sweep that takes a scope you define through every rung of the Executor ladder. Run <code>/optimax:review-ladder</code> in Claude Code or <code>$review-ladder</code> in Codex.</p>
           <h3>Design Ladder</h3>
           <p>Visual design work, such as UI, web pages, slides and images, has its own tier and five-run track. Claude starts at Opus Medium and Codex at Sol High.</p>
         </div>
@@ -215,7 +217,7 @@
     <div class="wrap">
       <div class="sec-head">
         <h2 id="h-stack">Three tools, one owner per job</h2>
-        <p class="lead">The context and memory managers are a three-tool context stack: Graphify, agentmemory and LeanCTX, all OSI open source. The bundled Context Stack skill installs, wires, verifies and repairs it on both hosts.</p>
+        <p class="lead">The three-tool context stack is Graphify, agentmemory and LeanCTX. All three are OSI open source, and no job has two owners. One bundled skill installs, wires, verifies and repairs it on both&nbsp;hosts.</p>
       </div>
       <div class="split">
         <div class="a">
@@ -223,20 +225,21 @@
             <caption>Which tool owns which job</caption>
             <thead><tr><th scope="col">Owner</th><th scope="col">Job</th><th scope="col">Manager</th></tr></thead>
             <tbody>
-              <tr><td>Graphify</td><td>Graph and repo structure, orient first</td><td><span class="tag">Memory</span></td></tr>
-              <tr><td>agentmemory</td><td>Memory across sessions</td><td><span class="tag">Memory</span></td></tr>
+              <tr><td>Graphify</td><td>Graph and repo structure, to orient in before reading files</td><td><span class="tag">Memory</span></td></tr>
+              <tr><td>agentmemory</td><td>Memory across sessions: decisions, conventions and fixes</td><td><span class="tag">Memory</span></td></tr>
               <tr><td>LeanCTX</td><td>Reads and AST views, sandboxed execution where only stdout enters context, search and web fetch</td><td><span class="tag tag--ctx">Context</span></td></tr>
             </tbody>
           </table>
           <p class="cmds"><span>Claude Code<code>/optimax:context-stack</code></span><span>Codex<code>$context-stack</code></span></p>
-          <p class="note">Commands run in the plain host shell with no compressor.</p>
-          <p class="note" data-stack-note="retired">RTK and Context Mode were retired in 0.7.0. Independent studies show shell-output compression saves nothing on the bill (pooled +2.7% cost across eight studies with usable intervals), and Context Mode is source-available (ELv2), not OSI open source.</p>
+          <p class="note">Shell commands run in the plain host shell with no compressor.</p>
+          <p class="note" data-stack-note="retired">RTK and Context Mode were retired in 0.7.0. An evidence review found that shell-output compression gives no net saving on the bill (pooled +2.7% cost across eight studies with usable intervals), and Context Mode is source-available (ELv2), not OSI open source.</p>
+          <p class="note">Why these three and nothing more? A comparison of 120 candidates found no other tool with enough measured value to earn a place. The three stay because each covers a job Optimax needs, not because any tool was shown to cut the bill. <a class="link" href="{{asset}}docs/research/three-tool-stack/">Read the research report</a>.</p>
         </div>
         <div class="b facts">
-          <div><h3>Nothing changes without a yes</h3><p><code>stack.py plan</code> shows every file diff and command before anything runs. Consent is recorded per user and never read from a repository.</p></div>
+          <div><h3>Nothing changes without your yes</h3><p><code>stack.py plan</code> shows every file diff and command before anything runs. Consent is recorded per user and never read from a&nbsp;repository.</p></div>
           <div><h3>Verification that can fail</h3><p><code>stack.py verify</code> exits nonzero on any failed check, so it works in scripts as well as by eye.</p></div>
           <div><h3>Shared with Silver Bullet</h3><p>Both read and write one vendor-neutral stack manifest, which still lists the two retired tools so both products keep working. When Silver Bullet is installed it owns the wiring, and Optimax only verifies.</p></div>
-          <div data-stack-note="migrate"><h3>Upgrading from 0.6.x</h3><p>Run <code>stack.py retire --tools rtk,context_mode</code>, then <code>wire</code> and <code>verify</code>. The full steps are in <a class="link" href="https://github.com/alo-exp/optimax/blob/main/INSTALL.md#context-and-memory-the-three-tool-stack">INSTALL.md</a>.</p></div>
+          <div data-stack-note="migrate"><h3>Upgrading from 0.6.x</h3><p>Run <code>stack.py retire --tools rtk,context_mode</code>, then <code>wire</code> and <code>verify</code>. The full steps are in the <a class="link" href="{{asset}}help/upgrading-from-0-6/">upgrade guide</a> and <a class="link" href="https://github.com/alo-exp/optimax/blob/main/INSTALL.md#context-and-memory-the-three-tool-stack">INSTALL.md</a>.</p></div>
         </div>
       </div>
     </div>
@@ -246,7 +249,7 @@
     <div class="wrap">
       <div class="sec-head">
         <h2 id="h-sync">Team scores that survive a fresh container</h2>
-        <p class="lead">Added in 0.6.0. Cloud sessions start from a clean checkout, and parallel threads each learn something. A repository can opt in to syncing the score ledger through git so none of it is lost.</p>
+        <p class="lead">Cloud sessions start from a clean checkout, and parallel threads each learn something. Commit one file and the score ledger syncs through git, so the next container and your teammates start from what was already&nbsp;learned.</p>
       </div>
       <div class="split sync">
         <div class="a">
@@ -259,11 +262,12 @@
             <li><b>Reconcile</b><span>Main wins, then this session’s rows are replayed on top.</span></li>
             <li><b>Carry on</b><span>The next container, or a parallel thread, starts from what every session has learned.</span></li>
           </ol>
+          <p class="note">A synced ledger puts user IDs, session IDs, model IDs and scores in git history, for everyone who runs Optimax in the repository. Agree on it with contributors first. <a class="link" href="{{asset}}help/team-sync/">Team sync guide</a>.</p>
         </div>
         <ul class="b checks">
-          <li><span>Commit the file to turn syncing on for the project</span></li>
           <li><span>Enabled per project, never per person</span></li>
           <li><span><code>OPTIMAX_SYNC=0</code> is a personal opt-out</span></li>
+          <li><span>Never turns Optimax on by itself</span></li>
           <li><span>Never force-pushes</span></li>
           <li><span>Never bypasses hooks</span></li>
           <li><span>Never syncs on the default branch</span></li>
@@ -275,8 +279,8 @@
   <section id="install" class="install" aria-labelledby="h-install">
     <div class="wrap">
       <div class="sec-head">
-        <h2 id="h-install">Install Optimax, then switch it on</h2>
-        <p class="lead">Installing enables nothing. Optimax applies only after you turn it on, for a session or as a standing default.</p>
+        <h2 id="h-install">Install and switch on in three commands</h2>
+        <p class="lead">Two commands install the plugin. A third turns it on for this session. Nothing changes until you run&nbsp;it.</p>
       </div>
       <div class="split">
         <div class="a">
@@ -302,7 +306,8 @@
               </ol>
             </div>
           </div>
-          <p class="note">Full instructions, including cloud sessions, are in <a class="link" href="https://github.com/alo-exp/optimax/blob/main/INSTALL.md">INSTALL.md</a>.</p>
+          <p class="note">First session? The <a class="link" href="{{asset}}help/quick-start/">quick start</a> shows what you will see, and <a class="link" href="{{asset}}help/">Help</a> covers troubleshooting. Cloud sessions and Claude Projects are in <a class="link" href="https://github.com/alo-exp/optimax/blob/main/INSTALL.md">INSTALL.md</a>.</p>
+          <p class="note">Optimax is an early release, so expect changes between versions. It instructs your host and cannot force it to comply. Read <a class="link" href="{{asset}}help/limits/">what Optimax cannot do</a>.</p>
         </div>
         <div class="b">
           <h3 class="controls-title">Standing defaults and controls</h3>
@@ -323,10 +328,10 @@
 <footer class="site-footer">
   <div class="wrap">
     <div class="close">
-      <p class="big">Optimax is MIT licensed and built in the open by Ālo Labs.</p>
+      <p class="big">MIT licensed and built in the open. Install it, read the source, make it better.</p>
       <div class="actions">
-        <a class="btn" href="https://github.com/alo-exp/optimax">Read the source</a>
-        <a class="btn btn--ghost" href="https://github.com/alo-exp/optimax/releases">See releases</a>
+        <a class="btn" href="#install">Install Optimax</a>
+        <a class="btn btn--ghost" href="{{asset}}docs/contributing/">How to contribute</a>
       </div>
     </div>
 {{foot}}

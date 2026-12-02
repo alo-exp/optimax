@@ -371,6 +371,30 @@ for (const target of TARGETS) {
       assert.match(install, /^## Context and memory: the three-tool stack$/m, 'INSTALL.md no longer has the heading the site links to');
     });
 
+    test('the homepage copy links to Docs, Help and the limits page', () => {
+      // Beyond the header and footer navigation: the page's own copy sends readers on.
+      const main = index.match(/<main\b[\s\S]*?<\/main>/)?.[0] ?? '';
+      const links = tags(main).filter((t) => t.tag === 'a').map((t) => t.attrs.href);
+      for (const href of ['docs/', 'help/', 'help/limits/']) assert.ok(links.includes(href), `the homepage copy has no link to ${href}`);
+      // The honest line sits where a reader decides to install, and says where it leads.
+      const install = index.match(/<section id="install"[\s\S]*?<\/section>/)?.[0] ?? '';
+      const limits = [...install.matchAll(/<a\b[^>]*\shref="help\/limits\/"[^>]*>([\s\S]*?)<\/a>/g)].map((m) => textOf(m[1]).trim());
+      assert.deepEqual(limits, ['what Optimax cannot do'], 'the install section does not link to the limits page by name');
+      // The stack section cites the research behind the choice of tools.
+      const stack = index.match(/<section id="stack"[\s\S]*?<\/section>/)?.[0] ?? '';
+      assert.ok(tags(stack).some((t) => t.tag === 'a' && t.attrs.href === 'docs/research/three-tool-stack/'), 'the stack section does not link to the research report');
+    });
+
+    test('the homepage description fits a search result and is the same on its social cards', () => {
+      const description = meta(index, 'description') ?? '';
+      assert.ok(description.length >= 70 && description.length <= 160, `description is ${description.length} characters`);
+      assert.match(description, /Claude Code and Codex/);
+      assert.equal(meta(index, 'og:description'), description);
+      assert.equal(meta(index, 'twitter:description'), description);
+      // No savings or popularity claim: the sources say Optimax does not promise to save money.
+      assert.doesNotMatch(textOf(index), /\d\s?% (cheaper|faster|less|fewer|saving)|guarantee|cheapest|saves you|trusted by|\bstars\b/i);
+    });
+
     test('has one main landmark, one h1 and a skip link', () => {
       for (const { file, html } of pages.filter((p) => p.file !== '404.html')) {
         const all = tags(html);
@@ -412,6 +436,26 @@ describe('SITE_URL handling', () => {
       );
     }
     assert.ok(!existsSync(path.join(siteDir, 'test-results', 'rejected', 'index.html')), 'wrote output for a rejected URL');
+  });
+});
+
+describe('routing simulator copy', () => {
+  test('the prompt in the page is the one the script shows after a reset', async () => {
+    const html = await readFile(path.join(siteDir, 'src/index.html'), 'utf8');
+    const script = await readFile(path.join(siteDir, 'src/app.js'), 'utf8');
+    const shown = textOf(html.match(/<p id="sim-verdict"[^>]*>([\s\S]*?)<\/p>/)?.[1] ?? '').trim();
+    const start = script.match(/const START = '([^']+)';/)?.[1];
+    assert.ok(start, 'app.js no longer defines the START prompt');
+    assert.equal(shown, start, 'the simulator prompt differs with and without JavaScript');
+  });
+
+  test('every verdict names the next task and avoids a cost claim', async () => {
+    const script = await readFile(path.join(siteDir, 'src/app.js'), 'utf8');
+    const rule = script.slice(script.indexOf("getElementById('sim-scores')"), script.indexOf('sim.addEventListener'));
+    const verdicts = [...rule.matchAll(/say\(([^\n]*)\);/g)].map((m) => m[1]).filter((call) => !call.startsWith("''"));
+    assert.equal(verdicts.length, 5, 'expected one verdict for each outcome of the five-run rule');
+    for (const call of verdicts) assert.match(call, /next task/, `verdict does not say what happens to the next task: ${call}`);
+    assert.doesNotMatch(rule, /cheap|cost|sav(e|ing)/i);
   });
 });
 

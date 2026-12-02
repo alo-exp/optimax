@@ -87,7 +87,7 @@
     codex: ['Terra Low', 'Terra Medium', 'Terra High', 'Sol Medium', 'Sol High', 'Sol XHigh', 'Sol Max'],
   };
   const FLOORS = { claude: { low: 0, medium: 2, high: 3 }, codex: { low: 0, medium: 1, high: 2 } };
-  const START = 'Record five scores to see the controller decide.';
+  const START = 'Score five runs to see the next rung.';
   const ladder = document.getElementById('sim-ladder');
   const slots = [...document.querySelectorAll('#sim-slots span')];
   const verdict = document.getElementById('sim-verdict');
@@ -148,7 +148,7 @@
     const rungs = LADDERS[state.host];
     if (left > 0) {
       draw();
-      say('', `Record ${left} more ${left === 1 ? 'score' : 'scores'} to see the controller decide.`);
+      say('', `${left} more ${left === 1 ? 'score' : 'scores'} to go.`);
       return;
     }
     const sum = state.runs.reduce((a, b) => a + b, 0);
@@ -156,19 +156,19 @@
     if (state.runs.every((value) => value === 5)) {
       if (state.rung > floor()) {
         state.rung -= 1;
-        say('Five straight 5s.', 'The next task of this class ', element('span', `moves down to ${rungs[state.rung]}`, 'down'), '.');
+        say('Five straight 5s.', 'A lower rung may do this just as well, so the next task of this class ', element('span', `moves down to ${rungs[state.rung]}`, 'down'), '.');
       } else {
-        say('Five straight 5s.', `${rungs[state.rung]} is the floor for this class, so it stays there.`);
+        say('Five straight 5s.', `${rungs[state.rung]} is the floor for this class, so the next task stays on it.`);
       }
     } else if (sum / 5 <= 4.5) {
       if (state.rung < rungs.length - 1) {
         state.rung += 1;
-        say(average, 'At 4.5 or less, the next task ', element('span', `moves up to ${rungs[state.rung]}`, 'up'), '.');
+        say(average, 'At 4.5 or less this rung is not holding up, so the next task ', element('span', `moves up to ${rungs[state.rung]}`, 'up'), '.');
       } else {
-        say(average, `${rungs[state.rung]} is the top rung, so it stays there.`);
+        say(average, `${rungs[state.rung]} is the top rung, so the next task stays on it. Improve the task breakdown, inputs or verification.`);
       }
     } else {
-      say(average, `Above 4.5 without five straight 5s, so it stays on ${rungs[state.rung]}.`);
+      say(average, `Above 4.5 but not five straight 5s, so the next task stays on ${rungs[state.rung]}.`);
     }
     draw();
   });
