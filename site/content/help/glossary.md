@@ -88,7 +88,7 @@ keywords: [glossary, terms, definitions, orchestrator, executor, advisor, rung, 
 | `stack.py` | The command line tool of the context stack skill: `status`, `plan`, `install`, `update`, `wire`, `verify`, `doctor`, `repair`, `retire` |
 | Consent | Your recorded yes for a tool or opt-in, stored per user and never read from a repository |
 | Opt-in | A separate yes for extra work, such as `repair_tool_config` or `telemetry_off` |
-| Manifest | The shared `five-tool-stack/v1` record of tools, also used by Silver Bullet |
+| Manifest | The stack's record of its tools and their versions |
 | Retire | Unwire a tool without uninstalling it. RTK and Context Mode are retired in 0.7.0 |
 
 ## Review Ladder
