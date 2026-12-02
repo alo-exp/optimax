@@ -25,8 +25,9 @@
   src: url("fonts/geist-mono-latin-wght-normal.woff2") format("woff2");
   unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
 
-/* 2. House tokens. Light is the default; dark follows the system or data-theme="dark". */
+/* 2. House tokens. Light is the default, whatever the system prefers; dark applies only under data-theme="dark". */
 :root{
+  color-scheme:light;
   /* neutrals: warm paper */
   --bg:#f6f5f1; --bg-2:#efeee9; --surface:#ffffff; --surface-2:#f2f1ec;
   --ink:#16171a; --muted:#585c64;
@@ -48,17 +49,9 @@
   --r-1:6px; --r-2:10px;
   --ease:cubic-bezier(.2,.7,.2,1);
 }
-@media (prefers-color-scheme: dark){
-  :root:not([data-theme="light"]){
-    /* neutrals: near-black */
-    --bg:#0b0c0e; --bg-2:#101114; --surface:#15171b; --surface-2:#1c1f24;
-    --ink:#f1f1ee; --muted:#a2a6ad;
-    --line:rgba(241,241,238,.15); --line-2:rgba(241,241,238,.08);
-    --btn-bg:#f1f1ee; --btn-ink:#0b0c0e;
-    --shadow:0 1px 0 rgba(255,255,255,.03) inset, 0 32px 64px -40px rgba(0,0,0,.9);
-  }
-}
 :root[data-theme="dark"]{
+  color-scheme:dark;
+  /* neutrals: near-black */
   --bg:#0b0c0e; --bg-2:#101114; --surface:#15171b; --surface-2:#1c1f24;
   --ink:#f1f1ee; --muted:#a2a6ad;
   --line:rgba(241,241,238,.15); --line-2:rgba(241,241,238,.08);
@@ -76,11 +69,6 @@
    Each pair must keep 4.5:1; site/tests/build.test.js checks it. ===== */
 :root{
   --accent-fill:#D2400C; --on-accent:#FFFFFF; --accent:#AE3306; --accent-soft:rgba(210,64,12,.11);
-}
-@media (prefers-color-scheme: dark){
-  :root:not([data-theme="light"]){
-    --accent-fill:#FF6B35; --on-accent:#160703; --accent:#FF8A5C; --accent-soft:rgba(255,107,53,.13);
-  }
 }
 :root[data-theme="dark"]{
   --accent-fill:#FF6B35; --on-accent:#160703; --accent:#FF8A5C; --accent-soft:rgba(255,107,53,.13);
@@ -164,10 +152,6 @@ h3{font-size:var(--t-h3); font-weight:500; line-height:1.25; letter-spacing:-.01
 .icon-btn .i-sun{display:none}
 :root[data-theme="dark"] .icon-btn .i-sun{display:block}
 :root[data-theme="dark"] .icon-btn .i-moon{display:none}
-@media (prefers-color-scheme: dark){
-  :root:not([data-theme="light"]) .icon-btn .i-sun{display:block}
-  :root:not([data-theme="light"]) .icon-btn .i-moon{display:none}
-}
 .menu-btn{display:none}
 @media (max-width:1180px){
   .nav-tools{margin-left:auto}

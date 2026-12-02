@@ -4,10 +4,10 @@ The Optimax site is the first use of the Ālo Labs open source design system. `s
 
 ## What a new project changes
 
-1. **The four project tokens**, in the block between `/* ===== PROJECT TOKENS` and `/* ===== END PROJECT TOKENS ===== */`. Set each for light, and set the dark values twice with the same values: once under `@media (prefers-color-scheme: dark)` on `:root:not([data-theme="light"])`, once on `:root[data-theme="dark"]`.
+1. **The four project tokens**, in the block between `/* ===== PROJECT TOKENS` and `/* ===== END PROJECT TOKENS ===== */`. Set each for light on `:root`, and the dark values once on `:root[data-theme="dark"]`.
 2. **The product name**, which lives in the markup: the last `<span>` of `.brand`, the page title and the copy.
 3. **The diagram** inside `.hero-visual`, and its rules in section 6 of the stylesheet, marked "Project diagram ... to here".
-4. **The hex values that live outside the stylesheet**: the accent in `src/favicon.svg`, and nothing else. The `theme-color` metas use the house `--bg` values and stay as they are.
+4. **The hex values that live outside the stylesheet**: the accent in `src/favicon.svg`, and nothing else. The `theme-color` meta uses the house light `--bg` value and stays as it is.
 
 Everything else is the house. Do not add a second accent, and do not hard-code an accent colour outside the block; `tests/build.test.js` fails if you do.
 
@@ -43,7 +43,7 @@ Text is never dimmed with `opacity`; use `--muted`, which keeps 4.5:1 on every s
 
 ### Theme
 
-Light is the default. Dark applies when the system prefers it, or when `<html data-theme="dark">` is set; `data-theme="light"` overrides a dark system. `src/theme-init.js` sets the attribute before first paint from the stored choice (`localStorage` key `optimax-theme`; a new project renames the key) or from the system, and `#theme-toggle` switches and stores it.
+Light is the default for every visitor, whatever their system prefers, and it is what the page shows without JavaScript. Dark applies only when `<html data-theme="dark">` is set, which happens when the visitor picks it with `#theme-toggle`. `src/theme-init.js` sets the attribute before first paint from the stored choice (`localStorage` key `optimax-theme`; a new project renames the key) and falls back to `light`; the toggle switches and stores it. Nothing in the stylesheet reads `prefers-color-scheme`, and `color-scheme` is set per theme so scrollbars and form controls match the page. The favicon is the one exception: it follows the system, because it sits on the browser's own tab strip.
 
 ### Type
 

@@ -23,6 +23,8 @@ function watch(page, { allow404 = false } = {}) {
   return problems;
 }
 
+const LIGHT_BG = 'rgb(246, 245, 241)';
+const DARK_BG = 'rgb(11, 12, 14)';
 const overflow = (page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
 
 for (const target of targets) {
@@ -208,21 +210,47 @@ for (const target of targets) {
       expect(problems).toEqual([]);
     });
 
-    test('theme toggle switches, persists and follows the system by default', async ({ page }) => {
+    test('light is the default under a dark system; the toggle switches to dark and persists', async ({ page }) => {
       await page.emulateMedia({ colorScheme: 'dark' });
       await page.goto(target.url);
       const html = page.locator('html');
       const background = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+      expect(await page.evaluate(() => localStorage.getItem('optimax-theme'))).toBeNull();
+      await expect(html).toHaveAttribute('data-theme', 'light');
+      expect(await background()).toBe(LIGHT_BG);
+      // Browser-drawn parts (scrollbars, form controls) follow the page theme, not the system.
+      const scheme = () => page.evaluate(() => getComputedStyle(document.documentElement).colorScheme);
+      expect(await scheme()).toBe('light');
+      await expect(page.locator('#theme-toggle .i-moon')).toBeVisible();
+      await expect(page.locator('#theme-toggle .i-sun')).toBeHidden();
+      await page.locator('#theme-toggle').click();
       await expect(html).toHaveAttribute('data-theme', 'dark');
-      const dark = await background();
+      await expect.poll(background).toBe(DARK_BG);
+      expect(await scheme()).toBe('dark');
+      await expect(page.locator('#theme-toggle .i-sun')).toBeVisible();
+      await page.reload();
+      await expect(html).toHaveAttribute('data-theme', 'dark');
+      expect(await background()).toBe(DARK_BG);
       await page.locator('#theme-toggle').click();
       await expect(html).toHaveAttribute('data-theme', 'light');
-      await expect.poll(background).not.toBe(dark);
+      await expect.poll(background).toBe(LIGHT_BG);
       await page.reload();
       await expect(html).toHaveAttribute('data-theme', 'light');
-      await page.locator('#theme-toggle').click();
-      await expect(html).toHaveAttribute('data-theme', 'dark');
-      await expect.poll(background).toBe(dark);
+    });
+
+    test('without JavaScript the page is light under a dark system', async ({ browser }) => {
+      const context = await browser.newContext({ javaScriptEnabled: false, colorScheme: 'dark' });
+      const page = await context.newPage();
+      try {
+        for (const url of [target.url, new URL('no/such/page', target.url).href]) {
+          await page.goto(url);
+          await expect(page.locator('body')).toHaveCSS('background-color', LIGHT_BG);
+          await expect(page.locator('body')).toHaveCSS('color', 'rgb(22, 23, 26)');
+          await expect(page.locator('html')).toHaveCSS('color-scheme', 'light');
+        }
+      } finally {
+        await context.close();
+      }
     });
 
     test('install commands copy to the clipboard', async ({ page, context }) => {
