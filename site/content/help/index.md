@@ -31,6 +31,7 @@ If you used Optimax 0.5 or 0.6, go straight to [upgrading from 0.6](upgrading-fr
 | Keep learning across cloud threads and teammates | [Team sync](team-sync.md) |
 | Use it in cloud sessions or Claude Projects | [Cloud sessions and Claude Projects](cloud-and-projects.md) |
 | Know where my scores and settings are stored | [Your data](your-data.md) |
+| Know what Optimax cannot do, and what has been tested | [What Optimax cannot do](limits.md) |
 | Install and check Graphify, agentmemory and LeanCTX | [Context stack](context-stack.md) |
 | Remove RTK and Context Mode after upgrading | [Upgrading from 0.6](upgrading-from-0-6.md) |
 | Use it alongside Silver Bullet | [Silver Bullet](silver-bullet.md) |
@@ -39,4 +40,4 @@ If you used Optimax 0.5 or 0.6, go straight to [upgrading from 0.6](upgrading-fr
 
 ## What to expect honestly
 
-Optimax is instructions plus a deterministic controller. It cannot force a host to follow its instructions, guarantee that a model is available to your account, verify what a hidden native worker did, or change the model you chose. Where a host cannot select the model or effort for a helper, Optimax says so instead of pretending. Testing is dated and narrow, and the [what is Optimax](what-is-optimax.md#what-has-been-tested) page lists what has and has not been exercised on real hosts.
+Optimax is instructions plus a deterministic controller. It cannot force a host to follow its instructions, guarantee that a model is available to your account, verify what a hidden native worker did, or change the model you chose. Where a host cannot select the model or effort for a helper, Optimax says so instead of pretending. Version 0.7.0 is a prerelease, published for early use, so expect changes between versions. Testing is dated and narrow. [What Optimax cannot do](limits.md) explains each limit, what it means for you and what to do about it, and lists what has and has not been exercised on real hosts.
