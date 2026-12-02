@@ -61,11 +61,14 @@ _KILL_VALUES = ("0", "false", "no", "off")
 _PREF_LIMIT = 16384
 _STDIN_LIMIT = 65536
 
-# Five-tool context stack (Optimax context-stack skill). The hook only reads two small files to decide
-# whether to add one routing-reminder line; it never imports the skill's scripts, spawns, or touches the network.
+# Context stack (Optimax context-stack skill). The shared manifest is still the five-tool-stack/v1 contract with all
+# five entries (Silver Bullet shares it), but Optimax activates three tools: Graphify, agentmemory and LeanCTX.
+# The hook only reads a few small files to decide whether to add one routing-reminder line; it never imports the
+# skill's scripts, spawns, or touches the network.
 _STACK_SCHEMA = "five-tool-stack/v1"
 _STACK_MANIFEST_LIMIT = 262144
 _STACK_CONSENT_LIMIT = 131072
+_STACK_SETTINGS_LIMIT = 262144
 _STACK_TOOLS = {"graphify": ("graphify-mcp", "stdio"), "agentmemory": ("agentmemory", "stdio"),
                 "context_mode": ("context-mode", "stdio"), "leanctx": ("lean-ctx", "stdio"),
                 "rtk": ("rtk", "shell-rewrite")}
@@ -73,10 +76,11 @@ _STACK_ALIASES = {"agentmemory": ("cli",), "context_mode": ("cli.bundle",)}
 _STACK_SUFFIXES = (".exe", ".cmd", ".ps1", ".bat", ".mjs")
 _STACK_HOST_PARTS = (".claude", ".codex", ".pi")
 _STACK_HOSTS = ("claude", "codex", "opencode", "pi")
+_STACK_ACTIVE = ("graphify", "agentmemory", "leanctx")  # wire consent for a retired tool (rtk, context_mode) is ignored
 _STACK_LINE = (
     "Optimax context stack is wired here; route by job: orient with Graphify first (graph), agentmemory for "
-    "memory, RTK for shell, Context Mode for sandbox/grep/slice/web (ctx_fetch_and_index, never curl or wget a "
-    "large page), LeanCTX for reads, AST, pathjail, injection guard and wire. A compressed view is never source "
+    "memory, LeanCTX for reads, AST, sandbox execution, search and web fetch (ctx_url_read, never curl or wget a "
+    "large page), and the plain host shell for shell commands (no compressor). A compressed view is never source "
     "for an edit: re-read the exact bytes first and never write compression markers. Details: the "
     "context-stack skill (`/optimax:context-stack`, Codex `$context-stack`).")
 
@@ -786,7 +790,7 @@ def _stack_wire_consented(env, base):
     status, data = _read_json(str(path), _STACK_CONSENT_LIMIT, owned=True)
     if status != "ok" or not isinstance(data, dict) or data.get("schema") != 1 or not isinstance(data.get("tools"), dict):
         return False
-    for tool in _STACK_TOOLS:
+    for tool in _STACK_ACTIVE:
         record = data["tools"].get(tool)
         wire = record.get("wire") if isinstance(record, dict) else None
         if isinstance(wire, dict) and wire.get("decision") == "granted":
@@ -794,11 +798,35 @@ def _stack_wire_consented(env, base):
     return False
 
 
+_SB_CODEX_TABLE = re.compile(r"^\s*\[plugins\.[\"']silver-bullet@[^\"'\]]*[\"']\s*\]\s*(?:#.*)?$", re.M)
+_SB_CODEX_DISABLED = re.compile(r"^\s*enabled\s*=\s*false\b", re.M)
+
+
+def _stack_silver_bullet(base):
+    """True when a `silver-bullet@` plugin is enabled in Claude's settings or Codex's config: Silver Bullet then owns
+    the stack wiring and its own reminders, so Optimax adds nothing. Bounded reads; any problem reads as not enabled."""
+    status, settings = _read_json(str(base / ".claude" / "settings.json"), _STACK_SETTINGS_LIMIT)
+    plugins = settings.get("enabledPlugins") if status == "ok" and isinstance(settings, dict) else None
+    if isinstance(plugins, dict) and any(str(k).startswith("silver-bullet@") and v is True for k, v in plugins.items()):
+        return True
+    status, payload = _read_small(str(base / ".codex" / "config.toml"), _STACK_SETTINGS_LIMIT)
+    if status != "ok":
+        return False
+    text = payload.decode("utf-8", "replace")
+    for match in _SB_CODEX_TABLE.finditer(text):
+        following = re.search(r"^\s*\[", text[match.end():], re.M)
+        body = text[match.end():match.end() + following.start()] if following else text[match.end():]
+        if not _SB_CODEX_DISABLED.search(body):
+            return True
+    return False
+
+
 def _stack_line(env, home):
-    """The routing reminder, only for a valid shared manifest plus recorded wire consent; else None."""
+    """The routing reminder, only for a valid shared manifest plus recorded wire consent for an active tool, and never
+    while a Silver Bullet plugin is enabled; else None."""
     try:
         base = _home(home)
-        if base is None:
+        if base is None or _stack_silver_bullet(base):
             return None
         status, payload = _read_json(str(_stack_manifest_path(env, base)), _STACK_MANIFEST_LIMIT)
         if status != "ok" or not _stack_manifest_ok(payload):

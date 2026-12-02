@@ -866,10 +866,19 @@ class StackReminderTests(Sandbox):
             with self.subTest(source=source):
                 text = self.line(source)
                 self.assertIsNotNone(text)
-                for needle in ("Graphify", "agentmemory", "RTK", "Context Mode", "LeanCTX",
-                               "re-read", "ctx_fetch_and_index", "context-stack"):
+                for needle in ("Graphify", "agentmemory", "LeanCTX", "plain host shell", "no compressor",
+                               "re-read", "ctx_url_read", "context-stack"):
                     self.assertIn(needle, text)
+                for retired in ("RTK", "Context Mode", "ctx_fetch_and_index", "ctx_batch_execute"):
+                    self.assertNotIn(retired, text)
                 self.assertLess(len(text), 2000)
+
+    def test_reminder_routes_each_job_to_one_active_tool(self):
+        self.put_manifest()
+        self.put_consent()
+        text = self.line()
+        for phrase in ("graph", "memory", "reads", "AST", "sandbox", "search", "web fetch"):
+            self.assertIn(phrase, text)
 
     def test_reminder_without_a_project_directory(self):
         self.put_manifest()
@@ -894,10 +903,62 @@ class StackReminderTests(Sandbox):
                 self.put_consent(tools)
                 self.assertIsNone(self.line())
 
-    def test_any_single_tool_with_wire_consent_is_enough(self):
+    def test_any_single_active_tool_with_wire_consent_is_enough(self):
         self.put_manifest()
-        self.put_consent({"rtk": {"wire": "granted"}})
+        for tool in ("graphify", "agentmemory", "leanctx"):
+            with self.subTest(tool=tool):
+                self.put_consent({tool: {"wire": "granted"}})
+                self.assertIsNotNone(self.line())
+
+    def test_wire_consent_for_a_retired_tool_alone_is_not_enough(self):
+        self.put_manifest()
+        for tool in ("rtk", "context_mode"):
+            with self.subTest(tool=tool):
+                self.put_consent({tool: {"wire": "granted", "install": "granted"}})
+                self.assertIsNone(self.line())
+        self.put_consent({"rtk": {"wire": "granted"}, "leanctx": {"wire": "granted"}})
         self.assertIsNotNone(self.line())
+
+    def test_the_manifest_keeps_five_entries_so_a_v0_6_1_manifest_still_validates(self):
+        payload = self.put_manifest()
+        self.assertEqual(list(payload["tools"]), ["graphify", "agentmemory", "context_mode", "leanctx", "rtk"])
+        self.put_consent()
+        self.assertIsNotNone(self.line())
+
+    def test_nothing_when_a_silver_bullet_plugin_is_enabled(self):
+        self.put_manifest()
+        self.put_consent()
+        settings = self.home / ".claude" / "settings.json"
+        self.put(settings, {"enabledPlugins": {"silver-bullet@alo-labs": True}})
+        self.assertIsNone(self.line())
+        self.assertIsNone(self.line("resume"))
+        self.put(settings, {"enabledPlugins": {"silver-bullet@alo-labs": False, "other@x": True}})
+        self.assertIsNotNone(self.line())
+        self.put(settings, {"enabledPlugins": {"not-silver-bullet@x": True}})
+        self.assertIsNotNone(self.line())
+        self.put(settings, "{ not json")
+        self.assertIsNotNone(self.line())
+
+    def test_nothing_when_a_silver_bullet_plugin_is_enabled_in_codex(self):
+        self.put_manifest()
+        self.put_consent()
+        config = self.home / ".codex" / "config.toml"
+        self.put(config, '[plugins."silver-bullet@alo-labs"]\nenabled = true\n')
+        self.assertIsNone(self.line())
+        self.put(config, '[plugins."silver-bullet@alo-labs"]\nenabled = false\n')
+        self.assertIsNotNone(self.line())
+        self.put(config, '[plugins."other@x"]\nenabled = true\n')
+        self.assertIsNotNone(self.line())
+
+    def test_silver_bullet_only_silences_the_stack_line(self):
+        self.put_manifest()
+        self.put_consent()
+        self.put(self.project_file(), record("on", user="alice"))
+        self.put(self.home / ".claude" / "settings.json", {"enabledPlugins": {"silver-bullet@alo-labs": True}})
+        out = self.hook({"source": "startup", "session_id": "s1", "cwd": str(self.root)}, env=self.env)
+        text = out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("standing default is ON", text)
+        self.assertNotIn("context stack", text)
 
     def test_corrupt_foreign_or_wrong_schema_consent_is_ignored(self):
         self.put_manifest()
