@@ -398,8 +398,10 @@ for (const target of TARGETS) {
       const help = await read(dist, 'help/context-stack/index.html');
       assert.match(help, /<h[23][^>]*id="let-ctx_execute-run-python-and-javascript"/, 'Help has no section on the ctx_execute opt-in');
       assert.match(textOf(help), /leanctx_execute_languages/);
+      // The current version is the plugin manifest's, so this check survives later releases.
+      const current = JSON.parse(await readFile(path.join(repoDir, '.claude-plugin', 'plugin.json'), 'utf8')).version;
       for (const file of ['docs/index.html', 'help/install/index.html']) {
-        assert.ok((await page(file)).includes('0.7.3'), `${file} does not state the current version 0.7.3`);
+        assert.ok((await page(file)).includes(current), `${file} does not state the current version ${current}`);
       }
     });
 
