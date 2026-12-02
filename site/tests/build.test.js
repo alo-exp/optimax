@@ -285,10 +285,10 @@ for (const target of TARGETS) {
         return tags(nav).filter((t) => t.tag === 'a').map((t) => t.attrs.href);
       };
       const home = navLinks(index);
-      for (const href of ['#how', '#managers', '#routing', '#stack', '#sync', '#limits', 'docs/', 'help/']) assert.ok(home.includes(href), `homepage nav lacks ${href}`);
+      for (const href of ['#how', '#managers', '#routing', '#stack', '#sync', 'docs/', 'help/']) assert.ok(home.includes(href), `homepage nav lacks ${href}`);
       for (const page of pages.filter((p) => isContentPage(p.file))) {
         const links = navLinks(page.html);
-        for (const href of ['#how', '#managers', '#routing', '#stack', '#sync', '#limits', 'docs/', 'help/', '#install']) {
+        for (const href of ['#how', '#managers', '#routing', '#stack', '#sync', 'docs/', 'help/', '#install']) {
           assert.ok(links.includes(base + href), `${page.file} nav lacks ${base + href}`);
         }
         const section = page.file.split('/')[0];
@@ -297,6 +297,31 @@ for (const target of TARGETS) {
       }
       const lost = tags(notFound).filter((t) => t.tag === 'a').map((t) => t.attrs.href);
       for (const href of [base, `${base}docs/`, `${base}help/`]) assert.ok(lost.includes(href), `404.html lacks a link to ${href}`);
+    });
+
+    test('the limits live in Help, not on the homepage or in the header', async () => {
+      const base = new URL(target.root).pathname;
+      // No limits section on the homepage, and nothing anywhere still points at one.
+      assert.equal(tags(index).filter((t) => t.attrs.id === 'limits' || t.attrs.id === 'h-limits').length, 0, 'the homepage still has a limits section');
+      assert.doesNotMatch(textOf(index), /Four limits Optimax cannot get past/);
+      for (const { file, html } of pages) {
+        const hrefs = tags(html).filter((t) => t.tag === 'a').map((t) => t.attrs.href ?? '');
+        // A Docs or Help page may still link to its own "Limits" heading; only the homepage anchor is gone.
+        const gone = file === 'index.html' ? ['#limits', `${base}#limits`] : [`${base}#limits`];
+        assert.deepEqual(hrefs.filter((href) => gone.includes(href)), [], `${file} links to the removed homepage #limits section`);
+      }
+      // The Help page that replaces it: published, canonical, and reachable from the Help index.
+      assert.ok(files.includes('help/limits/index.html'), 'missing help/limits/index.html');
+      const limits = await read(dist, 'help/limits/index.html');
+      assert.equal(canonical(limits), `${target.root}help/limits/`);
+      const body = textOf(limits.match(/<main\b[\s\S]*?<\/main>/)?.[0] ?? '');
+      for (const phrase of [/cannot force a host to follow instructions/i, /cannot guarantee model availability/i, /cannot verify hidden native workers/i, /prerelease/i, /not covered by live testing/i]) {
+        assert.match(body, phrase, `help/limits/ lacks ${phrase}`);
+      }
+      const helpIndex = await read(dist, 'help/index.html');
+      const helpMain = helpIndex.match(/<main\b[\s\S]*?<\/main>/)?.[0] ?? '';
+      const helpLinks = tags(helpMain).filter((t) => t.tag === 'a').map((t) => t.attrs.href);
+      assert.ok(helpLinks.includes(`${base}help/limits/`), 'the Help index text does not link to the limits page');
     });
 
     test('describes the three-tool context stack and nothing of the retired five-tool one', async () => {

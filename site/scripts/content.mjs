@@ -1,6 +1,7 @@
 // Docs and Help content: reads the Markdown under a content folder, checks it against
 // site/content/CONTRACT.md and renders each page's article, headings and search record.
 // build.js wraps the result in the page layout. Build time only; nothing here ships.
+import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Marked } from 'marked';
@@ -10,7 +11,28 @@ export const SECTIONS = [
   { id: 'docs', label: 'Docs', summary: 'How Optimax is built and why: architecture, research and reference for contributors and technical readers.' },
   { id: 'help', label: 'Help', summary: 'How to install Optimax, use it day to day and fix what goes wrong.' },
 ];
-const EDIT_ROOT = 'https://github.com/alo-exp/optimax/blob/main/site/content/';
+const REPO_BLOB = 'https://github.com/alo-exp/optimax/blob/main/';
+const EDIT_ROOT = `${REPO_BLOB}site/content/`;
+// External doc sources: Markdown that lives elsewhere in the repository and is read where it is
+// at build time, so a revision is published by the next deployment. Nothing is copied into
+// site/content. These files carry no frontmatter and are not written to the content contract, so
+// everything the page needs is set here. `file` is relative to the repository root; `slug` is the
+// page's place in its section, and the name other pages link to it by (`<slug>.md`).
+const PLAN_NOTICE = 'Plan for the version after 0.7.0. Not yet shipped; details may change.';
+export const EXTERNAL_DOCS = [
+  {
+    file: 'docs/next/product-vision.md', section: 'docs', slug: 'vision', title: 'Product vision', group: 'Plans', order: 50,
+    summary: 'The product vision for the version after 0.7.0: a plan for learned routing that cannot be skipped quietly, parallel planning and measured savings, not a description of shipped behaviour.',
+    keywords: ['vision', 'roadmap', 'plan', 'next version', 'enforcement', 'routing', 'plan card', 'Agent Plugins', 'principles', 'decisions'],
+    notice: PLAN_NOTICE,
+  },
+  {
+    file: 'docs/next/architecture-and-design.md', section: 'docs', slug: 'architecture-and-design', title: 'Architecture and design (next version)', group: 'Plans', order: 51,
+    summary: 'The architecture and design for the version after 0.7.0: a plan for the components, data model, host integration and decisions behind it, not a description of shipped behaviour.',
+    keywords: ['architecture', 'design', 'decisions', 'plan', 'next version', 'enforcement', 'routing', 'plan card', 'Agent Plugins', 'ledger', 'hooks', 'data model'],
+    notice: PLAN_NOTICE,
+  },
+];
 const BODY_LIMIT = 1500;
 // Ids the page layout already uses. A heading that would repeat one gets a numbered id instead.
 const LAYOUT_IDS = ['content', 'site-nav', 'theme-toggle', 'menu-toggle', 'doc-side', 'doc-nav', 'doc-menu-toggle', 'doc-toc-title',
@@ -124,7 +146,8 @@ function arrange(pages) {
 
 // Reads and renders every page. `base` is the deployment path ("/" or "/optimax/"): links between
 // pages are written from it, so they work at any depth. Throws one error that lists every problem.
-export async function loadContent({ contentDir, base }) {
+// `externalRoot` is the repository root the external doc sources are read from; without it none are published.
+export async function loadContent({ contentDir, base, externalRoot = null, external = EXTERNAL_DOCS }) {
   const errors = [];
   const pages = [];
   const rejected = new Set(); // files that exist but failed their own checks: links to them are not reported again
@@ -144,6 +167,18 @@ export async function loadContent({ contentDir, base }) {
       pages.push({ section, source, url: `${section.id}/${dir ? `${dir}/` : ''}`, landing: dir === '', edit: EDIT_ROOT + source, ...parsed.meta, markdown: parsed.body });
     }
   }
+  for (const doc of externalRoot ? external : []) {
+    const section = SECTIONS.find((s) => s.id === doc.section);
+    let text;
+    try { text = await readFile(path.join(externalRoot, doc.file), 'utf8'); } catch {
+      errors.push(`${doc.file}: external doc source is missing (it is listed in EXTERNAL_DOCS in site/scripts/content.mjs)`);
+      continue;
+    }
+    // A frontmatter block, should one be added later, is not part of the page.
+    const markdown = text.replace(/^\uFEFF/, '').replace(/^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, '');
+    pages.push({ section, source: doc.file, alias: `${doc.section}/${doc.slug}.md`, external: true, url: `${doc.section}/${doc.slug}/`, landing: false, edit: REPO_BLOB + doc.file,
+      title: doc.title, summary: doc.summary, order: doc.order, keywords: doc.keywords, group: doc.group ?? '', notice: doc.notice ?? '', markdown });
+  }
   for (const page of pages) {
     const twin = pages.find((other) => other !== page && other.url === page.url);
     if (twin && twin.source > page.source) errors.push(`${page.source} and ${twin.source} would both be published at /${page.url}`);
@@ -154,6 +189,12 @@ export async function loadContent({ contentDir, base }) {
   let current = null;
   for (const page of pages) {
     page.tokens = marked.lexer(page.markdown);
+    if (page.external) {
+      // The mapping's title is the page's h1, so the document's own first h1 is dropped. A later h1 becomes a section.
+      const first = page.tokens.find((token) => token.type !== 'space');
+      if (first?.type === 'heading' && first.depth === 1) page.tokens.splice(page.tokens.indexOf(first), 1);
+      marked.walkTokens(page.tokens, (token) => { if (token.type === 'heading' && token.depth === 1) token.depth = 2; });
+    }
     page.headings = [];
     const slug = slugger();
     marked.walkTokens(page.tokens, (token) => {
@@ -162,13 +203,42 @@ export async function loadContent({ contentDir, base }) {
         if (token.depth === 1) errors.push(`${page.source}: "# ${text}" is an h1. The title is the page's h1; start sections at "##"`);
         token.id = slug(text);
         page.headings.push({ depth: token.depth, text, id: token.id });
-      } else if (token.type === 'image') {
+      } else if (token.type === 'image' && !page.external) {
         errors.push(`${page.source}: image "${token.href}" is not allowed; no images are published yet`);
       }
     });
     page.body = clip(prose(page.tokens), BODY_LIMIT);
   }
-  const bySource = new Map(pages.map((page) => [page.source, page]));
+  // Content pages by their path under the content folder. An external page is found there by its alias
+  // (docs/<slug>.md), so a content page links to it as to any other page; a real file of that name wins
+  // the lookup and the clash is reported above, because both would be published at one URL.
+  const bySource = new Map(pages.filter((page) => page.external).map((page) => [page.alias, page]));
+  for (const page of pages.filter((p) => !p.external)) bySource.set(page.source, page);
+  const byRepoFile = new Map(pages.filter((page) => page.external).map((page) => [page.source, page]));
+  const onSite = (page, found, href, anchor) => {
+    if (anchor !== undefined && !found.headings.some((h) => h.id === decodeURIComponent(anchor))) {
+      errors.push(`${page.source}: link "${href}": ${found.source} has no heading with the id "${decodeURIComponent(anchor)}"`);
+    }
+    return { href: `${base}${found.url}${anchor ? `#${anchor}` : ''}` };
+  };
+  // A relative link in an external page is relative to its place in the repository: to another
+  // external page it becomes that page's URL, to any other file the file's address on GitHub.
+  function resolveInRepo(page, href) {
+    const [file, anchor] = href.split('#');
+    const target = decodeURI(file);
+    const wanted = path.posix.normalize(target.startsWith('/') ? target.slice(1) : path.posix.join(path.posix.dirname(page.source), target));
+    if (wanted === '..' || wanted.startsWith('../')) {
+      errors.push(`${page.source}: link "${href}" points outside the repository`);
+      return { href: '#' };
+    }
+    const found = byRepoFile.get(wanted);
+    if (found) return onSite(page, found, href, anchor);
+    if (!existsSync(path.join(externalRoot, wanted))) {
+      errors.push(`${page.source}: link "${href}" points at no such file (${wanted} does not exist in the repository)`);
+      return { href: '#' };
+    }
+    return { href: `${REPO_BLOB}${encodeURI(wanted)}${anchor ? `#${anchor}` : ''}`, external: true };
+  }
 
   function resolve(href) {
     const page = current;
@@ -179,9 +249,10 @@ export async function loadContent({ contentDir, base }) {
     }
     if (/^https:\/\//i.test(href)) return { href, external: true };
     if (/^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith('//')) {
-      errors.push(`${page.source}: link "${href}" must be an https:// URL or a relative path to a .md page`);
+      errors.push(`${page.source}: link "${href}" must be an https:// URL or a relative path to ${page.external ? 'a file in the repository' : 'a .md page'}`);
       return { href: '#' };
     }
+    if (page.external) return resolveInRepo(page, href);
     const [file, anchor] = href.split('#');
     const wanted = path.posix.normalize(path.posix.join(path.posix.dirname(page.source), decodeURI(file)));
     const found = file.endsWith('.md') ? bySource.get(wanted) : null;
@@ -191,10 +262,7 @@ export async function loadContent({ contentDir, base }) {
         : `${page.source}: link "${href}" must be an https:// URL or a relative path to a .md page`);
       return { href: '#' };
     }
-    if (anchor !== undefined && !found.headings.some((h) => h.id === decodeURIComponent(anchor))) {
-      errors.push(`${page.source}: link "${href}": ${found.source} has no heading with the id "${decodeURIComponent(anchor)}"`);
-    }
-    return { href: `${base}${found.url}${anchor ? `#${anchor}` : ''}` };
+    return onSite(page, found, href, anchor);
   }
 
   marked.use({
@@ -211,7 +279,12 @@ export async function loadContent({ contentDir, base }) {
         const attrs = `href="${escapeHtml(target.href)}"${title ? ` title="${escapeHtml(title)}"` : ''}${target.external ? ' rel="noopener"' : ''}`;
         return `<a ${attrs}>${this.parser.parseInline(tokens)}</a>`;
       },
-      image({ text }) { return escapeHtml(text); },
+      // No image is published. In an external page the alternative text links to the file on GitHub.
+      image({ href, text }) {
+        if (!current.external) return escapeHtml(text);
+        const target = resolve(href);
+        return `<a href="${escapeHtml(target.href)}"${target.external ? ' rel="noopener"' : ''}>${escapeHtml(text || href)}</a>`;
+      },
       // Text between raw tags (for example inside a quoted <script>) reaches the renderer marked as
       // already escaped. It is not: escape it here, keeping any character reference the author wrote.
       text(token) {
@@ -235,6 +308,10 @@ export async function loadContent({ contentDir, base }) {
   for (const page of pages) {
     current = page;
     page.html = marked.parser(page.tokens);
+    // The house status note: what kind of page this is, and where its source lives.
+    if (page.notice) {
+      page.html = `<div class="doc-status" role="note"><span class="tag">Plan</span><p>${escapeHtml(page.notice)} <a href="${escapeHtml(page.edit)}" rel="noopener">View the source on GitHub</a></p></div>\n${page.html}`;
+    }
   }
   if (errors.length > 0) {
     throw new Error(`${errors.length} content ${errors.length === 1 ? 'problem' : 'problems'}:\n${errors.map((line) => `  - ${line}`).join('\n')}`);

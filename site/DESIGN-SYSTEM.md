@@ -82,7 +82,7 @@ Motion is short and happens once: the hero enters on load, and the diagram pulse
 | `.btn`, `.btn--ghost`, `.btn--sm` | The one button pair: solid ink, and outlined |
 | `.icon-btn`, `.text-btn`, `.copy` | 44px icon button, underlined text button, copy button (`data-copy` holds the text) |
 | `.link` | Inline link with an animated underline |
-| `.site-header`, `.brand`, `.ver`, `.site-nav`, `.nav-tools` | Fixed header. `.site-nav` is the inline links above 1280px and the full-screen menu below it, opened by `#menu-toggle`; from 1281px to 1400px the links sit closer and the GitHub icon is hidden. The markup is `src/partials/header.html`, shared by every page: links to the homepage sections, then, after a hairline (`.nav-sep`), the other pages (Docs, Help). `aria-current` marks the section the visitor is in |
+| `.site-header`, `.brand`, `.ver`, `.site-nav`, `.nav-tools` | Fixed header. `.site-nav` is the inline links above 1280px and the full-screen menu below it, opened by `#menu-toggle`; from 1281px to 1340px the links sit closer and the GitHub icon is hidden. The markup is `src/partials/header.html`, shared by every page: links to the homepage sections, then, after a hairline (`.nav-sep`), the other pages (Docs, Help). `aria-current` marks the section the visitor is in |
 | `.pill`, `.tag`, `.label` | Rounded status link, rounded category tag, small muted label |
 | `.hero`, `.hero-copy`, `.hero-visual`, `.hl` | Hero grid; `.hl` is the highlighter block on one word of the headline |
 | `.sec-head` | Section heading on 8 columns with a lead on 4 |
@@ -92,7 +92,7 @@ Motion is short and happens once: the hero enters on load, and the diagram pulse
 | `.frame`, `.frame-bar`, `.file` | App-window surface with a title or file bar |
 | `.seg` | Segmented control: buttons (`aria-pressed` or `aria-selected`) or radio inputs in labels |
 | `.split` (`.a`, `.b`), `.sub` | 7 + 4 and 8 + 4 column splits |
-| `.tbl`, `.facts`, `.rules`, `.checks`, `.steps`, `.controls`, `.chain`, `.cmd-list`, `.limits` | Table and list patterns, all ruled with `--line` |
+| `.tbl`, `.facts`, `.rules`, `.checks`, `.steps`, `.controls`, `.chain`, `.cmd-list` | Table and list patterns, all ruled with `--line` |
 | `.code` | Code block; `.s` strings in the accent, `.c` comments muted |
 | `.site-footer`, `.close`, `.foot` | Closing statement, then the credit line and links (`src/partials/foot.html`). `.site-footer--slim` is the credit line alone, used under docs pages |
 | `.lost` | The 404 page |
@@ -123,6 +123,7 @@ The house layout for documentation, used by the Optimax Docs and Help sections. 
 | `.table-scroll` | A table in a bordered box that scrolls sideways on its own (focusable, labelled) so the page never does |
 | `.doc-index`, `.doc-cards` | A generated landing page: each group's pages as cards, two columns, one below 900px |
 | `.doc-pager` | Previous and next page, in sidebar order |
+| `.doc-status` | A status note at the top of an article: a `.tag` and one sentence in a bordered `--surface` box, with no accent. Used for the "plan, not shipped" note on pages built from external doc sources (`EXTERNAL_DOCS` in `scripts/content.mjs`: Markdown read from elsewhere in the repository at build time, such as `docs/next/`) |
 | `.doc-edit` | "Edit this page on GitHub" |
 | `.sr-only` | Text for screen readers only |
 
