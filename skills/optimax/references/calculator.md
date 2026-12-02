@@ -139,13 +139,26 @@ The Advisor has one performance track per platform and no complexity tier. Omit 
 
 A non-null Advisor tier is invalid. `advice_level` accepts `medium`, `high`, or `super_high` and defaults to `medium` when omitted for Advisor preparation. Their context floors are rungs 0/1/2: under v5, Claude Opus Medium, Fable Medium and Opus XHigh, and Codex Sol XHigh, Sol Max and Astra Max. Each preparation binds its level/floor to the run. Raising context enforces its floor; lowering context alone retains the current selected rung. Executor requests require their actual routing tier, with no new Super High Executor tier.
 
-When known, pass `purpose` (`planning`, `design`, or `execution`), task/consultation `complexity`, and optional boolean `needed` to preparation so the shared consultation gate validates the request. Supplying a non-null complexity or `needed: true` requires a purpose; `needed` must always be an actual boolean, even when purpose is omitted. Low planning/design uses Medium advice; Low execution is blocked; other execution requires `needed: true`. An explicit advice level cannot lower the floor derived from context. The manual path with only `advice_level` and no task context remains valid for a trusted host that already established consultation need; the engine cannot infer or verify that need from advice level alone.
+For Advisor preparation only, pass `purpose` (`planning`, `design`, or `execution`), task/consultation `complexity`, and optional boolean `needed` when known so the shared consultation gate validates the request. Executor preparation rejects `purpose`, `complexity` and `needed` with `consultation context is Advisor-only`; an Executor request carries its routing `tier` instead. Supplying a non-null complexity or `needed: true` requires a purpose; `needed` must always be an actual boolean, even when purpose is omitted. Low planning/design uses Medium advice; Low execution is blocked; other execution requires `needed: true`. An explicit advice level cannot lower the floor derived from context. The manual path with only `advice_level` and no task context remains valid for a trusted host that already established consultation need; the engine cannot infer or verify that need from advice level alone.
 
 These IDs are dated examples, not capability discovery. Use the exact models and supported rung list actually verified for the host. For Claude use the corresponding `haiku`, `sonnet`, `opus` and `fable` model map. Mode is `direct`, `codex-ultra`, or `claude-ultracode`; it is attribution and never activates a host feature. Keep native feature activation, stage execution owner, and dispatch route as three separate facts; a direct fallback does not establish native integration. A preparation returns a flat reservation containing the stable `run_id`, `epoch`, `platform`, `role`, `family`, exact `model_id`, `effort`, and `mode`. Pass that reservation to the native dispatch adapter; the engine does not return tool-call arguments. Prepare once for each adaptive controllable run before dispatch; use the limited fixed-review path below when the controller cannot represent a user-directed review rung. Opaque native workers are unscored and outside this preparation contract. Never treat a reservation as proof that execution happened.
 
 A Fable 5.2 Executor rung follows the native advisor pairing rule in [the policy](policy.md#design-tier-and-fable-rungs). Claude Code's native advisor runs on the Claude API advisor tool, where a Fable 5.2 executor needs `claude-fable-5-2` or `claude-mythos-5-2` as its advisor, or the request returns HTTP 400. Claude Code does not attach a lower-ranked advisor and resends a refused pairing without one, so a Fable rung under an Opus `advisorModel` runs without advisor calls instead of failing. Only a caller that uses the API advisor tool directly must leave an unpaired Fable rung out of `available_steps`, so the capability rule moves up, never down.
 
-After independently reviewing the actual output, submit the returned run ID and observed receipt, for example:
+After the helper completes, find its receipt with the read-only finder ([where receipts live](platforms.md#receipts)):
+
+```sh
+python3 -I -B /path/to/optimax/scripts/receipt.py claude --agent-id AGENT_ID --session-id "$CLAUDE_CODE_SESSION_ID"
+python3 -I -B /path/to/optimax/scripts/receipt.py codex --parent-thread "$CODEX_THREAD_ID" --task-name /root/executor_one
+```
+
+On exit 0 it prints, for example:
+
+```json
+{"effective_effort": "low", "effective_model_id": "gpt-6.1-terra", "execution_id": "01a237ac-986c-7a03-a1db-7372d35d4840", "host": "codex", "record_count": 1, "source_path": "/home/me/.codex/sessions/2026/12/03/rollout-2026-12-03T03-53-07-01a237ac-986c-7a03-a1db-7372d35d4840.jsonl"}
+```
+
+Any nonzero exit means there is no receipt: disclose requested-only attribution and do not assess. After independently reviewing the actual output, submit the returned run ID and that receipt. Copy `effective_model_id`, `effective_effort` and `execution_id` unchanged from the finder's output, for example:
 
 ```json
 {
@@ -153,7 +166,7 @@ After independently reviewing the actual output, submit the returned run ID and 
   "score": 5,
   "effective_model_id": "gpt-6.1-terra",
   "effective_effort": "low",
-  "execution_id": "DISTINCT_ACTUAL_RUNTIME_EXECUTION_ID",
+  "execution_id": "01a237ac-986c-7a03-a1db-7372d35d4840",
   "verified": true
 }
 ```
