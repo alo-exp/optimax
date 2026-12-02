@@ -131,3 +131,20 @@ names `stack.py retire --tools rtk,context_mode --yes`.
 
 - Red: `python3 -B -m unittest tests.test_stack_cli.RetireCliTests` -> `FAILED (failures=1, errors=1)` (`KeyError: 'retired'`;
   message listed `context_mode,rtk`). Green: `Ran 23 tests ... OK`.
+
+## Final checks
+
+- Full suite on the final tree: `python3 -B -m unittest discover -s tests` -> `Ran 982 tests ... FAILED (failures=1, skipped=5)`
+  (baseline before this work: 883 tests, OK). The single failure is
+  `test_performance.PerformanceTests.test_isolated_csv_reader_anchors_stdin_and_reaps_cancelled_child`, a timing-sensitive test of
+  the ledger CSV reader (it sends SIGINT 50 ms after spawning a child) that does not touch the context stack. It failed in three
+  consecutive full runs while the machine's load average was 8 to 15, it passes alone and in its own module (`tests.test_performance`:
+  109 OK; the eight modules that precede it in discovery order: 375 OK), and an unmodified copy of the 0.6.1 commit
+  (`git archive a23cdbf`, extracted outside the repo) fails the same test the same way under the same load (883 tests, 1 failure),
+  although the same baseline passed in an earlier quieter run. It is environmental, not caused by this change.
+- Release build: `python3 build_release.py --output <tmp>` builds `optimax-plugin.zip` (31 files, both manifests 0.7.0; the skill
+  front matter and agent cards pass `release_validation`); `tests.test_optimax_packaging` -> `Ran 23 tests ... OK`.
+- Real-shape check: a copy of a real `~/.claude/settings.json`, `~/.claude.json`, `~/.codex/hooks.json` and `~/.codex/config.toml`
+  placed in a temporary `--home` (never the real home) was retired: the RTK hook and the six Context Mode hooks were removed, every
+  agentmemory, gsd and lean-ctx hook stayed, the Context Mode MCP entry went from both hosts, `verify` then reported
+  `retired-wiring` PASS.
