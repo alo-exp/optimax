@@ -2,18 +2,26 @@
 
 **An exokernel for AI agents.**
 
-Optimax stays thin and leaves your Orchestrator model in charge. Underneath it, one layer manages the three resources of an agent session: which model, at which effort, does each delegated task (process); what enters the context window (context); and what persists between sessions (memory). It works with Claude Code and Codex and is made by [Ālo Labs](https://alolabs.dev).
+Optimax keeps the model you chose in charge. It routes each delegated task to the lightest model and effort that scores well on your own work, and gives every context and memory job one owner. It is one thin layer under your Orchestrator that manages the three resources of an agent session: which model, at which effort, does each delegated task (process); what enters the context window (context); and what persists between sessions (memory). It works with Claude Code and Codex, is MIT licensed and is made by [Ālo Labs](https://alolabs.dev).
+
+- **Your model stays in charge.** The session model you chose remains the Orchestrator. It plans, delegates, reviews every result and decides.
+- **Routing that learns from your results.** Each delegated result is reviewed independently and scored from 0 to 5. Once a kind of task has five eligible runs, the newest five decide its next rung: up, down or the same. An Advisor is consulted before any plan or design is finalized.
+- **Three tools, one owner per job.** Graphify, agentmemory and LeanCTX are all OSI open source. There is no shell compressor, because an evidence review found that shell-output compression gives no net saving on the bill.
+- **Nothing changes without your yes.** Installing enables nothing, and the stack tool shows every file diff and command before anything runs.
+
+Optimax does not claim to save money, and it cannot force a host to follow its instructions. [What Optimax cannot do](https://optimax.alolabs.dev/help/limits/) explains the limits.
 
 - Website: [optimax.alolabs.dev](https://optimax.alolabs.dev/)
 - [Docs](https://optimax.alolabs.dev/docs/): architecture, routing policy, the ledger and controller, and contributing, for contributors and technical readers
 - [Help](https://optimax.alolabs.dev/help/): [install](https://optimax.alolabs.dev/help/install/), [quick start](https://optimax.alolabs.dev/help/quick-start/), [troubleshooting](https://optimax.alolabs.dev/help/troubleshooting/) and [what Optimax cannot do](https://optimax.alolabs.dev/help/limits/), for people using Optimax
 - Research: [Why three tools: the evidence behind the context stack](https://optimax.alolabs.dev/docs/research/three-tool-stack/)
+- Plans for the next version (not yet shipped): [product vision](https://optimax.alolabs.dev/docs/vision/) and [architecture and design](https://optimax.alolabs.dev/docs/architecture-and-design/)
 - Source and releases: [alo-exp/optimax](https://github.com/alo-exp/optimax), [releases](https://github.com/alo-exp/optimax/releases)
 - [Changelog](CHANGELOG.md) and [install guide](INSTALL.md)
 
 The current version is 0.7.0. Expect changes between versions.
 
-## Three managers, one thin layer
+## Three managers, one for each scarce resource
 
 An operating system kernel answers three questions about scarce resources. An agent session has the same three. Optimax answers each one with a single owner.
 
@@ -25,7 +33,7 @@ An operating system kernel answers three questions about scarce resources. An ag
 
 The application stays above the layer. Your session model remains the Orchestrator: it plans, delegates and decides. Optimax does not change it.
 
-## Routing that learns
+## Routing that learns from your results
 
 Optimax delegates bounded work to an **Executor** and asks an **Advisor** for planning and design advice. Each has its own ladder of model and effort pairs, ordered from lowest to highest rung. The policy lives in the [Optimax skill](skills/optimax/SKILL.md).
 
