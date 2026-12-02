@@ -69,3 +69,65 @@ project-scoped.
 - Green (CLI): `RetireCliTests` -> `Ran 21 tests ... OK`.
 - Red (verify): `python3 -B -m unittest tests.test_stack_cli.RetiredWiringVerifyTests` -> `FAILED (failures=7)` (no `retired-wiring`
   check). Green: `Ran 7 tests ... OK`; full `tests.test_stack_cli`: `Ran 113 tests ... OK`.
+
+## Slice 4: LeanCTX config policy and verification
+
+Behavior: `excluded_commands` is never planned or required (RTK is retired); `disabled_tools` is computed with Context Mode's
+collision rule only while Context Mode is still registered with some host, otherwise only shell, memory, knowledge, remember,
+graph and session tools are disabled and the execute / search / fetch / url_read / index families stay available; under
+`repair_tool_config` the managed shrink removes exactly the names the old policy added purely for Context Mode overlap
+(`stack_probe.leanctx_cm_overlap_names`, derived from `CATEGORY_WORDS`, not a hand-written list) and keeps user-added names;
+`verify` adds `leanctx-no-shell` (FAIL), `leanctx-hidden-tools` (WARN for config.toml `disabled_tools`, `LEAN_CTX_DISABLED_TOOLS`,
+`LEANCTX_DISABLE_SANDBOX_MCP` / `_FETCH_MCP` / `_FTS`, `LEANCTX_PRIMARY_FTS=context_mode`, Claude `disabledTools`, Codex
+`disabled_tools`) and `leanctx-config`; `leanctx-excluded-rtk` is gone.
+
+- Red: `python3 -B -m unittest tests.test_stack_hosts.LeanctxConfigTests tests.test_stack_probe` -> `FAILED (failures=5,
+  errors=9)` (`plan_leanctx_config` still planned `excluded_commands rtk`; `leanctx_cm_overlap_names` and `cm_active` did not
+  exist); `python3 -B -m unittest tests.test_stack_cli.LeanctxPolicyCliTests` -> `FAILED (failures=7, errors=1)` (`ctx_search` and
+  `ctx_execute` still disabled; no `leanctx-no-shell`, `leanctx-hidden-tools`).
+- Green: `Ran 168 tests ... OK` (hosts + probe) and `LeanctxPolicyCliTests` -> `Ran 9 tests ... OK`.
+
+## Slice 5: LeanCTX telemetry
+
+Behavior: `verify` WARNs (never fails) while `lean-ctx telemetry status` reports the preference as enabled and passes when it is
+disabled or `DO_NOT_TRACK` / `LEAN_CTX_TELEMETRY=off` is set; an unreadable status is a `skip`; `telemetry_off` is a separate
+opt-in that makes `wire`/`repair` plan and run `lean-ctx telemetry off`; plans disclose the default.
+
+- Red: `python3 -B -m unittest tests.test_stack_cli.LeanctxTelemetryCliTests` -> `FAILED (failures=7)` (no check, unknown opt-in).
+  A first green attempt still failed 4 of 7: `_truthy(None)` treated a missing `DO_NOT_TRACK` as set (a real bug, caught by the
+  tests); fixed.
+- Green: `LeanctxTelemetryCliTests` + `LeanctxPolicyCliTests` -> `Ran 16 tests ... OK`. The first full run of the stack suites after
+  this slice still failed 4 tests (`PlanTests` gated-opt-in sets, `DoctorRepairTests` empty repair plan, `WireTests` pending
+  opt-ins) because the new `telemetry_off` gate now appears in plans on a fresh fixture; those expectations were updated and
+  `PlanTests DoctorRepairTests WireTests` -> `Ran 25 tests ... OK`. Whole stack suites (`tests.test_stack_cli tests.test_stack_hosts
+  tests.test_stack_probe tests.test_stack_install tests.test_stack_runtime tests.test_stack_toml`) -> `Ran 469 tests ... OK
+  (skipped=4)`.
+
+## Slice 6: SessionStart reminder
+
+Behavior: the reminder routes graph to Graphify, memory to agentmemory, reads/AST/sandbox/search/web fetch (`ctx_url_read`) to
+LeanCTX and shell to the plain host shell with no compressor; the consent check counts only Graphify, agentmemory and LeanCTX
+(`_STACK_ACTIVE`); a `silver-bullet@` plugin enabled in Claude `settings.json` or Codex `config.toml` silences the stack line only;
+`_stack_manifest_ok` still requires the five-entry manifest (checked by the existing validator-agreement test); the hook stays
+read-only (no subprocess, network or writes).
+
+- Red: `python3 -B -m unittest tests.test_activation.StackReminderTests` -> `FAILED (failures=10)` (old text still names RTK and
+  Context Mode; retired-tool consent still counted; no Silver Bullet suppression).
+- Green: same command -> `Ran 21 tests ... OK`; `tests.test_activation` -> `Ran 139 tests ... OK`.
+
+## Slice 7: version, changelog and docs
+
+- Red: `python3 -B -m unittest tests.test_optimax_packaging.OptimaxPackagingTests.test_candidate_release_archive_identifies_0_7_0` ->
+  `FAILED (failures=3)` (`'0.6.1' != '0.7.0'` in both manifests, CHANGELOG heading).
+- Green: after bumping both plugin manifests and adding the 0.7.0 CHANGELOG entry, `tests.test_optimax_packaging` -> `Ran 23 tests ... OK`.
+- Documentation-only changes (SKILL.md, routing.md, README, INSTALL, agent card) have no executable test; they were checked by
+  reading them against the implemented flags and behaviors, and by the packaging tests that bundle them.
+
+## Addendum: `plan` reports leftover retired wiring
+
+Behavior: `plan` adds `retired.findings` (every RTK or Context Mode remnant on the selected hosts) and `retired.next` (the
+`retire --dry-run` then `--yes` instruction), and the human output prints that note; the refusal message for a retired tool
+names `stack.py retire --tools rtk,context_mode --yes`.
+
+- Red: `python3 -B -m unittest tests.test_stack_cli.RetireCliTests` -> `FAILED (failures=1, errors=1)` (`KeyError: 'retired'`;
+  message listed `context_mode,rtk`). Green: `Ran 23 tests ... OK`.
