@@ -4,7 +4,7 @@
 
 Optimax stays thin and leaves your Orchestrator model in charge. Underneath it, one layer manages the three resources of an agent session: which model, at which effort, does each delegated task (process); what enters the context window (context); and what persists between sessions (memory). It works with Claude Code and Codex and is made by [Ālo Labs](https://alolabs.dev).
 
-- Website: [alo-exp.github.io/optimax](https://alo-exp.github.io/optimax/)
+- Website: [optimax.alolabs.dev](https://optimax.alolabs.dev/)
 - Source and releases: [alo-exp/optimax](https://github.com/alo-exp/optimax), [releases](https://github.com/alo-exp/optimax/releases)
 - [Changelog](CHANGELOG.md) and [install guide](INSTALL.md)
 
@@ -167,7 +167,7 @@ python3 build_release.py --output dist
 
 The second command builds the allowlisted, deterministic plugin archive. If the output directory contains the older `optimax-skill.zip`, the builder rejects it, so choose a fresh directory. Use an output directory under your exclusive control: a concurrent uncooperative replacement may be overwritten, and a normal rebuild intentionally replaces the archive. The archive excludes project ledgers, caches, tests and session reports. Live host discovery, control behavior and published catalog resolution are separate acceptance gates.
 
-The website source is in [site/](site/): plain HTML, CSS and JavaScript with a small Node build script and no framework. From `site/`, run `npm ci`, `npm test`, `npm run build` and `npm run test:browser` to install the locked dependencies, test, build `site/dist` and check the rendered pages in a browser. GitHub Pages serves it; see [website deployment](docs/GITHUB-PAGES.md). The custom hostname `optimax.alolabs.dev` awaits a separate DNS cutover.
+The website source is in [site/](site/): plain HTML, CSS and JavaScript with a small Node build script and no framework. From `site/`, run `npm ci`, `npm test`, `npm run build` and `npm run test:browser` to install the locked dependencies, test, build `site/dist` and check the rendered pages in a browser. GitHub Pages serves it; see [website deployment](docs/GITHUB-PAGES.md). It is served at `https://optimax.alolabs.dev/`.
 
 ## License
 
