@@ -1,6 +1,6 @@
 // Renders src/og.png, the 1200x630 social preview, from the site's own
-// stylesheet, fonts and hero stack, so it cannot drift from the page. Run
-// `npm run og` after changing the headline, palette or stack; the PNG is
+// stylesheet, fonts, headline and hero diagram (dark theme), so it cannot drift from the page. Run
+// `npm run og` after changing the headline, palette or diagram; the PNG is
 // committed so builds stay offline.
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -12,25 +12,36 @@ const css = await readFile(path.join(siteDir, 'src/styles.css'), 'utf8');
 const index = await readFile(path.join(siteDir, 'src/index.html'), 'utf8');
 const scene = index.match(/<!-- scene -->([\s\S]*?)<!-- \/scene -->/)?.[1];
 const brand = index.match(/<a class="brand"[\s\S]*?<\/a>/)?.[0];
-if (!scene || !brand) throw new Error('src/index.html no longer has the hero stack or brand that the preview is drawn from');
+const headline = index.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/)?.[1];
+if (!scene || !brand || !headline) throw new Error('src/index.html no longer has the hero diagram, brand or headline that the preview is drawn from');
 
-const html = `<!doctype html><html lang="en" data-theme="light"><meta charset="utf-8"><style>${css}
+const html = `<!doctype html><html lang="en" data-theme="dark"><meta charset="utf-8"><style>${css}
 html, body { width: 1200px; height: 630px; overflow: hidden; }
-.og { display: grid; grid-template-columns: 560px 1fr; align-items: center; height: 630px; padding-left: 72px; }
-.og .brand { font-size: 2rem; gap: 14px; margin-bottom: 44px; }
-.og .brand svg { width: 38px; height: 38px; }
-.og h1 { font-family: var(--serif); font-weight: 380; font-size: 5.1rem; line-height: 1.04; letter-spacing: -.03em; }
-.og h1 em { display: block; font-style: italic; font-weight: 360; color: var(--accent); }
-.og p { margin-top: 30px; font-size: 1.62rem; line-height: 1.42; color: var(--ink-2); max-width: 18em; }
-.og .scene { font-size: 11.6px; height: 50em; margin: 0 0 0 -8px; }
-</style><div class="ambient"><i class="amb-app"></i></div>
-<div class="og"><div>${brand}<h1>An exo-kernel <em>for AI&nbsp;agents.</em></h1><p>Process, context and memory management for Claude Code and Codex sessions.</p></div>${scene}</div></html>`;
+.og { position: relative; display: grid; grid-template-columns: 500px 1fr; gap: 48px; align-items: center; height: 630px; padding: 0 64px; }
+.og::before { content: ""; position: absolute; inset: 0; background-image: radial-gradient(var(--line) 1px, transparent 1px); background-size: 24px 24px;
+  -webkit-mask-image: radial-gradient(60% 70% at 78% 45%, #000 0%, transparent 75%); mask-image: radial-gradient(60% 70% at 78% 45%, #000 0%, transparent 75%); opacity: .7; }
+.og > * { position: relative; }
+.og .brand { font-size: 24px; gap: 12px; margin-bottom: 40px; }
+.og .brand .mark { width: 30px; height: 30px; }
+.og h1 { font-size: 72px; max-width: none; }
+.og h1 .hl { display: inline-block; line-height: 1; background: var(--accent-fill); color: var(--on-accent); padding: .02em .12em .08em; margin: 0 -.04em; border-radius: .08em; }
+.og p { margin-top: 30px; font-size: 25px; line-height: 1.4; color: var(--muted); max-width: 19em; }
+.og .hero-visual { grid-column: auto; }
+.og .stack { --tagw: 0px; }
+.og .layer, .og .conn { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.og .layer-tag { grid-column: 1 / -1; font-size: 15px; }
+.og .cell--app, .og .kernel, .og .cell--host { grid-column: 1 / -1; }
+.og .conn i:first-child { display: none; }
+.og .conn { height: 18px; }
+.og .cell span { font-size: 14px; }
+</style>
+<div class="og"><div>${brand}<h1>${headline}</h1><p>Process, context and memory management for Claude Code and Codex sessions.</p></div>${scene}</div></html>`;
 
 const browser = await chromium.launch();
-const page = await browser.newPage({ viewport: { width: 1200, height: 630 }, colorScheme: 'light', reducedMotion: 'reduce' });
+const page = await browser.newPage({ viewport: { width: 1200, height: 630 }, colorScheme: 'dark', reducedMotion: 'reduce' });
 // Served from a made-up origin so the stylesheet's relative font URLs resolve to the installed packages.
 await page.route('http://og.invalid/**', async (route) => {
-  const font = new URL(route.request().url()).pathname.match(/^\/fonts\/((literata|recursive)-[\w-]+\.woff2)$/);
+  const font = new URL(route.request().url()).pathname.match(/^\/fonts\/((hanken-grotesk|geist-mono)-[\w-]+\.woff2)$/);
   if (!font) return route.fulfill({ contentType: 'text/html; charset=utf-8', body: html });
   return route.fulfill({ contentType: 'font/woff2', body: await readFile(path.join(siteDir, 'node_modules/@fontsource-variable', font[2], 'files', font[1])) });
 });

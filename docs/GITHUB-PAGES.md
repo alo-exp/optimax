@@ -11,11 +11,12 @@ Everything is in `site/`:
 | `src/index.html`, `src/404.html` | Page templates. `{{...}}` placeholders are filled by the build. |
 | `src/styles.css`, `src/app.js`, `src/theme-init.js` | One stylesheet and plain JavaScript: theme toggle, section menu, copy buttons and the routing simulator. No framework. |
 | `src/favicon.svg`, `src/og.png` | Icon and social preview. Regenerate the preview with `npm run og`. |
+| `DESIGN-SYSTEM.md` | The Ālo Labs house design system that `src/styles.css` implements: tokens, type, components, and what another project changes. |
 | `build.js` | Node build script (ES modules, Node 22 or later). |
 | `tests/` | `node --test` checks of the built output and of the Pages workflow. |
 | `e2e/` | Playwright checks, a small static server that imitates Pages, and the runner. |
 
-Fonts (Literata for headings, Recursive for prose and, with its MONO axis, code) come from pinned `@fontsource-variable` packages and are copied into the output at build time, with their SIL Open Font License texts. The published site makes no requests to other hosts.
+Fonts (Hanken Grotesk for all text, Geist Mono for code) come from pinned `@fontsource-variable` packages and are copied into the output at build time, with their SIL Open Font License texts. The published site makes no requests to other hosts.
 
 ## Build and test
 

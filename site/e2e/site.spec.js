@@ -32,13 +32,26 @@ for (const target of targets) {
       await page.goto(target.url, { waitUntil: 'networkidle' });
       await expect(page.locator('h1')).toBeVisible();
       await page.evaluate(() => document.fonts.ready);
-      expect(await page.evaluate(() => document.fonts.check('16px "Recursive"'))).toBe(true);
-      expect(await page.evaluate(() => document.fonts.check('40px "Literata"') && document.fonts.check('italic 40px "Literata"'))).toBe(true);
-      // Every face that loaded came from this site, and the name that needs latin-ext is not in a fallback.
+      expect(await page.evaluate(() => document.fonts.check('16px "Hanken Grotesk"') && document.fonts.check('500 40px "Hanken Grotesk"'))).toBe(true);
+      expect(await page.evaluate(() => document.fonts.check('14px "Geist Mono"'))).toBe(true);
+      // Every face that loaded came from this site.
       const faces = await page.evaluate(() => [...document.fonts].filter((f) => f.status === 'loaded').map((f) => f.family.replace(/"/g, '')));
-      expect(new Set(faces)).toEqual(new Set(['Literata', 'Recursive']));
-      expect(await page.evaluate(() => document.fonts.check('16px "Recursive"', 'Ālo Labs'))).toBe(true);
-      // Recursive's MONO axis is live: code is fixed-pitch, prose is not.
+      expect(new Set(faces)).toEqual(new Set(['Hanken Grotesk', 'Geist Mono']));
+      // The Ā in Ālo Labs is drawn by Hanken Grotesk itself: its width does not depend on the fallback.
+      const macron = await page.evaluate(() => {
+        const width = (family) => {
+          const probe = Object.assign(document.createElement('span'), { textContent: 'ĀĀĀĀĀĀĀĀ' });
+          probe.style.cssText = `position:absolute;visibility:hidden;white-space:nowrap;font-size:80px;letter-spacing:0;font-family:${family}`;
+          document.body.append(probe);
+          const value = probe.getBoundingClientRect().width;
+          probe.remove();
+          return value;
+        };
+        return { overMono: width('"Hanken Grotesk", monospace'), overSerif: width('"Hanken Grotesk", serif'), mono: width('monospace'), serif: width('serif') };
+      });
+      expect(Math.abs(macron.mono - macron.serif), 'the two fallbacks must differ for this check to mean anything').toBeGreaterThan(4);
+      expect(Math.abs(macron.overMono - macron.overSerif), 'Ā falls back to a system font').toBeLessThan(0.5);
+      // Code is set in the fixed-pitch face, prose is not.
       const widths = await page.evaluate(() => {
         const measure = (parent, text) => {
           const probe = Object.assign(document.createElement('span'), { textContent: text });
@@ -48,8 +61,8 @@ for (const target of targets) {
           probe.remove();
           return width;
         };
-        const code = document.querySelector('#install .cmd code');
-        const prose = document.querySelector('.lede');
+        const code = document.querySelector('#install .cmd-list code');
+        const prose = document.querySelector('.lead');
         return { codeI: measure(code, 'iiiiiiii'), codeM: measure(code, 'mmmmmmmm'), proseI: measure(prose, 'iiiiiiii'), proseM: measure(prose, 'mmmmmmmm') };
       });
       expect(Math.abs(widths.codeI - widths.codeM)).toBeLessThan(1);
@@ -61,17 +74,18 @@ for (const target of targets) {
       expect(problems).toEqual([]);
     });
 
-    test('the hero stack shows four layers, agent host at the base, without clipping', async ({ page }) => {
+    test('the hero diagram shows four layers, agent host at the base, without clipping', async ({ page }) => {
       await page.emulateMedia({ reducedMotion: 'reduce' });
       const layers = ['orchestrator', 'kernel', 'resources', 'agent-host'];
-      for (const size of [{ width: 1440, height: 900 }, { width: 1280, height: 800 }, { width: 1024, height: 768 }, { width: 375, height: 812 }, { width: 360, height: 740 }]) {
+      for (const size of [{ width: 1440, height: 900 }, { width: 1280, height: 800 }, { width: 1024, height: 768 }, { width: 768, height: 1024 }, { width: 375, height: 812 }, { width: 360, height: 740 }]) {
         await page.setViewportSize(size);
         await page.goto(target.url, { waitUntil: 'networkidle' });
         await page.evaluate(() => document.fonts.ready);
         const host = page.locator('#scene [data-layer="agent-host"]');
+        await expect(host).toContainText('Agent host');
         await expect(host).toContainText('Claude Code');
         await expect(host).toContainText('Codex');
-        const frame = await page.locator('.hero-band').boundingBox();
+        const frame = await page.locator('.hero').boundingBox();
         const boxes = [];
         for (const layer of layers) {
           const box = await page.locator(`#scene [data-layer="${layer}"]`).boundingBox();
@@ -83,66 +97,60 @@ for (const target of targets) {
           expect(box.y + box.height, `${where}: bottom edge`).toBeLessThanOrEqual(frame.y + frame.height);
           boxes.push(box);
         }
-        // The agent host plate's text: each line has its own row on the plate, and after the
-        // stack's foreshortening the rows are still a clear line apart on screen.
-        const lines = await page.evaluate(() => [...document.querySelectorAll('#scene [data-layer="agent-host"] .label > *')].map((line) => {
-          const rect = line.getBoundingClientRect();
-          // Which way the text runs on screen, from the first character to the last.
-          const text = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
-          const nodes = []; while (text.nextNode()) nodes.push(text.currentNode);
-          const charAt = (node, offset) => { const range = document.createRange(); range.setStart(node, offset); range.setEnd(node, offset + 1); const box = range.getBoundingClientRect(); return [box.x + box.width / 2, box.y + box.height / 2]; };
-          const first = charAt(nodes[0], 0); const last = charAt(nodes.at(-1), nodes.at(-1).length - 1);
-          const run = Math.hypot(last[0] - first[0], last[1] - first[1]);
-          return {
-            along: [(last[0] - first[0]) / run, (last[1] - first[1]) / run],
-            text: line.textContent.trim(), top: line.offsetTop, bottom: line.offsetTop + line.offsetHeight,
-            x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, size: parseFloat(getComputedStyle(line).fontSize),
-            clipped: line.scrollWidth > line.clientWidth || line.offsetLeft + line.offsetWidth > line.offsetParent.clientWidth,
-          };
-        }));
-        expect(lines.length, `agent host plate lines at ${size.width}px`).toBeGreaterThanOrEqual(2);
-        expect(lines.map((line) => line.text).join(' '), `agent host plate at ${size.width}px`).toContain('Agent host');
-        for (const [i, line] of lines.entries()) {
-          expect(line.clipped, `"${line.text}" is clipped at ${size.width}px`).toBe(false);
-          if (i === 0) continue;
-          const above = lines[i - 1];
-          expect(line.top, `"${line.text}" overlaps "${above.text}" on the plate at ${size.width}px`).toBeGreaterThanOrEqual(above.bottom - 1); // whole-pixel rounding
-          // Distance between the two rows measured square to the text, as the eye reads it.
-          const pitch = Math.abs(line.along[0] * (line.y - above.y) - line.along[1] * (line.x - above.x));
-          expect(pitch / line.size, `"${line.text}" crowds "${above.text}" on screen at ${size.width}px (pitch ${pitch.toFixed(1)}px, type ${line.size.toFixed(1)}px)`).toBeGreaterThanOrEqual(0.9);
+        // No label spills out of its cell.
+        const spilled = await page.evaluate(() => [...document.querySelectorAll('#scene .cell, #scene .kernel-head, #scene .layer-tag')]
+          .filter((el) => el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1).map((el) => el.textContent.trim()));
+        expect(spilled, `clipped labels at ${size.width}px`).toEqual([]);
+        // Stacked top to bottom on screen in layer order, without overlap.
+        for (let i = 1; i < boxes.length; i += 1) {
+          expect(boxes[i].y, `${layers[i]} overlaps ${layers[i - 1]} at ${size.width}px`).toBeGreaterThanOrEqual(boxes[i - 1].y + boxes[i - 1].height);
         }
-        // Stacked top to bottom on screen in layer order.
-        const centres = boxes.map((box) => box.y + box.height / 2);
-        expect([...centres].sort((a, b) => a - b), `layer order at ${size.width}px`).toEqual(centres);
-        // The agent host is the base: it reaches lower than the resource plates that sit on it,
-        // and it is the wider plate.
-        const [resources, base] = boxes.slice(-2);
-        expect(base.y + base.height, `agent host is not the lowest layer at ${size.width}px`).toBeGreaterThan(resources.y + resources.height);
-        expect(base.width, `agent host is not a wider base plate at ${size.width}px`).toBeGreaterThan(resources.width);
-        // Nothing still hangs the agent host above the Orchestrator.
-        await expect(page.locator('#scene .tether')).toHaveCount(0);
+        // The agent host is the base: one plate as wide as the three resources that stand on it.
+        const base = await page.locator('#scene [data-layer="agent-host"] .cell').boundingBox();
+        const resources = await page.locator('#scene [data-layer="resources"] .cell').evaluateAll((cells) => cells.map((cell) => { const r = cell.getBoundingClientRect(); return { left: r.left, right: r.right }; }));
+        expect(resources.length).toBe(3);
+        expect(Math.abs(base.x - Math.min(...resources.map((r) => r.left))), `agent host left edge at ${size.width}px`).toBeLessThan(1);
+        expect(Math.abs(base.x + base.width - Math.max(...resources.map((r) => r.right))), `agent host right edge at ${size.width}px`).toBeLessThan(1);
         expect(await overflow(page), `overflow at ${size.width}px`).toBe(0);
       }
     });
 
-    test('the depth gauge runs Application, Kernel, Resources, Agent host and tracks the page', async ({ page }) => {
+    test('no horizontal overflow from 360 to 1440, in both themes', async ({ page }) => {
       await page.emulateMedia({ reducedMotion: 'reduce' });
-      await page.setViewportSize({ width: 1440, height: 900 });
       await page.goto(target.url, { waitUntil: 'networkidle' });
-      const links = page.locator('.gauge a');
-      await expect(links).toHaveText(['Application', 'Kernel', 'Resources', 'Agent host']);
-      const current = page.locator('.gauge a[aria-current="true"]');
-      await expect(current).toHaveText('Application');
-      // Top to bottom on screen in the same order.
-      const tops = await links.evaluateAll((all) => all.map((link) => link.getBoundingClientRect().top));
-      expect([...tops].sort((a, b) => a - b)).toEqual(tops);
-      for (const name of ['Kernel', 'Resources', 'Agent host']) {
-        const id = (await links.filter({ hasText: name }).getAttribute('href')).slice(1);
-        await page.evaluate((target) => { const el = document.getElementById(target); window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - window.innerHeight / 2 + 40); }, id);
-        await expect(current, `gauge after scrolling to #${id}`).toHaveText(name);
+      for (const theme of ['light', 'dark']) {
+        await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
+        for (const width of [360, 414, 520, 640, 768, 900, 1024, 1100, 1180, 1240, 1440]) {
+          await page.setViewportSize({ width, height: 900 });
+          expect(await overflow(page), `${theme} at ${width}px`).toBe(0);
+          const wide = await page.evaluate(() => [...document.querySelectorAll('main *, footer *')].filter((el) => el.getBoundingClientRect().right > innerWidth + 1 && !el.closest('pre')).length);
+          expect(wide, `elements past the right edge, ${theme} at ${width}px`).toBe(0);
+        }
       }
-      await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
-      await expect(current).toHaveText('Agent host');
+    });
+
+    test('reduced motion stops the entrance and the diagram pulses', async ({ page }) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await page.goto(target.url);
+      const running = await page.evaluate(() => document.getAnimations().filter((a) => a.playState === 'running').length);
+      expect(running).toBe(0);
+      expect(await page.evaluate(() => getComputedStyle(document.querySelector('h1')).opacity)).toBe('1');
+    });
+
+    test('install tabs switch between the two hosts', async ({ page }) => {
+      await page.goto(target.url);
+      const claude = page.locator('#tab-claude');
+      const codex = page.locator('#tab-codex');
+      await expect(page.locator('#panel-claude')).toBeVisible();
+      await expect(page.locator('#panel-codex')).toBeHidden();
+      await codex.click();
+      await expect(codex).toHaveAttribute('aria-selected', 'true');
+      await expect(claude).toHaveAttribute('aria-selected', 'false');
+      await expect(page.locator('#panel-codex')).toContainText('codex plugin add optimax@alo-labs-codex');
+      await expect(page.locator('#panel-claude')).toBeHidden();
+      await page.keyboard.press('ArrowLeft');
+      await expect(claude).toBeFocused();
+      await expect(page.locator('#panel-claude')).toBeVisible();
     });
 
     test('the section menu button opens and closes the navigation on narrow screens', async ({ page }) => {
@@ -179,20 +187,24 @@ for (const target of targets) {
       const links = page.locator('#site-nav a[href^="#"]');
       const count = await links.count();
       expect(count).toBeGreaterThanOrEqual(5);
+      let visited = 0;
       for (let i = 0; i < count; i += 1) {
         if (await menu.isVisible()) {
           await menu.click();
           await expect(menu).toHaveAttribute('aria-expanded', 'true');
         }
+        if (!(await links.nth(i).isVisible())) continue; // the Install button only joins the list in the narrow menu
+        visited += 1;
         const href = await links.nth(i).getAttribute('href');
         await links.nth(i).click();
         await expect(page).toHaveURL(new RegExp(`${href}$`));
         await expect(page.locator(href)).toBeInViewport();
         // The sticky header must not cover the heading it navigated to.
         const header = await page.locator('.site-header').boundingBox();
-        const heading = await page.locator(`${href} h2`).first().boundingBox();
-        expect(heading.y).toBeGreaterThanOrEqual(header.y + header.height - 1);
+        // Polled, because the page scrolls smoothly and the Install button scrolls back up the page.
+        await expect.poll(async () => (await page.locator(`${href} h2`).first().boundingBox()).y, `${href} heading under the header`).toBeGreaterThanOrEqual(header.y + header.height - 1);
       }
+      expect(visited).toBeGreaterThanOrEqual(5);
       expect(problems).toEqual([]);
     });
 
