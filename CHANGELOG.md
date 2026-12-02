@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.7.1
+
+Policy v5 adds the Fable rungs to both Claude ladders, removes Opus High and Opus Max, and adds a Design Ladder for visual design work. The Codex ladders and the context stack are unchanged. Both plugin manifests are 0.7.1.
+
+Why. Claude Fable 5.2 joins the Claude ladders as a new family. Its rungs sit between Opus Medium and Opus XHigh, and above Opus XHigh as Fable High. Visual design work is judged differently from code and documents, so it gets its own tier and its own five-run track, which keeps its scores from mixing with other results.
+
+Migrating from 0.7.0 or earlier (steps, in order):
+
+1. Update every machine and thread that shares a synced ledger to 0.7.1 before any of them runs `adopt-policy` or `prepare`. Optimax versions before 0.7.1 cannot read a ledger that contains the v4 to v5 adoption row, and they report `invalid policy adoption`.
+2. The first `adopt-policy` or successful `prepare` appends the v5 adoption rows. `status` only reports the policy. Rows before adoption stay byte-identical.
+3. Each Claude Executor tier that has a track, and the Claude Advisor track, migrates on its next prepare. Each starts a fresh epoch with reason `policy_migrated` at the nearest v5 rung at or above its old rung. Opus High moves to Opus XHigh for the Executor. For the Advisor, Opus High moves to Opus XHigh and Opus Max moves to Fable High. The new window is empty, and this is not a performance promotion.
+4. Codex tracks, epochs and windows continue unchanged. No Codex step is needed.
+5. Optional: route visual design work to the `design` tier, which starts at Claude Opus Medium or Codex Sol High. It is a new tier, so its first track starts with reason `initial`.
+
+Changes.
+
+- Policy `optimal-ultra-ladder-v5`. The v1 to v4 registries stay frozen so historical events replay unchanged. The `design` tier is rejected under v1 to v4 with a `ValueError`.
+- Claude Executor ladder: Haiku High, Haiku XHigh, Haiku Max, Sonnet High, Opus Medium, Fable Medium, Opus XHigh, Fable High. Opus High is removed. Tier starts are unchanged: `low` at Haiku High, `medium` at Haiku Max, `high` at Sonnet High, and `business_doc` at Opus Medium.
+- Claude Advisor ladder: Opus Medium, Fable Medium, Opus XHigh, Fable High. Opus High and Opus Max are removed. Context floors keep their rung indices: Medium is rung 0 (Opus Medium), High is rung 1 (Fable Medium), and Super High is rung 2 (Opus XHigh). Fable High is the escalation rung.
+- Fable family: the logical `fable` family, with the current target Claude Fable 5.2, API identifier `claude-fable-5-2`, and Agent-tool alias `fable`.
+- Design Ladder: a new `design` Executor tier for visual design work. That covers UI and screen design, web pages and landing pages, slides and decks as visual artifacts, images, illustrations, visual diagrams, design systems and visual styling. It is its own track. Its rungs are the suffix of the host ladder from its floor: Claude Opus Medium, Fable Medium, Opus XHigh, Fable High, and Codex Sol High, Sol XHigh, Sol Max. Prose, copy, non-visual code and architecture documents are not design, and a mixed task is split.
+- Routing helper: `session_policy.executor_tier(complexity, work_kind="general")`. `work_kind` accepts `general`, `visual_design` (always `design`) and `business_doc`. A `work_breakdown.readiness` item accepts the same optional `work_kind`, validated and defaulting to `general`. Other values raise `ValueError`.
+- Migration: Claude Executor and Advisor tracks retire and start a fresh lineage (`executor-v5` and `advisor-v5`). A v4 Claude run assessed after adoption is excluded with `policy_changed`. Codex lineage stays `executor-v2` and `advisor-v3`.
+- Cost: Fable 5.2 is about twice Opus 5.5 per token ($8 and $40 per million input and output tokens, against $4 and $20). High-context Claude Advisor consultations now start at Fable Medium.
+- Native advisor caveat: Claude Code's native advisor (`/advisor`, `advisorModel`, `--advisor`) runs on the Claude API advisor tool, where a Fable 5.2 executor accepts only `claude-fable-5-2` or `claude-mythos-5-2` as its advisor and any other advisor returns HTTP 400. Claude Code does not attach a lower-ranked advisor and resends a refused pairing without one, so a Fable rung under an Opus `advisorModel` runs without advisor calls instead of failing. Optimax's own Advisor is a separate subagent invocation and is not affected. Only callers that use the API advisor tool directly must treat an unpaired Fable rung as unavailable, so the capability rule moves up.
+- Forward incompatibility: Optimax versions before 0.7.1 cannot read a ledger that contains the v5 adoption row. Upgrade every machine and thread that shares a synced ledger together.
+- Docs, the website and the README describe the v5 ladders and the Design Ladder. Both plugin manifests are 0.7.1. The context-stack version string and its MCP client identity are 0.7.1 as well, with no behavior change.
+
 ## 0.7.0
 
 The context and memory stack goes from five tools to three: Graphify, agentmemory and LeanCTX. RTK and Context Mode are retired.

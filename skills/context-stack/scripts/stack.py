@@ -34,7 +34,7 @@ import stack_probe  # noqa: E402
 import stack_runtime as rt  # noqa: E402
 import stack_toml  # noqa: E402
 
-VERSION = "0.7.0"
+VERSION = "0.7.1"
 EXIT_OK, EXIT_FAIL, EXIT_REFUSED = 0, 1, 2
 COMMANDS = ("status", "plan", "install", "update", "wire", "verify", "doctor", "repair", "retire")
 RETIRE_TOOLS_ARG = "rtk,context_mode"

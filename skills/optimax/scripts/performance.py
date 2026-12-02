@@ -9,12 +9,24 @@ Network filesystems are unsupported. The trusted host resolves exact model IDs, 
 rungs, dispatches natively, and independently reviews actual execution receipts.
 This engine never launches agents or changes native/global model settings.
 
-adopt_policy() or the first successful prepare appends ordered v1-to-v2-to-v3-to-v4
-policy events. Historical rows retain their original ordinal semantics. V2
-retires old Executor tracks; v3 preserves compatible Executor epochs/windows
-and retires old Advisor tracks. V4 preserves Executor and Codex Advisor tracks
-and retires Claude Advisor tracks. New Advisors carry per-consultation advice
-levels, not complexity tiers. Assessments apply each prepared run's context floor.
+adopt_policy() or the first successful prepare appends ordered v1-to-v2-to-v3-to-v4-to-v5
+policy events (one row per step; skipping a version is invalid). Historical rows
+retain their original ordinal semantics. V2 retires old Executor tracks; v3
+preserves compatible Executor epochs/windows and retires old Advisor tracks. V4
+preserves Executor and Codex Advisor tracks and retires Claude Advisor tracks. V5
+preserves every Codex track, epoch and window and retires all Claude Executor and
+Claude Advisor tracks (the two Claude ladders changed). At adoption the replay
+remembers each retired Claude track by (platform, role, tier); the next prepare for
+such a key starts a fresh epoch with reason policy_migrated at the mapped v5 rung
+(ladder.V4_TO_V5_STEPS), raised to the tier or consultation floor and moved up to
+the next supported rung if unavailable, never down. policy_migrated is not a
+performance promotion: its window is empty and previous_epoch is the retired
+epoch. Only the first track created after retirement is policy_migrated; a tier
+with no retired track starts initial. Replay strictly re-derives it. A v4 Claude
+run assessed after adoption is excluded as policy_changed; Codex runs stay
+eligible. Optimax versions before 0.7.1 cannot read a ledger containing the v4-to-v5 adoption row.
+New Advisors carry per-consultation advice levels, not complexity tiers.
+Assessments apply each prepared run's context floor.
 Status never adopts. Explicit on returns unapplied orchestrator suggestions.
 
 A ledger tracked by git in this repository is bound to its repository, not its
@@ -67,15 +79,17 @@ print(json.dumps([header, rows], ensure_ascii=True, separators=(",", ":")))
 """
 
 try:
-    from .ladder import (_FLOORS, _LADDERS, _TRACK_FIELDS, _validate_fields, ADVICE_FLOORS, LEGACY_POLICY_VERSION,
-                         SECOND_POLICY_VERSION, THIRD_POLICY_VERSION, POLICY_VERSION, policy, policy_lineage, recommend)
+    from .ladder import (_FLOORS, _LADDERS, _TRACK_FIELDS, _validate_fields, ADVICE_FLOORS, CONTEXTUAL_ADVISOR_POLICIES,
+                         FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS,
+                         policy, policy_lineage, recommend)
     from .session_policy import advisor_context, execution_contract, orchestrator_recommendation
     from .instruction_audit import audit_instructions
     from . import activation
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from ladder import (_FLOORS, _LADDERS, _TRACK_FIELDS, _validate_fields, ADVICE_FLOORS, LEGACY_POLICY_VERSION,
-                        SECOND_POLICY_VERSION, THIRD_POLICY_VERSION, POLICY_VERSION, policy, policy_lineage, recommend)
+    from ladder import (_FLOORS, _LADDERS, _TRACK_FIELDS, _validate_fields, ADVICE_FLOORS, CONTEXTUAL_ADVISOR_POLICIES,
+                        FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS,
+                        policy, policy_lineage, recommend)
     from session_policy import advisor_context, execution_contract, orchestrator_recommendation
     from instruction_audit import audit_instructions
     import activation
@@ -196,16 +210,27 @@ def _legacy_payload(rows):
     return payload, hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _validate_consultation(platform, consultation, advice_level):
+def _validate_consultation(platform, consultation, advice_level, policy_version=None):
+    """Re-derive a consultation with the ladder of the policy that recorded it (default current)."""
     if not isinstance(consultation, dict):
         raise ValueError("invalid stored consultation")
     purpose, complexity, needed = (consultation[field] for field in ("purpose", "complexity", "needed"))
-    expected = dict(advisor_context(platform, complexity, purpose, needed),
+    expected = dict(advisor_context(platform, complexity, purpose, needed, policy_version),
                     purpose=purpose, complexity=complexity, needed=needed)
     actual = {field: consultation[field] for field in expected}
     if (_json(actual) != _json(expected) or not expected["consult"]
             or ADVICE_FLOORS[advice_level] < expected["starting_step"]):
         raise ValueError("invalid stored consultation")
+
+
+def _migrated_step(retired, floor, available, version, advice_level):
+    """Step for the first track after a retired v4 Claude track: the mapped v5 rung, never below
+    the floor, moved up to the next supported rung when unavailable (ValueError if none)."""
+    mapped = V4_TO_V5_STEPS[(retired["platform"], retired["role"])][retired["step"]]
+    provisional = dict(platform=retired["platform"], role=retired["role"], tier=retired["tier"],
+                       step=max(mapped, floor), model_id="validation", epoch="validation")
+    return recommend(dict(track=provisional, available_steps=available, assessments=[],
+                          policy_version=version, advice_level=advice_level))["selected_step"]
 
 
 def _now():
@@ -831,7 +856,7 @@ class Engine:
         active = rows[0]["data"]["policy_version"] if rows else POLICY_VERSION
         state = dict(sessions={}, tracks={}, runs={}, assessments={}, executions=set(),
                      imports=set(), policy_version=active, windows={}, lineage_totals={}, epochs={},
-                     session_generations={})
+                     session_generations={}, retired={})
         try:
             for index, row in enumerate(rows[1:], 1):
                 data, event = row["data"], row["event_type"]
@@ -854,16 +879,18 @@ class Engine:
                     generations.add(data["generation"])
                     state["sessions"][data["session"]] = data
                 elif event == "policy_adoption":
-                    target = {LEGACY_POLICY_VERSION: SECOND_POLICY_VERSION,
-                              SECOND_POLICY_VERSION: THIRD_POLICY_VERSION,
-                              THIRD_POLICY_VERSION: POLICY_VERSION}.get(state["policy_version"])
+                    target = NEXT_POLICY.get(state["policy_version"])
                     if data != {"from_policy_version": state["policy_version"], "to_policy_version": target} or target is None:
                         raise ValueError("invalid policy adoption")
                     previous = state["policy_version"]
                     state["policy_version"] = target
-                    state["tracks"] = {key: track for key, track in state["tracks"].items()
-                                       if policy_lineage(previous, track["role"], track["platform"]) ==
-                                          policy_lineage(target, track["role"], track["platform"])}
+                    kept = {key: track for key, track in state["tracks"].items()
+                            if policy_lineage(previous, track["role"], track["platform"]) ==
+                               policy_lineage(target, track["role"], track["platform"])}
+                    # Only the v4-to-v5 retirement is migrated; earlier retirements start fresh.
+                    state["retired"] = {} if previous != FOURTH_POLICY_VERSION else {
+                        key: track for key, track in state["tracks"].items() if key not in kept}
+                    state["tracks"] = kept
                 elif event == "transition":
                     version = data.get("policy_version", state["policy_version"])
                     if version != state["policy_version"]:
@@ -872,16 +899,17 @@ class Engine:
                     recommend({"track": data, "available_steps": data["available_steps"],
                                "assessments": [], "policy_version": version,
                                "advice_level": data.get("advice_level", "medium")})
-                    if data["role"] == "advisor" and version in (THIRD_POLICY_VERSION, POLICY_VERSION):
+                    if data["role"] == "advisor" and version in CONTEXTUAL_ADVISOR_POLICIES:
                         if type(data["context_floor"]) is not int or data["context_floor"] != ADVICE_FLOORS[data["advice_level"]] or data["step"] < data["context_floor"]:
                             raise ValueError("invalid stored Advisor context floor")
                     if ladders[(data["platform"], data["role"])][data["step"]] != (data["family"], data["effort"]):
                         raise ValueError("invalid stored transition rung")
                     self._validate_transition(rows, index, data, state, version, ladders)
                     state["tracks"][_key(data)] = dict(data, policy_version=version)
+                    state["retired"].pop(_key(data), None)
                 elif event == "advisor_context":
                     track = state["tracks"][_key(data)]
-                    if (state["policy_version"] not in (THIRD_POLICY_VERSION, POLICY_VERSION)
+                    if (state["policy_version"] not in CONTEXTUAL_ADVISOR_POLICIES
                             or track["role"] != "advisor" or track["epoch"] != data["epoch"]
                             or track.get("advice_level") == data["advice_level"]
                             or type(data["context_floor"]) is not int
@@ -901,7 +929,7 @@ class Engine:
                     run_policy = data.get("policy_version", track["policy_version"])
                     if policy_lineage(run_policy, data["role"], data["platform"]) != policy_lineage(track["policy_version"], track["role"], track["platform"]):
                         raise ValueError("launch policy differs from epoch")
-                    if data["role"] == "advisor" and run_policy in (THIRD_POLICY_VERSION, POLICY_VERSION):
+                    if data["role"] == "advisor" and run_policy in CONTEXTUAL_ADVISOR_POLICIES:
                         if (type(data["context_floor"]) is not int or data["context_floor"] != ADVICE_FLOORS[data["advice_level"]]
                                 or data["context_floor"] != track["context_floor"]
                                 or data["advice_level"] != track["advice_level"]):
@@ -916,7 +944,7 @@ class Engine:
                     if run_id not in state["runs"] or run_id in state["assessments"]:
                         raise ValueError("invalid stored assessment run")
                     run = state["runs"][run_id]
-                    _validate_fields(data["attribution"], policy(run["policy_version"])[0])
+                    _validate_fields(data["attribution"], *policy(run["policy_version"]))
                     if type(data["result"]["eligible"]) is not bool:
                         raise ValueError("invalid stored assessment eligibility")
                     expected = {field: run[field] for field in
@@ -961,9 +989,9 @@ class Engine:
                 or data["models"][data["family"]] != data["model_id"]):
             raise ValueError("stored launch does not match capabilities")
         if "consultation" in data:
-            if data["role"] != "advisor" or run_policy not in (THIRD_POLICY_VERSION, POLICY_VERSION):
+            if data["role"] != "advisor" or run_policy not in CONTEXTUAL_ADVISOR_POLICIES:
                 raise ValueError("consultation context is Advisor-only")
-            _validate_consultation(data["platform"], data["consultation"], data["advice_level"])
+            _validate_consultation(data["platform"], data["consultation"], data["advice_level"], run_policy)
 
     def _validate_transition(self, rows, index, data, state, version, ladders):
         key = _key(data)
@@ -998,7 +1026,11 @@ class Engine:
                            model_id="validation", epoch="validation")
         validation = dict(track=provisional, available_steps=available, assessments=[],
                           policy_version=version, advice_level=advice_level)
-        if previous is None:
+        if previous is None and key in state["retired"]:
+            # The first track after retirement is derived from the retired track, never `initial`.
+            previous = state["retired"][key]
+            step, reason = _migrated_step(previous, floor, available, version, advice_level), "policy_migrated"
+        elif previous is None:
             selection = recommend(validation)
             step, reason = selection["selected_step"], "initial"
         elif role == "advisor" and previous["step"] < floor:
@@ -1048,8 +1080,7 @@ class Engine:
     def _ingest_assessment(self, state, data):
         record = data["attribution"]
         version = record["policy_version"]
-        ladders, _ = policy(version)
-        timestamp = _validate_fields(record, ladders)
+        timestamp = _validate_fields(record, *policy(version))
         lineage = policy_lineage(version, record["role"], record["platform"])
         sequence = len(state["assessments"])
         state["assessments"][record["run_id"]] = data
@@ -1203,7 +1234,7 @@ class Engine:
                      effort=effort, model_id=models[family], epoch=epoch,
                      models=models, available_steps=available, reason=reason,
                      previous_epoch=previous["epoch"] if previous else None, policy_version=policy_version)
-        if role == "advisor" and policy_version in (THIRD_POLICY_VERSION, POLICY_VERSION):
+        if role == "advisor" and policy_version in CONTEXTUAL_ADVISOR_POLICIES:
             track.update(advice_level=advice_level, context_floor=ADVICE_FLOORS[advice_level])
         return track
 
@@ -1228,9 +1259,7 @@ class Engine:
         current = state["policy_version"]
         changed = current != POLICY_VERSION
         while current != POLICY_VERSION:
-            target = {LEGACY_POLICY_VERSION: SECOND_POLICY_VERSION,
-                      SECOND_POLICY_VERSION: THIRD_POLICY_VERSION,
-                      THIRD_POLICY_VERSION: POLICY_VERSION}[current]
+            target = NEXT_POLICY[current]
             self._append(rows, "policy_adoption", {
                 "from_policy_version": current, "to_policy_version": target})
             current = target
@@ -1279,7 +1308,7 @@ class Engine:
             if consultation is not None:
                 _validate_consultation(platform, consultation, advice_level)
         else:
-            if tier not in ("low", "medium", "high", "business_doc"):
+            if tier not in ("low", "medium", "high", "business_doc", "design"):
                 raise ValueError("invalid executor tier")
             if advice_level is not None or purpose is not None or complexity is not None or needed:
                 raise ValueError("consultation context is Advisor-only")
@@ -1304,7 +1333,13 @@ class Engine:
             if self._adopt_policy(rows, state):
                 state = self._state(rows)
             track = state["tracks"].get((platform, role, tier))
-            if track is None:
+            retired = state["retired"].get((platform, role, tier))
+            if track is None and retired is not None:
+                # First track after a v4-to-v5 retirement: fresh epoch at the mapped rung.
+                step = _migrated_step(retired, floor, available_steps, POLICY_VERSION, advice_level)
+                track = self._transition(rows, platform, role, tier, step, models, available_steps,
+                                         "policy_migrated", retired, advice_level=advice_level)
+            elif track is None:
                 selection = recommend(validation)
                 track = self._transition(rows, platform, role, tier, selection["selected_step"],
                                          models, available_steps, "initial", advice_level=advice_level)

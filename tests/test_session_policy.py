@@ -1,6 +1,6 @@
 """Observable recommendation contracts; no platform settings are changed."""
 import unittest
-from skills.optimax.scripts import session_policy as policy
+from skills.optimax.scripts import ladder, session_policy as policy
 
 
 class SessionPolicyTests(unittest.TestCase):
@@ -42,7 +42,7 @@ class SessionPolicyTests(unittest.TestCase):
                 policy.orchestrator_recommendation("codex", "high", context)
 
     def test_advisor_mapping_and_consultation(self):
-        ladders = {"claude": [("opus", "medium"), ("opus", "high"), ("opus", "xhigh")],
+        ladders = {"claude": [("opus", "medium"), ("fable", "medium"), ("opus", "xhigh")],
                    "codex": [("sol", "xhigh"), ("sol", "max"), ("astra", "max")]}
         for platform, ladder in ladders.items():
             for complexity, step in (("low", 0), ("medium", 0), ("high", 1), ("super_high", 2), (None, 0)):
@@ -87,6 +87,52 @@ class SessionPolicyTests(unittest.TestCase):
         first = policy.advisor_context("claude", None, "planning")
         first["family"] = "changed"
         self.assertEqual(policy.advisor_context("claude", None, "planning")["family"], "opus")
+
+    def test_advisor_context_equals_the_ladder_slice_for_every_contextual_version_and_platform(self):
+        for version in (ladder.THIRD_POLICY_VERSION, ladder.FOURTH_POLICY_VERSION, ladder.POLICY_VERSION, None):
+            ladders, _ = ladder.policy(version or ladder.POLICY_VERSION)
+            for platform in ("claude", "codex"):
+                rungs = ladders[(platform, "advisor")][:3]
+                for step, complexity in enumerate(("medium", "high", "super_high")):
+                    with self.subTest(version=version, platform=platform, complexity=complexity):
+                        result = policy.advisor_context(platform, complexity, "planning", policy_version=version)
+                        self.assertEqual((result["family"], result["effort"]), rungs[step])
+                        self.assertEqual(result["starting_step"], step)
+
+    def test_advisor_context_v5_claude_starts_at_fable_medium_for_high_complexity(self):
+        expected = [("opus", "medium"), ("fable", "medium"), ("opus", "xhigh")]
+        for step, complexity in enumerate(("medium", "high", "super_high")):
+            result = policy.advisor_context("claude", complexity, "planning")
+            self.assertEqual((result["family"], result["effort"]), expected[step])
+            self.assertEqual(result, policy.advisor_context("claude", complexity, "planning",
+                                                            policy_version=ladder.POLICY_VERSION))
+        old = policy.advisor_context("claude", "high", "planning", policy_version=ladder.FOURTH_POLICY_VERSION)
+        self.assertEqual((old["family"], old["effort"]), ("opus", "high"))
+        self.assertEqual(policy.advisor_context("codex", "high", "planning")["family"], "sol")
+
+    def test_advisor_context_rejects_unknown_or_non_contextual_policy(self):
+        for version in ("unknown", 4, {}, "optimal-ultra-ladder-v1", "optimal-ultra-ladder-v2"):
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                policy.advisor_context("claude", "high", "planning", policy_version=version)
+
+    def test_executor_tier_routing(self):
+        for complexity in ("low", "medium", "high"):
+            self.assertEqual(policy.executor_tier(complexity), complexity)
+            self.assertEqual(policy.executor_tier(complexity, "general"), complexity)
+            self.assertEqual(policy.executor_tier(complexity, "visual_design"), "design")
+            self.assertEqual(policy.executor_tier(complexity, "business_doc"), "business_doc")
+        self.assertEqual(policy.executor_tier(None), "medium")
+        self.assertEqual(policy.executor_tier(None, "visual_design"), "design")
+        self.assertEqual(policy.executor_tier(None, "business_doc"), "business_doc")
+
+    def test_executor_tier_rejects_invalid_input(self):
+        for complexity in ("", "super_high", "Low", 0, True, [], {}):
+            with self.subTest(complexity=complexity), self.assertRaises(ValueError):
+                policy.executor_tier(complexity)
+        for work_kind in ("", "design", "visual", None, 1, [], {}):
+            with self.subTest(work_kind=work_kind), self.assertRaises(ValueError):
+                policy.executor_tier("low", work_kind)
+        self.assertEqual(policy.WORK_KINDS, ("general", "visual_design", "business_doc"))
 
 
 if __name__ == "__main__":

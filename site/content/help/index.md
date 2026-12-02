@@ -1,6 +1,6 @@
 ---
 title: Optimax Help
-summary: Task-by-task help for installing, turning on and using Optimax 0.7.0 in Claude Code or Codex.
+summary: Task-by-task help for installing, turning on and using Optimax 0.7.1 in Claude Code or Codex.
 order: 0
 keywords: [help, optimax, getting started, claude code, codex, install, user guide, how to]
 ---

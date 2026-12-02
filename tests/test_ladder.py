@@ -22,8 +22,8 @@ def request(platform="codex", role="executor", tier=DEFAULT_TIER, step=0, scores
         tier = None if role == "advisor" else "low"
     track = dict(platform=platform, role=role, tier=tier, step=step,
                  model_id="actual-model-v1", epoch="initial")
-    sizes = {("claude", "executor"): 6, ("codex", "executor"): 7,
-             ("claude", "advisor"): 3, ("codex", "advisor"): 3}
+    sizes = {("claude", "executor"): 8, ("codex", "executor"): 7,
+             ("claude", "advisor"): 4, ("codex", "advisor"): 3}
     records = [dict(track, run_id=f"run-{i}", timestamp=f"2026-11-01T00:00:0{i}+00:00",
                     score=score, verified=True) for i, score in enumerate(scores)]
     return dict(track=track, available_steps=list(range(sizes[(platform, role)])),
@@ -31,20 +31,20 @@ def request(platform="codex", role="executor", tier=DEFAULT_TIER, step=0, scores
 
 
 class LadderTests(unittest.TestCase):
-    def test_current_claude_advisor_escalates_from_xhigh_to_max(self):
+    def test_current_claude_advisor_escalates_from_xhigh_to_fable_high(self):
         base = request(platform="claude", role="advisor", step=2, scores=[4] * 5)
         base.update(available_steps=[0, 1, 2, 3], advice_level="super_high")
         result = ladder.recommend(base)
         self.assertEqual(result["selected_step"], 3)
-        self.assertEqual((result["selected_family"], result["selected_effort"]), ("opus", "max"))
+        self.assertEqual((result["selected_family"], result["selected_effort"]), ("fable", "high"))
 
     def test_v4_claude_max_boundaries_and_v3_frozen(self):
         for scores, expected in (([5] * 5, 2), ([4] * 5, 3)):
             base = request(platform="claude", role="advisor", step=3, scores=scores)
-            base.update(available_steps=[0, 1, 2, 3], advice_level="super_high")
+            base.update(available_steps=[0, 1, 2, 3], advice_level="super_high", policy_version="optimal-ultra-ladder-v4")
             self.assertEqual(ladder.recommend(base)["selected_step"], expected)
         base = request(platform="claude", role="advisor", step=2, scores=[4] * 5)
-        base.update(available_steps=[0, 2, 3], advice_level="super_high")
+        base.update(available_steps=[0, 2, 3], advice_level="super_high", policy_version="optimal-ultra-ladder-v4")
         self.assertEqual(ladder.recommend(base)["selected_step"], 3)
         base["available_steps"] = [0, 2]
         self.assertEqual(ladder.recommend(base)["selected_step"], 2)
@@ -52,7 +52,7 @@ class LadderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ladder.recommend(base)
         old = request(platform="claude", role="advisor", step=2, scores=[4] * 5)
-        old.update(policy_version="optimal-ultra-ladder-v3", advice_level="super_high")
+        old.update(policy_version="optimal-ultra-ladder-v3", advice_level="super_high", available_steps=[0, 1, 2])
         self.assertEqual(ladder.recommend(old)["selected_step"], 2)
         old["track"]["step"] = 0
         self.assertEqual(ladder.recommend(old)["selected_step"], 2)
@@ -85,8 +85,8 @@ class LadderTests(unittest.TestCase):
 
     def test_latest_executor_ladders_are_exact(self):
         expected = {
-            "claude": [("haiku", "high"), ("haiku", "xhigh"), ("haiku", "max"),
-                       ("sonnet", "high"), ("opus", "medium"), ("opus", "high")],
+            "claude": [("haiku", "high"), ("haiku", "xhigh"), ("haiku", "max"), ("sonnet", "high"),
+                       ("opus", "medium"), ("fable", "medium"), ("opus", "xhigh"), ("fable", "high")],
             "codex": [("terra", "low"), ("terra", "medium"), ("terra", "high"),
                       ("sol", "medium"), ("sol", "high"), ("sol", "xhigh"), ("sol", "max")],
         }
@@ -163,11 +163,11 @@ class LadderTests(unittest.TestCase):
 
     def test_every_ladder_mapping(self):
         ladders = {
-            ("claude", "executor"): [("haiku", "high"), ("haiku", "xhigh"),
-                ("haiku", "max"), ("sonnet", "high"), ("opus", "medium"), ("opus", "high")],
+            ("claude", "executor"): [("haiku", "high"), ("haiku", "xhigh"), ("haiku", "max"),
+                ("sonnet", "high"), ("opus", "medium"), ("fable", "medium"), ("opus", "xhigh"), ("fable", "high")],
             ("codex", "executor"): [("terra", "low"), ("terra", "medium"), ("terra", "high"),
                 ("sol", "medium"), ("sol", "high"), ("sol", "xhigh"), ("sol", "max")],
-            ("claude", "advisor"): [("opus", "medium"), ("opus", "high"), ("opus", "xhigh")],
+            ("claude", "advisor"): [("opus", "medium"), ("fable", "medium"), ("opus", "xhigh"), ("fable", "high")],
             ("codex", "advisor"): [("sol", "xhigh"), ("sol", "max"), ("astra", "max")],
         }
         for (platform, role), steps in ladders.items():
@@ -389,6 +389,178 @@ class LadderTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, "")
                 self.assertEqual(len(result.stderr.strip().splitlines()), 1)
+
+
+V4 = "optimal-ultra-ladder-v4"
+V5 = "optimal-ultra-ladder-v5"
+CLAUDE_V5_EXECUTOR = [("haiku", "high"), ("haiku", "xhigh"), ("haiku", "max"), ("sonnet", "high"),
+                      ("opus", "medium"), ("fable", "medium"), ("opus", "xhigh"), ("fable", "high")]
+CLAUDE_V5_ADVISOR = [("opus", "medium"), ("fable", "medium"), ("opus", "xhigh"), ("fable", "high")]
+CODEX_EXECUTOR = [("terra", "low"), ("terra", "medium"), ("terra", "high"),
+                  ("sol", "medium"), ("sol", "high"), ("sol", "xhigh"), ("sol", "max")]
+CODEX_ADVISOR = [("sol", "xhigh"), ("sol", "max"), ("astra", "max")]
+
+
+def v5_request(platform="claude", role="executor", tier="high", step=3, scores=(), available=None, **extra):
+    base = request(platform, role, tier, step, scores)
+    size = {("claude", "executor"): 8, ("codex", "executor"): 7,
+            ("claude", "advisor"): 4, ("codex", "advisor"): 3}[(platform, role)]
+    base["available_steps"] = list(range(size)) if available is None else available
+    base.update(extra)
+    return base
+
+
+class PolicyV5LadderTests(unittest.TestCase):
+    def test_policy_identifiers_and_default(self):
+        self.assertEqual(ladder.POLICY_VERSION, V5)
+        self.assertEqual(ladder.FOURTH_POLICY_VERSION, V4)
+        result = ladder.recommend(v5_request("claude", step=5))
+        self.assertEqual((result["selected_family"], result["selected_effort"]), ("fable", "medium"))
+        self.assertEqual(ladder.recommend(v5_request("claude", step=5, policy_version=V5)), result)
+        self.assertEqual(ladder.NEXT_POLICY, {
+            "optimal-ultra-ladder-v1": "optimal-ultra-ladder-v2", "optimal-ultra-ladder-v2": "optimal-ultra-ladder-v3",
+            "optimal-ultra-ladder-v3": V4, V4: V5})
+        self.assertEqual(ladder.CONTEXTUAL_ADVISOR_POLICIES,
+                         {"optimal-ultra-ladder-v3", V4, V5})
+
+    def test_v5_ladders_are_exact(self):
+        expected = {("claude", "executor"): CLAUDE_V5_EXECUTOR, ("codex", "executor"): CODEX_EXECUTOR,
+                    ("claude", "advisor"): CLAUDE_V5_ADVISOR, ("codex", "advisor"): CODEX_ADVISOR}
+        ladders, _ = ladder.policy(V5)
+        for key, rungs in expected.items():
+            self.assertEqual(list(ladders[key]), rungs)
+            for step, pair in enumerate(rungs):
+                result = ladder.recommend(v5_request(*key, tier=None if key[1] == "advisor" else "low", step=step))
+                self.assertEqual((result["selected_family"], result["selected_effort"]), pair)
+        self.assertIs(ladders, ladder._LADDERS)
+
+    def test_v5_floors_include_design_and_old_floor_tables_do_not(self):
+        _, floors = ladder.policy(V5)
+        self.assertEqual(floors, {
+            "claude": {"low": 0, "medium": 2, "high": 3, "business_doc": 4, "design": 4},
+            "codex": {"low": 0, "medium": 1, "high": 2, "business_doc": 5, "design": 4}})
+        self.assertIs(floors, ladder._FLOORS)
+        for version in ("optimal-ultra-ladder-v1", "optimal-ultra-ladder-v2", "optimal-ultra-ladder-v3", V4):
+            for table in ladder.policy(version)[1].values():
+                self.assertNotIn("design", table)
+
+    def test_v4_ladders_and_floors_are_frozen(self):
+        ladders, floors = ladder.policy(V4)
+        self.assertEqual(list(ladders[("claude", "executor")]), [
+            ("haiku", "high"), ("haiku", "xhigh"), ("haiku", "max"), ("sonnet", "high"),
+            ("opus", "medium"), ("opus", "high")])
+        self.assertEqual(list(ladders[("claude", "advisor")]), [
+            ("opus", "medium"), ("opus", "high"), ("opus", "xhigh"), ("opus", "max")])
+        self.assertEqual(list(ladders[("codex", "executor")]), CODEX_EXECUTOR)
+        self.assertEqual(list(ladders[("codex", "advisor")]), CODEX_ADVISOR)
+        self.assertEqual(floors["claude"], {"low": 0, "medium": 2, "high": 3, "business_doc": 4})
+        executor = v5_request("claude", step=5, available=list(range(6)), policy_version=V4)
+        result = ladder.recommend(executor)
+        self.assertEqual((result["selected_family"], result["selected_effort"]), ("opus", "high"))
+        advisor = v5_request("claude", "advisor", None, 3, available=list(range(4)),
+                             policy_version=V4, advice_level="super_high")
+        result = ladder.recommend(advisor)
+        self.assertEqual((result["selected_family"], result["selected_effort"]), ("opus", "max"))
+
+    def test_step_7_is_rejected_under_v4_and_accepted_under_v5(self):
+        self.assertEqual(ladder.recommend(v5_request("claude", step=7))["selected_step"], 7)
+        with self.assertRaises(ValueError):
+            ladder.recommend(v5_request("claude", step=7, policy_version=V4))
+        with self.assertRaises(ValueError):
+            ladder.recommend(v5_request("claude", step=6, policy_version=V4))
+
+    def test_lineage_values(self):
+        lineage = ladder.policy_lineage
+        self.assertEqual(lineage(V5, "executor", "claude"), "executor-v5")
+        self.assertEqual(lineage(V5, "executor", "codex"), "executor-v2")
+        self.assertEqual(lineage(V5, "advisor", "claude"), "advisor-v5")
+        self.assertEqual(lineage(V5, "advisor", "codex"), "advisor-v3")
+        for role in ("executor", "advisor"):
+            with self.assertRaises(ValueError):
+                lineage(V5, role)
+        for version, expected in (("optimal-ultra-ladder-v1", "executor-v1"), ("optimal-ultra-ladder-v2", "executor-v2"),
+                                  ("optimal-ultra-ladder-v3", "executor-v2"), (V4, "executor-v2")):
+            self.assertEqual(lineage(version, "executor"), expected)
+            self.assertEqual(lineage(version, "executor", "claude"), expected)
+        self.assertEqual(lineage(V4, "advisor", "claude"), "advisor-v4")
+        self.assertEqual(lineage(V4, "advisor", "codex"), "advisor-v3")
+        self.assertEqual(lineage("optimal-ultra-ladder-v3", "advisor"), "advisor-v3")
+        self.assertEqual(lineage("optimal-ultra-ladder-v2", "advisor"), "advisor-v1")
+
+    def test_claude_advisor_context_floors_v5(self):
+        expected = {"medium": ("opus", "medium"), "high": ("fable", "medium"), "super_high": ("opus", "xhigh")}
+        for level, pair in expected.items():
+            result = ladder.recommend(v5_request("claude", "advisor", None, 0, advice_level=level))
+            self.assertEqual((result["selected_family"], result["selected_effort"]), pair, level)
+        self.assertEqual(ladder.recommend(v5_request("claude", "advisor", None, 0, advice_level="high"))["reason"],
+                         "context_floor_raised")
+
+    def test_claude_advisor_capability_fallback_and_fable_high_ceiling(self):
+        base = v5_request("claude", "advisor", None, 1, available=[0, 2, 3], advice_level="high")
+        result = ladder.recommend(base)
+        self.assertEqual((result["selected_step"], result["reason"]), (2, "capability_fallback"))
+        self.assertEqual((result["selected_family"], result["selected_effort"]), ("opus", "xhigh"))
+        ceiling = v5_request("claude", "advisor", None, 3, scores=[4] * 5, advice_level="super_high")
+        result = ladder.recommend(ceiling)
+        self.assertEqual((result["selected_step"], result["reason"]), (3, "ceiling_reached"))
+        self.assertEqual((result["selected_family"], result["selected_effort"]), ("fable", "high"))
+        climb = v5_request("claude", "advisor", None, 2, scores=[4] * 5, advice_level="super_high")
+        self.assertEqual(ladder.recommend(climb)["selected_step"], 3)
+        with self.assertRaises(ValueError):
+            ladder.recommend(v5_request("claude", "advisor", None, 2, available=[0, 1, 2], advice_level="super_high") |
+                             {"track": dict(v5_request("claude", "advisor", None, 3)["track"])})
+
+    def test_claude_high_tier_promotion_path_and_ceiling_7(self):
+        path = [(4, 5, ("fable", "medium")), (5, 6, ("opus", "xhigh")), (6, 7, ("fable", "high"))]
+        for current, expected, pair in path:
+            result = ladder.recommend(v5_request("claude", step=current, scores=[4] * 5))
+            self.assertEqual((result["selected_step"], result["reason"]), (expected, "low_performance"))
+            self.assertEqual((result["selected_family"], result["selected_effort"]), pair)
+        result = ladder.recommend(v5_request("claude", step=7, scores=[0] * 5))
+        self.assertEqual((result["selected_step"], result["reason"]), (7, "ceiling_reached"))
+        down = ladder.recommend(v5_request("claude", step=6, scores=[5] * 5))
+        self.assertEqual(down["selected_step"], 5)
+
+    def test_design_tier_floors_and_separate_track(self):
+        for platform, size in (("claude", 8), ("codex", 7)):
+            floor = 4
+            result = ladder.recommend(v5_request(platform, tier="design", step=floor, scores=[5] * 5))
+            self.assertEqual((result["selected_step"], result["reason"]), (floor, "floor_reached"))
+            with self.assertRaisesRegex(ValueError, "floor"):
+                ladder.recommend(v5_request(platform, tier="design", step=floor - 1))
+            self.assertEqual(ladder.recommend(v5_request(platform, tier="design", step=floor,
+                                                         available=list(range(floor + 1, size))))["selected_step"],
+                             floor + 1)
+        self.assertEqual(ladder.recommend(v5_request("codex", tier="design", step=4))["selected_family"], "sol")
+        # Evidence for a business_doc track never counts toward a design track.
+        base = v5_request("claude", tier="design", step=4, scores=[0] * 5)
+        for record in base["assessments"]:
+            record["tier"] = "business_doc"
+        result = ladder.recommend(base)
+        self.assertEqual((result["eligible_count"], result["excluded_count"], result["selected_step"]), (0, 5, 4))
+
+    def test_design_tier_is_a_value_error_not_key_error_under_v1_to_v4(self):
+        for version in ("optimal-ultra-ladder-v1", "optimal-ultra-ladder-v2", "optimal-ultra-ladder-v3", V4):
+            for platform in ("claude", "codex"):
+                base = v5_request(platform, tier="design", step=4, available=[4], policy_version=version)
+                with self.subTest(version=version, platform=platform), self.assertRaises(ValueError):
+                    ladder.recommend(base)
+                # An assessment record is validated even when it would be excluded.
+                good = v5_request(platform, tier="low", step=0, available=[0], policy_version=version)
+                good["assessments"] = [dict(good["track"], run_id="r", timestamp="2026-11-01T00:00:00+00:00",
+                                            score=5, verified=True, tier="design")]
+                with self.subTest(version=version, platform=platform, record=True), self.assertRaises(ValueError):
+                    ladder.recommend(good)
+        with self.assertRaises(ValueError):
+            ladder._validate_fields(dict(platform="claude", role="executor", tier="design"),
+                                    ladder.policy(V4)[0], ladder.policy(V4)[1])
+        ladder._validate_fields(dict(platform="claude", role="executor", tier="design"),
+                                ladder.policy(V5)[0], ladder.policy(V5)[1])
+
+    def test_migration_step_tables(self):
+        self.assertEqual(ladder.V4_TO_V5_STEPS[("claude", "executor")], {0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 6})
+        self.assertEqual(ladder.V4_TO_V5_STEPS[("claude", "advisor")], {0: 0, 1: 2, 2: 2, 3: 3})
+        self.assertNotIn(("codex", "executor"), ladder.V4_TO_V5_STEPS)
 
 
 if __name__ == "__main__":

@@ -117,7 +117,7 @@
       </div>
       <div class="cards">
         <article class="card">
-          <div class="viz" aria-hidden="true"><div class="viz-ladder"><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
+          <div class="viz" aria-hidden="true"><div class="viz-ladder"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
           <p class="label">Process</p>
           <h3>The lightest model and effort that does each task well</h3>
           <p>Your session model stays the Orchestrator. Bounded work goes to an Executor, and planning advice comes from an Advisor. Each has its own ladder, and a kind of task changes rung only when independently reviewed results call for&nbsp;it.</p>
@@ -199,13 +199,15 @@
       <div class="sub">
         <div>
           <h3>Advisor ladder</h3>
-          <p class="measure">Before any plan or design is finalized, the Orchestrator consults an Advisor on a separate ladder, then checks the advice itself and owns the decision. The Advisor ladder follows the same five-run rule.</p>
-          <dl class="chain"><dt>Claude Code</dt><dd>Opus Medium</dd><dd>Opus High</dd><dd>Opus XHigh</dd><dd>Opus Max</dd></dl>
+          <p class="measure">Before any plan or design is finalized, the Orchestrator consults an Advisor on a separate ladder, then checks the advice itself and owns the decision. The Advisor ladder follows the same five-run rule. Fable 5.2 costs about twice Opus 5.5 per token, so high-context Claude consultations start at Fable Medium.</p>
+          <dl class="chain"><dt>Claude Code</dt><dd>Opus Medium</dd><dd>Fable Medium</dd><dd>Opus XHigh</dd><dd>Fable High</dd></dl>
           <dl class="chain"><dt>Codex</dt><dd>Sol XHigh</dd><dd>Sol Max</dd><dd>Astra Max</dd></dl>
         </div>
         <div>
           <h3>Review Ladder</h3>
           <p>Also bundled: a staged, independent review-and-repair sweep that takes a scope you define through every rung of the Executor ladder. Run <code>/optimax:review-ladder</code> in Claude Code or <code>$review-ladder</code> in Codex.</p>
+          <h3>Design Ladder</h3>
+          <p>Visual design work, such as UI, web pages, slides and images, has its own tier and five-run track. Claude starts at Opus Medium and Codex at Sol High.</p>
         </div>
       </div>
     </div>

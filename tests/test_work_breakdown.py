@@ -15,6 +15,28 @@ def task(id, deps=(), paths=(), resources=()):
                 write_paths=list(paths), resources=list(resources))
 
 
+class WorkKindTests(unittest.TestCase):
+    def test_work_kind_is_optional_and_validated(self):
+        for kind in ("general", "visual_design", "business_doc"):
+            with self.subTest(kind=kind):
+                item = dict(task("a"), work_kind=kind)
+                self.assertEqual(readiness([item], [], [], 1, 0), readiness([task("a")], [], [], 1, 0))
+        for kind in ("", "design", "visual", None, 1, True, [], {}):
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "work_kind"):
+                readiness([dict(task("a"), work_kind=kind)], [], [], 1, 0)
+
+    def test_work_kind_does_not_change_readiness_or_input(self):
+        plan = [dict(task("a", paths=["src"]), work_kind="visual_design"),
+                dict(task("b", ["a"]), work_kind="business_doc"), task("c")]
+        before = copy.deepcopy(plan)
+        result = readiness(plan, [], [], 3, 0)
+        self.assertEqual(plan, before)
+        self.assertEqual(result["ready"], ["a", "c"])
+        self.assertEqual(result["status"]["b"], "dependencies")
+        self.assertEqual(result, readiness([{k: v for k, v in item.items() if k != "work_kind"} for item in plan],
+                                           [], [], 3, 0))
+
+
 class ReadinessTests(unittest.TestCase):
     def test_occupancy_must_be_known_before_selecting_ready_work(self):
         plan = [task("native"), task("direct")]
