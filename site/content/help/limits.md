@@ -1,0 +1,115 @@
+---
+title: What Optimax cannot do
+summary: The four limits Optimax cannot get past, what each one means for you and what to do about it, and what has and has not been tested on real hosts.
+order: 25
+group: Using Optimax
+keywords: [limits, limitations, guarantees, cannot, verification, prerelease, tested, untested, native workers, model availability, known issues]
+---
+
+Optimax is a set of instructions plus a deterministic controller. That is a deliberate design, and it has edges. There are four limits it cannot get past. This page says what each one means for you and what to do about it, then lists what has and has not been tested on real hosts.
+
+| Limit | In short |
+| --- | --- |
+| It cannot force a host to follow instructions | The controller computes the right rung. The host model still has to act on it |
+| It cannot guarantee model availability | The ladders name models and efforts. Whether your host and plan offer them is outside its control |
+| It cannot verify hidden native workers | Where a host does not reveal a worker's model or effort, Optimax cannot confirm what actually ran |
+| It is a prerelease | Version 0.7.0 is published for early use. Expect changes between versions |
+
+Optimax also does not change the model you chose. Your session model stays the Orchestrator, and reviewing each delegated result independently remains its job.
+
+## It cannot force a host to follow instructions
+
+The controller computes the right rung. The host model still has to act on it. Optimax reaches your session as a skill and a read-only startup hook. The hook only gives the model context: it cannot enable a session or enforce anything. The controller records what it is told. It does not launch helpers or authenticate providers, and a reservation in the ledger is not proof that a helper ran.
+
+What this means for you:
+
+- A model can skip a step. For example, it can ignore the startup context, and the session then stays off.
+- The instruction audit that runs when you turn Optimax on reports possible conflicts in your instruction files. It cannot prove which files your host loaded or that nothing else conflicts.
+
+What to do:
+
+- Run `status` to see what applies in this session and why. If a standing default did not take effect, run `on` yourself. See [session controls](session-controls.md).
+- Read the checkpoint shown before each substantive phase. It names the owner of the work and the actual assignment, or a concrete blocker. See [how routing works](how-routing-works.md#what-you-will-see).
+- If the policy will not turn on, follow [troubleshooting](troubleshooting.md#the-policy-does-not-activate).
+
+## It cannot guarantee model availability
+
+The ladders name models and efforts. Whether your host and plan offer them is outside Optimax's control. Optimax cannot create a model selector that your host does not offer, and it never mixes providers or calls an outside paid API because a rung is missing.
+
+What this means for you:
+
+- For adaptive routing, an unsupported rung is skipped upward to the next supported rung.
+- For a fixed [Review Ladder](review-ladder.md) rung, Optimax blocks that rung and never substitutes another model.
+- If no eligible Advisor can be called, the plan or design that depends on it is left unfinalized until one can.
+- Where a surface cannot choose a helper's model and effort at all, Optimax says so instead of claiming to optimize.
+- Capacity or quota problems queue or replan the work. They do not move it to the Orchestrator on their own.
+
+What to do:
+
+- Read the stated blocker first. It names what to grant or change. See [Optimax says it is blocked](troubleshooting.md#optimax-says-it-is-blocked).
+- If you want the Orchestrator to do the work itself, say so explicitly.
+
+## It cannot verify hidden native workers
+
+Where a host does not reveal a worker's model or effort, Optimax cannot confirm what actually ran. Native modes such as Codex Ultra and Claude Ultracode can hide helper models or effort.
+
+What this means for you:
+
+- Work can still be dispatched with the requested settings, but the result is reported as requested only and is left out of learning.
+- Opaque native workers are not scored, so optimization in native modes is partial.
+- A score is only as good as the Orchestrator's review of the actual result. Neither a high score nor a clean review guarantees there are no defects.
+
+What to do:
+
+- In each run report, compare the requested model and effort with the verified effective settings. An explicit "unknown" means the run could not be confirmed.
+- Keep reviewing delegated results yourself where it matters. See [can I trust the scores](faq.md#can-i-trust-the-scores).
+
+## It is a prerelease
+
+Version 0.7.0 is published for early use. Expect changes between versions.
+
+What this means for you:
+
+- Behavior and file formats have changed between versions and can change again. [What is Optimax](what-is-optimax.md#version-history-that-you-may-notice) lists the changes you may have noticed so far.
+- Older controllers (0.3.0 to 0.5.0) cannot read a relocated ledger.
+- Optimax does not claim that it saves money. A ladder is a policy order, not a promise that a later rung is smarter or cheaper.
+
+What to do:
+
+- Read the [changelog](https://github.com/alo-exp/optimax/blob/main/CHANGELOG.md) before you update, and check which version is loaded if something looks different. See [version mismatch](troubleshooting.md#version-mismatch).
+- Coming from 0.5 or 0.6, follow [upgrading from 0.6](upgrading-from-0-6.md).
+- Never hand-edit or delete ledger rows. See [your data](your-data.md).
+
+## What has been tested on real hosts
+
+Verification is dated and narrow. The [verification report](https://github.com/alo-exp/optimax/blob/main/docs/VERIFICATION.md) has the exact evidence, and [what is Optimax](what-is-optimax.md#what-has-been-tested) summarizes it by host. In short:
+
+- **Codex.** On 15 November 2026, installed version 0.2.0 passed discovery, session controls and one bounded native Advisor/Executor test-driven fixture on Codex CLI 0.167.0-alpha.4.1. The released 0.4.0 package was later live-tested on Codex CLI 0.172.0.
+- **Claude Code.** Version 0.2.0 passed isolated discovery, controls and resume, and a separate direct helper test-driven fixture on Claude Code 2.1.283. Later runs on Claude Code 2.1.332 (Linux) exercised the startup hook, standing defaults and ledger sync.
+- **Automated tests.** The controller, the release builder and the stack tool have automated tests that run without a live host. The move from five tools to three in 0.7.0 is covered by those tests. The verification report does not record a live-host run of it.
+
+## Not covered by live testing
+
+- Full Ultra or Ultracode modes.
+- Parallel Executor scheduling.
+- Authenticated helper effort.
+- Adaptive learning over many runs.
+- Complete ladder execution.
+- Native Windows installation and execution. Portable tests cover the locking paths on POSIX only.
+- Ledger sync on Codex or Windows.
+- A persistent marketplace installation on Claude Code. The Claude Code runs loaded the plugin for one session only.
+
+If you depend on one of these, treat it as unverified and check the result yourself.
+
+## Limits of specific features
+
+Each feature page ends with the limits that apply to it:
+
+- [How routing works](how-routing-works.md#limits)
+- [Review Ladder](review-ladder.md#limits)
+- [Team sync](team-sync.md#limits)
+- [Context stack](context-stack.md#limits)
+
+## Report a problem
+
+If Optimax did something this page says it should not, or a limit is missing here, open an issue on the [Optimax repository](https://github.com/alo-exp/optimax/issues) with the `status` output, your host and its version, and the plugin version.

@@ -108,6 +108,8 @@ Capacity limits, quota or missing tools do not move the work to the Orchestrator
 - The controller records what it is told. It does not launch helpers or authenticate providers, and a reservation in the ledger is not proof a helper ran.
 - Live testing has not covered adaptive learning over many runs. See [what has been tested](what-is-optimax.md#what-has-been-tested).
 
+The limits that apply to Optimax as a whole are on [what Optimax cannot do](limits.md).
+
 ## If something goes wrong
 
 - The Advisor cannot be reached or a rung is blocked: [troubleshooting](troubleshooting.md#optimax-says-it-is-blocked).

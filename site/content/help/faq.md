@@ -70,6 +70,10 @@ The Orchestrator assigns every score after reviewing the actual result, and resu
 
 See [what has been tested](what-is-optimax.md#what-has-been-tested). Live testing has not covered full Ultra or Ultracode modes, parallel Executor scheduling, authenticated helper effort, adaptive learning, native Windows or complete ladder execution.
 
+### What can Optimax not do?
+
+It cannot force a host to follow its instructions, guarantee that a model is available to your account, or verify what a hidden native worker did, and version 0.7.0 is a prerelease. [What Optimax cannot do](limits.md) explains each limit and what to do about it.
+
 ## Privacy and data
 
 ### Where are my scores stored?
