@@ -904,6 +904,39 @@ class VerifyTests(StackCase):
         self.assertIn("observe", self.check(result, "claude-leanctx-hooks")["message"])
         self.assertEqual(self.check(result, "codex-leanctx-hooks")["status"], "fail")
 
+    def test_claude_hook_pass_names_the_kept_leanctx_hooks(self):
+        # redirect and read-dedup are kept by design (CLAUDE_REMOVE never touches them); the pass says so and lists them.
+        self.wired()
+        settings = self.jread(self.settings)
+        settings["hooks"]["PostToolUse"] = [{"matcher": "Grep", "hooks": [
+            {"type": "command", "command": "lean-ctx hook read-dedup"}]}]
+        self.put(self.settings, settings)
+        code, result = self.js("verify")
+        check = self.check(result, "claude-leanctx-hooks")
+        self.assertEqual(check["status"], "pass")
+        self.assertIn("no conflicting lean-ctx hooks", check["message"])
+        self.assertIn("rewrite/observe absent", check["message"])
+        self.assertIn("redirect/read-dedup kept by design", check["message"])
+        self.assertIn("kept hooks present: ", check["message"])
+        self.assertIn("PreToolUse: lean-ctx hook redirect", check["message"])
+        self.assertIn("PostToolUse: lean-ctx hook read-dedup", check["message"])
+
+    def test_claude_hook_pass_without_kept_hooks_omits_the_kept_list(self):
+        self.wired()
+        settings = self.jread(self.settings)
+        settings["hooks"] = {}
+        self.put(self.settings, settings)
+        code, result = self.js("verify")
+        self.assertEqual(self.check(result, "claude-leanctx-hooks")["message"],
+                         "no conflicting lean-ctx hooks (rewrite/observe absent; redirect/read-dedup kept by design)")
+
+    def test_codex_trust_note_names_the_optimax_sessionstart_key(self):
+        self.wired()
+        code, result = self.js("verify")
+        notes = " ".join(result["notes"])
+        self.assertIn("optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0", notes)
+        self.assertIn("after every Optimax upgrade", notes)
+
     def test_platform_scope(self):
         self.wired()
         self.put(self.codex_hooks, {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [

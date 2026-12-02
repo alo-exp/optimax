@@ -1204,6 +1204,10 @@ def _hook_events(data):
     return data["hooks"] if isinstance(data.get("hooks"), dict) else {k: v for k, v in data.items() if isinstance(v, list)}
 
 
+# lean-ctx hooks that stay wired on Claude by design: hosts_mod.CLAUDE_REMOVE never removes them.
+CLAUDE_KEPT_HOOKS = (("lean-ctx", ("hook", "redirect")), ("lean-ctx", ("hook", "read-dedup")))
+
+
 def _find_hooks(events, specs):
     found = []
     for event, groups in events.items():
@@ -1411,8 +1415,11 @@ def run_verify(c, include_handshake=True):
             add("claude-mcp", "pass", "all selected MCP servers are registered in ~/.claude.json")
         events = _hook_events(settings or {})
         bad = _find_hooks(events, hosts_mod.CLAUDE_REMOVE)
+        kept = _find_hooks(events, CLAUDE_KEPT_HOOKS)
+        verdict = ("no conflicting lean-ctx hooks (rewrite/observe absent; redirect/read-dedup kept by design)"
+                   + ("; kept hooks present: " + "; ".join(kept) if kept else ""))
         add("claude-leanctx-hooks", "fail" if bad else "pass",
-            "lean-ctx rewrite/observe hooks present: " + "; ".join(bad) if bad else "no lean-ctx rewrite/observe hooks")
+            "lean-ctx rewrite/observe hooks present: " + "; ".join(bad) if bad else verdict)
         heal = _find_hooks(events, (hosts_mod.CM_CACHE_HEAL,))
         if heal:
             add("claude-cm-cache-heal", "warn", "obsolete Context Mode 1.x cache-heal hook present (remove_conflicting_hooks "
@@ -1428,8 +1435,11 @@ def run_verify(c, include_handshake=True):
         bad = _find_hooks(events, hosts_mod.CODEX_REMOVE)
         add("codex-leanctx-hooks", "fail" if bad else "pass",
             "lean-ctx Codex hooks present: " + "; ".join(bad) if bad else "no lean-ctx Codex hooks")
-        notes.append("Codex trusts hooks by content hash and this check cannot see trust state: open Codex and run "
-                     "/hooks to review and trust ~/.codex/hooks.json after any change")
+        notes.append("Codex trusts hooks by content hash and this check cannot see trust state: open Codex, run /hooks, "
+                     "and trust ~/.codex/hooks.json after any change. Re-trust the Optimax SessionStart hook after every "
+                     "Optimax upgrade (key optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0, or "
+                     "optimax@<marketplace>:hooks/hooks.json:session_start:0:0 for another marketplace); until then "
+                     "Optimax does not auto-activate and codex exec gives no warning")
     # retired tools (RTK, Context Mode) must not stay wired
     findings = hosts_mod.retired_wiring(c.home, c.hosts, c.project_dir()) if c.hosts else []
     user_scope = [f for f in findings if f["scope"] == "user"]
