@@ -92,6 +92,8 @@ Upgrading from the five-tool stack: run `plan`, then `retire --tools rtk,context
 
 Optimax shares the vendor-neutral `five-tool-stack/v1` manifest with Silver Bullet, and the manifest keeps all five entries so both products keep working. When Silver Bullet is installed it owns wiring and Optimax only verifies. Optimax never runs `rtk init --codex`, and it touches `AGENTS.md` or `CLAUDE.md` only to remove LeanCTX's marked rules block when you opt in to `repair_tool_config`. After an updater such as `lean-ctx update` it restores your instruction files byte for byte and re-wires. See [INSTALL.md](INSTALL.md#context-and-memory-the-three-tool-stack) for host setup.
 
+The name `five-tool-stack/v1` is kept on purpose: the manifest is shared byte for byte with Silver Bullet, which still uses five tools, and Optimax's own validator and SessionStart check read it. Optimax 0.7.0 records all five entries but wires only the three active tools (Graphify, agentmemory and LeanCTX); RTK and Context Mode stay listed for compatibility and are retired with `stack.py retire`.
+
 ## Team score sync (0.6.0)
 
 Cloud sessions start from a clean checkout, and parallel threads each learn something. A repository can opt in to syncing the score ledger through git so that learning survives. To enable it, commit this file:
