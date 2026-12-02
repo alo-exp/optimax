@@ -13,7 +13,7 @@ Optimax is a set of instructions plus a deterministic controller. That is a deli
 | It cannot force a host to follow instructions | The controller computes the right rung. The host model still has to act on it |
 | It cannot guarantee model availability | The ladders name models and efforts. Whether your host and plan offer them is outside its control |
 | It cannot verify hidden native workers | Where a host does not reveal a worker's model or effort, Optimax cannot confirm what actually ran |
-| It is a prerelease | Version 0.7.2 is published for early use. Expect changes between versions |
+| It is a prerelease | Version 0.7.3 is published for early use. Expect changes between versions |
 
 Optimax also does not change the model you chose. Your session model stays the Orchestrator, and reviewing each delegated result independently remains its job.
 
@@ -66,7 +66,7 @@ What to do:
 
 ## It is a prerelease
 
-Version 0.7.2 is published for early use. Expect changes between versions.
+Version 0.7.3 is published for early use. Expect changes between versions.
 
 What this means for you:
 

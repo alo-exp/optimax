@@ -46,7 +46,7 @@ codex plugin add optimax@alo-labs-codex
 codex plugin list --json
 ```
 
-Expected result: the plugin list includes Optimax. Confirm that it reports version 0.7.2 (see [check the installed version](#check-the-installed-version)).
+Expected result: the plugin list includes Optimax. Confirm that it reports version 0.7.3 (see [check the installed version](#check-the-installed-version)).
 
 ### Trust the hook in Codex
 
@@ -71,7 +71,7 @@ Use `$review-ladder` and `$context-stack` for the bundled skills once Codex has 
 
 The version you installed can differ from what the catalog advertises, so check it:
 
-- Codex: run `codex plugin list --json` and look for `optimax` at 0.7.2.
+- Codex: run `codex plugin list --json` and look for `optimax` at 0.7.3.
 - Claude Code: check the installed version in the plugin manager of your client. Optimax does not document a dedicated version command.
 
 If the version is older than 0.7.1, [update](#update) before following these pages. The context stack and team sync behavior described here arrived in 0.7.0, and the routing policy in [how routing works](how-routing-works.md) is policy v5, which arrived in 0.7.1.

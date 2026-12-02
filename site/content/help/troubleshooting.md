@@ -24,7 +24,7 @@ Symptom: you set a standing default but new Codex sessions do not start with Opt
 
 1. **Trust the hook.** Open `/hooks` in Codex and trust the Optimax `SessionStart` hook. Codex trusts plugin hooks by content hash and plugin version and silently skips ones you have not trusted, so there is no error message. This also happens after every Optimax upgrade, even when the hook file is unchanged: trust the hook again (key `optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0`).
 2. **Re-trust after every upgrade.** An Optimax upgrade resets the trust, even when the hook file is unchanged. `/hooks` then shows the hook as modified. Trust it again.
-3. **Check the version.** Optimax 0.3.0 shipped a root `plugin.json` that made Codex ignore the hook. 0.3.1 and later removed it. Make sure you run 0.3.1 or later, ideally 0.7.2. See [version mismatch](#version-mismatch).
+3. **Check the version.** Optimax 0.3.0 shipped a root `plugin.json` that made Codex ignore the hook. 0.3.1 and later removed it. Make sure you run 0.3.1 or later, ideally 0.7.3. See [version mismatch](#version-mismatch).
 4. **Check `python3`.** The hook runs `python3`. If your system has none on its path, the hook cannot run.
 5. **Check the sandbox.** In a read-only sandbox the ledger write fails and the session stays off.
 6. **Start a new session** after changing any of these.
