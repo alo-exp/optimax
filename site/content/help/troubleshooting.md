@@ -22,9 +22,9 @@ The fields to read are `session_state` (`unset`, `on` or `off`), `source`, and `
 
 Symptom: you set a standing default but new Codex sessions do not start with Optimax on, or `status` shows `unset`.
 
-1. **Trust the hook.** Open `/hooks` in Codex and trust the Optimax `SessionStart` hook. Codex trusts plugin hooks by content hash and silently skips ones you have not trusted, so there is no error message.
-2. **Re-trust after updates.** If an update changed the hook, `/hooks` shows it as modified. Trust it again.
-3. **Check the version.** Optimax 0.3.0 shipped a root `plugin.json` that made Codex ignore the hook. 0.3.1 and later removed it. Make sure you run 0.3.1 or later, ideally 0.7.1. See [version mismatch](#version-mismatch).
+1. **Trust the hook.** Open `/hooks` in Codex and trust the Optimax `SessionStart` hook. Codex trusts plugin hooks by content hash and plugin version and silently skips ones you have not trusted, so there is no error message. This also happens after every Optimax upgrade, even when the hook file is unchanged: trust the hook again (key `optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0`).
+2. **Re-trust after every upgrade.** An Optimax upgrade resets the trust, even when the hook file is unchanged. `/hooks` then shows the hook as modified. Trust it again.
+3. **Check the version.** Optimax 0.3.0 shipped a root `plugin.json` that made Codex ignore the hook. 0.3.1 and later removed it. Make sure you run 0.3.1 or later, ideally 0.7.2. See [version mismatch](#version-mismatch).
 4. **Check `python3`.** The hook runs `python3`. If your system has none on its path, the hook cannot run.
 5. **Check the sandbox.** In a read-only sandbox the ledger write fails and the session stays off.
 6. **Start a new session** after changing any of these.
@@ -138,6 +138,7 @@ Here `$S` is the path to the stack tool, as set in [context stack](context-stack
 | `instruction-leanctx-block` (warn) | LeanCTX's marked rules block is still in `CLAUDE.md` or `AGENTS.md` | Same `repair_tool_config` wiring removes it |
 | `leanctx-hidden-tools` (warn) | Host settings still hide LeanCTX's execute, search or fetch tools | Run `wire` with `repair_tool_config` after retiring Context Mode. Also check the environment variables and settings named in the check output |
 | `leanctx-telemetry` (warn) | LeanCTX telemetry is on | Add the `telemetry_off` opt-in, or accept the warning |
+| `leanctx-execute-languages` (warn) | `ctx_execute` with `python` or `javascript` returns `[BLOCKED]` because LeanCTX's approval prompt cannot be shown | Use `language=shell`, or opt in with `wire --tools leanctx --yes --opt-in leanctx_execute_languages` and accept that the code then runs as you without a per-call approval. Accepting the warning is fine |
 | agentmemory health fails | The server is not healthy | Read the log tail the check prints. If it shows `Worker registry unavailable` or `REGISTRY_UNREACHABLE`, allow `api.workers.iii.dev` or set `AGENTMEMORY_WORKER_BIN_DIR` to a folder with executable `state` and `http` workers |
 
 Other things to know:

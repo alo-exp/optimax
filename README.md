@@ -19,7 +19,7 @@ Optimax does not claim to save money, and it cannot force a host to follow its i
 - Source and releases: [alo-exp/optimax](https://github.com/alo-exp/optimax), [releases](https://github.com/alo-exp/optimax/releases)
 - [Changelog](CHANGELOG.md) and [install guide](INSTALL.md)
 
-The current version is 0.7.1. Expect changes between versions.
+The current version is 0.7.2. Expect changes between versions.
 
 ## Three managers, one for each scarce resource
 
@@ -81,6 +81,8 @@ Individual defects still require bounded rework whatever the average. With five 
 
 Scores are kept in a plain CSV ledger, one per user and project, at `model-perf/<user>-model-perf.csv`. Executor tracks are kept per host, tier, exact model, effort and epoch. Advisor tracks use the same key without a tier. The [controller reference](skills/optimax/references/calculator.md) describes the serialized controller that reads and writes the ledger. Keep project ledgers private.
 
+To assess a helper, the Orchestrator needs the model and effort that actually ran. The read-only [`receipt.py`](skills/optimax/scripts/receipt.py) finds them in the host's own records (the subagent transcript on Claude Code, the child rollout on Codex) and exits nonzero when it cannot, in which case the result is reported as requested only and is not assessed. A session also never invents its ids: the session id is `$CLAUDE_CODE_SESSION_ID` on Claude Code and `$CODEX_THREAD_ID` on Codex, and the user id is `$OPTIMAX_USER` or the stable id already in the project's ledger file name.
+
 ### Review Ladder
 
 The bundled [Review Ladder](skills/review-ladder/SKILL.md) skill runs staged independent review, repair and verification of a bounded scope. Once the host discovers the bundled skill, invoke `$review-ladder` in Codex or `/optimax:review-ladder` in Claude Code and supply the review scope. Short aliases depend on the host; use the discovered command name.
@@ -106,14 +108,14 @@ Nothing is installed, wired or retired without your explicit yes. The commands a
 
 - `python3 skills/context-stack/scripts/stack.py plan --tools all` shows every host file diff and command first (`all` is Graphify, agentmemory and LeanCTX).
 - `install`, `wire`, `repair` and `retire` then need `--yes` with an explicit `--tools` list. Without a TTY they only print the plan and exit 2.
-- Consent is recorded per user in `~/.optimax/stack/consent.json`, never read from a repository. Extra steps are separate opt-ins: `disable_cm_plugin`, `remove_conflicting_hooks`, `repair_tool_config`, `telemetry_off`, `service`, `project_files`. Graphify indexing of documentation may call an LLM API, and LeanCTX sends pseudonymous telemetry by default (`telemetry_off` runs `lean-ctx telemetry off`).
-- `stack.py verify` exits nonzero on any failed check: manifest, versions, MCP handshakes, overlapping tool names, a LeanCTX shell tool left exposed, duplicate registrations, leftover RTK or Context Mode wiring, lean-ctx hooks and agentmemory health. It warns while LeanCTX telemetry is on or host settings still hide LeanCTX's execute, search or fetch tools.
+- Consent is recorded per user in `~/.optimax/stack/consent.json`, never read from a repository. Extra steps are separate opt-ins: `disable_cm_plugin`, `remove_conflicting_hooks`, `repair_tool_config`, `telemetry_off`, `leanctx_execute_languages`, `service`, `project_files`. Graphify indexing of documentation may call an LLM API, and LeanCTX sends pseudonymous telemetry by default (`telemetry_off` runs `lean-ctx telemetry off`). `ctx_execute` runs `language=shell` freely, but `python` and `javascript` return `[BLOCKED]` because LeanCTX's approval prompt cannot be shown in Claude Code or Codex; `leanctx_execute_languages` allows them, with the tradeoff that the code then runs as you outside the host's permission prompt.
+- `stack.py verify` exits nonzero on any failed check: manifest, versions, MCP handshakes, overlapping tool names, a LeanCTX shell tool left exposed, duplicate registrations, leftover RTK or Context Mode wiring, lean-ctx hooks and agentmemory health. It warns while LeanCTX telemetry is on, host settings still hide LeanCTX's execute, search or fetch tools, or `ctx_execute` is not allowed to run Python and JavaScript.
 
 Upgrading from the five-tool stack: run `plan`, then `retire --tools rtk,context_mode`, then `wire --tools all --opt-in remove_conflicting_hooks,repair_tool_config` and `verify`; trust the changed hooks with `/hooks` in Codex and start a new session. [CHANGELOG.md](CHANGELOG.md) has the full steps.
 
 Optimax shares the vendor-neutral `five-tool-stack/v1` manifest with Silver Bullet, and the manifest keeps all five entries so both products keep working. When Silver Bullet is installed it owns wiring and Optimax only verifies. Optimax never runs `rtk init --codex`, and it touches `AGENTS.md` or `CLAUDE.md` only to remove LeanCTX's marked rules block when you opt in to `repair_tool_config`. After an updater such as `lean-ctx update` it restores your instruction files byte for byte and re-wires. See [INSTALL.md](INSTALL.md#context-and-memory-the-three-tool-stack) for host setup.
 
-The name `five-tool-stack/v1` is kept on purpose: the manifest is shared byte for byte with Silver Bullet, which still uses five tools, and Optimax's own validator and SessionStart check read it. Optimax 0.7.1 records all five entries but wires only the three active tools (Graphify, agentmemory and LeanCTX); RTK and Context Mode stay listed for compatibility and are retired with `stack.py retire`.
+The name `five-tool-stack/v1` is kept on purpose: the manifest is shared byte for byte with Silver Bullet, which still uses five tools, and Optimax's own validator and SessionStart check read it. Optimax 0.7.2 records all five entries but wires only the three active tools (Graphify, agentmemory and LeanCTX); RTK and Context Mode stay listed for compatibility and are retired with `stack.py retire`.
 
 ## Team score sync (0.6.0)
 
@@ -153,7 +155,7 @@ codex plugin add optimax@alo-labs-codex
 codex plugin list --json
 ```
 
-Then, in a Codex conversation, run `$optimax on`. Codex trusts plugin hooks per content hash and silently skips untrusted ones, so open `/hooks` once after installing or updating and trust the Optimax `SessionStart` hook. The [install guide](INSTALL.md) covers cloud sessions, Claude Projects and the context stack.
+Then, in a Codex conversation, run `$optimax on`. Codex trusts plugin hooks per content hash and silently skips untrusted ones, and resets that trust on every Optimax upgrade even when the hook file is unchanged, so open `/hooks` after installing and after each upgrade and trust the Optimax `SessionStart` hook. Without it Optimax does not auto-activate and Codex prints no warning. The [install guide](INSTALL.md) covers cloud sessions, Claude Projects and the context stack.
 
 ## Control a session
 
