@@ -1292,6 +1292,30 @@ def run_verify(c, include_handshake=True):
             "lean-ctx Codex hooks present: " + "; ".join(bad) if bad else "no lean-ctx Codex hooks")
         notes.append("Codex trusts hooks by content hash and this check cannot see trust state: open Codex and run "
                      "/hooks to review and trust ~/.codex/hooks.json after any change")
+    # retired tools (RTK, Context Mode) must not stay wired
+    findings = hosts_mod.retired_wiring(c.home, c.hosts, c.project_dir()) if c.hosts else []
+    user_scope = [f for f in findings if f["scope"] == "user"]
+    project_scope = [f for f in findings if f["scope"] == "project"]
+    owner = hosts_mod.sb_ownership_evidence(c.home)
+    if user_scope:
+        left = [t for t in ("rtk", "context_mode") if any(f["tool"] == t for f in user_scope)]
+        by_file = {}
+        for f in user_scope:
+            by_file.setdefault((f["path"], f["tool"], f["host"]), []).append("%s %s" % (f["kind"], f["detail"]))
+        text = "retired tools are still wired: " + "; ".join(
+            "%s on %s in %s: %s" % (tool, host, path, ", ".join(details)) for (path, tool, host), details in by_file.items())
+        if owner:
+            add("retired-wiring", "warn", "%s; Silver Bullet owns the host wiring (%s), so Optimax only reports it"
+                % (text, "; ".join(owner)), findings=findings)
+        else:
+            add("retired-wiring", "fail", "%s; run `stack.py retire --tools %s --yes`" % (text, ",".join(left)),
+                findings=findings)
+    elif project_scope:
+        add("retired-wiring", "warn", "retired tools are registered in project scope (Optimax does not edit these): "
+            + "; ".join("%s (%s: %s)" % (f["tool"], f["path"], f["detail"]) for f in project_scope), findings=findings)
+    else:
+        add("retired-wiring", "pass", "no RTK or Context Mode wiring left on %s" % (", ".join(c.hosts) or "any host"),
+            findings=[])
     # agentmemory
     if "agentmemory" in tools:
         base = (((payload.get("tools") or {}).get("agentmemory") or {}).get("env") or {}).get("AGENTMEMORY_URL",
@@ -1411,6 +1435,143 @@ def cmd_repair(c):
     return result, code
 
 
+# =========================================================================== retire
+
+RETIRE_DATA_DIRS = {"context_mode": (".context-mode",), "rtk": (".local/share/rtk", ".config/rtk", ".cache/rtk")}
+
+
+def retire_uninstall_hints(c, tool, manifest):
+    """How the user can remove a retired tool's binary themselves; Optimax never uninstalls anything."""
+    path = c.cli_path(tool, manifest)
+    if not path:
+        return []
+    hints = ["%s binary kept at %s" % (tool, path)]
+    low = path.replace("\\", "/").lower()
+    if tool == "rtk":
+        if "/cellar/" in low or "/homebrew/" in low or "/linuxbrew/" in low:
+            hints.append("remove it with: brew uninstall rtk")
+        elif "/.cargo/bin/" in low:
+            hints.append("remove it with: cargo uninstall rtk")
+        else:
+            hints.append("remove it by deleting %s (it was not installed by brew or cargo)" % path)
+    else:
+        hints.append("remove it with: npm uninstall -g context-mode")
+        wrapper = c.home / ".local" / "share" / "optimax" / "bin" / "context-mode"
+        if wrapper.is_file():
+            hints.append("Optimax's own wrapper %s and the Node it provisioned under %s can be deleted too"
+                         % (wrapper, c.home / ".local" / "share" / "optimax"))
+    return hints
+
+
+def retire_data_dirs(c, tool):
+    return [str(c.home / rel) for rel in RETIRE_DATA_DIRS.get(tool, ()) if (c.home / rel).exists()]
+
+
+def retire_notes(c, tools, infos):
+    """Things retire reports but never edits: project-scope registrations, plugin state, RTK's own instruction file."""
+    notes = []
+    for change in infos:
+        notes.append(change.description.replace("info: ", "", 1))
+    for finding in hosts_mod.retired_wiring(c.home, c.hosts, c.project_dir()):
+        if finding["scope"] == "project" and finding["tool"] in tools:
+            notes.append("%s is also registered in project scope (%s: %s, not edited by Optimax); remove it there "
+                         "if you do not want it" % (finding["tool"], finding["path"], finding["detail"]))
+    settings = read_json(hosts_mod.claude_settings_path(c.home)) if "claude" in c.hosts else None
+    plugins = (settings or {}).get("enabledPlugins")
+    if "context_mode" in tools and isinstance(plugins, dict) and plugins.get(hosts_mod.CM_PLUGIN) is False:
+        notes.append("Claude plugin %s is disabled and stays disabled" % hosts_mod.CM_PLUGIN)
+    if "rtk" in tools:
+        for path in (c.home / ".claude" / "RTK.md", c.home / ".codex" / "RTK.md"):
+            if path.is_file():
+                notes.append("%s was written by `rtk init`, not by Optimax; it is left alone (delete it, and any "
+                             "@RTK.md line in CLAUDE.md or AGENTS.md, if you no longer use RTK)" % path)
+    return notes
+
+
+def cmd_retire(c):
+    if not c.tools_explicit:
+        raise UsageError("pass --tools rtk,context_mode (or all): name the retired tools to unwire")
+    not_retired = [t for t in c.tools if t not in rt.RETIRED_TOOLS]
+    if not_retired:
+        raise UsageError("%s %s not retired; `retire` takes only %s" % (
+            ", ".join(not_retired), "is" if len(not_retired) == 1 else "are", " and ".join(rt.RETIRED_TOOLS[::-1])))
+    tools = list(c.tools)
+    manifest = rt.load(c.env, c.home)
+    evidence = hosts_mod.sb_ownership_evidence(c.home)
+    result = {"command": "retire", "ok": True, "hosts": c.hosts, "tools": tools, "items": [], "notes": [],
+              "consent_changes": [], "consent_revoked": [], "pending_opt_ins": [], "applied": [], "backups": [],
+              "errors": [], "host_writes_skipped": False,
+              "uninstall_hints": {t: retire_uninstall_hints(c, t, manifest) for t in tools},
+              "data_dirs": {t: retire_data_dirs(c, t) for t in tools}, "disclosures": []}
+    if evidence and not c.args.force:
+        result.update(ok=False, error="Silver Bullet owns the host wiring (%s); retire it with Silver Bullet's own "
+                                      "tooling, or pass --force to unwire anyway" % "; ".join(evidence))
+        return result, EXIT_REFUSED
+    view = c.view((), tools=[])
+    gate = view.opt("disable_cm_plugin")
+    base = hosts_mod.plan_retire_all(c.home, c.env, tools, c.hosts, False)
+    effective = hosts_mod.plan_retire_all(c.home, c.env, tools, c.hosts, gate)
+    gated = hosts_mod.plan_retire_all(c.home, c.env, tools, c.hosts, True)
+    base_finals, gated_finals = _finals(base), _finals(gated)
+    described = {}
+    for change in base:
+        if change.kind == "write" and change.changes_file:
+            described.setdefault(str(change.path), []).append(change.description)
+        elif change.kind == "blocked":
+            result["errors"].append(change.description)
+            result["items"].append({"id": "blocked:%s" % change.path, "kind": "blocked", "gate": None, "granted": True,
+                                    "path": str(change.path), "description": change.description, "diff": ""})
+    for path_key, (first, final) in base_finals.items():
+        if final != first:
+            result["items"].append({"id": "file:%s" % path_key, "kind": "file", "gate": None, "granted": True,
+                                    "path": path_key, "description": "; ".join(described.get(path_key, ["retire"])),
+                                    "diff": unified(first, final, path_key)})
+    for path_key, (first, after) in gated_finals.items():
+        prior = base_finals.get(path_key, [first, first])[1]
+        if after != prior:
+            result["items"].append({"id": "gate:disable_cm_plugin:%s" % path_key, "kind": "file",
+                                    "gate": "disable_cm_plugin", "granted": gate, "path": path_key,
+                                    "description": "disable the enabled Context Mode Claude plugin",
+                                    "diff": unified(prior, after, path_key)})
+            if not gate and "disable_cm_plugin" not in result["pending_opt_ins"]:
+                result["pending_opt_ins"].append("disable_cm_plugin")
+    infos = [ch for ch in effective if ch.kind == "info" and "/hooks" not in ch.description]
+    result["notes"] = retire_notes(c, tools, infos)
+    for tool in tools:
+        for cap in si.CAPABILITIES:
+            if si.granted(tool, cap, c.home, c.env):
+                result["consent_changes"].append("revoke %s %s consent" % (tool, cap))
+    if c.args.dry_run:
+        result["dry_run"] = True
+        result["ok"] = not result["errors"]
+        return result, EXIT_OK if result["ok"] else EXIT_FAIL
+    refusal = approve(c, view, result, "retire")
+    if refusal:
+        return refusal
+    applied = hosts_mod.apply(effective, c.env, c.home)
+    if applied.skipped:
+        result["host_writes_skipped"] = True
+        result["notes"].append(applied.reason)
+    result["applied"].extend(applied.applied)
+    result["backups"].extend(applied.backups)
+    result["errors"].extend(applied.errors)
+    result["notes"].extend(n for n in applied.notes if n not in result["notes"])
+    source = "stack.py retire %s" % ("--yes" if c.args.yes else "(interactive)")
+    for tool in tools:
+        for cap in si.CAPABILITIES:
+            if si.granted(tool, cap, c.home, c.env):
+                si.revoke([tool], [cap], source, c.home, c.env)
+                result["consent_revoked"].append("%s:%s" % (tool, cap))
+    if view.opt("disable_cm_plugin") and not si.opted_in("disable_cm_plugin", c.home, c.env):
+        si.opt_in(["disable_cm_plugin"], source, c.home, c.env)
+    result["ok"] = not result["errors"]
+    if not result["ok"]:
+        result["error"] = "; ".join(result["errors"])
+    elif result["applied"]:
+        result["next"] = "start a new Claude Code or Codex session for this to take effect; run `stack.py verify`"
+    return result, EXIT_OK if result["ok"] else EXIT_FAIL
+
+
 # =========================================================================== status / plan
 
 def cmd_status(c):
@@ -1465,6 +1626,8 @@ def show_plan(c, result):
         for step in entry.get("steps", []):
             c.say("      $ %s" % (" ".join(step["argv"]) if step.get("argv") else step["desc"]))
     render_items(c, result.get("items", []))
+    for line in result.get("consent_changes", []):
+        c.say("  consent: " + line)
     for key in ("consent_needed",):
         if result.get(key):
             c.say("Consent to be recorded by --yes:")
@@ -1541,6 +1704,31 @@ def render(c, result, code):
         rewire = result.get("rewire")
         if rewire:
             c.say("re-wire after tool change: %s" % ("ok" if rewire.get("ok") else "FAILED: " + "; ".join(rewire.get("errors") or [])))
+        if result.get("next"):
+            c.say(result["next"])
+    elif name == "retire":
+        if not c.plan_shown:
+            render_items(c, result.get("items", []))
+            for line in result.get("consent_changes", []):
+                c.say("  consent: " + line)
+        for path in result.get("applied", []):
+            c.say("wrote %s" % path)
+        for backup in result.get("backups", []):
+            c.say("backup %s" % backup)
+        for line in result.get("consent_revoked", []):
+            c.say("revoked consent %s" % line)
+        for note in result.get("notes", []):
+            c.say("note: " + note)
+        for tool, hints in result.get("uninstall_hints", {}).items():
+            for hint in hints:
+                c.say("note: " + hint)
+        for tool, dirs in result.get("data_dirs", {}).items():
+            for path in dirs:
+                c.say("note: %s data is kept at %s" % (tool, path))
+        for err in result.get("errors", []):
+            c.say("ERROR: " + err)
+        if result.get("pending_opt_ins"):
+            c.say("not done (needs opt-in): " + ", ".join(result["pending_opt_ins"]))
         if result.get("next"):
             c.say(result["next"])
     elif name in ("wire", "repair"):
@@ -1641,7 +1829,7 @@ def main(argv=None, env=None, stdout=None, stderr=None, stdin_isatty=None, input
     try:
         c = Controller(args, env, out, err, tty, input_fn or input, overrides)
         handlers = {"status": cmd_status, "plan": cmd_plan, "verify": cmd_verify, "doctor": cmd_doctor,
-                    "repair": cmd_repair, "wire": cmd_wire,
+                    "repair": cmd_repair, "wire": cmd_wire, "retire": cmd_retire,
                     "install": lambda ctl: cmd_install(ctl, "install"), "update": lambda ctl: cmd_install(ctl, "update")}
         if args.command in COMMANDS_ON_ACTIVE_TOOLS:
             c.refuse_retired()

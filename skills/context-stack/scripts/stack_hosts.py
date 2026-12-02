@@ -53,6 +53,11 @@ CODEX_REMOVE = (("lean-ctx", ("hook", "codex-pretooluse")), ("lean-ctx", ("hook"
                 ("lean-ctx", ("hook", "observe")))
 RTK_CLAUDE_ARGS = ("hook", "claude")
 RTK_CODEX_ARGS = ("hook", "codex")
+# Hooks `retire` removes (nothing else): RTK's rewrite hook per host, and Context Mode's hooks. `context-mode setup`
+# registers `node <pkg>/context-mode/hook.mjs --agent codex` on six Codex events; its Claude cache-heal hook is obsolete.
+CM_HOOK_MJS = ("*", ("context-mode/hook.mjs",))
+RETIRE_CLAUDE_HOOKS = {"rtk": (("rtk", RTK_CLAUDE_ARGS),), "context_mode": (CM_HOOK_MJS, CM_CACHE_HEAL)}
+RETIRE_CODEX_HOOKS = {"rtk": (("rtk", RTK_CODEX_ARGS),), "context_mode": (CM_HOOK_MJS,)}
 RETRUST_NOTE = ("Codex must re-trust changed hooks: open Codex and run /hooks to review and trust the "
                 "updated ~/.codex/hooks.json")
 
@@ -402,7 +407,7 @@ def _hook_is(hook: Any, program: str, lead: Sequence[str]) -> bool:
         return False
     if program == "*":  # substring match on the whole command (used for script-named hooks)
         command = hook.get("command")
-        return isinstance(command, str) and all(token in command for token in lead)
+        return isinstance(command, str) and all(token in command.replace("\\", "/") for token in lead)
     prog, args = _command_identity(hook.get("command"))
     return prog == program and tuple(args[:len(lead)]) == tuple(lead)
 
@@ -643,6 +648,246 @@ def plan_codex_hooks(home: Optional[Any] = None, env: Optional[Mapping[str, str]
         return []
     change = Change(path, "; ".join(notes), text, _dump_json(new, text), host="codex")
     return [change, Change(path, "info: " + RETRUST_NOTE, text, text, kind="info", host="codex")]
+
+
+# ---------------------------------------------------------------- retiring RTK and Context Mode
+
+def _is_cm_name(name: Any) -> bool:
+    """``context-mode``, ``context_mode`` and the ``user-context-mode`` alias: every key that means Context Mode."""
+    return re.sub(r"[^a-z0-9]", "", str(name).lower()) in ("contextmode", "usercontextmode")
+
+
+def _is_cm_server(name: Any, entry: Any) -> bool:
+    """A server registration that launches Context Mode, whatever its key (its native ``server.mjs`` entry included)."""
+    if _is_cm_name(name):
+        return True
+    if not isinstance(entry, Mapping):
+        return False
+    parts = [str(entry.get("command") or "")]
+    args = entry.get("args")
+    if isinstance(args, list):
+        parts += [str(a) for a in args]
+    for part in parts:
+        normal = part.replace("\\", "/")
+        if normal.endswith("/context-mode/server.mjs") or os.path.basename(normal).lower() in (
+                "context-mode", "context-mode.cmd", "context-mode.exe"):
+            return True
+    return False
+
+
+def _retire_hook_specs(table: Mapping[str, Any], tools: Iterable[str]) -> List[Tuple[str, Sequence[str]]]:
+    specs = []  # type: List[Tuple[str, Sequence[str]]]
+    for tool in tools:
+        specs.extend(table.get(tool, ()))
+    return specs
+
+
+def plan_retire_claude(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None,
+                       tools: Sequence[str] = rt.RETIRED_TOOLS, disable_cm_plugin: bool = False,
+                       pending: Optional[Mapping[str, str]] = None) -> List[Change]:
+    """Unwire the retired tools from Claude Code: their hook entries (siblings stay), the Context Mode MCP
+    registrations in ``~/.claude.json`` and ``settings.json``, and (opt-in) an enabled Context Mode plugin."""
+    changes = []  # type: List[Change]
+    tools = tuple(tools)
+    cj_path = claude_json_path(home)
+    if "context_mode" in tools:
+        data, text, blocked = _json_object(cj_path, "claude", pending)
+        if blocked is not None:
+            if text is not None or cj_path.exists():
+                changes.append(blocked)
+        else:
+            servers = data.get("mcpServers")
+            doomed = [n for n, e in servers.items() if _is_cm_server(n, e)] if isinstance(servers, dict) else []
+            if doomed:
+                new = copy.deepcopy(data)
+                for name in doomed:
+                    del new["mcpServers"][name]
+                changes.append(Change(cj_path, "remove Context Mode MCP server{} {} from ~/.claude.json".format(
+                    "s" if len(doomed) > 1 else "", ", ".join(doomed)), text, _dump_json(new, text), host="claude",
+                    receipts=[("claude", "context-mode", None)]))
+    path = claude_settings_path(home)
+    data, text, blocked = _json_object(path, "claude", pending)
+    if blocked is not None:
+        if text is not None or path.exists():
+            changes.append(blocked)
+        return changes
+    hooks = data.get("hooks")
+    if hooks is not None and not isinstance(hooks, dict):
+        return changes + [_blocked(path, "claude", "hooks in {} is not an object".format(path), text)]
+    new = copy.deepcopy(data)
+    notes = []  # type: List[str]
+    if isinstance(new.get("hooks"), dict):
+        for command in _strip_hooks(new["hooks"], _retire_hook_specs(RETIRE_CLAUDE_HOOKS, tools)):
+            notes.append("remove retired hook '{}'".format(command))
+    infos = []  # type: List[Change]
+    if "context_mode" in tools:
+        servers = new.get("mcpServers")
+        doomed = [n for n, e in servers.items() if _is_cm_server(n, e)] if isinstance(servers, dict) else []
+        for name in doomed:
+            del servers[name]
+            notes.append("remove Context Mode MCP server '{}' from settings.json".format(name))
+        plugins = new.get("enabledPlugins")
+        if isinstance(plugins, dict) and plugins.get(CM_PLUGIN) is True:
+            if disable_cm_plugin:
+                plugins[CM_PLUGIN] = False
+                notes.append("disable Claude plugin {}".format(CM_PLUGIN))
+            else:
+                infos.append(Change(path, "info: the Claude plugin {} is enabled and would keep Context Mode running; "
+                                          "re-run with --opt-in disable_cm_plugin to disable it".format(CM_PLUGIN),
+                                    text, text, kind="info", host="claude"))
+    if notes:
+        changes.append(Change(path, "; ".join(notes), text, _dump_json(new, text), host="claude"))
+    return changes + infos
+
+
+def plan_retire_codex(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None,
+                      tools: Sequence[str] = rt.RETIRED_TOOLS,
+                      pending: Optional[Mapping[str, str]] = None) -> List[Change]:
+    """Unwire the retired tools from Codex: ``rtk hook codex``, Context Mode's six ``hook.mjs`` hooks in
+    ``hooks.json`` (siblings stay) and its ``[mcp_servers.*]`` tables in ``config.toml``."""
+    changes = []  # type: List[Change]
+    tools = tuple(tools)
+    path = codex_hooks_path(home)
+    data, text, blocked = _json_object(path, "codex", pending)
+    if blocked is not None:
+        if text is not None or path.exists():
+            changes.append(blocked)
+    elif data:
+        new = copy.deepcopy(data)
+        wrapped = isinstance(new.get("hooks"), dict)
+        events = new["hooks"] if wrapped else new
+        removed = _strip_hooks(events, _retire_hook_specs(RETIRE_CODEX_HOOKS, tools))
+        if removed:
+            changes.append(Change(path, "; ".join("remove retired hook '{}'".format(c) for c in removed), text,
+                                  _dump_json(new, text), host="codex"))
+            changes.append(Change(path, "info: " + RETRUST_NOTE, text, text, kind="info", host="codex"))
+    if "context_mode" in tools:
+        cfg = codex_config_path(home)
+        try:
+            original = _read_text(cfg, pending)
+        except ValueError as exc:
+            return changes + [_blocked(cfg, "codex", str(exc), None)]
+        if original:
+            try:
+                tables = stack_toml.loads(original).get(stack_toml.ROOT)
+                names = [n for n, e in tables.items() if _is_cm_server(n, e)] if isinstance(tables, dict) else []
+                text2 = original
+                for name in names:
+                    text2 = stack_toml.remove_server(text2, name)
+            except stack_toml.TomlEditError as exc:
+                return changes + [_blocked(cfg, "codex", "{}: {}".format(cfg, exc), original)]
+            if names:
+                changes.append(Change(cfg, "remove Context Mode MCP table{} {} from config.toml".format(
+                    "s" if len(names) > 1 else "", ", ".join("[mcp_servers.%s]" % n for n in names)), original, text2,
+                    host="codex", receipts=[("codex", "context-mode", None)]))
+    return changes
+
+
+def plan_retire_all(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None,
+                    tools: Sequence[str] = rt.RETIRED_TOOLS, hosts: Sequence[str] = ("claude", "codex"),
+                    disable_cm_plugin: bool = False) -> List[Change]:
+    """Every host change that unwires ``tools`` (chained: later plans see earlier results)."""
+    pending = {}  # type: Dict[str, str]
+    changes = []  # type: List[Change]
+
+    def collect(items: List[Change]) -> None:
+        for item in items:
+            if item.kind == "write" and item.after is not None:
+                pending[str(item.path)] = item.after
+        changes.extend(items)
+
+    if "claude" in hosts:
+        collect(plan_retire_claude(home, env, tools, disable_cm_plugin, pending))
+    if "codex" in hosts:
+        collect(plan_retire_codex(home, env, tools, pending))
+    return changes
+
+
+def _finding(tool: str, host: str, kind: str, path: Any, detail: str, scope: str = "user") -> Dict[str, Any]:
+    return {"tool": tool, "host": host, "kind": kind, "path": str(path), "detail": detail, "scope": scope}
+
+
+def _hook_findings(events: Mapping[str, Any], table: Mapping[str, Any], host: str, path: Any) -> List[Dict[str, Any]]:
+    out = []  # type: List[Dict[str, Any]]
+    for tool in rt.RETIRED_TOOLS:
+        specs = table.get(tool, ())
+        for event, groups in events.items():
+            for grp in groups if isinstance(groups, list) else []:
+                for hook in _group_hooks(grp):
+                    if _hook_in(hook, specs):
+                        out.append(_finding(tool, host, "hook", path, "{}: {}".format(event, hook.get("command"))))
+    return out
+
+
+def retired_wiring(home: Optional[Any] = None, hosts: Sequence[str] = ("claude", "codex"),
+                   project: Optional[Any] = None) -> List[Dict[str, Any]]:
+    """Everything that still wires RTK or Context Mode on the selected hosts (read only).
+
+    ``scope`` is ``user`` for what Optimax's wiring writes and ``retire`` removes, and ``project`` for registrations
+    inside a project (``~/.claude.json`` projects, ``.mcp.json``) that are reported but never edited."""
+    found = []  # type: List[Dict[str, Any]]
+
+    def load(path: Path) -> Dict[str, Any]:
+        try:
+            data = json.loads(Path(path).read_bytes().decode("utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    if "claude" in hosts:
+        cj_path, settings_path = claude_json_path(home), claude_settings_path(home)
+        cj, settings = load(cj_path), load(settings_path)
+        for source, label in ((cj, cj_path), (settings, settings_path)):
+            servers = source.get("mcpServers")
+            for name, entry in (servers.items() if isinstance(servers, dict) else []):
+                if _is_cm_server(name, entry):
+                    found.append(_finding("context_mode", "claude", "mcp", label, "mcpServers.{}".format(name)))
+        projects = cj.get("projects")
+        for root, body in sorted(projects.items()) if isinstance(projects, dict) else []:
+            servers = body.get("mcpServers") if isinstance(body, dict) else None
+            for name, entry in (servers.items() if isinstance(servers, dict) else []):
+                if _is_cm_server(name, entry):
+                    found.append(_finding("context_mode", "claude", "mcp", cj_path,
+                                          "projects[{}].mcpServers.{}".format(root, name), "project"))
+        if project is not None:
+            mcp = load(Path(project) / ".mcp.json")
+            for name, entry in (mcp.get("mcpServers") or {}).items() if isinstance(mcp.get("mcpServers"), dict) else []:
+                if _is_cm_server(name, entry):
+                    found.append(_finding("context_mode", "claude", "mcp", Path(project) / ".mcp.json",
+                                          "mcpServers.{}".format(name), "project"))
+        plugins = settings.get("enabledPlugins")
+        if isinstance(plugins, dict) and plugins.get(CM_PLUGIN) is True:
+            found.append(_finding("context_mode", "claude", "plugin", settings_path, "enabledPlugins.{}".format(CM_PLUGIN)))
+        found += _hook_findings(_hooks_of(settings), RETIRE_CLAUDE_HOOKS, "claude", settings_path)
+    if "codex" in hosts:
+        hooks_path, cfg_path = codex_hooks_path(home), codex_config_path(home)
+        found += _hook_findings(_hooks_of(load(hooks_path)), RETIRE_CODEX_HOOKS, "codex", hooks_path)
+        try:
+            text = cfg_path.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            text = ""
+        if text:
+            try:
+                tables = stack_toml.loads(text).get(stack_toml.ROOT)
+            except stack_toml.TomlEditError:
+                tables = None
+            for name, entry in (tables.items() if isinstance(tables, dict) else []):
+                if _is_cm_server(name, entry):
+                    found.append(_finding("context_mode", "codex", "mcp", cfg_path, "mcp_servers.{}".format(name)))
+    return found
+
+
+def _hooks_of(data: Mapping[str, Any]) -> Mapping[str, Any]:
+    if isinstance(data.get("hooks"), dict):
+        return data["hooks"]
+    return {k: v for k, v in data.items() if isinstance(v, list)}
+
+
+def context_mode_registered(home: Optional[Any] = None) -> bool:
+    """True when Context Mode is still registered with any host (user scope, either host, plugin included).
+
+    LeanCTX's config is shared by every host, so its overlap rules depend on this answer, not on one host."""
+    return any(f["tool"] == "context_mode" and f["scope"] == "user" for f in retired_wiring(home, ("claude", "codex")))
 
 
 # ---------------------------------------------------------------- Silver Bullet ownership

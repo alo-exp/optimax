@@ -42,3 +42,30 @@ wire/repair; wire never runs `rtk init` or `context-mode setup`, never adds `rtk
   found by the red-to-green loop: `render()` crashed with `KeyError: 'results'` on a usage error in human output (fixed,
   covered by `CommandLineTests.test_non_tty_install_without_yes_exits_two`), and the manifest check warned about a retired
   tool's missing binary (fixed, covered by `test_a_missing_rtk_binary_or_namesake_no_longer_matters`).
+
+## Slice 3: `retire`, retired-wiring verification
+
+Behavior: `stack.py retire --tools rtk,context_mode [--yes|--dry-run] [--opt-in disable_cm_plugin] [--force]` unwires the retired
+tools from Claude and Codex (RTK hook entries only, siblings kept; Context Mode's six Codex `hook.mjs` hooks and its obsolete
+Claude cache-heal hook; Context Mode MCP registrations under the canonical key, the `user-context-mode` alias and the native
+`server.mjs` entry in `~/.claude.json`, `settings.json` and Codex `config.toml`; an enabled Context Mode plugin only under the
+existing `disable_cm_plugin` opt-in), takes a diff plan, backs every touched file up under `~/.optimax/stack/backups/`, forgets
+the recorded projections in `receipts.json`, revokes install and wire consent for the retired tools, keeps binaries and data
+(reporting how to remove them), refuses under Silver Bullet ownership without `--force`, and is idempotent. `verify` gains a
+`retired-wiring` check: FAIL while Optimax-style wiring remains, WARN when Silver Bullet owns the wiring or the registration is
+project-scoped.
+
+- Fixtures are sanitized copies of real shapes: the real `~/.claude/settings.json` hook layout (RTK group first in `PreToolUse`,
+  agentmemory and lean-ctx siblings), the six Codex `node .../context-mode/hook.mjs --agent codex` hooks (with `timeout` and a
+  `^(Bash|apply_patch|mcp__context_mode__ctx_.*)$` matcher, keys in both orders), and the native `context-mode` Codex table with
+  its `[mcp_servers.context-mode.env]` sub-table.
+- Red (hosts): `python3 -B -m unittest tests.test_stack_hosts` -> `FAILED (errors=26)`, `AttributeError: module 'stack_hosts' has
+  no attribute 'plan_retire_claude'` (and `plan_retire_codex`, `plan_retire_all`, `retired_wiring`, `context_mode_registered`).
+- Green (hosts): same command -> `Ran 120 tests ... OK`.
+- Red (CLI): `python3 -B -m unittest tests.test_stack_cli.RetireCliTests` -> `FAILED (failures=17, errors=5)`: the `retire` command did
+  not exist (`KeyError: 'retire'` reported as a failed command). Four of those failures were test-fixture mistakes found on the way
+  to green and fixed in the tests (a drifting Codex `graphify` fixture entry, a JSON-escaped assertion, an over-specific diff
+  indentation, `--help` output not captured by the harness), not product behavior.
+- Green (CLI): `RetireCliTests` -> `Ran 21 tests ... OK`.
+- Red (verify): `python3 -B -m unittest tests.test_stack_cli.RetiredWiringVerifyTests` -> `FAILED (failures=7)` (no `retired-wiring`
+  check). Green: `Ran 7 tests ... OK`; full `tests.test_stack_cli`: `Ran 113 tests ... OK`.
