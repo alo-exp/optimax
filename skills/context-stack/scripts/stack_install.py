@@ -34,7 +34,7 @@ except ImportError:  # pragma: no cover - exercised when scripts/ is on sys.path
 TOOLS = ("graphify", "agentmemory", "context_mode", "leanctx", "rtk")
 CAPABILITIES = ("install", "wire")
 OPT_INS = ("service", "disable_cm_plugin", "remove_conflicting_hooks", "repair_tool_config", "project_files",
-           "telemetry_off")
+           "telemetry_off", "leanctx_execute_languages")
 REQUIRED_LICENSES = {"context-mode": "Elastic-2.0"}
 KNOWN_LICENSES = ("context-mode", "rtk")
 CONSENT_SCHEMA = 1

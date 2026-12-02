@@ -83,7 +83,7 @@ python3 -I "$S" status
 
    Expected result: `verify` exits 0. Do not treat the stack as wired until it does.
 
-6. **Finish in your host.** Start a new Claude Code or Codex session. In Codex, if wiring changed `~/.codex/hooks.json`, open `/hooks` and trust the updated hooks. Codex trusts hooks by content hash and silently skips changed ones, and `verify` cannot see trust state.
+6. **Finish in your host.** Start a new Claude Code or Codex session. In Codex, if wiring changed `~/.codex/hooks.json`, open `/hooks` and trust the updated hooks. Codex trusts hooks by content hash and silently skips changed ones, and `verify` cannot see trust state. Optimax's own `SessionStart` hook also needs re-trusting after every Optimax upgrade (see [install](install.md#trust-the-hook-in-codex)).
 
 ### The opt-ins
 
@@ -95,6 +95,7 @@ Each is a separate yes:
 | `repair_tool_config` | Sets LeanCTX configuration (hooks, rules injection, which of its tools are hidden) and removes LeanCTX's marked rules block from `CLAUDE.md` and `AGENTS.md` |
 | `disable_cm_plugin` | Turns off an enabled LeanCTX Claude plugin once the shared registration replaces it, and during `retire` an enabled Context Mode plugin |
 | `telemetry_off` | Runs `lean-ctx telemetry off` |
+| `leanctx_execute_languages` | Lets LeanCTX's `ctx_execute` run Python and JavaScript without its approval prompt, which neither Claude Code nor Codex can show. Off by default. With it on, code the model writes for `ctx_execute` runs as you, with your files and network, outside the host's permission prompt, so say yes only if you accept that. Without it, those calls return `[BLOCKED]`, and `language=shell` still works |
 | `service` | Starts the agentmemory server |
 | `project_files` | Adds an agentmemory block to `.gitignore` and builds a Graphify index in the project |
 

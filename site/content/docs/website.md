@@ -64,7 +64,7 @@ group: Getting started
 
 **Links.** To another content page, use a relative path to its `.md` file with an optional anchor, such as `[routing](routing-policy.md#the-ladders)`. The build rewrites it to a URL and fails on a missing page or a missing heading. Heading anchors use GitHub's slug rules, so a link that works on GitHub works here. To a repository file, use the full GitHub URL, for example `https://github.com/alo-exp/optimax/blob/main/skills/optimax/SKILL.md`. External links must be full `https://` URLs in text links, and are never embedded as resources.
 
-**House style.** Spell it "exokernel", credit only Ālo Labs, and state the current version as 0.7.1. Write for the reader, label planned work as planned, and state limits plainly.
+**House style.** Spell it "exokernel", credit only Ālo Labs, and state the current version as 0.7.2. Write for the reader, label planned work as planned, and state limits plainly.
 
 ## Search and navigation
 

@@ -32,6 +32,37 @@ Changes.
 - The ownership field is removed from `status` output. Scripts that read it must stop.
 - `--force` is inert. Commands that relied on it to act while another plugin owned the wiring now act without it, and it has no other effect.
 
+## 0.7.2
+
+Live acceptance on Claude Code and Codex of 0.7.0 and 0.7.1 found five gaps. This release fixes them in two pull requests: the receipt finder and trusted-ids guidance (#32), and upgrade hygiene with an opt-in for `ctx_execute` (the second pull request). The routing policy stays `optimal-ultra-ladder-v5`, the ledger format and CSV schema are unchanged, and both plugin manifests are 0.7.2.
+
+Why.
+
+- Sessions never located the effective-model receipt for a helper they had dispatched, so no run could be assessed and learning never started. Claude Code writes the receipt under the parent session's `subagents/` directory and Codex writes it as a child rollout, and nothing told the session where to look.
+- Sessions invented session and user ids (for example a made-up `claude-session-...` string or an OS user name), which applied `on` to a phantom session and started a second ledger file.
+- Codex silently drops trust in Optimax's `SessionStart` hook after every Optimax upgrade, even when `hooks/hooks.json` is byte-identical, so Optimax stopped activating with no warning. The docs said earlier trust stayed valid, which was wrong.
+- `ctx_execute` with `language=python` or `language=javascript` always returned `[BLOCKED]`, because LeanCTX asks for approval through an MCP prompt that neither Claude Code nor Codex can show.
+- `stack.py verify` said "no lean-ctx rewrite/observe hooks" without saying that the `redirect` and `read-dedup` hooks stay by design, and its Codex note did not name the Optimax hook to re-trust.
+
+Upgrading from 0.7.1 (steps, in order):
+
+1. Update the plugin on each host, then start a new session.
+2. Codex only: open Codex, run `/hooks`, and trust the Optimax `SessionStart` hook again under the key `optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0` (for a plugin from another marketplace the key is `optimax@<marketplace>:hooks/hooks.json:session_start:0:0`). Codex keys the trust to the plugin version as well as the content, so every Optimax upgrade resets it. Until you do, Optimax does not auto-activate and `codex exec` prints no warning. Claude Code needs no re-trust.
+3. Optional: allow `ctx_execute` to run Python and JavaScript with `python3 -I "$S" wire --tools leanctx --yes --opt-in leanctx_execute_languages`, where `$S` is the path to `skills/context-stack/scripts/stack.py`. Run `plan` first to see the diff. The tradeoff is real. With the languages allowed, code the model writes for `ctx_execute` runs as you, with your files and network, outside the host's permission prompt and without a per-call approval. It is off by default, and `language=shell` keeps working without it. Start a new session afterwards.
+4. Run `stack.py verify`. It now reports the `leanctx-execute-languages` check, which warns while the opt-in is off. That warning is expected if you decline step 3.
+
+No policy adoption, ledger or schema step is needed, and ledgers written by 0.7.1 are read unchanged.
+
+Changes.
+
+- Receipt finder (#32). New read-only `skills/optimax/scripts/receipt.py` (stdlib only, shipped in the plugin archive). `receipt.py claude --agent-id ID --session-id SID` reads the subagent transcript under `~/.claude/projects/<cwd-slug>/<session id>/subagents/`, and `receipt.py codex --parent-thread ID [--task-name NAME]` scans the Codex session rollouts for a direct child of that thread. On success it prints `{effective_model_id, effective_effort, execution_id, source_path, host, record_count}` and exits 0. Otherwise it prints a JSON error on stderr and exits 1 (invalid argument), 2 (not found), 3 (ambiguous, or a resumed run), 4 (mixed or unknown model or effort), 5 (incomplete) or 6 (unrecognised record format). A nonzero exit means no receipt, so the session discloses requested-only attribution and does not assess. It is local host evidence, not provider authentication.
+- Trusted ids (#32). The Optimax skill and `references/platforms.md` name the trusted ids: the session id is `$CLAUDE_CODE_SESSION_ID` on Claude Code and `$CODEX_THREAD_ID` on Codex, and the user id is `$OPTIMAX_USER`, else the stable id already in the project's ledger file name or the hook context. A session never invents an id and never falls back to `id -un` or another OS user name. If none can be established, it asks.
+- Advisor-only consultation context (#32). `references/calculator.md` now says `purpose`, `complexity` and `needed` apply to Advisor preparation only. Executor preparation rejects them with `consultation context is Advisor-only` and carries its routing `tier` instead. The controller's behavior is unchanged; this corrects the documentation.
+- Hook command. `hooks/hooks.json` runs the `SessionStart` hook as `python3 -I -B`, so the hook no longer writes `__pycache__` into the installed plugin cache.
+- Verify wording. `stack.py verify` now says the `redirect` and `read-dedup` lean-ctx hooks stay on Claude Code by design and lists them when present, and its Codex note names the key to re-trust after an Optimax upgrade.
+- Opt-in `leanctx_execute_languages`. `stack.py wire --tools leanctx --yes --opt-in leanctx_execute_languages` adds `python` and `javascript` to `execute_allowed_languages` in `~/.config/lean-ctx/config.toml`, keeping any languages already listed, backing the file up and doing nothing when both are present. `plan` shows the diff only once the opt-in is requested. A config that is not valid TOML is left untouched and reported as blocked. `verify` adds `leanctx-execute-languages` (pass when both are allowed, warn otherwise). The context-stack skill, its routing table and INSTALL explain the `[BLOCKED]` message as LeanCTX's approval gate, not a tool failure, and tell sessions not to retry the same call.
+- Docs. INSTALL gains an "Upgrading" section for the Codex re-trust and corrects the statement that Optimax's hook trust survives an upgrade. The website and the README carry the same corrections, list the new opt-in and check, and describe the receipt finder and trusted ids. Both plugin manifests, the context-stack version string and its MCP client identity are 0.7.2.
+
 ## 0.7.1
 
 Policy v5 adds the Fable rungs to both Claude ladders, removes Opus High and Opus Max, and adds a Design Ladder for visual design work. The Codex ladders and the context stack are unchanged. Both plugin manifests are 0.7.1.

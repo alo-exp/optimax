@@ -82,6 +82,7 @@ The opt-ins are separate yeses:
 | `remove_conflicting_hooks` | Removes only `lean-ctx hook rewrite\|observe` hooks on Claude and the lean-ctx Codex hooks. |
 | `repair_tool_config` | Runs `lean-ctx config set` for `setup.manage_hooks`, `rules_injection`, `setup.auto_inject_rules` and the computed `disabled_tools`, and removes lean-ctx's balanced rules block from `CLAUDE.md` and `AGENTS.md`. |
 | `telemetry_off` | Runs `lean-ctx telemetry off`. |
+| `leanctx_execute_languages` | Adds `python` and `javascript` to `execute_allowed_languages` in `~/.config/lean-ctx/config.toml`, so `ctx_execute` runs them without LeanCTX's approval prompt. Existing entries are kept, the file is backed up, and an invalid config is left alone. Off by default, and shown in `plan` only once requested. With it on, code the model writes for `ctx_execute` runs as you, with your files and network, outside the host's permission prompt. |
 | `service` | Starts the agentmemory server. |
 | `project_files` | Writes the agentmemory `.gitignore` block and a Graphify index in the project. |
 
@@ -106,9 +107,10 @@ Each check reports `pass`, `warn`, `fail` or `skip`, and `verify` exits nonzero 
 | `leanctx-no-shell` | fail when a LeanCTX shell tool is exposed |
 | `leanctx-disabled-tools` | fail when LeanCTX still exposes tools another owner has |
 | `leanctx-hidden-tools` | warn when host settings still hide LeanCTX's execute, search or fetch tools |
+| `leanctx-execute-languages` | warn while `python` or `javascript` is missing from `execute_allowed_languages` (see [the `[BLOCKED]` message](#ctx_execute-and-blocked)) |
 | `duplicates` | fail or warn on duplicate registrations of one tool |
 | `claude-mcp`, `codex-mcp` | fail when a selected MCP server is not registered on the host |
-| `claude-leanctx-hooks`, `codex-leanctx-hooks` | fail while lean-ctx rewrite, observe or Codex hooks remain |
+| `claude-leanctx-hooks`, `codex-leanctx-hooks` | fail while lean-ctx rewrite, observe or Codex hooks remain. The `redirect` and `read-dedup` hooks stay on Claude by design and are listed in the pass message |
 | `claude-cm-cache-heal` | warn on the obsolete Context Mode cache-heal hook |
 | `retired-wiring` | fail while RTK or Context Mode wiring is left; warn when it is project-scoped |
 | `agentmemory-health` | fail when the server is unhealthy; includes the `server.log` tail |
@@ -118,7 +120,11 @@ Each check reports `pass`, `warn`, `fail` or `skip`, and `verify` exits nonzero 
 | `leanctx-rules-injection` | fail until rules injection is off |
 | `instruction-leanctx-block` | warn while a lean-ctx rules block remains in `CLAUDE.md` or `AGENTS.md` |
 
-`verify` cannot see Codex hook trust. After any change to `~/.codex/hooks.json`, open Codex, run `/hooks` and trust the updated hooks, because Codex trusts hooks by content hash and silently skips changed ones. Start a new Claude Code or Codex session after wiring.
+`verify` cannot see Codex hook trust. After any change to `~/.codex/hooks.json`, open Codex, run `/hooks` and trust the updated hooks, because Codex trusts hooks by content hash and silently skips changed ones. Optimax's own `SessionStart` hook needs the same re-trust after every Optimax upgrade, under the key `optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0` (`optimax@<marketplace>:...` for another marketplace), and `verify` says so in its Codex note. Start a new Claude Code or Codex session after wiring.
+
+## ctx_execute and [BLOCKED]
+
+LeanCTX runs `language=python` and `language=javascript` code in `ctx_execute` only after the user approves it through an MCP prompt that neither Claude Code (it does not display it) nor Codex (0.172 rejects its schema) can show. By default those calls return `[BLOCKED] ctx_execute runs python code only after the user approves it...`. That is the approval gate working, not a tool failure, so do not retry the same call. Use `language=shell`, which runs through lean-ctx's shell allowlist and needs no approval, or opt in once with `python3 -I "$S" wire --tools leanctx --yes --opt-in leanctx_execute_languages` and start a new session. The security tradeoff belongs in your yes: with the languages allowed, code the model writes runs as you, with your files and network, outside the host's permission prompt and without a per-call approval.
 
 If the agentmemory server log shows `Worker registry unavailable` or `REGISTRY_UNREACHABLE`, the failed health check says to allow `api.workers.iii.dev` or to set `AGENTMEMORY_WORKER_BIN_DIR` to a directory with executable `state` and `http` workers.
 

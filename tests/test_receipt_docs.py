@@ -1,0 +1,76 @@
+"""Packaged instruction contracts for receipts and trusted ids; these do not prove host compliance."""
+from pathlib import Path
+import re
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class ReceiptDocContractTests(unittest.TestCase):
+    def assertIn(self, member, container, msg=None):
+        self.assertTrue(member in container, msg or f"Missing contract: {member}")
+
+    def assertNotIn(self, member, container, msg=None):
+        self.assertTrue(member not in container, msg or f"Conflicting contract: {member}")
+
+    def document(self, path):
+        return re.sub(r"\s+", " ", (ROOT / path).read_text(encoding="utf-8")).lower()
+
+    def test_performance_loop_runs_receipt_finder_before_assess(self):
+        text = self.document("skills/optimax/SKILL.md")
+        loop = text.split("## performance loop", 1)[1].split("## ", 1)[0]
+        for contract in ("scripts/receipt.py", "exit 0", "`assess`", "requested-only attribution"):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, loop)
+
+    def test_platforms_documents_where_each_host_keeps_receipts(self):
+        text = self.document("skills/optimax/references/platforms.md")
+        for contract in (
+            "subagents/agent-<agentid>.jsonl", "agentid:", "claude_code_session_id",
+            "~/.codex/sessions/yyyy/mm/dd/", "$codex_thread_id", "parent_thread_id", "agent_path",
+            "turn_context", "local host evidence, not provider authentication", "receipt.py",
+            "labels it internal",
+        ):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, text)
+
+    def test_native_modes_points_to_receipt_finder(self):
+        text = self.document("skills/optimax/references/native-modes.md")
+        self.assertIn("scripts/receipt.py", text)
+        self.assertIn("platforms.md#receipts", text)
+
+    def test_calculator_assess_example_uses_receipt_output(self):
+        text = self.document("skills/optimax/references/calculator.md")
+        for contract in ("receipt.py claude --agent-id", "effective_model_id", "execution_id",
+                         "copy `effective_model_id`, `effective_effort` and `execution_id`"):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, text)
+
+    def test_consultation_context_is_scoped_to_advisor_preparation(self):
+        text = self.document("skills/optimax/references/calculator.md")
+        self.assertNotIn("when known, pass `purpose` (`planning`, `design`, or `execution`), task/consultation "
+                         "`complexity`, and optional boolean `needed` to preparation", text)
+        self.assertIn("for advisor preparation only, pass `purpose`", text)
+        self.assertIn("executor preparation rejects `purpose`, `complexity` and `needed`", text)
+        self.assertIn("consultation context is advisor-only", text)
+
+    def test_skill_names_trusted_session_and_user_id_sources(self):
+        text = self.document("skills/optimax/SKILL.md")
+        step = text.split("1. identify the host", 1)[1].split("2. read", 1)[0]
+        for contract in ("$claude_code_session_id", "$codex_thread_id", "$optimax_user",
+                         "never invent", "id -un", "ask the user"):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, step)
+
+    def test_platforms_has_trusted_ids_passage(self):
+        text = self.document("skills/optimax/references/platforms.md")
+        passage = text.split("## trusted ids", 1)[1].split("## ", 1)[0]
+        for contract in ("$claude_code_session_id", "directory name of the session transcript",
+                         "$codex_thread_id", "$optimax_user", "model-perf/<user>-model-perf.csv",
+                         "hook context", "never invent", "id -un", "ask the user"):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, passage)
+
+
+if __name__ == "__main__":
+    unittest.main()

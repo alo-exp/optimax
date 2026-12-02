@@ -87,5 +87,5 @@ The package ships exactly one hook, and it is read-only. There is no enforcement
 
 - **One score store.** There is no second CSV, state sidecar or transition log. An activation preference file holds consent metadata only.
 - **History is preserved, not reinterpreted.** Policy versions are frozen, and a changed ladder starts a fresh epoch rather than rewriting old rows.
-- **Isolated execution.** The helper scripts run under `python3 -I` and `-P` from any working directory, and the hook command uses `python3 -I`.
+- **Isolated execution.** The helper scripts run under `python3 -I` and `-P` from any working directory, and the hook command uses `python3 -I -B`.
 - **Deterministic packaging.** The release archive is built from an allowlist. See [releasing](releasing.md).

@@ -12,10 +12,19 @@ RTK (shell-output compression) and Context Mode (sandbox, search, fetch) were pa
 | Memory across sessions | agentmemory | `memory_save`, recall tools | LeanCTX `ctx_session`, `ctx_memory` or knowledge tools (disabled) |
 | Shell commands | The plain host shell | run commands normally; there is no rewriter and no compressor | LeanCTX `ctx_shell` or `shell` (disabled); any shell-output rewriter |
 | Reads, AST views, path jail, injection guard | LeanCTX | `ctx_read`, `ctx_smart_read`, `ctx_tree`, `ctx_outline` | whole-file reads of large files when an outline or a range will do |
-| Sandbox execution, search | LeanCTX | `ctx_execute` (only its stdout enters context), `ctx_search` | dumping raw data or long logs into context to count or filter them by eye |
+| Sandbox execution, search | LeanCTX | `ctx_execute` (only its stdout enters context; `language=shell` always works, `python` and `javascript` need the `leanctx_execute_languages` opt-in, see below), `ctx_search` | dumping raw data or long logs into context to count or filter them by eye; retrying a `[BLOCKED]` ctx_execute call unchanged |
 | Web fetch | LeanCTX | `ctx_url_read` (pages become Markdown) | `curl` or `wget` of a large page |
 
 The overlap between LeanCTX and the other tools is resolved by `disabled_tools` in `~/.config/lean-ctx/config.toml`, computed from live MCP tool lists rather than a hard-coded list. `stack.py verify` fails when a LeanCTX shell tool is exposed or any tool name is exposed by two servers, and warns when host settings (`disabledTools`, `disabled_tools`, `LEAN_CTX_DISABLED_TOOLS`, `LEANCTX_DISABLE_SANDBOX_MCP`, `LEANCTX_DISABLE_FETCH_MCP`, `LEANCTX_DISABLE_FTS`, `LEANCTX_PRIMARY_FTS=context_mode`) still hide LeanCTX's execute, search or fetch tools.
+
+## `[BLOCKED]` from `ctx_execute`
+
+`[BLOCKED] ctx_execute runs python code only after the user approves it...` is LeanCTX's approval gate, not a tool failure. LeanCTX asks for approval through an MCP elicitation that neither Claude Code (it does not display it) nor Codex (0.172 rejects its schema) can show, so for `python` and `javascript` the call is refused unless the language is listed in `execute_allowed_languages` in `~/.config/lean-ctx/config.toml`. Do not retry the same call and do not call LeanCTX broken. Do one of these:
+
+1. Use `language=shell`: it runs through lean-ctx's shell allowlist and needs no approval. Pipe to `python3 -c`, `jq`, `awk` or `node -e` only when those are on the allowlist.
+2. Ask the user. They can opt in with `stack.py wire --tools leanctx --yes --opt-in leanctx_execute_languages`, which sets `execute_allowed_languages = ["python", "javascript"]` (a union with what they already listed; backed up; idempotent). It is off by default.
+
+The tradeoff is real and belongs in the user's yes: with the language allowed, code the model writes for `ctx_execute` runs as the user, with their files and network, outside the host's permission prompt and without a per-call approval. `stack.py verify` reports the allowed languages (`leanctx-execute-languages`, WARN while python or javascript is missing). A new session is needed after the change.
 
 ## Operating rules
 
