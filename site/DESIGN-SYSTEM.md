@@ -123,6 +123,7 @@ The house layout for documentation, used by the Optimax Docs and Help sections. 
 | `.table-scroll` | A table in a bordered box that scrolls sideways on its own (focusable, labelled) so the page never does |
 | `.doc-index`, `.doc-cards` | A generated landing page: each group's pages as cards, two columns, one below 900px |
 | `.doc-pager` | Previous and next page, in sidebar order |
+| `.doc-status` | A status note at the top of an article: a `.tag` and one sentence in a bordered `--surface` box, with no accent. Used for the "plan, not shipped" note on pages built from external doc sources (`EXTERNAL_DOCS` in `scripts/content.mjs`: Markdown read from elsewhere in the repository at build time, such as `docs/next/`) |
 | `.doc-edit` | "Edit this page on GitHub" |
 | `.sr-only` | Text for screen readers only |
 
