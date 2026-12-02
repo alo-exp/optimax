@@ -307,16 +307,28 @@ describe('design system tokens', () => {
     project = css.match(/\/\* =+ PROJECT TOKENS[\s\S]*?\/\* =+ END PROJECT TOKENS =+ \*\//)?.[0] ?? '';
   });
 
-  test('the project tokens sit in one delimited block, declared for light and both dark selectors', () => {
+  test('the project tokens sit in one delimited block, declared for light and for the chosen dark theme', () => {
     assert.ok(project, 'styles.css has no PROJECT TOKENS block');
     const blocks = [...project.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ selector: m[1].replace(/\/\*[\s\S]*?\*\//g, '').replace(/@media[^{]*\{?/, '').trim(), body: m[2] }));
-    const expected = [[':root', 'light'], [':root:not([data-theme="light"])', 'dark'], [':root[data-theme="dark"]', 'dark']];
+    const expected = [[':root', 'light'], [':root[data-theme="dark"]', 'dark']];
     assert.deepEqual(blocks.map((b) => b.selector), expected.map(([selector]) => selector));
-    assert.match(project, /@media \(prefers-color-scheme: dark\)\s*\{\s*:root:not\(\[data-theme="light"\]\)/);
     for (const [i, [selector, theme]] of expected.entries()) {
       const declared = Object.fromEntries([...blocks[i].body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
       assert.deepEqual(Object.keys(declared).sort(), ['--accent', '--accent-fill', '--accent-soft', '--on-accent'], `${selector} tokens`);
       for (const [name, value] of Object.entries(THEMES[theme])) assert.equal(declared[name].toUpperCase(), value.toUpperCase(), `${selector} ${name}`);
+    }
+  });
+
+  test('light is the default: nothing follows the system colour scheme', async () => {
+    assert.doesNotMatch(css, /prefers-color-scheme/, 'styles.css still switches on the system colour scheme');
+    assert.doesNotMatch(css, /:not\(\[data-theme="light"\]\)/, 'styles.css still has a dark rule that applies without a stored choice');
+    const init = await readFile(path.join(siteDir, 'src/theme-init.js'), 'utf8');
+    assert.doesNotMatch(init, /matchMedia|prefers-color-scheme/, 'theme-init.js still falls back to the system colour scheme');
+    assert.match(init, /optimax-theme/, 'theme-init.js no longer reads the stored choice');
+    for (const file of ['index.html', '404.html']) {
+      const html = await readFile(path.join(siteDir, 'src', file), 'utf8');
+      const metas = html.match(/<meta name="theme-color"[^>]*>/g) ?? [];
+      assert.deepEqual(metas, ['<meta name="theme-color" content="#f6f5f1">'], `${file} theme-color`);
     }
   });
 
