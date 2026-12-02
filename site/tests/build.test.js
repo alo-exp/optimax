@@ -254,6 +254,51 @@ for (const target of TARGETS) {
       assert.equal(all.find((t) => t.attrs.id === 'site-nav')?.tag, 'nav');
     });
 
+    test('describes the three-tool context stack and nothing of the retired five-tool one', async () => {
+      // The stack table: exactly Graphify, agentmemory and LeanCTX, each tagged with its manager.
+      const section = index.match(/<section id="stack"[\s\S]*?<\/section>/)?.[0] ?? '';
+      const rows = [...(section.match(/<tbody>([\s\S]*?)<\/tbody>/)?.[1] ?? '').matchAll(/<tr>([\s\S]*?)<\/tr>/g)]
+        .map((r) => [...r[1].matchAll(/<td>([\s\S]*?)<\/td>/g)].map((c) => textOf(c[1]).trim()));
+      assert.deepEqual(rows.map((r) => [r[0], r[2]]), [['Graphify', 'Memory'], ['agentmemory', 'Memory'], ['LeanCTX', 'Context']]);
+      assert.match(rows[2][1], /read/i);
+      assert.match(rows[2][1], /sandbox/i);
+      assert.match(rows[2][1], /search/i);
+      assert.match(rows[2][1], /web fetch/i);
+      assert.match(textOf(section), /Three tools, one owner per job/);
+      assert.match(textOf(section), /three-tool context stack/);
+      assert.match(textOf(section), /plain host shell with no compressor/);
+
+      // The retired tools are named only in the two marked notes: why they went, and how to migrate.
+      const retired = elementsText(index, 'data-stack-note', 'retired');
+      assert.equal(retired.length, 1, 'expected one retirement note');
+      assert.match(retired[0], /RTK and Context Mode/);
+      assert.match(retired[0], /\+2\.7% cost across 8 studies/);
+      assert.match(retired[0], /source-available \(ELv2\), not OSI/);
+      const migrate = elementsText(index, 'data-stack-note', 'migrate');
+      assert.equal(migrate.length, 1, 'expected one migration note');
+      assert.match(migrate[0], /0\.6\.x/);
+      assert.match(migrate[0], /stack\.py retire --tools rtk,context_mode/);
+      assert.match(migrate[0], /wire/);
+      assert.match(migrate[0], /verify/);
+
+      const withoutNotes = (html) => html.replace(/<(p|div)\b[^>]*\sdata-stack-note="[^"]*"[^>]*>[\s\S]*?<\/\1>/g, ' ');
+      const stale = /\bRTK\b|context[\s_-]?mode|five[\s-]tools?\b|five_tool/i;
+      for (const file of files.filter((f) => /\.(html|css|js|xml|txt|svg)$/.test(f) && !f.startsWith('assets/fonts/'))) {
+        const body = withoutNotes(await read(dist, file));
+        assert.doesNotMatch(body, stale, `${file} still mentions a retired tool or the five-tool stack`);
+      }
+
+      // INSTALL.md renamed its stack heading, so the old anchor is dead.
+      const anchors = tags(index).concat(tags(notFound)).map((t) => t.attrs.href ?? '')
+        .filter((href) => /INSTALL\.md#context-and-memory/.test(href));
+      assert.ok(anchors.length >= 1, 'no link to the stack section of INSTALL.md');
+      for (const href of anchors) {
+        assert.equal(href, 'https://github.com/alo-exp/optimax/blob/main/INSTALL.md#context-and-memory-the-three-tool-stack');
+      }
+      const install = await readFile(path.join(repoDir, 'INSTALL.md'), 'utf8');
+      assert.match(install, /^## Context and memory: the three-tool stack$/m, 'INSTALL.md no longer has the heading the site links to');
+    });
+
     test('has one main landmark, one h1 and a skip link', () => {
       const all = tags(index);
       assert.equal(all.filter((t) => t.tag === 'main').length, 1);
