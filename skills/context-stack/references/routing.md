@@ -1,6 +1,6 @@
 # Routing and operating rules
 
-Three tools cover two layers (context and memory). Each job has exactly one owner so two tools never compress, index or remember the same thing twice. The wiring in `stack.py` enforces this by disabling the LeanCTX tools that another owner has (shell, memory, knowledge, session, graph), by wiring no shell compressor at all, and by recording one shared manifest.
+Three tools cover two layers (context and memory). Each job has exactly one owner so two tools never compress, index or remember the same thing twice. The wiring in `stack.py` enforces this by disabling the LeanCTX tools that another owner has (shell, memory, knowledge, session, graph), by wiring no shell compressor at all, and by recording one Optimax manifest.
 
 RTK (shell-output compression) and Context Mode (sandbox, search, fetch) were part of the five-tool stack up to 0.6.x and are retired in 0.7.0. If either is still wired, `stack.py verify` fails and `stack.py retire --tools rtk,context_mode` unwires it.
 
@@ -39,10 +39,6 @@ The overlap between LeanCTX and the other tools is resolved by `disabled_tools` 
 
 An agent must show the plan and get the user's explicit yes before install, wire, retire, or any opt-in. Say that Graphify documentation indexing may call an LLM API and that LeanCTX telemetry is on by default. Consent lives in `~/.optimax/stack/consent.json`, never in a repository file, and a repository cannot grant it. `--yes` records consent for exactly the `--tools` and `--opt-in` values on that command line.
 
-## Silver Bullet
-
-Both products read and write the shared `five-tool-stack/v1` manifest, which still records all five tools (Silver Bullet and older readers require them) even though Optimax activates three. When Silver Bullet is installed it owns wiring and Optimax defers (`wire` and `retire` refuse without `--force`, and the SessionStart reminder stays silent); when it is absent Optimax wires. Verification works either way.
-
 ## Invocation
 
-Claude Code: `/optimax:context-stack`. Codex: `$context-stack`. The SessionStart hook adds a one-line reminder of this table only when a valid shared manifest exists, the user has recorded wire consent for Graphify, agentmemory or LeanCTX, and no Silver Bullet plugin is enabled.
+Claude Code: `/optimax:context-stack`. Codex: `$context-stack`. The SessionStart hook adds a one-line reminder of this table only when a valid Optimax manifest (or, before migration, the 0.5 to 0.7.2 one) exists and the user has recorded wire consent for Graphify, agentmemory or LeanCTX.

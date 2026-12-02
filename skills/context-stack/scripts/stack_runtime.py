@@ -1,16 +1,13 @@
-"""Shared five-tool manifest runtime for the Optimax context stack.
+"""Optimax-owned manifest runtime for the context stack.
 
-Pure standard library (Python >= 3.9).  The manifest is a user-global JSON file
-that records one resolved executable per tool.  Its path, schema and bytes are
-deliberately identical to what other implementations of the same
-``five-tool-stack/v1`` contract write, so any of them can reconcile the file
-without reporting a change.  Optimax-private state (consent, receipts,
-backups) lives separately under ``~/.optimax/stack``.
+Pure standard library (Python >= 3.9).  The manifest is a user-global JSON file,
+``$OPTIMAX_STACK_HOME/manifest.json`` (default ``~/.optimax/stack/manifest.json`` on every OS), that records
+one resolved executable per active tool (``ACTIVE_TOOLS``: Graphify, agentmemory, LeanCTX).  Its schema is
+``optimax-context-stack/v1``.  Consent, receipts and backups live beside it in the same directory.
 
-Since 0.7.0 Optimax *activates* three of the manifest's five tools (``ACTIVE_TOOLS``: Graphify, agentmemory,
-LeanCTX).  RTK and Context Mode (``RETIRED_TOOLS``) stay in the shared manifest, byte for byte as before, because
-other writers of the contract (Silver Bullet) and Optimax's own readers still require their entries; Optimax just
-never installs, wires or verifies them any more.
+Context Mode and RTK (``RETIRED_TOOLS``) are no longer managed.  When a manifest from Optimax 0.5 to 0.7.2
+(``five-tool-stack/v1``) is found, it is read, never modified, and its active entries are carried into the
+new manifest; its Context Mode and RTK entries are kept under the informational ``retired`` key.
 """
 from __future__ import annotations
 
@@ -29,15 +26,15 @@ try:  # advisory locking is unavailable on Windows; the hash check still guards 
 except ImportError:  # pragma: no cover
     fcntl = None  # type: ignore
 
-MANIFEST_SCHEMA = "five-tool-stack/v1"
+MANIFEST_SCHEMA = "optimax-context-stack/v1"
+LEGACY_MANIFEST_SCHEMA = "five-tool-stack/v1"
 MANIFEST_FILENAME = "manifest.json"
 
-# Every tool the shared manifest records (the v0.6.1 set and order; part of the shared contract).
-MANIFEST_TOOLS = ("graphify", "agentmemory", "context_mode", "leanctx", "rtk")
-TOOLS = MANIFEST_TOOLS  # historical name: the manifest's tools
-# The tools Optimax installs, wires, updates and verifies since 0.7.0.
+# The tools Optimax installs, wires, updates, verifies and records in the manifest.
 ACTIVE_TOOLS = ("graphify", "agentmemory", "leanctx")
-# Still in the shared manifest, no longer managed: `stack.py retire` unwires them.
+MANIFEST_TOOLS = ACTIVE_TOOLS
+TOOLS = ACTIVE_TOOLS  # historical name: the manifest's tools
+# No longer managed: `stack.py retire` unwires them; a legacy manifest's entries survive under `retired`.
 RETIRED_TOOLS = ("context_mode", "rtk")
 MCP_TOOLS = ("graphify", "agentmemory", "context_mode", "leanctx")
 MCP_NAMES = {"graphify": "graphify", "agentmemory": "agentmemory", "context_mode": "context-mode",
@@ -66,8 +63,6 @@ HOST_PROJECTIONS = {
 
 COORDINATION_RULES = {
     "one_global_instance_per_tool": True,
-    "rtk_rewrite": "single",
-    "context_mode": {"native_plugin_mutually_exclusive_with_mcp": True},
     "aliases_are_compatibility_only": True,
 }  # type: Dict[str, Any]
 
@@ -75,8 +70,9 @@ COORDINATION_RULES = {
 _ENTRYPOINT_ALIASES = {"agentmemory": {"cli"}, "context_mode": {"cli.bundle"}}
 _LAUNCHER_SUFFIXES = (".exe", ".cmd", ".ps1", ".bat", ".mjs")
 _HOST_SCOPED_PARTS = {".claude", ".codex", ".pi"}
-# Never written: Silver Bullet's state and the abandoned Optimax prototype manifest (read-only migration input).
-_FORBIDDEN_DIRS = ((".silver-bullet",), (".config", "silver-bullet"), (".local", "state", "optimax", "toolstack"))
+# Never written: the abandoned prototype manifest directory (read-only migration input); the legacy manifest
+# directory is added dynamically in _check_not_forbidden.
+_FORBIDDEN_DIRS = ((".local", "state", "optimax", "toolstack"),)
 
 # Context Mode 2.x serves MCP through `context-mode server --agent <id>`; 1.x took no arguments.
 CONTEXT_MODE_AGENT_IDS = {"claude": "claude-code", "codex": "codex"}
@@ -111,8 +107,25 @@ def _is_windows(platform_name: Optional[str]) -> bool:
 
 # ---------------------------------------------------------------- paths
 
+def state_dir(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None) -> Path:
+    override = _value(_environ(env), "OPTIMAX_STACK_HOME")
+    return Path(override).expanduser() if override else _home(home) / ".optimax" / "stack"
+
+
 def manifest_dir(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None,
                  platform_name: Optional[str] = None) -> Path:
+    """The manifest directory is the state directory on every OS (``platform_name`` is accepted and ignored)."""
+    return state_dir(env, home)
+
+
+def manifest_path(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None,
+                  platform_name: Optional[str] = None) -> Path:
+    return manifest_dir(env, home, platform_name) / MANIFEST_FILENAME
+
+
+# --- Optimax 0.5 to 0.7.2 manifest; read-only migration input; remove in 1.0 -----------------------------------
+def legacy_manifest_dir(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None,
+                        platform_name: Optional[str] = None) -> Path:
     environ = _environ(env)
     override = _value(environ, "FIVE_TOOL_STACK_HOME")
     if override:
@@ -128,24 +141,15 @@ def manifest_dir(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = 
     return base / ".local" / "state" / "five-tool-stack"
 
 
-def manifest_path(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None,
-                  platform_name: Optional[str] = None) -> Path:
-    return manifest_dir(env, home, platform_name) / MANIFEST_FILENAME
-
-
-def legacy_manifest_path(home: Optional[Any] = None) -> Path:
-    """Read-only migration input from the older Silver Bullet location."""
-    return _home(home) / ".silver-bullet" / "five-tool-stack" / "instances.json"
+def legacy_manifest_path(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None,
+                         platform_name: Optional[str] = None) -> Path:
+    return legacy_manifest_dir(env, home, platform_name) / MANIFEST_FILENAME
+# --- end legacy block ------------------------------------------------------------------------------------------
 
 
 def prototype_manifest_path(home: Optional[Any] = None) -> Path:
     """Manifest written by an abandoned Optimax prototype: read-only migration input, never written."""
     return _home(home) / ".local" / "state" / "optimax" / "toolstack" / "manifest.json"
-
-
-def state_dir(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None) -> Path:
-    override = _value(_environ(env), "OPTIMAX_STACK_HOME")
-    return Path(override).expanduser() if override else _home(home) / ".optimax" / "stack"
 
 
 def consent_path(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None) -> Path:
@@ -162,22 +166,18 @@ def backups_dir(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = N
 
 def _check_not_forbidden(path: Path, home: Optional[Any], env: Optional[Mapping[str, str]]) -> None:
     candidates = [os.path.abspath(str(path)), os.path.realpath(str(path))]
-    roots = [_home(home)]
-    xdg = _value(_environ(env), "XDG_CONFIG_HOME")
+    root = _home(home)
+    legacy_dir = legacy_manifest_dir(env, home)
     for target in candidates:
         parts = Path(target).parts
-        for root in roots:
-            root_parts = Path(os.path.abspath(str(root))).parts
-            real_parts = Path(os.path.realpath(str(root))).parts
-            for base in (root_parts, real_parts):
-                for tail in _FORBIDDEN_DIRS:
-                    prefix = base + tail
-                    if parts[:len(prefix)] == prefix:
-                        raise ForbiddenPath("refusing to write under {}".format(os.sep.join(tail)))
-        if xdg:
-            prefix = Path(os.path.abspath(xdg)).parts + ("silver-bullet",)
-            if parts[:len(prefix)] == prefix:
-                raise ForbiddenPath("refusing to write under silver-bullet config")
+        for base in (Path(os.path.abspath(str(root))).parts, Path(os.path.realpath(str(root))).parts):
+            for tail in _FORBIDDEN_DIRS:
+                prefix = base + tail
+                if parts[:len(prefix)] == prefix:
+                    raise ForbiddenPath("refusing to write under {}".format(os.sep.join(tail)))
+        for forbidden in (Path(os.path.abspath(str(legacy_dir))), Path(os.path.realpath(str(legacy_dir)))):
+            if parts[:len(forbidden.parts)] == forbidden.parts:
+                raise ForbiddenPath("refusing to write under the legacy manifest directory {}".format(forbidden))
 
 
 # ---------------------------------------------------------------- reading
@@ -195,6 +195,21 @@ def load(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None,
          path: Optional[Any] = None) -> Dict[str, Any]:
     """Return the current manifest, or ``{}`` when absent or malformed."""
     return _read_json(Path(path) if path else manifest_path(env, home))
+
+
+def load_with_source(env: Optional[Mapping[str, str]] = None,
+                     home: Optional[Any] = None) -> Tuple[Dict[str, Any], str]:
+    """Read-only: ``(payload, source)`` with source ``"current"``, ``"legacy"`` or ``"none"``.
+
+    The current manifest wins when it exists and parses; otherwise a legacy ``five-tool-stack/v1`` manifest
+    is returned unchanged; otherwise ``({}, "none")``.  Nothing is written."""
+    current = _read_json(manifest_path(env, home))
+    if current:
+        return current, "current"
+    legacy = _read_json(legacy_manifest_path(env, home))
+    if legacy.get("schema") == LEGACY_MANIFEST_SCHEMA:
+        return legacy, "legacy"
+    return {}, "none"
 
 
 def manifest_hash(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None,
@@ -268,11 +283,26 @@ def _prior_entry(existing: Mapping[str, Any], tool: str) -> Dict[str, Any]:
     return dict(value) if isinstance(value, dict) else {}
 
 
+# --- Optimax 0.5 to 0.7.2 command override name; remove in 1.0 ---------------------------------------------------
+def _legacy_command_override(tool: str, env: Optional[Mapping[str, str]]) -> str:
+    return _value(_environ(env), "FIVE_TOOL_{}_COMMAND".format(tool.upper()))
+# --- end legacy block ---------------------------------------------------------------------------------------------
+
+
+def command_override_name(tool: str) -> str:
+    return "OPTIMAX_{}_COMMAND".format(tool.upper())
+
+
+def command_override(tool: str, env: Optional[Mapping[str, str]]) -> str:
+    """Per-tool command override: ``OPTIMAX_<TOOL>_COMMAND``, then the legacy name as a fallback."""
+    return _value(_environ(env), command_override_name(tool)) or _legacy_command_override(tool, env)
+
+
 def _select_command(tool: str, prior: Mapping[str, Any], env: Optional[Mapping[str, str]],
                     reselect: bool) -> str:
     executable = TOOL_DEFINITIONS[tool]["executable"]
     recorded = prior.get("command") if isinstance(prior.get("command"), str) else ""
-    override = _value(_environ(env), "FIVE_TOOL_{}_COMMAND".format(tool.upper()))
+    override = command_override(tool, env)
     # An existing, still-resolvable global entrypoint wins unless the caller asks to reselect.
     order = [override, executable, recorded] if reselect else [recorded, override, executable]
     for candidate in order:
@@ -306,30 +336,56 @@ def _normalise_tool(tool: str, existing: Mapping[str, Any], env: Optional[Mappin
     return item
 
 
+def _migration_source(env: Optional[Mapping[str, str]], home: Optional[Any],
+                      platform_name: Optional[str]) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
+    """First usable migration input: the legacy manifest, then the abandoned prototype manifest."""
+    legacy_path = legacy_manifest_path(env, home, platform_name)
+    legacy = _read_json(legacy_path)
+    if legacy.get("schema") == LEGACY_MANIFEST_SCHEMA and isinstance(legacy.get("tools"), dict):
+        return legacy, {"from_schema": LEGACY_MANIFEST_SCHEMA, "from_path": str(legacy_path), "completed": True}
+    proto_path = prototype_manifest_path(home)
+    proto = _read_json(proto_path)
+    if isinstance(proto.get("tools"), dict):
+        return proto, {"from_schema": str(proto.get("schema") or "optimax-toolstack-prototype"),
+                       "from_path": str(proto_path), "completed": True}
+    return {}, None
+
+
 def plan_manifest(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None,
                   reselect: bool = False, versions: Optional[Mapping[str, Any]] = None,
                   platform_name: Optional[str] = None) -> Tuple[Dict[str, Any], bool]:
-    """Compute the canonical manifest without writing.  Returns ``(payload, changed)``."""
+    """Compute the canonical manifest without writing.  Returns ``(payload, changed)``.
+
+    With no current manifest, the plan is seeded in memory from a legacy (then prototype) manifest: active tool
+    entries are carried over, Context Mode and RTK entries go under ``retired`` and a ``migration`` marker is
+    set.  A current manifest always wins; an unusable legacy one is ignored."""
     path = manifest_path(env, home, platform_name)
     existing = _read_json(path)
-    migrated = False
-    if not existing:
-        for source in (legacy_manifest_path(home), prototype_manifest_path(home)):
-            legacy = _read_json(source)
-            if legacy:
-                existing, migrated = legacy, True
-                break
+    migration = None  # type: Optional[Dict[str, Any]]
+    retired = {}  # type: Dict[str, Any]
+    if existing:
+        if isinstance(existing.get("retired"), dict):
+            retired = dict(existing["retired"])
+        if isinstance(existing.get("migration"), dict):
+            migration = dict(existing["migration"])
+    else:
+        existing, migration = _migration_source(env, home, platform_name)
+        old_tools = existing.get("tools") if isinstance(existing.get("tools"), dict) else {}
+        retired = {tool: json.loads(json.dumps(old_tools[tool])) for tool in RETIRED_TOOLS
+                   if isinstance(old_tools.get(tool), dict)}
     versions = versions or {}
     payload = {
         "schema": MANIFEST_SCHEMA,
         "scope": "user-global",
-        "profile": "five_tool_routed",
-        "tools": {tool: _normalise_tool(tool, existing, env, versions, reselect) for tool in TOOLS},
+        "profile": "context_stack",
+        "tools": {tool: _normalise_tool(tool, existing, env, versions, reselect) for tool in ACTIVE_TOOLS},
         "hosts": {host: dict(spec) for host, spec in HOST_PROJECTIONS.items()},
         "coordination": json.loads(json.dumps(COORDINATION_RULES)),
     }  # type: Dict[str, Any]
-    if migrated:
-        payload["migration"] = {"source": "legacy", "completed": True}
+    if retired:
+        payload["retired"] = retired
+    if migration:
+        payload["migration"] = migration
     return payload, (existing != payload or not path.is_file())
 
 
@@ -342,7 +398,7 @@ def validate(payload: Mapping[str, Any], require_commands: bool = False,
     """Structured diagnostics: ``{valid, errors, warnings}`` (plus platform/tools counts).
 
     ``required_tools`` limits which tools' commands must resolve when ``require_commands`` is set; an unresolvable
-    command of any other tool is only a warning (a retired tool may have been uninstalled)."""
+    command of any other tool is only a warning.  ``retired`` entries are never validated."""
     errors = []  # type: List[str]
     warnings = []  # type: List[str]
     if payload.get("schema") != MANIFEST_SCHEMA:
@@ -353,7 +409,8 @@ def validate(payload: Mapping[str, Any], require_commands: bool = False,
     if not isinstance(tools, dict):
         errors.append("tools must be an object")
         tools = {}
-    for tool, definition in TOOL_DEFINITIONS.items():
+    for tool in ACTIVE_TOOLS:
+        definition = TOOL_DEFINITIONS[tool]
         value = tools.get(tool)
         if not isinstance(value, dict):
             errors.append("missing tool: {}".format(tool))
@@ -392,11 +449,6 @@ def validate(payload: Mapping[str, Any], require_commands: bool = False,
     else:
         if rules.get("one_global_instance_per_tool") is not True:
             errors.append("one-global-instance rule is missing")
-        if rules.get("rtk_rewrite") != "single":
-            errors.append("RTK rewrite rule must be single")
-        cm = rules.get("context_mode")
-        if not isinstance(cm, dict) or cm.get("native_plugin_mutually_exclusive_with_mcp") is not True:
-            errors.append("Context Mode mutual-exclusion rule is missing")
     return {"valid": not errors, "errors": errors, "warnings": warnings,
             "platform": platform_name or sys.platform, "tools": len(tools)}
 
@@ -415,7 +467,7 @@ def write_manifest(payload: Mapping[str, Any], expected_hash: Optional[str],
 
     ``expected_hash`` is what :func:`manifest_hash` returned when the manifest was
     read (``None`` for "must not exist").  Raises :class:`ManifestConflict` on a
-    mismatch, :class:`ForbiddenPath` for Silver Bullet locations and ``ValueError``
+    mismatch, :class:`ForbiddenPath` for the legacy and prototype locations and ``ValueError``
     for an invalid payload.  File mode 0600, directory mode 0700.
     """
     target = Path(path) if path else manifest_path(env, home)
@@ -472,11 +524,29 @@ def ensure_manifest(env: Optional[Mapping[str, str]] = None, home: Optional[Any]
 
 # ---------------------------------------------------------------- projection
 
+def _tool_entry(payload: Mapping[str, Any], tool: str) -> Optional[Dict[str, Any]]:
+    """The recorded entry for ``tool``: ``tools``, then ``retired``; None when neither has a usable one."""
+    for key in ("tools", "retired"):
+        group = payload.get(key)
+        value = group.get(tool) if isinstance(group, dict) else None
+        if isinstance(value, dict) and isinstance(value.get("command"), str) and value["command"]:
+            return value
+    return None
+
+
 def launch_spec(payload: Mapping[str, Any], tool: str) -> Dict[str, Any]:
-    tools = payload.get("tools")
-    value = tools.get(tool) if isinstance(tools, dict) else None
-    if not isinstance(value, dict) or not isinstance(value.get("command"), str):
-        raise KeyError("missing tool: {}".format(tool))
+    """Launch data for ``tool``.  A tool absent from ``tools`` falls back to ``retired``, then to the built-in
+    definition (bare executable name); only a tool Optimax does not know raises ``KeyError``."""
+    value = _tool_entry(payload, tool)
+    if value is None:
+        definition = TOOL_DEFINITIONS.get(tool)
+        if definition is None:
+            raise KeyError("unknown tool: {}".format(tool))
+        value = {"command": definition["executable"], "args": definition["args"], "env": definition["env"],
+                 "transport": definition["transport"],
+                 "identity": {"name": tool, "package": definition["package"],
+                              "executable": definition["executable"]},
+                 "capabilities": definition["capabilities"]}
     env = value.get("env")
     return {"command": value["command"], "args": list(value.get("args", [])),
             "env": dict(env) if isinstance(env, dict) else {}, "transport": value.get("transport"),
@@ -487,12 +557,15 @@ def mcp_entries(payload: Mapping[str, Any], host: Optional[str] = None,
                 cm_major: Optional[int] = None) -> Dict[str, Dict[str, Any]]:
     """MCP server map: ``{name: {command, args, env?}}``.
 
-    With ``host`` set, Context Mode 2.x (``cm_major`` None or >= 2) is projected as
-    ``context-mode server --agent <host id>``; the manifest itself keeps ``args: []`` so it stays
-    interchangeable with other writers.  Context Mode 1.x (``cm_major == 1``) takes no arguments.
+    Active tools are always projected (missing ones fall back to the built-in definition).  Context Mode is
+    projected only when the manifest still records it under ``retired``; with ``host`` set, Context Mode 2.x
+    (``cm_major`` None or >= 2) is projected as ``context-mode server --agent <host id>`` and 1.x takes no
+    arguments.
     """
     entries = {}  # type: Dict[str, Dict[str, Any]]
     for tool in MCP_TOOLS:
+        if tool not in ACTIVE_TOOLS and _tool_entry(payload, tool) is None:
+            continue
         spec = launch_spec(payload, tool)
         args = list(spec["args"])
         if tool == "context_mode" and host in CONTEXT_MODE_AGENT_IDS and (cm_major is None or cm_major >= 2):

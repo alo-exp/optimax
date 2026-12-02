@@ -1053,8 +1053,10 @@ def plistlib_dumps(data):
 
 # =========================================================================== agentmemory .env
 
-ENV_BEGIN = "# === optimax five-tool managed block ==="
-ENV_END = "# === end optimax five-tool managed block ==="
+ENV_BEGIN = "# === optimax context-stack managed block ==="
+ENV_END = "# === end optimax context-stack managed block ==="
+# Block names this module owns: the current name and the name written by Optimax 0.5 to 0.7.2 (rewritten in place).
+OWN_ENV_BLOCK_NAMES = ("optimax context-stack", "optimax five-tool")
 ENV_DESIRED = (("AGENTMEMORY_INJECT_CONTEXT", "true"), ("AGENTMEMORY_AUTO_COMPRESS", "false"),
                ("CONSOLIDATION_ENABLED", "false"))
 _MARK_BEGIN = re.compile(r"^#\s*===\s*(?!end\b)(.+?)\s+managed block\s*===\s*$")
@@ -1096,7 +1098,15 @@ def plan_agentmemory_env(ctx=None):
     newline = "\r\n" if "\r\n" in original else "\n"
     lines = original.splitlines(keepends=True)
     blocks = _find_blocks(lines)
-    foreign = [b for b in blocks if "synergy_max" in b[0]]
+    # A block that is not ours but sets one of the managed keys is foreign: leave it alone and report differences.
+    # Foreign blocks that set none of the managed keys are ignored.
+    foreign = []
+    for block_name, start, end in blocks:
+        if block_name in OWN_ENV_BLOCK_NAMES:
+            continue
+        block_values = _env_values(lines[start + 1:end])
+        if any(key in block_values for key, _ in ENV_DESIRED):
+            foreign.append((block_name, start, end))
     if foreign:
         existing = {}
         for _, start, end in foreign:
@@ -1106,7 +1116,7 @@ def plan_agentmemory_env(ctx=None):
             if existing.get(key) != desired:
                 result["differing"].append({"key": key, "existing": existing.get(key), "desired": desired})
         return result
-    ours = [b for b in blocks if b[0] == "optimax five-tool"]
+    ours = [b for b in blocks if b[0] in OWN_ENV_BLOCK_NAMES]
     inside = set()
     for _, start, end in blocks:
         inside.update(range(start, end + 1))
@@ -1135,7 +1145,7 @@ def plan_agentmemory_env(ctx=None):
 
 
 def apply_agentmemory_env(ctx=None, dry_run=False):
-    """Write the managed block when agentmemory `wire` consent exists; existing SB blocks win."""
+    """Write the managed block when agentmemory `wire` consent exists; a foreign block that sets a managed key wins."""
     ctx = ctx or Context()
     result = plan_agentmemory_env(ctx)
     result["missing"] = check_requires({"tools": {"agentmemory": ["wire"]}}, ctx.home, ctx.env)

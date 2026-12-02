@@ -1,4 +1,4 @@
-"""Qualification for the five-tool stack probes: MCP handshake, health, identity, versions, duplicates."""
+"""Qualification for the context-stack probes: MCP handshake, health, identity, versions, duplicates."""
 import json
 import os
 from pathlib import Path

@@ -1,4 +1,4 @@
-"""Qualification for the five-tool consent store, install plans, services and project files."""
+"""Qualification for the context-stack consent store, install plans, services and project files."""
 import hashlib
 import io
 import json
@@ -908,9 +908,12 @@ class ServiceTests(Base):
 
 
 class AgentmemoryEnvTests(Base):
-    BLOCK = ("# === optimax five-tool managed block ===\nAGENTMEMORY_INJECT_CONTEXT=true\n"
+    BLOCK = ("# === optimax context-stack managed block ===\nAGENTMEMORY_INJECT_CONTEXT=true\n"
              "AGENTMEMORY_AUTO_COMPRESS=false\nCONSOLIDATION_ENABLED=false\n"
-             "# === end optimax five-tool managed block ===\n")
+             "# === end optimax context-stack managed block ===\n")
+    OLD_BLOCK = ("# === optimax five-tool managed block ===\nAGENTMEMORY_INJECT_CONTEXT=true\n"
+                 "AGENTMEMORY_AUTO_COMPRESS=false\nCONSOLIDATION_ENABLED=false\n"
+                 "# === end optimax five-tool managed block ===\n")
 
     def env_file(self):
         return self.home / ".agentmemory/.env"
@@ -952,11 +955,33 @@ class AgentmemoryEnvTests(Base):
         self.assertEqual(self.env_file().read_text(), "A=1\n" + self.BLOCK + "B=2\n")
         self.assertEqual(si.apply_agentmemory_env(self.ctx())["action"], "unchanged")
 
-    def test_existing_sb_block_is_never_touched_and_differences_reported(self):
+    def test_new_marker_is_written_on_create_and_append(self):
         si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})
-        for marker in ("SB", "graphify-am"):
-            text = ("X=1\n# === %s synergy_max managed block ===\nAGENTMEMORY_INJECT_CONTEXT=true\n"
-                    "AGENTMEMORY_AUTO_COMPRESS=true\nOBSIDIAN_AUTO_EXPORT=true\n# === end %s synergy_max managed block ===\n"
+        result = si.apply_agentmemory_env(self.ctx())
+        self.assertEqual(result["action"], "create")
+        self.assertIn("# === optimax context-stack managed block ===", self.env_file().read_text())
+        self.env_file().unlink()
+        self.write_env("FOO=bar\n")
+        result = si.apply_agentmemory_env(self.ctx())
+        self.assertEqual(result["action"], "append")
+        self.assertIn("# === optimax context-stack managed block ===", self.env_file().read_text())
+
+    def test_old_marker_block_is_rewritten_in_place_then_unchanged(self):
+        si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})
+        self.write_env("A=1\n" + self.OLD_BLOCK + "B=2\n")
+        result = si.apply_agentmemory_env(self.ctx())
+        self.assertTrue(result["written"], result)
+        self.assertEqual(result["action"], "replace")
+        self.assertEqual(self.env_file().read_text(), "A=1\n" + self.BLOCK + "B=2\n")
+        again = si.apply_agentmemory_env(self.ctx())
+        self.assertEqual(again["action"], "unchanged")
+        self.assertFalse(again["written"])
+
+    def test_foreign_block_setting_desired_keys_is_never_touched_and_differences_reported(self):
+        si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})
+        for marker in ("other-tool", "another-tool"):
+            text = ("X=1\n# === %s managed block ===\nAGENTMEMORY_INJECT_CONTEXT=true\n"
+                    "AGENTMEMORY_AUTO_COMPRESS=true\nOBSIDIAN_AUTO_EXPORT=true\n# === end %s managed block ===\n"
                     % (marker, marker))
             self.write_env(text)
             result = si.apply_agentmemory_env(self.ctx())
@@ -967,6 +992,17 @@ class AgentmemoryEnvTests(Base):
             self.assertEqual(keys["AGENTMEMORY_AUTO_COMPRESS"], {"key": "AGENTMEMORY_AUTO_COMPRESS", "existing": "true", "desired": "false"})
             self.assertEqual(keys["CONSOLIDATION_ENABLED"]["existing"], None)
             self.assertNotIn("AGENTMEMORY_INJECT_CONTEXT", keys)
+
+    def test_foreign_block_not_setting_desired_keys_is_ignored(self):
+        si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})
+        foreign = ("# === other-tool managed block ===\nOBSIDIAN_AUTO_EXPORT=true\n"
+                   "# === end other-tool managed block ===\n")
+        self.write_env(foreign)
+        result = si.apply_agentmemory_env(self.ctx())
+        self.assertTrue(result["written"], result)
+        self.assertEqual(result["action"], "append")
+        self.assertEqual(result["differing"], [])
+        self.assertEqual(self.env_file().read_text(), foreign + self.BLOCK)
 
     def test_user_values_outside_a_block_win_and_are_reported(self):
         si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})

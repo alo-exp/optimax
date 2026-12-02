@@ -10,7 +10,6 @@ import tempfile
 import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/optimax/scripts"
-STACK_SCRIPTS = Path(__file__).resolve().parents[1] / "skills/context-stack/scripts"
 sys.path.insert(0, str(SCRIPTS))
 import activation
 
@@ -811,26 +810,54 @@ class HookOutputTests(Sandbox):
 
 
 class StackReminderTests(Sandbox):
-    """The routing reminder appears only for a valid shared manifest plus recorded wire consent."""
+    """The routing reminder appears only for a valid manifest plus recorded wire consent.
+
+    The current manifest lives at $OPTIMAX_STACK_HOME/manifest.json (default ~/.optimax/stack). A legacy
+    five-tool-stack/v1 manifest is read only while the current file is absent.
+    """
 
     def setUp(self):
         super().setUp()
         self.env = {"CLAUDE_PROJECT_DIR": str(self.root)}
-        sys.path.insert(0, str(STACK_SCRIPTS))
-        self.addCleanup(sys.path.remove, str(STACK_SCRIPTS))
-        import stack_runtime
-        self.rt = stack_runtime
 
-    def manifest_file(self, env=None):
-        return self.rt.manifest_path(env or {}, self.home)
+    def manifest_file(self):
+        return self.home / ".optimax" / "stack" / "manifest.json"
 
-    def put_manifest(self, mutate=None, path=None):
-        payload, _ = self.rt.plan_manifest({"PATH": ""}, self.home)
-        if mutate:
-            mutate(payload)
-        target = path or self.manifest_file()
-        self.put(target, json.dumps(payload, indent=2) + "\n")
+    def legacy_file(self):
+        return self.home / ".local" / "state" / "five-tool-stack" / "manifest.json"
+
+    @staticmethod
+    def entry(name, command, transport="stdio"):
+        return {"command": command, "args": [], "env": {}, "transport": transport, "capabilities": ["mcp"],
+                "identity": {"name": name, "package": name + "-pkg"}, "version": "1.0.0"}
+
+    def new_manifest(self):
+        hosts = {host: {} for host in ("claude", "codex", "opencode", "pi")}
+        return {"schema": "optimax-context-stack/v1", "scope": "user-global", "profile": "context_stack",
+                "tools": {"graphify": self.entry("graphify", "/usr/local/bin/graphify-mcp"),
+                          "agentmemory": self.entry("agentmemory", "/usr/local/bin/agentmemory"),
+                          "leanctx": self.entry("leanctx", "/usr/local/bin/lean-ctx")},
+                "hosts": hosts,
+                "coordination": {"one_global_instance_per_tool": True, "aliases_are_compatibility_only": True}}
+
+    def legacy_manifest(self):
+        payload = self.new_manifest()
+        payload["schema"] = "five-tool-stack/v1"
+        payload["tools"]["context_mode"] = self.entry("context_mode", "/usr/local/bin/context-mode")
+        payload["tools"]["rtk"] = self.entry("rtk", "/usr/local/bin/rtk", transport="shell-rewrite")
+        payload["coordination"] = {"one_global_instance_per_tool": True, "rtk_rewrite": "single",
+                                   "context_mode": {"native_plugin_mutually_exclusive_with_mcp": True}}
         return payload
+
+    def put_manifest(self, mutate=None, path=None, payload=None):
+        body = self.new_manifest() if payload is None else payload
+        if mutate:
+            mutate(body)
+        self.put(path or self.manifest_file(), json.dumps(body, indent=2) + "\n")
+        return body
+
+    def put_legacy(self, mutate=None, path=None):
+        return self.put_manifest(mutate, path=path or self.legacy_file(), payload=self.legacy_manifest())
 
     def consent_file(self):
         return self.home / ".optimax" / "stack" / "consent.json"
@@ -919,50 +946,52 @@ class StackReminderTests(Sandbox):
         self.put_consent({"rtk": {"wire": "granted"}, "leanctx": {"wire": "granted"}})
         self.assertIsNotNone(self.line())
 
-    def test_the_manifest_keeps_five_entries_so_a_v0_6_1_manifest_still_validates(self):
+    def test_new_manifest_needs_no_rtk_or_context_mode_rule(self):
         payload = self.put_manifest()
-        self.assertEqual(list(payload["tools"]), ["graphify", "agentmemory", "context_mode", "leanctx", "rtk"])
+        self.assertEqual(list(payload["tools"]), ["graphify", "agentmemory", "leanctx"])
+        self.assertNotIn("rtk_rewrite", payload["coordination"])
+        self.assertNotIn("context_mode", payload["coordination"])
         self.put_consent()
         self.assertIsNotNone(self.line())
 
-    def test_nothing_when_a_silver_bullet_plugin_is_enabled(self):
-        self.put_manifest()
+    def test_legacy_manifest_alone_still_gives_the_reminder(self):
+        self.put_legacy()
         self.put_consent()
-        settings = self.home / ".claude" / "settings.json"
-        self.put(settings, {"enabledPlugins": {"silver-bullet@alo-labs": True}})
+        self.assertIsNotNone(self.line())
+        self.put_consent({"graphify": {"install": "granted"}})
         self.assertIsNone(self.line())
-        self.assertIsNone(self.line("resume"))
-        self.put(settings, {"enabledPlugins": {"silver-bullet@alo-labs": False, "other@x": True}})
-        self.assertIsNotNone(self.line())
-        self.put(settings, {"enabledPlugins": {"not-silver-bullet@x": True}})
-        self.assertIsNotNone(self.line())
-        self.put(settings, "{ not json")
-        self.assertIsNotNone(self.line())
 
-    def test_nothing_when_a_silver_bullet_plugin_is_enabled_in_codex(self):
-        self.put_manifest()
+    def test_invalid_legacy_manifest_gives_no_line(self):
         self.put_consent()
-        config = self.home / ".codex" / "config.toml"
-        self.put(config, '[plugins."silver-bullet@alo-labs"]\nenabled = true\n')
-        self.assertIsNone(self.line())
-        self.put(config, '[plugins."silver-bullet@alo-labs"]\nenabled = false\n')
-        self.assertIsNotNone(self.line())
-        self.put(config, '[plugins."other@x"]\nenabled = true\n')
-        self.assertIsNotNone(self.line())
 
-    def test_silver_bullet_only_silences_the_stack_line(self):
-        self.put_manifest()
+        def drop_tool(p):
+            del p["tools"]["rtk"]
+
+        def no_rule(p):
+            p["coordination"]["rtk_rewrite"] = "multi"
+
+        for mutate in (drop_tool, no_rule):
+            with self.subTest(mutation=mutate.__name__):
+                self.put_legacy(mutate)
+                self.assertIsNone(self.line())
+
+    def test_invalid_new_manifest_with_valid_legacy_gives_no_line(self):
+        self.put_legacy()
         self.put_consent()
-        self.put(self.project_file(), record("on", user="alice"))
-        self.put(self.home / ".claude" / "settings.json", {"enabledPlugins": {"silver-bullet@alo-labs": True}})
-        out = self.hook({"source": "startup", "session_id": "s1", "cwd": str(self.root)}, env=self.env)
-        text = out["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("standing default is ON", text)
-        self.assertNotIn("context stack", text)
+        self.assertIsNotNone(self.line())  # the legacy file alone is usable
+        for body in ("{", "[]", "null", "y" * 300000):
+            with self.subTest(body=body[:10]):
+                self.put(self.manifest_file(), body)
+                self.assertIsNone(self.line())
+        for mutate in (lambda p: p["tools"].pop("leanctx"), lambda p: p.update(schema="five-tool-stack/v1"),
+                       lambda p: p["coordination"].update(one_global_instance_per_tool=False)):
+            with self.subTest(mutation=mutate):
+                self.put_manifest(mutate)
+                self.assertIsNone(self.line())
 
     def test_corrupt_foreign_or_wrong_schema_consent_is_ignored(self):
         self.put_manifest()
-        for body in ("not json", "[]", json.dumps({"schema": 2, "tools": {"rtk": {"wire": {"decision": "granted"}}}}),
+        for body in ("not json", "[]", json.dumps({"schema": 2, "tools": {"graphify": {"wire": {"decision": "granted"}}}}),
                      json.dumps({"schema": 1, "tools": []}), "x" * 70000):
             with self.subTest(body=body[:20]):
                 self.put(self.consent_file(), body)
@@ -972,10 +1001,13 @@ class StackReminderTests(Sandbox):
         self.put_consent()
 
         def drop_tool(p):
-            del p["tools"]["rtk"]
+            del p["tools"]["leanctx"]
 
         def bad_schema(p):
-            p["schema"] = "five-tool-stack/v0"
+            p["schema"] = "optimax-context-stack/v0"
+
+        def project_scope(p):
+            p["scope"] = "project"
 
         def host_scoped(p):
             p["tools"]["graphify"]["command"] = str(self.home / ".claude" / "plugins" / "graphify-mcp")
@@ -984,12 +1016,16 @@ class StackReminderTests(Sandbox):
             p["tools"]["leanctx"]["transport"] = "http"
 
         def no_rule(p):
-            p["coordination"]["rtk_rewrite"] = "multi"
+            p["coordination"]["one_global_instance_per_tool"] = False
 
         def no_hosts(p):
             del p["hosts"]["codex"]
 
-        for mutate in (drop_tool, bad_schema, host_scoped, wrong_transport, no_rule, no_hosts):
+        def host_not_dict(p):
+            p["hosts"]["pi"] = "x"
+
+        for mutate in (drop_tool, bad_schema, project_scope, host_scoped, wrong_transport, no_rule, no_hosts,
+                       host_not_dict):
             with self.subTest(mutation=mutate.__name__):
                 self.put_manifest(mutate)
                 self.assertIsNone(self.line())
@@ -998,43 +1034,36 @@ class StackReminderTests(Sandbox):
                 self.put(self.manifest_file(), body)
                 self.assertIsNone(self.line())
 
-    def test_validator_agrees_with_the_runtime_validator(self):
-        import copy
-        base, _ = self.rt.plan_manifest({"PATH": ""}, self.home)
-        mutations = [lambda p: None, lambda p: p.pop("hosts"), lambda p: p["tools"].pop("agentmemory"),
-                     lambda p: p["tools"]["rtk"].update(command=""), lambda p: p["tools"]["rtk"].update(args="x"),
-                     lambda p: p["tools"]["rtk"].update(env=[]), lambda p: p["tools"]["rtk"].pop("identity"),
-                     lambda p: p["tools"]["rtk"]["identity"].update(name="graphify"),
-                     lambda p: p["tools"]["rtk"].update(capabilities="x"), lambda p: p.update(scope="project"),
-                     lambda p: p["tools"]["context_mode"].update(command="/opt/x/cli.bundle.mjs"),
-                     lambda p: p["tools"]["context_mode"].update(command="/opt/x/other"),
-                     lambda p: p["tools"]["agentmemory"].update(command="/opt/x/cli.js"),
-                     lambda p: p["coordination"].pop("context_mode"), lambda p: p.update(tools=[])]
-        for index, mutate in enumerate(mutations):
-            with self.subTest(index=index):
-                payload = copy.deepcopy(base)
-                mutate(payload)
-                self.assertEqual(activation._stack_manifest_ok(payload), self.rt.validate(payload)["valid"])
+    def test_optimax_stack_home_moves_the_manifest_and_consent(self):
+        elsewhere = self.home / "elsewhere"
+        self.put_manifest(path=elsewhere / "manifest.json")
+        self.put_consent(path=elsewhere / "consent.json")
+        self.assertIsNone(self.line())  # default location is empty
+        env = dict(self.env, OPTIMAX_STACK_HOME=str(elsewhere))
+        self.assertIsNotNone(self.line(env=env))
 
-    def test_path_overrides_follow_the_shared_manifest_rules(self):
+    def test_legacy_fallback_applies_under_optimax_stack_home_when_the_current_file_is_absent(self):
+        self.put_legacy()
+        empty = self.home / "empty"
+        self.put_consent(path=empty / "consent.json")
+        env = dict(self.env, OPTIMAX_STACK_HOME=str(empty))
+        self.assertIsNotNone(self.line(env=env))  # no current file: the legacy fallback is read
+        self.put(empty / "manifest.json", "{")
+        self.assertIsNone(self.line(env=env))  # a present but invalid current file: no line, no fallback
+
+    def test_legacy_path_overrides_are_read_only_fallbacks(self):
         self.put_consent()
         cases = [({"FIVE_TOOL_STACK_HOME": str(self.home / "fts")}, self.home / "fts" / "manifest.json"),
                  ({"XDG_STATE_HOME": str(self.home / "xs")}, self.home / "xs" / "five-tool-stack" / "manifest.json"),
-                 ({"XDG_DATA_HOME": str(self.home / "xd")}, self.home / "xd" / "five-tool-stack" / "manifest.json")]
+                 ({"XDG_DATA_HOME": str(self.home / "xd")}, self.home / "xd" / "five-tool-stack" / "manifest.json"),
+                 ({}, self.legacy_file())]
         for extra, target in cases:
             with self.subTest(extra=extra):
-                self.assertEqual(self.rt.manifest_path(dict(extra), self.home), target)
-                self.put_manifest(path=target)
+                self.put_legacy(path=target)
                 self.assertIsNotNone(self.line(env=dict(self.env, **extra)))
-                self.assertIsNone(self.line())  # default location is empty
+                if extra:  # an explicit override moves the legacy location away from the default
+                    self.assertIsNone(self.line())
                 target.unlink()
-
-    def test_optimax_stack_home_moves_the_consent_file(self):
-        self.put_manifest()
-        elsewhere = self.home / "elsewhere" / "consent.json"
-        self.put_consent(path=elsewhere)
-        self.assertIsNone(self.line())
-        self.assertIsNotNone(self.line(env=dict(self.env, OPTIMAX_STACK_HOME=str(elsewhere.parent))))
 
     def test_fifo_files_never_block(self):
         if not hasattr(os, "mkfifo"):
@@ -1064,11 +1093,11 @@ class StackReminderTests(Sandbox):
     def test_hook_subprocess_under_isolated_mode(self):
         elsewhere = self.home / "custom-state"
         self.put_manifest(path=elsewhere / "manifest.json")  # found only through the real os.environ mapping
-        self.put_consent()
+        self.put_consent(path=elsewhere / "consent.json")
         payload = json.dumps({"source": "startup", "session_id": "abc-1", "cwd": str(self.root)}).encode()
         result = subprocess.run([sys.executable, "-I", str(SCRIPT), "hook"], input=payload, capture_output=True,
                                 env={"HOME": str(self.home), "PATH": os.environ.get("PATH", ""),
-                                     "FIVE_TOOL_STACK_HOME": str(elsewhere)}, timeout=20)
+                                     "OPTIMAX_STACK_HOME": str(elsewhere)}, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, b"")
         self.assertIn("context stack", json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"])
@@ -1553,6 +1582,91 @@ class CommandLineTests(Sandbox):
         for name in ("performance", "ladder", "session_policy", "native_dispatch", "instruction_audit",
                      "work_breakdown"):
             self.assertNotRegex(source, r"(?m)^\s*(import|from)\s+" + name + r"\b")
+
+
+class StackManifestCrossCheckTests(unittest.TestCase):
+    """The hook's structural manifest check and the runtime's validate() must accept and reject the same shapes."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "context-stack" / "scripts"))
+        import stack_runtime
+        cls.rt = stack_runtime
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.base = Path(self._tmp.name).resolve()
+        self.home = self.base / "home"
+        self.bin = self.base / "bin"
+        self.state = self.base / "state"
+        for path in (self.home, self.bin):
+            path.mkdir()
+        for name in ("graphify-mcp", "agentmemory", "lean-ctx"):
+            exe = self.bin / name
+            exe.write_text("#!/bin/sh\nexit 0\n")
+            exe.chmod(0o755)
+        self.env = {"PATH": str(self.bin), "HOME": str(self.home), "OPTIMAX_STACK_HOME": str(self.state)}
+
+    @staticmethod
+    def entry(name, command):
+        return {"command": command, "args": [], "env": {}, "transport": "stdio", "capabilities": ["mcp"],
+                "identity": {"name": name, "package": name + "-pkg"}, "version": "1.0.0"}
+
+    def fixture(self):
+        return {"schema": "optimax-context-stack/v1", "scope": "user-global", "profile": "context_stack",
+                "tools": {"graphify": dict(self.entry("graphify", "/usr/local/bin/graphify-mcp"),
+                                           args=["--transport", "stdio"]),
+                          "agentmemory": dict(self.entry("agentmemory", "/usr/local/bin/agentmemory"), args=["mcp"]),
+                          "leanctx": dict(self.entry("leanctx", "/usr/local/bin/lean-ctx"), args=["mcp"])},
+                "hosts": {host: {} for host in ("claude", "codex", "opencode", "pi")},
+                "coordination": {"one_global_instance_per_tool": True, "aliases_are_compatibility_only": True}}
+
+    def test_a_manifest_written_by_the_runtime_is_accepted_by_the_hook(self):
+        payload, changed = self.rt.plan_manifest(self.env, self.home)
+        self.assertTrue(changed)
+        written = self.rt.write_manifest(payload, self.rt.manifest_hash(self.env, self.home), self.env, self.home)
+        self.assertEqual(written, self.state / "manifest.json")
+        on_disk = json.loads(written.read_text(encoding="utf-8"))
+        self.assertTrue(self.rt.validate(on_disk, require_commands=True, env=self.env)["valid"])
+        self.assertTrue(activation._stack_manifest_ok(on_disk))
+
+    def test_both_accept_a_hand_built_valid_manifest(self):
+        payload = self.fixture()
+        self.assertTrue(self.rt.validate(payload)["valid"], self.rt.validate(payload)["errors"])
+        self.assertTrue(activation._stack_manifest_ok(payload))
+
+    def test_both_reject_the_same_broken_manifests(self):
+        def schema(p):
+            p["schema"] = "five-tool-stack/v1"
+
+        def scope(p):
+            p["scope"] = "project"
+
+        def missing_tool(p):
+            del p["tools"]["leanctx"]
+
+        def host_command(p):
+            p["tools"]["graphify"]["command"] = "/home/u/.claude/plugins/bin/graphify-mcp"
+
+        def wrong_command(p):
+            p["tools"]["agentmemory"]["command"] = "/usr/local/bin/something-else"
+
+        def hosts(p):
+            p["hosts"] = []
+
+        def rule(p):
+            p["coordination"]["one_global_instance_per_tool"] = False
+
+        def transport(p):
+            p["tools"]["graphify"]["transport"] = "http"
+
+        for mutate in (schema, scope, missing_tool, host_command, wrong_command, hosts, rule, transport):
+            with self.subTest(mutation=mutate.__name__):
+                payload = self.fixture()
+                mutate(payload)
+                self.assertFalse(self.rt.validate(payload)["valid"])
+                self.assertFalse(activation._stack_manifest_ok(payload))
 
 
 if __name__ == "__main__":
