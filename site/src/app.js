@@ -22,7 +22,7 @@
   const menuToggle = document.getElementById('menu-toggle');
   const nav = document.getElementById('site-nav');
   if (menuToggle && nav) {
-    const wide = matchMedia('(min-width: 1181px)');
+    const wide = matchMedia('(min-width: 1281px)');
     const isOpen = () => nav.classList.contains('open');
     const setMenu = (open) => {
       nav.classList.toggle('open', open);

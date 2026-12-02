@@ -5,6 +5,9 @@
 Optimax stays thin and leaves your Orchestrator model in charge. Underneath it, one layer manages the three resources of an agent session: which model, at which effort, does each delegated task (process); what enters the context window (context); and what persists between sessions (memory). It works with Claude Code and Codex and is made by [Ālo Labs](https://alolabs.dev).
 
 - Website: [optimax.alolabs.dev](https://optimax.alolabs.dev/)
+- [Docs](https://optimax.alolabs.dev/docs/): architecture, routing policy, the ledger and controller, and contributing, for contributors and technical readers
+- [Help](https://optimax.alolabs.dev/help/): [install](https://optimax.alolabs.dev/help/install/), [quick start](https://optimax.alolabs.dev/help/quick-start/) and [troubleshooting](https://optimax.alolabs.dev/help/troubleshooting/), for people using Optimax
+- Research: [Why three tools: the evidence behind the context stack](https://optimax.alolabs.dev/docs/research/three-tool-stack/)
 - Source and releases: [alo-exp/optimax](https://github.com/alo-exp/optimax), [releases](https://github.com/alo-exp/optimax/releases)
 - [Changelog](CHANGELOG.md) and [install guide](INSTALL.md)
 
@@ -70,7 +73,7 @@ A review with policy enabled and a valid matching pre-dispatch adaptive reservat
 
 ## Context and memory: the three-tool stack
 
-The context and memory managers are a three-tool stack with exactly one owner per job. The bundled [Context Stack](skills/context-stack/SKILL.md) skill installs, wires, verifies and repairs it on Claude Code and Codex. Invoke `/optimax:context-stack` in Claude Code or `$context-stack` in Codex.
+The context and memory managers are a three-tool stack with exactly one owner per job. The bundled [Context Stack](skills/context-stack/SKILL.md) skill installs, wires, verifies and repairs it on Claude Code and Codex. Invoke `/optimax:context-stack` in Claude Code or `$context-stack` in Codex. For why these three tools and not others, read the research report, [Why three tools: the evidence behind the context stack](https://optimax.alolabs.dev/docs/research/three-tool-stack/): it compared 120 candidates and found that no other tool demonstrated enough measured value to justify inclusion.
 
 | Job | Owner | Manager |
 |---|---|---|
@@ -79,7 +82,7 @@ The context and memory managers are a three-tool stack with exactly one owner pe
 | Read, AST, path jail, injection guard, sandbox execution, search, web fetch | LeanCTX | Context |
 | Shell commands | the plain host shell (no compressor) | Context |
 
-RTK and Context Mode were part of an earlier five-tool stack and are retired in 0.7.0. An evidence review found that shell-output compression gives no net billed-cost saving (pooled +2.7% cost, interval -0.9% to +6.3%, across 8 independent studies, with hidden exit codes and raw re-runs unresolved), and LeanCTX already provides sandboxed execution that returns only stdout, fused search, URL fetch and automatic externalizing of oversized output. Context Mode is also licensed Elastic-2.0, which is source-available rather than OSI open source. `stack.py retire --tools rtk,context_mode` unwires them from an existing setup; their binaries and data stay until you remove them.
+RTK and Context Mode were part of an earlier five-tool stack and are retired in 0.7.0. An evidence review found that shell-output compression gives no net billed-cost saving (pooled +2.7% cost, interval -0.9% to +6.3%, across eight studies with usable intervals, five graded A and three graded B, one of them from the RTK maintainers and counted at half weight, with hidden exit codes and raw re-runs unresolved), and LeanCTX already provides sandboxed execution that returns only stdout, fused search, URL fetch and automatic externalizing of oversized output. Context Mode is also licensed Elastic-2.0, which is source-available rather than OSI open source. `stack.py retire --tools rtk,context_mode` unwires them from an existing setup; their binaries and data stay until you remove them.
 
 Nothing is installed, wired or retired without your explicit yes. The commands are `plan`, `install`, `wire`, `verify`, `repair` and `retire` on `skills/context-stack/scripts/stack.py`:
 
@@ -172,6 +175,8 @@ python3 build_release.py --output dist
 The second command builds the allowlisted, deterministic plugin archive. If the output directory contains the older `optimax-skill.zip`, the builder rejects it, so choose a fresh directory. Use an output directory under your exclusive control: a concurrent uncooperative replacement may be overwritten, and a normal rebuild intentionally replaces the archive. The archive excludes project ledgers, caches, tests and session reports. Live host discovery, control behavior and published catalog resolution are separate acceptance gates.
 
 The website source is in [site/](site/): plain HTML, CSS and JavaScript with a small Node build script and no framework. From `site/`, run `npm ci`, `npm test`, `npm run build` and `npm run test:browser` to install the locked dependencies, test, build `site/dist` and check the rendered pages in a browser. GitHub Pages serves it; see [website deployment](docs/GITHUB-PAGES.md). It is served at `https://optimax.alolabs.dev/`.
+
+The Docs (contributors and technical readers) and Help (end users) sections are written as Markdown in [site/content/](site/content/): `site/content/docs/` becomes `/docs/<slug>/` and `site/content/help/` becomes `/help/<slug>/`, each with search. The [content contract](site/content/CONTRACT.md) sets the page format, and the contributor docs page [The website](https://optimax.alolabs.dev/docs/website/) explains the build, search, link checking and deployment. Whenever the website changes, update this README to match.
 
 ## License
 

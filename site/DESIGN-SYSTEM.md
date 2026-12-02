@@ -82,7 +82,7 @@ Motion is short and happens once: the hero enters on load, and the diagram pulse
 | `.btn`, `.btn--ghost`, `.btn--sm` | The one button pair: solid ink, and outlined |
 | `.icon-btn`, `.text-btn`, `.copy` | 44px icon button, underlined text button, copy button (`data-copy` holds the text) |
 | `.link` | Inline link with an animated underline |
-| `.site-header`, `.brand`, `.ver`, `.site-nav`, `.nav-tools` | Fixed header. `.site-nav` is the inline links above 1180px and the full-screen menu below it, opened by `#menu-toggle` |
+| `.site-header`, `.brand`, `.ver`, `.site-nav`, `.nav-tools` | Fixed header. `.site-nav` is the inline links above 1280px and the full-screen menu below it, opened by `#menu-toggle`; from 1281px to 1400px the links sit closer and the GitHub icon is hidden. The markup is `src/partials/header.html`, shared by every page: links to the homepage sections, then, after a hairline (`.nav-sep`), the other pages (Docs, Help). `aria-current` marks the section the visitor is in |
 | `.pill`, `.tag`, `.label` | Rounded status link, rounded category tag, small muted label |
 | `.hero`, `.hero-copy`, `.hero-visual`, `.hl` | Hero grid; `.hl` is the highlighter block on one word of the headline |
 | `.sec-head` | Section heading on 8 columns with a lead on 4 |
@@ -94,11 +94,46 @@ Motion is short and happens once: the hero enters on load, and the diagram pulse
 | `.split` (`.a`, `.b`), `.sub` | 7 + 4 and 8 + 4 column splits |
 | `.tbl`, `.facts`, `.rules`, `.checks`, `.steps`, `.controls`, `.chain`, `.cmd-list`, `.limits` | Table and list patterns, all ruled with `--line` |
 | `.code` | Code block; `.s` strings in the accent, `.c` comments muted |
-| `.site-footer`, `.close`, `.foot` | Closing statement, then the credit line and links |
+| `.site-footer`, `.close`, `.foot` | Closing statement, then the credit line and links (`src/partials/foot.html`). `.site-footer--slim` is the credit line alone, used under docs pages |
 | `.lost` | The 404 page |
 
 Project diagram, not house: `.stack`, `.layer`, `.cell`, `.kernel`, `.conn`, and the routing simulator's `.sim`, `.ladder`, `.slots`, `.scores`, `.verdict`.
 
+## Docs layout
+
+The house layout for documentation, used by the Optimax Docs and Help sections. The template is `src/doc.html`; pages are Markdown under `content/` (rules in `content/CONTRACT.md`), rendered at build time by `scripts/content.mjs`. A new project keeps the layout and changes the section list (`SECTIONS` in `scripts/content.mjs`) and the content.
+
+| Width | Layout |
+| --- | --- |
+| above 1180px | Three columns in `.wrap.doc`: sidebar 240px, article (up to 760px), "on this page" 200px; 64px between them |
+| 900px to 1180px | Sidebar 232px and the article; "on this page" is hidden |
+| below 900px | One column: search, then the page list folded behind `.doc-menu-btn`, then the article |
+
+| Class | What it is |
+| --- | --- |
+| `.doc` | The page grid, below the fixed header. The sidebar and "on this page" are sticky |
+| `.doc-side` | Sidebar: search, then the page list. Only the list scrolls, so the search results are never clipped |
+| `.doc-search`, `.doc-search-field`, `.doc-search-panel`, `.doc-hit` | Search: a 44px field (`role="combobox"`) and a results panel (`role="listbox"`) that opens below it, 480px wide at most. A result (`.doc-hit`) is a title with an optional `.doc-hit-heading`, a two-line snippet (`.doc-hit-text`) and the section and group (`.doc-hit-where`). Matched words are `<mark>` on `--accent-soft`. The chosen result has `--bg-2` and an accent rule on the left |
+| `.doc-menu-btn` | Below 900px, the button that unfolds the page list (`aria-expanded`) |
+| `.doc-nav`, `.doc-nav-group`, `.doc-group` | The section's pages on a hairline rail, grouped under 13px/600 labels. Links are `--muted`; the current page is `--ink`, weight 500, with the rail in `--accent-fill` |
+| `.doc-toc`, `.doc-toc-title` | "On this page": the article's h2 headings on the same rail; `.here` marks the one being read. Left out when the page has fewer than two |
+| `.doc-main`, `.doc-crumb` | Article column: section and group as a 13px crumb, the h1 at `clamp(34px, 3.6vw, 48px)`, the summary as a muted `.lead` |
+| `.prose` | The rendered Markdown. Paragraphs and lists hold a 68ch measure at line-height 1.7; h2 is 28px (24px below 900px), h3 is `--t-h3`. Links are underlined and turn `--accent` on hover. `.anchor` is the `#` link that appears beside an h2 or h3 on hover or focus |
+| `.codeblock` | Code block: the house `.file` bar (language, `.copy` button) over a scrolling `pre`. No syntax colours |
+| `.table-scroll` | A table in a bordered box that scrolls sideways on its own (focusable, labelled) so the page never does |
+| `.doc-index`, `.doc-cards` | A generated landing page: each group's pages as cards, two columns, one below 900px |
+| `.doc-pager` | Previous and next page, in sidebar order |
+| `.doc-edit` | "Edit this page on GitHub" |
+| `.sr-only` | Text for screen readers only |
+
+Rules:
+
+- **One accent mark per list.** The accent appears as the rail of the current page, of the heading being read and of the chosen search result, and as the blockquote rule. Nothing else in the layout is accented.
+- **Search needs the script, navigation does not.** `theme-init.js` adds `class="js"` to `<html>`. Without it the search field is not shown and, below 900px, the page list stays unfolded.
+- **Keyboard.** `/` focuses search, the arrow keys move through the results, Enter opens the chosen one (or the first), Escape closes the list. A status line (`role="status"`) announces the number of results. When nothing matches, the only option is a link that runs the same search in the other section.
+- **Headings.** The page title is the only h1. Heading ids follow GitHub's rules, so an anchor that works in the repository works on the site.
+- **Nothing from another host.** The search index is a script built with the site (`assets/search-<section>.<hash>.js`); the page never requests data at run time.
+
 ## Checks
 
-`npm test` checks the token block, the contrast of the accent and neutral pairs, the fonts and the build. `npm run test:browser` checks both themes, 360px to 1440px without horizontal overflow, reduced motion, and that the fonts on screen are the two shipped families.
+`npm test` checks the token block, the contrast of the accent and neutral pairs, the fonts and the build. `npm run test:browser` checks both themes, 360px to 1440px without horizontal overflow, reduced motion, and that the fonts on screen are the two shipped families. For the docs layout, `npm test` builds the fixture content in `tests/fixtures/content` and checks the pages, links, heading ids, sidebar and search indexes, and unit-tests the search scorer; `npm run test:browser` checks search by keyboard, the sidebar, the theme and overflow on the fixtures, and walks every real Docs and Help page.

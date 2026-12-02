@@ -1,9 +1,12 @@
 // Builds the Optimax site into a static folder for GitHub Pages.
-//   node build.js [--out <dir>]      SITE_URL selects the deployment root.
+//   node build.js [--out <dir>] [--content <dir>]      SITE_URL selects the deployment root.
+// The homepage and 404 page come from src/; the Docs and Help pages come from the
+// Markdown under content/ (see content/CONTRACT.md), rendered by scripts/content.mjs.
 import { createHash } from 'node:crypto';
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { escapeHtml, loadContent, searchIndexScript } from './scripts/content.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const src = path.join(here, 'src');
@@ -30,7 +33,6 @@ export function normaliseSiteUrl(value) {
   return { root: url.origin + base, base };
 }
 
-const escapeHtml = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const hashed = (name, ext, content) => `assets/${name}.${createHash('sha256').update(content).digest('hex').slice(0, 10)}.${ext}`;
 
 function render(template, values) {
@@ -40,44 +42,124 @@ function render(template, values) {
   });
 }
 
-export async function build({ siteUrl = process.env.SITE_URL, outDir = path.join(here, 'dist') } = {}) {
+// The section's page list for the sidebar: the landing page, then each group under its name.
+function sidebar(section, page, base) {
+  const item = (other) => `          <li><a href="${base}${other.url}"${other === page ? ' aria-current="page"' : ''}>${escapeHtml(other.landing ? `${section.label} home` : other.title)}</a></li>`;
+  return section.groups.map((group, i) => {
+    const id = `doc-group-${i}`;
+    const heading = group.name ? `        <p class="doc-group" id="${id}">${escapeHtml(group.name)}</p>\n` : '';
+    return `      <div class="doc-nav-group">\n${heading}        <ul${group.name ? ` aria-labelledby="${id}"` : ''}>\n${group.pages.map(item).join('\n')}\n        </ul>\n      </div>`;
+  }).join('\n');
+}
+
+// The article of a landing page that has no index.md: every page of the section, by group.
+function generatedLanding(section, base) {
+  const others = section.groups.map((group) => ({ ...group, pages: group.pages.filter((page) => !page.landing) })).filter((group) => group.pages.length > 0);
+  if (others.length === 0) return '<p>No pages have been published in this section yet.</p>';
+  const card = (page) => `<li><a href="${base}${page.url}">${escapeHtml(page.title)}</a><p>${escapeHtml(page.summary)}</p></li>`;
+  return `<div class="doc-index">${others.map((group) => `${group.name ? `<h2>${escapeHtml(group.name)}</h2>` : ''}<ul class="doc-cards">${group.pages.map(card).join('')}</ul>`).join('')}</div>`;
+}
+
+function docPage(template, section, page, { shared, base, root, sections, searchIndex }) {
+  const other = sections.find((s) => s !== section);
+  const at = section.pages.indexOf(page);
+  const step = (target, rel, label) => (target ? `<a class="${rel}" href="${base}${target.url}" rel="${rel}"><span class="label">${label}</span><span class="t">${escapeHtml(target.landing ? `${section.label} home` : target.title)}</span></a>` : '');
+  const steps = step(section.pages[at - 1], 'prev', 'Previous') + step(section.pages[at + 1], 'next', 'Next');
+  const h2s = page.headings.filter((h) => h.depth === 2);
+  const toc = h2s.length >= 2
+    ? `  <nav class="doc-toc" aria-labelledby="doc-toc-title">\n    <p class="doc-toc-title" id="doc-toc-title">On this page</p>\n    <ul>\n${h2s.map((h) => `      <li><a href="#${escapeHtml(h.id)}">${escapeHtml(h.text)}</a></li>`).join('\n')}\n    </ul>\n  </nav>`
+    : '';
+  const crumb = page.landing
+    ? `<span>${section.label}</span>`
+    : `<a href="${base}${section.id}/">${section.label}</a>${page.group ? `<span aria-hidden="true">/</span><span>${escapeHtml(page.group)}</span>` : ''}`;
+  return render(template, {
+    ...shared,
+    header: header(shared, { asset: base, home: base, brand: base, skip: '#content', current: section.id, landing: page.landing }),
+    pageTitle: escapeHtml(page.title === section.label ? `Optimax ${section.label}` : `${page.title}: Optimax ${section.label}`),
+    title: escapeHtml(page.title),
+    summary: escapeHtml(page.summary),
+    canonical: root + page.url,
+    asset: base,
+    searchIndex,
+    sectionLabel: section.label,
+    sectionHref: `${base}${section.id}/`,
+    otherLabel: other.label,
+    otherHref: `${base}${other.id}/`,
+    sidebar: sidebar(section, page, base),
+    crumb,
+    article: page.generated ? generatedLanding(section, base) : page.html,
+    pager: steps ? `    <nav class="doc-pager" aria-label="Previous and next pages">${steps}</nav>` : '',
+    edit: page.edit ? `    <p class="doc-edit"><a href="${page.edit}" rel="noopener">Edit this page on GitHub</a></p>` : '',
+    toc,
+  });
+}
+
+let headerTemplate = '';
+// The site header. On the homepage its links are in-page anchors; elsewhere they point back at the homepage.
+function header(shared, { asset, home, brand, skip, current = '', landing = false }) {
+  const mark = (id) => (current === id ? ` aria-current="${landing ? 'page' : 'true'}"` : '');
+  return render(headerTemplate, { version: shared.version, asset, home, brand, skip, docsCurrent: mark('docs'), helpCurrent: mark('help') }).trimEnd();
+}
+
+export async function build({ siteUrl = process.env.SITE_URL, outDir = path.join(here, 'dist'), contentDir = path.join(here, 'content') } = {}) {
   const { root, base } = normaliseSiteUrl(siteUrl);
   const { version } = JSON.parse(await readFile(path.join(here, '..', '.claude-plugin', 'plugin.json'), 'utf8'));
   if (!/^\d+\.\d+\.\d+/.test(version ?? '')) throw new Error('plugin.json has no usable version');
 
   const read = (file) => readFile(path.join(src, file), 'utf8');
-  const [css, js, themeScript, indexTemplate, notFoundTemplate] = await Promise.all(
-    ['styles.css', 'app.js', 'theme-init.js', 'index.html', '404.html'].map(read),
+  const [css, js, docsJs, themeScript, indexTemplate, notFoundTemplate, docTemplate, headerPartial, footPartial] = await Promise.all(
+    ['styles.css', 'app.js', 'docs.js', 'theme-init.js', 'index.html', '404.html', 'doc.html', 'partials/header.html', 'partials/foot.html'].map(read),
   );
+  headerTemplate = headerPartial;
+  // Content is read and checked before anything is written, so a broken page leaves no half-built site.
+  const sections = await loadContent({ contentDir, base });
   const cssPath = hashed('site', 'css', css);
   const jsPath = hashed('site', 'js', js);
-  const shared = { root, version, description: escapeHtml(DESCRIPTION), css: cssPath, js: jsPath, themeScript: themeScript.trim() };
+  const docsJsPath = hashed('docs', 'js', docsJs);
+  const shared = { root, version, description: escapeHtml(DESCRIPTION), css: cssPath, js: jsPath, docsJs: docsJsPath, themeScript: themeScript.trim() };
+  const foot = (asset) => render(footPartial, { version, asset }).trimEnd();
+
+  const pages = [];
+  const indexes = [];
+  for (const section of sections) {
+    const script = searchIndexScript(section);
+    const searchIndex = hashed(`search-${section.id}`, 'js', script);
+    indexes.push([searchIndex, script]);
+    for (const page of section.pages) {
+      pages.push([`${page.url}index.html`, docPage(docTemplate, section, page, { shared: { ...shared, foot: foot(base) }, base, root, sections, searchIndex })]);
+    }
+  }
+  const urls = [root, ...pages.map(([file]) => root + file.replace(/index\.html$/, ''))];
 
   await rm(outDir, { recursive: true, force: true });
   await mkdir(path.join(outDir, 'assets', 'fonts'), { recursive: true });
+  await Promise.all(pages.map(([file]) => mkdir(path.join(outDir, path.dirname(file)), { recursive: true })));
   await Promise.all([
     writeFile(path.join(outDir, cssPath), css),
     writeFile(path.join(outDir, jsPath), js),
+    writeFile(path.join(outDir, docsJsPath), docsJs),
+    ...indexes.map(([file, script]) => writeFile(path.join(outDir, file), script)),
     // index.html is only ever served at the root, so relative URLs work on any base.
-    writeFile(path.join(outDir, 'index.html'), render(indexTemplate, { ...shared, asset: '' })),
-    // 404.html is served at any depth, so it needs the base path spelled out.
+    writeFile(path.join(outDir, 'index.html'), render(indexTemplate, { ...shared, asset: '', header: header(shared, { asset: '', home: '', brand: '#top', skip: '#top' }), foot: foot('') })),
+    // 404.html is served at any depth, so it needs the base path spelled out. So do the Docs and Help pages.
     writeFile(path.join(outDir, '404.html'), render(notFoundTemplate, { ...shared, asset: base })),
+    ...pages.map(([file, html]) => writeFile(path.join(outDir, file), html)),
     writeFile(path.join(outDir, 'robots.txt'), `User-agent: *\nAllow: /\n\nSitemap: ${root}sitemap.xml\n`),
-    writeFile(path.join(outDir, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url><loc>${root}</loc></url>\n</urlset>\n`),
+    writeFile(path.join(outDir, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map((url) => `  <url><loc>${url}</loc></url>`).join('\n')}\n</urlset>\n`),
     cp(path.join(src, 'favicon.svg'), path.join(outDir, 'favicon.svg')),
     cp(path.join(src, 'og.png'), path.join(outDir, 'og.png')),
     // Both families are under the SIL Open Font License, which travels with the files.
     ...[...new Set(FONTS.map(([pkg]) => pkg))].map((pkg) => cp(path.join(fontPackage(pkg), 'LICENSE'), path.join(outDir, 'assets', 'fonts', `LICENSE-${pkg}.txt`))),
     ...FONTS.map(([pkg, file]) => cp(path.join(fontPackage(pkg), 'files', file), path.join(outDir, 'assets', 'fonts', file))),
   ]);
-  return { outDir, root, base, version };
+  return { outDir, root, base, version, pages: pages.length };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const flag = process.argv.indexOf('--out');
+  const option = (name) => { const at = process.argv.indexOf(name); return at > -1 && process.argv[at + 1] ? path.resolve(process.argv[at + 1]) : undefined; };
   try {
-    const result = await build({ outDir: flag > -1 ? path.resolve(process.argv[flag + 1]) : undefined });
-    console.log(`Built Optimax ${result.version} site for ${result.root} in ${path.relative(process.cwd(), result.outDir) || '.'}`);
+    const result = await build({ outDir: option('--out'), contentDir: option('--content') });
+    console.log(`Built Optimax ${result.version} site for ${result.root} in ${path.relative(process.cwd(), result.outDir) || '.'} (${result.pages} Docs and Help pages)`);
   } catch (error) {
     console.error(`Build failed: ${error.message}`);
     process.exit(1);

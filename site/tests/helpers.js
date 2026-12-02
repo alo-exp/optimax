@@ -11,13 +11,28 @@ export const siteDir = path.resolve(path.dirname(fileURLToPath(import.meta.url))
 export const repoDir = path.resolve(siteDir, '..');
 
 // Runs the real CLI, exactly as the Pages workflow does, into a throwaway directory.
-export async function buildCli(siteUrl) {
+// `content` swaps site/content for another folder of Markdown (the test fixtures). SITE_TEST_CONTENT
+// does the same for every build that names none, to run the whole-site checks against the fixtures.
+export async function buildCli(siteUrl, { content = process.env.SITE_TEST_CONTENT || undefined } = {}) {
   const outDir = await mkdtemp(path.join(os.tmpdir(), 'optimax-site-'));
   const env = { ...process.env };
   delete env.SITE_URL;
   if (siteUrl !== undefined) env.SITE_URL = siteUrl;
-  await run(process.execPath, ['build.js', '--out', outDir], { cwd: siteDir, env });
+  await run(process.execPath, ['build.js', '--out', outDir, ...(content ? ['--content', content] : [])], { cwd: siteDir, env });
   return outDir;
+}
+
+export const fixtureContent = (name) => path.join(siteDir, 'tests', 'fixtures', 'content', name);
+
+// Docs and Help pages are generated from Markdown; everything else in dist is the hand-built site.
+export const isContentPage = (file) => /^(docs|help)\/(.*\/)?index\.html$/.test(file);
+export const isSearchIndex = (file) => /^assets\/search-(docs|help)\.[0-9a-f]{10}\.js$/.test(file);
+
+// The address a built file is served at. 404.html is checked at a deep URL, where Pages may serve it.
+export function servedAt(file, root) {
+  if (file === '404.html') return `${root}no/such/deep/page`;
+  if (file === 'index.html') return root;
+  return root + file.replace(/index\.html$/, '');
 }
 
 export async function listFiles(dir, prefix = '') {

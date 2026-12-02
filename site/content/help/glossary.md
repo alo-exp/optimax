@@ -1,0 +1,103 @@
+---
+title: Glossary
+summary: Plain definitions of the terms used in Optimax, from roles, ladders, scoring, sessions, data, sync and the context stack.
+order: 42
+group: Troubleshooting
+keywords: [glossary, terms, definitions, orchestrator, executor, advisor, rung, tier, floor, epoch, ledger, exokernel]
+---
+
+## The idea
+
+| Term | Meaning |
+| --- | --- |
+| Exokernel | An operating system design that stays thin and exposes the machine's resources to the program above it, instead of hiding them. For Optimax it means a thin layer that manages an agent session's three resources (process, context, memory) while the application, your Orchestrator, stays in charge |
+| Process manager | The part of Optimax that decides which model and effort does each delegated task |
+| Context manager | LeanCTX: what enters the context window |
+| Memory manager | Graphify and agentmemory: what persists between sessions |
+
+## Roles
+
+| Term | Meaning |
+| --- | --- |
+| Orchestrator | The model you selected for the session. It plans, delegates, reviews, communicates and decides |
+| Executor | A helper that performs a bounded assignment |
+| Advisor | A helper consulted for planning, design and difficult decisions. It is read-only and does not implement its own advice |
+| Helper | Any Executor, Advisor or reviewer the Orchestrator calls |
+| Bounded assignment | A task with a defined outcome, acceptance criteria, owned files and a limit. Tiers apply to assignments, not whole projects |
+| Native mode | A host's own orchestration feature (Codex Ultra, Claude Ultracode). Optimax cooperates with it but cannot see or score hidden workers inside it |
+
+## Ladders and scoring
+
+| Term | Meaning |
+| --- | --- |
+| Ladder | An ordered list of model and effort pairs for a host, lowest to highest. There is an Executor ladder and an Advisor ladder |
+| Rung | One position on a ladder, such as Haiku High or Sol Max |
+| Effort | The reasoning effort setting of a helper call: Low, Medium, High, XHigh or Max, subject to what the model supports |
+| Tier | The complexity class of an Executor assignment: `low`, `medium`, `high`, or `business_doc` for final business files. It sets the starting rung |
+| Floor | The lowest rung a task may be moved to. For an Executor it equals its tier's starting rung. For the Advisor it comes from the consultation level |
+| Advice level | How hard a consultation is: Medium, High or Super High. It sets the Advisor's minimum rung |
+| Track | One combination of host, role, tier (Executors only), exact model, effort and epoch whose scores are counted together |
+| Epoch | One visit to a rung with one exact model version. A rung change, a model version change or a capability fallback starts a new one |
+| Score | A 0 to 5 rating of a delegated result, given by the Orchestrator after independent review |
+| Eligible run | A scored run that counts toward learning: independently reviewed, attributed to the exact model and effort that ran, with a distinct execution ID, in the current epoch |
+| Window | The five newest eligible runs of a track |
+| Five-run rule | Once there are five eligible runs: an average of 4.5 or less moves up one rung, five 5s move down one rung (not below the floor), anything else stays |
+| Promotion, demotion | Moving up or down a rung |
+| Capability fallback | Skipping upward to the next supported rung because a rung is unavailable. It is not a performance promotion |
+| Requested and effective settings | What was asked for versus what a receipt shows actually ran. Only effective, verified settings can be learned from |
+| Receipt | Evidence from the host of the model and effort a helper actually used |
+| Reservation | A ledger entry made before dispatch that holds a selection. It is not proof that a helper ran |
+
+## Sessions and settings
+
+| Term | Meaning |
+| --- | --- |
+| Policy | The Optimax rules while it is on: ladders, consultation, delegation and scoring |
+| Session state | `unset`, `on` or `off` for the current session |
+| Standing default | Your own saved choice, set with `on --scope project` or `--scope user`, that starts sessions on or off |
+| Scope | `project` (this checkout) or `user` (all your projects) |
+| Kill switch | `OPTIMAX_AUTOACTIVATE=0`: no default applies and sync stops |
+| Source | How a session was turned on: `explicit`, or `auto:project`, `auto:env` or `auto:user` |
+| Instruction audit | A bounded read of conventional instruction files at activation, reporting possible conflicts for review |
+| Recommendation | The model Optimax suggests for the Orchestrator at activation. Advice only |
+| SessionStart hook | A read-only startup hook that gives the model context about a default. It cannot enable anything |
+| Checkpoint | A visible statement before each substantive phase naming who owns the work, or the blocker |
+
+## Data and sync
+
+| Term | Meaning |
+| --- | --- |
+| Ledger | The append-only CSV of events and scores at `model-perf/<user>-model-perf.csv` |
+| Controller | The script (`performance.py`) that reads, validates and updates the ledger one writer at a time |
+| User ID | The stable identity your ledger is named for |
+| Project root | The canonical primary checkout of your project |
+| `team.json` | A committed `.optimax/team.json`. It can suggest a default and enable ledger sync. It never turns Optimax on |
+| Ledger git sync | Committing and pushing the ledger to a thread branch so learning survives across containers and teammates |
+| Reconcile | Aligning your ledger with the default branch: the default branch wins and your rows are replayed on top |
+| Publication notice | A fixed warning shown on first sync that your ledger contents become part of git history |
+| Relocation | An explicit operation that rebinds a ledger to a project you deliberately moved |
+
+## Context and memory
+
+| Term | Meaning |
+| --- | --- |
+| Context stack | Graphify, agentmemory and LeanCTX, installed and wired by the bundled skill |
+| Graphify | Builds a graph of your code for orientation and structure queries |
+| agentmemory | Keeps durable memory across sessions |
+| LeanCTX | Handles reads, outlines, search, sandboxed execution, web fetch and path and injection guards |
+| `stack.py` | The command line tool of the context stack skill: `status`, `plan`, `install`, `update`, `wire`, `verify`, `doctor`, `repair`, `retire` |
+| Consent | Your recorded yes for a tool or opt-in, stored per user and never read from a repository |
+| Opt-in | A separate yes for extra work, such as `repair_tool_config` or `telemetry_off` |
+| Manifest | The shared `five-tool-stack/v1` record of tools, also used by Silver Bullet |
+| Retire | Unwire a tool without uninstalling it. RTK and Context Mode are retired in 0.7.0 |
+
+## Review Ladder
+
+| Term | Meaning |
+| --- | --- |
+| Candidate | The exact code or artifact revision under review: a commit plus working-tree changes |
+| Pass | One full fresh review of the whole scope at one rung |
+| Clean pass | A complete pass with no confirmed issue left and no unresolved findings or check gaps |
+| Clean streak | Consecutive clean passes at a rung. Two advance the review to the next rung |
+| Finding | A reported issue, tracked with a stable ID and marked confirmed, dismissed or unresolved |
+| Report-only review | A fixed review with no matching adaptive reservation. It is documented in its review report and adds nothing to learned scores |

@@ -1,0 +1,66 @@
+---
+title: Review Ladder
+summary: Run a staged, independent review, repair and verification of a scope you define, climbing every rung of the Executor ladder.
+order: 22
+group: Using Optimax
+keywords: [review ladder, code review, review and repair, clean pass, audit, verification, review-ladder, staged review, independent review]
+---
+
+Review Ladder is a bundled skill for an explicitly requested review. It repeatedly finds, independently checks and repairs defects in a scope you agree, using fresh reviewers at each rung of your host's Executor ladder, until two complete clean passes at every rung and a clean final review of the finished candidate. It keeps your chosen Orchestrator and is independent of whether the adaptive Optimax policy is on.
+
+It is thorough, which also means it takes time and model usage. Set a budget or stop condition when you start (see the limits below).
+
+## Start a review
+
+Once your host has discovered the bundled skill, invoke it and describe the scope.
+
+Claude Code:
+
+```text
+/optimax:review-ladder Review and repair the payment module in src/payments, including its tests. Exclude vendored code.
+```
+
+Codex:
+
+```text
+$review-ladder Review and repair the payment module in src/payments, including its tests. Exclude vendored code.
+```
+
+Short aliases depend on your host. Use the command name your host shows. Discovery alone does not start a review: it runs only when you ask for it, and it does not expand an ordinary request for a code review.
+
+A good scope names the paths or behaviors, what is out of scope, the checks that must pass, and when to stop. Optimax asks only for what is genuinely missing.
+
+## What it does
+
+1. **Establishes a contract.** It records the scope, requirement sources, the exact candidate being reviewed (commit plus working-tree changes), the full Executor ladder for your host, required checks, delivery obligations, capacity and any time or cost limit.
+2. **Launches fresh read-only reviewers at each rung.** Reviewers work in parallel on partitions of the scope, report every actionable finding with its location and proof, and say what they did not check. They never edit files and never approve their own work.
+3. **Triages independently.** The Orchestrator checks each finding against the source and evidence. It marks each as confirmed, dismissed with a reason, or unresolved, and gives it a stable ID.
+4. **Repairs through Executors.** Confirmed defects go to bounded Executor assignments with explicit file ownership. Code changes follow test-first rules: a failing test, then the smallest fix, then a passing run. The Orchestrator inspects every patch.
+5. **Needs two clean passes per rung.** A pass is clean only if every partition finished, the whole scope was covered, and no confirmed issue remains. A pass that contains an accepted fix is not clean. After a fix, the current rung repeats until it has two clean passes in a row, then the review moves up to the next rung.
+6. **Ends with a final independent review.** After the sweep, the project's required checks run on the exact release candidate, and a fresh reviewer at the highest contracted rung reviews that candidate over the full scope. New findings send the review back through repair.
+
+A later fix can invalidate earlier clean passes. Optimax reassesses the affected scope and restores its coverage on the changed code, rather than restarting everything, unless the change is broad enough to make most prior evidence unreliable.
+
+## What you get at the end
+
+A report with a rung-by-rung coverage matrix, each finding and how it was resolved, the commands and results of the checks that ran, the candidate each pass reviewed, the clean-pass streak per rung, final review result and any limits. A review is reported complete only when all contracted rungs have two valid clean passes, findings are closed, required checks pass, the final review is clean and any delivery you authorized is verified. Otherwise it is reported as partial or blocked, with the exact remaining requirement.
+
+## How it relates to routing
+
+- It follows the model and effort sequence you authorized, through the contracted rungs, whether or not the adaptive policy is on. Invoking it does not turn the policy on or change your Orchestrator.
+- If the policy is on and a valid matching reservation exists before the review is dispatched, that review follows the normal adaptive eligibility rules. Otherwise it is a report-only review: it is recorded in the review report with the actual assignment, requested settings and result, and it adds nothing to your learned scores.
+- You can authorize extra rungs for one review, such as a stronger model at Max. They do not change the permanent ladders.
+
+## Limits
+
+- If a rung is unavailable or blocked, that rung is reported as incomplete. Review Ladder does not substitute a higher model or claim coverage it did not get, though other authorized work can continue.
+- If your host does not report the effective model and effort, the review can still run with requested settings, and the report says the effective settings are unknown. A contract that explicitly demands verified effective coverage stays pending in that case.
+- Hitting a time or cost limit gives a partial result, never a clean completion.
+- Neither a high score nor two clean passes guarantees the code has no defects.
+- It works only within your host's model, effort and delegation capabilities. Full review-ladder execution is a separate acceptance case that live testing has not completed. See [what has been tested](what-is-optimax.md#what-has-been-tested).
+
+## If something goes wrong
+
+- The command is not found: start a new session so the host registers the bundled skill, and check [install](install.md).
+- A rung is blocked: read the report for the blocker, then see [troubleshooting](troubleshooting.md#optimax-says-it-is-blocked).
+- Terms such as rung, candidate and clean pass: [glossary](glossary.md).

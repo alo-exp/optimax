@@ -1,0 +1,42 @@
+---
+title: Optimax Help
+summary: Task-by-task help for installing, turning on and using Optimax 0.7.0 in Claude Code or Codex.
+order: 0
+keywords: [help, optimax, getting started, claude code, codex, install, user guide, how to]
+---
+
+Optimax is an exokernel for AI agents. It sits underneath the model you already chose and manages three things for a coding session: which model, at which effort level, does each delegated task; what goes into the context window; and what is remembered between sessions. Your session model stays in charge as the **Orchestrator**. Optimax routes bounded work to helper models (Executors) and asks a stronger helper (the Advisor) for planning and design advice. It scores each delegated result, and over time moves a kind of task up or down a ladder of model and effort pairs.
+
+Installing Optimax changes nothing on its own. It applies only after you turn it on for a session, or after you set a standing default yourself. Everything that installs software or edits your host configuration, such as the context and memory stack, asks for your explicit yes first. These pages are written for people using the plugin. If you want the policy, controller and file formats in depth, see the [Docs section](https://optimax.alolabs.dev/docs/).
+
+## Start here
+
+1. Read [What is Optimax](what-is-optimax.md) for a two-minute picture of what it does and does not do.
+2. [Install it](install.md) in Claude Code or Codex. In Codex you must also trust the hook once.
+3. Follow the [quick start](quick-start.md): turn it on, check status, and see what to expect.
+4. Decide whether you want it on by default, using [session controls](session-controls.md).
+5. When you are ready, set up the [context and memory stack](context-stack.md).
+
+If you used Optimax 0.5 or 0.6, go straight to [upgrading from 0.6](upgrading-from-0-6.md).
+
+## Common tasks
+
+| I want to | Go to |
+| --- | --- |
+| Install the plugin | [Install](install.md) |
+| Turn Optimax on or off for this session | [Quick start](quick-start.md), [Session controls](session-controls.md) |
+| Have it on in every session of a project, or everywhere | [Session controls](session-controls.md#standing-defaults) |
+| Understand which models do the work and why they change | [How routing works](how-routing-works.md) |
+| Run a staged review and repair of a codebase | [Review Ladder](review-ladder.md) |
+| Keep learning across cloud threads and teammates | [Team sync](team-sync.md) |
+| Use it in cloud sessions or Claude Projects | [Cloud sessions and Claude Projects](cloud-and-projects.md) |
+| Know where my scores and settings are stored | [Your data](your-data.md) |
+| Install and check Graphify, agentmemory and LeanCTX | [Context stack](context-stack.md) |
+| Remove RTK and Context Mode after upgrading | [Upgrading from 0.6](upgrading-from-0-6.md) |
+| Use it alongside Silver Bullet | [Silver Bullet](silver-bullet.md) |
+| Fix something that is not working | [Troubleshooting](troubleshooting.md) |
+| Look up a term | [Glossary](glossary.md), [FAQ](faq.md) |
+
+## What to expect honestly
+
+Optimax is instructions plus a deterministic controller. It cannot force a host to follow its instructions, guarantee that a model is available to your account, verify what a hidden native worker did, or change the model you chose. Where a host cannot select the model or effort for a helper, Optimax says so instead of pretending. Testing is dated and narrow, and the [what is Optimax](what-is-optimax.md#what-has-been-tested) page lists what has and has not been exercised on real hosts.
