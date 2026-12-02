@@ -588,6 +588,8 @@ main > section.alt{background:var(--bg-2)}
 .prose :not(pre) > code{font-size:.875em; background:var(--surface-2); border:1px solid var(--line-2); border-radius:4px; padding:.1em .35em; overflow-wrap:anywhere}
 .prose blockquote{margin-left:0; margin-right:0; padding:2px 0 2px 20px; border-left:2px solid var(--accent-fill); color:var(--muted)}
 .prose blockquote > * + *{margin-top:12px}
+.doc-status{display:flex; align-items:baseline; flex-wrap:wrap; gap:6px 12px; max-width:68ch; padding:14px 16px; background:var(--surface); border:1px solid var(--line); border-radius:var(--r-1); color:var(--muted)}
+.doc-status p{flex:1 1 24ch; min-width:0; line-height:1.55}
 .prose hr{border:0; border-top:1px solid var(--line); margin:40px 0}
 .codeblock, .table-scroll{border:1px solid var(--line); border-radius:var(--r-2); background:var(--surface); margin-top:22px}
 .codeblock .file{min-height:44px; padding:0 4px 0 18px; border-bottom-color:var(--line-2)}

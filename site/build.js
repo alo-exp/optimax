@@ -1,7 +1,10 @@
 // Builds the Optimax site into a static folder for GitHub Pages.
-//   node build.js [--out <dir>] [--content <dir>]      SITE_URL selects the deployment root.
+//   node build.js [--out <dir>] [--content <dir>] [--external-root <dir>]      SITE_URL selects the deployment root.
 // The homepage and 404 page come from src/; the Docs and Help pages come from the
 // Markdown under content/ (see content/CONTRACT.md), rendered by scripts/content.mjs.
+// A few Docs pages are external doc sources, read from elsewhere in the repository
+// (EXTERNAL_DOCS in scripts/content.mjs). A build of another content folder leaves them
+// out unless --external-root names the folder that stands in for the repository root.
 import { createHash } from 'node:crypto';
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -10,6 +13,8 @@ import { escapeHtml, loadContent, searchIndexScript } from './scripts/content.mj
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const src = path.join(here, 'src');
+const repoRoot = path.join(here, '..');
+const defaultContent = path.join(here, 'content');
 const DEFAULT_SITE_URL = 'https://alo-exp.github.io/optimax/';
 const DESCRIPTION = 'Optimax is an exokernel for AI agents. It manages process, context and memory for Claude Code and Codex sessions and leaves your Orchestrator model in charge.';
 // Variable fonts (wght axis), latin subsets only. Hanken Grotesk sets all text and
@@ -101,9 +106,10 @@ function header(shared, { asset, home, brand, skip, current = '', landing = fals
   return render(headerTemplate, { version: shared.version, asset, home, brand, skip, docsCurrent: mark('docs'), helpCurrent: mark('help') }).trimEnd();
 }
 
-export async function build({ siteUrl = process.env.SITE_URL, outDir = path.join(here, 'dist'), contentDir = path.join(here, 'content') } = {}) {
+export async function build({ siteUrl = process.env.SITE_URL, outDir = path.join(here, 'dist'), contentDir = defaultContent,
+  externalRoot = path.resolve(contentDir) === defaultContent ? repoRoot : null } = {}) {
   const { root, base } = normaliseSiteUrl(siteUrl);
-  const { version } = JSON.parse(await readFile(path.join(here, '..', '.claude-plugin', 'plugin.json'), 'utf8'));
+  const { version } = JSON.parse(await readFile(path.join(repoRoot, '.claude-plugin', 'plugin.json'), 'utf8'));
   if (!/^\d+\.\d+\.\d+/.test(version ?? '')) throw new Error('plugin.json has no usable version');
 
   const read = (file) => readFile(path.join(src, file), 'utf8');
@@ -112,7 +118,7 @@ export async function build({ siteUrl = process.env.SITE_URL, outDir = path.join
   );
   headerTemplate = headerPartial;
   // Content is read and checked before anything is written, so a broken page leaves no half-built site.
-  const sections = await loadContent({ contentDir, base });
+  const sections = await loadContent({ contentDir, base, externalRoot });
   const cssPath = hashed('site', 'css', css);
   const jsPath = hashed('site', 'js', js);
   const docsJsPath = hashed('docs', 'js', docsJs);
@@ -158,7 +164,7 @@ export async function build({ siteUrl = process.env.SITE_URL, outDir = path.join
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const option = (name) => { const at = process.argv.indexOf(name); return at > -1 && process.argv[at + 1] ? path.resolve(process.argv[at + 1]) : undefined; };
   try {
-    const result = await build({ outDir: option('--out'), contentDir: option('--content') });
+    const result = await build({ outDir: option('--out'), contentDir: option('--content'), externalRoot: option('--external-root') });
     console.log(`Built Optimax ${result.version} site for ${result.root} in ${path.relative(process.cwd(), result.outDir) || '.'} (${result.pages} Docs and Help pages)`);
   } catch (error) {
     console.error(`Build failed: ${error.message}`);

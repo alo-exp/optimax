@@ -6,7 +6,7 @@ group: Contributing
 keywords: [roadmap, planned, future, 0.8, enforcement, meter, plan card, agent plugins, team sync, cross-host, benchmark]
 ---
 
-**Everything on this page is planned. None of it is in Optimax 0.7.0.** It summarizes two design documents written on 2 December 2026, the [product vision](https://github.com/alo-exp/optimax/blob/main/docs/next/product-vision.md) and the [architecture and design](https://github.com/alo-exp/optimax/blob/main/docs/next/architecture-and-design.md). They describe the version after 0.7.0, record decisions D1 to D14 as confirmed by the owner on that date, and are written for contributors implementing releases 0.8, 0.9, 0.10 and 1.0. Plans change as they meet evidence, and the documents themselves list open questions and items to verify against primary sources before building. Where this page and the shipped behaviour on the other pages differ, the other pages describe what exists.
+**Everything on this page is planned. None of it is in Optimax 0.7.0.** It summarizes two design documents written on 2 December 2026, the [product vision](vision.md) and the [architecture and design](architecture-and-design.md), both published here in full. They describe the version after 0.7.0, record decisions D1 to D14 as confirmed by the owner on that date, and are written for contributors implementing releases 0.8, 0.9, 0.10 and 1.0. Plans change as they meet evidence, and the documents themselves list open questions and items to verify against primary sources before building. Where this page and the shipped behaviour on the other pages differ, the other pages describe what exists.
 
 ## Direction
 
