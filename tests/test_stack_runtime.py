@@ -339,6 +339,84 @@ class ValidateTests(SandboxCase):
         self.assertIn("graphify command is unavailable", " ".join(strict["errors"]))
 
 
+class ToolSplitTests(unittest.TestCase):
+    """0.7.0: the shared manifest keeps five entries; only three tools are active in Optimax."""
+
+    def test_manifest_keeps_five_tools_in_the_v0_6_1_order(self):
+        self.assertEqual(rt.MANIFEST_TOOLS, ("graphify", "agentmemory", "context_mode", "leanctx", "rtk"))
+        self.assertEqual(rt.TOOLS, rt.MANIFEST_TOOLS)
+
+    def test_active_and_retired_tools_partition_the_manifest(self):
+        self.assertEqual(rt.ACTIVE_TOOLS, ("graphify", "agentmemory", "leanctx"))
+        self.assertEqual(rt.RETIRED_TOOLS, ("context_mode", "rtk"))
+        self.assertEqual(set(rt.ACTIVE_TOOLS) | set(rt.RETIRED_TOOLS), set(rt.MANIFEST_TOOLS))
+        self.assertFalse(set(rt.ACTIVE_TOOLS) & set(rt.RETIRED_TOOLS))
+
+
+class V061ByteCompatibilityTests(unittest.TestCase):
+    """Silver Bullet shares five-tool-stack/v1: the bytes Optimax writes must stay what 0.6.1 wrote."""
+    FIXTURE = Path(__file__).resolve().parent / "fixtures" / "manifest-v0.6.1.json"
+    VERSIONS = {"graphify": "0.9.123", "agentmemory": "0.9.34", "context_mode": "2.2.4", "leanctx": "3.12.9",
+                "rtk": "1.3.0"}
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.home = Path(self._tmp.name).resolve()
+        self.env = {"HOME": str(self.home), "PATH": "/nonexistent"}
+        for tool in rt.TOOLS:
+            self.env["FIVE_TOOL_%s_COMMAND" % tool.upper()] = "/opt/five/bin/" + EXECUTABLES[tool]
+
+    def test_planned_payload_encodes_to_the_v0_6_1_bytes(self):
+        payload, changed = rt.plan_manifest(self.env, self.home, versions=self.VERSIONS)
+        self.assertTrue(changed)
+        self.assertEqual(rt._encode(payload), self.FIXTURE.read_text(encoding="utf-8"))
+
+    def test_written_file_is_byte_identical_to_the_v0_6_1_fixture(self):
+        payload, _ = rt.plan_manifest(self.env, self.home, versions=self.VERSIONS)
+        target = rt.write_manifest(payload, None, self.env, self.home)
+        self.assertEqual(target.read_bytes(), self.FIXTURE.read_bytes())
+
+    def test_a_v0_6_1_manifest_is_unchanged_by_a_0_7_0_replan(self):
+        path = rt.manifest_path(self.env, self.home)
+        path.parent.mkdir(parents=True)
+        path.write_bytes(self.FIXTURE.read_bytes())
+        payload, changed = rt.plan_manifest(self.env, self.home, versions=self.VERSIONS)
+        self.assertFalse(changed)
+        self.assertEqual(rt._encode(payload).encode("utf-8"), self.FIXTURE.read_bytes())
+
+    def test_the_five_tool_coordination_rules_and_profile_are_kept(self):
+        payload = json.loads(self.FIXTURE.read_text(encoding="utf-8"))
+        self.assertEqual(payload["profile"], "five_tool_routed")
+        self.assertEqual(payload["coordination"]["rtk_rewrite"], "single")
+        self.assertTrue(rt.validate(payload)["valid"])
+
+
+class RequiredToolsValidationTests(SandboxCase):
+    """A retired tool whose binary was uninstalled must not make the shared manifest invalid for Optimax."""
+
+    def test_only_the_required_tools_must_resolve_when_commands_are_required(self):
+        env = dict(self.env, PATH=str(self.sb.root / "empty"))
+        payload, _ = rt.plan_manifest(self.env, self.home)
+        payload["tools"]["rtk"]["command"] = "rtk"
+        payload["tools"]["context_mode"]["command"] = "context-mode"
+        for tool in rt.ACTIVE_TOOLS:
+            payload["tools"][tool]["command"] = str(self.sb.bin / EXECUTABLES[tool])
+        strict = rt.validate(payload, require_commands=True, env=env)
+        self.assertFalse(strict["valid"])
+        scoped = rt.validate(payload, require_commands=True, env=env, required_tools=rt.ACTIVE_TOOLS)
+        self.assertEqual((scoped["valid"], scoped["errors"]), (True, []))
+        self.assertTrue(any("rtk command is unavailable" in w for w in scoped["warnings"]))
+
+    def test_a_missing_required_tool_still_fails(self):
+        env = dict(self.env, PATH=str(self.sb.root / "empty"))
+        payload, _ = rt.plan_manifest(self.env, self.home)
+        payload["tools"]["leanctx"]["command"] = "lean-ctx"
+        scoped = rt.validate(payload, require_commands=True, env=env, required_tools=rt.ACTIVE_TOOLS)
+        self.assertFalse(scoped["valid"])
+        self.assertTrue(any("leanctx command is unavailable" in e for e in scoped["errors"]))
+
+
 class ProjectionTests(SandboxCase):
     def test_launch_spec_and_mcp_entries(self):
         payload, _ = rt.plan_manifest(self.env, self.home)

@@ -6,6 +6,11 @@ deliberately identical to what other implementations of the same
 ``five-tool-stack/v1`` contract write, so any of them can reconcile the file
 without reporting a change.  Optimax-private state (consent, receipts,
 backups) lives separately under ``~/.optimax/stack``.
+
+Since 0.7.0 Optimax *activates* three of the manifest's five tools (``ACTIVE_TOOLS``: Graphify, agentmemory,
+LeanCTX).  RTK and Context Mode (``RETIRED_TOOLS``) stay in the shared manifest, byte for byte as before, because
+other writers of the contract (Silver Bullet) and Optimax's own readers still require their entries; Optimax just
+never installs, wires or verifies them any more.
 """
 from __future__ import annotations
 
@@ -27,7 +32,13 @@ except ImportError:  # pragma: no cover
 MANIFEST_SCHEMA = "five-tool-stack/v1"
 MANIFEST_FILENAME = "manifest.json"
 
-TOOLS = ("graphify", "agentmemory", "context_mode", "leanctx", "rtk")
+# Every tool the shared manifest records (the v0.6.1 set and order; part of the shared contract).
+MANIFEST_TOOLS = ("graphify", "agentmemory", "context_mode", "leanctx", "rtk")
+TOOLS = MANIFEST_TOOLS  # historical name: the manifest's tools
+# The tools Optimax installs, wires, updates and verifies since 0.7.0.
+ACTIVE_TOOLS = ("graphify", "agentmemory", "leanctx")
+# Still in the shared manifest, no longer managed: `stack.py retire` unwires them.
+RETIRED_TOOLS = ("context_mode", "rtk")
 MCP_TOOLS = ("graphify", "agentmemory", "context_mode", "leanctx")
 MCP_NAMES = {"graphify": "graphify", "agentmemory": "agentmemory", "context_mode": "context-mode",
              "leanctx": "leanctx"}
@@ -326,8 +337,12 @@ def plan_manifest(env: Optional[Mapping[str, str]] = None, home: Optional[Any] =
 
 def validate(payload: Mapping[str, Any], require_commands: bool = False,
              env: Optional[Mapping[str, str]] = None,
-             platform_name: Optional[str] = None) -> Dict[str, Any]:
-    """Structured diagnostics: ``{valid, errors, warnings}`` (plus platform/tools counts)."""
+             platform_name: Optional[str] = None,
+             required_tools: Optional[Any] = None) -> Dict[str, Any]:
+    """Structured diagnostics: ``{valid, errors, warnings}`` (plus platform/tools counts).
+
+    ``required_tools`` limits which tools' commands must resolve when ``require_commands`` is set; an unresolvable
+    command of any other tool is only a warning (a retired tool may have been uninstalled)."""
     errors = []  # type: List[str]
     warnings = []  # type: List[str]
     if payload.get("schema") != MANIFEST_SCHEMA:
@@ -349,7 +364,8 @@ def validate(payload: Mapping[str, Any], require_commands: bool = False,
         elif not _is_global_entrypoint(tool, command):
             errors.append("{} command is not a global entrypoint: {}".format(tool, command))
         elif not _resolve(command, env):
-            (errors if require_commands else warnings).append("{} command is unavailable: {}".format(tool, command))
+            needed = require_commands and (required_tools is None or tool in required_tools)
+            (errors if needed else warnings).append("{} command is unavailable: {}".format(tool, command))
         if value.get("transport") != definition["transport"]:
             errors.append("{} transport is incorrect".format(tool))
         if not isinstance(value.get("args"), list):

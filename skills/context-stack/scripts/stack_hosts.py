@@ -359,6 +359,8 @@ def plan_claude_mcp(entries: Mapping[str, Mapping[str, Any]], home: Optional[Any
         if action in ("add", "update", "adopt", "record"):
             receipts.append(("claude", name, copy.deepcopy(dict(desired))))
     for alias, canon in ALIASES.items():
+        if canon not in entries:
+            continue  # only registrations being projected are folded; a retired tool's entries are left alone
         if alias in new_servers and canon in new_servers and isinstance(new_servers[alias], dict) \
                 and isinstance(new_servers[canon], dict):
             new_servers[canon] = _fold_entry(new_servers[canon], new_servers[alias])
@@ -587,6 +589,8 @@ def plan_codex_mcp(entries: Mapping[str, Mapping[str, Any]], home: Optional[Any]
             if action in ("add", "update", "adopt", "record"):
                 receipts.append(("codex", name, copy.deepcopy(dict(desired))))
         for alias, canon in ALIASES.items():
+            if canon not in entries:
+                continue
             alias_cfg = stack_toml.get_server(text, alias)
             canon_cfg = stack_toml.get_server(text, canon)
             if alias_cfg is not None and canon_cfg is not None:

@@ -1,0 +1,127 @@
+{
+  "schema": "five-tool-stack/v1",
+  "scope": "user-global",
+  "profile": "five_tool_routed",
+  "tools": {
+    "graphify": {
+      "identity": {
+        "name": "graphify",
+        "package": "graphify",
+        "executable": "graphify-mcp"
+      },
+      "command": "/opt/five/bin/graphify-mcp",
+      "args": [
+        "--transport",
+        "stdio"
+      ],
+      "env": {},
+      "transport": "stdio",
+      "version": "0.9.123",
+      "capabilities": [
+        "structural-context",
+        "mcp"
+      ]
+    },
+    "agentmemory": {
+      "identity": {
+        "name": "agentmemory",
+        "package": "agentmemory",
+        "executable": "agentmemory"
+      },
+      "command": "/opt/five/bin/agentmemory",
+      "args": [
+        "mcp"
+      ],
+      "env": {
+        "AGENTMEMORY_URL": "http://localhost:3111"
+      },
+      "transport": "stdio",
+      "version": "0.9.34",
+      "capabilities": [
+        "durable-memory",
+        "mcp"
+      ]
+    },
+    "context_mode": {
+      "identity": {
+        "name": "context_mode",
+        "package": "context-mode",
+        "executable": "context-mode"
+      },
+      "command": "/opt/five/bin/context-mode",
+      "args": [],
+      "env": {},
+      "transport": "stdio",
+      "version": "2.2.4",
+      "capabilities": [
+        "context-routing",
+        "compression",
+        "mcp"
+      ]
+    },
+    "leanctx": {
+      "identity": {
+        "name": "leanctx",
+        "package": "lean-ctx",
+        "executable": "lean-ctx"
+      },
+      "command": "/opt/five/bin/lean-ctx",
+      "args": [
+        "mcp"
+      ],
+      "env": {},
+      "transport": "stdio",
+      "version": "3.12.9",
+      "capabilities": [
+        "context-routing",
+        "compression",
+        "mcp"
+      ]
+    },
+    "rtk": {
+      "identity": {
+        "name": "rtk",
+        "package": "rtk",
+        "executable": "rtk"
+      },
+      "command": "/opt/five/bin/rtk",
+      "args": [],
+      "env": {},
+      "transport": "shell-rewrite",
+      "version": "1.3.0",
+      "capabilities": [
+        "shell-rewrite"
+      ]
+    }
+  },
+  "hosts": {
+    "claude": {
+      "kind": "mcp",
+      "config": "user",
+      "native_context_mode": false
+    },
+    "codex": {
+      "kind": "mcp",
+      "config": "user",
+      "native_context_mode": false
+    },
+    "opencode": {
+      "kind": "mcp-or-plugin",
+      "config": "user",
+      "native_context_mode": true
+    },
+    "pi": {
+      "kind": "extension",
+      "config": "agent",
+      "native_context_mode": true
+    }
+  },
+  "coordination": {
+    "one_global_instance_per_tool": true,
+    "rtk_rewrite": "single",
+    "context_mode": {
+      "native_plugin_mutually_exclusive_with_mcp": true
+    },
+    "aliases_are_compatibility_only": true
+  }
+}

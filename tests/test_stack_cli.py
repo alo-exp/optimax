@@ -138,8 +138,21 @@ elif args[:1] == ["config"]:
         dump(data)
     else:
         print("usage: lean-ctx config set <key> <value>")
+elif args[:1] == ["telemetry"]:
+    state = os.path.join(home, ".fake-leanctx-telemetry")
+    if args[1:2] == ["off"]:
+        open(state, "w").write("disabled")
+        print("telemetry disabled")
+    elif args[1:2] in ([], ["status"]):
+        on = not os.path.exists(state) or open(state).read().strip() != "disabled"
+        if os.environ.get("FAKE_LEANCTX_TELEMETRY_STATUS_FAIL"):
+            sys.stderr.write("telemetry unavailable\\n"); sys.exit(1)
+        print("  Preference: \\x1b[32m%s\\x1b[0m" % ("enabled" if on else "disabled"))
+        print("  Sending:    \\x1b[32m%s\\x1b[0m" % ("active" if on else "off"))
 elif args[:1] == ["mcp"]:
     tools = ["ctx_read", "ctx_smart_read", "ctx_tree", "ctx_shell", "ctx_search", "ctx_execute", "ctx_graph"]
+    if os.environ.get("FAKE_LEANCTX_EXTRA_TOOLS"):
+        tools += os.environ["FAKE_LEANCTX_EXTRA_TOOLS"].split(",")
     disabled = set(load().get("disabled_tools", []))
     serve("lean-ctx", [t for t in tools if t not in disabled])
 '''
@@ -372,7 +385,6 @@ class StackCase(unittest.TestCase):
         self.fake_tools()
         self.hosts()
         self.put(self.settings, {
-            "enabledPlugins": {"context-mode@context-mode": True},
             "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
                 {"type": "command", "command": "lean-ctx hook rewrite"},
                 {"type": "command", "command": "lean-ctx hook redirect"}]}],
@@ -452,12 +464,12 @@ class PlanTests(StackCase):
         self.assertIn("manifest", ids)
         claude_mcp = [i for i in wire["items"] if i["path"] == str(self.claude_json)]
         self.assertTrue(claude_mcp and "+" in claude_mcp[0]["diff"] and "leanctx" in claude_mcp[0]["diff"])
-        settings = [i for i in wire["items"] if i["path"] == str(self.settings)]
-        self.assertIn("rtk hook claude", settings[0]["diff"])
+        self.assertEqual([i for i in wire["items"] if i["path"] == str(self.settings)], [])  # no RTK hook any more
+        self.assertEqual(result["tools"], ["graphify", "agentmemory", "leanctx"])
         argvs = [item["argv"] for item in wire["items"] if item.get("argv")]
         self.assertTrue(any(a[1:2] == ["install"] for a in argvs))
         self.assertTrue(any(a[1:3] == ["connect", "claude-code"] for a in argvs))
-        self.assertTrue(any("Elastic-2.0" in d for d in result["disclosures"]))
+        self.assertFalse(any("Elastic" in d or "RTK" in d for d in result["disclosures"]))
         self.assertTrue(any("LLM" in d for d in result["disclosures"]))
         self.assertIn("consent: graphify wire", result["consent_needed"])
         self.assertTrue(any(entry["tool"] == "graphify" for entry in result["install"]))
@@ -466,7 +478,7 @@ class PlanTests(StackCase):
         self.full_stack()
         result = self.js("plan", "--tools", "all")[1]
         gated = {item["gate"] for item in result["wire"]["items"] if item.get("gate")}
-        self.assertEqual(gated, {"disable_cm_plugin", "remove_conflicting_hooks", "repair_tool_config"})
+        self.assertEqual(gated, {"remove_conflicting_hooks", "repair_tool_config"})
         for item in result["wire"]["items"]:
             if item.get("gate"):
                 self.assertFalse(item["granted"])
@@ -536,16 +548,15 @@ class InstallTests(StackCase):
         self.assertEqual((code, result["results"][0]["status"]), (0, "installed"))
         self.assertGreater(len(self.calls()), before)
 
-    def test_context_mode_requires_licence_acceptance(self):
-        code, result = self.js("install", "--tools", "context_mode", "--yes")
-        self.assertEqual(code, 1)
-        self.assertEqual(result["results"][0]["status"], "failed")
-        self.assertIn("context-mode=Elastic-2.0", json.dumps(result))
-        self.assertFalse(any("context-mode" in c for c in self.calls()))
-        code, result = self.js("install", "--tools", "context_mode", "--yes", "--accept-license", "context-mode=Elastic-2.0")
-        self.assertEqual(code, 0, result)
-        self.assertIn("npm install -g context-mode@latest", self.calls())
-        self.assertEqual(self.jread(self.consent)["licenses"]["context-mode"]["license"], "Elastic-2.0")
+    def test_retired_tools_are_refused_and_nothing_is_installed_or_recorded(self):
+        for tool in ("context_mode", "rtk", "graphify,rtk"):
+            code, result = self.js("install", "--tools", tool, "--yes")
+            self.assertEqual(code, 2, tool)
+            self.assertIn("retire", result["error"])
+        code, result = self.js("update", "--tools", "rtk", "--yes")
+        self.assertEqual(code, 2)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(self.consent.exists())
 
     def test_bad_licence_and_opt_in_are_rejected(self):
         self.assertEqual(self.js("install", "--tools", "graphify", "--yes", "--accept-license", "context-mode=MIT")[0], 2)
@@ -554,11 +565,11 @@ class InstallTests(StackCase):
         self.assertEqual(self.calls(), [])
 
     def test_dry_run_records_nothing_and_runs_nothing(self):
-        code, result = self.js("install", "--tools", "graphify,rtk", "--yes", "--dry-run")
+        code, result = self.js("install", "--tools", "graphify,leanctx", "--yes", "--dry-run")
         self.assertEqual(code, 0)
         self.assertEqual(self.calls(), [])
         self.assertFalse(self.consent.exists())
-        self.assertEqual({r["tool"] for r in result["results"]}, {"graphify", "rtk"})
+        self.assertEqual({r["tool"] for r in result["results"]}, {"graphify", "leanctx"})
 
     def test_interactive_confirmation(self):
         code, out, _ = self.cli("install", "--tools", "graphify", tty=True, answers=["n"])
@@ -593,34 +604,36 @@ class WireTests(StackCase):
         manifest = self.jread(self.manifest)
         self.assertTrue(rt.validate(manifest, require_commands=True, env=self.env)["valid"])
         self.assertEqual(manifest["tools"]["agentmemory"]["env"]["AGENTMEMORY_URL"], self.health_url)
+        # the shared manifest keeps all five entries (Silver Bullet shares it) even though only three are wired
         self.assertEqual(manifest["tools"]["context_mode"]["command"], str(self.bin / "context-mode"))
+        self.assertEqual(manifest["tools"]["rtk"]["command"], str(self.bin / "rtk"))
+        self.assertEqual(list(manifest["tools"]), list(rt.MANIFEST_TOOLS))
         servers = self.jread(self.claude_json)["mcpServers"]
-        self.assertEqual(set(servers), {"graphify", "agentmemory", "context-mode", "leanctx"})
+        self.assertEqual(set(servers), {"graphify", "agentmemory", "leanctx"})
         self.assertEqual(servers["leanctx"], {"command": str(self.bin / "lean-ctx"), "args": ["mcp"]})
         settings = self.jread(self.settings)
-        first_bash = settings["hooks"]["PreToolUse"][0]
-        self.assertEqual(first_bash["hooks"][0]["command"], "rtk hook claude")
-        codex_hooks = self.jread(self.codex_hooks)["hooks"]["PreToolUse"]
-        self.assertEqual(codex_hooks[-1]["hooks"][0]["command"], "rtk hook codex")
+        self.assertNotIn("rtk", json.dumps(settings))
+        self.assertNotIn("rtk hook codex", self.codex_hooks.read_text())
         if tomllib:
             tables = tomllib.loads(self.codex_toml.read_text())["mcp_servers"]
-            self.assertEqual(set(tables), {"graphify", "agentmemory", "context-mode", "leanctx"})
+            self.assertEqual(set(tables), {"graphify", "agentmemory", "leanctx"})
         consent = self.jread(self.consent)
-        for tool in rt.TOOLS:
+        self.assertEqual(set(consent["tools"]), set(rt.ACTIVE_TOOLS))
+        for tool in rt.ACTIVE_TOOLS:
             self.assertEqual(consent["tools"][tool]["wire"]["decision"], "granted")
         # opt-in gated work was NOT done
-        self.assertTrue(settings["enabledPlugins"]["context-mode@context-mode"])
         self.assertIn("lean-ctx hook rewrite", json.dumps(settings))
         self.assertIn("lean-ctx hook codex-pretooluse", self.codex_hooks.read_text())
         self.assertFalse(self.leanctx_toml.exists())
-        self.assertEqual(sorted(result["pending_opt_ins"]), sorted(self.OPT_INS.split(",")))
+        self.assertEqual(sorted(result["pending_opt_ins"]), ["remove_conflicting_hooks", "repair_tool_config"])
         # post-install host commands ran under wire consent
         self.assertTrue((self.home / ".graphify-installed-claude").exists())
         self.assertTrue((self.home / ".graphify-installed-codex").exists())
         self.assertTrue((self.home / ".agentmemory-connected-claude-code").exists())
         # agentmemory env block
         self.assertIn("optimax five-tool managed block", (self.home / ".agentmemory" / ".env").read_text())
-        self.assertEqual(result["handshakes"]["context_mode"]["tools"], 4)
+        self.assertFalse((self.home / ".cm-setup-args").exists())  # Context Mode is retired: no setup command
+        self.assertFalse((self.home / ".rtk-init-called").exists())
 
     @needs_toml
     def test_opt_ins_enable_cm_plugin_disable_hook_removal_and_leanctx_config(self):
@@ -628,7 +641,6 @@ class WireTests(StackCase):
         code, result = self.wire_all()
         self.assertEqual(code, 0, result)
         settings = self.jread(self.settings)
-        self.assertIs(settings["enabledPlugins"]["context-mode@context-mode"], False)
         text = json.dumps(settings)
         self.assertNotIn("hook rewrite", text)
         self.assertNotIn("hook observe", text)
@@ -656,7 +668,7 @@ class WireTests(StackCase):
     def test_refuses_when_silver_bullet_owns_wiring_unless_forced(self):
         self.full_stack()
         settings = self.jread(self.settings)
-        settings["enabledPlugins"]["silver-bullet@alo-labs"] = True
+        settings.setdefault("enabledPlugins", {})["silver-bullet@alo-labs"] = True
         self.put(self.settings, settings)
         before = self.snapshot()
         code, result = self.wire_all()
@@ -691,12 +703,11 @@ class WireTests(StackCase):
 
     def test_only_consented_tools_are_wired(self):
         self.full_stack()
-        code, result = self.js("wire", "--tools", "rtk", "--yes")
+        code, result = self.js("wire", "--tools", "agentmemory", "--yes")
         self.assertEqual(code, 0, result)
-        self.assertNotIn("mcpServers", self.jread(self.claude_json))
-        self.assertEqual(self.jread(self.settings)["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "rtk hook claude")
+        self.assertEqual(set(self.jread(self.claude_json)["mcpServers"]), {"agentmemory"})
         consent = self.jread(self.consent)
-        self.assertEqual(list(consent["tools"]), ["rtk"])
+        self.assertEqual(list(consent["tools"]), ["agentmemory"])
         self.assertFalse((self.home / ".graphify-installed-claude").exists())
 
     def test_ci_skips_host_writes(self):
@@ -765,7 +776,7 @@ class WireTests(StackCase):
 
     def test_no_host_found_is_an_error(self):
         self.fake_tools()
-        code, result = self.js("wire", "--tools", "rtk", "--yes")
+        code, result = self.js("wire", "--tools", "graphify", "--yes")
         self.assertEqual(code, 2)
         self.assertIn("--platform", result["error"])
 
@@ -792,13 +803,13 @@ class VerifyTests(StackCase):
         self.assertTrue(result["ok"])
         self.assertEqual(result["summary"]["fail"], 0)
         self.assertIn("3 tools", self.check(result, "mcp:leanctx")["message"])
-        self.assertIn("4 tools", self.check(result, "mcp:context-mode")["message"])
         self.assertEqual(self.check(result, "mcp-overlap")["status"], "pass")
-        self.assertEqual(self.check(result, "claude-rtk-first")["status"], "pass")
-        self.assertEqual(self.check(result, "codex-rtk-hook")["status"], "pass")
         self.assertTrue(any("/hooks" in n for n in result["notes"]))
         self.assertEqual(self.check(result, "agentmemory-health")["status"], "pass")
-        self.assertEqual(self.check(result, "rtk-identity")["status"], "pass")
+        self.assertEqual(result["tools"], ["graphify", "agentmemory", "leanctx"])
+        ids = {c["id"] for c in result["checks"]}
+        self.assertFalse({"rtk-identity", "claude-rtk-first", "codex-rtk-hook", "mcp:context-mode",
+                          "tool:rtk", "tool:context_mode"} & ids, ids)
 
     def test_human_summary(self):
         self.wired()
@@ -816,45 +827,43 @@ class VerifyTests(StackCase):
     def test_detects_overlapping_tool_names_and_missing_disables(self):
         self.wired()
         self.leanctx_toml.write_text('excluded_commands = ["rtk"]\n[setup]\nmanage_hooks = false\n')
-        # lean-ctx exposes ctx_execute/ctx_search again: collides with Context Mode
-        code, result = self.js("verify")
+        # lean-ctx exposes its shell and graph tools again, and one name agentmemory also serves
+        code, result = self.js("verify", env={"FAKE_LEANCTX_EXTRA_TOOLS": "memory_save"})
         self.assertEqual(code, 1)
         overlap = self.check(result, "mcp-overlap")
         self.assertEqual(overlap["status"], "fail")
-        self.assertIn("ctx_execute", overlap["message"])
+        self.assertIn("memory_save", overlap["message"])
         self.assertEqual(self.check(result, "leanctx-disabled-tools")["status"], "fail")
+        self.assertIn("ctx_graph", self.check(result, "leanctx-disabled-tools")["message"])
 
-    def test_detects_rtk_namesake(self):
+    def test_a_missing_rtk_binary_or_namesake_no_longer_matters(self):
         self.wired()
+        (self.bin / "rtk").unlink()
+        (self.bin / "context-mode").unlink()
         code, result = self.js("verify", env={"FAKE_RTK_NAMESAKE": "1"})
-        self.assertEqual(code, 1)
-        self.assertEqual(self.check(result, "rtk-identity")["status"], "fail")
+        self.assertEqual(code, 0, [c for c in result["checks"] if c["status"] == "fail"])
+        self.assertEqual(self.check(result, "manifest")["status"], "pass")  # no warning about retired binaries either
 
-    def test_detects_rtk_not_first_and_leanctx_hooks(self):
+    def test_detects_leanctx_hooks_on_claude_and_codex(self):
         self.wired()
         settings = self.jread(self.settings)
-        settings["hooks"]["PreToolUse"].insert(0, {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo hi"}]})
         settings["hooks"]["PostToolUse"] = [{"matcher": "Bash", "hooks": [{"type": "command", "command": "lean-ctx hook observe"}]}]
         self.put(self.settings, settings)
+        self.put(self.codex_hooks, {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+            {"type": "command", "command": "lean-ctx hook codex-pretooluse"}]}]}})
         code, result = self.js("verify")
         self.assertEqual(code, 1)
-        self.assertEqual(self.check(result, "claude-rtk-first")["status"], "fail")
         self.assertEqual(self.check(result, "claude-leanctx-hooks")["status"], "fail")
         self.assertIn("observe", self.check(result, "claude-leanctx-hooks")["message"])
-
-    def test_detects_missing_codex_rtk_hook(self):
-        self.wired()
-        self.put(self.codex_hooks, {"hooks": {}})
-        code, result = self.js("verify")
-        self.assertEqual(code, 1)
-        self.assertEqual(self.check(result, "codex-rtk-hook")["status"], "fail")
+        self.assertEqual(self.check(result, "codex-leanctx-hooks")["status"], "fail")
 
     def test_platform_scope(self):
         self.wired()
-        self.put(self.codex_hooks, {"hooks": {}})
+        self.put(self.codex_hooks, {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+            {"type": "command", "command": "lean-ctx hook codex-pretooluse"}]}]}})
         code, result = self.js("verify", "--platform", "claude")
         self.assertEqual(code, 0, [c for c in result["checks"] if c["status"] == "fail"])
-        self.assertNotIn("codex-rtk-hook", {c["id"] for c in result["checks"]})
+        self.assertNotIn("codex-leanctx-hooks", {c["id"] for c in result["checks"]})
 
     def test_agentmemory_health_failure(self):
         self.wired()
@@ -871,7 +880,7 @@ class VerifyTests(StackCase):
         claude["mcpServers"]["lean-ctx"] = dict(claude["mcpServers"]["leanctx"])
         self.put(self.claude_json, claude)
         settings = self.jread(self.settings)
-        settings["enabledPlugins"]["context-mode@context-mode"] = True
+        settings["enabledPlugins"] = {"lean-ctx@lean-ctx": True}
         self.put(self.settings, settings)
         code, result = self.js("verify")
         self.assertEqual(code, 1)
@@ -940,10 +949,16 @@ class VerifyTests(StackCase):
 
     def test_tools_scope(self):
         self.wired()
-        result = self.js("verify", "--tools", "rtk")[1]
+        result = self.js("verify", "--tools", "agentmemory")[1]
         ids = {c["id"] for c in result["checks"]}
-        self.assertIn("rtk-identity", ids)
+        self.assertIn("mcp:agentmemory", ids)
         self.assertNotIn("mcp:leanctx", ids)
+
+    def test_retired_tools_cannot_be_verified_by_name(self):
+        self.wired()
+        code, result = self.js("verify", "--tools", "rtk")
+        self.assertEqual(code, 2)
+        self.assertIn("retire", result["error"])
 
 
 # ===================================================================== doctor / repair
@@ -1047,7 +1062,7 @@ class LeanctxInstructionBlockCliTests(StackCase):
 
     def test_wiring_other_tools_leaves_the_lean_ctx_block_alone(self):
         self.seed()
-        code, result = self.js("wire", "--tools", "rtk", "--yes", "--opt-in", self.OPT_INS)
+        code, result = self.js("wire", "--tools", "graphify", "--yes", "--opt-in", self.OPT_INS)
         self.assertEqual(code, 0, result)
         self.assertEqual(self.claude_md.read_text(), self.CLAUDE_MD)
         self.assertEqual(self.agents_md.read_text(), self.AGENTS_MD)
@@ -1067,63 +1082,90 @@ class LeanctxInstructionBlockCliTests(StackCase):
         self.assertIn("unbalanced", check["message"])
 
 
-# ===================================================================== Context Mode projection, aliases, updaters
-class ContextModeProjectionTests(StackCase):
-    def set_cm_version(self, version):
-        (self.bin / "package.json").write_text(json.dumps({"name": "context-mode", "version": version}))
+# ===================================================================== retired tools are never wired, aliases, updaters
+LEGACY_CM_CLAUDE = {"command": "/opt/cm/bin/context-mode", "args": ["server", "--agent", "claude-code"]}
+LEGACY_CM_CODEX = ('[mcp_servers.context-mode]\ncommand = "/usr/local/bin/node"\n'
+                   'args = ["/opt/lib/node_modules/context-mode/server.mjs", "--agent", "codex"]\n'
+                   'omit_tools_from = ["deferred"]\n')
 
-    @needs_toml
-    def test_claude_and_codex_get_server_agent_args_and_the_manifest_stays_plain(self):
+
+class ActiveToolScopeTests(StackCase):
+    """0.7.0: Graphify, agentmemory and LeanCTX are the active tools; RTK and Context Mode are retired."""
+
+    def grant_legacy_consent(self):
+        stack.si.grant(["rtk", "context_mode"], ["install", "wire"], "test (0.6.1 consent)", self.home, self.env)
+
+    def test_all_means_the_three_active_tools_everywhere(self):
         self.full_stack()
-        code, result = self.wire_all(env={"FAKE_CM_SETUP_FAIL": "1"})
+        self.assertEqual(self.js("plan", "--tools", "all")[1]["tools"], ["graphify", "agentmemory", "leanctx"])
+        self.assertEqual(self.wire_all()[1]["tools"], ["graphify", "agentmemory", "leanctx"])
+        self.assertEqual(self.js("verify", "--tools", "all")[1]["tools"], ["graphify", "agentmemory", "leanctx"])
+        self.assertEqual(self.js("repair", "--yes")[1]["tools"], ["graphify", "agentmemory", "leanctx"])
+
+    def test_naming_a_retired_tool_is_refused_by_every_command_but_retire_and_status(self):
+        self.full_stack()
+        before = self.snapshot()
+        for command in ("plan", "install", "update", "wire", "repair", "verify", "doctor"):
+            for tools in ("rtk", "context_mode", "graphify,context_mode"):
+                code, result = self.js(command, "--tools", tools, "--yes")
+                self.assertEqual(code, 2, (command, tools, result))
+                self.assertIn("retire", result["error"])
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.js("status", "--tools", "rtk")[0], 0)
+
+    def test_retired_consent_does_not_bring_the_tools_back(self):
+        self.full_stack()
+        self.fake_installers()
+        self.assertEqual(self.wire_all()[0], 0)
+        stack.si.grant(list(rt.ACTIVE_TOOLS), ["install"], "test", self.home, self.env)
+        self.grant_legacy_consent()
+        self.assertTrue(stack.si.granted("rtk", "wire", self.home, self.env))
+        code, result = self.js("wire", "--yes", "--platform", "both")  # no --tools: act on consented tools
+        self.assertEqual((code, result["tools"]), (0, ["graphify", "agentmemory", "leanctx"]), result)
+        self.assertNotIn("rtk hook", self.settings.read_text() + self.codex_hooks.read_text())
+        self.assertNotIn("context-mode", self.jread(self.claude_json)["mcpServers"])
+        code, result = self.js("repair", "--yes", "--platform", "both")
+        self.assertEqual((code, result["tools"]), (0, ["graphify", "agentmemory", "leanctx"]), result)
+        self.assertEqual(set(self.jread(self.claude_json)["mcpServers"]), {"graphify", "agentmemory", "leanctx"})
+        self.assertNotIn("rtk hook", self.settings.read_text() + self.codex_hooks.read_text())
+        code, result = self.js("update", "--yes")
         self.assertEqual(code, 0, result)
-        self.assertEqual(self.jread(self.claude_json)["mcpServers"]["context-mode"]["args"],
-                         ["server", "--agent", "claude-code"])
-        codex = tomllib.loads(self.codex_toml.read_text())["mcp_servers"]["context-mode"]
-        self.assertEqual(codex["args"], ["server", "--agent", "codex"])
-        self.assertEqual(self.jread(self.manifest)["tools"]["context_mode"]["args"], [])
-        self.assertTrue(any("setup --agents codex" in n for n in result["notes"]), result["notes"])
-        self.assertEqual(self.js("verify", env={"FAKE_CM_SETUP_FAIL": "1"})[0], 0)
+        self.assertEqual({r["tool"] for r in result["results"]}, {"graphify", "agentmemory", "leanctx"})
+        self.assertFalse(any("rtk" in c or "context-mode" in c for c in self.calls()))
+        self.assertFalse((self.home / ".rtk-init-called").exists())
+        self.assertFalse((self.home / ".cm-setup-args").exists())
 
-    @needs_toml
-    def test_codex_prefers_context_mode_setup_and_accepts_its_node_entry(self):
+    def test_the_update_re_wire_ignores_retired_consent(self):
         self.full_stack()
+        self.fake_installers()
+        self.assertEqual(self.wire_all()[0], 0)
+        self.grant_legacy_consent()
+        code, result = self.js("update", "--tools", "leanctx", "--yes")
+        self.assertEqual(code, 0, result)
+        self.assertTrue(result["rewire"]["ok"])
+        self.assertNotIn("rtk hook", self.settings.read_text() + self.codex_hooks.read_text())
+        self.assertNotIn("context-mode", self.jread(self.claude_json)["mcpServers"])
+
+    def test_wire_leaves_a_context_mode_registration_alone_instead_of_folding_its_alias(self):
+        self.full_stack()
+        claude = self.jread(self.claude_json)
+        claude["mcpServers"] = {"user-context-mode": {"command": "context-mode", "args": [], "env": {"CM_X": "2"}},
+                                "context-mode": LEGACY_CM_CLAUDE}
+        self.put(self.claude_json, claude)
         code, result = self.wire_all()
         self.assertEqual(code, 0, result)
-        self.assertEqual((self.home / ".cm-setup-args").read_text(), "setup --agents codex --yes --no-input")
-        codex = tomllib.loads(self.codex_toml.read_text())["mcp_servers"]["context-mode"]
-        self.assertTrue(codex["args"][0].endswith("context-mode/server.mjs"))  # CM's own entry, not overwritten
-        self.assertEqual(codex["default_tools_approval_mode"], "approve")
-        self.assertEqual(result["drift"], [])
-        (self.home / ".cm-setup-args").unlink()
-        self.assertEqual(self.wire_all()[0], 0)
-        self.assertFalse((self.home / ".cm-setup-args").exists())  # first-wiring commands run once
-        verdict = self.js("verify")
-        self.assertEqual(verdict[0], 0, [c for c in verdict[1]["checks"] if c["status"] == "fail"])
+        servers = self.jread(self.claude_json)["mcpServers"]
+        self.assertEqual(servers["user-context-mode"]["env"], {"CM_X": "2"})
+        self.assertEqual(servers["context-mode"], LEGACY_CM_CLAUDE)
 
-    def test_context_mode_1x_keeps_the_plain_entry(self):
-        self.full_stack()
-        self.set_cm_version("1.0.9")
-        code, result = self.wire_all(env={"FAKE_CM_SETUP_FAIL": "1"})
-        self.assertEqual(code, 0, result)
-        self.assertEqual(self.jread(self.claude_json)["mcpServers"]["context-mode"]["args"], [])
-        self.assertEqual(self.js("verify", env={"FAKE_CM_SETUP_FAIL": "1"})[0], 0)
-
-    def test_verify_warns_when_the_claude_entry_has_the_wrong_args(self):
-        self.full_stack()
-        self.wire_all(env={"FAKE_CM_SETUP_FAIL": "1"})
-        claude = self.jread(self.claude_json)
-        claude["mcpServers"]["context-mode"]["args"] = []
-        self.put(self.claude_json, claude)
-        result = self.js("verify", env={"FAKE_CM_SETUP_FAIL": "1"})[1]
-        self.assertEqual(self.check(result, "claude-mcp")["status"], "warn")
-
-    def test_rtk_init_is_never_run(self):
-        self.full_stack()
-        self.wire_all()
-        self.assertFalse((self.home / ".rtk-init-called").exists())
-        self.assertFalse((self.home / ".claude" / "CLAUDE.md").exists())
-        self.assertFalse((self.home / ".codex" / "AGENTS.md").exists())
+    def test_status_names_the_active_and_retired_tools_and_still_reports_all_five_versions(self):
+        self.fake_tools()
+        self.hosts()
+        result = self.js("status")[1]
+        self.assertEqual(result["active_tools"], ["graphify", "agentmemory", "leanctx"])
+        self.assertEqual(result["retired_tools"], ["context_mode", "rtk"])
+        self.assertEqual(set(result["versions"]), set(rt.MANIFEST_TOOLS))
+        self.assertEqual(result["consent"]["tools"]["rtk"], {"install": False, "wire": False})
 
 
 class AliasFoldingAndPluginTests(StackCase):
@@ -1135,22 +1177,19 @@ class AliasFoldingAndPluginTests(StackCase):
             "user-context-mode": {"command": "context-mode", "args": [], "env": {"CM_X": "2"}}}
         self.put(self.claude_json, claude)
         settings = self.jread(self.settings)
-        settings["enabledPlugins"]["lean-ctx@lean-ctx"] = True
+        settings.setdefault("enabledPlugins", {})["lean-ctx@lean-ctx"] = True
         self.put(self.settings, settings)
         before = self.js("verify")[1]
         self.assertEqual(self.check(before, "duplicates")["status"], "fail")
         code, result = self.wire_all(env={"FAKE_CM_SETUP_FAIL": "1"})
         self.assertEqual(code, 0, result)
         servers = self.jread(self.claude_json)["mcpServers"]
-        self.assertEqual(set(servers), {"graphify", "agentmemory", "context-mode", "leanctx"})
+        self.assertEqual(set(servers), {"graphify", "agentmemory", "user-context-mode", "leanctx"})
         self.assertEqual(servers["leanctx"]["env"], {"LEAN_CTX_X": "1"})
-        self.assertEqual(servers["context-mode"]["env"], {"CM_X": "2"})
         plugins = self.jread(self.settings)["enabledPlugins"]
         self.assertIs(plugins["lean-ctx@lean-ctx"], False)
-        self.assertIs(plugins["context-mode@context-mode"], False)
         again = self.wire_all(env={"FAKE_CM_SETUP_FAIL": "1"})
         self.assertEqual((again[0], again[1]["applied"]), (0, []))
-        self.assertEqual(self.js("verify", env={"FAKE_CM_SETUP_FAIL": "1"})[0], 0)
 
 
 class UpdaterGuardTests(StackCase):
