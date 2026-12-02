@@ -1,6 +1,6 @@
 # Optimax product vision
 
-*Plan for the version after v0.7.0, 2026-12-02; revised 2026-12-02 (enforcement, Agent Plugins 1.0, ledger concurrency, Fable ladders). Decisions D1 to D17 are recorded: D1 to D15 and D17 confirmed 2026-12-02 (D17 on a decision card), D16 made by the Orchestrator. Optimax is made by [Ālo Labs](https://alolabs.dev).*
+*Plan for the version after v0.7.0, 2026-12-02; revised 2026-12-02 (enforcement, Agent Plugins 1.0, ledger concurrency, Fable ladders, Design Ladder). Decisions D1 to D18 are recorded: D1 to D15 and D17 confirmed 2026-12-02 (D17 on a decision card), D18 typed by the owner with its Codex start chosen on a decision card, D16 made by the Orchestrator. Optimax is made by [Ālo Labs](https://alolabs.dev).*
 
 ## Summary
 
@@ -280,7 +280,7 @@ We will measure and report the following. No numeric targets are set, because th
 
 ## 10. Decision log
 
-D1 to D12 were confirmed by the owner on 2026-12-02. D13 and D14 were typed by the owner the same day. D15 was decided by the owner on a decision card the same day. D17 was decided by the owner on a decision card the same day.
+D1 to D12 were confirmed by the owner on 2026-12-02. D13 and D14 were typed by the owner the same day. D15 was decided by the owner on a decision card the same day. D17 was decided by the owner on a decision card the same day. D18 was typed by the owner the same day, with its Codex start chosen on a decision card.
 
 | ID | Decision | Chosen option | Status | Why |
 |---|---|---|---|---|
@@ -300,6 +300,7 @@ D1 to D12 were confirmed by the owner on 2026-12-02. D13 and D14 were typed by t
 | D14 | Manifest | Adopt Agent Plugins 1.0: a root `plugin.json` is canonical, skills are the portable core, hooks and agents live in vendor namespaces and `extensions`. A generated `.claude-plugin/plugin.json` shim with a CI drift check until Claude Code adopts the standard; `.codex-plugin/plugin.json` only for Codex older than 0.147; the `alo-labs/agent-plugins` marketplace is unchanged. Ships in 0.8. | Decided 2026-12-02 (typed by the owner) | Use the cross-agent standard [40]. Hooks are not portable in 1.0 [41], so enforcement is per host. The spec defines no registry. |
 | D15 | Root-write gate default | Strict from 0.8. Large edits by the main agent are blocked; edits of at most 1 file and 10 lines per phase are allowed and logged, and a user-typed `/optimax:direct` gets through. 0.8 is not released until the false-block corpus of real sessions shows near-zero false blocks. | Decided 2026-12-02 (owner, on a decision card) | The owner asked for every enforcement mechanism; testing against the false-block corpus before release limits user friction. |
 | D17 | Fable ladder | Above Opus 5.5 Medium, both Claude ladders continue: Fable 5.2 Medium, Opus 5.5 XHigh, Fable 5.2 High. Executor: Haiku High > Haiku XHigh > Haiku Max > Sonnet High > Opus Medium > Fable Medium > Opus XHigh > Fable High (Opus High removed). Advisor: Opus Medium > Fable Medium > Opus XHigh > Fable High (Opus High and Opus Max removed). Policy v5 keeps lower step indices; changed tracks start a fresh epoch. The pinned track is superseded. | Decided 2026-12-02 (typed by the owner; scope chosen on a decision card) | Fable 5.2 costs about 2x Opus 5.5 per token. The five-run rule (D9) is unchanged, so a struggling cell can climb to Fable automatically. |
+| D18 | Design Ladder | New Executor tier `design` for visual design work (UI, web pages, slides, images, design systems), alongside `low`, `medium`, `high` and `business_doc`, with its own score tracks under the five-run rule. Claude starts and floors at Opus 5.5 Medium: Opus Medium > Fable 5.2 Medium > Opus 5.5 XHigh > Fable 5.2 High. Codex starts and floors at Sol High: Sol High > Sol XHigh > Sol Max. Ships in policy v5 with D17. Classification is proposed, not decided; `business_doc` stays separate unless the owner decides otherwise. | Decided 2026-12-02 (typed by the owner; Codex start chosen on a decision card). Classification and `business_doc` are open | Keeps visual design scores apart from prose and code tracks. |
 
 ## 11. Risks
 
