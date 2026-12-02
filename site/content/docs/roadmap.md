@@ -8,6 +8,8 @@ keywords: [roadmap, planned, future, 0.8, enforcement, meter, plan card, agent p
 
 **Everything on this page is planned. None of it is in Optimax 0.7.0.** It summarizes two design documents written on 2 December 2026, the [product vision](vision.md) and the [architecture and design](architecture-and-design.md), both published here in full. They describe the version after 0.7.0, record decisions D1 to D14 as confirmed by the owner on that date, and are written for contributors implementing releases 0.8, 0.9, 0.10 and 1.0. Plans change as they meet evidence, and the documents themselves list open questions and items to verify against primary sources before building. Where this page and the shipped behaviour on the other pages differ, the other pages describe what exists.
 
+The Fable rungs and the Design Ladder (decision D17) shipped early, in 0.7.1; see [routing policy](routing-policy.md).
+
 ## Direction
 
 The headline of the next version is learned routing plus parallel planning: the right model for every step, and the right width for every task, with a promise that routing cannot be skipped quietly. The plans keep the stance of the current design: the host executes, and Optimax measures, plans and compiles what it learns into files the host already reads. Optimax stays a plugin made of skills, hooks and generated host configuration with standard-library Python scripts behind its skill commands. The plans rule out a separate command-line program, daemon, proxy or user interface.

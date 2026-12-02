@@ -1,6 +1,6 @@
 ---
 title: Testing and verification
-summary: The automated test suites, the dated live acceptance records, and an honest account of what is and is not verified for Optimax 0.7.0.
+summary: The automated test suites, the dated live acceptance records, and an honest account of what is and is not verified for Optimax 0.7.1.
 order: 41
 group: Contributing
 keywords: [testing, verification, acceptance, unittest, live acceptance, claude code, codex, coverage, limits, tests]
@@ -32,10 +32,10 @@ Run it from the repository root with `python3 -m unittest discover -s tests`. A 
 | `test_stack_hosts.py` | 126 | Claude and Codex host planners and the atomic applier |
 | `test_stack_install.py` | 88 | The consent store, install plans, services and project files |
 | `test_stack_probe.py` | 42 | MCP handshakes, health, identity, versions and duplicate detection |
-| `test_stack_runtime.py` | 45 | The shared manifest runtime |
+| `test_stack_runtime.py` | 45 | The manifest runtime |
 | `test_stack_toml.py` | 39 | The structural, text-preserving Codex `config.toml` editor |
 
-The module docstrings of the stack tests still use the older "five-tool" wording. The suites also cover the current three-tool behaviour and the retirement of the other two. A compatibility fixture, `tests/fixtures/manifest-v0.6.1.json`, pins the shared manifest's bytes.
+The module docstrings of the stack tests still use the older "five-tool" wording. The suites also cover the current three-tool behaviour and the retirement of the other two. A compatibility fixture, `tests/fixtures/manifest-v0.6.1.json`, pins the manifest's bytes.
 
 Limits of this suite:
 
@@ -61,11 +61,11 @@ Live host runs are recorded, dated and scoped to one build and host in [`docs/VE
 | 30 Nov 2026 | Released v0.4.0; Codex CLI 0.172.0, macOS | Hook discovery, trust, standing-default activation, and a sync smoke test, installed from the catalog. |
 | 30 Nov 2026 | v0.6.0 candidate; Claude Code 2.1.332, Linux | The team gate and its refusals, `team.json` alone not activating, and a fresh clone loading the ledger. |
 
-There is no dated live acceptance record for 0.7.0, including the context-stack retirement flow. Its evidence is the automated suite and the red and green development log at [`docs/dev/three-tool-tdd-log.md`](https://github.com/alo-exp/optimax/blob/main/docs/dev/three-tool-tdd-log.md).
+There is no dated live acceptance record for 0.7.1, including the v5 ladders and the Design Ladder. For the 0.7.0 context-stack retirement flow, which has no dated live record either, the evidence is the automated suite and the red and green development log at [`docs/dev/three-tool-tdd-log.md`](https://github.com/alo-exp/optimax/blob/main/docs/dev/three-tool-tdd-log.md).
 
 ## What is not verified
 
-The README and the records state these limits, and they apply to 0.7.0:
+The README and the records state these limits, and they apply to 0.7.1:
 
 - Full Ultra and Ultracode orchestration, parallel Executor scheduling, authenticated helper effort, adaptive learning and complete ladder execution are outside live coverage.
 - The Claude runs used session-only plugin loading, which does not qualify a persistent main-profile marketplace installation.

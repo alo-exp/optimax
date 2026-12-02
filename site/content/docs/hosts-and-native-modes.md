@@ -17,7 +17,7 @@ Optimax runs on Claude Code and Codex, and the two hosts differ in how helpers a
 
 ## Claude Code
 
-- **Helper fields.** Claude Code supports helper `model` and `effort` fields. Prefer a non-fork helper with both set. For a supported Agent tool use its actual schema, typically `model` as `haiku`, `sonnet` or `opus`, and `effort` as `low`, `medium`, `high`, `xhigh` or `max`. A configured helper definition can supply them when the invocation schema cannot. Do not send fields the tool does not define.
+- **Helper fields.** Claude Code supports helper `model` and `effort` fields. Prefer a non-fork helper with both set. For a supported Agent tool use its actual schema, typically `model` as `haiku`, `sonnet`, `opus` or `fable`, and `effort` as `low`, `medium`, `high`, `xhigh` or `max`. A configured helper definition can supply them when the invocation schema cannot. Do not send fields the tool does not define.
 - **Versions.** The platform reference records the official documentation as saying per-invocation effort needs Claude Code v2.1.292 or later and Haiku 5.5 needs v2.1.293 or later. These are dated compatibility checks, not an instruction to update the client.
 - **Effort mismatches.** Claude Code can silently reduce unsupported effort, and `CLAUDE_CODE_EFFORT_LEVEL` can override a helper's effort. Verify the effective effort. A requested Max that ran at High is recorded as High.
 - **Hook loading.** Claude Code auto-discovers the plugin's `hooks/hooks.json` and expands `${CLAUDE_PLUGIN_ROOT}` in its command. The manifest therefore declares no `hooks` field, since a duplicate declaration could double-load.

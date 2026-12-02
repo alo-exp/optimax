@@ -18,7 +18,7 @@ import performance  # noqa: E402
 from performance import Engine  # noqa: E402
 
 MODELS = {"terra": "terra-v1", "sol": "sol-v1"}
-CLAUDE_MODELS = {"haiku": "haiku-v1", "sonnet": "sonnet-v1", "opus": "opus-v1"}
+CLAUDE_MODELS = {"haiku": "haiku-v1", "sonnet": "sonnet-v1", "opus": "opus-v1", "fable": "fable-v1"}
 USER = "actual-user"
 LEDGER = "model-perf/%s-model-perf.csv" % USER
 OLD_READER_COMMIT = "bf4df04"
@@ -1020,18 +1020,46 @@ class LedgerSyncTests(unittest.TestCase):
         return subprocess.run([sys.executable, "-I", str(scripts / "performance.py"), "--root", str(root),
                                "--user", USER, "--session", session, "status"], capture_output=True, text=True)
 
+    def old_work(self, scripts, root, session, platform="codex", tier="low", pairs=1, label="x"):
+        """Record runs with the older controller itself: this version's first prepare adopts policy v5."""
+        program = (
+            "import sys, json\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "from performance import Engine\n"
+            "root, user, session, platform, tier, pairs, label = sys.argv[2:9]\n"
+            "models = {'terra': 'terra-v1', 'sol': 'sol-v1'} if platform == 'codex' else "
+            "{'haiku': 'haiku-v1', 'sonnet': 'sonnet-v1', 'opus': 'opus-v1'}\n"
+            "steps = list(range(7 if platform == 'codex' else 6))\n"
+            "engine = Engine(root, user)\n"
+            "engine.set_enabled(session, True)\n"
+            "for index in range(int(pairs)):\n"
+            "    run = engine.prepare(session, platform, 'executor', tier, models, steps)\n"
+            "    engine.assess(run['run_id'], 4, run['model_id'], run['effort'],\n"
+            "                  'exec-%s-%s-%d' % (label, run['run_id'], index), verified=True)\n")
+        done = subprocess.run([sys.executable, "-I", "-c", program, str(scripts), str(root), USER, session,
+                               platform, tier, str(pairs), label], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
     def test_older_reader_loads_a_ledger_written_and_reconciled_by_this_version(self):
+        """This version syncs and reconciles an older ledger without adopting policy v5, so an older reader still loads it.
+
+        The first prepare under this version adopts v5, which older controllers reject by design
+        (test_older_reader_rejects_a_ledger_that_this_version_adopted_to_v5); the runs are therefore recorded by
+        the older controller and this version only syncs, merges and reconciles them.
+        """
         scripts = self.old_reader()
         home = self.clone("home-checkout", "thread-a")
         engine = Engine(home, USER)
-        self.work(engine, "session-a", pairs=1, label="a1")
+        self.old_work(scripts, home, "session-a", pairs=1, label="a1")
         self.sync(engine, "session-a", push=True)
         self.merge_to_main(home, "thread-a")
-        other = self.clone("other-checkout", "thread-c")
-        self.work(Engine(other, USER), "session-c", platform="claude", label="c")
-        self.sync(Engine(other, USER), "session-c", push=True)
-        self.merge_to_main(other, "thread-c")
-        self.work(engine, "session-a", pairs=2, label="a2")
+        # Another thread's work, at the same path so the older controller's path binding still holds.
+        git(home, "checkout", "-q", "-b", "thread-c", "origin/main")
+        self.old_work(scripts, home, "session-c", platform="claude", label="c")
+        self.sync(engine, "session-c", push=True)
+        self.merge_to_main(home, "thread-c")
+        git(home, "checkout", "-q", "thread-a")
+        self.old_work(scripts, home, "session-a", pairs=2, label="a2")
         result = self.sync(engine, "session-a", push=True)
         self.assertEqual((result["reconcile"]["changed"], result["reconcile"]["replayed"]), (True, 2))
         old = self.run_old(scripts, home, "session-a")
@@ -1042,10 +1070,20 @@ class LedgerSyncTests(unittest.TestCase):
         self.assertEqual(payload, dict(payload, **{k: v for k, v in engine.status("session-a").items()
                                                    if k in ("enabled", "policy_version", "tracks")}))
         # Documented: an older reader keeps the path binding, so a clone at another path fails as before.
+        other = self.clone("other-checkout", "thread-d")
         stale = self.run_old(scripts, other, "session-c")
         self.assertEqual(stale.returncode, 1)
         self.assertIn("binding mismatch", stale.stderr)
         Engine(other, USER).status("session-c")
+
+    def test_older_reader_rejects_a_ledger_that_this_version_adopted_to_v5(self):
+        """Documented forward incompatibility: after this version's first prepare the ledger is v5 and older readers refuse it."""
+        scripts = self.old_reader()
+        home = self.clone("home-checkout", "thread-a")
+        self.work(Engine(home, USER), "session-a", label="v5")
+        old = self.run_old(scripts, home, "session-a")
+        self.assertEqual(old.returncode, 1)
+        self.assertIn("unsupported policy version", old.stderr)
 
     def test_older_activation_reader_with_a_team_sync_key(self):
         """Documented: the bf4df04 resolver reads any extra team.json key as corrupt_team (no suggestion)."""

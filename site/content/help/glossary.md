@@ -30,10 +30,10 @@ keywords: [glossary, terms, definitions, orchestrator, executor, advisor, rung, 
 
 | Term | Meaning |
 | --- | --- |
-| Ladder | An ordered list of model and effort pairs for a host, lowest to highest. There is an Executor ladder and an Advisor ladder |
+| Ladder | An ordered list of model and effort pairs for a host, lowest to highest. There is an Executor ladder, an Advisor ladder and, for visual design work, a Design Ladder |
 | Rung | One position on a ladder, such as Haiku High or Sol Max |
 | Effort | The reasoning effort setting of a helper call: Low, Medium, High, XHigh or Max, subject to what the model supports |
-| Tier | The complexity class of an Executor assignment: `low`, `medium`, `high`, or `business_doc` for final business files. It sets the starting rung |
+| Tier | The complexity class of an Executor assignment: `low`, `medium`, `high`, `business_doc` for final business files, or `design` for visual design work. It sets the starting rung |
 | Floor | The lowest rung a task may be moved to. For an Executor it equals its tier's starting rung. For the Advisor it comes from the consultation level |
 | Advice level | How hard a consultation is: Medium, High or Super High. It sets the Advisor's minimum rung |
 | Track | One combination of host, role, tier (Executors only), exact model, effort and epoch whose scores are counted together |
@@ -88,7 +88,7 @@ keywords: [glossary, terms, definitions, orchestrator, executor, advisor, rung, 
 | `stack.py` | The command line tool of the context stack skill: `status`, `plan`, `install`, `update`, `wire`, `verify`, `doctor`, `repair`, `retire` |
 | Consent | Your recorded yes for a tool or opt-in, stored per user and never read from a repository |
 | Opt-in | A separate yes for extra work, such as `repair_tool_config` or `telemetry_off` |
-| Manifest | The shared `five-tool-stack/v1` record of tools, also used by Silver Bullet |
+| Manifest | The stack's record of its tools and their versions |
 | Retire | Unwire a tool without uninstalling it. RTK and Context Mode are retired in 0.7.0 |
 
 ## Review Ladder

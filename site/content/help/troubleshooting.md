@@ -24,7 +24,7 @@ Symptom: you set a standing default but new Codex sessions do not start with Opt
 
 1. **Trust the hook.** Open `/hooks` in Codex and trust the Optimax `SessionStart` hook. Codex trusts plugin hooks by content hash and silently skips ones you have not trusted, so there is no error message.
 2. **Re-trust after updates.** If an update changed the hook, `/hooks` shows it as modified. Trust it again.
-3. **Check the version.** Optimax 0.3.0 shipped a root `plugin.json` that made Codex ignore the hook. 0.3.1 and later removed it. Make sure you run 0.3.1 or later, ideally 0.7.0. See [version mismatch](#version-mismatch).
+3. **Check the version.** Optimax 0.3.0 shipped a root `plugin.json` that made Codex ignore the hook. 0.3.1 and later removed it. Make sure you run 0.3.1 or later, ideally 0.7.1. See [version mismatch](#version-mismatch).
 4. **Check `python3`.** The hook runs `python3`. If your system has none on its path, the hook cannot run.
 5. **Check the sandbox.** In a read-only sandbox the ledger write fails and the session stays off.
 6. **Start a new session** after changing any of these.
@@ -132,7 +132,7 @@ Here `$S` is the path to the stack tool, as set in [context stack](context-stack
 
 | Check | Meaning | Fix |
 | --- | --- | --- |
-| `retired-wiring` (fail) | RTK or Context Mode is still wired | Run [the retire steps](upgrading-from-0-6.md). It is a warning only when Silver Bullet owns the wiring or the registration is project-scoped |
+| `retired-wiring` (fail) | RTK or Context Mode is still wired | Run [the retire steps](upgrading-from-0-6.md). It is a warning only when the registration is project-scoped |
 | `leanctx-no-shell` (fail) | A LeanCTX shell tool is exposed | Run `wire --tools all --yes --opt-in repair_tool_config`, or `repair` |
 | `leanctx-rules-injection` (fail) | LeanCTX rules injection is still on | Run `wire --tools all --yes --opt-in repair_tool_config` |
 | `instruction-leanctx-block` (warn) | LeanCTX's marked rules block is still in `CLAUDE.md` or `AGENTS.md` | Same `repair_tool_config` wiring removes it |
@@ -142,7 +142,6 @@ Here `$S` is the path to the stack tool, as set in [context stack](context-stack
 
 Other things to know:
 
-- A failed `wire` or `retire` that says Silver Bullet owns the wiring is expected. See [Silver Bullet](silver-bullet.md).
 - Naming `rtk` or `context_mode` to any stack command other than `retire` and `status` exits with status 2 and points to `retire`.
 - Without a terminal and without `--yes`, a changing command prints the plan and exits 2. Add `--yes` and an explicit `--tools` list.
 - Verify cannot see whether Codex trusts your hooks. After any change to `~/.codex/hooks.json`, trust the changes in `/hooks`.

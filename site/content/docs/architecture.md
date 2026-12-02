@@ -40,7 +40,7 @@ Everything below is in the [repository](https://github.com/alo-exp/optimax). The
 | Ledger | `PROJECTROOT/model-perf/<user>-model-perf.csv` | The only score store. See [ledger and controller](ledger-and-controller.md). |
 | Manifests | `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json` | Plugin metadata for each host. |
 
-The context-stack installer is split by concern: `stack.py` (commands and verification), `stack_runtime.py` (the shared manifest), `stack_toml.py` (a structural, text-preserving editor for the Codex `config.toml`), `stack_hosts.py` (Claude and Codex host planners and the atomic applier), `stack_probe.py` (MCP handshakes, health, identity, versions and duplicate detection) and `stack_install.py` (consent store, install plans, services and project files).
+The context-stack installer is split by concern: `stack.py` (commands and verification), `stack_runtime.py` (the manifest), `stack_toml.py` (a structural, text-preserving editor for the Codex `config.toml`), `stack_hosts.py` (Claude and Codex host planners and the atomic applier), `stack_probe.py` (MCP handshakes, health, identity, versions and duplicate detection) and `stack_install.py` (consent store, install plans, services and project files).
 
 ## Data flow
 
