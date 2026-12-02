@@ -6,7 +6,7 @@ Optimax stays thin and leaves your Orchestrator model in charge. Underneath it, 
 
 - Website: [optimax.alolabs.dev](https://optimax.alolabs.dev/)
 - [Docs](https://optimax.alolabs.dev/docs/): architecture, routing policy, the ledger and controller, and contributing, for contributors and technical readers
-- [Help](https://optimax.alolabs.dev/help/): [install](https://optimax.alolabs.dev/help/install/), [quick start](https://optimax.alolabs.dev/help/quick-start/) and [troubleshooting](https://optimax.alolabs.dev/help/troubleshooting/), for people using Optimax
+- [Help](https://optimax.alolabs.dev/help/): [install](https://optimax.alolabs.dev/help/install/), [quick start](https://optimax.alolabs.dev/help/quick-start/), [troubleshooting](https://optimax.alolabs.dev/help/troubleshooting/) and [what Optimax cannot do](https://optimax.alolabs.dev/help/limits/), for people using Optimax
 - Research: [Why three tools: the evidence behind the context stack](https://optimax.alolabs.dev/docs/research/three-tool-stack/)
 - Source and releases: [alo-exp/optimax](https://github.com/alo-exp/optimax), [releases](https://github.com/alo-exp/optimax/releases)
 - [Changelog](CHANGELOG.md) and [install guide](INSTALL.md)
@@ -157,7 +157,7 @@ Standing defaults live outside the ledger. A project default is at `PROJECTROOT/
 
 ## Limits and verification
 
-Optimax provides instructions and a deterministic controller. It cannot guarantee model availability, force a host to follow instructions, verify hidden native workers, or change the user's orchestrator. Native orchestration is only partially optimizable when worker model, effort, or attribution is opaque. Independent review remains the Orchestrator's responsibility. See the [skill](skills/optimax/SKILL.md) and its references for policy, safety, and recovery.
+Optimax provides instructions and a deterministic controller. It cannot guarantee model availability, force a host to follow instructions, verify hidden native workers, or change the user's orchestrator. Native orchestration is only partially optimizable when worker model, effort, or attribution is opaque. Independent review remains the Orchestrator's responsibility. See the [skill](skills/optimax/SKILL.md) and its references for policy, safety, and recovery. The Help page [What Optimax cannot do](https://optimax.alolabs.dev/help/limits/) explains each limit for people using Optimax, with what it means and what to do about it.
 
 Verification is dated and narrow. On 15 November 2026, installed Codex v0.2.0 passed discovery, session controls and one bounded native Advisor/Executor TDD fixture on CLI `0.167.0-alpha.4.1`, and Claude Code `2.1.283` passed isolated exact-archive discovery, controls/resume and a separate direct Agent TDD fixture. Claude used session-only plugin loading, which does not qualify a persistent main-profile marketplace installation. The released v0.4.0 package was later live-tested in Codex CLI 0.172.0, as [INSTALL.md](INSTALL.md) records. Full Ultra/Ultracode, parallel Executor scheduling, authenticated helper effort, adaptive learning, native Windows and complete ladder execution remain outside the live coverage. See the [verification report](docs/VERIFICATION.md), the [Claude acceptance record](docs/CLAUDE-ACCEPTANCE.md) and the [Codex acceptance record](docs/CODEX-ACCEPTANCE.md) for exact evidence and limits.
 

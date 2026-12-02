@@ -167,7 +167,7 @@ Optimax reports a blocker instead of working around it. Common ones:
 - **An instruction file conflicts.** The audit found something in `AGENTS.md` or `CLAUDE.md` that restricts models, delegation or score storage. Only the affected work is blocked. Review that instruction.
 - **Capacity or quota.** The work is queued or replanned. It does not move to the Orchestrator on its own. If you want the Orchestrator to do the work itself, you must say so explicitly.
 
-Read the stated blocker first. It names what to grant or change.
+Read the stated blocker first. It names what to grant or change. Some blockers come from limits that Optimax cannot get past, such as a model your host or plan does not offer. See [what Optimax cannot do](limits.md).
 
 ## Version mismatch
 

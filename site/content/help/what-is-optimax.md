@@ -28,7 +28,7 @@ The model you start your session with stays the **Orchestrator**. It plans, dele
 
 - It does not enable itself. Installation, loading the skill, a committed team setting or a teammate's choice never turn it on for you. Only an explicit `on`, or a standing default you set yourself, does.
 - It does not change your Orchestrator model, effort or native host settings. When you turn it on it can recommend a model, and you decide.
-- It cannot force a host to follow its instructions, guarantee that a model or effort is available to your account, or verify what hidden native workers did.
+- It cannot force a host to follow its instructions, guarantee that a model or effort is available to your account, or verify what hidden native workers did. [What Optimax cannot do](limits.md) explains each of these limits and what to do about it.
 - It does not install software, change your global instructions or publish anything without your authorization.
 
 Turning it off does not uninstall the plugin or change native mode settings.
