@@ -172,21 +172,38 @@ for (const target of TARGETS) {
       assert.ok(tags(index).filter((t) => t.attrs.href?.startsWith('#')).length >= 5, 'expected in-page navigation');
     });
 
-    test('the layer diagrams show the agent host above the Orchestrator', () => {
+    test('the layer diagrams show the agent host as the base layer', () => {
       const hosts = elementsText(index, 'data-layer', 'agent-host');
       assert.ok(hosts.length >= 2, 'expected the agent host in the hero stack and in the side view');
       for (const text of hosts) {
         assert.match(text, /Claude Code/, `agent host layer does not name Claude Code: "${text}"`);
         assert.match(text, /Codex/, `agent host layer does not name Codex: "${text}"`);
       }
-      // Top to bottom, wherever the page lists all four layers.
       for (const layer of ['orchestrator', 'kernel', 'resources']) {
         assert.ok(elementsText(index, 'data-layer', layer).length >= 1, `no element marked data-layer="${layer}"`);
       }
+      // Top to bottom, wherever the page lists all four layers: the agent host is the last one.
+      const layers = ['orchestrator', 'kernel', 'resources', 'agent-host'];
       const side = index.slice(index.indexOf('id="side"'));
-      const order = ['agent-host', 'orchestrator', 'kernel', 'resources'].map((layer) => side.indexOf(`data-layer="${layer}"`));
+      const order = layers.map((layer) => side.lastIndexOf(`data-layer="${layer}"`));
       assert.ok(order.every((at) => at > -1), `side view is missing a layer: ${order}`);
-      assert.deepEqual([...order].sort((a, b) => a - b), order, 'side view layers are out of order');
+      assert.deepEqual([...order].sort((a, b) => a - b), order, 'side view layers are out of order: the agent host belongs at the bottom');
+
+      const gauge = index.match(/<nav class="gauge"[\s\S]*?<\/nav>/)?.[0] ?? '';
+      const links = [...gauge.matchAll(/<a href="#([^"]+)"[^>]*>([^<]+)<\/a>/g)].map((m) => ({ id: m[1], text: m[2].trim() }));
+      assert.deepEqual(links.map((link) => link.text), ['Application', 'Kernel', 'Resources', 'Agent host'], 'depth gauge order');
+      // Each gauge link points further down the page than the one before it.
+      const targets = links.map((link) => index.indexOf(`id="${link.id}"`));
+      assert.ok(targets.every((at) => at > -1), `a gauge link has no target: ${targets}`);
+      assert.deepEqual([...new Set(targets)].sort((a, b) => a - b), targets, 'gauge links are not in page order');
+
+      // The scene's description names the layers in the same order, the agent host at the base.
+      const label = tags(index).find((t) => t.attrs.id === 'scene')?.attrs['aria-label'] ?? '';
+      const named = [/Orchestrator/, /Optimax sheet/, /three resources/i, /agent host/i].map((re) => label.search(re));
+      assert.ok(named.every((at) => at > -1), `scene description is missing a layer: ${named}`);
+      assert.deepEqual([...named].sort((a, b) => a - b), named, 'scene description lists the layers out of order');
+      assert.match(label, /At the base, the agent host/, 'scene description does not put the agent host at the base');
+      assert.doesNotMatch(index, /On top, the agent host|agent host above|bottom layer: what the kernel manages/i, 'copy still describes the old layer order');
     });
 
     test('fonts are self-hosted Literata and Recursive, with their licences', async () => {

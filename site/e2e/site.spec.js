@@ -61,9 +61,9 @@ for (const target of targets) {
       expect(problems).toEqual([]);
     });
 
-    test('the hero stack shows four layers, agent host on top, without clipping', async ({ page }) => {
+    test('the hero stack shows four layers, agent host at the base, without clipping', async ({ page }) => {
       await page.emulateMedia({ reducedMotion: 'reduce' });
-      const layers = ['agent-host', 'orchestrator', 'kernel', 'resources'];
+      const layers = ['orchestrator', 'kernel', 'resources', 'agent-host'];
       for (const size of [{ width: 1440, height: 900 }, { width: 1280, height: 800 }, { width: 1024, height: 768 }, { width: 375, height: 812 }, { width: 360, height: 740 }]) {
         await page.setViewportSize(size);
         await page.goto(target.url, { waitUntil: 'networkidle' });
@@ -114,8 +114,35 @@ for (const target of targets) {
         // Stacked top to bottom on screen in layer order.
         const centres = boxes.map((box) => box.y + box.height / 2);
         expect([...centres].sort((a, b) => a - b), `layer order at ${size.width}px`).toEqual(centres);
+        // The agent host is the base: it reaches lower than the resource plates that sit on it,
+        // and it is the wider plate.
+        const [resources, base] = boxes.slice(-2);
+        expect(base.y + base.height, `agent host is not the lowest layer at ${size.width}px`).toBeGreaterThan(resources.y + resources.height);
+        expect(base.width, `agent host is not a wider base plate at ${size.width}px`).toBeGreaterThan(resources.width);
+        // Nothing still hangs the agent host above the Orchestrator.
+        await expect(page.locator('#scene .tether')).toHaveCount(0);
         expect(await overflow(page), `overflow at ${size.width}px`).toBe(0);
       }
+    });
+
+    test('the depth gauge runs Application, Kernel, Resources, Agent host and tracks the page', async ({ page }) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto(target.url, { waitUntil: 'networkidle' });
+      const links = page.locator('.gauge a');
+      await expect(links).toHaveText(['Application', 'Kernel', 'Resources', 'Agent host']);
+      const current = page.locator('.gauge a[aria-current="true"]');
+      await expect(current).toHaveText('Application');
+      // Top to bottom on screen in the same order.
+      const tops = await links.evaluateAll((all) => all.map((link) => link.getBoundingClientRect().top));
+      expect([...tops].sort((a, b) => a - b)).toEqual(tops);
+      for (const name of ['Kernel', 'Resources', 'Agent host']) {
+        const id = (await links.filter({ hasText: name }).getAttribute('href')).slice(1);
+        await page.evaluate((target) => { const el = document.getElementById(target); window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - window.innerHeight / 2 + 40); }, id);
+        await expect(current, `gauge after scrolling to #${id}`).toHaveText(name);
+      }
+      await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+      await expect(current).toHaveText('Agent host');
     });
 
     test('the section menu button opens and closes the navigation on narrow screens', async ({ page }) => {
