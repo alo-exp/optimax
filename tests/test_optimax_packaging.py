@@ -320,7 +320,8 @@ class OptimaxPackagingTests(unittest.TestCase):
             self.assertRegex((ROOT / 'CHANGELOG.md').read_text(encoding='utf-8'), r'\A# Changelog\n\n## 0\.7\.1')
 
     def test_release_archive_ships_read_only_session_start_hook(self):
-        expected_command = 'python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/activation.py" hook'
+        # -B keeps the hook from writing __pycache__ into the installed plugin cache.
+        expected_command = 'python3 -I -B "${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/activation.py" hook'
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
             build = subprocess.run([sys.executable, str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
