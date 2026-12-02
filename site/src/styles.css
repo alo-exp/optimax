@@ -40,7 +40,8 @@
   /* hero stack materials */
   --slab-top: linear-gradient(135deg, rgba(255, 255, 255, .98), rgba(219, 232, 245, .9));
   --slab-under: rgba(126, 158, 194, .58);
-  --host-top: linear-gradient(135deg, rgba(255, 255, 255, .72), rgba(196, 218, 240, .4));
+  --host-top: linear-gradient(135deg, rgba(238, 245, 252, .97), rgba(198, 215, 234, .94));
+  --host-seat: rgba(20, 52, 92, .2);
   --host-rule: rgba(20, 52, 92, .42);
   --slab-edge: rgba(255, 255, 255, 1);
   --slab-line: rgba(20, 52, 92, .3);
@@ -96,7 +97,8 @@
     --amb-r3: rgba(241, 201, 124, .055);
     --slab-top: linear-gradient(135deg, rgba(42, 56, 80, .93), rgba(20, 29, 46, .9));
     --slab-under: rgba(3, 6, 12, .72);
-    --host-top: linear-gradient(135deg, rgba(120, 150, 196, .2), rgba(60, 84, 124, .1));
+    --host-top: linear-gradient(135deg, rgba(31, 43, 64, .96), rgba(13, 20, 33, .95));
+    --host-seat: rgba(0, 0, 0, .5);
     --host-rule: rgba(200, 225, 255, .34);
     --slab-edge: rgba(200, 225, 255, .42);
     --slab-line: rgba(200, 225, 255, .2);
@@ -142,7 +144,8 @@
   --amb-r3: rgba(241, 201, 124, .055);
   --slab-top: linear-gradient(135deg, rgba(42, 56, 80, .93), rgba(20, 29, 46, .9));
   --slab-under: rgba(3, 6, 12, .72);
-  --host-top: linear-gradient(135deg, rgba(120, 150, 196, .2), rgba(60, 84, 124, .1));
+  --host-top: linear-gradient(135deg, rgba(31, 43, 64, .96), rgba(13, 20, 33, .95));
+  --host-seat: rgba(0, 0, 0, .5);
   --host-rule: rgba(200, 225, 255, .34);
   --slab-edge: rgba(200, 225, 255, .42);
   --slab-line: rgba(200, 225, 255, .2);
@@ -263,36 +266,35 @@ h1, h2, h3 { text-wrap: balance; font-variant-numeric: lining-nums; }
 .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 34px; }
 .fine { margin-top: 22px; font-size: .875rem; line-height: 1.55; color: var(--ink-3); }
 
-/* z stops for the four planes; beams and tethers are measured from them */
-.scene { --z-host: 19.5em; --z-app: 10.5em; --z-kernel: -4.5em; --z-res: -19.5em; position: relative; height: 50em; font-size: clamp(8.6px, .6vw + 5.4px, 14.4px); perspective: 2600px; perspective-origin: 50% 42%; margin-right: -3em; }
+/* z stops for the four planes; beams are measured from them. The agent host is the base:
+   a wider plate just under the resources, with a front apron that carries its name. */
+.scene { --z-app: 18em; --z-kernel: 2em; --z-res: -14em; --z-host: calc(var(--z-res) - 2.8em); --host-m: 2em; --host-a: 3.6em; position: relative; height: 50em; font-size: clamp(8.6px, .6vw + 5.4px, 14.4px); perspective: 2600px; perspective-origin: 50% 42%; margin-right: -3em; }
 .tilt, .drift, .iso, .spread, .open { position: absolute; inset: 0; transform-style: preserve-3d; }
 .iso { transform: rotateX(66deg) rotateZ(-38deg); }
 .plane, .rig { position: absolute; left: 50%; top: 50%; width: 24em; height: 24em; margin: -12em 0 0 -12em; }
 .rig { transform-style: preserve-3d; }
-.p-host { transform: translateZ(var(--z-host)); }
+.p-host { width: calc(24em + 2 * var(--host-m)); height: calc(24em + var(--host-m) + var(--host-a)); margin: calc(-12em - var(--host-m)) 0 0 calc(-12em - var(--host-m)); transform: translateZ(var(--z-host)); }
+.p-host.under { transform: translateZ(calc(var(--z-host) - 1.1em)); }
 .p-app { transform: translateZ(var(--z-app)); }
 .p-app.under { transform: translateZ(calc(var(--z-app) - .9em)); }
 .p-kernel { transform: translateZ(var(--z-kernel)); }
 .p-res { transform: translateZ(var(--z-res)); }
 .p-res.under { transform: translateZ(calc(var(--z-res) - .8em)); }
-.p-floor { transform: translateZ(calc(var(--z-res) - 4em)); background: radial-gradient(closest-side, var(--stack-shadow), transparent); width: 36em; height: 36em; margin: -18em 0 0 -18em; }
+.p-floor { transform: translateZ(calc(var(--z-host) - 3.5em)); background: radial-gradient(closest-side, var(--stack-shadow), transparent); width: 38em; height: 38em; margin: -19em 0 0 -19em; }
 
 .slab { position: absolute; inset: 0; border-radius: 1em; background: var(--slab-top); border: 1px solid var(--slab-edge); box-shadow: 0 0 0 1px var(--slab-line); }
 .under .slab, .under .strip { background: var(--slab-under); border-color: var(--slab-line); box-shadow: none; }
-/* the agent host: a glass frame around the session, lighter than the slab it carries */
-.hostplate { position: absolute; inset: 0; border-radius: 1em; background: var(--host-top); border: 1px solid var(--slab-edge); box-shadow: 0 0 0 1px var(--slab-line); }
-.hostplate::before { content: ""; position: absolute; inset: .8em; border-radius: .5em; border: 1px dashed var(--host-rule); }
-.slab .label, .hostplate .label { position: absolute; left: 1.6em; bottom: 1.5em; }
-.hostplate .label { left: 2em; bottom: 3.7em; right: 2em; } /* sits clear of the Orchestrator port seen through the glass */
+/* the agent host: the base plate the whole stack stands on, heavier than the slabs above it */
+.hostplate { position: absolute; inset: 0; border-radius: 1.3em; background: var(--host-top); border: 1px solid var(--slab-edge); box-shadow: 0 0 0 1px var(--slab-line); }
+.under .hostplate { background: var(--slab-under); border-color: var(--slab-line); box-shadow: none; }
+/* where the resource plates stand on it */
+.hostplate .seat { position: absolute; left: var(--host-m); top: var(--host-m); width: 24em; height: 24em; border-radius: 1em; background: var(--host-seat); box-shadow: 0 0 1.6em .5em var(--host-seat); }
+.slab .label { position: absolute; left: 1.6em; bottom: 1.5em; }
+.hostplate .label { position: absolute; left: 2em; right: 2em; bottom: 1.15em; } /* on the front apron, clear of the plates above */
 .hostplate .label b { display: block; font-family: var(--serif); font-style: italic; font-weight: 500; font-size: 2em; line-height: 1.12; letter-spacing: -.015em; color: var(--ink); white-space: nowrap; }
 .hostplate .label b i { font-style: normal; font-weight: 400; color: var(--ink-3); margin-inline: .12em; }
 /* two rows only, as on the other planes: foreshortening leaves no room for a third */
 .hostplate .label span { display: block; margin-top: .5em; font-size: 1em; font-weight: 500; line-height: 1.35; color: var(--ink-2); white-space: nowrap; }
-/* the host carries the session: hairline posts down to the Orchestrator at three corners,
-   the near corner left open so the labels stay clear */
-.tether { position: absolute; width: .14em; margin-left: -.07em; height: calc(var(--z-host) - var(--z-app)); background: linear-gradient(180deg, var(--host-rule), transparent 92%); transform-origin: 50% 0; transform: translateZ(var(--z-host)) rotateX(-90deg); pointer-events: none; }
-.tether.x { transform: translateZ(var(--z-host)) rotateX(-90deg) rotateY(90deg); }
-.tether.c1 { left: 4%; top: 4%; } .tether.c2 { left: 96%; top: 4%; } .tether.c4 { left: 96%; top: 96%; }
 .slab .label b { display: block; font-family: var(--serif); font-style: italic; font-weight: 500; font-size: 2em; line-height: 1.12; letter-spacing: -.015em; color: var(--ink); }
 .slab .label span { display: block; margin-top: .4em; font-size: 1em; font-weight: 500; color: var(--ink-2); }
 .port { position: absolute; left: 86%; width: 1.7em; height: 1.7em; margin: -.85em 0 0 -.85em; border-radius: 50%; background: radial-gradient(closest-side, var(--beam), transparent); border: 1px solid var(--slab-line); }
@@ -323,19 +325,18 @@ h1, h2, h3 { text-wrap: balance; font-variant-numeric: lining-nums; }
   .drift { animation: drift 18s var(--ease-in-out) infinite alternate; }
   .open { animation: open 1.7s var(--ease-out) backwards; }
   .open .plane { animation: fade 900ms ease-out backwards; }
-  .open .p-res, .open .p-floor { animation-delay: 120ms; }
+  .open .p-res { animation-delay: 120ms; }
   .open .p-kernel { animation-delay: 260ms; }
   .open .p-app { animation-delay: 420ms; }
-  .open .p-host { animation-delay: 580ms; }
-  .open .beam, .open .tether { animation: fade 1100ms ease-out 1100ms backwards; }
+  .open .beam { animation: fade 1100ms ease-out 1100ms backwards; }
   @keyframes drift { from { transform: rotateZ(-1.6deg) translate3d(0, -.5em, 0); } to { transform: rotateZ(1.6deg) translate3d(0, .5em, 0); } }
   @keyframes open { from { transform: scale3d(1, 1, .12); } to { transform: scale3d(1, 1, 1); } }
   @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
 }
 
 @media (max-width: 940px) {
-  .hero { grid-template-columns: 1fr; gap: 8px; min-height: 0; padding-block: 40px 24px; }
-  .scene { font-size: clamp(8.6px, 2.5vw, 15px); margin-right: 0; height: 51em; }
+  .hero { grid-template-columns: 1fr; gap: 8px; min-height: 0; padding-block: 40px 44px; }
+  .scene { --z-host: calc(var(--z-res) - 3em); --host-m: 1em; --host-a: 3.6em; font-size: clamp(8.6px, 2.5vw, 15px); margin-right: 0; height: 51em; }
   .strip small { display: none; }
   .slab .label span, .hostplate .label span { font-size: 1.15em; }
   .sheet .name small { font-size: .5em; }
@@ -368,11 +369,12 @@ h3 { font-family: var(--sans); font-size: 1.03rem; font-weight: 650; line-height
 .side .row-label { font-family: var(--serif); font-style: italic; font-weight: 450; font-size: 1.2rem; line-height: 1.2; letter-spacing: -.01em; }
 .side .row-label small { display: block; font-family: var(--sans); font-style: normal; font-weight: 400; font-size: .8rem; letter-spacing: 0; color: var(--ink-3); margin-top: 2px; }
 /* the host row is an outline, not a plate: it surrounds the session and holds nothing of its own */
-.side .slab-host { grid-column: 2 / -1; padding: 18px 28px 20px; border-radius: 14px; border: 1px dashed var(--line-strong); }
+/* the base: a full-width plinth directly under the resources */
+.side .slab-host { grid-column: 2 / -1; margin-top: 14px; padding: 20px 28px 22px; border-radius: 14px; background: var(--plate); box-shadow: var(--plate-shadow); border-bottom: 3px solid var(--line-strong); }
+.side .row-label.base { margin-top: 14px; }
 .side .slab-host strong { display: block; font-family: var(--serif); font-weight: 500; font-size: 1.28rem; line-height: 1.25; letter-spacing: -.016em; }
 .side .slab-host strong i { font-style: normal; font-weight: 400; color: var(--ink-3); margin-inline: .1em; }
 .side .slab-host span { color: var(--ink-2); }
-.side .pipe.one { grid-column: 2 / -1; height: 30px; background: var(--line-strong); }
 .side .slab-app { grid-column: 2 / -1; padding: 26px 28px; border-radius: 14px; background: var(--plate); box-shadow: var(--plate-shadow); }
 .side .slab-app strong { display: block; font-family: var(--serif); font-weight: 500; font-size: 1.5rem; line-height: 1.2; letter-spacing: -.018em; }
 .side .slab-app span { color: var(--ink-2); }
@@ -391,10 +393,10 @@ h3 { font-family: var(--sans); font-size: 1.03rem; font-weight: 650; line-height
   .side .row-label { grid-column: 1 / -1; margin-bottom: 8px; }
   .side .row-label.mid { margin-top: 0; }
   .side .gap { display: none; }
-  .side .slab-host, .side .slab-app, .side .band, .side .pipe.one { grid-column: 1 / -1; }
-  .side .slab-host { padding: 14px 16px 16px; }
+  .side .slab-host, .side .slab-app, .side .band { grid-column: 1 / -1; }
+  .side .slab-host { margin-top: 0; padding: 16px 16px 18px; }
+  .side .row-label.base { margin-top: 22px; }
   .side .slab-app { padding: 20px 16px; }
-  .side .pipe.one { height: 22px; }
   .side .band { column-gap: 8px; }
   .side .band span { padding-inline: 8px; font-size: .84rem; }
   .side .res { padding: 14px 10px 16px; }

@@ -70,7 +70,7 @@
 
   // Depth: the stack opens as you leave it, the ambient light changes per layer,
   // and the gauge tracks how far down you are. Transform and opacity only.
-  // The gauge counts four layers (agent host, application, kernel, resources);
+  // The gauge counts four layers (application, kernel, resources, agent host);
   // the ambient light has three fields, so it runs on the three page strata.
   const hero = document.getElementById('top');
   const spread = document.getElementById('spread');
@@ -79,8 +79,8 @@
   const gaugeLinks = [...document.querySelectorAll('.gauge a')];
   const amb = [...document.querySelectorAll('.ambient i')];
   const byId = (ids) => ids.map((id) => document.getElementById(id));
-  const gaugeStops = byId(['top', 'side', 'layer-kernel', 'layer-resources', 'layer-surface']);
-  const lightStops = byId(['top', 'layer-kernel', 'layer-resources', 'layer-surface']);
+  const gaugeStops = [...byId(['top', 'layer-kernel', 'layer-resources', 'layer-host']), document.querySelector('.site-footer')];
+  const lightStops = byId(['top', 'layer-kernel', 'layer-resources', 'layer-host']);
   const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
   let ticking = false;
   let activeLayer = -1;
