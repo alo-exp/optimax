@@ -95,7 +95,7 @@
           <div class="layer s3" data-layer="resources" aria-hidden="true">
             <div class="layer-tag">Resources</div>
             <div class="cell"><b>Models and effort</b><span>Executor and Advisor ladders</span></div>
-            <div class="cell"><b>Context window</b><span>RTK, Context Mode, LeanCTX</span></div>
+            <div class="cell"><b>Context window</b><span>LeanCTX</span></div>
             <div class="cell"><b>Across sessions</b><span>Graphify, agentmemory</span></div>
           </div>
           <div class="conn c3" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
@@ -129,7 +129,7 @@
         <div class="row" data-layer="resources">
           <span class="n">03</span><span class="k">Resources</span>
           <h3>Models, context, memory</h3>
-          <p>Models and effort through the Executor and Advisor ladders. The context window through RTK, Context Mode and LeanCTX. Memory across sessions through Graphify and agentmemory.</p>
+          <p>Models and effort through the Executor and Advisor ladders. The context window through LeanCTX. Memory across sessions through Graphify and agentmemory.</p>
         </div>
         <div class="row" data-layer="agent-host">
           <span class="n">04</span><span class="k">Agent host</span>
@@ -158,8 +158,8 @@
           <div class="viz" aria-hidden="true"><div class="viz-ctx"><i></i><i></i><i></i><i></i><b></b></div></div>
           <p class="label">Context</p>
           <h3>What enters the context window, and how compressed?</h3>
-          <p>Shell output, file reads, searches and web pages each have exactly one tool responsible for shrinking them. Nothing is compressed twice.</p>
-          <div class="runby"><div>Run by <b>RTK, Context Mode and LeanCTX</b></div></div>
+          <p>File reads, AST views, searches, web pages and sandboxed runs go through one tool, and a sandboxed run returns only its stdout. Commands run in the plain host shell with no compressor.</p>
+          <div class="runby"><div>Run by <b>LeanCTX</b></div></div>
         </article>
         <article class="card">
           <div class="viz" aria-hidden="true"><div class="viz-mem"><i></i><i></i><i></i></div></div>
@@ -244,8 +244,8 @@
   <section id="stack" aria-labelledby="h-stack">
     <div class="wrap">
       <div class="sec-head">
-        <h2 id="h-stack">Five tools, one owner per job</h2>
-        <p class="lead">The context and memory managers are the Silver Bullet five-tool stack. The bundled Context Stack skill installs, wires, verifies and repairs it on both hosts.</p>
+        <h2 id="h-stack">Three tools, one owner per job</h2>
+        <p class="lead">The context and memory managers are a three-tool context stack: Graphify, agentmemory and LeanCTX, all OSI open source. The bundled Context Stack skill installs, wires, verifies and repairs it on both hosts.</p>
       </div>
       <div class="split">
         <div class="a">
@@ -253,19 +253,20 @@
             <caption>Which tool owns which job</caption>
             <thead><tr><th scope="col">Owner</th><th scope="col">Job</th><th scope="col">Manager</th></tr></thead>
             <tbody>
-              <tr><td>Graphify</td><td>Graph and structure, orient first</td><td><span class="tag">Memory</span></td></tr>
+              <tr><td>Graphify</td><td>Graph and repo structure, orient first</td><td><span class="tag">Memory</span></td></tr>
               <tr><td>agentmemory</td><td>Memory across sessions</td><td><span class="tag">Memory</span></td></tr>
-              <tr><td>RTK</td><td>Shell output</td><td><span class="tag tag--ctx">Context</span></td></tr>
-              <tr><td>Context Mode</td><td>Sandbox, grep, slice, web fetch</td><td><span class="tag tag--ctx">Context</span></td></tr>
-              <tr><td>LeanCTX</td><td>Read, AST, path jail, injection guard</td><td><span class="tag tag--ctx">Context</span></td></tr>
+              <tr><td>LeanCTX</td><td>Reads and AST views, sandboxed execution where only stdout enters context, search and web fetch</td><td><span class="tag tag--ctx">Context</span></td></tr>
             </tbody>
           </table>
           <p class="cmds"><span>Claude Code<code>/optimax:context-stack</code></span><span>Codex<code>$context-stack</code></span></p>
+          <p class="note">Commands run in the plain host shell with no compressor.</p>
+          <p class="note" data-stack-note="retired">RTK and Context Mode were retired in 0.7.0. Independent studies show shell-output compression saves nothing on the bill (pooled +2.7% cost across 8 studies), and Context Mode is source-available (ELv2), not OSI open source.</p>
         </div>
         <div class="b facts">
           <div><h3>Nothing changes without a yes</h3><p><code>stack.py plan</code> shows every file diff and command before anything runs. Consent is recorded per user and never read from a repository.</p></div>
           <div><h3>Verification that can fail</h3><p><code>stack.py verify</code> exits nonzero on any failed check, so it works in scripts as well as by eye.</p></div>
-          <div><h3>Shared with Silver Bullet</h3><p>Both read and write the vendor-neutral <code>five-tool-stack/v1</code> manifest. When Silver Bullet is installed it owns the wiring, and Optimax only verifies.</p></div>
+          <div><h3>Shared with Silver Bullet</h3><p>Both read and write one vendor-neutral stack manifest, which still lists the two retired tools so both products keep working. When Silver Bullet is installed it owns the wiring, and Optimax only verifies.</p></div>
+          <div data-stack-note="migrate"><h3>Upgrading from 0.6.x</h3><p>Run <code>stack.py retire --tools rtk,context_mode</code>, then <code>wire</code> and <code>verify</code>. The full steps are in <a class="link" href="https://github.com/alo-exp/optimax/blob/main/INSTALL.md#context-and-memory-the-three-tool-stack">INSTALL.md</a>.</p></div>
         </div>
       </div>
     </div>
