@@ -34,7 +34,7 @@ Everything below is in the [repository](https://github.com/alo-exp/optimax). The
 | Session policy | `skills/optimax/scripts/session_policy.py` | Pure helpers: Orchestrator recommendation, Advisor consultation gate, execution contract. |
 | Work breakdown | `skills/optimax/scripts/work_breakdown.py` | Pure readiness and execution-checkpoint validator for a snapshot the host supplies. |
 | Native dispatch | `skills/optimax/scripts/native_dispatch.py` | Builds schema-checked launch arguments from a reservation. It invokes no tool. |
-| Dispatch guard | `skills/optimax/scripts/dispatch_guard.py` | Read-only `PreToolUse` guard, added in 0.7.5. In an enabled session it denies a helper dispatch whose brief has no run marker from `prepare`. Stateless, fails open, writes nothing. |
+| Dispatch guard | `skills/optimax/scripts/dispatch_guard.py` | Read-only `PreToolUse` guard, added in 0.7.5. In an enabled session it denies a helper dispatch that has no run marker from `prepare`: a brief line on Claude Code, a task name on Codex. Takes no lock, fails open, writes nothing. |
 | Review Ladder skill | `skills/review-ladder/` | Instructions for a fixed review and repair sweep. See [Review Ladder](review-ladder.md). |
 | Context Stack skill | `skills/context-stack/` | Instructions plus the `stack.py` installer and verifier. See [context stack](context-stack.md). |
 | Hooks | `hooks/hooks.json` | Two read-only hooks: a `SessionStart` hook that runs `activation.py hook`, and a `PreToolUse` hook that runs `dispatch_guard.py` before a helper dispatch. |
@@ -62,7 +62,7 @@ A session moves through these steps. Steps 3 to 7 repeat for every bounded assig
 Details that matter when you change any step:
 
 - **Activation is consent.** A session is enabled only by an explicit `on` or by a standing default the user set with `on --scope`. The `SessionStart` hook only injects context, and the dispatch guard only denies helper dispatches. Neither can enable a session. See [ledger and controller](ledger-and-controller.md#activation-defaults-and-precedence).
-- **The brief carries the marker.** `prepare` returns `brief_marker`, the `optimax-run:` line that the brief must carry. The dispatch guard looks for that line on Claude Code (`Agent`, `Task`) and Codex (`spawn_agent`). The marker is not stored in the ledger.
+- **The marker travels with the helper.** `prepare` returns `brief_marker`, the `optimax-run:` line that a Claude Code brief must carry, and `task_name_marker`, the task name a Codex helper must carry. The dispatch guard reads the brief on Claude Code (`Agent`, `Task`). Codex encrypts the brief for hooks, so on Codex (`spawn_agent`) the guard reads the task name. The marker is not stored in the ledger.
 - **A reservation is not a dispatch.** `prepare` appends a `launch` row that reserves a run ID and epoch. The controller does not record that a helper actually ran. The host's returned assignment ID and any effective-settings receipt are separate evidence, and a missing receipt means the run is excluded from learning.
 - **The controller cannot score.** The Orchestrator owns every score. `assess` requires an explicit boolean `verified`, which attests that the Orchestrator reviewed the output and the receipt. The controller validates attribution and cannot authenticate a user or observe a provider runtime.
 - **Transitions are prospective.** A promotion or demotion applies to later `prepare` calls. Runs already in flight keep their original epoch.
@@ -75,7 +75,7 @@ Optimax mixes two kinds of mechanism, and contributors should keep them apart.
 
 **Requested by instructions.** Consulting the Advisor before a plan, delegating substantive execution to an Executor, independently reviewing output, showing a visible checkpoint before substantive phases, and reporting honestly. These live in the skill text. The pure helpers such as `work_breakdown.py` validate a snapshot only when the host invokes them.
 
-The package ships two hooks, and both are read-only. The `SessionStart` hook only injects context. The `PreToolUse` dispatch guard is the one enforcement point: where the host has trusted it, the guard denies a helper dispatch in an enabled session unless the brief carries a run marker from `prepare` or an explicit unscored category. It intercepts no other tool, and there is no claim that every tool call is intercepted. If the model ignores the hook's context, the session stays off.
+The package ships two hooks, and both are read-only. The `SessionStart` hook only injects context. The `PreToolUse` dispatch guard is the one enforcement point: where the host has trusted it, the guard denies a helper dispatch in an enabled session unless the helper carries a run marker from `prepare` or an explicit unscored escape. It intercepts no other tool, including `SendMessage`, and there is no claim that every tool call is intercepted. If the model ignores the hook's context, the session stays off.
 
 ## Trust boundaries
 

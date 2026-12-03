@@ -22,7 +22,7 @@ While Optimax is on, substantive work such as implementation, tests, research, d
 
 ### Why was a helper dispatch denied?
 
-From 0.7.5, while Optimax is on and the host has trusted the dispatch guard, a helper dispatch is denied when its brief has no run marker from `prepare`. Run `prepare` for that helper first, then put the `brief_marker` line it returns into the brief. For a helper outside adaptive scoring, use an `optimax-run: unscored` line with a category instead. See [troubleshooting](troubleshooting.md#a-helper-dispatch-was-denied-by-optimax).
+From 0.7.5, while Optimax is on and the host has trusted the dispatch guard, a helper dispatch is denied when it has no run marker from `prepare`. Run `prepare` for that helper first. On Claude Code, put the `brief_marker` line it returns into the brief. On Codex, which encrypts the brief for hooks, name the task with the `task_name_marker` it returns. For a helper outside adaptive scoring, use an `optimax-run: unscored` line with a category instead, or on Codex a task name such as `ox_unscored_review`. See [troubleshooting](troubleshooting.md#a-helper-dispatch-was-denied-by-optimax).
 
 ### Why does it consult an Advisor before planning, even for a small task?
 

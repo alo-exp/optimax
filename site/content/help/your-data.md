@@ -58,7 +58,7 @@ On Windows, controllers lock a per-project file under `~/.optimax/locks/`. Leave
 
 The read-only startup hook never opens your ledger. It checks whether the `model-perf/` folder exists and reads your standing default and `team.json`. It writes nothing.
 
-The read-only dispatch guard (added in 0.7.5) runs before each helper dispatch. In a session that is on, it reads the session and run rows of your ledger, without a lock, to check the run marker in the brief. It writes nothing.
+The read-only dispatch guard (added in 0.7.5) runs before each helper dispatch. In a session that is on, it reads the session and run rows of your ledger, without a lock, to check the run marker in the brief (on Claude Code) or in the task name (on Codex). It writes nothing.
 
 ## What leaves your machine
 

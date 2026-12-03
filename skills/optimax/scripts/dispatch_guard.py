@@ -1,17 +1,30 @@
 """Optimax read-only PreToolUse dispatch guard (Claude Code and Codex).
 
 In a session that is `on` in the project's ledger, a helper dispatch (Claude `Agent`/`Task`, Codex
-`spawn_agent`) is denied unless the brief carries a line `optimax-run: <run_id>` naming a reservation
-from `performance.py prepare` for this session and its current generation that is not assessed yet, or
-the explicit escape `optimax-run: unscored (review|research|native|controller-error)`.
+`spawn_agent`) is denied unless it names a reservation from `performance.py prepare` for this session and
+its current generation that is not assessed yet, or carries an explicit non-implementation escape.
+
+Claude (`Agent`/`Task`): the brief carries a line `optimax-run: <run_id>`. The escape is
+`optimax-run: unscored (review|controller-error)`; `unscored (research)` and `unscored (native)` are
+allowed only when `subagent_type` is a read-only type (Explore, Plan, claude-code-guide, web-fetch), so an
+edit-capable helper cannot be labeled as research.
+
+Codex (`spawn_agent`): the host encrypts `tool_input.message`, so the brief is invisible; only `task_name`,
+`model` and `reasoning_effort` are readable. A readable `optimax-run:` marker anywhere in `tool_input` still
+wins, with the Claude rules. Otherwise Rule 1: a task name containing `ox_<12 lowercase hex>` (prepare's
+`task_name_marker`) must be the unique prefix of a pending run of this session and generation. Escape: a
+task name containing `ox_unscored_(review|research|controller_error)`. Rule 2, with no `ox_` token: allow
+when any pending Codex run of this session matches the spawn's model and normalized reasoning effort (or
+any pending Codex run, if either field is missing). A Claude-platform reservation never satisfies a Codex
+spawn, and a Rule 1 match is not denied for a model or effort mismatch.
 
 The guard is stateless, read-only and fails open: it takes no lock, writes nothing (not even
 `__pycache__`; run it with `-B`), runs no subprocess and never validates the ledger. It reads the ledger
-once, without following symlinks, and looks only at the session rows, the launch rows and the assessment
-rows it needs. Any doubt (unreadable or oversize file, parse error, unexpected exception, nested helper,
-unknown session) allows the dispatch. Limits: it cannot see whether one run id is reused by two spawns,
-and it does nothing on a host that has not trusted the hook. Opt out with OPTIMAX_GUARD=0 or
-OPTIMAX_AUTOACTIVATE=0. Standard library only.
+once, without following symlinks, and looks only at the session rows, this session's launch rows, the
+launch rows of marker run ids and the assessment run ids. Any doubt (unreadable or oversize file, parse
+error, unexpected exception, nested helper, unknown session) allows the dispatch. Limits: it cannot see
+whether one run id is reused by two spawns, and it does nothing on a host that has not trusted the hook.
+Opt out with OPTIMAX_GUARD=0 or OPTIMAX_AUTOACTIVATE=0. Standard library only.
 """
 import csv
 import io
@@ -29,6 +42,9 @@ _SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _RUN_ID = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _MARKER_LINE = re.compile(r"^[ \t>*+-]*optimax-run:[ \t]*(.*?)[ \t`]*$", re.MULTILINE)
 _UNSCORED = re.compile(r"unscored[ \t]*\((review|research|native|controller-error)\)")
+_READ_ONLY_TYPES = frozenset(("explore", "plan", "claude-code-guide", "web-fetch"))
+_TASK_TOKEN = re.compile(r"ox_([0-9a-f]{12})")
+_TASK_UNSCORED = re.compile(r"ox_unscored_(?:review|research|controller_error)")
 _OFF_VALUES = ("0", "false", "no", "off")
 _SUBAGENT_KEYS = ("agent_id", "subagent_id", "parent_session_id", "parent_thread_id", "agent_path")
 _TEXT_LIMIT = 2 * 1024 * 1024
@@ -61,6 +77,15 @@ def _read_stdin(limit=_STDIN_LIMIT, idle=1.0):
 
 def _is_dispatch(name):
     return isinstance(name, str) and (name in ("Agent", "Task") or name.endswith("spawn_agent"))
+
+
+def _is_codex(name):
+    return name.endswith("spawn_agent") and name not in ("Agent", "Task")
+
+
+def _normalize_effort(value):
+    text = re.sub(r"[^a-z0-9]", "", value.lower())
+    return {"extrahigh": "xhigh", "med": "medium"}.get(text, text)
 
 
 def _strings(value, out, budget):
@@ -117,7 +142,11 @@ def _read_ledger(path):
 
 
 def _scan(text, session, wanted):
-    """One pass over a ledger. Returns (session_data or None, launches, assessed)."""
+    """One pass over a ledger. Returns (session_data or None, launches, assessed).
+
+    `launches` maps run id to launch data, in ledger order, for every launch of this session plus the
+    launches of the `wanted` marker run ids; `assessed` holds every assessed run id.
+    """
     csv.field_size_limit(_LEDGER_LIMIT)
     reader = csv.reader(io.StringIO(text, newline=""))
     header = next(reader, None)
@@ -136,13 +165,12 @@ def _scan(text, session, wanted):
                 if isinstance(data, dict) and data.get("session") == session:
                     current = data
         elif event == "launch":
-            if row[ident] in wanted:
+            if row[ident] in wanted or session in row[data_at]:
                 data = json.loads(row[data_at])
                 if isinstance(data, dict):
                     launches[row[ident]] = data
         elif event == "assessment":
-            if row[ident] in wanted:
-                assessed.add(row[ident])
+            assessed.add(row[ident])
     return current, launches, assessed
 
 
@@ -202,6 +230,7 @@ def _decide(payload, env):
         except Exception:
             users = []
     tool_input = payload.get("tool_input")
+    codex = _is_codex(payload["tool_name"])
     markers = _markers(tool_input) if tool_input is not None else []
     wanted = {value for value in markers if _RUN_ID.fullmatch(value) and not value.startswith("unscored")}
     found = None
@@ -221,11 +250,18 @@ def _decide(payload, env):
     path, current, launches, assessed = found
     if current.get("enabled") is not True or not isinstance(current.get("generation"), str):
         raise _Allow
+    generation = current["generation"]
+    fields = tool_input if isinstance(tool_input, dict) else {}
+    subagent = fields.get("subagent_type")
+    read_only = isinstance(subagent, str) and subagent.strip().casefold() in _READ_ONLY_TYPES
     problem = None
     for value in markers:
-        if _UNSCORED.fullmatch(value):
-            raise _Allow
-        if value == "unscored" or value.startswith("unscored"):
+        match = _UNSCORED.fullmatch(value)
+        if match:
+            if codex or match.group(1) in ("review", "controller-error") or read_only:
+                raise _Allow
+            problem = problem or "edit"
+        elif value == "unscored" or value.startswith("unscored"):
             problem = problem or "bare"
         elif not _RUN_ID.fullmatch(value):
             problem = problem or "invalid"
@@ -235,29 +271,86 @@ def _decide(payload, env):
                 state = "unknown"
             elif launch.get("session") != session:
                 state = "other"
-            elif launch.get("session_generation") != current["generation"]:
+            elif launch.get("session_generation") != generation:
                 state = "stale"
             elif value in assessed:
                 state = "assessed"
             else:
                 raise _Allow
             problem = problem or (state, value)
-    return _deny_reason(root, _user_of(path), session, here, problem)
+    mine = [(run_id, data) for run_id, data in launches.items() if data.get("session") == session]
+    host = "codex" if codex else "claude"
+    if codex:
+        problem = _codex_decide(fields, mine, assessed, generation) or problem
+    return _deny_reason(root, _user_of(path), session, here, host, problem, mine)
 
 
-def _deny_reason(root, user, session, here, problem):
+def _codex_decide(fields, mine, assessed, generation):
+    """Apply the task-name rules of a Codex spawn: raise _Allow, or return a problem (or None) for the denial."""
+    pending = [data for run_id, data in mine
+               if data.get("session_generation") == generation and run_id not in assessed]
+    name = fields.get("task_name")
+    name = name if isinstance(name, str) else ""
+    if _TASK_UNSCORED.search(name):
+        raise _Allow
+    token = _TASK_TOKEN.search(name)
+    if token:
+        prefix = token.group(1)
+        matches = [run_id for run_id, _ in mine if run_id.startswith(prefix)]
+        if len(matches) > 1:
+            return ("ambiguous", prefix)
+        if not matches:
+            return ("unknown", prefix)
+        data = dict(mine)[matches[0]]
+        if data.get("session_generation") != generation:
+            return ("stale", prefix)
+        if matches[0] in assessed:
+            return ("assessed", prefix)
+        raise _Allow
+    pending = [data for data in pending if data.get("platform") == "codex"]
+    if not pending:
+        return None
+    model, effort = fields.get("model"), fields.get("reasoning_effort")
+    if not isinstance(model, str) or not isinstance(effort, str) or not model.strip() or not effort.strip():
+        raise _Allow
+    model, effort = model.strip().casefold(), _normalize_effort(effort)
+    for data in pending:
+        launched_model, launched_effort = data.get("model_id"), data.get("effort")
+        if (isinstance(launched_model, str) and isinstance(launched_effort, str)
+                and launched_model.strip().casefold() == model and _normalize_effort(launched_effort) == effort):
+            raise _Allow
+    return ("mismatch", None)
+
+
+def _example(host, mine):
+    """One-line request.json for the prepare command, from this session's latest launch on this host."""
+    latest = next((data for _, data in reversed(mine) if data.get("platform") == host), None)
+    request = {"platform": host, "role": "<executor|advisor>", "tier": "<low|medium|high|design>"}
+    if latest is not None and isinstance(latest.get("models"), dict) and isinstance(latest.get("available_steps"), list):
+        request.update(models=latest["models"], available_steps=latest["available_steps"])
+    else:
+        request.update(models={"<family>": "<model id>"}, available_steps="<ladder step indices available>")
+    return json.dumps(request, separators=(",", ":"))
+
+
+def _deny_reason(root, user, session, here, host, problem, mine):
     command = 'python3 -I -B "{}" --root "{}" --user {} --session {} prepare <request.json>'.format(
         os.path.join(here, "performance.py"), root, user, session)
-    lines = [
-        "Optimax is on for this session: run `{}` for this helper first, in an earlier step (not the same tool "
-        "batch), then put `optimax-run: <run_id>` from its output in the brief.".format(command),
-        "For a helper outside adaptive scoring add `optimax-run: unscored (review|research|native|controller-error)` "
-        "instead.",
-    ]
+    lines = ["Optimax dispatch guard: expected policy stop, not a crash. Do this, then retry:", command,
+             _example(host, mine)]
+    if host == "codex":
+        lines.append("Then name the task `ox_<first 12 of run_id>_<label>` (task_name_marker in the prepare output); "
+                     "Codex hides the brief from hooks.")
+    else:
+        lines.append("Then put `optimax-run: <run_id>` on its own line in the brief.")
     if problem == "bare":
-        lines.append("`optimax-run: unscored` needs a category: review, research, native or controller-error.")
+        lines.append("`optimax-run: unscored` needs a category: review, research or controller-error.")
     elif problem == "invalid":
         lines.append("The optimax-run marker is not a run id or `unscored (<category>)`.")
+    elif problem == "edit":
+        lines.append("This agent type can edit files: prepare it, or use a read-only agent type (Explore, Plan)")
+    elif problem and problem[0] == "mismatch":
+        lines.append("No pending prepared Codex run of this session matches this spawn's model and reasoning effort.")
     elif problem:
         state, run_id = problem
         lines.append({
@@ -265,7 +358,14 @@ def _deny_reason(root, user, session, here, problem):
             "other": "Marker run {} belongs to another session.",
             "stale": "Marker run {} is stale: it was prepared before this session was last re-enabled.",
             "assessed": "Marker run {} is already assessed; prepare a new run.",
+            "ambiguous": "Marker run {} is ambiguous: more than one run of this session starts with it.",
         }[state].format(run_id))
+    if host == "codex":
+        lines.append("Only for a non-implementation helper: name it `ox_unscored_review`, `ox_unscored_research` "
+                     "or `ox_unscored_controller_error`.")
+    else:
+        lines.append("Only for a non-implementation helper (reviewer, or read-only research with Explore/Plan): "
+                     "`optimax-run: unscored (review|research|controller-error)`.")
     return "\n".join(lines)
 
 

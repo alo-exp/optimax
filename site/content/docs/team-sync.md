@@ -46,8 +46,8 @@ When sync is enabled, the Orchestrator follows this contract:
 
 ```sh
 P=/path/to/optimax/skills/optimax/scripts/performance.py
-python3 -I "$P" --root PROJECTROOT --user ACTUAL_USER_ID --session SESSION_ID sync          # commit only, after each successful assess
-python3 -I "$P" --root PROJECTROOT --user ACTUAL_USER_ID --session SESSION_ID sync --push   # once, before the final reply or your own push
+python3 -I -B "$P" --root PROJECTROOT --user ACTUAL_USER_ID --session SESSION_ID sync          # commit only, after each successful assess
+python3 -I -B "$P" --root PROJECTROOT --user ACTUAL_USER_ID --session SESSION_ID sync --push   # once, before the final reply or your own push
 ```
 
 `sync` returns JSON with `status` (`disabled`, `refused`, `committed`, `nothing_to_commit`, `pushed`, `commit_failed`, `push_failed` or `merge_resolved`), `committed`, `pushed`, `branch` and `reasons`. Exit status is 1 for `refused`, `commit_failed` and `push_failed`, and 0 otherwise.

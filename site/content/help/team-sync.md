@@ -39,8 +39,8 @@ In an enabled, on session, the Orchestrator does the following, and you do not r
 For reference, these are the commands it runs, from the installed plugin folder, with your project root, your stable user ID and the session ID filled in:
 
 ```sh
-python3 skills/optimax/scripts/performance.py --root <project> --user <user-id> --session <session-id> sync
-python3 skills/optimax/scripts/performance.py --root <project> --user <user-id> --session <session-id> sync --push
+python3 -I -B skills/optimax/scripts/performance.py --root <project> --user <user-id> --session <session-id> sync
+python3 -I -B skills/optimax/scripts/performance.py --root <project> --user <user-id> --session <session-id> sync --push
 ```
 
 The hook never runs sync.

@@ -22,8 +22,8 @@ The fields to read are `session_state` (`unset`, `on` or `off`), `source`, and `
 
 Symptom: you set a standing default but new Codex sessions do not start with Optimax on, or `status` shows `unset`.
 
-1. **Trust the hooks.** Open `/hooks` in Codex and trust both Optimax hooks: the `SessionStart` hook and the `PreToolUse` dispatch guard. Codex trusts plugin hooks by content hash and plugin version and silently skips ones you have not trusted, so there is no error message. This also happens after every Optimax upgrade, even when the hook file is unchanged: trust the hooks again (keys `optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0` and, likely, `optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0`).
-2. **Re-trust after every upgrade.** An Optimax upgrade resets the trust, even when the hook file is unchanged. `/hooks` then shows the hooks as modified. Trust them again.
+1. **Trust the hooks.** Open `/hooks` in Codex and trust both Optimax hooks: the `SessionStart` hook (`optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0`) and the `PreToolUse` dispatch guard (`optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0`). Codex trusts plugin hooks by content hash and plugin version and silently skips ones you have not trusted, so there is no error message.
+2. **Re-trust after every upgrade and after any edit.** An Optimax upgrade resets the trust, even when the hook file is unchanged. Editing any plugin file also marks both hooks modified, and Codex then stops running them in an open session. `/hooks` shows the hooks as modified. Trust them again and restart Codex.
 3. **Check the version.** Optimax 0.3.0 shipped a root `plugin.json` that made Codex ignore the hook. 0.3.1 and later removed it. Make sure you run 0.3.1 or later, ideally 0.7.5. See [version mismatch](#version-mismatch).
 4. **Check `python3`.** The hook runs `python3`. If your system has none on its path, the hook cannot run.
 5. **Check the sandbox.** In a read-only sandbox the ledger write fails and the session stays off.
@@ -33,25 +33,35 @@ Symptom: you set a standing default but new Codex sessions do not start with Opt
 If it still does not load, add this line to your own `AGENTS.md`. Optimax never writes it for you, and it acts only when `status` shows the session state is unset:
 
 ```text
-At session start, run `python3 /path/to/optimax/scripts/activation.py resolve --root <project root>`; if `default` is `on`, run the controller `status` and, only if it shows session_state unset, follow the explicit `$optimax on --source <resolved source> --platform codex` flow (instruction audit, recommendation, disclose the source); otherwise do nothing.
+At session start, run `python3 -I -B /path/to/optimax/scripts/activation.py resolve --root <project root>`; if `default` is `on`, run the controller `status` and, only if it shows session_state unset, follow the explicit `$optimax on --source <resolved source> --platform codex` flow (instruction audit, recommendation, disclose the source); otherwise do nothing.
 ```
 
 Replace the path and project root with your own. You can always turn it on by hand with `$optimax on`.
 
 ## A helper dispatch was denied by Optimax
 
-Symptom: in a session that is on, Claude Code or Codex refuses to start a helper, and the message says that Optimax is on and that the brief needs a run marker.
+Symptom: in a session that is on, Claude Code or Codex refuses to start a helper, and the message says the helper needs a run marker from Optimax.
 
-The dispatch guard is a read-only hook added in 0.7.5. It denies a helper dispatch (Claude Code `Agent` or `Task`, Codex `spawn_agent`) in a session that is on, unless the brief has one of these lines:
+The dispatch guard is a read-only hook added in 0.7.5. It denies a helper dispatch (Claude Code `Agent` or `Task`, Codex `spawn_agent`) in a session that is on, unless the helper has a prepared run marker. Its message starts with `Optimax dispatch guard: expected policy stop, not a crash.` Claude Code shows that text after its own `PreToolUse:Agent hook error:` prefix. It is a policy stop, not a fault.
+
+On Claude Code, the brief needs one of these lines:
 
 - `optimax-run: <run_id>`, for a run that `prepare` reserved for this helper in this session. `prepare` returns the line as `brief_marker`.
-- `optimax-run: unscored (review|research|native|controller-error)`, for a helper outside adaptive scoring. Pick the category that fits: a review, research, a native worker or a controller error.
+- `optimax-run: unscored (review|research|native|controller-error)`, for a helper outside adaptive scoring. Pick the category that fits. `research` and `native` are accepted only for read-only agent types (Explore, Plan, claude-code-guide and web-fetch). An edit-capable agent type must be prepared.
+
+On Codex, the brief is encrypted to hooks, so the guard reads the task name instead:
+
+- A task name with the `task_name_marker` that `prepare` returns, which is `ox_` plus the first 12 hex characters of the run ID, for example `ox_1a2b3c4d5e6f_tests`.
+- A task name `ox_unscored_review`, `ox_unscored_research` or `ox_unscored_controller_error`, for a helper outside adaptive scoring. Codex has no `native` escape.
+- A spawn with no marker passes only when its `model` and `reasoning_effort` match a pending prepared reservation of this session. Any number of spawns can pass that way, but only one of them can be assessed.
 
 To fix it:
 
-1. Run `prepare` for the helper in an earlier step, not in the same batch of tool calls as the dispatch.
-2. Copy the `brief_marker` line from its output into the brief.
+1. Run `prepare` for the helper in an earlier step, not in the same batch of tool calls as the dispatch. The denial names the `prepare` command and gives a one-line `request.json` example.
+2. Copy the `brief_marker` line from its output into the brief, or name the Codex task with its `task_name_marker`.
 3. Dispatch the helper again.
+
+Rework is a new prepared dispatch. Do not continue a finished helper with `SendMessage` for new or fix work. `SendMessage` is for clarifying questions only, and the guard does not check it.
 
 The message can also say that the run ID is unknown in this ledger, that it belongs to another session, or that it is stale because the session was turned on again after `prepare`. For a stale run, or one that is already assessed, prepare a new run. For a bare marker, add the category. A marker that is not a run ID is refused too.
 
@@ -59,7 +69,8 @@ The guard has limits:
 
 - It allows the dispatch whenever it is unsure. That includes a missing, unreadable or very large ledger, a session that is not on, and a helper started by another helper.
 - It does nothing until the host has trusted the hook. See [the hook does not load in Codex](#the-hook-does-not-load-in-codex).
-- It cannot tell when one run ID is used for two spawns.
+- It cannot tell when one run ID is used for two dispatches. On Codex, the model and effort fallback lets any number of spawns pass one pending reservation, and only one of them can be assessed.
+- A continued helper is not checked, and it cannot be scored, because `receipt.py` refuses resumed transcripts.
 
 To turn the guard off, set `OPTIMAX_GUARD=0` in your environment. `false`, `no` and `off` also work. The kill switch `OPTIMAX_AUTOACTIVATE=0` turns it off too. Either way the session stays on. Only the dispatch check goes away.
 
@@ -69,7 +80,7 @@ Work through these in order.
 
 1. **Run `on` by hand.** `/optimax:optimax on` or `$optimax on`. If that works, the issue is with the automatic default.
 2. **Is the plugin loaded?** If the command or skill is not found, start a new session. A skill added while a session is running is not registered in it.
-3. **Is there a default?** Check with `python3 skills/optimax/scripts/activation.py resolve --root <project>` from the plugin folder, or read `activation` in `status`. No default means Optimax stays off. Set one with `on --scope project` or `on --scope user`.
+3. **Is there a default?** Check with `python3 -I -B skills/optimax/scripts/activation.py resolve --root <project>` from the plugin folder, or read `activation` in `status`. No default means Optimax stays off. Set one with `on --scope project` or `on --scope user`.
 4. **Is the kill switch set?** `OPTIMAX_AUTOACTIVATE=0` stops every default. Unset it. The reason shows as `kill_switch`.
 5. **Is the project default invalid?** An invalid project default blocks the lower layers instead of falling through. See the table below.
 6. **Did the model skip the check?** The startup hook only gives the model context. It cannot enable a session. If the model ignores it, the session stays off. Run `on` yourself.

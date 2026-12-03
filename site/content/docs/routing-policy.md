@@ -127,7 +127,7 @@ While Optimax is on, substantive execution (implementation, regression-test auth
 
 Before each substantive phase the Orchestrator publishes a checkpoint naming the actual assignment ID and owner, or a concrete blocker or user-granted exception. Capacity, quota, missing tools and missing receipts never automatically authorize root implementation. For new or changed executable behavior the skill also requires test-driven development and reports of the observed red and green runs. Dependencies are satisfied only when the Orchestrator accepts a result, never on a helper's self-report.
 
-These are instructions to the model. Apart from the pure checkpoint validator, which checks a snapshot the host supplies, the only enforcement-adjacent code is the 0.7.5 dispatch guard. It denies a helper dispatch with no run marker from `prepare`, and only where the host has trusted it. See [ledger and controller](ledger-and-controller.md) for the commands and [architecture](architecture.md) for what is code versus instruction.
+These are instructions to the model. Apart from the pure checkpoint validator, which checks a snapshot the host supplies, the only enforcement-adjacent code is the 0.7.5 dispatch guard. It denies a helper dispatch with no run marker from `prepare` (a brief line on Claude Code, or the task name on Codex), and only where the host has trusted it. See [ledger and controller](ledger-and-controller.md) for the commands and [architecture](architecture.md) for what is code versus instruction.
 
 ## Policy versions
 

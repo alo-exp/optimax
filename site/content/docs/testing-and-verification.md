@@ -75,7 +75,7 @@ There is no dated live acceptance record in this repository for 0.7.1 to 0.7.5, 
 The README and the records state these limits, and they apply to 0.7.5:
 
 - Full Ultra and Ultracode orchestration, parallel Executor scheduling, authenticated helper effort, adaptive learning and complete ladder execution are outside live coverage.
-- The 0.7.5 dispatch guard has unit tests that run it with fake hook input. No live Claude Code or Codex run of it is recorded.
+- A realistic live test on Claude Code and Codex drove the 0.7.5 guard changes. The changed guard has unit tests that run it with fake hook input, and its live re-check on both hosts is not recorded yet.
 - The Claude runs used session-only plugin loading, which does not qualify a persistent main-profile marketplace installation.
 - Native Windows execution is untested.
 - Whether account-synced plugin hooks fire in cloud sessions is unverified.

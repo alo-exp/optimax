@@ -16,19 +16,21 @@ The fallback adds process startup and serialization work only after a CSV parse 
 
 Replace the example paths and identifiers with the canonical primary project root, the actual safe stable user ID established under [the policy](policy.md), and the host's trusted session ID. Do not copy a sample user identity into a real ledger. The bare `$optimax` invocation in Codex or `/optimax:optimax` in Claude Code maps to `on`; `off` and `status` map to the matching commands. Running `status` alone does not enable the policy.
 
+Every script call in these references uses one prefix, `python3 -I -B`. `-I` isolates the run from the working directory and from environment settings, and `-B` stops Python from writing `__pycache__` into the plugin folder. The developer test command in the last section is the only exception.
+
 ```sh
-python3 /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID --platform codex --complexity low on
-python3 /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID status
-python3 /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID adopt-policy
-python3 /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID prepare /path/to/prepare.json
-python3 /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID assess /path/to/assessment.json
-python3 /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID off
-python3 /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID --platform claude on --scope project
-python3 /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID off --scope user
-python3 /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID --platform claude on --source auto:project
-python3 /path/to/optimax/scripts/activation.py resolve --root /canonical/project
-python3 /path/to/optimax/scripts/activation.py clear-default --root /canonical/project --scope project
-python3 /path/to/optimax/scripts/activation.py hook   # reads SessionStart JSON on stdin; read-only
+python3 -I -B /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID --platform codex --complexity low on
+python3 -I -B /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID status
+python3 -I -B /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID adopt-policy
+python3 -I -B /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID prepare /path/to/prepare.json
+python3 -I -B /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID assess /path/to/assessment.json
+python3 -I -B /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID off
+python3 -I -B /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID --platform claude on --scope project
+python3 -I -B /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID off --scope user
+python3 -I -B /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID --platform claude on --source auto:project
+python3 -I -B /path/to/optimax/scripts/activation.py resolve --root /canonical/project
+python3 -I -B /path/to/optimax/scripts/activation.py clear-default --root /canonical/project --scope project
+python3 -I -B /path/to/optimax/scripts/activation.py hook   # reads SessionStart JSON on stdin; read-only
 ```
 
 ### Standing defaults
@@ -41,7 +43,16 @@ python3 /path/to/optimax/scripts/activation.py hook   # reads SessionStart JSON 
 
 `activation.py hook` is the plugin's read-only `SessionStart` hook: it exits 0, writes nothing, never reads ledger contents, and prints only fixed-template context with validated ids. It is context for the model, not enablement.
 
-`dispatch_guard.py` is the plugin's read-only `PreToolUse` dispatch guard (matcher `^(Agent|Task)$|spawn_agent$`). It reads hook JSON on stdin and, only when the session is `on` in the ledger, denies a helper dispatch unless the brief has a line `optimax-run: <run_id>` naming an unassessed reservation from this session and its current generation, or `optimax-run: unscored (review|research|native|controller-error)`. `prepare` returns that line as `brief_marker`. The guard takes no lock, writes nothing, and allows the dispatch on any doubt (no ledger, session off, nested helper, unreadable or oversize ledger). Set `OPTIMAX_GUARD=0` to disable it. It cannot tell when one run ID is reused for two dispatches, and it does nothing where the host has not trusted the hook.
+`dispatch_guard.py` is the plugin's read-only `PreToolUse` dispatch guard (matcher `^(Agent|Task)$|spawn_agent$`). It reads hook JSON on stdin. Only when the session is `on` in the ledger does it check a helper dispatch, and it allows the dispatch on any doubt (no ledger, session off, nested helper, unreadable or oversize ledger). It takes no lock and writes nothing. `OPTIMAX_GUARD=0` turns it off, and so does the kill switch `OPTIMAX_AUTOACTIVATE=0`. It does nothing where the host has not trusted the hook, and a modified or untrusted hook means no guard at all. It does not check `SendMessage` or any other tool.
+
+What the guard accepts, by host:
+
+- **Claude Code** (`Agent` or `Task`): the brief has a line `optimax-run: <run_id>` naming an unassessed reservation from this session and its current generation. `prepare` returns that line as `brief_marker`. The escape `optimax-run: unscored (review|research|native|controller-error)` is also accepted. `research` and `native` are accepted only for read-only agent types (Explore, Plan, claude-code-guide and web-fetch), so an edit-capable agent type must be prepared.
+- **Codex** (`spawn_agent`): Codex encrypts the helper brief for hooks, so the guard cannot read a marker in it. Name the task with `task_name_marker` from `prepare`, which is `ox_` plus the first 12 hex characters of the run ID, for example `ox_1a2b3c4d5e6f_tests`. As a fallback, the guard allows a spawn whose `model` and `reasoning_effort` match a pending prepared Codex reservation of this session. Any number of spawns can use that fallback, but only one of them can be assessed. The Codex escapes are the task names `ox_unscored_review`, `ox_unscored_research` and `ox_unscored_controller_error`. There is no `native` escape on Codex.
+
+A denial starts with `Optimax dispatch guard: expected policy stop, not a crash.` and names the `prepare` command and a one-line `request.json` example. Claude Code shows the text after its own `PreToolUse:Agent hook error:` prefix. Run `prepare` for the helper, then dispatch it again.
+
+The guard cannot tell when one run ID is reused for two dispatches. Rework is a new prepared dispatch. Do not continue a finished helper with `SendMessage` for new or fix work: the guard does not cover `SendMessage`, and `receipt.py` refuses resumed transcripts, so that run could not be scored. Use `SendMessage` for clarifying questions only. The Codex trust steps are in [platforms](platforms.md#codex).
 
 ### Ledger git sync
 
@@ -50,9 +61,9 @@ Sync keeps model-perf learning when every thread is a fresh container and clone 
 When sync is enabled, the Orchestrator runs `sync` (commit only) after each successful `assess`. It runs `sync --push` once before its final reply, or before it pushes its own work, whichever comes first. Hooks never run sync. In the cloud, commit `.optimax/team.json` with `"sync":"on"` to the repository and set `OPTIMAX_DEFAULT=on` and `OPTIMAX_USER=<stable id>` in the environment's variables.
 
 ```sh
-python3 /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID sync
-python3 /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID sync --push
-python3 /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID reconcile
+python3 -I -B /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID sync
+python3 -I -B /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID sync --push
+python3 -I -B /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID reconcile
 ```
 
 To enable sync for a repository, commit the team setting; it applies to everyone who runs Optimax there:
@@ -230,7 +241,7 @@ Run Python from the skill root when using that import. `orchestrator_recommendat
 `scripts/ladder.py` remains a pure recommendation helper with no dependencies, network calls, launches, settings changes, or persistent writes. The controller builds its attributed input from the ledger. For an isolated policy calculation, supply an existing JSON request and run:
 
 ```sh
-python3 /path/to/optimax/scripts/ladder.py /path/to/request.json
+python3 -I -B /path/to/optimax/scripts/ladder.py /path/to/request.json
 ```
 
 The helper does not ingest either CSV schema directly. A standalone caller must build its request only from independently reviewed attributed records. A field saying `verified: true` is the caller's assertion, not verification performed by this script.

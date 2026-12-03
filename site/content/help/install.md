@@ -56,7 +56,7 @@ Codex trusts plugin hooks by content hash and silently skips any hook you have n
 2. Run `/hooks`.
 3. Find the two Optimax hooks, the `SessionStart` hook and the `PreToolUse` dispatch guard, and trust both.
 
-You do this after installing, and again after every Optimax upgrade. Codex keys the trust to the plugin version as well as the hook's content, so an upgrade resets it even when `hooks/hooks.json` is byte-identical, and `/hooks` then shows the hooks as modified. Codex does not run a modified hook and prints no warning, so Optimax does not auto-activate, and helper dispatches are not checked, until you trust them again. The `SessionStart` key is `optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0`. The dispatch guard key is likely `optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0`. Trust whatever `/hooks` lists for it. If the plugin came from another marketplace, replace `alo-labs-codex` with `<marketplace>` in both keys. Claude Code needs no re-trust.
+You do this after installing, and again after every Optimax upgrade. Codex keys the trust to the plugin version as well as the hook's content, so an upgrade resets it even when `hooks/hooks.json` is byte-identical, and `/hooks` then shows the hooks as modified. Editing any file in the plugin does the same. Codex does not run a modified hook and prints no warning, so Optimax does not auto-activate, and helper dispatches are not checked, until you trust them again and restart Codex. The two verified keys are `optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0` for the `SessionStart` hook and `optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0` for the dispatch guard. If the plugin came from another marketplace, replace `alo-labs-codex` with `<marketplace>` in both keys. Claude Code needs no re-trust.
 
 Then use Optimax in the conversation:
 
@@ -80,7 +80,7 @@ If the version is older than 0.7.5, [update](#update) before following these pag
 
 1. Update or reinstall the plugin through your host's plugin commands, using the same catalog commands shown above.
 2. Check the version as described above.
-3. In Codex, open `/hooks` and trust both Optimax hooks again, every time you upgrade. Codex resets the trust on each upgrade even when the hook file is unchanged, and the hooks then show as modified. Until you do, Optimax does not auto-activate, the dispatch guard does not run, and Codex prints no warning.
+3. In Codex, open `/hooks` and trust both Optimax hooks again, every time you upgrade. Codex resets the trust on each upgrade even when the hook file is unchanged, and the hooks then show as modified. Editing any plugin file has the same effect. Until you do, Optimax does not auto-activate, the dispatch guard does not run, and Codex prints no warning.
 4. Start a new session. A running session does not register newly added skills.
 5. If you used Optimax 0.5 or 0.6, follow [upgrading from 0.6](upgrading-from-0-6.md).
 6. If you share a synced ledger, update every machine and thread that shares it to 0.7.4 before any of them adopts policy v6. Optimax versions before 0.7.4 cannot read a ledger that contains the v5 to v6 adoption.

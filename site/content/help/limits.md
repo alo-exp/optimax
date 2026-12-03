@@ -19,12 +19,13 @@ Optimax also does not change the model you chose. Your session model stays the O
 
 ## It cannot force a host to follow instructions
 
-The controller computes the right rung. The host model still has to act on it. Optimax reaches your session as a skill and two read-only hooks. The startup hook only gives the model context: it cannot enable a session or enforce anything. The dispatch guard checks one thing. In a session that is on, it denies a helper dispatch whose brief has no run marker from `prepare` or an explicit unscored category. It runs only where the host has trusted it, and it does not check any other tool call. The controller records what it is told. It does not launch helpers or authenticate providers, and a reservation in the ledger is not proof that a helper ran.
+The controller computes the right rung. The host model still has to act on it. Optimax reaches your session as a skill and two read-only hooks. The startup hook only gives the model context: it cannot enable a session or enforce anything. The dispatch guard checks one thing. In a session that is on, it denies a helper dispatch that has no run marker from `prepare` or an explicit unscored escape. On Claude Code it reads the brief. On Codex it reads the task name, because the brief is encrypted to hooks. It runs only where the host has trusted it, and it does not check `SendMessage` or any other tool call. The controller records what it is told. It does not launch helpers or authenticate providers, and a reservation in the ledger is not proof that a helper ran.
 
 What this means for you:
 
 - A model can skip a step. For example, it can ignore the startup context, and the session then stays off.
-- A helper can still run without a prepared run. This happens when the brief uses an unscored category, when the host has not trusted the guard, when `OPTIMAX_GUARD=0` is set, when the session is not on, or when the helper is nested inside another helper.
+- A helper can still run without a prepared run. This happens when the helper uses an unscored escape, when the host has not trusted the guard, when `OPTIMAX_GUARD=0` is set, when the session is not on, when the helper is nested inside another helper, or when a Codex spawn passes on the model and effort fallback. Several Codex spawns can pass on one reservation, and only one of them can be assessed.
+- A helper continued with `SendMessage` is not checked, and its run cannot be scored. Rework needs a new prepared dispatch.
 - The instruction audit that runs when you turn Optimax on reports possible conflicts in your instruction files. It cannot prove which files your host loaded or that nothing else conflicts.
 
 What to do:
@@ -92,7 +93,7 @@ Verification is dated and narrow. The [verification report](https://github.com/a
 
 ## Not covered by live testing
 
-- The 0.7.5 dispatch guard on a live host. Its tests run the script with fake hook input.
+- The changed 0.7.5 dispatch guard on a live host. A realistic live test on Claude Code and Codex drove the changes, and the changed guard's tests run the script with fake hook input. Its live re-check on both hosts is not recorded yet.
 - Full Ultra or Ultracode modes.
 - Parallel Executor scheduling.
 - Authenticated helper effort.

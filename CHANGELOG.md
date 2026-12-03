@@ -2,36 +2,46 @@
 
 ## 0.7.5
 
-Adds a read-only dispatch guard on Claude Code and Codex. In a session that is on, the guard denies a helper dispatch unless its brief carries a run marker from `prepare`. This release also stops the startup hook from writing cache files, gives Codex the current dated model IDs with a guard against model reverts, and makes the ledger binding error name the bound project root. Both plugin manifests, the context-stack version string and its MCP client identity are 0.7.5, with no behavior change in the context stack.
+Adds a read-only dispatch guard on Claude Code and Codex. In a session that is on, the guard denies a helper dispatch unless the helper carries a run marker from `prepare`: a brief line on Claude Code, or a task name on Codex, because Codex encrypts the brief for hooks. A realistic live test on both hosts drove the guard design in this release. This release also stops the startup hook from writing cache files, gives Codex the current dated model IDs with a guard against model reverts, and makes the ledger binding error name the bound project root. Both plugin manifests, the context-stack version string and its MCP client identity are 0.7.5, with no behavior change in the context stack.
 
 Why.
 
 - In one live test of 0.7.4 on Codex, 2 of 6 sessions skipped `prepare`, so no score was recorded for their helper runs. The guard checks for a prepared run before each helper starts.
 - The startup hook could write `__pycache__` into the installed plugin cache. It now runs Python with `-B`.
+- Codex sends the helper brief to hooks encrypted, so the guard cannot read a marker in a Codex brief. Codex helpers are named by task instead.
+- Editing any plugin file marks both Optimax hooks modified in Codex, and Codex then silently stops running them in open sessions.
+- A helper continued with `SendMessage` cannot be scored, because `receipt.py` refuses resumed transcripts. Rework is therefore a new prepared dispatch.
 
 Upgrading from 0.7.4 (steps, in order):
 
 1. Update to 0.7.5. No ledger migration is needed, and the policy stays `optimal-ultra-ladder-v6`.
-2. On Codex, open `/hooks` and trust both Optimax hooks: the `SessionStart` hook and the dispatch guard. Codex resets trust on every upgrade. An untrusted guard does nothing, and Codex prints no warning.
+2. On Codex, open `/hooks` and trust both Optimax hooks: `optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0` (the `SessionStart` hook) and `optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0` (the dispatch guard). Codex resets trust on every upgrade, and editing any plugin file marks both hooks modified. An untrusted guard does nothing, and Codex prints no warning.
 3. Start a new session.
-4. In each session that is on, run `prepare` for a helper before you dispatch it, and put the `brief_marker` line from its output in the brief. A helper outside adaptive scoring (review, research, native or controller-error) uses `optimax-run: unscored (<category>)` instead.
+4. In each session that is on, run `prepare` for a helper before you dispatch it. On Claude Code, put the `brief_marker` line from its output in the brief. On Codex, name the task with the `task_name_marker` from its output. A helper outside adaptive scoring uses an escape instead: `optimax-run: unscored (<category>)` on Claude Code, or the task name `ox_unscored_review`, `ox_unscored_research` or `ox_unscored_controller_error` on Codex. Do not continue a finished helper with `SendMessage`; rework is a new prepared dispatch.
 
 Changes.
 
 - `hooks/hooks.json` declares two read-only hooks. The `SessionStart` hook command now runs `python3 -I -B`, so it writes no `__pycache__` into the plugin cache.
-- New `PreToolUse` dispatch guard, `skills/optimax/scripts/dispatch_guard.py`, on Claude Code and Codex. Its matcher is `^(Agent|Task)$|spawn_agent$`. In a session that is on, it denies a helper dispatch unless the brief has a line `optimax-run: <run_id>` naming a run that `prepare` reserved in this session, or a line `optimax-run: unscored (review|research|native|controller-error)`. Nested helpers are allowed. The guard writes nothing and fails open: when it is unsure, it allows the dispatch.
-- `prepare` returns `brief_marker`, the exact line the brief must carry. The marker is not stored in the ledger.
+- New `PreToolUse` dispatch guard, `skills/optimax/scripts/dispatch_guard.py`, on Claude Code and Codex. Its matcher is `^(Agent|Task)$|spawn_agent$`. In a session that is on, it denies a helper dispatch unless the helper has a prepared run marker or an escape.
+  - On Claude Code, the brief needs a line `optimax-run: <run_id>` naming a run that `prepare` reserved in this session, or the escape line `optimax-run: unscored (review|research|native|controller-error)`. `research` and `native` are accepted only for read-only agent types (Explore, Plan, claude-code-guide and web-fetch). An edit-capable agent type must be prepared.
+  - On Codex, the guard reads the task name instead, because the brief is encrypted to hooks. A task named `ox_` plus the first 12 hex characters of a prepared run ID (the `task_name_marker`, for example `ox_1a2b3c4d5e6f_tests`) names that run. A spawn with no marker passes only when its `model` and `reasoning_effort` match a pending prepared Codex reservation of this session. The escapes are the task names `ox_unscored_review`, `ox_unscored_research` and `ox_unscored_controller_error`. There is no `native` escape on Codex.
+  - Nested helpers are allowed. The guard writes nothing and fails open: when it is unsure, it allows the dispatch.
+- A denial starts with `Optimax dispatch guard: expected policy stop, not a crash.` It names the `prepare` command and gives a one-line `request.json` example. Claude Code shows it after its own `PreToolUse:Agent hook error:` prefix, which is host text.
+- Rework is a new prepared dispatch. `SendMessage` is for clarifying questions only, and the guard does not check it.
+- `prepare` returns `brief_marker`, the exact line a Claude Code brief must carry, and `task_name_marker`, the task name a Codex helper must carry. The markers are not stored in the ledger.
 - Opt out with `OPTIMAX_GUARD=0`. The existing kill switch, `OPTIMAX_AUTOACTIVATE=0`, also turns the guard off.
 - Codex model guidance uses the current dated IDs `gpt-6.1-terra`, `gpt-6.2-sol` and `gpt-6-astra`. Before `prepare`, read `status` and reuse each track's recorded `model_id`.
 - `prepare` refuses to switch a track back to a model ID it already left, because that revert would start a spurious epoch. A real host rollback can set `"allow_model_revert": true` in the request.
 - The ledger root-binding error names the bound root and prints the exact `relocate` command to run after a move you have verified. When the `from_root` you pass does not match, the error names the bound root and gives no relocate command.
-- Docs, the website and the README describe the guard, the hook trust steps and the current model IDs.
+- Docs, the website and the README describe the guard, the two verified Codex trust keys, the Codex hook-modified behavior and the current model IDs.
+- Controller commands in the skill and its references run as `python3 -I -B`, so a documented call writes no `__pycache__` into the plugin folder. The developer test command is the only exception.
 
 Known limits.
 
-- The guard cannot tell when one run ID is used for two spawns.
-- The guard does nothing on a host that has not trusted the hook. Codex trusts hooks again after every upgrade.
-- The guard is covered by unit tests that run the script with fake hook input. No live Claude Code or Codex run of it is recorded.
+- The guard cannot tell when one run ID is used for two dispatches. On Codex, the model and effort fallback lets any number of spawns pass one pending reservation, and only one of them can be assessed.
+- The guard does not check `SendMessage`. A continued helper cannot be scored, because `receipt.py` refuses resumed transcripts.
+- The guard does nothing on a host that has not trusted the hook. Codex trusts hooks again after every upgrade and after any edit to a plugin file.
+- A realistic live test on Claude Code and Codex drove these changes. The changed guard is covered by unit tests that run the script with fake hook input. Its live re-check on both hosts is not yet recorded.
 
 ## 0.7.4
 

@@ -1449,8 +1449,10 @@ class Engine:
                 run["consultation"] = consultation
             self._append(rows, "launch", run)
             self._commit(rows, root_fd)
-            # Not stored in the ledger: the line the brief must carry for the PreToolUse dispatch guard.
-            return dict(run, brief_marker="optimax-run: " + run["run_id"])
+            # Not stored in the ledger: what the PreToolUse dispatch guard reads. Codex hides the brief from hooks,
+            # so there the task name (`ox_<first 12 of run_id>_<label>`) carries the marker.
+            extra = {"task_name_marker": "ox_" + run["run_id"][:12]} if platform == "codex" else {}
+            return dict(run, brief_marker="optimax-run: " + run["run_id"], **extra)
 
     def _exclusions(self, run, request, state):
         session = state["sessions"].get(run["session"], {})

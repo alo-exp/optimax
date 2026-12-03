@@ -21,6 +21,10 @@ STEPS = list(range(8))
 SESSION = "sess-main"
 SPAWN_TOOLS = ("Agent", "Task", "spawn_agent", "collaborationspawn_agent")
 CATEGORIES = ("review", "research", "native", "controller-error")
+CODEX_MODELS = {"terra": "terra-test", "sol": "sol-test"}
+CODEX_TOOL = "collaborationspawn_agent"
+ENCRYPTED = "gAAAAABp" + "x7Qe_-" * 40
+READ_ONLY_TYPES = ("Explore", "Plan", "claude-code-guide", "web-fetch")
 
 
 class GuardCase(unittest.TestCase):
@@ -49,6 +53,25 @@ class GuardCase(unittest.TestCase):
         engine = engine or self.engine()
         return engine.prepare(session, "claude", "executor", tier="low", models=MODELS, available_steps=STEPS)
 
+    def enable_codex(self, session=SESSION, user="alice"):
+        engine = self.engine(user)
+        engine.set_enabled(session, True, platform="codex")
+        return engine
+
+    def prepare_codex(self, engine=None, session=SESSION, tier="low"):
+        engine = engine or self.engine()
+        return engine.prepare(session, "codex", "executor", tier, CODEX_MODELS, list(range(7)))
+
+    def set_launch_effort(self, run, effort):
+        """Rewrite one launch row's effort in place (the shipped ladder has no xhigh Codex rung at the start)."""
+        with self.ledger().open(newline="", encoding="utf-8") as stream:
+            rows = list(csv.reader(stream))
+        for row in rows:
+            if row[3] == "launch" and row[8] == run["run_id"]:
+                row[-1] = json.dumps(dict(json.loads(row[-1]), effort=effort), sort_keys=True)
+        with self.ledger().open("w", newline="", encoding="utf-8") as stream:
+            csv.writer(stream).writerows(rows)
+
     def assess(self, run, engine=None, execution="exec-1"):
         engine = engine or self.engine()
         return engine.assess(run["run_id"], 5, run["model_id"], run["effort"], execution, True)
@@ -64,6 +87,26 @@ class GuardCase(unittest.TestCase):
         data = {"session_id": session, "cwd": str(self.root), "hook_event_name": "PreToolUse",
                 "tool_name": tool, "tool_input": tool_input}
         data.update(extra)
+        return data
+
+    def codex_payload(self, task_name="worker", model=None, effort=None, message=ENCRYPTED, tool=CODEX_TOOL,
+                      session=SESSION, **extra):
+        """The live Codex shape: the brief (`message`) is encrypted; only task_name, model and effort are readable."""
+        tool_input = {"message": message, "fork_turns": "none"}
+        for key, value in (("task_name", task_name), ("model", model), ("reasoning_effort", effort)):
+            if value is not None:
+                tool_input[key] = value
+        data = {"session_id": session, "cwd": str(self.root), "hook_event_name": "PreToolUse",
+                "tool_name": tool, "tool_input": tool_input}
+        data.update(extra)
+        return data
+
+    def claude_payload(self, brief="do the work", subagent_type="general-purpose", **kwargs):
+        data = self.payload(brief=brief, **kwargs)
+        if subagent_type is None:
+            del data["tool_input"]["subagent_type"]
+        else:
+            data["tool_input"]["subagent_type"] = subagent_type
         return data
 
     def run_guard(self, payload, env=None, raw=None):
@@ -86,7 +129,10 @@ class GuardCase(unittest.TestCase):
         self.assertEqual(body["hookEventName"], "PreToolUse")
         self.assertEqual(body["permissionDecision"], "deny")
         reason = body["permissionDecisionReason"]
-        self.assertLessEqual(len(reason.splitlines()), 3, reason)
+        self.assertLessEqual(len(reason.splitlines()), 6, reason)
+        self.assertLessEqual(len(reason), 1536, reason)
+        self.assertEqual(reason.splitlines()[0],
+                         "Optimax dispatch guard: expected policy stop, not a crash. Do this, then retry:")
         return reason
 
     def tree(self):
@@ -197,8 +243,8 @@ class DenyTests(GuardCase):
         self.assertIn("--user alice", reason)
         self.assertIn("--session " + SESSION, reason)
         self.assertIn("optimax-run: <run_id>", reason)
-        self.assertIn("optimax-run: unscored (review|research|native|controller-error)", reason)
-        self.assertIn("earlier step", reason)
+        self.assertIn("optimax-run: unscored (review|research|controller-error)", reason)
+        self.assertNotIn("native", reason)
 
     def test_unknown_run_id(self):
         reason = self.denial(self.payload(brief="x\noptimax-run: " + "0" * 32))
@@ -228,7 +274,7 @@ class DenyTests(GuardCase):
                      "optimax-run: unscored review", "optimax-run:", "optimax-run: unscored (review) extra"):
             with self.subTest(text=text):
                 reason = self.denial(self.payload(brief="brief\n" + text))
-                self.assertIn("unscored (review|research|native|controller-error)", reason)
+                self.assertIn("unscored (review|research|controller-error)", reason)
 
     def test_marker_must_be_its_own_line(self):
         run = self.prepare(self.engine_)
@@ -292,7 +338,7 @@ class MarkerAllowTests(GuardCase):
     def test_valid_unscored_categories(self):
         for category in CATEGORIES:
             with self.subTest(category=category):
-                self.assertAllowed(self.payload(brief="x\noptimax-run: unscored (%s)\ny" % category))
+                self.assertAllowed(self.claude_payload("x\noptimax-run: unscored (%s)\ny" % category, "Explore"))
 
     def test_second_valid_marker_after_invalid(self):
         run = self.prepare(self.engine_)
@@ -318,6 +364,311 @@ class MarkerAllowTests(GuardCase):
         output = json.loads(result.stdout)
         self.assertEqual(output["brief_marker"], "optimax-run: " + output["run_id"])
         self.assertAllowed(self.payload(brief="optimax-run: " + output["run_id"]))
+
+
+class ClaudeUnscoredTests(GuardCase):
+    def setUp(self):
+        super().setUp()
+        self.engine_ = self.enable()
+
+    def test_model_without_marker_is_denied(self):
+        self.prepare(self.engine_)  # a pending reservation does not stand in for the brief marker
+        data = self.claude_payload()
+        self.assertEqual(data["tool_input"]["model"], "haiku")
+        self.denial(data)
+
+    def test_research_and_native_need_a_read_only_agent_type(self):
+        for category in ("research", "native"):
+            for subagent_type in ("general-purpose", "Bash", "", "worker", None):
+                with self.subTest(category=category, subagent_type=subagent_type):
+                    reason = self.denial(self.claude_payload("x\noptimax-run: unscored (%s)" % category, subagent_type))
+                    self.assertIn("This agent type can edit files: prepare it, or use a read-only agent type (Explore, Plan)",
+                                  reason)
+
+    def test_research_and_native_allowed_for_read_only_types(self):
+        for category in ("research", "native"):
+            for subagent_type in READ_ONLY_TYPES + ("explore", "PLAN", "Web-Fetch"):
+                with self.subTest(category=category, subagent_type=subagent_type):
+                    self.assertAllowed(self.claude_payload("x\noptimax-run: unscored (%s)" % category, subagent_type))
+
+    def test_review_and_controller_error_unaffected_by_agent_type(self):
+        for category in ("review", "controller-error"):
+            for subagent_type in ("general-purpose", None, "Explore"):
+                with self.subTest(category=category, subagent_type=subagent_type):
+                    self.assertAllowed(self.claude_payload("x\noptimax-run: unscored (%s)" % category, subagent_type))
+
+    def test_prepared_marker_unaffected_by_agent_type(self):
+        run = self.prepare(self.engine_)
+        self.assertAllowed(self.claude_payload("optimax-run: " + run["run_id"], "general-purpose"))
+
+    def test_deny_text_is_claude_specific(self):
+        reason = self.denial(self.claude_payload())
+        lines = reason.splitlines()
+        self.assertIn("prepare <request.json>", lines[1])
+        self.assertEqual(lines[3], "Then put `optimax-run: <run_id>` on its own line in the brief.")
+        self.assertEqual(len(lines), 5, reason)
+        self.assertTrue(lines[-1].startswith("Only for a non-implementation helper (reviewer, or read-only research with "
+                                             "Explore/Plan): `optimax-run: unscored (review|research|controller-error)`"),
+                        lines[-1])
+        self.assertNotIn("ox_", reason)
+
+    def test_request_example_line_is_json(self):
+        placeholder = json.loads(self.denial(self.claude_payload()).splitlines()[2])
+        self.assertEqual(placeholder["platform"], "claude")
+        self.assertEqual(placeholder["role"], "<executor|advisor>")
+        self.assertEqual(placeholder["tier"], "<low|medium|high|design>")
+        self.prepare(self.engine_)
+        filled = json.loads(self.denial(self.claude_payload()).splitlines()[2])
+        self.assertEqual((filled["platform"], filled["models"], filled["available_steps"]),
+                         ("claude", MODELS, STEPS))
+        self.assertEqual((filled["role"], filled["tier"]), ("<executor|advisor>", "<low|medium|high|design>"))
+
+    def test_problem_line_sits_between_instructions_and_escape(self):
+        lines = self.denial(self.claude_payload("optimax-run: " + "0" * 32)).splitlines()
+        self.assertEqual(len(lines), 6)
+        self.assertIn("unknown", lines[4])
+        self.assertTrue(lines[5].startswith("Only for a non-implementation helper"))
+
+
+class CodexAllowDenyTests(GuardCase):
+    def setUp(self):
+        super().setUp()
+        self.engine_ = self.enable_codex()
+
+    def name_for(self, run, label="tests"):
+        return "/root/ox_%s_%s" % (run["run_id"][:12], label)
+
+    # ------------------------------------------------------------ prepare output
+    def test_prepare_returns_task_name_marker_for_codex_only(self):
+        run = self.prepare_codex(self.engine_)
+        self.assertEqual(run["task_name_marker"], "ox_" + run["run_id"][:12])
+        self.assertEqual(run["brief_marker"], "optimax-run: " + run["run_id"])
+        self.engine_.set_enabled("sess-claude", True, platform="claude")
+        claude_run = self.prepare(self.engine_, "sess-claude")
+        self.assertNotIn("task_name_marker", claude_run)
+        self.assertIn("brief_marker", claude_run)
+        with self.ledger().open(newline="", encoding="utf-8") as stream:
+            self.assertNotIn("task_name_marker", stream.read())
+
+    def test_cli_prepare_output_has_task_name_marker(self):
+        request = self.root.parent / "request.json"
+        request.write_text(json.dumps(dict(platform="codex", role="executor", tier="low", models=CODEX_MODELS,
+                                           available_steps=list(range(7)))), encoding="utf-8")
+        result = subprocess.run([sys.executable, "-I", "-B", str(PERFORMANCE), "--root", str(self.root), "--user", "alice",
+                                 "--session", SESSION, "prepare", str(request)], text=True, capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = json.loads(result.stdout)
+        self.assertEqual(output["task_name_marker"], "ox_" + output["run_id"][:12])
+        self.assertAllowed(self.codex_payload(task_name=output["task_name_marker"] + "_x"))
+
+    # ------------------------------------------------------------ Rule 1
+    def test_encrypted_message_with_task_name_token_allowed(self):
+        run = self.prepare_codex(self.engine_)
+        for name in ("/root/ox_%s_tests" % run["run_id"][:12], "ox_" + run["run_id"][:12],
+                     "worker-ox_%s" % run["run_id"][:12], "ox_%s_label" % run["run_id"][:12]):
+            with self.subTest(name=name):
+                self.assertAllowed(self.codex_payload(task_name=name))
+
+    def test_token_match_does_not_check_model_or_effort(self):
+        run = self.prepare_codex(self.engine_)
+        self.assertAllowed(self.codex_payload(task_name=self.name_for(run), model="other-model", effort="max"))
+
+    def test_token_for_every_codex_tool_name(self):
+        run = self.prepare_codex(self.engine_)
+        for tool in ("spawn_agent", CODEX_TOOL, "mcp__codex__spawn_agent"):
+            with self.subTest(tool=tool):
+                self.assertAllowed(self.codex_payload(task_name=self.name_for(run), tool=tool))
+
+    def test_unknown_token_denied(self):
+        self.prepare_codex(self.engine_)
+        reason = self.denial(self.codex_payload(task_name="ox_0123456789ab_x", model="terra-test", effort="low"))
+        self.assertIn("unknown", reason)
+
+    def test_token_of_other_session_denied(self):
+        other = self.enable_codex("sess-other")
+        run = self.prepare_codex(other, "sess-other")
+        self.assertIn("unknown", self.denial(self.codex_payload(task_name=self.name_for(run))))
+
+    def test_stale_generation_token_denied(self):
+        run = self.prepare_codex(self.engine_)
+        self.engine_.set_enabled(SESSION, False)
+        self.engine_.set_enabled(SESSION, True, platform="codex")
+        self.assertIn("stale", self.denial(self.codex_payload(task_name=self.name_for(run))))
+
+    def test_assessed_token_denied(self):
+        run = self.prepare_codex(self.engine_)
+        self.assess(run, self.engine_)
+        self.assertIn("assessed", self.denial(self.codex_payload(task_name=self.name_for(run))))
+
+    def test_ambiguous_prefix_denied(self):
+        run = self.prepare_codex(self.engine_)
+        with self.ledger().open(newline="", encoding="utf-8") as stream:
+            rows = list(csv.reader(stream))
+        launch = next(row for row in rows if row[3] == "launch" and row[8] == run["run_id"])
+        twin = run["run_id"][:12] + "f" * 20
+        data = dict(json.loads(launch[-1]), run_id=twin)
+        with self.ledger().open("a", newline="", encoding="utf-8") as stream:
+            csv.writer(stream).writerow(launch[:8] + [twin, launch[9], json.dumps(data, sort_keys=True)])
+        self.assertIn("ambiguous", self.denial(self.codex_payload(task_name=self.name_for(run))))
+
+    def test_token_is_case_sensitive_lowercase_hex_of_twelve(self):
+        run = self.prepare_codex(self.engine_)
+        short = "ox_" + run["run_id"][:11] + "_x"
+        upper = "ox_" + run["run_id"][:12].upper() + "_x"
+        for name in {short, upper}:  # (upper equals the real token only when the prefix is all digits)
+            if name == "ox_" + run["run_id"][:12] + "_x":
+                continue
+            with self.subTest(name=name):  # no ox_ token, so the Rule 2 fallback applies and the mismatch denies
+                self.denial(self.codex_payload(task_name=name, model="other-model", effort="max"))
+
+    def test_non_string_task_name_falls_to_rule_two(self):
+        self.prepare_codex(self.engine_)
+        self.assertAllowed(self.codex_payload(task_name=["ox_x"], model="terra-test", effort="low"))
+        self.denial(self.codex_payload(task_name=["ox_x"], model="other", effort="low"))
+
+    # ------------------------------------------------------------ escape
+    def test_unscored_task_names_allowed(self):
+        for name in ("ox_unscored_review", "ox_unscored_research", "ox_unscored_controller_error",
+                     "/root/ox_unscored_review_pass2"):
+            with self.subTest(name=name):
+                self.assertAllowed(self.codex_payload(task_name=name))
+
+    def test_unscored_native_and_bare_denied(self):
+        for name in ("ox_unscored_native", "ox_unscored", "ox_unscored_misc", "unscored_review"):
+            with self.subTest(name=name):
+                self.denial(self.codex_payload(task_name=name))
+
+    def test_readable_brief_marker_still_wins_on_codex(self):
+        run = self.prepare_codex(self.engine_)
+        self.assertAllowed(self.codex_payload(message="intro\noptimax-run: %s\n" % run["run_id"]))
+        self.assertAllowed(self.codex_payload(message="x\noptimax-run: unscored (review)\n"))
+
+    def test_bad_readable_marker_denied_without_fallback_run(self):
+        reason = self.denial(self.codex_payload(message="optimax-run: " + "0" * 32))
+        self.assertIn("unknown", reason)
+
+    # ------------------------------------------------------------ Rule 2
+    def test_model_and_effort_match_allowed(self):
+        run = self.prepare_codex(self.engine_)
+        self.assertAllowed(self.codex_payload(model=run["model_id"], effort=run["effort"]))
+        self.assertAllowed(self.codex_payload(model="  " + run["model_id"].upper() + " ", effort=run["effort"].upper()))
+
+    def test_model_or_effort_mismatch_denied(self):
+        run = self.prepare_codex(self.engine_)
+        self.denial(self.codex_payload(model="sol-test", effort=run["effort"]))
+        self.denial(self.codex_payload(model=run["model_id"], effort="max"))
+        self.denial(self.codex_payload(model="sol-test", effort="max"))
+
+    def test_effort_normalization(self):
+        run = self.prepare_codex(self.engine_)
+        self.set_launch_effort(run, "xhigh")
+        for spelling in ("x-high", "xhigh", "Extra High", "XHigh", "extra_high", "X High", "EXTRA-HIGH"):
+            with self.subTest(spelling=spelling):
+                self.assertAllowed(self.codex_payload(model=run["model_id"], effort=spelling))
+        for spelling in ("high", "max", "medium", "ultrahigh"):
+            with self.subTest(spelling=spelling):
+                self.denial(self.codex_payload(model=run["model_id"], effort=spelling))
+        self.set_launch_effort(run, "extra high")
+        self.assertAllowed(self.codex_payload(model=run["model_id"], effort="xhigh"))
+
+    def test_med_means_medium(self):
+        run = self.prepare_codex(self.engine_, tier="medium")
+        self.assertEqual(run["effort"], "medium")
+        for spelling in ("med", "Medium", "MED"):
+            with self.subTest(spelling=spelling):
+                self.assertAllowed(self.codex_payload(model=run["model_id"], effort=spelling))
+
+    def test_missing_fields_allow_with_a_pending_codex_run(self):
+        run = self.prepare_codex(self.engine_)
+        for model, effort in ((None, None), (run["model_id"], None), (None, run["effort"]), (5, "low"), ("x", ["low"]),
+                              (None, "")):
+            with self.subTest(model=model, effort=effort):
+                self.assertAllowed(self.codex_payload(model=model, effort=effort))
+
+    def test_missing_fields_without_pending_run_denied(self):
+        self.denial(self.codex_payload())
+        self.denial(self.codex_payload(model="terra-test", effort="low"))
+
+    def test_assessed_only_denied(self):
+        run = self.prepare_codex(self.engine_)
+        self.assess(run, self.engine_)
+        self.denial(self.codex_payload())
+        self.denial(self.codex_payload(model=run["model_id"], effort=run["effort"]))
+
+    def test_other_session_run_does_not_count(self):
+        other = self.enable_codex("sess-other")
+        run = self.prepare_codex(other, "sess-other")
+        self.denial(self.codex_payload())
+        self.denial(self.codex_payload(model=run["model_id"], effort=run["effort"]))
+
+    def test_stale_generation_run_does_not_count(self):
+        run = self.prepare_codex(self.engine_)
+        self.engine_.set_enabled(SESSION, False)
+        self.engine_.set_enabled(SESSION, True, platform="codex")
+        self.denial(self.codex_payload())
+        self.denial(self.codex_payload(model=run["model_id"], effort=run["effort"]))
+
+    def test_claude_reservation_never_satisfies_codex_spawn(self):
+        run = self.prepare(self.engine_)
+        self.denial(self.codex_payload())
+        self.denial(self.codex_payload(model=run["model_id"], effort=run["effort"]))
+        self.denial(self.codex_payload(task_name="worker", model="haiku-test", effort="xhigh"))
+
+    def test_pending_among_assessed_allows(self):
+        first = self.prepare_codex(self.engine_)
+        second = self.prepare_codex(self.engine_)
+        self.assess(first, self.engine_, "exec-a")
+        self.assertAllowed(self.codex_payload(model=second["model_id"], effort=second["effort"]))
+
+    def test_claude_dispatch_gets_no_rule_two_fallback(self):
+        run = self.prepare_codex(self.engine_)
+        data = self.claude_payload()
+        data["tool_input"]["reasoning_effort"] = run["effort"]
+        data["tool_input"]["model"] = run["model_id"]
+        self.denial(data)
+
+    # ------------------------------------------------------------ deny text
+    def test_deny_text_is_codex_specific(self):
+        reason = self.denial(self.codex_payload())
+        lines = reason.splitlines()
+        self.assertEqual(len(lines), 5, reason)
+        self.assertIn('--root "%s"' % self.root, lines[1])
+        self.assertIn("--session " + SESSION, lines[1])
+        self.assertTrue(lines[1].endswith("prepare <request.json>"))
+        self.assertEqual(lines[3], "Then name the task `ox_<first 12 of run_id>_<label>` (task_name_marker in the prepare "
+                                   "output); Codex hides the brief from hooks.")
+        self.assertEqual(lines[4], "Only for a non-implementation helper: name it `ox_unscored_review`, "
+                                   "`ox_unscored_research` or `ox_unscored_controller_error`.")
+        self.assertNotIn("optimax-run:", reason)
+
+    def test_codex_deny_with_problem_line_has_no_brief_marker_text(self):
+        run = self.prepare_codex(self.engine_)
+        self.assess(run, self.engine_)
+        reason = self.denial(self.codex_payload(task_name=self.name_for(run)))
+        lines = reason.splitlines()
+        self.assertEqual(len(lines), 6, reason)
+        self.assertIn("assessed", lines[4])
+        self.assertNotIn("optimax-run:", reason)
+
+    def test_request_example_uses_session_launch_and_placeholders(self):
+        placeholder = json.loads(self.denial(self.codex_payload()).splitlines()[2])
+        self.assertEqual(placeholder["platform"], "codex")
+        self.assertEqual((placeholder["role"], placeholder["tier"]), ("<executor|advisor>", "<low|medium|high|design>"))
+        run = self.prepare_codex(self.engine_)
+        self.assess(run, self.engine_)
+        filled = json.loads(self.denial(self.codex_payload()).splitlines()[2])
+        self.assertEqual((filled["platform"], filled["models"], filled["available_steps"]),
+                         ("codex", CODEX_MODELS, list(range(7))))
+
+    def test_codex_zero_writes(self):
+        run = self.prepare_codex(self.engine_)
+        cases = [self.codex_payload(), self.codex_payload(task_name=self.name_for(run)),
+                 self.codex_payload(task_name="ox_unscored_review"),
+                 self.codex_payload(model=run["model_id"], effort=run["effort"])]
+        before = self.tree()
+        for data in cases:
+            self.run_guard(data)
+        self.assertEqual(self.tree(), before)
 
 
 class ReadOnlyAndSpeedTests(GuardCase):

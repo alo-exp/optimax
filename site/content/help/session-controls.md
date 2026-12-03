@@ -58,9 +58,9 @@ A project default is bound to its checkout and must be owned by you. If it is co
 Run these from the installed plugin directory, replacing `<project>` with your project folder:
 
 ```sh
-python3 skills/optimax/scripts/activation.py resolve --root <project>
-python3 skills/optimax/scripts/activation.py clear-default --root <project> --scope project
-python3 skills/optimax/scripts/activation.py clear-default --root <project> --scope user
+python3 -I -B skills/optimax/scripts/activation.py resolve --root <project>
+python3 -I -B skills/optimax/scripts/activation.py clear-default --root <project> --scope project
+python3 -I -B skills/optimax/scripts/activation.py clear-default --root <project> --scope user
 ```
 
 `resolve` shows which default applies and why. `clear-default` removes a saved one. If you prefer, ask your agent to run them for you.
@@ -101,7 +101,7 @@ A project default that exists but is invalid (corrupt, copied from another check
 
 The plugin ships two read-only hooks. The first is a `SessionStart` hook. When a default applies it tells the model to run `status` and, if the session state is unset and the default is on, to run the explicit `on` flow with the default's source. On resume and after compaction it reminds the model to re-apply the enabled-session rules when a default is on or the project has a `model-perf/` folder. The hook only checks that the folder exists. It cannot enable anything, writes nothing, never reads your ledger and does not enforce anything. If the model ignores its context, the session stays off.
 
-The second is the dispatch guard, added in 0.7.5. It runs before each helper dispatch. In a session that is on, it denies the dispatch unless the brief carries a run marker from `prepare` or an explicit unscored category. It reads your ledger without a lock, only to learn whether the session is on and whether the marker is valid. It writes nothing, and it allows any dispatch it cannot judge. Like the other hook, it cannot enable a session. For the message and the fix, see [a helper dispatch was denied by Optimax](troubleshooting.md#a-helper-dispatch-was-denied-by-optimax).
+The second is the dispatch guard, added in 0.7.5. It runs before each helper dispatch. In a session that is on, it denies the dispatch unless the helper has a run marker from `prepare` or an explicit unscored escape. On Claude Code that marker is a line in the brief. On Codex the brief is encrypted to hooks, so the marker is the task name. It reads your ledger without a lock, only to learn whether the session is on and whether the marker is valid. It writes nothing, and it allows any dispatch it cannot judge. It does not check `SendMessage`. Like the other hook, it cannot enable a session. For the message and the fix, see [a helper dispatch was denied by Optimax](troubleshooting.md#a-helper-dispatch-was-denied-by-optimax).
 
 ## If something goes wrong
 
