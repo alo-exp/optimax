@@ -14,7 +14,7 @@ The routing policy decides which model and effort a delegated helper requests. I
 - **Executor**: does bounded, delegated work such as implementation, tests, research and documentation.
 - **Advisor**: gives planning, design and difficult-problem advice. It does not implement its own recommendation, and the Orchestrator checks the advice and owns the decision.
 
-Exact model versions are resolved at use time within the family (Haiku, Sonnet, Opus, Fable, Terra, Sol, Astra). The skill names the current targets as Claude 5.5, Claude Fable 5.2, GPT-6.1 Terra, GPT-6.1 Sol and GPT-6 Astra for the Advisor's final Codex rung, and says to use the latest verified available version of each family. Newer unrelated families do not enter a ladder automatically.
+Exact model versions are resolved at use time within the family (Haiku, Sonnet, Opus, Fable, Terra, Sol, Astra). The skill names the current targets as Claude 5.5, Claude Fable 5.2, GPT-6.1 Terra, GPT-6.2 Sol and GPT-6 Astra for the Advisor's final Codex rung, and says to use the latest verified available version of each family. Newer unrelated families do not enter a ladder automatically.
 
 ## The ladders
 
@@ -127,7 +127,7 @@ While Optimax is on, substantive execution (implementation, regression-test auth
 
 Before each substantive phase the Orchestrator publishes a checkpoint naming the actual assignment ID and owner, or a concrete blocker or user-granted exception. Capacity, quota, missing tools and missing receipts never automatically authorize root implementation. For new or changed executable behavior the skill also requires test-driven development and reports of the observed red and green runs. Dependencies are satisfied only when the Orchestrator accepts a result, never on a helper's self-report.
 
-These are instructions to the model. The only enforcement-adjacent code is the pure checkpoint validator, which checks a snapshot the host supplies. See [ledger and controller](ledger-and-controller.md) for the commands and [architecture](architecture.md) for what is code versus instruction.
+These are instructions to the model. Apart from the pure checkpoint validator, which checks a snapshot the host supplies, the only enforcement-adjacent code is the 0.7.5 dispatch guard. It denies a helper dispatch with no run marker from `prepare`, and only where the host has trusted it. See [ledger and controller](ledger-and-controller.md) for the commands and [architecture](architecture.md) for what is code versus instruction.
 
 ## Policy versions
 

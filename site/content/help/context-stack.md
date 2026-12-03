@@ -83,7 +83,7 @@ python3 -I "$S" status
 
    Expected result: `verify` exits 0. Do not treat the stack as wired until it does.
 
-6. **Finish in your host.** Start a new Claude Code or Codex session. In Codex, if wiring changed `~/.codex/hooks.json`, open `/hooks` and trust the updated hooks. Codex trusts hooks by content hash and silently skips changed ones, and `verify` cannot see trust state. Optimax's own `SessionStart` hook also needs re-trusting after every Optimax upgrade (see [install](install.md#trust-the-hook-in-codex)).
+6. **Finish in your host.** Start a new Claude Code or Codex session. In Codex, if wiring changed `~/.codex/hooks.json`, open `/hooks` and trust the updated hooks. Codex trusts hooks by content hash and silently skips changed ones, and `verify` cannot see trust state. Optimax's own hooks, the `SessionStart` hook and the dispatch guard, also need re-trusting after every Optimax upgrade (see [install](install.md#trust-the-hooks-in-codex)).
 
 ### The opt-ins
 

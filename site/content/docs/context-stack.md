@@ -131,7 +131,7 @@ Each check reports `pass`, `warn`, `fail` or `skip`, and `verify` exits nonzero 
 | `leanctx-rules-injection` | fail until rules injection is off |
 | `instruction-leanctx-block` | warn while a lean-ctx rules block remains in `CLAUDE.md` or `AGENTS.md` |
 
-`verify` cannot see Codex hook trust. After any change to `~/.codex/hooks.json`, open Codex, run `/hooks` and trust the updated hooks, because Codex trusts hooks by content hash and silently skips changed ones. Optimax's own `SessionStart` hook needs the same re-trust after every Optimax upgrade, under the key `optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0` (`optimax@<marketplace>:...` for another marketplace), and `verify` says so in its Codex note. Start a new Claude Code or Codex session after wiring.
+`verify` cannot see Codex hook trust. After any change to `~/.codex/hooks.json`, open Codex, run `/hooks` and trust the updated hooks, because Codex trusts hooks by content hash and silently skips changed ones. Optimax's own hooks, `SessionStart` and the `PreToolUse` dispatch guard, need the same re-trust after every Optimax upgrade. The `SessionStart` key is `optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0`, and the guard key is likely `optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0` (`optimax@<marketplace>:...` for another marketplace). The `verify` Codex note names only the `SessionStart` key. Start a new Claude Code or Codex session after wiring.
 
 ## ctx_execute and [BLOCKED]
 

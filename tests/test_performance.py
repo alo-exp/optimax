@@ -819,6 +819,52 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
         with self.assertRaisesRegex(ValueError, 'invalid ledger relocation'):
             twice_moved.status('existing-session')
 
+    def test_moved_project_binding_error_names_relocate_and_bound_root(self):
+        old = self.root.resolve() / 'hint-old'
+        old.mkdir()
+        Engine(old, 'actual-user').set_enabled('hint-session', True)
+        new = self.root.resolve() / 'hint-new'
+        old.rename(new)
+        with self.assertRaises(ValueError) as caught:
+            Engine(new, 'actual-user').status('hint-session')
+        message = str(caught.exception)
+        self.assertIn('ledger project binding mismatch', message)
+        self.assertIn('relocate', message)
+        self.assertIn(str(old), message)
+        self.assertIn(str(new), message)
+        self.assertIn('{"from_root": "%s"}' % old, message)
+
+    def test_relocate_wrong_origin_reports_bound_root_without_relocate_hint(self):
+        old = self.root.resolve() / 'wrong-origin-old'
+        old.mkdir()
+        Engine(old, 'actual-user').set_enabled('wrong-origin-session', True)
+        new = self.root.resolve() / 'wrong-origin-new'
+        old.rename(new)
+        with self.assertRaises(ValueError) as caught:
+            Engine(new, 'actual-user').relocate(str(self.root.resolve() / 'wrong-origin-typo'))
+        message = str(caught.exception)
+        self.assertIn('binding mismatch', message)
+        self.assertIn(str(old), message)
+        self.assertNotIn('relocate', message)
+
+    def test_wrong_user_binding_error_has_no_relocate_hint(self):
+        root = self.root.resolve() / 'wrong-user-project'
+        root.mkdir()
+        Engine(root, 'actual-user').set_enabled('wrong-user-session', True)
+        path = Engine(root, 'actual-user').path
+        with path.open(newline='', encoding='utf-8') as stream:
+            rows = list(csv.DictReader(stream))
+        rows[0]['data'] = json.dumps(dict(json.loads(rows[0]['data']), user_id='other-user'))
+        with path.open('w', newline='', encoding='utf-8') as stream:
+            writer = csv.DictWriter(stream, fieldnames=rows[0].keys())
+            writer.writeheader()
+            writer.writerows(rows)
+        with self.assertRaises(ValueError) as caught:
+            Engine(root, 'actual-user').status('wrong-user-session')
+        message = str(caught.exception)
+        self.assertIn('binding mismatch', message)
+        self.assertNotIn('relocate', message)
+
     def test_relocation_preserves_assessments_epoch_and_window_across_restart(self):
         old = self.root.resolve() / 'history-old'
         old.mkdir()
@@ -2728,6 +2774,160 @@ else:
         self.assertEqual(len(failed.stderr.splitlines()), 1)
         self.assertNotIn("Traceback", failed.stderr)
         self.assertEqual(failed.stdout, "")
+
+
+class ModelRevertGuardTests(unittest.TestCase):
+    """A track never flips back to an exact model id it already left; a first change still starts an epoch."""
+    SOL_RUNGS = [3, 4, 5, 6]  # Codex Executor Sol Medium through Max: the rungs that use the Sol id
+    GPT_61 = {"terra": "gpt-6.1-terra", "sol": "gpt-6.1-sol"}
+    GPT_62 = {"terra": "gpt-6.1-terra", "sol": "gpt-6.2-sol"}
+    GPT_63 = {"terra": "gpt-6.1-terra", "sol": "gpt-6.3-sol"}
+    ADVISOR_61 = {"sol": "gpt-6.1-sol", "astra": "gpt-6-astra"}
+    ADVISOR_62 = {"sol": "gpt-6.2-sol", "astra": "gpt-6-astra"}
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.engine = Engine(self.root, "actual-user")
+        self.session = "session-a"
+        self.engine.set_enabled(self.session, True)
+
+    def prepare(self, models, **overrides):
+        arguments = dict(session=self.session, platform="codex", role="executor", tier="medium",
+                         models=models, available_steps=self.SOL_RUNGS)
+        arguments.update(overrides)
+        return self.engine.prepare(**arguments)
+
+    def advise(self, models, **overrides):
+        arguments = dict(session=self.session, platform="codex", role="advisor", models=models,
+                         available_steps=[0, 1, 2])
+        arguments.update(overrides)
+        return self.engine.prepare(**arguments)
+
+    def transitions(self):
+        with self.engine.path.open(newline="", encoding="utf-8") as stream:
+            return [json.loads(row["data"]) for row in csv.DictReader(stream)
+                    if row["event_type"] == "transition"]
+
+    def test_first_change_to_a_new_sol_id_starts_a_fresh_epoch(self):
+        first = self.prepare(self.GPT_61)
+        second = self.prepare(self.GPT_62)
+        self.assertEqual((first["family"], second["family"], second["step"]), ("sol", "sol", first["step"]))
+        self.assertEqual(second["model_id"], "gpt-6.2-sol")
+        self.assertNotEqual(second["epoch"], first["epoch"])
+        self.assertEqual(self.transitions()[-1]["reason"], "model_version_changed")
+
+    def test_reverting_to_the_earlier_sol_id_is_refused_and_names_the_current_id(self):
+        self.prepare(self.GPT_61)
+        self.prepare(self.GPT_62)
+        before = self.engine.path.read_bytes()
+        with self.assertRaises(ValueError) as caught:
+            self.prepare(self.GPT_61)
+        message = str(caught.exception)
+        for fragment in ("model revert refused", "this track already moved from gpt-6.1-sol to gpt-6.2-sol",
+                         "pass the current id from `status` (gpt-6.2-sol)", '"allow_model_revert": true'):
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, message)
+        self.assertEqual(self.engine.path.read_bytes(), before)
+        self.assertEqual(self.engine.status(self.session)["tracks"][0]["model_id"], "gpt-6.2-sol")
+
+    def test_a_revert_to_any_earlier_epoch_is_refused_not_only_the_previous_one(self):
+        self.prepare(self.GPT_61)
+        self.prepare(self.GPT_62)
+        self.prepare(self.GPT_63)
+        with self.assertRaisesRegex(ValueError, "already moved from gpt-6.1-sol to gpt-6.3-sol"):
+            self.prepare(self.GPT_61)
+
+    def test_allow_model_revert_permits_a_real_host_rollback(self):
+        self.prepare(self.GPT_61)
+        upgraded = self.prepare(self.GPT_62)
+        rolled_back = self.prepare(self.GPT_61, allow_model_revert=True)
+        self.assertEqual((rolled_back["family"], rolled_back["model_id"]), ("sol", "gpt-6.1-sol"))
+        self.assertNotEqual(rolled_back["epoch"], upgraded["epoch"])
+        self.assertEqual(self.transitions()[-1]["reason"], "model_version_changed")
+        self.assertEqual(self.engine.status(self.session)["tracks"][0]["model_id"], "gpt-6.1-sol")
+
+    def test_flip_flop_ledger_from_an_allowed_rollback_still_loads_status_and_prepare(self):
+        self.prepare(self.GPT_61)
+        self.prepare(self.GPT_62)
+        rolled_back = self.prepare(self.GPT_61, allow_model_revert=True)
+        fresh = Engine(self.root, "actual-user")
+        track = fresh.status(self.session)["tracks"][0]
+        self.assertEqual((track["model_id"], track["epoch"]), ("gpt-6.1-sol", rolled_back["epoch"]))
+        same = fresh.prepare(self.session, "codex", "executor", "medium", self.GPT_61, self.SOL_RUNGS)
+        self.assertEqual(same["epoch"], rolled_back["epoch"])
+        upgraded = fresh.prepare(self.session, "codex", "executor", "medium", self.GPT_63, self.SOL_RUNGS)
+        self.assertEqual(upgraded["model_id"], "gpt-6.3-sol")
+        self.assertNotEqual(upgraded["epoch"], rolled_back["epoch"])
+
+    def test_allow_model_revert_must_be_a_json_boolean_and_writes_nothing_when_invalid(self):
+        self.prepare(self.GPT_61)
+        before = self.engine.path.read_bytes()
+        for value in ("true", 1, 0, None, []):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "allow_model_revert must be a boolean"):
+                self.prepare(self.GPT_62, allow_model_revert=value)
+            self.assertEqual(self.engine.path.read_bytes(), before)
+
+    def test_advisor_track_refuses_a_revert_and_accepts_an_explicit_rollback(self):
+        self.advise(self.ADVISOR_61)
+        upgraded = self.advise(self.ADVISOR_62)
+        self.assertEqual((upgraded["role"], upgraded["family"], upgraded["model_id"]),
+                         ("advisor", "sol", "gpt-6.2-sol"))
+        self.assertEqual(upgraded["reason"], "model_version_changed")
+        before = self.engine.path.read_bytes()
+        with self.assertRaisesRegex(ValueError,
+                                    "model revert refused: this track already moved from gpt-6.1-sol to gpt-6.2-sol"):
+            self.advise(self.ADVISOR_61)
+        self.assertEqual(self.engine.path.read_bytes(), before)
+        rolled_back = self.advise(self.ADVISOR_61, allow_model_revert=True)
+        self.assertEqual((rolled_back["model_id"], rolled_back["step"]), ("gpt-6.1-sol", upgraded["step"]))
+
+    def test_revert_history_is_judged_per_track(self):
+        self.prepare(self.GPT_61)
+        self.prepare(self.GPT_62)  # the medium track has held 6.1 and 6.2
+        self.prepare(self.GPT_62, tier="high")  # the high track starts on 6.2 and has never held 6.1
+        moved = self.prepare(self.GPT_61, tier="high")  # so 6.1 is new to the high track
+        self.assertEqual((moved["tier"], moved["model_id"], moved["reason"]),
+                         ("high", "gpt-6.1-sol", "model_version_changed"))
+        with self.assertRaisesRegex(ValueError, "model revert refused"):
+            self.prepare(self.GPT_61)  # the medium track left 6.1 earlier
+
+    def test_status_exposes_each_tracks_model_id(self):
+        self.prepare(self.GPT_61)
+        self.prepare(self.GPT_62, tier="high")
+        self.advise(self.ADVISOR_61)
+        tracks = {(track["role"], track["tier"]): track["model_id"]
+                  for track in self.engine.status(self.session)["tracks"]}
+        self.assertEqual(tracks, {("executor", "medium"): "gpt-6.1-sol", ("executor", "high"): "gpt-6.2-sol",
+                                  ("advisor", None): "gpt-6.1-sol"})
+
+    def test_cli_prepare_takes_allow_model_revert_and_refuses_cleanly(self):
+        common = [sys.executable, str(SCRIPT), "--root", str(self.root), "--user", "actual-user",
+                  "--session", self.session]
+        request = self.root / "prepare.json"
+
+        def prepare(**extra):
+            request.write_text(json.dumps(dict(platform="codex", role="executor", tier="medium",
+                                               available_steps=self.SOL_RUNGS, **extra)), encoding="utf-8")
+            return subprocess.run(common + ["prepare", str(request)], capture_output=True, text=True)
+
+        self.assertEqual(prepare(models=self.GPT_61).returncode, 0)
+        self.assertEqual(prepare(models=self.GPT_62).returncode, 0)
+        refused = prepare(models=self.GPT_61)
+        self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+        self.assertEqual(len(refused.stderr.splitlines()), 1)
+        self.assertIn("model revert refused", refused.stderr)
+        self.assertNotIn("Traceback", refused.stderr)
+        invalid = prepare(models=self.GPT_61, allow_model_revert="yes")
+        self.assertEqual(invalid.returncode, 1)
+        self.assertIn("allow_model_revert must be a boolean", invalid.stderr)
+        allowed = prepare(models=self.GPT_61, allow_model_revert=True)
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+        self.assertEqual(json.loads(allowed.stdout)["model_id"], "gpt-6.1-sol")
+        status = subprocess.run(common + ["status"], capture_output=True, text=True)
+        self.assertEqual(status.returncode, 0, status.stderr)
+        self.assertEqual(json.loads(status.stdout)["tracks"][0]["model_id"], "gpt-6.1-sol")
 
 
 if __name__ == "__main__":

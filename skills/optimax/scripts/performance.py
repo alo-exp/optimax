@@ -267,6 +267,14 @@ def _key(track):
     return (track["platform"], track["role"], track["tier"])
 
 
+def _earlier_model_ids(rows, track):
+    """Exact model IDs this track (platform, role, tier) held in epochs before its current one."""
+    key = _key(track)
+    return {row["data"]["model_id"] for row in rows
+            if row["event_type"] == "transition" and _key(row["data"]) == key
+            and row["data"]["epoch"] != track["epoch"]}
+
+
 def _projection(data):
     attribution = data.get("attribution", data)
     return {field: "" if attribution.get(field) is None else attribution[field]
@@ -684,7 +692,13 @@ class Engine:
             # A git-tracked ledger is bound to its repository, not its path. Never
             # applied to an explicit relocation origin, and never written as a row.
             if expected_root is not None or not self._git_bound(rows):
-                raise ValueError("ledger project, user or policy binding mismatch")
+                if expected_root is not None:
+                    raise ValueError("ledger project binding mismatch: the given from_root %s does not match "
+                                     "the ledger's bound root %s" % (expected_root, bound))
+                raise ValueError("ledger project binding mismatch: ledger is bound to project root %s, not %s; "
+                                 "if this project moved, verify it and run: performance.py --root %s --user %s "
+                                 "--session <session> relocate <request.json> with {\"from_root\": \"%s\"}"
+                                 % (bound, self.root, self.root, self.user, bound))
         return rows
 
     def _validate_rows(self, header, rows):
@@ -1329,9 +1343,12 @@ class Engine:
             return dict(changed=changed, policy_version=POLICY_VERSION)
 
     def prepare(self, session, platform, role, tier=None, models=None, available_steps=None,
-                mode="direct", advice_level=None, purpose=None, complexity=None, needed=False):
+                mode="direct", advice_level=None, purpose=None, complexity=None, needed=False,
+                allow_model_revert=False):
         """Reserve settings; purpose/complexity optionally enforce consultation policy."""
         _string(session, "session")
+        if type(allow_model_revert) is not bool:
+            raise ValueError("allow_model_revert must be a boolean")
         if platform not in ("codex", "claude") or role not in ("executor", "advisor"):
             raise ValueError("invalid platform or role")
         consultation = None
@@ -1403,6 +1420,13 @@ class Engine:
                 track = self._transition(rows, platform, role, tier, selection["selected_step"], models,
                                          available_steps, "context_floor_raised", track, advice_level=advice_level)
             elif (track["step"] in available_steps and models[track["family"]] != track["model_id"]):
+                requested = models[track["family"]]
+                # A flip back to an id this track already left is a revert: refuse it, unless the host says so.
+                if not allow_model_revert and requested in _earlier_model_ids(rows, track):
+                    raise ValueError("model revert refused: this track already moved from %s to %s; pass the current "
+                                     "id from `status` (%s), or set \"allow_model_revert\": true in the prepare "
+                                     "request if the host really rolled back"
+                                     % (requested, track["model_id"], track["model_id"]))
                 track = self._transition(rows, platform, role, tier, track["step"], models,
                                          available_steps, "model_version_changed", track, advice_level=advice_level)
             else:
@@ -1425,7 +1449,8 @@ class Engine:
                 run["consultation"] = consultation
             self._append(rows, "launch", run)
             self._commit(rows, root_fd)
-            return run
+            # Not stored in the ledger: the line the brief must carry for the PreToolUse dispatch guard.
+            return dict(run, brief_marker="optimax-run: " + run["run_id"])
 
     def _exclusions(self, run, request, state):
         session = state["sessions"].get(run["session"], {})

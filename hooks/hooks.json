@@ -1,5 +1,5 @@
 {
-  "description": "Optimax read-only activation context",
+  "description": "Optimax read-only activation context and helper dispatch guard",
   "hooks": {
     "SessionStart": [
       {
@@ -9,6 +9,18 @@
             "type": "command",
             "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/activation.py\" hook",
             "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^(Agent|Task)$|spawn_agent$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/dispatch_guard.py\"",
+            "timeout": 5
           }
         ]
       }

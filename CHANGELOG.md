@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.7.5
+
+Adds a read-only dispatch guard on Claude Code and Codex. In a session that is on, the guard denies a helper dispatch unless its brief carries a run marker from `prepare`. This release also stops the startup hook from writing cache files, gives Codex the current dated model IDs with a guard against model reverts, and makes the ledger binding error name the bound project root. Both plugin manifests, the context-stack version string and its MCP client identity are 0.7.5, with no behavior change in the context stack.
+
+Why.
+
+- In one live test of 0.7.4 on Codex, 2 of 6 sessions skipped `prepare`, so no score was recorded for their helper runs. The guard checks for a prepared run before each helper starts.
+- The startup hook could write `__pycache__` into the installed plugin cache. It now runs Python with `-B`.
+
+Upgrading from 0.7.4 (steps, in order):
+
+1. Update to 0.7.5. No ledger migration is needed, and the policy stays `optimal-ultra-ladder-v6`.
+2. On Codex, open `/hooks` and trust both Optimax hooks: the `SessionStart` hook and the dispatch guard. Codex resets trust on every upgrade. An untrusted guard does nothing, and Codex prints no warning.
+3. Start a new session.
+4. In each session that is on, run `prepare` for a helper before you dispatch it, and put the `brief_marker` line from its output in the brief. A helper outside adaptive scoring (review, research, native or controller-error) uses `optimax-run: unscored (<category>)` instead.
+
+Changes.
+
+- `hooks/hooks.json` declares two read-only hooks. The `SessionStart` hook command now runs `python3 -I -B`, so it writes no `__pycache__` into the plugin cache.
+- New `PreToolUse` dispatch guard, `skills/optimax/scripts/dispatch_guard.py`, on Claude Code and Codex. Its matcher is `^(Agent|Task)$|spawn_agent$`. In a session that is on, it denies a helper dispatch unless the brief has a line `optimax-run: <run_id>` naming a run that `prepare` reserved in this session, or a line `optimax-run: unscored (review|research|native|controller-error)`. Nested helpers are allowed. The guard writes nothing and fails open: when it is unsure, it allows the dispatch.
+- `prepare` returns `brief_marker`, the exact line the brief must carry. The marker is not stored in the ledger.
+- Opt out with `OPTIMAX_GUARD=0`. The existing kill switch, `OPTIMAX_AUTOACTIVATE=0`, also turns the guard off.
+- Codex model guidance uses the current dated IDs `gpt-6.1-terra`, `gpt-6.2-sol` and `gpt-6-astra`. Before `prepare`, read `status` and reuse each track's recorded `model_id`.
+- `prepare` refuses to switch a track back to a model ID it already left, because that revert would start a spurious epoch. A real host rollback can set `"allow_model_revert": true` in the request.
+- The ledger root-binding error names the bound root and prints the exact `relocate` command to run after a move you have verified. When the `from_root` you pass does not match, the error names the bound root and gives no relocate command.
+- Docs, the website and the README describe the guard, the hook trust steps and the current model IDs.
+
+Known limits.
+
+- The guard cannot tell when one run ID is used for two spawns.
+- The guard does nothing on a host that has not trusted the hook. Codex trusts hooks again after every upgrade.
+- The guard is covered by unit tests that run the script with fake hook input. No live Claude Code or Codex run of it is recorded.
+
 ## 0.7.4
 
 Policy v6 merges the `business_doc` Executor tier into the `design` tier. Final PDF, Word and deck generation now runs on the Design Ladder, so Codex starts that work at Sol High instead of Sol XHigh. The ladders and lineages are unchanged, and both plugin manifests are 0.7.4.

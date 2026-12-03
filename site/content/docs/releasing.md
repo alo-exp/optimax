@@ -38,7 +38,7 @@ What the builder guarantees:
 
 ## Manifests and versions
 
-Both manifests carry the product version, currently 0.7.4, and the tests require it to match the newest `## x.y.z` heading in `CHANGELOG.md`:
+Both manifests carry the product version, currently 0.7.5, and the tests require it to match the newest `## x.y.z` heading in `CHANGELOG.md`:
 
 | File | Notable fields |
 | --- | --- |
@@ -52,7 +52,7 @@ The packaging tests also require that both manifests credit Ālo Labs as author,
 This is the sequence the repository's own checks imply. Maintainers publish the release and the catalog entry outside this repository.
 
 1. Make the change test first and run the full suite. See [contributing](contributing.md).
-2. Bump `version` in both manifests and add a new top `## x.y.z` section to `CHANGELOG.md`. The file must start with `# Changelog`. Describe migration steps, behavior changes and known limits, as the 0.7.4 entry does.
+2. Bump `version` in both manifests and add a new top `## x.y.z` section to `CHANGELOG.md`. The file must start with `# Changelog`. Describe migration steps, behavior changes and known limits, as the 0.7.5 entry does.
 3. Update the README, `INSTALL.md` and the skill text that describe the behavior. Record dated live evidence in `docs/VERIFICATION.md` or the host acceptance files, and keep claims scoped to what was run.
 4. Build into a fresh directory and compare the archive with the source. The packaging tests already assert that every archive member equals its source file and that the runtime reports `enabled: false` for a fresh ledger.
 5. Create the GitHub release for the tag with the archive attached. The install guide links the v0.2.0 release as a published prerelease from a named source commit.

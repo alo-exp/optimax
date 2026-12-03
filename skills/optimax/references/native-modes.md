@@ -26,7 +26,7 @@ Before substantive execution, including Low-complexity work and rework, identify
 
 Codex Ultra, Claude Ultracode and direct dispatch each require one actual execution owner per bounded stage. Preserve useful native work and existing artifacts during a late correction, assign only remaining work, and never duplicate an opaque subtree to manufacture policy coverage. Hidden workers remain excluded from model-specific learning. Native capacity, quota or dependencies never automatically permit root authoring; queue or replan and obtain any required explicit user exception.
 
-The optional checkpoint validates a host-supplied snapshot only. The host must invoke it, verify assignment IDs against actual returned tool results, and enforce its decision. The helper installs no hooks; the plugin ships only the read-only `SessionStart` activation hook, and nothing here promises universal tool interception.
+The optional checkpoint validates a host-supplied snapshot only. The host must invoke it, verify assignment IDs against actual returned tool results, and enforce its decision. The helper installs no hooks; the plugin ships only the read-only `SessionStart` activation hook and the read-only `PreToolUse` dispatch guard (which denies a helper dispatch in an enabled session unless the brief carries `optimax-run: <run_id>` or `optimax-run: unscored (<category>)`), and nothing here promises universal tool interception.
 
 ## Controller bridge and staged execution
 

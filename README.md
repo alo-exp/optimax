@@ -9,7 +9,7 @@ Optimax keeps the model you chose in charge. It routes each delegated task to th
 - **Three tools, one owner per job.** Graphify, agentmemory and LeanCTX are all OSI open source. There is no shell compressor, because an evidence review found that shell-output compression gives no net saving on the bill.
 - **Nothing changes without your yes.** Installing enables nothing, and the stack tool shows every file diff and command before anything runs.
 
-Optimax does not claim to save money, and it cannot force a host to follow its instructions. [What Optimax cannot do](https://optimax.alolabs.dev/help/limits/) explains the limits.
+Optimax does not claim to save money, and it cannot force a host to follow its instructions. The one exception is a read-only dispatch guard, which denies a helper dispatch that has no prepared run marker, but only where the host has trusted it. [What Optimax cannot do](https://optimax.alolabs.dev/help/limits/) explains the limits.
 
 - Website: [optimax.alolabs.dev](https://optimax.alolabs.dev/)
 - [Docs](https://optimax.alolabs.dev/docs/): architecture, routing policy, the ledger and controller, and contributing, for contributors and technical readers
@@ -19,7 +19,7 @@ Optimax does not claim to save money, and it cannot force a host to follow its i
 - Source and releases: [alo-exp/optimax](https://github.com/alo-exp/optimax), [releases](https://github.com/alo-exp/optimax/releases)
 - [Changelog](CHANGELOG.md) and [install guide](INSTALL.md)
 
-The current version is 0.7.4. Expect changes between versions.
+The current version is 0.7.5. Expect changes between versions.
 
 ## Three managers, one for each scarce resource
 
@@ -64,6 +64,10 @@ Each bounded Executor assignment is classified by tier. The tier sets the rung i
 Final PDF, Word, PowerPoint, Google Docs or Slides generation runs on the `design` tier and the Design Ladder. Policy v6 merged the old `business_doc` tier into `design`. Prose and code stay on the `low`, `medium` and `high` tiers. Each tier has its own track, so design results never mix with other tiers. See the skill for the rungs and the routing rules.
 
 The Advisor has one track per host and no tier. Its minimum starting rung comes from the consultation context: Medium starts at the first rung, High at the second and Super High at the third. The Orchestrator consults the Advisor before any plan or design is finalized, including planning for a low task. It then checks the advice itself and owns the decision. The Advisor does not implement its own recommendation.
+
+### Dispatch guard (0.7.5)
+
+Version 0.7.5 adds a read-only `PreToolUse` hook, the dispatch guard. In a session that is on, it denies a helper dispatch (Claude Code `Agent` or `Task`, Codex `spawn_agent`) unless the brief has a line `optimax-run: <run_id>`. Run `prepare` for the helper first, in an earlier step, and copy the `brief_marker` line from its output into the brief. A helper outside adaptive scoring, such as a review, research, native worker or controller error, uses `optimax-run: unscored (review|research|native|controller-error)` instead. Nested helpers are not checked, and the guard allows any dispatch it cannot judge. It writes nothing. Set `OPTIMAX_GUARD=0` to turn it off, or use the kill switch `OPTIMAX_AUTOACTIVATE=0`. It cannot catch one run ID reused for two spawns, and it does nothing until the host trusts the hook. In Codex, open `/hooks` and trust both Optimax hooks.
 
 ### Policy v6 (0.7.4)
 
@@ -159,7 +163,7 @@ codex plugin add optimax@alo-labs-codex
 codex plugin list --json
 ```
 
-Then, in a Codex conversation, run `$optimax on`. Codex trusts plugin hooks per content hash and silently skips untrusted ones, and resets that trust on every Optimax upgrade even when the hook file is unchanged, so open `/hooks` after installing and after each upgrade and trust the Optimax `SessionStart` hook. Without it Optimax does not auto-activate and Codex prints no warning. The [install guide](INSTALL.md) covers cloud sessions, Claude Projects and the context stack.
+Then, in a Codex conversation, run `$optimax on`. Codex trusts plugin hooks per content hash and silently skips untrusted ones, and resets that trust on every Optimax upgrade even when the hook file is unchanged, so open `/hooks` after installing and after each upgrade and trust both Optimax hooks: the `SessionStart` hook and the `PreToolUse` dispatch guard. Without the `SessionStart` trust, Optimax does not auto-activate. Without the guard trust, helper dispatches are not checked. Codex prints no warning in either case. The [install guide](INSTALL.md) covers cloud sessions, Claude Projects and the context stack.
 
 ## Control a session
 
@@ -171,9 +175,10 @@ Then, in a Codex conversation, run `$optimax on`. Codex trusts plugin hooks per 
 | `on --scope project` | On for every new session in this project |
 | `on --scope user` | On for every project you open |
 | `off --scope project\|user` | Remove that default or override a broader one |
-| `OPTIMAX_AUTOACTIVATE=0` | Kill switch: no default applies while it is set |
+| `OPTIMAX_AUTOACTIVATE=0` | Kill switch: no default applies, and the dispatch guard is off, while it is set |
+| `OPTIMAX_GUARD=0` | Turns off the dispatch guard only. The session stays on |
 
-A session is enabled only by an explicit `on` or by a standing default you set yourself with `on --scope`. Each new session then applies the default through the same explicit `on` path, with an instruction audit, a recommendation and a disclosed source. A read-only `SessionStart` plugin hook only injects context and cannot enable a session or enforce anything. A committed `.optimax/team.json` can only suggest activation. Preferences hold consent metadata only. In cloud sessions use `OPTIMAX_DEFAULT`, `OPTIMAX_USER` or `OPTIMAX_PREFS_PATH`; see [INSTALL.md](INSTALL.md#cloud-and-claude-projects).
+A session is enabled only by an explicit `on` or by a standing default you set yourself with `on --scope`. Each new session then applies the default through the same explicit `on` path, with an instruction audit, a recommendation and a disclosed source. A read-only `SessionStart` plugin hook only injects context and cannot enable a session or enforce anything. A read-only `PreToolUse` dispatch guard can deny a helper dispatch in an enabled session, but it cannot enable a session either. A committed `.optimax/team.json` can only suggest activation. Preferences hold consent metadata only. In cloud sessions use `OPTIMAX_DEFAULT`, `OPTIMAX_USER` or `OPTIMAX_PREFS_PATH`; see [INSTALL.md](INSTALL.md#cloud-and-claude-projects).
 
 Each explicit activation, including repeated `on`, checks conventional host instruction files for potential conflicts. The host must review their applicability and priority; the audit cannot prove which files loaded or that all instructions are compatible. See [instruction audit usage and limits](skills/optimax/references/calculator.md#instruction-audit-on-activation). Status and off do not run the audit.
 
@@ -181,9 +186,9 @@ Standing defaults live outside the ledger. A project default is at `PROJECTROOT/
 
 ## Limits and verification
 
-Optimax provides instructions and a deterministic controller. It cannot guarantee model availability, force a host to follow instructions, verify hidden native workers, or change the user's orchestrator. Native orchestration is only partially optimizable when worker model, effort, or attribution is opaque. Independent review remains the Orchestrator's responsibility. See the [skill](skills/optimax/SKILL.md) and its references for policy, safety, and recovery. The Help page [What Optimax cannot do](https://optimax.alolabs.dev/help/limits/) explains each limit for people using Optimax, with what it means and what to do about it.
+Optimax provides instructions and a deterministic controller. It cannot guarantee model availability, verify hidden native workers, or change the user's orchestrator. It cannot force a host to follow instructions either, except that a trusted dispatch guard denies helper dispatches that have no prepared run marker. Native orchestration is only partially optimizable when worker model, effort, or attribution is opaque. Independent review remains the Orchestrator's responsibility. See the [skill](skills/optimax/SKILL.md) and its references for policy, safety, and recovery. The Help page [What Optimax cannot do](https://optimax.alolabs.dev/help/limits/) explains each limit for people using Optimax, with what it means and what to do about it.
 
-Verification is dated and narrow. On 15 November 2026, installed Codex v0.2.0 passed discovery, session controls and one bounded native Advisor/Executor TDD fixture on CLI `0.167.0-alpha.4.1`, and Claude Code `2.1.283` passed isolated exact-archive discovery, controls/resume and a separate direct Agent TDD fixture. Claude used session-only plugin loading, which does not qualify a persistent main-profile marketplace installation. The released v0.4.0 package was later live-tested in Codex CLI 0.172.0, as [INSTALL.md](INSTALL.md) records. Full Ultra/Ultracode, parallel Executor scheduling, authenticated helper effort, adaptive learning, native Windows and complete ladder execution remain outside the live coverage. See the [verification report](docs/VERIFICATION.md), the [Claude acceptance record](docs/CLAUDE-ACCEPTANCE.md) and the [Codex acceptance record](docs/CODEX-ACCEPTANCE.md) for exact evidence and limits.
+Verification is dated and narrow. On 15 November 2026, installed Codex v0.2.0 passed discovery, session controls and one bounded native Advisor/Executor TDD fixture on CLI `0.167.0-alpha.4.1`, and Claude Code `2.1.283` passed isolated exact-archive discovery, controls/resume and a separate direct Agent TDD fixture. Claude used session-only plugin loading, which does not qualify a persistent main-profile marketplace installation. The released v0.4.0 package was later live-tested in Codex CLI 0.172.0, as [INSTALL.md](INSTALL.md) records. Full Ultra/Ultracode, parallel Executor scheduling, authenticated helper effort, adaptive learning, native Windows and complete ladder execution remain outside the live coverage. The 0.7.5 dispatch guard has unit tests but no recorded live host run. See the [verification report](docs/VERIFICATION.md), the [Claude acceptance record](docs/CLAUDE-ACCEPTANCE.md) and the [Codex acceptance record](docs/CODEX-ACCEPTANCE.md) for exact evidence and limits.
 
 Windows controllers sharing a project must use the same resolved user profile with a writable `~/.optimax/locks` cache. Portable regression tests cover the locking paths on POSIX; native Windows execution remains untested.
 

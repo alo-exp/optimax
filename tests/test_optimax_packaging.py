@@ -308,7 +308,7 @@ class OptimaxPackagingTests(unittest.TestCase):
                     with self.subTest(manifest=name):
                         self.assertEqual(json.loads(plugin.read(name))['homepage'], 'https://alo-exp.github.io/optimax/')
 
-    def test_candidate_release_archive_identifies_0_7_4(self):
+    def test_candidate_release_archive_identifies_0_7_5(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
             build = subprocess.run([sys.executable, str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
@@ -316,12 +316,13 @@ class OptimaxPackagingTests(unittest.TestCase):
             with zipfile.ZipFile(output / 'optimax-plugin.zip') as plugin:
                 for name in ('.codex-plugin/plugin.json', '.claude-plugin/plugin.json'):
                     with self.subTest(manifest=name):
-                        self.assertEqual(json.loads(plugin.read(name))['version'], '0.7.4')
-            self.assertRegex((ROOT / 'CHANGELOG.md').read_text(encoding='utf-8'), r'\A# Changelog\n\n## 0\.7\.4')
+                        self.assertEqual(json.loads(plugin.read(name))['version'], '0.7.5')
+            self.assertRegex((ROOT / 'CHANGELOG.md').read_text(encoding='utf-8'), r'\A# Changelog\n\n## 0\.7\.5')
 
-    def test_release_archive_ships_read_only_session_start_hook(self):
-        # -B keeps the hook from writing __pycache__ into the installed plugin cache.
+    def test_release_archive_ships_read_only_session_start_hook_and_dispatch_guard(self):
+        # -B keeps the hooks from writing __pycache__ into the installed plugin cache.
         expected_command = 'python3 -I -B "${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/activation.py" hook'
+        guard_command = 'python3 -I -B "${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/dispatch_guard.py"'
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
             build = subprocess.run([sys.executable, str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
@@ -330,23 +331,40 @@ class OptimaxPackagingTests(unittest.TestCase):
                 names = set(plugin.namelist())
                 self.assertIn('hooks/hooks.json', names)
                 self.assertIn('skills/optimax/scripts/activation.py', names)
+                self.assertEqual(plugin.read('skills/optimax/scripts/dispatch_guard.py'),
+                                 (RUNTIME / 'scripts/dispatch_guard.py').read_bytes())
                 config = json.loads(plugin.read('hooks/hooks.json'))
                 self.assertEqual(set(config), {'description', 'hooks'})
-                self.assertEqual(set(config['hooks']), {'SessionStart'})
+                self.assertIn('dispatch guard', config['description'])
+                self.assertEqual(set(config['hooks']), {'SessionStart', 'PreToolUse'})
                 groups = config['hooks']['SessionStart']
                 self.assertEqual(len(groups), 1)
                 self.assertEqual(groups[0]['matcher'], 'startup|resume|clear|compact')
                 self.assertEqual(len(groups[0]['hooks']), 1)
                 hook = groups[0]['hooks'][0]
                 self.assertEqual(hook, {'type': 'command', 'command': expected_command, 'timeout': 10})
-                # The command's script path must resolve to an archived member.
-                match = re.search(r'\$\{CLAUDE_PLUGIN_ROOT\}/([^"]+)"', hook['command'])
-                self.assertIsNotNone(match)
-                self.assertIn(match.group(1), names)
+                guards = config['hooks']['PreToolUse']
+                self.assertEqual(len(guards), 1)
+                self.assertEqual(guards[0]['matcher'], '^(Agent|Task)$|spawn_agent$')
+                self.assertEqual(guards[0]['hooks'], [{'type': 'command', 'command': guard_command, 'timeout': 5}])
+                # Each command's script path must resolve to an archived member.
+                for command in (hook['command'], guards[0]['hooks'][0]['command']):
+                    match = re.search(r'\$\{CLAUDE_PLUGIN_ROOT\}/([^"]+)"', command)
+                    self.assertIsNotNone(match)
+                    self.assertIn(match.group(1), names)
                 for manifest in ('.claude-plugin/plugin.json',):
                     # Claude auto-discovers hooks; a manifest hooks field could double-register them.
                     self.assertNotIn('hooks', json.loads(plugin.read(manifest)))
                 self.assertEqual(json.loads(plugin.read('.codex-plugin/plugin.json'))['hooks'], './hooks/hooks.json')
+
+    def test_dispatch_guard_matcher_matches_host_tool_names(self):
+        matcher = re.compile(json.loads((ROOT / 'hooks/hooks.json').read_text(encoding='utf-8'))['hooks']['PreToolUse'][0]['matcher'])
+        for name in ('Agent', 'Task', 'spawn_agent', 'collaborationspawn_agent', 'mcp__codex__spawn_agent'):
+            with self.subTest(name=name):
+                self.assertIsNotNone(matcher.search(name))
+        for name in ('TaskCreate', 'TaskUpdate', 'AgentTool', 'Bash', 'wait_agent'):
+            with self.subTest(name=name):
+                self.assertIsNone(matcher.search(name))
 
     def test_no_root_plugin_json_and_codex_hooks_pointer(self):
         # Codex prefers a root plugin.json and then ignores hooks entirely (live-confirmed, 0.172.0).

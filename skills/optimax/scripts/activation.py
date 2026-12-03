@@ -882,7 +882,7 @@ def _hook_text(data, env, home):
     session = data.get("session_id")
     session = session if isinstance(session, str) and _SESSION_ID.fullmatch(session) else "<session>"
     scripts = _display(Path(__file__).resolve().parent / "performance.py", "<skill scripts dir>/performance.py")
-    status = 'python3 -I "{}" --root "{}" --user {} --session {} status'.format(
+    status = 'python3 -I -B "{}" --root "{}" --user {} --session {} status'.format(
         scripts, _display(root, "<project-root>"), user or "<user>", session)
     # Existence check only: the directory is never listed, scanned or read.
     ledger = os.path.isdir(os.path.join(str(root), "model-perf"))

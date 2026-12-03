@@ -34,9 +34,10 @@ Everything below is in the [repository](https://github.com/alo-exp/optimax). The
 | Session policy | `skills/optimax/scripts/session_policy.py` | Pure helpers: Orchestrator recommendation, Advisor consultation gate, execution contract. |
 | Work breakdown | `skills/optimax/scripts/work_breakdown.py` | Pure readiness and execution-checkpoint validator for a snapshot the host supplies. |
 | Native dispatch | `skills/optimax/scripts/native_dispatch.py` | Builds schema-checked launch arguments from a reservation. It invokes no tool. |
+| Dispatch guard | `skills/optimax/scripts/dispatch_guard.py` | Read-only `PreToolUse` guard, added in 0.7.5. In an enabled session it denies a helper dispatch whose brief has no run marker from `prepare`. Stateless, fails open, writes nothing. |
 | Review Ladder skill | `skills/review-ladder/` | Instructions for a fixed review and repair sweep. See [Review Ladder](review-ladder.md). |
 | Context Stack skill | `skills/context-stack/` | Instructions plus the `stack.py` installer and verifier. See [context stack](context-stack.md). |
-| Hook | `hooks/hooks.json` | One read-only `SessionStart` hook that runs `activation.py hook`. |
+| Hooks | `hooks/hooks.json` | Two read-only hooks: a `SessionStart` hook that runs `activation.py hook`, and a `PreToolUse` hook that runs `dispatch_guard.py` before a helper dispatch. |
 | Ledger | `PROJECTROOT/model-perf/<user>-model-perf.csv` | The only score store. See [ledger and controller](ledger-and-controller.md). |
 | Manifests | `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json` | Plugin metadata for each host. |
 
@@ -60,7 +61,8 @@ A session moves through these steps. Steps 3 to 7 repeat for every bounded assig
 
 Details that matter when you change any step:
 
-- **Activation is consent.** A session is enabled only by an explicit `on` or by a standing default the user set with `on --scope`. The hook only injects context and cannot enable a session. See [ledger and controller](ledger-and-controller.md#activation-defaults-and-precedence).
+- **Activation is consent.** A session is enabled only by an explicit `on` or by a standing default the user set with `on --scope`. The `SessionStart` hook only injects context, and the dispatch guard only denies helper dispatches. Neither can enable a session. See [ledger and controller](ledger-and-controller.md#activation-defaults-and-precedence).
+- **The brief carries the marker.** `prepare` returns `brief_marker`, the `optimax-run:` line that the brief must carry. The dispatch guard looks for that line on Claude Code (`Agent`, `Task`) and Codex (`spawn_agent`). The marker is not stored in the ledger.
 - **A reservation is not a dispatch.** `prepare` appends a `launch` row that reserves a run ID and epoch. The controller does not record that a helper actually ran. The host's returned assignment ID and any effective-settings receipt are separate evidence, and a missing receipt means the run is excluded from learning.
 - **The controller cannot score.** The Orchestrator owns every score. `assess` requires an explicit boolean `verified`, which attests that the Orchestrator reviewed the output and the receipt. The controller validates attribution and cannot authenticate a user or observe a provider runtime.
 - **Transitions are prospective.** A promotion or demotion applies to later `prepare` calls. Runs already in flight keep their original epoch.
@@ -69,11 +71,11 @@ Details that matter when you change any step:
 
 Optimax mixes two kinds of mechanism, and contributors should keep them apart.
 
-**Enforced by code.** Ledger validation and replay, identity and path safety, the lock that serializes writers, the five-run window arithmetic, the activation precedence order, the sync gate and its git safety rules, consent handling in `stack.py`, and the deterministic release build. These have automated tests; see [testing and verification](testing-and-verification.md).
+**Enforced by code.** Ledger validation and replay, identity and path safety, the lock that serializes writers, the five-run window arithmetic, the activation precedence order, the sync gate and its git safety rules, consent handling in `stack.py`, the dispatch guard's denial of a helper dispatch without a run marker (only where the host has trusted the hook), and the deterministic release build. These have automated tests; see [testing and verification](testing-and-verification.md).
 
 **Requested by instructions.** Consulting the Advisor before a plan, delegating substantive execution to an Executor, independently reviewing output, showing a visible checkpoint before substantive phases, and reporting honestly. These live in the skill text. The pure helpers such as `work_breakdown.py` validate a snapshot only when the host invokes them.
 
-The package ships exactly one hook, and it is read-only. There is no enforcement or interception hook, and no claim that every tool call is intercepted. If the model ignores the hook's context, the session stays off.
+The package ships two hooks, and both are read-only. The `SessionStart` hook only injects context. The `PreToolUse` dispatch guard is the one enforcement point: where the host has trusted it, the guard denies a helper dispatch in an enabled session unless the brief carries a run marker from `prepare` or an explicit unscored category. It intercepts no other tool, and there is no claim that every tool call is intercepted. If the model ignores the hook's context, the session stays off.
 
 ## Trust boundaries
 
@@ -87,5 +89,5 @@ The package ships exactly one hook, and it is read-only. There is no enforcement
 
 - **One score store.** There is no second CSV, state sidecar or transition log. An activation preference file holds consent metadata only.
 - **History is preserved, not reinterpreted.** Policy versions are frozen, and a changed ladder starts a fresh epoch rather than rewriting old rows.
-- **Isolated execution.** The helper scripts run under `python3 -I` and `-P` from any working directory, and the hook command uses `python3 -I -B`.
+- **Isolated execution.** The helper scripts run under `python3 -I` and `-P` from any working directory, and the hook commands use `python3 -I -B`.
 - **Deterministic packaging.** The release archive is built from an allowlist. See [releasing](releasing.md).

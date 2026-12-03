@@ -20,7 +20,7 @@ FILES = (
     'references/platforms.md', 'references/policy.md', 'references/parallel-execution.md',
     'scripts/ladder.py', 'scripts/performance.py',
     'scripts/session_policy.py', 'scripts/native_dispatch.py', 'scripts/work_breakdown.py',
-    'scripts/instruction_audit.py', 'scripts/activation.py', 'scripts/receipt.py',
+    'scripts/instruction_audit.py', 'scripts/activation.py', 'scripts/dispatch_guard.py', 'scripts/receipt.py',
 )
 REVIEW_LADDER_FILES = ('SKILL.md', 'agents/openai.yaml', 'references/report-template.md')
 CONTEXT_STACK_FILES = (

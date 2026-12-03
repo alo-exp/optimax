@@ -10,20 +10,21 @@ Optimax is a set of instructions plus a deterministic controller. That is a deli
 
 | Limit | In short |
 | --- | --- |
-| It cannot force a host to follow instructions | The controller computes the right rung. The host model still has to act on it |
+| It cannot force a host to follow instructions | One narrow check is enforced where the host trusts the dispatch guard. Otherwise the host model still has to act on the instructions |
 | It cannot guarantee model availability | The ladders name models and efforts. Whether your host and plan offer them is outside its control |
 | It cannot verify hidden native workers | Where a host does not reveal a worker's model or effort, Optimax cannot confirm what actually ran |
-| It is a prerelease | Version 0.7.4 is published for early use. Expect changes between versions |
+| It is a prerelease | Version 0.7.5 is published for early use. Expect changes between versions |
 
 Optimax also does not change the model you chose. Your session model stays the Orchestrator, and reviewing each delegated result independently remains its job.
 
 ## It cannot force a host to follow instructions
 
-The controller computes the right rung. The host model still has to act on it. Optimax reaches your session as a skill and a read-only startup hook. The hook only gives the model context: it cannot enable a session or enforce anything. The controller records what it is told. It does not launch helpers or authenticate providers, and a reservation in the ledger is not proof that a helper ran.
+The controller computes the right rung. The host model still has to act on it. Optimax reaches your session as a skill and two read-only hooks. The startup hook only gives the model context: it cannot enable a session or enforce anything. The dispatch guard checks one thing. In a session that is on, it denies a helper dispatch whose brief has no run marker from `prepare` or an explicit unscored category. It runs only where the host has trusted it, and it does not check any other tool call. The controller records what it is told. It does not launch helpers or authenticate providers, and a reservation in the ledger is not proof that a helper ran.
 
 What this means for you:
 
 - A model can skip a step. For example, it can ignore the startup context, and the session then stays off.
+- A helper can still run without a prepared run. This happens when the brief uses an unscored category, when the host has not trusted the guard, when `OPTIMAX_GUARD=0` is set, when the session is not on, or when the helper is nested inside another helper.
 - The instruction audit that runs when you turn Optimax on reports possible conflicts in your instruction files. It cannot prove which files your host loaded or that nothing else conflicts.
 
 What to do:
@@ -31,6 +32,7 @@ What to do:
 - Run `status` to see what applies in this session and why. If a standing default did not take effect, run `on` yourself. See [session controls](session-controls.md).
 - Read the checkpoint shown before each substantive phase. It names the owner of the work and the actual assignment, or a concrete blocker. See [how routing works](how-routing-works.md#what-you-will-see).
 - If the policy will not turn on, follow [troubleshooting](troubleshooting.md#the-policy-does-not-activate).
+- If a helper dispatch is denied, follow [troubleshooting](troubleshooting.md#a-helper-dispatch-was-denied-by-optimax).
 
 ## It cannot guarantee model availability
 
@@ -66,7 +68,7 @@ What to do:
 
 ## It is a prerelease
 
-Version 0.7.4 is published for early use. Expect changes between versions.
+Version 0.7.5 is published for early use. Expect changes between versions.
 
 What this means for you:
 
@@ -90,6 +92,7 @@ Verification is dated and narrow. The [verification report](https://github.com/a
 
 ## Not covered by live testing
 
+- The 0.7.5 dispatch guard on a live host. Its tests run the script with fake hook input.
 - Full Ultra or Ultracode modes.
 - Parallel Executor scheduling.
 - Authenticated helper effort.

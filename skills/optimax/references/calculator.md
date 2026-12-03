@@ -41,6 +41,8 @@ python3 /path/to/optimax/scripts/activation.py hook   # reads SessionStart JSON 
 
 `activation.py hook` is the plugin's read-only `SessionStart` hook: it exits 0, writes nothing, never reads ledger contents, and prints only fixed-template context with validated ids. It is context for the model, not enablement.
 
+`dispatch_guard.py` is the plugin's read-only `PreToolUse` dispatch guard (matcher `^(Agent|Task)$|spawn_agent$`). It reads hook JSON on stdin and, only when the session is `on` in the ledger, denies a helper dispatch unless the brief has a line `optimax-run: <run_id>` naming an unassessed reservation from this session and its current generation, or `optimax-run: unscored (review|research|native|controller-error)`. `prepare` returns that line as `brief_marker`. The guard takes no lock, writes nothing, and allows the dispatch on any doubt (no ledger, session off, nested helper, unreadable or oversize ledger). Set `OPTIMAX_GUARD=0` to disable it. It cannot tell when one run ID is reused for two dispatches, and it does nothing where the host has not trusted the hook.
+
 ### Ledger git sync
 
 Sync keeps model-perf learning when every thread is a fresh container and clone that can push only its own branch, with work reaching the default branch by pull request. It is enabled per project only: by `PROJECTROOT/.optimax/team.json` with `"sync":"on"` (for example `{"schema":1,"sync":"on"}`, `"suggest"` optional), committed unchanged in git `HEAD` and not symlinked. The gate (`performance.sync_gate`, built on `activation.sync_state`) checks, in order, `OPTIMAX_AUTOACTIVATE=0` (`kill_switch`), `OPTIMAX_SYNC=0` (`sync_off`), then the committed team setting (`team`). Otherwise `sync` and `reconcile` are no-ops whose `reasons` are `sync_disabled` followed by details: `team_sync_required` (`OPTIMAX_SYNC=1` without a committed team setting), `team_sync_off`, `team_not_committed`, `team_modified`, `team_symlink`, `team_unverified`, `corrupt_team`, `invalid_env_sync`, and `sync_consent_ignored` for a retired 0.4.0-0.5.0 consent file (`sync.local.json` or `sync.json`, left in place). An enabled result carries the same details as `sync_notes`. The gate verifies the checkout given as `--root` (its own `.optimax/team.json`, `HEAD` and toplevel), so a linked worktree follows its own branch and a subdirectory gives `team_unverified`; a local commit that was never pushed counts as committed. Both commands then refuse (`refused`, exit 1 for `sync`) with `session_not_on` unless `--session` is on in the ledger; during a merge that is read from our side of the conflicted ledger. `on --scope ... --sync` is refused before any write. See [the policy](policy.md#ledger-git-sync).
@@ -116,7 +118,7 @@ An example preparation request for a low-complexity Codex Executor is:
   "platform": "codex",
   "role": "executor",
   "tier": "low",
-  "models": {"terra": "gpt-6.1-terra", "sol": "gpt-6.1-sol"},
+  "models": {"terra": "gpt-6.1-terra", "sol": "gpt-6.2-sol"},
   "available_steps": [0, 1, 2, 3, 4, 5, 6],
   "mode": "direct"
 }
@@ -131,7 +133,7 @@ The Advisor has one performance track per platform and no complexity tier. Omit 
   "advice_level": "medium",
   "purpose": "planning",
   "complexity": "low",
-  "models": {"sol": "gpt-6.1-sol", "astra": "gpt-6-astra"},
+  "models": {"sol": "gpt-6.2-sol", "astra": "gpt-6-astra"},
   "available_steps": [0, 1, 2],
   "mode": "direct"
 }
@@ -142,6 +144,8 @@ A non-null Advisor tier is invalid. `advice_level` accepts `medium`, `high`, or 
 For Advisor preparation only, pass `purpose` (`planning`, `design`, or `execution`), task/consultation `complexity`, and optional boolean `needed` when known so the shared consultation gate validates the request. Executor preparation rejects `purpose`, `complexity` and `needed` with `consultation context is Advisor-only`; an Executor request carries its routing `tier` instead. Supplying a non-null complexity or `needed: true` requires a purpose; `needed` must always be an actual boolean, even when purpose is omitted. Low planning/design uses Medium advice; Low execution is blocked; other execution requires `needed: true`. An explicit advice level cannot lower the floor derived from context. The manual path with only `advice_level` and no task context remains valid for a trusted host that already established consultation need; the engine cannot infer or verify that need from advice level alone.
 
 These IDs are dated examples, not capability discovery. Use the exact models and supported rung list actually verified for the host. For Claude use the corresponding `haiku`, `sonnet`, `opus` and `fable` model map. Mode is `direct`, `codex-ultra`, or `claude-ultracode`; it is attribution and never activates a host feature. Keep native feature activation, stage execution owner, and dispatch route as three separate facts; a direct fallback does not establish native integration. A preparation returns a flat reservation containing the stable `run_id`, `epoch`, `platform`, `role`, `family`, exact `model_id`, `effort`, and `mode`. Pass that reservation to the native dispatch adapter; the engine does not return tool-call arguments. Prepare once for each adaptive controllable run before dispatch; use the limited fixed-review path below when the controller cannot represent a user-directed review rung. Opaque native workers are unscored and outside this preparation contract. Never treat a reservation as proof that execution happened.
+
+Before `prepare`, read `status` and reuse each track's recorded `model_id` ([platform ids](platforms.md#codex)). The request takes an optional boolean `allow_model_revert` (default `false`; any other type is rejected). When a request changes a family to an id that the same track already held in an earlier epoch, the controller refuses it with `model revert refused` and writes nothing; a first change to a new id starts a fresh epoch (`model_version_changed`). Set `allow_model_revert` to `true` only when the host really rolled that track back.
 
 A Fable 5.2 Executor rung follows the native advisor pairing rule in [the policy](policy.md#design-tier-and-fable-rungs). Claude Code's native advisor runs on the Claude API advisor tool, where a Fable 5.2 executor needs `claude-fable-5-2` or `claude-mythos-5-2` as its advisor, or the request returns HTTP 400. Claude Code does not attach a lower-ranked advisor and resends a refused pairing without one, so a Fable rung under an Opus `advisorModel` runs without advisor calls instead of failing. Only a caller that uses the API advisor tool directly must leave an unpaired Fable rung out of `available_steps`, so the capability rule moves up, never down.
 
