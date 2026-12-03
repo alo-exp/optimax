@@ -10,7 +10,7 @@ Why.
 - The startup hook could write `__pycache__` into the installed plugin cache. It now runs Python with `-B`.
 - Codex sends the helper brief to hooks encrypted, so the guard cannot read a marker in a Codex brief. Codex helpers are named by task instead.
 - Editing any plugin file marks both Optimax hooks modified in Codex, and Codex then silently stops running them in open sessions.
-- A helper continued with `SendMessage` cannot be scored, because `receipt.py` refuses resumed transcripts. Rework is therefore a new prepared dispatch.
+- Continuing a finished helper with `SendMessage` for fix work bypasses the guard, so rework is a new prepared dispatch.
 
 Upgrading from 0.7.4 (steps, in order):
 
@@ -39,9 +39,13 @@ Changes.
 Known limits.
 
 - The guard cannot tell when one run ID is used for two dispatches. On Codex, the model and effort fallback lets any number of spawns pass one pending reservation, and only one of them can be assessed.
-- The guard does not check `SendMessage`. A continued helper cannot be scored, because `receipt.py` refuses resumed transcripts.
+- The guard does not check `SendMessage`. On Claude Code 2.1.335, `receipt.py` accepts some continued helpers, so continuing a finished helper for fix work bypasses the guard. Rework should be a new prepared dispatch.
 - The guard does nothing on a host that has not trusted the hook. Codex trusts hooks again after every upgrade and after any edit to a plugin file.
-- A realistic live test on Claude Code and Codex drove these changes. The changed guard is covered by unit tests that run the script with fake hook input. Its live re-check on both hosts is not yet recorded.
+- Two realistic live test rounds on Claude Code and Codex drove these changes and then confirmed them. Round 2, at commit 7bafd19, allowed 28 of 28 prepared helpers on Claude Code and 30 of 30 on Codex (28 by task name, 2 by the model and effort fallback). Every deny was recovered with a real prepare in one round trip, the plugin had no `__pycache__`, and resume worked.
+- On Codex, `ox_unscored_*` task names are not verified: an implementation helper can be named `ox_unscored_controller_error` and pass. Codex has no agent type for the guard to check.
+- On Claude Code, `unscored (review)` and `unscored (controller-error)` pass for agent types that can edit files, and the read-only types Explore and Plan still have Bash.
+- On Claude Code, the `general-purpose` agent type may not hold the prepared effort (a Haiku High run ran at medium). Agent types pinned to a model and effort held it in every run.
+- On a session's first dispatch the deny text shows a placeholder request.json, and Codex adds a double period after the reason.
 
 ## 0.7.4
 
