@@ -61,6 +61,7 @@ keywords: [glossary, terms, definitions, orchestrator, executor, advisor, rung, 
 | Instruction audit | A bounded read of conventional instruction files at activation, reporting possible conflicts for review |
 | Recommendation | The model Optimax suggests for the Orchestrator at activation. Advice only |
 | SessionStart hook | A read-only startup hook that gives the model context about a default. It cannot enable anything |
+| Dispatch guard | A read-only hook, added in 0.7.5, that denies a helper dispatch in a session that is on, unless the helper has a run marker from `prepare` (a brief line on Claude Code, a task name on Codex) or an explicit unscored escape. It cannot enable anything |
 | Checkpoint | A visible statement before each substantive phase naming who owns the work, or the blocker |
 
 ## Data and sync

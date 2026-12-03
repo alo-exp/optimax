@@ -20,6 +20,10 @@ No. Your session model stays the Orchestrator. When you turn it on, Optimax may 
 
 While Optimax is on, substantive work such as implementation, tests, research, documentation and release preparation goes to a bounded Executor, even when it is small. The Orchestrator coordinates, reviews and verifies. Running out of capacity does not move the work to the Orchestrator on its own. If you want it to, say so explicitly. Turning Optimax off ends this behavior for the session.
 
+### Why was a helper dispatch denied?
+
+From 0.7.5, while Optimax is on and the host has trusted the dispatch guard, a helper dispatch is denied when it has no run marker from `prepare`. Run `prepare` for that helper first. On Claude Code, put the `brief_marker` line it returns into the brief. On Codex, which encrypts the brief for hooks, name the task with the `task_name_marker` it returns. For a helper outside adaptive scoring, use an `optimax-run: unscored` line with a category instead, or on Codex a task name such as `ox_unscored_review`. See [troubleshooting](troubleshooting.md#a-helper-dispatch-was-denied-by-optimax).
+
 ### Why does it consult an Advisor before planning, even for a small task?
 
 A plan or design must be checked against an Advisor in a separate call before it is finalized. A small task uses the Medium baseline, which starts at the first Advisor rung. See [how routing works](how-routing-works.md).
@@ -72,7 +76,7 @@ See [what has been tested](what-is-optimax.md#what-has-been-tested). Live testin
 
 ### What can Optimax not do?
 
-It cannot force a host to follow its instructions, guarantee that a model is available to your account, or verify what a hidden native worker did, and version 0.7.4 is a prerelease. [What Optimax cannot do](limits.md) explains each limit and what to do about it.
+Optimax cannot force a host to follow its instructions, except for the dispatch guard. The guard denies a helper dispatch with no prepared run marker, and only where the host has trusted it. Optimax also cannot guarantee that a model is available to your account, or verify what a hidden native worker did. Version 0.7.5 is a prerelease. [What Optimax cannot do](limits.md) explains each limit and what to do about it.
 
 ## Privacy and data
 

@@ -28,7 +28,7 @@ The model you start your session with stays the **Orchestrator**. It plans, dele
 
 - It does not enable itself. Installation, loading the skill, a committed team setting or a teammate's choice never turn it on for you. Only an explicit `on`, or a standing default you set yourself, does.
 - It does not change your Orchestrator model, effort or native host settings. When you turn it on it can recommend a model, and you decide.
-- It cannot force a host to follow its instructions, guarantee that a model or effort is available to your account, or verify what hidden native workers did. [What Optimax cannot do](limits.md) explains each of these limits and what to do about it.
+- It cannot force a host to follow its instructions, except that a trusted dispatch guard denies helper dispatches that have no prepared run marker. It cannot guarantee that a model or effort is available to your account, or verify what hidden native workers did. [What Optimax cannot do](limits.md) explains each of these limits and what to do about it.
 - It does not install software, change your global instructions or publish anything without your authorization.
 
 Turning it off does not uninstall the plugin or change native mode settings.
@@ -62,8 +62,9 @@ Testing is dated and narrow. The [verification report](https://github.com/alo-ex
 | 0.7.2 | A read-only receipt finder (`receipt.py`) and trusted-ID guidance, a documented Codex re-trust after every upgrade, and an opt-in that lets LeanCTX's `ctx_execute` run Python and JavaScript |
 | 0.7.3 | Optimax owns its context-stack manifest (`optimax-context-stack/v1` at `~/.optimax/stack/manifest.json`), migrated automatically from the older one, which is never changed |
 | 0.7.4 | Policy v6: the `business_doc` tier merges into `design`, so final PDF, Word, PowerPoint, Google Docs and Slides generation runs on the Design Ladder. Codex business-document work starts at Sol High. Business-document tracks move with reason `policy_migrated` |
+| 0.7.5 | A read-only dispatch guard denies helper dispatches that have no prepared run marker, in a session that is on. Codex users trust it under `/hooks`. `prepare` returns the marker and refuses a model revert unless the request allows it. Codex model guidance uses the dated IDs `gpt-6.1-terra`, `gpt-6.2-sol` and `gpt-6-astra`. The startup hook no longer writes `__pycache__`. The ledger binding error names the bound root and the `relocate` command |
 
-Expect changes between versions. The current version is 0.7.4.
+Expect changes between versions. The current version is 0.7.5.
 
 ## Next steps
 

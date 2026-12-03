@@ -597,7 +597,7 @@ class HookOutputTests(Sandbox):
                 self.assertIn("auto:project", text)
                 self.assertIn("2026-11-01", text)
                 self.assertIn("sess-123", text)
-                self.assertIn("python3 -I", text)
+                self.assertIn("python3 -I -B", text)
                 self.assertIn(str(SCRIPTS / "performance.py"), text)
                 self.assertIn("--root " + '"' + str(self.root) + '"', text)
                 self.assertIn("--user alice", text)
@@ -1104,7 +1104,8 @@ class StackReminderTests(Sandbox):
 
     def test_hook_json_matches_shipped_command_unchanged(self):
         config = json.loads((SCRIPTS.parents[2] / "hooks" / "hooks.json").read_text(encoding="utf-8"))
-        self.assertEqual(set(config["hooks"]), {"SessionStart"})
+        # The read-only PreToolUse dispatch guard ships beside it (tests/test_dispatch_guard.py).
+        self.assertEqual(set(config["hooks"]), {"SessionStart", "PreToolUse"})
         self.assertEqual(len(config["hooks"]["SessionStart"][0]["hooks"]), 1)
 
 

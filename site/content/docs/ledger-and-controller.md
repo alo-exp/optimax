@@ -14,12 +14,12 @@ All commands take `--root` (the canonical primary project root), `--user` (the a
 
 ```sh
 P=/path/to/optimax/skills/optimax/scripts/performance.py
-python3 -I "$P" --root /canonical/project --user ACTUAL_USER_ID --session SESSION_ID --platform claude --complexity low on
-python3 -I "$P" --root /canonical/project --user ACTUAL_USER_ID --session SESSION_ID status
-python3 -I "$P" --root /canonical/project --user ACTUAL_USER_ID --session SESSION_ID off
-python3 -I "$P" --root /canonical/project --user ACTUAL_USER_ID --session SESSION_ID prepare prepare.json
-python3 -I "$P" --root /canonical/project --user ACTUAL_USER_ID --session SESSION_ID assess assessment.json
-python3 -I "$P" --root /canonical/project --user ACTUAL_USER_ID --session SESSION_ID adopt-policy
+python3 -I -B "$P" --root /canonical/project --user ACTUAL_USER_ID --session SESSION_ID --platform claude --complexity low on
+python3 -I -B "$P" --root /canonical/project --user ACTUAL_USER_ID --session SESSION_ID status
+python3 -I -B "$P" --root /canonical/project --user ACTUAL_USER_ID --session SESSION_ID off
+python3 -I -B "$P" --root /canonical/project --user ACTUAL_USER_ID --session SESSION_ID prepare prepare.json
+python3 -I -B "$P" --root /canonical/project --user ACTUAL_USER_ID --session SESSION_ID assess assessment.json
+python3 -I -B "$P" --root /canonical/project --user ACTUAL_USER_ID --session SESSION_ID adopt-policy
 ```
 
 | Command | What it does |
@@ -33,7 +33,7 @@ python3 -I "$P" --root /canonical/project --user ACTUAL_USER_ID --session SESSIO
 | `relocate FILE` | Appends an old-to-new project binding after a deliberate move. |
 | `sync [--push]`, `reconcile` | Git sync of the ledger. See [team score sync](team-sync.md). |
 
-`prepare` takes a request such as `{"platform":"codex","role":"executor","tier":"low","models":{"terra":"gpt-6.1-terra","sol":"gpt-6.1-sol"},"available_steps":[0,1,2,3,4,5,6],"mode":"direct"}`. An Advisor request omits `tier` (or sends `null`) and adds `advice_level`; when known, `purpose` (`planning`, `design` or `execution`), `complexity` and a boolean `needed` let the shared consultation gate validate the request. `mode` is `direct`, `codex-ultra` or `claude-ultracode`; it is attribution and never activates a host feature. The model IDs in the documentation are dated examples, not capability discovery.
+`prepare` takes a request such as `{"platform":"codex","role":"executor","tier":"low","models":{"terra":"gpt-6.1-terra","sol":"gpt-6.2-sol"},"available_steps":[0,1,2,3,4,5,6],"mode":"direct"}`. An Advisor request omits `tier` (or sends `null`) and adds `advice_level`; when known, `purpose` (`planning`, `design` or `execution`), `complexity` and a boolean `needed` let the shared consultation gate validate the request. `mode` is `direct`, `codex-ultra` or `claude-ultracode`; it is attribution and never activates a host feature. The model IDs in the documentation are dated examples, not capability discovery: reuse each track's recorded `model_id` from `status`, and a request that goes back to an id the track already left is refused unless it sets `allow_model_revert` to `true`. `prepare` also returns `brief_marker`, the `optimax-run: <run_id>` line that the helper's brief must carry for the dispatch guard. The marker is not stored in the ledger.
 
 `assess` takes a run ID, an integer score from 0 to 5, `effective_model_id`, `effective_effort`, a distinct `execution_id` and an explicit boolean `verified`. Omitting `verified` rejects the request and leaves the run available for correction. `verified: false` records an unverified, ineligible outcome. Booleans are not accepted as scores. A resubmitted identical assessment does not create a second eligible result.
 
@@ -96,6 +96,7 @@ Properties that affect how you change this code:
 - **`on --source`.** Accepts `explicit`, `auto:project`, `auto:env` or `auto:user`. An `auto:*` source is refused unless `activation.py resolve` confirms a matching default, and is refused when the session already has any `on` or `off` event.
 - **Team file.** A committed `PROJECTROOT/.optimax/team.json` never enables activation. Its schema is strict: `{"schema":1}` plus at least one of `suggest` and `sync`, each `"on"` or `"off"`. `suggest` yields at most one line recommending `on --scope project`. `sync` is covered in [team score sync](team-sync.md).
 - **The hook.** `activation.py hook` is read-only, always exits 0 and prints only fixed-template context. On startup it tells the model to run `status` and, if the session is unset and a default is on, the explicit `on --source auto:*` flow. On resume and compaction it reminds the model to re-apply the enabled-session execution contract when a default is on or `model-perf/` exists (existence check only, never listing or reading it). This mitigates drift and is not enforcement.
+- **The dispatch guard.** `dispatch_guard.py` is a read-only `PreToolUse` hook, added in 0.7.5. In a session that is on, it denies a helper dispatch unless the helper carries a run marker from `prepare` for a run reserved in this session and generation, or an unscored escape. On Claude Code the marker is the brief line `optimax-run: <run_id>`, and the escape is `optimax-run: unscored (review|research|native|controller-error)`. `research` and `native` are accepted only for read-only agent types. On Codex the brief is encrypted to hooks, so the guard reads the task name: `ox_` plus the first 12 hex characters of the run ID, or one of the escapes `ox_unscored_review`, `ox_unscored_research` and `ox_unscored_controller_error`. A spawn with no marker passes only when its model and reasoning effort match a pending prepared reservation, and only one such spawn can be assessed. It reads the ledger without a lock, writes nothing, and allows any dispatch it cannot judge. `OPTIMAX_GUARD=0` or `OPTIMAX_AUTOACTIVATE=0` turns it off. It does not check `SendMessage`.
 - **Resolving and clearing.** `activation.py resolve --root PROJECT` prints the resolved default as JSON, and `activation.py clear-default --root PROJECT --scope project|user` removes a saved default. `resolve` never runs git, so a team `"sync":"on"` reads as `team_unverified` there.
 - **Cloud.** `~` is ephemeral in cloud sessions. Use `OPTIMAX_DEFAULT`, `OPTIMAX_USER` or `OPTIMAX_PREFS_PATH`, as [INSTALL.md](https://github.com/alo-exp/optimax/blob/main/INSTALL.md) describes. Whether account-synced plugin hooks fire in cloud sessions is unverified.
 

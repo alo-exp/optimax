@@ -16,19 +16,21 @@ The fallback adds process startup and serialization work only after a CSV parse 
 
 Replace the example paths and identifiers with the canonical primary project root, the actual safe stable user ID established under [the policy](policy.md), and the host's trusted session ID. Do not copy a sample user identity into a real ledger. The bare `$optimax` invocation in Codex or `/optimax:optimax` in Claude Code maps to `on`; `off` and `status` map to the matching commands. Running `status` alone does not enable the policy.
 
+Every script call in these references uses one prefix, `python3 -I -B`. `-I` isolates the run from the working directory and from environment settings, and `-B` stops Python from writing `__pycache__` into the plugin folder. The developer test command in the last section is the only exception.
+
 ```sh
-python3 /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID --platform codex --complexity low on
-python3 /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID status
-python3 /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID adopt-policy
-python3 /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID prepare /path/to/prepare.json
-python3 /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID assess /path/to/assessment.json
-python3 /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID off
-python3 /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID --platform claude on --scope project
-python3 /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID off --scope user
-python3 /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID --platform claude on --source auto:project
-python3 /path/to/optimax/scripts/activation.py resolve --root /canonical/project
-python3 /path/to/optimax/scripts/activation.py clear-default --root /canonical/project --scope project
-python3 /path/to/optimax/scripts/activation.py hook   # reads SessionStart JSON on stdin; read-only
+python3 -I -B /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID --platform codex --complexity low on
+python3 -I -B /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID status
+python3 -I -B /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID adopt-policy
+python3 -I -B /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID prepare /path/to/prepare.json
+python3 -I -B /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID assess /path/to/assessment.json
+python3 -I -B /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID off
+python3 -I -B /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID --platform claude on --scope project
+python3 -I -B /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID off --scope user
+python3 -I -B /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID --platform claude on --source auto:project
+python3 -I -B /path/to/optimax/scripts/activation.py resolve --root /canonical/project
+python3 -I -B /path/to/optimax/scripts/activation.py clear-default --root /canonical/project --scope project
+python3 -I -B /path/to/optimax/scripts/activation.py hook   # reads SessionStart JSON on stdin; read-only
 ```
 
 ### Standing defaults
@@ -41,6 +43,17 @@ python3 /path/to/optimax/scripts/activation.py hook   # reads SessionStart JSON 
 
 `activation.py hook` is the plugin's read-only `SessionStart` hook: it exits 0, writes nothing, never reads ledger contents, and prints only fixed-template context with validated ids. It is context for the model, not enablement.
 
+`dispatch_guard.py` is the plugin's read-only `PreToolUse` dispatch guard (matcher `^(Agent|Task)$|spawn_agent$`). It reads hook JSON on stdin. Only when the session is `on` in the ledger does it check a helper dispatch, and it allows the dispatch on any doubt (no ledger, session off, nested helper, unreadable or oversize ledger). It takes no lock and writes nothing. `OPTIMAX_GUARD=0` turns it off, and so does the kill switch `OPTIMAX_AUTOACTIVATE=0`. It does nothing where the host has not trusted the hook, and a modified or untrusted hook means no guard at all. It does not check `SendMessage` or any other tool.
+
+What the guard accepts, by host:
+
+- **Claude Code** (`Agent` or `Task`): the brief has a line `optimax-run: <run_id>` naming an unassessed reservation from this session and its current generation. `prepare` returns that line as `brief_marker`. The escape `optimax-run: unscored (review|research|native|controller-error)` is also accepted. `research` and `native` are accepted only for read-only agent types (Explore, Plan, claude-code-guide and web-fetch), so an edit-capable agent type must be prepared.
+- **Codex** (`spawn_agent`): Codex encrypts the helper brief for hooks, so the guard cannot read a marker in it. Name the task with `task_name_marker` from `prepare`, which is `ox_` plus the first 12 hex characters of the run ID, for example `ox_1a2b3c4d5e6f_tests`. As a fallback, the guard allows a spawn whose `model` and `reasoning_effort` match a pending prepared Codex reservation of this session. Any number of spawns can use that fallback, but only one of them can be assessed. The Codex escapes are the task names `ox_unscored_review`, `ox_unscored_research` and `ox_unscored_controller_error`. There is no `native` escape on Codex.
+
+A denial starts with `Optimax dispatch guard: expected policy stop, not a crash.` and names the `prepare` command and a one-line `request.json` example. Claude Code shows the text after its own `PreToolUse:Agent hook error:` prefix. Run `prepare` for the helper, then dispatch it again.
+
+The guard cannot tell when one run ID is reused for two dispatches. Rework is a new prepared dispatch. Do not continue a finished helper with `SendMessage` for new or fix work: the guard does not cover `SendMessage`, and `receipt.py` refuses resumed transcripts, so that run could not be scored. Use `SendMessage` for clarifying questions only. The Codex trust steps are in [platforms](platforms.md#codex).
+
 ### Ledger git sync
 
 Sync keeps model-perf learning when every thread is a fresh container and clone that can push only its own branch, with work reaching the default branch by pull request. It is enabled per project only: by `PROJECTROOT/.optimax/team.json` with `"sync":"on"` (for example `{"schema":1,"sync":"on"}`, `"suggest"` optional), committed unchanged in git `HEAD` and not symlinked. The gate (`performance.sync_gate`, built on `activation.sync_state`) checks, in order, `OPTIMAX_AUTOACTIVATE=0` (`kill_switch`), `OPTIMAX_SYNC=0` (`sync_off`), then the committed team setting (`team`). Otherwise `sync` and `reconcile` are no-ops whose `reasons` are `sync_disabled` followed by details: `team_sync_required` (`OPTIMAX_SYNC=1` without a committed team setting), `team_sync_off`, `team_not_committed`, `team_modified`, `team_symlink`, `team_unverified`, `corrupt_team`, `invalid_env_sync`, and `sync_consent_ignored` for a retired 0.4.0-0.5.0 consent file (`sync.local.json` or `sync.json`, left in place). An enabled result carries the same details as `sync_notes`. The gate verifies the checkout given as `--root` (its own `.optimax/team.json`, `HEAD` and toplevel), so a linked worktree follows its own branch and a subdirectory gives `team_unverified`; a local commit that was never pushed counts as committed. Both commands then refuse (`refused`, exit 1 for `sync`) with `session_not_on` unless `--session` is on in the ledger; during a merge that is read from our side of the conflicted ledger. `on --scope ... --sync` is refused before any write. See [the policy](policy.md#ledger-git-sync).
@@ -48,9 +61,9 @@ Sync keeps model-perf learning when every thread is a fresh container and clone 
 When sync is enabled, the Orchestrator runs `sync` (commit only) after each successful `assess`. It runs `sync --push` once before its final reply, or before it pushes its own work, whichever comes first. Hooks never run sync. In the cloud, commit `.optimax/team.json` with `"sync":"on"` to the repository and set `OPTIMAX_DEFAULT=on` and `OPTIMAX_USER=<stable id>` in the environment's variables.
 
 ```sh
-python3 /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID sync
-python3 /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID sync --push
-python3 /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID reconcile
+python3 -I -B /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID sync
+python3 -I -B /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID sync --push
+python3 -I -B /path/to/optimax/scripts/performance.py --root /canonical/project --user ACTUAL_USER_ID --session TRUSTED_SESSION_ID reconcile
 ```
 
 To enable sync for a repository, commit the team setting; it applies to everyone who runs Optimax there:
@@ -116,7 +129,7 @@ An example preparation request for a low-complexity Codex Executor is:
   "platform": "codex",
   "role": "executor",
   "tier": "low",
-  "models": {"terra": "gpt-6.1-terra", "sol": "gpt-6.1-sol"},
+  "models": {"terra": "gpt-6.1-terra", "sol": "gpt-6.2-sol"},
   "available_steps": [0, 1, 2, 3, 4, 5, 6],
   "mode": "direct"
 }
@@ -131,7 +144,7 @@ The Advisor has one performance track per platform and no complexity tier. Omit 
   "advice_level": "medium",
   "purpose": "planning",
   "complexity": "low",
-  "models": {"sol": "gpt-6.1-sol", "astra": "gpt-6-astra"},
+  "models": {"sol": "gpt-6.2-sol", "astra": "gpt-6-astra"},
   "available_steps": [0, 1, 2],
   "mode": "direct"
 }
@@ -142,6 +155,8 @@ A non-null Advisor tier is invalid. `advice_level` accepts `medium`, `high`, or 
 For Advisor preparation only, pass `purpose` (`planning`, `design`, or `execution`), task/consultation `complexity`, and optional boolean `needed` when known so the shared consultation gate validates the request. Executor preparation rejects `purpose`, `complexity` and `needed` with `consultation context is Advisor-only`; an Executor request carries its routing `tier` instead. Supplying a non-null complexity or `needed: true` requires a purpose; `needed` must always be an actual boolean, even when purpose is omitted. Low planning/design uses Medium advice; Low execution is blocked; other execution requires `needed: true`. An explicit advice level cannot lower the floor derived from context. The manual path with only `advice_level` and no task context remains valid for a trusted host that already established consultation need; the engine cannot infer or verify that need from advice level alone.
 
 These IDs are dated examples, not capability discovery. Use the exact models and supported rung list actually verified for the host. For Claude use the corresponding `haiku`, `sonnet`, `opus` and `fable` model map. Mode is `direct`, `codex-ultra`, or `claude-ultracode`; it is attribution and never activates a host feature. Keep native feature activation, stage execution owner, and dispatch route as three separate facts; a direct fallback does not establish native integration. A preparation returns a flat reservation containing the stable `run_id`, `epoch`, `platform`, `role`, `family`, exact `model_id`, `effort`, and `mode`. Pass that reservation to the native dispatch adapter; the engine does not return tool-call arguments. Prepare once for each adaptive controllable run before dispatch; use the limited fixed-review path below when the controller cannot represent a user-directed review rung. Opaque native workers are unscored and outside this preparation contract. Never treat a reservation as proof that execution happened.
+
+Before `prepare`, read `status` and reuse each track's recorded `model_id` ([platform ids](platforms.md#codex)). The request takes an optional boolean `allow_model_revert` (default `false`; any other type is rejected). When a request changes a family to an id that the same track already held in an earlier epoch, the controller refuses it with `model revert refused` and writes nothing; a first change to a new id starts a fresh epoch (`model_version_changed`). Set `allow_model_revert` to `true` only when the host really rolled that track back.
 
 A Fable 5.2 Executor rung follows the native advisor pairing rule in [the policy](policy.md#design-tier-and-fable-rungs). Claude Code's native advisor runs on the Claude API advisor tool, where a Fable 5.2 executor needs `claude-fable-5-2` or `claude-mythos-5-2` as its advisor, or the request returns HTTP 400. Claude Code does not attach a lower-ranked advisor and resends a refused pairing without one, so a Fable rung under an Opus `advisorModel` runs without advisor calls instead of failing. Only a caller that uses the API advisor tool directly must leave an unpaired Fable rung out of `available_steps`, so the capability rule moves up, never down.
 
@@ -226,7 +241,7 @@ Run Python from the skill root when using that import. `orchestrator_recommendat
 `scripts/ladder.py` remains a pure recommendation helper with no dependencies, network calls, launches, settings changes, or persistent writes. The controller builds its attributed input from the ledger. For an isolated policy calculation, supply an existing JSON request and run:
 
 ```sh
-python3 /path/to/optimax/scripts/ladder.py /path/to/request.json
+python3 -I -B /path/to/optimax/scripts/ladder.py /path/to/request.json
 ```
 
 The helper does not ingest either CSV schema directly. A standalone caller must build its request only from independently reviewed attributed records. A field saying `verified: true` is the caller's assertion, not verification performed by this script.
