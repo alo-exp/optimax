@@ -644,6 +644,7 @@ class WireTests(StackCase):
         self.assertEqual(code, 2)
         self.assertEqual(self.snapshot(), before)
 
+    @needs_toml
     def test_wires_manifest_mcp_hooks_and_records_consent_without_opt_ins(self):
         self.full_stack()
         code, result = self.wire_all(opt_ins=False)
@@ -704,6 +705,7 @@ class WireTests(StackCase):
         verdict = self.js("verify", "--tools", "all")
         self.assertEqual(verdict[0], 0, [c for c in verdict[1]["checks"] if c["status"] == "fail"])
 
+    @needs_toml
     def test_is_idempotent(self):
         self.full_stack()
         self.assertEqual(self.wire_all()[0], 0)
@@ -713,6 +715,7 @@ class WireTests(StackCase):
         self.assertEqual(result["applied"], [])
         self.assertEqual(self.snapshot(), first)
 
+    @needs_toml
     def test_an_enabled_third_party_plugin_does_not_stop_wiring_and_force_is_inert(self):
         self.full_stack()
         settings = self.jread(self.settings)
@@ -730,6 +733,7 @@ class WireTests(StackCase):
             self.assertNotIn("--force", text)
             self.assertNotIn("Silver", text)
 
+    @needs_toml
     def test_a_same_named_entry_optimax_did_not_write_is_never_overwritten_without_adopt(self):
         self.full_stack()
         claude = self.jread(self.claude_json)
@@ -745,6 +749,7 @@ class WireTests(StackCase):
         self.assertEqual(code, 0, result)
         self.assertEqual(self.jread(self.claude_json)["mcpServers"]["leanctx"]["command"], str(self.bin / "lean-ctx"))
 
+    @needs_toml
     def test_reports_drift_and_adopts_on_request(self):
         self.full_stack()
         claude = self.jread(self.claude_json)
@@ -758,6 +763,7 @@ class WireTests(StackCase):
         self.assertEqual(code, 0, result)
         self.assertEqual(self.jread(self.claude_json)["mcpServers"]["graphify"]["command"], str(self.bin / "graphify-mcp"))
 
+    @needs_toml
     def test_uninstalled_tool_is_not_projected(self):
         self.full_stack()
         (self.bin / "graphify-mcp").unlink()
@@ -767,6 +773,7 @@ class WireTests(StackCase):
         self.assertIn("graphify", result["skipped_tools"])
         self.assertEqual(code, 0, result)
 
+    @needs_toml
     def test_only_consented_tools_are_wired(self):
         self.full_stack()
         code, result = self.js("wire", "--tools", "agentmemory", "--yes")
@@ -776,6 +783,7 @@ class WireTests(StackCase):
         self.assertEqual(list(consent["tools"]), ["agentmemory"])
         self.assertFalse((self.home / ".graphify-installed-claude").exists())
 
+    @needs_toml
     def test_ci_skips_host_writes(self):
         self.full_stack()
         before_settings = self.settings.read_text()
@@ -811,6 +819,7 @@ class WireTests(StackCase):
         self.assertEqual(self.leanctx_toml.read_text(), before)
         self.assertTrue(any("lean-ctx config is invalid" in e for e in result["errors"]), result["errors"])
 
+    @needs_toml
     def test_project_files_and_service_opt_ins(self):
         self.full_stack()
         write_exe(self.bin / "node", NODE)
@@ -847,6 +856,7 @@ class WireTests(StackCase):
         self.assertEqual(code, 2)
         self.assertIn("--platform", result["error"])
 
+    @needs_toml
     def test_dry_run_writes_nothing(self):
         self.full_stack()
         before = self.snapshot()
@@ -856,12 +866,26 @@ class WireTests(StackCase):
 
 
 # ===================================================================== verify
+@unittest.skipUnless(tomllib is None, "characterizes the Python <3.11 refusal; 3.11+ edits Codex config.toml")
+class CodexTomlBelow311Tests(StackCase):
+    def test_wiring_codex_on_this_interpreter_refuses_and_leaves_config_toml_byte_identical(self):
+        self.fake_tools()
+        self.hosts()
+        self.put(self.codex_toml, '[mcp_servers.other]\ncommand = "/usr/bin/other"\n')
+        before = self.codex_toml.read_bytes()
+        code, out, err = self.cli("wire", "--tools", "all", "--yes", "--platform", "codex")
+        self.assertNotEqual(code, 0, out + err)
+        self.assertIn("needs Python 3.11+", out + err)
+        self.assertEqual(self.codex_toml.read_bytes(), before)
+
+
 class VerifyTests(StackCase):
     def wired(self):
         self.full_stack()
         code, result = self.wire_all()
         self.assertEqual(code, 0, result)
 
+    @needs_toml
     def test_passes_on_a_fully_wired_stack(self):
         self.wired()
         code, result = self.js("verify")
@@ -878,6 +902,7 @@ class VerifyTests(StackCase):
         self.assertFalse({"rtk-identity", "claude-rtk-first", "codex-rtk-hook", "mcp:context-mode",
                           "tool:rtk", "tool:context_mode"} & ids, ids)
 
+    @needs_toml
     def test_human_summary(self):
         self.wired()
         code, out, _ = self.cli("verify")
@@ -891,6 +916,7 @@ class VerifyTests(StackCase):
         self.assertEqual(self.check(result, "manifest")["status"], "fail")
         self.assertFalse(result["ok"])
 
+    @needs_toml
     def test_detects_overlapping_tool_names_and_missing_disables(self):
         self.wired()
         self.leanctx_toml.write_text('excluded_commands = ["rtk"]\n[setup]\nmanage_hooks = false\n')
@@ -904,6 +930,7 @@ class VerifyTests(StackCase):
         self.assertIn("ctx_graph", self.check(result, "leanctx-disabled-tools")["message"])
         self.assertEqual(self.check(result, "leanctx-no-shell")["status"], "fail")
 
+    @needs_toml
     def test_a_missing_rtk_binary_or_namesake_no_longer_matters(self):
         self.wired()
         (self.bin / "rtk").unlink()
@@ -912,6 +939,7 @@ class VerifyTests(StackCase):
         self.assertEqual(code, 0, [c for c in result["checks"] if c["status"] == "fail"])
         self.assertEqual(self.check(result, "manifest")["status"], "pass")  # no warning about retired binaries either
 
+    @needs_toml
     def test_detects_leanctx_hooks_on_claude_and_codex(self):
         self.wired()
         settings = self.jread(self.settings)
@@ -925,6 +953,7 @@ class VerifyTests(StackCase):
         self.assertIn("observe", self.check(result, "claude-leanctx-hooks")["message"])
         self.assertEqual(self.check(result, "codex-leanctx-hooks")["status"], "fail")
 
+    @needs_toml
     def test_claude_hook_pass_names_the_kept_leanctx_hooks(self):
         # redirect and read-dedup are kept by design (CLAUDE_REMOVE never touches them); the pass says so and lists them.
         self.wired()
@@ -942,6 +971,7 @@ class VerifyTests(StackCase):
         self.assertIn("PreToolUse: lean-ctx hook redirect", check["message"])
         self.assertIn("PostToolUse: lean-ctx hook read-dedup", check["message"])
 
+    @needs_toml
     def test_claude_hook_pass_without_kept_hooks_omits_the_kept_list(self):
         self.wired()
         settings = self.jread(self.settings)
@@ -951,6 +981,7 @@ class VerifyTests(StackCase):
         self.assertEqual(self.check(result, "claude-leanctx-hooks")["message"],
                          "no conflicting lean-ctx hooks (rewrite/observe absent; redirect/read-dedup kept by design)")
 
+    @needs_toml
     def test_codex_trust_note_names_the_optimax_sessionstart_key(self):
         self.wired()
         code, result = self.js("verify")
@@ -958,6 +989,7 @@ class VerifyTests(StackCase):
         self.assertIn("optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0", notes)
         self.assertIn("after every Optimax upgrade", notes)
 
+    @needs_toml
     def test_platform_scope(self):
         self.wired()
         self.put(self.codex_hooks, {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
@@ -966,6 +998,7 @@ class VerifyTests(StackCase):
         self.assertEqual(code, 0, [c for c in result["checks"] if c["status"] == "fail"])
         self.assertNotIn("codex-leanctx-hooks", {c["id"] for c in result["checks"]})
 
+    @needs_toml
     def test_agentmemory_health_failure(self):
         self.wired()
         data = self.jread(self.manifest)
@@ -975,6 +1008,7 @@ class VerifyTests(StackCase):
         self.assertEqual(code, 1)
         self.assertEqual(self.check(result, "agentmemory-health")["status"], "fail")
 
+    @needs_toml
     def test_detects_duplicate_registrations(self):
         self.wired()
         claude = self.jread(self.claude_json)
@@ -1026,6 +1060,7 @@ class VerifyTests(StackCase):
         self.leanctx_toml.write_text('rules_injection = "off"\n' + base + manage + "auto_inject_rules = false\n")
         self.assertEqual(self.check(self.js("verify")[1], "leanctx-rules-injection")["status"], "pass")
 
+    @needs_toml
     def test_instruction_block_is_a_warning_that_names_the_files_holding_one(self):
         self.wired()
         claude_md = self.put(self.home / ".claude" / "CLAUDE.md", "# mine\n\n<!-- lean-ctx -->\n## LeanCTX\n"
@@ -1040,6 +1075,7 @@ class VerifyTests(StackCase):
         self.put(claude_md, "# mine\n")
         self.assertEqual(self.check(self.js("verify")[1], "instruction-leanctx-block")["status"], "pass")
 
+    @needs_toml
     def test_missing_host_mcp_entry_fails(self):
         self.wired()
         claude = self.jread(self.claude_json)
@@ -1049,6 +1085,7 @@ class VerifyTests(StackCase):
         self.assertEqual(self.check(result, "claude-mcp")["status"], "fail")
         self.assertIn("graphify", self.check(result, "claude-mcp")["message"])
 
+    @needs_toml
     def test_tools_scope(self):
         self.wired()
         result = self.js("verify", "--tools", "agentmemory")[1]
@@ -1056,6 +1093,7 @@ class VerifyTests(StackCase):
         self.assertIn("mcp:agentmemory", ids)
         self.assertNotIn("mcp:leanctx", ids)
 
+    @needs_toml
     def test_retired_tools_cannot_be_verified_by_name(self):
         self.wired()
         code, result = self.js("verify", "--tools", "rtk")
@@ -1197,6 +1235,7 @@ class LeanctxTelemetryCliTests(StackCase):
         marker = self.home / ".fake-leanctx-telemetry"
         return marker.read_text() if marker.exists() else "enabled"
 
+    @needs_toml
     def test_verify_warns_while_telemetry_is_on_without_failing(self):
         self.full_stack()
         self.assertEqual(self.wire_all()[0], 0)
@@ -1206,6 +1245,7 @@ class LeanctxTelemetryCliTests(StackCase):
         self.assertIn("telemetry_off", check["message"])
         self.assertIn("lean-ctx telemetry off", check["message"])
 
+    @needs_toml
     def test_it_passes_once_telemetry_is_off_by_command_or_environment(self):
         self.full_stack()
         self.assertEqual(self.wire_all()[0], 0)
@@ -1214,12 +1254,14 @@ class LeanctxTelemetryCliTests(StackCase):
         (self.home / ".fake-leanctx-telemetry").write_text("disabled")
         self.assertEqual(self.check(self.js("verify")[1], "leanctx-telemetry")["status"], "pass")
 
+    @needs_toml
     def test_an_unreadable_status_is_skipped_not_guessed(self):
         self.full_stack()
         self.assertEqual(self.wire_all()[0], 0)
         check = self.check(self.js("verify", env={"FAKE_LEANCTX_TELEMETRY_STATUS_FAIL": "1"})[1], "leanctx-telemetry")
         self.assertEqual(check["status"], "skip")
 
+    @needs_toml
     def test_wire_never_turns_telemetry_off_without_its_own_opt_in(self):
         self.full_stack()
         code, result = self.wire_all(opt_ins=True)  # every other opt-in
@@ -1231,6 +1273,7 @@ class LeanctxTelemetryCliTests(StackCase):
         self.assertEqual(len(item), 1)
         self.assertEqual((item[0]["gate"], item[0]["granted"]), ("telemetry_off", False))
 
+    @needs_toml
     def test_the_opt_in_runs_lean_ctx_telemetry_off_once(self):
         self.full_stack()
         code, result = self.js("wire", "--tools", "all", "--yes", "--platform", "both", "--opt-in", "telemetry_off")
@@ -1243,6 +1286,7 @@ class LeanctxTelemetryCliTests(StackCase):
         plan = self.js("plan", "--tools", "all")[1]
         self.assertFalse([i for i in plan["wire"]["items"] if i.get("argv", [])[-2:] == ["telemetry", "off"]])
 
+    @needs_toml
     def test_ci_skips_the_command(self):
         self.full_stack()
         code, result = self.js("wire", "--tools", "all", "--yes", "--platform", "both", "--opt-in", "telemetry_off",
@@ -1285,6 +1329,7 @@ class LeanctxExecuteLanguagesCliTests(StackCase):
         root = self.home / ".optimax" / "stack" / "backups"
         return [p for p in root.rglob("*") if p.is_file() and p.name.endswith("lean-ctx__config.toml")]
 
+    @needs_toml
     def test_verify_warns_and_names_the_way_out_while_the_languages_are_not_allowed(self):
         self.full_stack()
         self.assertEqual(self.wire_all()[0], 0)
@@ -1296,6 +1341,7 @@ class LeanctxExecuteLanguagesCliTests(StackCase):
             self.assertIn(needle, check["message"])
         self.assertEqual(code, 0)  # a warning never fails verify
 
+    @needs_toml
     def test_verify_passes_and_lists_the_allowed_languages(self):
         self.full_stack()
         self.assertEqual(self.wire_all()[0], 0)
@@ -1305,6 +1351,7 @@ class LeanctxExecuteLanguagesCliTests(StackCase):
         self.assertIn("python", check["message"])
         self.assertIn("javascript", check["message"])
 
+    @needs_toml
     def test_verify_warns_for_the_missing_one_when_only_python_is_allowed(self):
         self.full_stack()
         self.assertEqual(self.wire_all()[0], 0)
@@ -1415,6 +1462,7 @@ class LeanctxExecuteLanguagesCliTests(StackCase):
         self.assertEqual(code, 0, result)
         self.assertEqual(self.allowed(), ["python", "javascript"])
 
+    @needs_toml
     def test_a_multi_line_value_is_reported_and_left_alone(self):
         self.full_stack()
         text = self.USER_CONFIG.replace("[telemetry]", '%s = [\n  "ruby",\n]\n\n[telemetry]' % self.KEY)
@@ -1436,6 +1484,7 @@ class LeanctxExecuteLanguagesCliTests(StackCase):
 class RetiredWiringVerifyTests(StackCase):
     """verify fails while a retired tool's wiring is still in place at user scope (project scope only warns)."""
 
+    @needs_toml
     def test_a_clean_stack_passes_the_check(self):
         self.full_stack()
         self.assertEqual(self.wire_all()[0], 0)
@@ -1452,11 +1501,13 @@ class RetiredWiringVerifyTests(StackCase):
         tools = {f["tool"] for f in check["detail"]["findings"]}
         self.assertEqual(tools, {"rtk", "context_mode"})
 
+    @needs_toml
     def test_it_passes_again_after_retire(self):
         self.legacy_stack()
         self.assertEqual(self.js("retire", "--tools", "all", "--yes", "--platform", "both")[0], 0)
         self.assertEqual(self.check(self.js("verify", "--platform", "both")[1], "retired-wiring")["status"], "pass")
 
+    @needs_toml
     def test_an_enabled_context_mode_plugin_counts_as_wiring(self):
         self.full_stack()
         self.assertEqual(self.wire_all()[0], 0)
@@ -1476,6 +1527,7 @@ class RetiredWiringVerifyTests(StackCase):
         self.assertEqual(check["status"], "fail")
         self.assertNotIn("owns", check["message"])
 
+    @needs_toml
     def test_project_scope_registrations_only_warn(self):
         self.full_stack()
         self.assertEqual(self.wire_all()[0], 0)
@@ -1505,6 +1557,7 @@ class DoctorRepairTests(StackCase):
         self.assertIn(str(self.claude_json), paths)
         self.assertIn(str(self.settings), paths)
 
+    @needs_toml
     def test_doctor_on_healthy_stack_has_empty_repair_plan(self):
         self.full_stack()
         self.assertEqual(self.wire_all(extra=("--opt-in", "telemetry_off"))[0], 0)
@@ -1520,6 +1573,7 @@ class DoctorRepairTests(StackCase):
         self.assertEqual(code, 2)
         self.assertIn("--tools", result["error"])
 
+    @needs_toml
     def test_repair_converges_a_broken_stack(self):
         self.full_stack()
         self.assertEqual(self.wire_all()[0], 0)
@@ -1538,6 +1592,7 @@ class DoctorRepairTests(StackCase):
         self.assertEqual(self.js("verify")[0], 0)
         self.assertTrue(result["verify"]["ok"])
 
+    @needs_toml
     def test_repair_without_standing_opt_ins_leaves_gated_problems(self):
         self.full_stack()
         self.assertEqual(self.wire_all(opt_ins=False)[0], 0)
@@ -1559,6 +1614,7 @@ class LeanctxInstructionBlockCliTests(StackCase):
         self.claude_md = self.put(self.home / ".claude" / "CLAUDE.md", self.CLAUDE_MD)
         self.agents_md = self.put(self.home / ".codex" / "AGENTS.md", self.AGENTS_MD)
 
+    @needs_toml
     def test_without_the_opt_in_the_block_stays_and_the_plan_shows_the_removal(self):
         self.seed()
         code, result = self.wire_all(opt_ins=False)
@@ -1572,6 +1628,7 @@ class LeanctxInstructionBlockCliTests(StackCase):
         self.assertIn("-<!-- lean-ctx -->", items[0]["diff"])
         self.assertIn("repair_tool_config", plan["wire"]["pending_opt_ins"])
 
+    @needs_toml
     def test_repair_under_the_opt_in_removes_exactly_the_lean_ctx_blocks(self):
         self.seed()
         code, result = self.js("repair", "--tools", "all", "--yes", "--platform", "both", "--opt-in", self.OPT_INS)
@@ -1590,6 +1647,7 @@ class LeanctxInstructionBlockCliTests(StackCase):
         self.assertEqual(self.claude_md.read_text(), self.CLAUDE_MD_CLEANED)
         self.assertEqual(self.agents_md.read_text(), self.AGENTS_MD)
 
+    @needs_toml
     def test_wiring_other_tools_leaves_the_lean_ctx_block_alone(self):
         self.seed()
         code, result = self.js("wire", "--tools", "graphify", "--yes", "--opt-in", self.OPT_INS)
@@ -1597,6 +1655,7 @@ class LeanctxInstructionBlockCliTests(StackCase):
         self.assertEqual(self.claude_md.read_text(), self.CLAUDE_MD)
         self.assertEqual(self.agents_md.read_text(), self.AGENTS_MD)
 
+    @needs_toml
     def test_unbalanced_markers_are_reported_and_that_file_is_left_alone(self):
         self.seed()
         broken = "# my rules\n\n<!-- lean-ctx -->\n## LeanCTX\n"
@@ -1643,6 +1702,7 @@ class ActiveToolScopeTests(StackCase):
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.js("status", "--tools", "rtk")[0], 0)
 
+    @needs_toml
     def test_retired_consent_does_not_bring_the_tools_back(self):
         self.full_stack()
         self.fake_installers()
@@ -1665,6 +1725,7 @@ class ActiveToolScopeTests(StackCase):
         self.assertFalse((self.home / ".rtk-init-called").exists())
         self.assertFalse((self.home / ".cm-setup-args").exists())
 
+    @needs_toml
     def test_the_update_re_wire_ignores_retired_consent(self):
         self.full_stack()
         self.fake_installers()
@@ -1676,6 +1737,7 @@ class ActiveToolScopeTests(StackCase):
         self.assertNotIn("rtk hook", self.settings.read_text() + self.codex_hooks.read_text())
         self.assertNotIn("context-mode", self.jread(self.claude_json)["mcpServers"])
 
+    @needs_toml
     def test_wire_leaves_a_context_mode_registration_alone_instead_of_folding_its_alias(self):
         self.full_stack()
         claude = self.jread(self.claude_json)
@@ -1784,6 +1846,7 @@ class MigrationTests(StackCase):
         self.assertIn("nothing to migrate", result["message"])
         self.assertEqual(self.snapshot(), before)
 
+    @needs_toml
     def test_a_mutating_command_migrates_as_a_side_effect(self):
         self.full_stack()
         self.manifest.unlink()
@@ -1834,6 +1897,7 @@ class RetireCliTests(StackCase):
             self.assertIn("rtk", result["error"])
         self.assertEqual(self.snapshot(), before)
 
+    @needs_toml
     def test_plan_lists_leftover_retired_wiring_and_the_command_to_remove_it(self):
         self.legacy_stack()
         result = self.js("plan", "--tools", "all", "--platform", "both")[1]
@@ -1850,11 +1914,13 @@ class RetireCliTests(StackCase):
         error = self.js("wire", "--tools", "rtk", "--yes")[1]["error"]
         self.assertIn("stack.py retire --tools rtk,context_mode --yes", error)
 
+    @needs_toml
     def test_all_means_both_retired_tools(self):
         self.legacy_stack()
         code, result = self.retire(tools="all")
         self.assertEqual((code, result["tools"]), (0, ["context_mode", "rtk"]), result)
 
+    @needs_toml
     def test_without_yes_it_prints_the_plan_with_diffs_and_changes_nothing(self):
         self.legacy_stack()
         before = self.snapshot()
@@ -1868,6 +1934,7 @@ class RetireCliTests(StackCase):
         self.assertTrue(any("context-mode/hook.mjs" in line for line in removed))
         self.assertIn("revoke", " ".join(result["consent_changes"]))
 
+    @needs_toml
     def test_dry_run_writes_nothing_and_records_nothing(self):
         self.legacy_stack()
         before = self.snapshot()
@@ -1896,6 +1963,7 @@ class RetireCliTests(StackCase):
         self.assertIn("# my codex config", self.codex_toml.read_text())
         self.assertTrue(any("/hooks" in n for n in result["notes"]))  # Codex must re-trust the changed hooks
 
+    @needs_toml
     def test_backs_up_every_touched_file_and_records_the_change(self):
         self.legacy_stack()
         originals = {str(p): p.read_bytes() for p in (self.claude_json, self.settings, self.codex_hooks, self.codex_toml)}
@@ -1907,6 +1975,7 @@ class RetireCliTests(StackCase):
         self.assertTrue(all(str(self.home / ".optimax" / "stack" / "backups") in b for b in result["backups"]))
         self.assertEqual(sorted(result["applied"]), sorted(originals))
 
+    @needs_toml
     def test_revokes_install_and_wire_consent_for_the_retired_tools_only(self):
         self.legacy_stack()
         code, result = self.retire()
@@ -1920,6 +1989,7 @@ class RetireCliTests(StackCase):
         self.assertEqual(sorted(result["consent_revoked"]), ["context_mode:install", "context_mode:wire",
                                                               "rtk:install", "rtk:wire"])
 
+    @needs_toml
     def test_forgets_the_recorded_context_mode_projections(self):
         self.legacy_stack()
         self.assertEqual(self.retire()[0], 0)
@@ -1928,6 +1998,7 @@ class RetireCliTests(StackCase):
         self.assertNotIn("context-mode", projections["codex"])
         self.assertIn("graphify", projections["claude"])
 
+    @needs_toml
     def test_is_idempotent(self):
         self.legacy_stack()
         self.assertEqual(self.retire()[0], 0)
@@ -1939,6 +2010,7 @@ class RetireCliTests(StackCase):
         self.assertEqual(self.snapshot(), first)
         self.assertEqual(self.consent.read_bytes(), consent)
 
+    @needs_toml
     def test_keeps_binaries_and_data_and_reports_how_to_remove_them(self):
         self.legacy_stack()
         code, result = self.retire()
@@ -1951,6 +2023,7 @@ class RetireCliTests(StackCase):
         self.assertTrue(result["uninstall_hints"]["rtk"])
         self.assertTrue(any(str(self.bin / "rtk") in h for h in result["uninstall_hints"]["rtk"]))
 
+    @needs_toml
     def test_after_retire_nothing_wires_them_back(self):
         self.legacy_stack()
         self.assertEqual(self.retire()[0], 0)
@@ -1979,6 +2052,7 @@ class RetireCliTests(StackCase):
         self.assertIn("rtk hook codex", self.codex_hooks.read_text())
         self.assertIn("context-mode", self.codex_toml.read_text())
 
+    @needs_toml
     def test_an_unrelated_enabled_plugin_never_refuses_retire_and_force_is_inert(self):
         self.legacy_stack()
         settings = self.jread(self.settings)
@@ -1989,6 +2063,7 @@ class RetireCliTests(StackCase):
         self.assertNotIn("rtk hook", self.settings.read_text())
         self.assertIs(self.jread(self.settings)["enabledPlugins"]["some-plugin@market"], True)
 
+    @needs_toml
     def test_an_enabled_plugin_needs_its_own_opt_in(self):
         self.legacy_stack()
         settings = self.jread(self.settings)
@@ -2008,6 +2083,7 @@ class RetireCliTests(StackCase):
         code, result = self.retire()
         self.assertTrue(any("disabled" in n and "context-mode@context-mode" in n for n in result["notes"]), result["notes"])
 
+    @needs_toml
     def test_project_scope_registrations_are_reported_and_left_alone(self):
         self.legacy_stack()
         claude = self.jread(self.claude_json)
@@ -2026,6 +2102,7 @@ class RetireCliTests(StackCase):
         self.assertEqual(self.codex_hooks.read_text(), "{broken")
         self.assertTrue(any("not valid JSON" in e for e in result["errors"]), result["errors"])
 
+    @needs_toml
     def test_ci_skips_host_writes(self):
         self.legacy_stack()
         before = {p: p.read_bytes() for p in (self.claude_json, self.settings, self.codex_hooks, self.codex_toml)}
@@ -2034,6 +2111,7 @@ class RetireCliTests(StackCase):
         self.assertTrue(result["host_writes_skipped"])
         self.assertEqual({p: p.read_bytes() for p in before}, before)
 
+    @needs_toml
     def test_interactive_confirmation(self):
         self.legacy_stack()
         code, out, _ = self.cli("retire", "--tools", "rtk,context_mode", "--platform", "both", tty=True, answers=["n"])
@@ -2051,6 +2129,7 @@ class RetireCliTests(StackCase):
         self.assertFalse(stack.si.granted("rtk", "wire", self.home, self.env))
 
 
+@needs_toml
 class AliasFoldingAndPluginTests(StackCase):
     def test_wire_folds_duplicate_keys_and_disables_the_leanctx_plugin(self):
         self.full_stack()
@@ -2076,6 +2155,7 @@ class AliasFoldingAndPluginTests(StackCase):
 
 
 class UpdaterGuardTests(StackCase):
+    @needs_toml
     def test_update_restores_instruction_files_and_rewires(self):
         self.full_stack()
         self.fake_installers()
@@ -2095,6 +2175,7 @@ class UpdaterGuardTests(StackCase):
         self.assertTrue(result["rewire"]["ok"])
         self.assertTrue(list((self.home / ".optimax" / "stack" / "backups").glob("*pre-install")))
 
+    @needs_toml
     def test_update_removes_instruction_files_an_updater_created(self):
         self.full_stack()
         self.fake_installers()
@@ -2111,6 +2192,7 @@ class UpdaterGuardTests(StackCase):
         self.assertFalse((self.home / ".codex" / "AGENTS.md").exists())
         self.assertEqual(len(result["instruction_files_restored"]), 2)
 
+    @needs_toml
     def test_wire_restores_instruction_files_a_tool_command_rewrote(self):
         self.full_stack()
         claude_md = self.put(self.home / ".claude" / "CLAUDE.md", "# my rules\n\n## routing\nkeep me\n")
@@ -2157,6 +2239,7 @@ class UpdaterGuardTests(StackCase):
         self.assertNotIn("rewire", result)
 
 
+@needs_toml
 class VerifyExtrasTests(StackCase):
     def wired(self):
         self.full_stack()
@@ -2266,6 +2349,7 @@ class AgentmemoryConnectEntryCliTests(StackCase):
         self.assertEqual(self.check(verdict, "claude-mcp")["status"], "pass")
         self.assertEqual(self.check(verdict, "codex-mcp")["status"], "pass")
 
+    @needs_toml
     def test_verify_still_warns_about_other_agentmemory_launchers(self):
         self.full_stack()
         self.assertEqual(self.wire_all()[0], 0)

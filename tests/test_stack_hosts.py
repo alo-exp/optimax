@@ -1134,6 +1134,7 @@ class AgentmemoryConnectEntryTests(HostCase):
 
 
 class EndToEndTests(HostCase):
+    @needs_toml
     def test_plan_all_then_apply_wires_both_hosts_and_converges(self):
         self.put(self.settings, {"hooks": {"PreToolUse": [group("Bash", "lean-ctx hook rewrite"),
                                                            group("Bash", "audit.sh")]},
