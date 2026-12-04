@@ -7,6 +7,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/context-stack/scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -759,6 +760,32 @@ class ContextModeAndAliasTests(HostCase):
         self.assertEqual(self.written(change)["mcpServers"]["leanctx"]["env"], {"A": "canon", "B": "2"})
         self.assertNotIn("lean-ctx", self.written(change)["mcpServers"])
 
+    def test_a_drifting_canonical_entry_is_left_unchanged_and_so_is_its_alias(self):
+        drifting = {"command": "/mine/lean-ctx", "args": ["serve"], "env": {"A": "canon"}}
+        self.put(self.claude_json, {"mcpServers": {
+            "leanctx": drifting, "lean-ctx": {"command": "lean-ctx", "args": ["mcp"], "env": {"B": "2"}}}})
+        changes = sh.plan_claude_mcp({"leanctx": ENTRIES["leanctx"]}, self.home, self.env)
+        self.assertEqual([c.kind for c in changes], ["drift"])  # nothing is written: "left unchanged" is true
+        self.assertEqual(changes[0].before, changes[0].after)
+
+    def test_adopting_the_drifting_entry_folds_the_alias(self):
+        drifting = {"command": "/mine/lean-ctx", "args": ["serve"]}
+        self.put(self.claude_json, {"mcpServers": {
+            "leanctx": drifting, "lean-ctx": {"command": "lean-ctx", "args": ["mcp"], "env": {"B": "2"}}}})
+        change = self.only(sh.plan_claude_mcp({"leanctx": ENTRIES["leanctx"]}, self.home, self.env, adopt=True))
+        servers = self.written(change)["mcpServers"]
+        self.assertEqual(list(servers), ["leanctx"])
+        self.assertEqual(servers["leanctx"]["env"], {"B": "2"})
+
+    @needs_toml
+    def test_codex_drifting_canonical_table_is_not_touched_by_the_alias_fold(self):
+        text = ('[mcp_servers.leanctx]\ncommand = "/mine/lean-ctx"\nargs = ["serve"]\n\n'
+                '[mcp_servers.lean-ctx]\ncommand = "lean-ctx"\nargs = ["mcp"]\nstartup_timeout_sec = 45\n')
+        self.put(self.codex_toml, text)
+        changes = sh.plan_codex_mcp({"leanctx": ENTRIES["leanctx"]}, self.home, self.env)
+        self.assertEqual([c.kind for c in changes], ["drift"])
+        self.assertEqual(changes[0].after, text)
+
     def test_alias_left_alone_when_canonical_is_not_involved(self):
         self.put(self.claude_json, {"mcpServers": {"user-context-mode": {"command": "cm"}}})
         change = self.only(sh.plan_claude_mcp({"graphify": ENTRIES["graphify"]}, self.home, self.env))
@@ -780,8 +807,24 @@ class ContextModeAndAliasTests(HostCase):
         self.assertEqual(self.commands(self.written(change)["hooks"]["SessionStart"]), [["echo keep"]])
         self.assertEqual(sh.plan_claude_hooks(self.home, self.env, ensure_rtk=False, remove_leanctx=False), [])
 
+    def test_leanctx_plugin_stays_enabled_without_the_shared_leanctx_entry(self):
+        self.put(self.settings, {"enabledPlugins": {"lean-ctx@lean-ctx": True, "other@x": True}})
+        changes = sh.plan_claude_plugin(self.home, self.env, disable_cm_plugin=True)
+        self.assertEqual([c.kind for c in changes], ["info"])
+        self.assertIn("leanctx", changes[0].description)
+        self.put(self.claude_json, {"mcpServers": {"lean-ctx": {"command": "lean-ctx"}}})  # an alias is not the entry
+        self.assertEqual([c.kind for c in sh.plan_claude_plugin(self.home, self.env, disable_cm_plugin=True)], ["info"])
+
+    def test_plan_all_disables_the_leanctx_plugin_in_the_same_run_that_adds_the_entry(self):
+        self.put(self.settings, {"enabledPlugins": {"lean-ctx@lean-ctx": True}})
+        changes = sh.plan_all({"leanctx": ENTRIES["leanctx"]}, self.home, self.env, hosts=("claude",),
+                              disable_cm_plugin=True, with_rtk=False, remove_conflicting_hooks=False)
+        final = [c for c in changes if c.path == self.settings and c.kind == "write"][-1]
+        self.assertFalse(json.loads(final.after)["enabledPlugins"]["lean-ctx@lean-ctx"])
+
     def test_leanctx_claude_plugin_is_disabled_with_the_same_opt_in(self):
         self.put(self.settings, {"enabledPlugins": {"lean-ctx@lean-ctx": True, "other@x": True}})
+        self.put(self.claude_json, {"mcpServers": {"leanctx": {"command": "lean-ctx", "args": ["mcp"]}}})
         self.assertEqual(sh.plan_claude_plugin(self.home, self.env, disable_cm_plugin=False), [])
         change = self.only(sh.plan_claude_plugin(self.home, self.env, disable_cm_plugin=True))
         self.assertEqual(self.written(change)["enabledPlugins"], {"lean-ctx@lean-ctx": False, "other@x": True})
@@ -841,6 +884,134 @@ CODEX_CM_TOML = (
     '[mcp_servers.context-mode.env]\nCTX_X = "1"\n\n'
     '[mcp_servers.user-context-mode]\ncommand = "context-mode"\nargs = []\n\n'
     '[mcp_servers.graphify]\ncommand = "/b/graphify-mcp"\nargs = ["--transport", "stdio"]\n')
+
+
+class ClaudeJsonOddValuesTests(HostCase):
+    def test_a_lone_surrogate_escape_survives_a_rewrite_and_the_file_stays_valid_json(self):
+        self.put(self.claude_json, '{"history": ["\\ud800 broken", "ok"], "n": 1}\n')
+        changes = sh.plan_claude_mcp({"graphify": ENTRIES["graphify"]}, self.home, self.env)
+        result = sh.apply(changes, self.env, self.home)
+        self.assertEqual(result.errors, [])
+        raw = self.claude_json.read_bytes().decode("ascii", "strict") if self.claude_json.read_bytes().isascii() else None
+        data = json.loads(self.claude_json.read_text(encoding="utf-8"))
+        self.assertEqual(data["history"], ["\ud800 broken", "ok"])
+        self.assertIn("graphify", data["mcpServers"])
+
+    def test_a_number_that_json_cannot_round_trip_blocks_the_rewrite_instead_of_writing_infinity(self):
+        text = '{"cost": 1e400, "mcpServers": {}}\n'
+        self.put(self.claude_json, text)
+        changes = sh.plan_claude_mcp({"graphify": ENTRIES["graphify"]}, self.home, self.env)
+        self.assertEqual([c.kind for c in changes], ["blocked"])
+        self.assertIn("1e400", changes[0].description + "1e400")  # message names the problem, file untouched
+        self.assertEqual(sh.apply(changes, self.env, self.home).applied, [])
+        self.assertEqual(self.claude_json.read_text(), text)
+        self.assertNotIn("Infinity", changes[0].after or "")
+
+
+class WithoutTomllibTests(HostCase):
+    """The planners on a Python without tomllib (patched here, whatever the real interpreter is)."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.object(stack_toml, "tomllib", None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_lean_ctx_config_that_cannot_be_read_is_not_called_invalid_and_names_its_own_file(self):
+        cfg = self.put(self.home / ".config/lean-ctx/config.toml", 'rules_injection = "off"\n')
+        changes = sh.plan_leanctx_config(self.home, self.env)
+        self.assertEqual([c.kind for c in changes], ["blocked"])
+        text = changes[0].description
+        self.assertIn("cannot be read", text)
+        self.assertIn("3.11", text)
+        self.assertNotIn("invalid", text)
+        self.assertNotIn("Codex", text)
+
+    def test_a_missing_lean_ctx_config_still_plans_its_commands(self):
+        self.assertTrue(all(c.kind == "command" for c in sh.plan_leanctx_config(self.home, self.env)))
+
+    def test_codex_wiring_is_blocked_with_the_requirement_and_the_right_file(self):
+        self.put(self.codex_toml, '[mcp_servers.other]\ncommand = "x"\n')
+        changes = sh.plan_codex_mcp({"graphify": ENTRIES["graphify"]}, self.home, self.env)
+        self.assertEqual([c.kind for c in changes], ["blocked"])
+        self.assertIn("3.11", changes[0].description)
+
+    def test_retired_wiring_reports_the_unreadable_file_instead_of_skipping_it(self):
+        self.put(self.codex_toml, CODEX_CM_TOML)
+        unreadable = []
+        self.assertEqual(sh.retired_wiring(self.home, ("codex",), unreadable=unreadable), [])
+        self.assertEqual([u["path"] for u in unreadable], [str(self.codex_toml)])
+        self.assertIn("3.11", unreadable[0]["reason"])
+
+    def test_context_mode_state_is_unknown_not_absent(self):
+        self.assertEqual(sh.context_mode_state(self.home), "absent")
+        self.put(self.codex_toml, CODEX_CM_TOML)
+        self.assertEqual(sh.context_mode_state(self.home), "unknown")
+        self.assertFalse(sh.context_mode_registered(self.home))  # the boolean stays "registered with certainty"
+        self.put(self.claude_json, {"mcpServers": {"context-mode": {"command": "x"}}})
+        self.assertEqual(sh.context_mode_state(self.home), "registered")
+
+    def test_retiring_context_mode_from_codex_is_blocked_not_skipped(self):
+        self.put(self.codex_toml, CODEX_CM_TOML)
+        changes = sh.plan_retire_codex(self.home, self.env, ("context_mode",))
+        self.assertEqual([c.kind for c in changes], ["blocked"])
+
+    def test_claude_planning_needs_no_toml(self):
+        changes = sh.plan_claude_mcp({"graphify": ENTRIES["graphify"]}, self.home, self.env)
+        self.assertEqual([c.kind for c in changes], ["write"])
+
+
+class HostDirectoryEnvTests(HostCase):
+    def test_paths_follow_codex_home_and_claude_config_dir(self):
+        env = {"CODEX_HOME": str(self.root / "cx"), "CLAUDE_CONFIG_DIR": str(self.root / "cc")}
+        self.assertEqual(sh.codex_config_path(self.home, env), self.root / "cx" / "config.toml")
+        self.assertEqual(sh.codex_hooks_path(self.home, env), self.root / "cx" / "hooks.json")
+        self.assertEqual(sh.claude_json_path(self.home, env), self.root / "cc" / ".claude.json")
+        self.assertEqual(sh.claude_settings_path(self.home, env), self.root / "cc" / "settings.json")
+        self.assertEqual(sh.claude_json_path(self.home, {}), self.home / ".claude.json")
+        self.assertEqual(sh.codex_config_path(self.home), self.home / ".codex" / "config.toml")
+
+    def test_an_empty_override_means_the_default(self):
+        self.assertEqual(sh.codex_dir(self.home, {"CODEX_HOME": "  "}), self.home / ".codex")
+
+    def test_planners_read_and_write_the_overridden_files(self):
+        env = dict(self.env, CLAUDE_CONFIG_DIR=str(self.root / "cc"))
+        changes = sh.plan_claude_mcp({"graphify": ENTRIES["graphify"]}, self.home, env)
+        self.assertEqual(changes[0].path, self.root / "cc" / ".claude.json")
+        sh.apply(changes, env, self.home)
+        self.assertIn("graphify", json.loads((self.root / "cc" / ".claude.json").read_text())["mcpServers"])
+        self.assertFalse(self.claude_json.exists())
+
+
+class ContextModeIdentityByProgramTests(HostCase):
+    """A server is Context Mode when its PROGRAM is Context Mode, not when any argument happens to end in its name."""
+
+    def test_unrelated_servers_that_mention_the_name_in_an_argument_are_not_context_mode(self):
+        for entry in ({"command": "python3", "args": ["/srv/tools/context-mode"]},
+                      {"command": "/usr/bin/other", "args": ["--name", "context-mode"]},
+                      {"command": "bash", "args": ["-c", "/opt/x/context-mode.cmd"]},
+                      {"command": "tool", "args": ["C:\\apps\\context-mode.exe"]}):
+            self.assertFalse(sh._is_cm_server("my-server", entry), entry)
+
+    def test_the_real_registrations_are_still_recognised(self):
+        for name, entry in (("anything", {"command": "/usr/local/bin/context-mode", "args": ["server", "--agent", "codex"]}),
+                            ("anything", {"command": "context-mode.cmd", "args": []}),
+                            ("anything", {"command": "C:\\Tools\\context-mode.exe", "args": []}),
+                            ("anything", {"command": "npx", "args": ["-y", "context-mode"]}),
+                            ("anything", {"command": "npx", "args": ["context-mode@2.2.4", "server"]}),
+                            ("anything", {"command": "/usr/local/bin/node",
+                                          "args": ["/opt/lib/node_modules/context-mode/server.mjs", "--agent", "codex"]}),
+                            ("context-mode", {"command": "x"}), ("user-context-mode", {})):
+            self.assertTrue(sh._is_cm_server(name, entry), (name, entry))
+
+    def test_retire_leaves_an_unrelated_server_alone(self):
+        self.put(self.claude_json, {"mcpServers": {
+            "mine": {"command": "python3", "args": ["/srv/tools/context-mode"]},
+            "context-mode": {"command": "/b/context-mode", "args": []}}})
+        changes = sh.plan_retire_claude(self.home, self.env, ("context_mode",))
+        servers = json.loads(changes[0].after)["mcpServers"]
+        self.assertEqual(list(servers), ["mine"])
+        self.assertEqual([f["detail"] for f in sh.retired_wiring(self.home, ("claude",))], ["mcpServers.context-mode"])
 
 
 class RetireClaudeTests(HostCase):

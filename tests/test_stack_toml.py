@@ -268,6 +268,36 @@ class RemoveServerTests(unittest.TestCase):
         self.assertEqual(sorted(data(out)["mcp_servers"]), ["agentmemory", "docs"])
         self.assertEqual(out, st.set_server(BASE, "agentmemory", AGENT))
 
+    def test_comments_directly_above_the_next_table_stay_with_it(self):
+        text = ('[mcp_servers.a]\ncommand = "x"\n\n# the fast profile\n# (used by CI)\n[profiles.fast]\nmodel = "m"\n')
+        self.assertEqual(st.remove_server(text, "a"), '# the fast profile\n# (used by CI)\n[profiles.fast]\nmodel = "m"\n')
+
+    def test_a_comment_above_the_next_server_stays_when_an_env_subtable_is_removed_too(self):
+        text = ('[mcp_servers.a]\ncommand = "x"\n\n[mcp_servers.a.env]\nK = "v"\n\n# b is mine\n[mcp_servers.b]\ncommand = "y"\n')
+        out = st.remove_server(text, "a")
+        self.assertEqual(out, '# b is mine\n[mcp_servers.b]\ncommand = "y"\n')
+
+    def test_comments_inside_the_removed_table_go_with_it(self):
+        text = '[mcp_servers.a]\n# about command\ncommand = "x"\n# trailing note\n\n[profiles.fast]\nmodel = "m"\n'
+        self.assertEqual(st.remove_server(text, "a"), '[profiles.fast]\nmodel = "m"\n')
+
+    def test_a_comment_above_the_next_table_survives_crlf_files(self):
+        text = '[mcp_servers.a]\r\ncommand = "x"\r\n\r\n# keep\r\n[profiles.fast]\r\nmodel = "m"\r\n'
+        self.assertEqual(st.remove_server(text, "a"), '# keep\r\n[profiles.fast]\r\nmodel = "m"\r\n')
+
+
+@pytestless_skip
+class DatetimeValuesTests(unittest.TestCase):
+    TEXT = '[mcp_servers.a]\ncommand = "x"\nsince = 1979-05-27T07:32:00Z\n'
+
+    def test_editing_a_server_that_holds_a_datetime_is_a_clean_refusal_not_a_type_error(self):
+        with self.assertRaises(st.TomlEditError):
+            st.set_server(self.TEXT, "a", {"command": "y"})
+
+    def test_a_datetime_value_elsewhere_in_the_file_does_not_matter(self):
+        text = 'when = 1979-05-27\n[mcp_servers.a]\ncommand = "x"\n'
+        self.assertIn('command = "y"', st.set_server(text, "a", {"command": "y"}))
+
 
 if __name__ == "__main__":
     unittest.main()
