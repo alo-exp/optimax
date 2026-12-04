@@ -3805,5 +3805,286 @@ class FailedGateWithdrawsOptInTests(StackCase):
         self.assertFalse(stack.si.opted_in("telemetry_off", self.home, self.env))
 
 
+class OverrideWarningReportTests(StackCase):
+    """P4b-R1-03: an OPTIMAX_<TOOL>_COMMAND override that Optimax does not use is reported, not silently dropped."""
+
+    WARNING = "OPTIMAX_LEANCTX_COMMAND is set to"
+
+    def odd_override(self):
+        odd = self.base / "odd"
+        odd.mkdir()
+        write_exe(odd / "my-leanctx-wrapper", STASH_SOURCES["lean-ctx"])
+        return str(odd / "my-leanctx-wrapper")
+
+    def test_status_human_output_prints_the_override_warning(self):
+        self.full_stack()
+        code, out, err = self.cli("status", env={"OPTIMAX_LEANCTX_COMMAND": self.odd_override()})
+        self.assertEqual(code, 0, (out, err))
+        self.assertIn(self.WARNING, out)
+
+    def test_status_json_lists_the_override_warning(self):
+        self.full_stack()
+        code, result = self.js("status", env={"OPTIMAX_LEANCTX_COMMAND": self.odd_override()})
+        self.assertEqual(code, 0, result)
+        self.assertTrue(any(self.WARNING in w for w in result["manifest"]["warnings"]), result["manifest"])
+
+    @needs_toml
+    def test_verify_and_doctor_show_the_override_warning_for_a_valid_manifest(self):
+        self.full_stack()
+        env = {"OPTIMAX_LEANCTX_COMMAND": self.odd_override()}
+        code, result = self.js("verify", env=env)
+        self.assertIn(self.WARNING, self.check(result, "manifest")["message"])
+        code, out, err = self.cli("verify", env=env)
+        self.assertIn(self.WARNING, out)
+        code, out, err = self.cli("doctor", env=env)
+        self.assertIn(self.WARNING, out)
+
+    @needs_toml
+    def test_verify_keeps_the_override_warning_when_the_manifest_is_invalid(self):
+        self.full_stack()
+        payload = self.jread(self.manifest)
+        del payload["tools"]["agentmemory"]["identity"]
+        self.put(self.manifest, payload)
+        env = {"OPTIMAX_LEANCTX_COMMAND": self.odd_override()}
+        code, result = self.js("verify", env=env)
+        check = self.check(result, "manifest")
+        self.assertEqual(check["status"], "fail")
+        self.assertIn("agentmemory identity is missing", check["message"])
+        self.assertIn(self.WARNING, check["message"])
+        self.assertTrue(any(self.WARNING in w for w in check["detail"]["warnings"]), check)
+        code, out, err = self.cli("verify", env=env)
+        self.assertIn(self.WARNING, out)
+
+
+class McpEntryOutputRedactionTests(StackCase):
+    """F-S4-7 class: no output path prints an MCP entry's env value or a secret-looking argument. Key names stay and each
+    env value shows as <redacted>. Each path is checked with a sentinel: a folded Claude entry, a folded Codex table, the
+    manifest, the agentmemory .env note, a retired entry, and a drifted entry."""
+
+    SENTINEL = "SENTINEL-VENDOR-5c1e2d"
+    ARG_SECRET = "SENTINEL-ARG-9e8f10"
+    ARG_SECRET_2 = "SENTINEL-ARG-4b7a63"
+
+    def outputs(self, platform):
+        text = []
+        for command in (("plan",), ("plan", "--json"), ("wire", "--dry-run", "--yes")):
+            code, out, err = self.cli(command[0], "--tools", "all", "--platform", platform, *command[1:])
+            self.assertIn(code, (0, 1), (command, out, err))
+            text.append(out + err)
+        return "\n".join(text)
+
+    @needs_toml
+    def test_claude_json_update_hides_the_env_value_of_a_line_that_changes(self):
+        self.full_stack()
+        self.wire_all()
+        claude = self.jread(self.claude_json)
+        claude["mcpServers"]["agentmemory"]["env"]["VENDOR_ORG"] = self.SENTINEL
+        self.put(self.claude_json, claude)
+        payload = self.jread(self.manifest)
+        payload["tools"]["agentmemory"]["env"]["AGENTMEMORY_INJECT"] = "true"
+        self.put(self.manifest, payload)
+        text = self.outputs("claude")
+        self.assertIn("update mcpServers.agentmemory", text)  # the entry is rewritten and its VENDOR_ORG line changes
+        self.assertIn("VENDOR_ORG", text)
+        self.assertIn("<redacted>", text)
+        self.assertNotIn(self.SENTINEL, text)
+
+    def test_claude_json_fold_hides_the_secret_options_of_the_folded_alias(self):
+        self.full_stack()
+        claude = self.jread(self.claude_json)
+        claude["mcpServers"] = {"lean-ctx-standalone": {
+            "command": "lean-ctx", "args": ["mcp", "--api-key", self.ARG_SECRET], "env": {"LEAN_CTX_ORG": "1"}}}
+        self.put(self.claude_json, claude)
+        text = self.outputs("claude")
+        self.assertIn("fold duplicate mcpServers.lean-ctx-standalone", text)
+        self.assertIn("--api-key", text)
+        self.assertNotIn(self.ARG_SECRET, text)
+
+    @needs_toml
+    def test_codex_toml_retired_table_hides_its_env_values_and_secret_options(self):
+        self.legacy_stack()
+        self.put(self.codex_toml, '[mcp_servers.context-mode]\ncommand = "/usr/local/bin/node"\n'
+                                  'args = ["server", "--token", "%s", "--api-key=%s"]\n\n'
+                                  '[mcp_servers.context-mode.env]\nCM_ORG = "%s"\n'
+                 % (self.ARG_SECRET, self.ARG_SECRET_2, self.SENTINEL))
+        code, out, err = self.cli("retire", "--tools", "rtk,context_mode", "--platform", "codex", "--dry-run")
+        text = out + err
+        self.assertIn("CM_ORG", text)
+        self.assertIn("<redacted>", text)
+        for secret in (self.SENTINEL, self.ARG_SECRET, self.ARG_SECRET_2):
+            self.assertNotIn(secret, text)
+
+    def test_manifest_diff_redacts_the_tool_env_values(self):
+        self.full_stack()
+        payload = self.jread(self.manifest)
+        payload["tools"]["agentmemory"]["env"] = {"VENDOR_ORG": self.SENTINEL}
+        self.put(self.manifest, payload)
+        text = self.outputs("claude")
+        self.assertIn("Optimax context-stack manifest", text)
+        self.assertNotIn(self.SENTINEL, text)
+
+    def test_env_file_note_shows_the_key_names_not_the_values(self):
+        self.full_stack()
+        self.put(self.home / ".agentmemory" / ".env",
+                 "# === other tool managed block ===\nAGENTMEMORY_INJECT_CONTEXT=%s\n"
+                 "# === end other tool managed block ===\n" % self.SENTINEL)
+        text = self.outputs("claude")
+        self.assertIn("differing values", text)
+        self.assertIn("AGENTMEMORY_INJECT_CONTEXT", text)
+        self.assertNotIn(self.SENTINEL, text)
+
+    @needs_toml
+    def test_retired_entry_diff_redacts_env_values_and_secret_options(self):
+        self.legacy_stack()
+        claude = self.jread(self.claude_json)
+        claude["mcpServers"]["user-context-mode"] = {
+            "command": "context-mode", "args": ["server", "--token", self.ARG_SECRET, "--api-key=" + self.ARG_SECRET_2],
+            "env": {"CM_ORG": self.SENTINEL}}
+        self.put(self.claude_json, claude)
+        code, out, err = self.cli("retire", "--tools", "rtk,context_mode", "--platform", "claude", "--dry-run")
+        text = out + err
+        self.assertIn("CM_ORG", text)
+        self.assertIn("<redacted>", text)
+        for secret in (self.SENTINEL, self.ARG_SECRET, self.ARG_SECRET_2):
+            self.assertNotIn(secret, text)
+
+    def test_drifted_entry_is_reported_with_its_env_values_redacted(self):
+        self.full_stack()
+        claude = self.jread(self.claude_json)
+        claude["mcpServers"] = {"agentmemory": {"command": "agentmemory", "args": ["mcp"],
+                                                "env": {"VENDOR_ORG": self.SENTINEL}}}
+        self.put(self.claude_json, claude)
+        text = self.outputs("claude")
+        self.assertIn("drift: claude MCP entry 'agentmemory'", text)
+        self.assertNotIn(self.SENTINEL, text)
+
+    @needs_toml
+    def test_a_hiding_flag_value_in_a_claude_mcp_entry_shows_as_redacted(self):
+        # the lean-ctx check names the hiding flag (its name stays), but the flag's value is an env value and is not printed
+        self.full_stack()
+        self.wire_all()
+        claude = self.jread(self.claude_json)
+        claude["mcpServers"]["leanctx"]["env"] = {"LEANCTX_DISABLE_FTS": self.SENTINEL}
+        self.put(self.claude_json, claude)
+        code, result = self.js("verify")
+        check = self.check(result, "leanctx-hidden-tools")
+        self.assertEqual(check["status"], "warn")
+        self.assertIn("LEANCTX_DISABLE_FTS=<redacted>", check["message"])
+        self.assertNotIn(self.SENTINEL, json.dumps(result))
+        code, out, err = self.cli("verify")
+        self.assertIn("LEANCTX_DISABLE_FTS=<redacted>", out)
+        self.assertNotIn(self.SENTINEL, out + err)
+
+    @needs_toml
+    def test_a_hiding_flag_value_in_a_codex_server_shows_as_redacted(self):
+        self.full_stack()
+        self.wire_all()
+        text = self.codex_toml.read_text()
+        self.codex_toml.write_text(stack_toml.set_server(text, "leanctx", {"env": {"LEANCTX_DISABLE_FTS": self.SENTINEL}}))
+        code, result = self.js("verify")
+        check = self.check(result, "leanctx-hidden-tools")
+        self.assertEqual(check["status"], "warn")
+        self.assertIn("LEANCTX_DISABLE_FTS=<redacted>", check["message"])
+        self.assertNotIn(self.SENTINEL, json.dumps(result))
+        code, out, err = self.cli("verify")
+        self.assertIn("LEANCTX_DISABLE_FTS=<redacted>", out)
+        self.assertNotIn(self.SENTINEL, out + err)
+
+
+class DiffRedactionUnitTests(unittest.TestCase):
+    SENTINEL = "SENTINEL-UNIT-3d7a"
+
+    def test_json_env_values_are_hidden_and_key_names_kept(self):
+        before = json.dumps({"mcpServers": {"a": {"command": "x", "env": {"ORG": self.SENTINEL}}}}, indent=2) + "\n"
+        after = json.dumps({"mcpServers": {"a": {"command": "y", "env": {"ORG": self.SENTINEL, "NEW": "1"}}}},
+                           indent=2) + "\n"
+        diff = stack.unified(before, after, Path("/home/u/.claude.json"))
+        self.assertNotIn(self.SENTINEL, diff)
+        self.assertIn('"ORG": "<redacted>"', diff)
+        self.assertIn('"NEW": "<redacted>"', diff)
+
+    def test_json_secret_looking_options_keep_the_option_and_hide_the_value(self):
+        before = json.dumps({"mcpServers": {"a": {"command": "x", "args": ["mcp"]}}}, indent=2) + "\n"
+        after = json.dumps({"mcpServers": {"a": {"command": "x", "args": ["mcp", "--token", self.SENTINEL,
+                                                                          "--api-key=" + self.SENTINEL]}}},
+                           indent=2) + "\n"
+        diff = stack.unified(before, after, Path("/home/u/.claude.json"))
+        self.assertNotIn(self.SENTINEL, diff)
+        self.assertIn("--token", diff)
+        self.assertIn("--api-key=<redacted>", diff)
+
+    def test_manifest_tool_args_are_masked_too(self):
+        before = json.dumps({"schema": rt.MANIFEST_SCHEMA, "tools": {}}, indent=2) + "\n"
+        after = json.dumps({"schema": rt.MANIFEST_SCHEMA, "tools": {"leanctx": {
+            "args": ["mcp", "--token", self.SENTINEL]}}}, indent=2) + "\n"
+        diff = stack.unified(before, after, Path("/home/u/.optimax/stack/manifest.json"))
+        self.assertNotIn(self.SENTINEL, diff)
+
+    @needs_toml
+    def test_toml_env_values_are_hidden(self):
+        before = '[mcp_servers.a]\ncommand = "x"\n\n[mcp_servers.a.env]\nORG = "%s"\n' % self.SENTINEL
+        after = '[mcp_servers.a]\ncommand = "y"\n\n[mcp_servers.a.env]\nORG = "%s"\nNEW = "1"\n' % self.SENTINEL
+        diff = stack.unified(before, after, Path("/home/u/.codex/config.toml"))
+        self.assertNotIn(self.SENTINEL, diff)
+        self.assertIn('NEW = "<redacted>"', diff)
+
+    @needs_toml
+    def test_an_inline_env_table_that_cannot_be_redacted_withholds_the_diff(self):
+        before = '[mcp_servers.a]\ncommand = "x"\nenv = { ORG = "%s" }\n' % self.SENTINEL
+        after = '[mcp_servers.a]\ncommand = "x"\nenv = { ORG = "%s", NEW = "1" }\n' % self.SENTINEL
+        diff = stack.unified(before, after, Path("/home/u/.codex/config.toml"))
+        self.assertNotIn(self.SENTINEL, diff)
+        self.assertIn("withheld", diff)
+
+    def test_an_unparseable_json_host_file_withholds_the_diff(self):
+        before = '{"mcpServers": {"a": {"env": {"ORG": "%s"}}' % self.SENTINEL
+        after = before.replace('"ORG"', '"ORG2"')
+        diff = stack.unified(before, after, Path("/home/u/.claude.json"))
+        self.assertNotIn(self.SENTINEL, diff)
+        self.assertIn("withheld", diff)
+
+    def test_json_http_headers_are_hidden_like_env_values(self):
+        # the header name is not secret-looking, so only the redaction of header values can hide the sentinel
+        before = json.dumps({"mcpServers": {"h": {"type": "http", "url": "https://x.example/mcp",
+                                                  "headers": {"X-Vendor": self.SENTINEL}}}}, indent=2) + "\n"
+        after = json.dumps({"mcpServers": {"h": {"type": "http", "url": "https://x.example/mcp",
+                                                 "headers": {"X-Vendor": self.SENTINEL, "X-Team": "ops"}}}},
+                           indent=2) + "\n"
+        diff = stack.unified(before, after, Path("/home/u/.claude.json"))
+        self.assertNotIn(self.SENTINEL, diff)
+        self.assertIn('"X-Vendor": "<redacted>"', diff)
+        self.assertIn('"X-Team": "<redacted>"', diff)
+
+    @needs_toml
+    def test_a_codex_server_table_other_than_env_withholds_the_diff(self):
+        # the TOML editor cannot redact http_headers (or any other server table), so the diff is withheld
+        before = ('[mcp_servers.h]\nurl = "https://x.example/mcp"\n\n'
+                  '[mcp_servers.h.http_headers]\nX-Vendor = "%s"\n' % self.SENTINEL)
+        after = before.replace("https://x.example/mcp", "https://y.example/mcp").replace(self.SENTINEL, "ROTATED-7731")
+        diff = stack.unified(before, after, Path("/home/u/.codex/config.toml"))
+        self.assertNotIn(self.SENTINEL, diff)
+        self.assertIn("withheld", diff)
+
+    @needs_toml
+    def test_a_codex_server_array_of_tables_withholds_the_diff(self):
+        before = '[mcp_servers.h]\ncommand = "x"\n\n[[mcp_servers.h.extra]]\nname = "one"\n'
+        after = before.replace('command = "x"', 'command = "y"') + 'value = "%s"\n' % self.SENTINEL
+        diff = stack.unified(before, after, Path("/home/u/.codex/config.toml"))
+        self.assertNotIn(self.SENTINEL, diff)
+        self.assertIn("withheld", diff)
+
+    @needs_toml
+    def test_a_codex_server_env_that_is_not_a_table_withholds_the_diff(self):
+        before = '[mcp_servers.a]\ncommand = "x"\nenv = ["ORG=%s"]\n' % self.SENTINEL
+        after = '[mcp_servers.a]\ncommand = "x"\nenv = ["ORG=%s", "NEW=1"]\n' % self.SENTINEL
+        diff = stack.unified(before, after, Path("/home/u/.codex/config.toml"))
+        self.assertNotIn(self.SENTINEL, diff)
+        self.assertIn("withheld", diff)
+
+    def test_a_file_without_server_entries_is_diffed_as_before(self):
+        self.assertEqual(stack.unified('X=1\n', 'X=2\n', Path("/home/u/.agentmemory/.env")),
+                         "--- a/home/u/.agentmemory/.env\n+++ b/home/u/.agentmemory/.env\n@@ -1 +1 @@\n-X=1\n+X=2\n")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -201,9 +201,11 @@ class ReleaseSafetyTests(unittest.TestCase):
                             target.writestr(info, data)
                         if fault == 'duplicate':
                             with warnings.catch_warnings():
-                                # zipfile warns about the repeated name; the repeat is the injected fault.
+                                # zipfile warns about the repeated name; the repeat is the injected fault. Pass the name,
+                                # not the ZipInfo already written: reusing that object points both central-directory
+                                # records at one local header, which CPython 3.9-3.12 reads as an overlapping entry.
                                 warnings.filterwarnings('ignore', message='Duplicate name', category=UserWarning)
-                                target.writestr(entries[0][0], entries[0][1])
+                                target.writestr(entries[0][0].filename, entries[0][1])
                         if fault == 'extra':
                             target.writestr('unexpected.txt', b'extra')
                     replacement.replace(path)
@@ -222,6 +224,8 @@ class ReleaseSafetyTests(unittest.TestCase):
                 self.assertEqual(foreign.read_bytes(), b'keep')
                 self.assertFalse(list(output.glob('.optimax-release-*')))
                 self.assertIsNotNone(error, f'{fault} staged plugin must be rejected')
+                if fault == 'duplicate':
+                    self.assertIn('unexpected staged archive members', str(error))
 
     def test_promotion_failure_restores_previous_archive(self):
         with tempfile.TemporaryDirectory() as tmp:
