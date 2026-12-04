@@ -1067,8 +1067,14 @@ class ContextBoundTests(HookSandbox):
 
     def long_root(self):
         root = self.base
-        while len(str(root)) < 285:
+        while len(str(root)) < 240:
             root = root / ("long-directory-name-%d" % len(str(root)))
+        # One last directory lands the path at 290 characters: over 285 but under the 300-character path bound
+        # whatever the temporary directory is (macOS TMPDIR is long), so the paths are still printed in full.
+        padding = 289 - len(str(root))
+        self.assertGreater(padding, 0, "the temporary directory is too long for this fixture")
+        root = root / ("p" * padding)
+        self.assertEqual(len(str(root)), 290)
         root.mkdir(parents=True)
         return root
 

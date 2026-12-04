@@ -60,6 +60,9 @@ _SYNC_ON_VALUES = ("1", "true", "yes", "on")
 _SYNC_OFF_VALUES = ("0", "false", "no", "off")
 
 _SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")  # same rule as performance.py user IDs
+# Windows opens these as devices whatever follows the first dot (aux.smith, com1.5): a ledger named for one is unusable.
+_DEVICE_NAMES = frozenset(("con", "prn", "aux", "nul") + tuple("com%d" % n for n in range(10))
+                          + tuple("lpt%d" % n for n in range(10)))
 _SESSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _SET_AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)")
 _WINDOWS_UNSAFE = re.compile(r'["%$`]')  # still expanded inside double quotes by cmd.exe, Git Bash or PowerShell
@@ -104,9 +107,8 @@ _TEAM_SYNC_LINE = (
     "activation.sync and sync_reasons.")
 
 # SessionStart wording shared by the startup and resume or compact texts (addendum 0.7.6 items 1 and 5).
-_CASUAL_LINE = ("Casual wording (quick, no setup, just do it) does not waive this; only off does. Words such as "
-                "\"no setup\" or \"skip the bookkeeping\" never waive activation; only the user asking to turn "
-                "Optimax off does.")
+_CASUAL_LINE = ("Casual wording such as \"quick\", \"no setup\", \"skip the bookkeeping\" or \"just do it\" "
+                "never waives activation; only the user asking to turn Optimax off does.")
 # Codex runs the hook with an environment its agent shell may not share: these id sources are read from it.
 _HOOK_ENV_ID_SOURCES = ("env", "gh", "git_github_user", "glab")
 _SELF_TEST_LINE = (
@@ -116,6 +118,9 @@ _SELF_TEST_LINE = (
 _CODEX_ENV_DEFAULT_NOTE = (
     "The default comes from OPTIMAX_DEFAULT in the hook's environment, which the Codex shell may not see: run the `on` "
     "command exactly as printed, without --source. ")
+_CODEX_ENV_DEFAULT_SHORT = (
+    "The default comes from OPTIMAX_DEFAULT in the hook's environment, which the Codex shell may not see: run the `on` "
+    "command without --source.")
 _CONTRACT_LINE = (
     "If session_state is on, re-apply the enabled-session execution contract: substantive work goes to bounded "
     "Executors, Advisor consultation is not execution, and give a visible checkpoint before each substantive phase. ")
@@ -123,7 +128,8 @@ _CONTRACT_LINE = (
 # ---------------------------------------------------------------- small helpers
 
 def _safe_id(value):
-    return isinstance(value, str) and _SAFE_ID.fullmatch(value) is not None
+    return (isinstance(value, str) and _SAFE_ID.fullmatch(value) is not None
+            and value.partition(".")[0].lower() not in _DEVICE_NAMES)
 
 
 def _is_auto(value):
@@ -1256,7 +1262,7 @@ def _hook_host(data, env=None):
     The payload is the only per-session signal: CLAUDE_PROJECT_DIR can be inherited from another host's terminal.
     A transcript under $CODEX_HOME is Codex and one under $CLAUDE_CONFIG_DIR is Claude (the deeper directory wins when
     one holds the other); otherwise the transcript path names `.claude` or `.codex`. A null transcript or a `turn_id`
-    marks Codex (Claude always sends a transcript path).
+    marks Codex (Claude always sends a transcript path) when the path names no host.
     """
     env = {} if env is None else env
     path = data.get("transcript_path")
@@ -1269,25 +1275,26 @@ def _hook_host(data, env=None):
         if host:
             return host
         hosts = {_HOST_DIRS[part.lower()] for part in Path(path).parts if part.lower() in _HOST_DIRS}
-        return hosts.pop() if len(hosts) == 1 else None
+        if len(hosts) == 1:
+            return hosts.pop()
+    # No path, or a path that names no host: a null transcript or a turn_id still marks Codex.
     return "codex" if _codex_shaped(data) else None
 
 
 def _hook_bases(data, env):
     """Candidate project directories for this hook run, in order.
 
-    Codex: only the payload cwd, because a Codex started from a Claude terminal inherits CLAUDE_PROJECT_DIR for
-    another project (a payload that is only Codex-shaped, with no transcript path to prove it, may still fall back to
-    CLAUDE_PROJECT_DIR when its cwd is unusable). Claude, or a host that cannot be told from the payload:
-    CLAUDE_PROJECT_DIR first, then the payload cwd (the dispatch guard looks in the same order), and _hook_project
-    picks the first that has a standing default or a ledger.
+    Codex: the payload cwd only, because a Codex started from a Claude terminal inherits CLAUDE_PROJECT_DIR for
+    another project; when the cwd is unusable, the inherited project directory is the only base (the dispatch guard
+    does the same). Claude, or a host that cannot be told from the payload: CLAUDE_PROJECT_DIR first, then the payload
+    cwd (the dispatch guard looks in the same order), and _hook_project picks the first that has a standing default or
+    a ledger.
     """
     cwd = _usable_dir(data.get("cwd"))
+    inherited = _usable_dir(env.get("CLAUDE_PROJECT_DIR"))
     if _hook_host(data, env) == "codex":
-        if cwd is None and _codex_shaped(data) and not isinstance(data.get("transcript_path"), str):
-            return [_usable_dir(env.get("CLAUDE_PROJECT_DIR"))]
-        return [cwd]
-    return [_usable_dir(env.get("CLAUDE_PROJECT_DIR")), cwd]
+        return [cwd if cwd is not None else inherited]
+    return [inherited, cwd]
 
 
 _STATUS_ID_WORDS = "in place of <user> in the status command. "
@@ -1309,11 +1316,12 @@ def _ask_for_status(result):
             "as --user " + _STATUS_ID_WORDS)
 
 
-def _hook_text(data, env, home, shorten=False, lean=False, memo=None):
-    """The SessionStart text (see `hook_output` for the three options).
+def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=False):
+    """The SessionStart text (see `hook_output` for the options).
 
-    `shorten` replaces every path by its placeholder, `lean` leaves out the context-stack line, and `memo` (a dict)
-    keeps the resolved user id between calls so a second pass never starts git again.
+    `shorten` replaces every path by its placeholder, `lean` leaves out the context-stack line, `memo` (a dict)
+    keeps the resolved user id between calls so a second pass never starts git again, and `fixed` returns the short
+    fixed text (with the Codex lines that must survive) instead of the full one.
     """
     matcher = data.get("source")
     startup = matcher in ("startup", "clear")
@@ -1330,6 +1338,12 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None):
     root_word = _shell_path(root, "<project-root>", shorten)
     default_on = state["default"] == "on"
     host = _hook_host(data, env) or "<claude|codex>"
+    if fixed:
+        # No id is resolved and no command is printed: the host's skill instructions and `status` give them.
+        codex_default = default_on and host == "codex"
+        return (_OVERLONG_TEXT
+                + (" " + _CODEX_ENV_DEFAULT_SHORT if codex_default and state["source"] == _SOURCES["env"] else "")
+                + (" " + _SELF_TEST_LINE.rstrip() if codex_default else ""))
     # The id is needed only where a status or on command is printed; otherwise nothing is resolved (no git, no listing).
     resolved = None
     if default_on or (ledger and not startup):
@@ -1473,8 +1487,10 @@ def hook_output(stdin_obj, env=None, home=None):
     """Return the SessionStart hook JSON object, or None. Never raises, never writes.
 
     The text is bounded by HOOK_CONTEXT_LIMIT characters whatever the paths and ids: over the bound, the paths become
-    their placeholders, then the context-stack line is left out, and a text that is still too long (it cannot be with
-    ids of at most 128 characters) is replaced by a short fixed text that sends the model to the skill's status check.
+    their placeholders, then the context-stack line is left out, and a text that is still too long (five 128-character
+    ledger ids and a 128-character user id can do it) is replaced by a short fixed text that sends the model to the
+    skill's status check. On Codex with a standing default on, the fixed text keeps the guard self-test line (and, for
+    an OPTIMAX_DEFAULT default, the note to run `on` without --source); the ready `on` command is the part it drops.
     """
     try:
         env = os.environ if env is None else env
@@ -1486,7 +1502,9 @@ def hook_output(stdin_obj, env=None, home=None):
             if not text or len(text) <= HOOK_CONTEXT_LIMIT:
                 break
         else:
-            text = _OVERLONG_TEXT
+            text = _hook_text(data, env, home, memo=memo, shorten=True, lean=True, fixed=True)
+            if len(text) > HOOK_CONTEXT_LIMIT:
+                text = _OVERLONG_TEXT
         if not text:
             return None
         return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}
