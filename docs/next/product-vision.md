@@ -1,6 +1,6 @@
 # Optimax product vision
 
-*Plan for the version after v0.7.5, first written 2026-12-02; revised 2026-12-04 (kernel re-scope). Optimax is the minimal kernel for general AI work: process, context and memory, with per-run usage attribution. Work patterns moved to a workflow layer ([workflow-layer-backlog.md](workflow-layer-backlog.md)), and solutions are built on top of that layer. Decisions D1 to D31 are recorded: D1 to D15 and D17 to D20 on 2026-12-02 (D16 was made by the Orchestrator), with amendments on 2026-12-03 and 2026-12-04, and D21 to D31 from the owner's cards of 2026-12-03 and 2026-12-04. The research is the deep research report (project files, 2026-12-03). Optimax is made by [Ālo Labs](https://alolabs.dev).*
+*Plan for the version after v0.7.5, first written 2026-12-02; revised 2026-12-04 (kernel re-scope). Optimax is the minimal kernel for general AI work: process, context and memory, with per-run usage attribution. Work patterns moved to a workflow layer ([workflow-layer-backlog.md](workflow-layer-backlog.md)), and solutions are built on top of that layer. Decisions D1 to D32 are recorded: D1 to D15 and D17 to D20 on 2026-12-02 (D16 was made by the Orchestrator), with amendments on 2026-12-03 and 2026-12-04, and D21 to D32 from the owner's cards and decisions of 2026-12-03 and 2026-12-04. The research is the deep research report (project files, 2026-12-03). Optimax is made by [Ālo Labs](https://alolabs.dev).*
 
 ## Summary
 
@@ -80,7 +80,7 @@ A team or organisation that wants enforcement nobody can switch off uses managed
 
 **Learned routing.** Optimax generates per-role agent definitions (implementer, reviewer and verifier, with researcher and writer mapped to the host's general-purpose agent) for Claude Code, and custom agent files plus `[agents]` defaults for Codex. It chooses model and effort per invocation on the subagent call, which keeps the main conversation's cache intact. A spawn hook applies the learned rung, so the orchestrating model names only the role and tier and cannot skip or override the routing without it being recorded. The hook is registered at PreToolUse and at the `agent.spawn` mod hook, which covers teammates and resumes. Before any result is credited to a model, Optimax reads back which model actually ran, since a forced environment variable, an allowlist substitution or a fallback chain can silently change it [5]. The host's built-in `Explore` and `Plan` agents are left alone: observed, never routed or learned. A dry-run diff comes first, Codex role files need one consent with a backup and then recompile silently, and uninstall reverts cleanly.
 
-**The learner.** The five-run rule is kept (D9). For each cell (host, role, task class, tier floor), every independently assessed run is scored 0 to 5. With five eligible runs on the current rung, an average of 4.5 or lower moves the cell up one rung, and five straight 5s move it down, never below the floor. Cost does not move rungs, and pooled priors from teammates never do either. The Executor ladders run from Haiku to Fable on Claude and Terra to Sol on Codex, with tier floors from `low` to `design`. A role added by a pack brings its own ladder.
+**The learner.** The five-run window is kept (D9, amended by D32). For each cell (host, role, tier, task class and rung), every independently assessed run is scored 0 to 5. With five eligible runs on the current rung, an average of 4.5 or lower moves the cell up one rung, and a capability failure moves it up at once. Passes move it down, never below the floor: five in a row for normal work, fewer for lower-risk work, and never for review or security. Risk flags set a minimum rung, and flagged runs count only toward up moves. At dispatch the orchestrator records a four-part tier rubric, and the kernel rejects a tier below a structural floor. Cost may break ties between rungs that pass quality but never overrides quality, and pooled priors from teammates never move a rung. The kernel also records probe runs, mid-run step-ups and a start-higher hint, so packs can use them without kernel changes. The Executor ladders run from Haiku to Fable on Claude and Terra to Sol on Codex, with tier floors from `low` to `design`. A role added by a pack brings its own ladder.
 
 **Admission.** The kernel enforces limits that a plan or the user sets. Live writers never exceed the width cap, and write ownership must be disjoint, with a worktree for the second concurrent writer. The kernel does not decide the width. A later release adds budget-aware scheduling, which would read per-run usage and the host's own rate-limit fields.
 
@@ -168,17 +168,17 @@ The honest context: no source measures the share of total agent spend saved by r
 
 | Version | Theme | Kernel outcomes | Packs |
 |---|---|---|---|
-| **0.8, "Routing that is never skipped silently"** | Route by evidence, and make skipping never silent | Per-role compiled routing (dry run, apply, revert), spawn router at PreToolUse and `agent.spawn`, read-back, one dispatcher per event with a shared loop guard, the pack manifest and conformance suite, admission, per-run usage attribution and the opt-in status snippet, ledger shards, `/optimax:audit` with the compliance rate, memory scopes, word caps in CI, own-workload A/B with a cache-hit arm, marketplace submission. Entry gate: plugin delivery of the rewrite and the stop hold. Codex partial/audit | Advisor, completion, delegation discipline (opt-in) |
+| **0.8, "Routing that is never skipped silently"** | Route by evidence, and make skipping never silent | Per-role compiled routing (dry run, apply, revert), spawn router at PreToolUse and `agent.spawn`, read-back, learner upgrades (D32), one dispatcher per event with a shared loop guard, the pack manifest and conformance suite, admission, per-run usage attribution and the opt-in status snippet, ledger shards, `/optimax:audit` with the compliance rate, memory scopes, word caps in CI, own-workload A/B with a cache-hit arm, marketplace submission. Entry gate: plugin delivery of the rewrite and the stop hold. Codex partial/audit | Advisor, completion, delegation discipline (opt-in) |
 | **0.9, "Learn and prove"** | Routing that proves itself | Learner conformance on the richer ledger, compaction and quarantine, Codex enforcement after a live-test gate, public benchmark v1 | Plan card, width benchmark |
 | **0.10, "Team and cross-host"** | Share learning, use both plans | Git fold for team reports, rules published to native files, opt-in dispatch with confirmation | Team rules, cross-host suggestion |
-| **Later** | Budget-aware scheduling | Per-run usage and host rate-limit fields as scheduler inputs; no meter | Best-of-N, team modes |
+| **Later** | Budget-aware scheduling | Per-run usage and host rate-limit fields as scheduler inputs; no meter | Best-of-N, team modes, routing probes, step-up and start-higher hint (hooks in 0.8) |
 | **1.0** | Prove it | Published benchmark and A/B results, schema 3 frozen, supported host-version matrix pinned, a red-team bypass suite | Per the backlog |
 
 **Deferred or cut:** a user-facing meter, automatic cross-provider dispatch as a default, a local-model rung, an admin report, a self-hosted sync server, blocking model-switch hooks, plugin mods beyond `agent.spawn`, and Cowork control features until per-subagent model control there is verified.
 
 ## 11. Decision log
 
-D1 to D12 were confirmed by the owner on 2026-12-02. D13 and D14 were typed by the owner the same day and later revised. D15 to D20 were decided or typed on 2026-12-02 (D16 by the Orchestrator on Advisor advice, not put to the owner). D21 to D31 record the owner's cards of 2026-12-03 and 2026-12-04. Tags: none is kernel, [W] workflow layer, [S] solution layer. The full text of every row, with its rationale and components, is in the architecture document; moved rows are in the backlog.
+D1 to D12 were confirmed by the owner on 2026-12-02. D13 and D14 were typed by the owner the same day and later revised. D15 to D20 were decided or typed on 2026-12-02 (D16 by the Orchestrator on Advisor advice, not put to the owner). D21 to D32 record the owner's cards and decisions of 2026-12-03 and 2026-12-04. Tags: none is kernel, [W] workflow layer, [S] solution layer. The full text of every row, with its rationale and components, is in the architecture document; moved rows are in the backlog.
 
 | ID | Decision | Status |
 |---|---|---|
@@ -190,7 +190,7 @@ D1 to D12 were confirmed by the owner on 2026-12-02. D13 and D14 were typed by t
 | D6 (K, W, S) | Cross-provider dispatch is opt-in with confirmation, first-party only, in 0.10; suggesting it [W]; the headroom view [S] | Decided 2026-12-02; reconfirmed under D20 on 2026-12-02 (decision card): Optimax keeps `/optimax:dispatch` |
 | D7 (K, W) | Kernel: a width cap and write leases set by a plan. The plan card [W] (D24) | Decided 2026-12-02; split 2026-12-04 |
 | D8 | No document tool; Graphify's document mapping | Decided 2026-12-02 |
-| D9 | Keep the five-run rule; cost never moves a rung | Decided 2026-12-02 |
+| D9 | Keep the five-run rule; cost may break ties between rungs that pass quality, never override quality | Decided 2026-12-02; amended 2026-12-04 (D32) |
 | D10 | Lead with routing. The meter clause is withdrawn; the A/B harness is the proof | Decided 2026-12-02; amended 2026-12-04 |
 | D11 [S] | Community priors export: opt-in, off by default, schema reserved | Relocated |
 | D12 | No public success bar or yield pledge; internal principles only | Decided 2026-12-02 |
@@ -213,6 +213,7 @@ D1 to D12 were confirmed by the owner on 2026-12-02. D13 and D14 were typed by t
 | D29 | agentmemory on everywhere | Decided 2026-12-04 |
 | D30 | Opt-in status-line snippet with host rate-limit fields | Decided 2026-12-04 |
 | D31 | Competitor study: screen multi-job tools only; single-job tools in Limits | Decided 2026-12-03 |
+| D32 | Routing learner upgrades (T1-T10, T16 in 0.8; T12/T13/T15 hooks only; T11/T14 not adopted), numbered as in the architecture document | Decided 2026-12-04 |
 
 ## 12. Risks
 

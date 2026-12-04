@@ -22,6 +22,9 @@ One line each: what it enforces or adds, the kernel interface it uses, and its s
 | Best-of-N [W] | N candidates at chosen rungs, a reviewer picks one | `spawn(rung=fixed)`, leases or worktrees, `score.record` | Later |
 | Swarm and team modes [W] | Host agent teams with width and receipts | `agent.spawn` coverage, a `TaskCompleted` rule, `ipc` | Later |
 | Workflow benchmark [W] | Width arms: sequential against planned width, by task type | `usage.run` | 0.9 |
+| Routing probe [W] (D32, T12) | Runs a small, capped share of runs one rung down, chosen by hash of the task id, skipping risk-flagged classes and a daily cap; each probe is paired with a comparison run | `probe.record`, `pack.state.put`, `ladder.get`, `run.list` | Later; hooks in 0.8 |
+| Mid-run step-up [W] (D32, T13) | Steps a run up one rung on timeout, empty diff, build or test failure, or stall, within a cap; the escalated run counts as a failure for its starting rung | `escalation.record`, `pack.state.put`, `run.get`, rules on PostToolUse and SubagentStop | Later; hooks in 0.8 |
+| Start-higher hint [W] (D32, T15) | Starts a run one rung higher when similar past tasks failed; step up only, and used only after hundreds of scored runs | `pack.state.put`, `run.list`, `learner.explain`, the `start_higher` spawn field | Later; hook in 0.8 |
 
 ## Pack notes
 
@@ -77,6 +80,7 @@ The root orchestrates and does not author large edits itself. This is one patter
 - **Team.** Which rules to publish, and a `TaskCompleted` gate that holds a teammate's task until its run has a receipt (teammate model through the `agent.spawn` mod hook). Cross-user aggregation (pooled priors, reporting only) is a solution [S].
 - **Compliance.** `/optimax:ci` installs a pre-push hook and a CI script (opt-in, recorded yes, never installed unasked): every commit in the checked range must map to ledger runs with outcomes, otherwise warn or fail. `--no-verify` skips a local hook, so a required CI check is the backstop.
 - **Width benchmark.** The public benchmark's width arms (sequential against planned width, by task type) run here. The kernel's benchmark keeps the routing and cache arms only.
+- **Routing probe, step-up and hint (D32, T12, T13, T15).** The pack decides when and writes its choice to pack state. The kernel router applies the rung and records the result (section 4.8), so the kernel stays a mechanism. Probes skip risk-flagged classes and stay under a daily cap, and step-up is capped. The start-higher hint steps up only and needs hundreds of scored runs first.
 
 ## Relocated decisions
 
