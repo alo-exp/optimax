@@ -556,6 +556,14 @@ class UnverifiedAssessmentsAreFlaggedTests(cc.ControllerCase):
         self.ok(self.root, "u1", "s1", "abandon", run["run_id"])
         self.assertNotIn("unverified_runs", self.ok(self.root, "u1", "s1", "status"))
 
+    def test_an_unverified_receipt_whose_execution_id_merely_starts_with_abandoned_is_still_flagged(self):
+        """P2a-C2R1-03: only the execution id `abandoned-<run_id>` that `abandon` writes means abandoned."""
+        run = self.prepared()
+        result = self.assess(run, False, execution="abandoned-%s-from-a-helper")
+        self.assertIn("tell the user", result["unverified_notice"].lower())
+        status = self.ok(self.root, "u1", "s1", "status")
+        self.assertEqual([item["run_id"] for item in status["unverified_runs"]], [run["run_id"]])
+
     def test_another_sessions_unverified_runs_are_not_this_sessions_count(self):
         run = self.prepared()
         self.assess(run, False)

@@ -207,19 +207,27 @@ def _validate_capabilities(validation, models):
 
 
 
+_MISSING = object()
+
+
+def _assessment_problems(request):
+    """What is wrong with the score and verified values that were given (a missing one is a gap, not a problem)."""
+    problems = []
+    if request["score"] is not _MISSING and (type(request["score"]) is not int or not 0 <= request["score"] <= 5):
+        problems.append("score must be an integer from 0 to 5")
+    if request["verified"] is not _MISSING and type(request["verified"]) is not bool:
+        problems.append("verified must be a boolean")
+    return problems
+
+
 def _validate_assessment_request(request):
     for field in ("run_id", "effective_model_id", "effective_effort", "execution_id"):
         _string(request[field], field)
-    problems = []
-    if type(request["score"]) is not int or not 0 <= request["score"] <= 5:
-        problems.append("score must be an integer from 0 to 5")
-    if type(request["verified"]) is not bool:
-        problems.append("verified must be a boolean")
+    problems = _assessment_problems(request)
     if problems:
         raise ValueError("; ".join(problems))
 
 
-_MISSING = object()
 _UNVERIFIED_NOTICE = ("This run was recorded with verified false, so it does not count toward model choice. Tell the "
                       "user the run could not be verified. Get the helper's receipt with the receipt_command of "
                       "`status` before assessing the next run.")
@@ -463,12 +471,13 @@ def _key(track):
 
 
 def _family_model_ids(rows, track, family):
-    """The ids this track (platform, role, tier) stored for one model family, oldest first, one per transition.
-    A transition stores the whole `models` map, so a family the track no longer runs keeps its history."""
+    """The ids this track (platform, role, tier) stored for one model family, oldest first, one per transition or
+    launch. Both store the whole `models` map (a launch can change a family the track is not running), so a
+    family the track no longer runs keeps its history."""
     key = _key(track)
     ids = []
     for row in rows:
-        if row["event_type"] != "transition" or _key(row["data"]) != key:
+        if row["event_type"] not in ("transition", "launch") or _key(row["data"]) != key:
             continue
         stored = row["data"].get("models")
         value = stored.get(family) if isinstance(stored, dict) else None
@@ -1730,7 +1739,7 @@ class Engine:
                 for run_id, run in state["runs"].items()
                 if run["session"] == session and run_id in state["assessments"]
                 and (data := state["assessments"][run_id])["request"]["verified"] is False
-                and not str(data["request"]["execution_id"]).startswith("abandoned-")]
+                and data["request"]["execution_id"] != "abandoned-" + run_id]
 
     @staticmethod
     def _pending_runs(session, state, latest):
@@ -2652,6 +2661,8 @@ class Engine:
                 _validate_assessment_request(request)
             except ValueError as error:
                 invalid = error
+        elif _assessment_problems(request):
+            invalid = ValueError("; ".join(_assessment_problems(request)))
         with self._locked() as root_fd:
             try:
                 rows = self._load(root_fd)
@@ -2680,7 +2691,7 @@ class Engine:
                 return dict(previous["result"], **notes)
             result = self._append_assessment(rows, state, request)
             self._commit(rows, root_fd)
-            if request["verified"] is False and not str(request["execution_id"]).startswith("abandoned-"):
+            if request["verified"] is False and request["execution_id"] != "abandoned-" + run_id:
                 notes["unverified_notice"] = _UNVERIFIED_NOTICE
             return dict(result, **notes)
 
@@ -2696,8 +2707,12 @@ class Engine:
             return ValueError("run %s is already assessed (score %s, verified %s, %s); nothing recorded" % (
                 run_id, previous["request"]["score"], "true" if previous["request"]["verified"] else "false",
                 previous["attribution"]["timestamp"]))
-        if invalid:
+        if invalid and not gaps:
             return invalid
+        if invalid:
+            # a missing field and a bad value: one message naming both, the problems first
+            return ValueError("%s; %s" % (invalid, self._assessment_refusal(
+                run_id, gaps, None, run, None, session, platform_hint, state)))
         needed = gaps
         receipt = [field for field in needed if field in _RECEIPT_FIELDS]
         platform = run["platform"] if run else platform_hint
@@ -2724,6 +2739,8 @@ class Engine:
         _string(run_id, "run_id")
         if reason is not None:
             _string(reason, "reason")
+        if session is not None:
+            _session_id(session)
         with self._locked() as root_fd:
             rows = self._load(root_fd)
             state = self._state(rows)
@@ -2748,7 +2765,7 @@ class Engine:
             self._commit(rows, root_fd)
         notes = {}
         if session is not None and run["session"] != session:
-            notes["assessed_from_other_session"] = True
+            notes["abandoned_from_other_session"] = True
         if reason is not None:
             notes["reason"] = " ".join(reason.split())
         return dict(result, abandoned=True, score=0, verified=False, execution_id=request["execution_id"], **notes)

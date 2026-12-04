@@ -176,8 +176,8 @@ class CrossVersionTests(CrossVersionBase):
         self.assertEqual(bob["session_state"], "off")
         # No new stored keys: every JSON key in the 0.7.6 ledger is one 0.7.5 already writes.
         stored = ledger.read_text(encoding="utf-8")
-        for key in ("reported_", "assessed_from_other_session", "root_normalized_from", "stale_runs",
-                    "pending_runs", "guard_trust", "ledger_damaged", '"abandoned":', "helper never started",
+        for key in ("reported_", "assessed_from_other_session", "abandoned_from_other_session",
+                    "root_normalized_from", "stale_runs", "pending_runs", "guard_trust", "ledger_damaged", '"abandoned":', "helper never started",
                     "prepare_template", "assess_template", "task_name_marker"):
             self.assertNotIn(key, stored)
         # The alias spellings the host reported were never stored.

@@ -1020,6 +1020,22 @@ class AbandonTests(ControllerCase):
         self.assertIn("session_disabled_or_changed", result["exclusions"])
         self.assertEqual(self.ok(self.root, "u1", "s1", "status").get("pending_runs_now_ineligible"), None)
 
+    def test_abandon_checks_the_session_grammar_like_the_other_commands(self):
+        """PX-C2R1-06: a session the guard and the receipt command would not accept is refused, nothing is written."""
+        before = self.ledger(self.root, "u1").read_bytes()
+        for session in ("bad session", "a/b", "x" * 129, ".."):
+            with self.subTest(session=session):
+                done = self.cli(self.root, "u1", session, "abandon", self.run["run_id"])
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn("session must be 1 to 128 characters", done.stderr)
+                self.assertEqual(self.ledger(self.root, "u1").read_bytes(), before)
+
+    def test_abandon_from_another_session_says_so_under_its_own_name(self):
+        result = self.ok(self.root, "u1", "other", "abandon", self.run["run_id"])
+        self.assertIs(result["abandoned_from_other_session"], True)
+        self.assertNotIn("assessed_from_other_session", result)
+        self.assertNotIn(b"from_other_session", self.ledger(self.root, "u1").read_bytes())
+
     def test_abandon_on_a_damaged_ledger_gives_the_precise_message(self):
         path = self.ledger(self.root, "u1")
         path.write_bytes(path.read_bytes() + b"garbage,row\r\n")
@@ -1096,6 +1112,20 @@ class AssessErrorTests(ControllerCase):
         self.assertIn("assess needs effective_model_id, effective_effort and execution_id from the helper's "
                       "receipt: ", done.stderr)
         self.assertIn("receipt.py", done.stderr)
+
+    def test_a_missing_field_and_a_bad_score_are_both_named_in_one_line(self):
+        """P2a-C2R1-02: the gap no longer hides a bad score or verified."""
+        before = self.ledger(self.root, "u1").read_bytes()
+        done = self.cli(self.root, "u1", "s1", "assess", request=self.request(execution_id=None, score=9))
+        self.assert_one_clean_line(done)
+        self.assertIn("score must be an integer from 0 to 5", done.stderr)
+        self.assertIn("assess needs execution_id from the helper's receipt: ", done.stderr)
+        both = self.cli(self.root, "u1", "s1", "assess",
+                        request=self.request(effective_effort=None, score="x", verified="yes"))
+        self.assert_one_clean_line(both)
+        self.assertIn("score must be an integer from 0 to 5; verified must be a boolean", both.stderr)
+        self.assertIn("assess needs effective_effort from the helper's receipt: ", both.stderr)
+        self.assertEqual(self.ledger(self.root, "u1").read_bytes(), before)
 
     def test_an_empty_request_names_every_field_and_still_no_python_text(self):
         done = self.cli(self.root, "u1", "s1", "assess", request={})
@@ -2806,3 +2836,44 @@ class WindowsQuoting(ControllerCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---- batch 4 (ladder rung C2 pass 1) ----
+
+class LaunchRowRevertHistory(ControllerCase):
+    """P2a-C2R1-01: a launch row can change a non-current family's id; the revert history must read it."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.base / "proj"
+        self.root.mkdir()
+        self.engine = Engine(self.root, "u1")
+        self.engine.set_enabled("s1", True)
+
+    def medium(self, opus, steps, **extra):
+        models = dict(CLAUDE_MODELS, sonnet="s1", opus=opus)
+        return self.engine.prepare("s1", "claude", "executor", "medium", models, steps, **extra)
+
+    def moved_opus_by_a_launch_only(self):
+        self.assertEqual(self.medium("o1", [3])["family"], "sonnet")
+        launched = self.medium("o2", [3])
+        self.assertEqual(launched["family"], "sonnet")
+        self.assertNotEqual(launched.get("reason"), "model_version_changed")
+
+    def test_a_flip_back_to_an_opus_id_that_only_a_launch_row_replaced_is_refused(self):
+        self.moved_opus_by_a_launch_only()
+        before = self.engine.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "model revert refused: this track already moved from o1 to o2"):
+            self.medium("o1", [4])
+        self.assertEqual(self.engine.path.read_bytes(), before, "a refusal writes nothing")
+
+    def test_allow_model_revert_permits_that_flip_back(self):
+        self.moved_opus_by_a_launch_only()
+        again = self.medium("o1", [4], allow_model_revert=True)
+        self.assertEqual(again["models"]["opus"], "o1")
+
+    def test_a_forward_launch_only_change_is_still_accepted(self):
+        self.moved_opus_by_a_launch_only()
+        forward = self.medium("o3", [4])
+        self.assertEqual((forward["reason"], forward["family"]), ("capability_fallback", "opus"))
+        self.assertEqual(forward["models"]["opus"], "o3")
