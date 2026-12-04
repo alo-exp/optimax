@@ -38,8 +38,10 @@ if HERE not in sys.path:  # `python3 -I` does not put the script directory on sy
 import stack_hosts as hosts_mod  # noqa: E402
 import stack_install as si  # noqa: E402
 import stack_probe  # noqa: E402
+import stack_redact  # noqa: E402
 import stack_runtime as rt  # noqa: E402
 import stack_toml  # noqa: E402
+from stack_redact import REDACTED, mask_args  # noqa: E402,F401
 
 VERSION = "0.7.6"
 EXIT_OK, EXIT_FAIL, EXIT_REFUSED = 0, 1, 2
@@ -158,7 +160,7 @@ def read_json(path):
     return data if isinstance(data, dict) else None
 
 
-_SECRET_NAME = r"(?:token|secret|passw(?:or)?d|key|credential|auth)"
+_SECRET_NAME = stack_redact.SECRET_NAME
 _SECRET_ENV_LINE = re.compile(r"^([+-]\s*(?:export\s+)?[\w.-]*%s[\w.-]*\s*=\s*).*$" % _SECRET_NAME, re.I)
 _SECRET_JSON_VALUE = re.compile(r'("[^"\n]*%s[^"\n]*"\s*:\s*)("(?:[^"\\\n]|\\.)*"|[^,\s}\]]+)' % _SECRET_NAME, re.I)
 
@@ -169,29 +171,6 @@ def mask_secrets(line):
         return line
     line = _SECRET_ENV_LINE.sub(lambda m: m.group(1) + "***", line)
     return _SECRET_JSON_VALUE.sub(lambda m: m.group(1) + '"***"', line)
-
-
-REDACTED = "<redacted>"  # what an MCP server's env value shows as in any output; its key name stays
-_SECRET_OPTION = re.compile(r"^--?[\w.-]*%s[\w.-]*(?:=|$)" % _SECRET_NAME, re.I)
-
-
-def mask_args(args):
-    """Server arguments with the value of a secret-looking option hidden: ``--token x`` and ``--api-key=x`` keep the
-    option and show <redacted> for the value."""
-    out, hide_next = [], False
-    for arg in args:
-        if hide_next:
-            out.append(REDACTED)
-            hide_next = False
-        elif isinstance(arg, str) and _SECRET_OPTION.match(arg):
-            if "=" in arg:
-                out.append(arg.split("=", 1)[0] + "=" + REDACTED)
-            else:
-                out.append(arg)
-                hide_next = True
-        else:
-            out.append(arg)
-    return out
 
 
 def _redact_servers(servers):
@@ -1960,9 +1939,11 @@ def run_verify(c):
         add("codex-leanctx-hooks", "fail" if bad else "pass",
             "lean-ctx Codex hooks present: " + "; ".join(bad) if bad else "no lean-ctx Codex hooks")
         notes.append("Codex trusts hooks by content hash and this check cannot see trust state. At Codex's startup "
-                     "\"Hooks need review\" prompt, trust all three Optimax hooks (the SessionStart hook, the PreToolUse "
-                     "dispatch guard and the Stop hook; keys optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0, "
-                     "optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0 and "
+                     "\"Hooks need review\" prompt, trust all four Optimax hooks (the SessionStart hook, the PreToolUse "
+                     "dispatch guard, the UserPromptSubmit hook and the Stop hook; keys "
+                     "optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0, "
+                     "optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0, "
+                     "optimax@alo-labs-codex:hooks/hooks.json:user_prompt_submit:0:0 and "
                      "optimax@alo-labs-codex:hooks/hooks.json:stop:0:0, or optimax@<marketplace>:... for another "
                      "marketplace), and trust ~/.codex/hooks.json after any change (/hooks lists them); then start a new "
                      "session, because /hooks can show a hook as Trusted while a running session still refuses it. "

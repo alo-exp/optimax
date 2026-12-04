@@ -220,6 +220,16 @@ class ClaudeMcpTests(HostCase):
         self.assertEqual(self.written(write)["mcpServers"]["graphify"], custom)
         self.assertNotIn("graphify", [r[1] for r in write.receipts])
 
+    def test_drift_message_hides_header_values_and_secret_looking_args_but_keeps_names(self):
+        custom = {"command": "/mine/graphify", "args": ["--api-key", "SENT-ARG1", "--token=SENT-ARG2", "--keep", "plain"],
+                  "headers": {"Authorization": "Bearer SENT-HDR"}, "env": {"GRAPH_TOKEN": "SENT-ENV"}}
+        self.put(self.claude_json, {"mcpServers": {"graphify": custom}})
+        drift = self.only(sh.plan_claude_mcp(ENTRIES, self.home, self.env), "drift")
+        for secret in ("SENT-ARG1", "SENT-ARG2", "SENT-HDR", "SENT-ENV"):
+            self.assertNotIn(secret, drift.description)
+        for kept in ("Authorization", "--api-key", "--token=", "--keep", "plain", "GRAPH_TOKEN", "<redacted>"):
+            self.assertIn(kept, drift.description)
+
     def test_adopt_overwrites_drifted_entry_and_records_projection(self):
         self.put(self.claude_json, {"mcpServers": {"graphify": {"command": "/mine", "args": []}}})
         change = self.only(sh.plan_claude_mcp({"graphify": ENTRIES["graphify"]}, self.home, self.env, adopt=True))
@@ -327,6 +337,17 @@ class CodexMcpTests(HostCase):
         table = tomllib.loads(adopted.after)["mcp_servers"]["graphify"]
         self.assertEqual({k: table[k] for k in ("command", "args")}, ENTRIES["graphify"])
         self.assertEqual(table["startup_timeout_sec"], 30)  # unmanaged keys survive
+
+    def test_drift_message_hides_http_header_values_and_secret_looking_args_but_keeps_names(self):
+        text = ('[mcp_servers.graphify]\ncommand = "/mine"\nargs = ["--password", "SENT-ARG1", "--auth=SENT-ARG2", "--keep"]\n'
+                '[mcp_servers.graphify.http_headers]\nAuthorization = "Bearer SENT-HDR"\n'
+                '[mcp_servers.graphify.env]\nGRAPH_TOKEN = "SENT-ENV"\n')
+        self.put(self.codex_toml, text)
+        drift = self.only(sh.plan_codex_mcp({"graphify": ENTRIES["graphify"]}, self.home, self.env), "drift")
+        for secret in ("SENT-ARG1", "SENT-ARG2", "SENT-HDR", "SENT-ENV"):
+            self.assertNotIn(secret, drift.description)
+        for kept in ("Authorization", "--password", "--auth=", "--keep", "GRAPH_TOKEN", "<redacted>"):
+            self.assertIn(kept, drift.description)
 
     def test_equal_table_with_extra_unmanaged_key_is_not_drift(self):
         text = '[mcp_servers.graphify]\ncommand = "/b/graphify-mcp"\nargs = ["--transport", "stdio"]\ndefault_tools_approval_mode = "approve"\n'

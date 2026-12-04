@@ -35,10 +35,12 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 try:
     import stack_probe
+    import stack_redact
     import stack_runtime as rt
     import stack_toml
 except ImportError:  # imported as part of a package
     from . import stack_probe  # type: ignore
+    from . import stack_redact  # type: ignore
     from . import stack_runtime as rt  # type: ignore
     from . import stack_toml  # type: ignore
 
@@ -362,12 +364,17 @@ def _merged_entry(current: Mapping[str, Any], desired: Mapping[str, Any], record
 
 
 def _redacted(entry: Any) -> Any:
-    """``entry`` with its env values hidden (the variable names stay), so a secret never reaches plan or doctor output."""
-    if isinstance(entry, Mapping) and isinstance(entry.get("env"), Mapping):
-        out = dict(entry)
-        out["env"] = {key: "<redacted>" for key in entry["env"]}
-        return out
-    return entry
+    """``entry`` with its env values, header values and secret-looking args hidden (variable, header and option names
+    stay), so a secret never reaches plan or doctor output."""
+    if not isinstance(entry, Mapping):
+        return entry
+    out = dict(entry)
+    for table in stack_redact.VALUE_TABLES:
+        if isinstance(entry.get(table), Mapping):
+            out[table] = {key: stack_redact.REDACTED for key in entry[table]}
+    if isinstance(entry.get("args"), (list, tuple)):
+        out["args"] = stack_redact.mask_args(entry["args"])
+    return out
 
 
 def _drift(path: Path, host: str, name: str, current: Any, desired: Mapping[str, Any], text: Optional[str]) -> Change:
