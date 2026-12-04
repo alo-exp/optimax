@@ -18,6 +18,9 @@ class ReviewContractTests(unittest.TestCase):
     def document(self, path):
         return re.sub(r"\s+", " ", (ROOT / path).read_text(encoding="utf-8")).lower()
 
+    def raw(self, path):
+        return (ROOT / path).read_text(encoding="utf-8")
+
     def test_controller_reservation_and_dispatch_outcomes_are_distinct(self):
         text = self.document("skills/optimax/references/calculator.md")
         for contract in (
@@ -115,6 +118,110 @@ class ReviewContractTests(unittest.TestCase):
                 self.assertIn("optimax-run: unscored (review)", text)
                 self.assertIn("ox_unscored_review", text)
                 self.assertIn("no controller run id or epoch", text)
+
+    def test_severity_scale_is_named_in_the_skill_and_site_pages(self):
+        for path in ("skills/review-ladder/SKILL.md", "site/content/docs/review-ladder.md",
+                     "site/content/help/review-ladder.md"):
+            raw = self.raw(path)
+            with self.subTest(path=path, contract="blocking finding term"):
+                self.assertIn("a blocking finding (a confirmed s1, s2 or s3)", self.document(path))
+            for label in ("S1 Critical", "S2 High", "S3 Medium", "S4 Low"):
+                with self.subTest(path=path, label=label):
+                    self.assertIn(label, raw)
+
+    def test_skill_defines_triage_and_downgrade_rules(self):
+        text = self.document("skills/review-ladder/SKILL.md")
+        for contract in (
+            "include severity on the s1 to s4 scale, location",
+            "a finding with no severity is s3 until triage says otherwise",
+            "unsure between s3 and s4: choose s3",
+            "several s4 findings with one root cause are rated by their combined effect",
+            "record both the finder's severity and the triage severity",
+            "the orchestrator cannot lower an s1-s3 finding to s4 alone",
+            "a written reason plus agreement from the user or a fresh independent reviewer at the same or higher rung",
+        ):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, text)
+
+    def test_clean_pass_and_s4_rules_match_the_refined_wording(self):
+        for path in ("skills/review-ladder/SKILL.md", "site/content/docs/review-ladder.md"):
+            text = self.document(path)
+            for contract in (
+                "a blocking finding (a confirmed s1, s2 or s3) resets the rung's clean streak to 0/2 "
+                "and blocks a clean pass; only s4 does not",
+                "a pass whose only confirmed findings are s4 is clean",
+                "a pass containing an accepted fix for a blocking finding is not clean",
+                "an unresolved finding blocks at any severity",
+                "a confirmed s4 finding never resets a rung's clean streak",
+                "never dismissed for being s4",
+                "a pass whose only accepted fixes are s4-batch fixes still counts",
+                "one s4 batch after the last rung reaches 2/2 and before the final candidate review",
+                "folded into a blocking repair that already resets the same rung",
+                "never fix an s4 between the two clean passes of a streak",
+                "a fix's blast radius is not its severity",
+                "gets a scoped revisit of the affected partitions at the highest completed rung",
+                "a non-behavioral s4 fix needs only the checks and the final review",
+                "an s4 from the final review is repaired (then another final review) or explicitly deferred by the user",
+                "the final review is clean when it has no confirmed blocking finding and no unresolved finding",
+                "every confirmed finding, s4 included, is closed or explicitly deferred by the user",
+                "the orchestrator cannot defer on its own",
+            ):
+                with self.subTest(path=path, contract=contract):
+                    self.assertIn(contract, text)
+
+    def test_low_severity_keeps_the_no_dismissal_rule_and_adds_the_repair_rule(self):
+        self.assertIn("a low severity alone never dismisses an in-scope defect. "
+                      "low severity changes when a defect is repaired, never whether it is.",
+                      self.document("skills/review-ladder/SKILL.md"))
+
+    def test_old_clean_pass_wording_is_gone_from_every_page(self):
+        for path in ("skills/review-ladder/SKILL.md", "site/content/docs/review-ladder.md",
+                     "site/content/help/review-ladder.md"):
+            text = self.document(path)
+            for old in (
+                "a pass containing an accepted fix is not clean",
+                "a pass that contains an accepted fix is not clean",
+                "if any finding is confirmed, repair and verify it",
+            ):
+                with self.subTest(path=path, old=old):
+                    self.assertNotIn(old, text)
+
+    def test_skill_description_states_the_blocking_rule(self):
+        match = re.search(r"^description: (.*)$", self.raw("skills/review-ladder/SKILL.md"), re.MULTILINE)
+        self.assertIsNotNone(match, "SKILL.md has no description line")
+        self.assertIn("a blocking finding (a confirmed s1, s2 or s3) stops a pass from being clean",
+                      match.group(1).lower())
+
+    def test_report_template_counts_and_streak_note_follow_the_refined_rules(self):
+        report = self.document("skills/review-ladder/references/report-template.md")
+        for contract in (
+            "unique confirmed ids (blocking / s4) / closed / deferred",
+            "a blocking finding (a confirmed s1, s2 or s3) resets the clean streak to 0/2 "
+            "and blocks a clean pass; only s4 does not",
+            "the finder's severity and the triage severity",
+            "downgrade reason",
+        ):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, report)
+
+    def test_glossary_and_help_pages_follow_the_refined_rules(self):
+        glossary = self.document("site/content/help/glossary.md")
+        for contract in (
+            "| blocking finding |",
+            "| severity (s1 to s4) |",
+            "a blocking finding resets it to 0/2; only s4 does not",
+            "a pass whose only confirmed findings are s4 is clean",
+        ):
+            with self.subTest(path="glossary", contract=contract):
+                self.assertIn(contract, glossary)
+        help_page = self.document("site/content/help/review-ladder.md")
+        for contract in (
+            "a pass whose only confirmed findings are s4 is clean",
+            "a pass containing an accepted fix for a blocking finding is not clean",
+            "every confirmed finding, s4 included, is closed or explicitly deferred by you",
+        ):
+            with self.subTest(path="help", contract=contract):
+                self.assertIn(contract, help_page)
 
 
 if __name__ == "__main__":
