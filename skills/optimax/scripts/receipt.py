@@ -6,12 +6,14 @@ Read-only and stdlib only. Run as ``python3 -I -B receipt.py HOST ...``:
       Reads DIR/*/<SID or *>/subagents/agent-<ID>.jsonl (DIR defaults to
       $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects). ID is the agentId the
       Agent tool returned; SID is the parent session id ($CLAUDE_CODE_SESSION_ID
-      where the host sets it).
+      where the host sets it). A session id or thread id is 1 to 128 characters of
+      letters, digits, "_", "-", "." and ":" (the dispatch guard's grammar plus "_"),
+      and is never only dots.
   codex --parent-thread ID [--task-name NAME] [--since ISO] [--sessions-dir DIR] [--now ISO]
       Scans DIR/YYYY/MM/DD/rollout-*.jsonl (DIR defaults to $CODEX_HOME/sessions,
       else ~/.codex/sessions) for direct children of thread ID ($CODEX_THREAD_ID in
-      the parent). Without --since it scans today and yesterday in both UTC and
-      local time; --now fixes "today" for reproducible scans.
+      the parent; the same grammar as SID). Without --since it scans today and yesterday
+      in both UTC and local time; --now fixes "today" for reproducible scans.
 
   pi-preflight --model ID --thinking LEVEL [--provider NAME] [--models-json PATH]
       Reads Pi's models.json ($PI_CODING_AGENT_DIR/models.json, else ~/.pi/agent/models.json)
@@ -57,6 +59,8 @@ import sys
 sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
 ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
+# A session or parent-thread id: dispatch_guard._SESSION_ID (its receipt command prints the session as it is), plus "_".
+SESSION_PATTERN = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 TASK_PATTERN = re.compile(r"^[A-Za-z0-9_./-]+$")
 SYNTHETIC_MODEL = "<synthetic>"
 HANDBACK_TOOLS = {"SubagentHandback"}
@@ -81,6 +85,13 @@ def _fail(error, message, **details):
 def _check_id(value, label):
     if not isinstance(value, str) or not ID_PATTERN.fullmatch(value) or len(value) > 128:
         _fail("invalid_argument", f"{label} must match {ID_PATTERN.pattern}")
+    return value
+
+
+def _check_session(value, label):
+    # "." and ".." are path parts, not ids: a session folder glob would read them as the current or parent folder.
+    if not isinstance(value, str) or not SESSION_PATTERN.fullmatch(value) or set(value) == {"."}:
+        _fail("invalid_argument", f"{label} must match {SESSION_PATTERN.pattern} and hold a character other than '.'")
     return value
 
 
@@ -229,7 +240,7 @@ def _claude_completion(path, records, truncated):
 def find_claude(agent_id, session_id=None, projects_dir=None):
     _check_id(agent_id, "--agent-id")
     if session_id is not None:
-        _check_id(session_id, "--session-id")
+        _check_session(session_id, "--session-id")
     if projects_dir is None:
         base = os.environ.get("CLAUDE_CONFIG_DIR")
         projects_dir = Path(base) / "projects" if base else Path.home() / ".claude" / "projects"
@@ -384,7 +395,7 @@ def _codex_listing(children):
 
 
 def find_codex(parent_thread, task_name=None, since=None, sessions_dir=None, now=None):
-    _check_id(parent_thread, "--parent-thread")
+    _check_session(parent_thread, "--parent-thread")
     if task_name is not None and (not TASK_PATTERN.fullmatch(task_name) or len(task_name) > 256):
         _fail("invalid_argument", f"--task-name must match {TASK_PATTERN.pattern}")
     since_time = _parse_time(since, "--since") if since is not None else None

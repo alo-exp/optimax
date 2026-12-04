@@ -171,6 +171,16 @@ class ClaudeReceiptTests(ReceiptTestCase):
         self.assertEqual(out["execution_id"], LIVE_AGENT)
         self.assertError(self.claude(LIVE_AGENT, "--session-id", "209add1c-7ade-410b-9e4c-363a69c145d0"), 2, "not_found")
 
+    def test_session_ids_may_hold_dots_and_colons_as_the_guard_prints_them(self):
+        # dispatch_guard._SESSION_ID allows "." and ":", and the receipt command it prints carries the session as it is.
+        session = "sess.2026:12-03"
+        folder = self.projects / f"-fixture-live-r2/{session}/subagents"
+        folder.mkdir(parents=True)
+        shutil.copy(self.live_path(), folder / f"agent-{LIVE_AGENT}.jsonl")
+        code, out, err = self.claude(LIVE_AGENT, "--session-id", session)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Path(out["source_path"]), folder / f"agent-{LIVE_AGENT}.jsonl")
+
     def test_unknown_agent_is_not_found(self):
         self.assertError(self.claude("affffffffffffffff"), 2, "not_found")
 
@@ -384,6 +394,22 @@ class CodexReceiptTests(ReceiptTestCase):
                 self.assertEqual(out["execution_id"], child)
         self.assertError(self.codex(PARENT_B, "--since", "2026-12-02T00:00:00Z", "--task-name", "executor_9"),
                          2, "not_found")
+
+    def test_parent_thread_ids_may_hold_dots_and_colons(self):
+        # The guard prints the session as --parent-thread too, so the finder takes the same grammar.
+        parent = "thread.a:01"
+        path = self.sessions / CHILD_A_REL
+        path.write_text(path.read_text(encoding="utf-8").replace(PARENT_A, parent), encoding="utf-8")
+        code, out, err = self.codex(parent, "--since", "2026-12-02T00:00:00Z")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["execution_id"], CHILD_A)
+
+    def test_session_ids_outside_the_guard_grammar_are_invalid_arguments(self):
+        # "." and ".." are path parts, not ids: as a glob part ".." steps out of the session folder. Ids are 1 to 128 characters.
+        for bad in (".", "..", "...", "a b", "a/b", "x" * 129):
+            with self.subTest(session=bad):
+                self.assertError(self.claude(LIVE_AGENT, "--session-id", bad), 1, "invalid_argument")
+                self.assertError(self.codex(bad), 1, "invalid_argument")
 
     def test_wrong_parent_thread_finds_nothing(self):
         # A child's own id, the root of the root, and an unrelated thread have no children here.
