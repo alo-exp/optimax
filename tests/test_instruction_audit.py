@@ -229,8 +229,9 @@ class InstructionAuditTests(unittest.TestCase):
         # grep and editors number lines by \n: form feed, NEL, FS, LS and PS inside a line do not start a new one.
         for separator in ("\x0c", "\x85", "\x1c", "\u2028", "\u2029", "\x0b"):
             with self.subTest(separator=repr(separator)):
-                (self.root / "AGENTS.md").write_text("first" + separator + "second\nAll subagents must use Sol model.\n",
-                                                     encoding="utf-8", newline="")
+                # write_bytes: Path.write_text(newline=...) is Python 3.10+ and the declared floor is 3.9.
+                (self.root / "AGENTS.md").write_bytes(
+                    ("first" + separator + "second\nAll subagents must use Sol model.\n").encode("utf-8"))
                 found = [x for x in self.audit_here()["findings"] if x["category"] == "fixed_helper_model_effort"]
                 self.assertEqual([x["line"] for x in found], [2])
 
