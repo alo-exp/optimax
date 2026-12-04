@@ -129,6 +129,12 @@ _STACK_KEYS = ("graphify", "leanctx", "agentmemory")
 # A Codex review is marked by its task name; in a prompt it stands alone on a line, optionally after `task name:`.
 _REVIEW_NAME_LINE = re.compile(r"(?:(?i:task[ _-]?name)[ \t]*[:=][ \t]*)?`?(?:/root/)?ox_unscored_review"
                                r"(?:_[a-z0-9_]{1,48})?`?")
+_AGENT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+_HEAD_BYTES = 256 * 1024  # how much of a transcript is read to find its first prompt
+_HEAD_LINES = 200
+_CONTEXT_BLOCK = re.compile(r"\s*(?:<(?:environment_context|user_instructions|permissions|collaboration_mode|app-context|"
+                            r"skills_instructions|INSTRUCTIONS)\b|# AGENTS\.md)")
+_COMPRESSED_MODES = frozenset(("map", "signatures"))
 _PROMPT_FIRST_LINE = "Optimax review guard: expected policy stop, not a crash. Do this, then resend the prompt:"
 _NEAR_MISS = re.compile(r"optimax[-_ ]?run", re.IGNORECASE)
 _FENCE_OPEN = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
@@ -926,6 +932,9 @@ def _decide(payload, env):
     name = payload.get("tool_name")
     if _is_followup(name):
         return _decide_followup(payload, env, name)
+    kind = _stack_tool(payload)
+    if kind:
+        return _decide_stack_tool(payload, env, kind)
     if not _is_dispatch(name):
         raise _Allow
     request = _request(payload, env)
@@ -1445,6 +1454,132 @@ def _stop_reason(root, session, here, holder, pending, host, windows=None):
     return "\n".join(lines)
 
 
+def _read_head(path, limit):
+    """The first `limit` bytes of a regular file that is not a symbolic link; _Allow on any doubt."""
+    if not isinstance(path, str) or not path or "\x00" in path or not os.path.isabs(path):
+        raise _Allow
+    flags = (os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0) | getattr(os, "O_CLOEXEC", 0)
+             | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        if stat.S_ISLNK(os.lstat(path).st_mode):
+            raise _Allow
+        descriptor = os.open(path, flags)
+    except (OSError, ValueError):
+        raise _Allow from None
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise _Allow
+        chunks, total = [], 0
+        while total < limit:
+            chunk = os.read(descriptor, min(65536, limit - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+    except OSError:
+        raise _Allow from None
+    finally:
+        os.close(descriptor)
+    return b"".join(chunks)
+
+
+def _content_text(content):
+    """The text of a message `content`: a string, or the text blocks of a list joined by newlines; else None."""
+    if isinstance(content, str):
+        return content or None
+    if isinstance(content, list):
+        texts = [item["text"] for item in content
+                 if isinstance(item, dict) and isinstance(item.get("text"), str) and item["text"]]
+        return "\n".join(texts) or None
+    return None
+
+
+def _entry_prompt(entry):
+    """The user text of one transcript line, or None. Claude: a `user` line (not a meta one). Codex rollout: a user
+    `message` item or a `user_message` event, never the environment and instruction blocks it starts with."""
+    if not isinstance(entry, dict):
+        return None
+    kind, payload = entry.get("type"), entry.get("payload")
+    if kind == "user" and entry.get("isMeta") is not True:
+        message = entry.get("message")
+        if isinstance(message, dict) and message.get("role", "user") == "user":
+            return _content_text(message.get("content"))
+    elif kind == "response_item" and isinstance(payload, dict):
+        if payload.get("type") == "message" and payload.get("role") == "user":
+            text = _content_text(payload.get("content"))
+            return None if text is None or _CONTEXT_BLOCK.match(text) else text
+    elif kind == "event_msg" and isinstance(payload, dict) and payload.get("type") == "user_message":
+        return payload["message"] if isinstance(payload.get("message"), str) and payload["message"] else None
+    return None
+
+
+def _first_prompt(path):
+    """The first user prompt in the first bytes of a transcript (JSON lines); _Allow when there is none to be read."""
+    head = _read_head(path, _HEAD_BYTES)
+    lines = head.split(b"\n")
+    if len(head) >= _HEAD_BYTES:
+        lines.pop()  # the last line is probably cut
+    for raw in lines[:_HEAD_LINES]:
+        try:
+            text = _entry_prompt(json.loads(raw))
+        except (ValueError, RecursionError):
+            continue
+        if text is not None:
+            return text
+    raise _Allow
+
+
+def _prompt_transcript(payload):
+    """The transcript that holds the first prompt of whoever is calling the tool.
+
+    Claude: a subagent's PreToolUse names its parent's transcript, so its own is `<transcript minus .jsonl>/subagents/
+    agent-<agent_id>.jsonl`. Codex: the payload's own transcript path. _Allow when it cannot be named."""
+    path, agent = payload.get("transcript_path"), payload.get("agent_id")
+    if _stop_host(payload) != "codex" and isinstance(agent, str) and agent.strip():
+        if not _AGENT_ID.fullmatch(agent) or not isinstance(path, str) or not path.endswith(".jsonl"):
+            raise _Allow
+        return os.path.join(path[:-len(".jsonl")], "subagents", "agent-%s.jsonl" % agent)
+    return path
+
+
+def _stack_tool(payload):
+    """`agentmemory` for any tool of that MCP server, `leanctx` for a LeanCTX call whose `mode` is a compressed view
+    (map or signatures), else None. MCP tools are named mcp__<server>__<tool> on both hosts."""
+    name = payload.get("tool_name")
+    if not isinstance(name, str) or not name.startswith("mcp__"):
+        return None
+    server = re.sub(r"[^a-z0-9]", "", name[len("mcp__"):].partition("__")[0].lower())
+    if "agentmemory" in server:
+        return "agentmemory"
+    if "leanctx" in server:
+        fields = payload.get("tool_input")
+        mode = fields.get("mode") if isinstance(fields, dict) else None
+        if isinstance(mode, str) and mode.strip().casefold() in _COMPRESSED_MODES:
+            return "leanctx"
+    return None
+
+
+_STACK_TOOL_TEXT = {
+    "agentmemory": "agentmemory is off in a review, so every pass stays independent of remembered state. Do not call it: "
+                   "use Graphify (the graph in your optimax-stack line) for callers and seams, and LeanCTX exact reads "
+                   "for source.",
+    "leanctx": "A compressed LeanCTX view (mode map or signatures) is not source for a review. Read the exact lines "
+               "instead: mode full, or an anchored line range.",
+}
+
+
+def _decide_stack_tool(payload, env, kind):
+    """The deny reason for an agentmemory call, or a LeanCTX compressed view, made inside a review; raises _Allow.
+
+    The review is recognised by its marker in the first prompt of the session (or of the subagent): the transcript the
+    payload names is read, bounded, and any doubt allows."""
+    if not _is_review_prompt(_first_prompt(_prompt_transcript(payload))):
+        raise _Allow
+    request = _request(payload, env)
+    _review_scope(request, env)
+    return "\n".join((_FIRST_LINE, _STACK_TOOL_TEXT[kind]))
+
+
 def _decide_prompt(payload, env):
     """The block reason for a UserPromptSubmit that carries the review marker without a valid stack line.
 
@@ -1458,15 +1593,21 @@ def _decide_prompt(payload, env):
     if not isinstance(prompt, str) or not _is_review_prompt(prompt):
         raise _Allow
     request = _request(payload, env)
-    root, on, roots, seen = _survey(request, env)
-    if not on:
-        if seen or request.inherited:
-            raise _Allow
-        _unset_default(roots, env, request.activation)
+    _review_scope(request, env)
     denial = _review_stack_denial({"prompt": prompt}, env, request.activation, _PROMPT_FIRST_LINE)
     if not denial:
         raise _Allow
     return denial
+
+
+def _review_scope(request, env):
+    """Raise _Allow unless Optimax is on here for a review check: this session is on, or it was never activated in a
+    project whose standing default is ON (a separate reviewer session is new, so no ledger holds it yet)."""
+    _, on, roots, seen = _survey(request, env)
+    if not on:
+        if seen or request.inherited:
+            raise _Allow
+        _unset_default(roots, env, request.activation)
 
 
 def _decide_stop(payload, env):

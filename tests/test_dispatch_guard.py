@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
@@ -3783,6 +3784,230 @@ class ReviewPromptTests(StackCase):
         before = self.tree()
         self.blocked(self.prompt_payload("x\n" + REVIEW))
         self.assertEqual(self.tree(), before)
+
+
+class ReviewToolTests(StackCase):
+    """S7 (b): inside a review session or review subagent (the marker is in its first prompt), agentmemory tool calls and
+    LeanCTX compressed views are denied. The transcript named in the payload is read, bounded; any doubt allows."""
+
+    AGENTMEMORY = ("mcp__agentmemory__memory_save", "mcp__agentmemory__memory_recall", "mcp__agentmemory__anything",
+                   "mcp__plugin_agentmemory_agentmemory__memory_save")
+
+    def setUp(self):
+        super().setUp()
+        self.enable()
+        self.claude_dir = self.base / ".claude" / "projects" / "p"
+        self.codex_dir = self.base / ".codex" / "sessions"
+        self.claude_dir.mkdir(parents=True)
+        self.codex_dir.mkdir(parents=True)
+
+    # -------------------------------------------------------------------- transcripts
+    def user_line(self, text, shape="claude", meta=False):
+        if shape == "claude":
+            content = text if isinstance(text, str) else [{"type": "text", "text": item} for item in text]
+            data = {"type": "user", "message": {"role": "user", "content": content}}
+            if meta:
+                data["isMeta"] = True
+            return json.dumps(data)
+        return json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user",
+                           "content": [{"type": "input_text", "text": text}]}})
+
+    def write(self, path, lines):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return path
+
+    def claude_main(self, first, *later, before=()):
+        path = self.claude_dir / (SESSION + ".jsonl")
+        return self.write(path, list(before) + [self.user_line(first)] + [self.user_line(text) for text in later])
+
+    def claude_child(self, agent, first):
+        return self.write(self.claude_dir / SESSION / "subagents" / ("agent-%s.jsonl" % agent), [self.user_line(first)])
+
+    def codex_rollout(self, *texts, name="rollout.jsonl"):
+        lines = [json.dumps({"type": "session_meta", "payload": {"id": SESSION}})]
+        lines += [self.user_line(text, "codex") for text in texts]
+        return self.write(self.codex_dir / name, lines)
+
+    def tool_payload(self, tool, path, host="claude", agent_id=None, tool_input=None, **extra):
+        data = {"session_id": SESSION, "cwd": str(self.root), "hook_event_name": "PreToolUse", "tool_name": tool,
+                "tool_input": {"query": "x"} if tool_input is None else tool_input, "transcript_path": str(path)}
+        data.update(prompt_id="p-1") if host == "claude" else data.update(turn_id="t-1", model="m")
+        if agent_id:
+            data.update(agent_id=agent_id, agent_type="reviewer")
+        data.update(extra)
+        return data
+
+    # -------------------------------------------------------------------- agentmemory
+    def test_agentmemory_is_denied_in_a_review_session(self):
+        path = self.claude_main("You review.\n" + REVIEW + "\n" + self.line(None, None))
+        for tool in self.AGENTMEMORY:
+            with self.subTest(tool=tool):
+                reason = self.denial(self.tool_payload(tool, path))
+                self.assertIn("agentmemory", reason)
+                self.assertIn("review", reason)
+                self.assertLessEqual(len(reason.splitlines()), 6, reason)
+
+    def test_agentmemory_is_allowed_outside_a_review(self):
+        for first in ("fix the bug", "optimax-run: unscored (research)", "```\n%s\n```" % REVIEW, "mention %s inline" % REVIEW):
+            with self.subTest(first=first):
+                self.assertAllowed(self.tool_payload("mcp__agentmemory__memory_save", self.claude_main(first)))
+
+    def test_only_the_first_prompt_counts(self):
+        path = self.claude_main("fix the bug", REVIEW)
+        self.assertAllowed(self.tool_payload("mcp__agentmemory__memory_save", path))
+        queue = json.dumps({"type": "queue-operation", "operation": "enqueue", "content": "x"})
+        meta = self.user_line("context text\n" + REVIEW, meta=True)
+        path = self.claude_main(REVIEW, before=(queue, meta))
+        self.denial(self.tool_payload("mcp__agentmemory__memory_save", path))
+        self.assertAllowed(self.tool_payload("mcp__agentmemory__memory_save", self.claude_main("fix", before=(meta,))))
+
+    def test_the_first_prompt_may_be_a_list_of_text_blocks(self):
+        path = self.claude_main(["Review.", REVIEW])
+        self.denial(self.tool_payload("mcp__agentmemory__memory_save", path))
+
+    def test_a_subagent_is_judged_by_its_own_first_prompt(self):
+        parent = self.claude_main("root work")
+        self.claude_child("a1", "Review it.\n" + REVIEW)
+        self.claude_child("a2", "Build it.\noptimax-run: abc")
+        data = self.tool_payload("mcp__agentmemory__memory_save", parent, agent_id="a1")
+        self.denial(data)
+        self.assertAllowed(self.tool_payload("mcp__agentmemory__memory_save", parent, agent_id="a2"))
+        self.assertAllowed(self.tool_payload("mcp__agentmemory__memory_save", parent, agent_id="a3"))  # no child file
+        self.assertAllowed(self.tool_payload("mcp__agentmemory__memory_save", parent, agent_id="../x"))
+        review_root = self.claude_main(REVIEW)
+        self.claude_child("a4", "plain work")
+        self.assertAllowed(self.tool_payload("mcp__agentmemory__memory_save", review_root, agent_id="a4"))
+
+    def test_an_unreadable_transcript_allows(self):
+        good = self.claude_main(REVIEW)
+        link = self.claude_dir / "link.jsonl"
+        os.symlink(good, link)
+        folder = self.claude_dir / "folder.jsonl"
+        folder.mkdir()
+        empty = self.write(self.claude_dir / "empty.jsonl", [])
+        garbage = self.claude_dir / "garbage.jsonl"
+        garbage.write_bytes(b"\xff\xfe not json \x00\n{\n")
+        huge = self.claude_dir / "huge.jsonl"
+        huge.write_text(self.user_line(REVIEW + "\n" + "x" * (300 * 1024)) + "\n", encoding="utf-8")
+        for path in (link, folder, empty, garbage, huge, self.claude_dir / "missing.jsonl", "relative.jsonl", "a\x00b", 5, None):
+            with self.subTest(path=str(path)[:40]):
+                data = self.tool_payload("mcp__agentmemory__memory_save", path)
+                if path is None or isinstance(path, int):
+                    data["transcript_path"] = path
+                self.assertAllowed(data)
+        data = self.tool_payload("mcp__agentmemory__memory_save", good)
+        del data["transcript_path"]
+        self.assertAllowed(data)
+
+    def test_the_transcript_read_is_bounded(self):
+        path = self.claude_dir / "big.jsonl"
+        with path.open("w", encoding="utf-8") as stream:
+            stream.write(self.user_line("fix the bug") + "\n")
+            for _ in range(200):
+                stream.write(self.user_line("x" * 100000) + "\n")
+            stream.write(self.user_line(REVIEW) + "\n")
+        started = time.monotonic()
+        self.assertAllowed(self.tool_payload("mcp__agentmemory__memory_save", path))
+        self.assertLess(time.monotonic() - started, 3)
+
+    # -------------------------------------------------------------------- LeanCTX
+    def test_leanctx_compressed_views_are_denied_in_a_review(self):
+        path = self.claude_main(REVIEW)
+        for tool in ("mcp__leanctx__ctx_read", "mcp__lean-ctx__ctx_read", "mcp__plugin_lean-ctx_lean-ctx__ctx_read",
+                     "mcp__leanctx__ctx_smart_read"):
+            for mode in ("map", "signatures", "MAP", " signatures "):
+                with self.subTest(tool=tool, mode=mode):
+                    reason = self.denial(self.tool_payload(tool, path, tool_input={"path": "a.py", "mode": mode}))
+                    self.assertIn("full", reason)
+                    self.assertIn("exact", reason)
+
+    def test_leanctx_exact_reads_and_other_modes_or_tools_are_allowed(self):
+        path = self.claude_main(REVIEW)
+        for tool_input in ({"path": "a.py", "mode": "full"}, {"path": "a.py", "mode": "lines:1-40"}, {"path": "a.py"},
+                           {"path": "a.py", "mode": 5}, {"path": "a.py", "mode": None}, "text", None):
+            with self.subTest(tool_input=tool_input):
+                self.assertAllowed(self.tool_payload("mcp__leanctx__ctx_read", path, tool_input=tool_input))
+        for tool in ("mcp__graphify__query", "mcp__github__get_file", "Bash", "Read", "mcp__other__ctx_read"):
+            with self.subTest(tool=tool):
+                self.assertAllowed(self.tool_payload(tool, path, tool_input={"mode": "map"}))
+
+    def test_leanctx_compressed_views_are_allowed_outside_a_review(self):
+        path = self.claude_main("fix the bug")
+        self.assertAllowed(self.tool_payload("mcp__leanctx__ctx_read", path, tool_input={"mode": "map"}))
+
+    # -------------------------------------------------------------------- scope and hosts
+    def test_the_session_must_be_on_for_the_rule_to_apply(self):
+        path = self.claude_main(REVIEW)
+        data = self.tool_payload("mcp__agentmemory__memory_save", path)
+        self.denial(data)
+        self.assertAllowed(data, env=dict(self.env, OPTIMAX_GUARD="0"))
+        self.assertAllowed(dict(data, session_id="sess-never-seen"))
+        self.engine().set_enabled(SESSION, False)
+        self.assertAllowed(data)
+
+    def test_codex_tool_calls_follow_the_same_rule_with_the_rollout_shape(self):
+        path = self.codex_rollout("<environment_context>cwd /x</environment_context>", "Review.\n" + REVIEW)
+        self.enable_codex()
+        for tool in ("mcp__agentmemory__memory_save", "mcp__agentmemory__memory_recall"):
+            with self.subTest(tool=tool):
+                self.denial(self.tool_payload(tool, path, host="codex"))
+        self.denial(self.tool_payload("mcp__leanctx__ctx_read", path, host="codex", tool_input={"mode": "map"}))
+        self.assertAllowed(self.tool_payload("mcp__leanctx__ctx_read", path, host="codex", tool_input={"mode": "full"}))
+        plain = self.codex_rollout("fix the bug", REVIEW, name="plain.jsonl")
+        self.assertAllowed(self.tool_payload("mcp__agentmemory__memory_save", plain, host="codex"))
+
+    def test_a_codex_review_prompt_can_name_its_task_on_a_line(self):
+        path = self.codex_rollout("Review.\ntask name: ox_unscored_review_pass1")
+        self.denial(self.tool_payload("mcp__agentmemory__memory_save", path, host="codex"))
+
+    def test_a_codex_subagent_uses_its_own_transcript_path(self):
+        child = self.codex_rollout("Review.\n" + REVIEW, name="child.jsonl")
+        self.denial(self.tool_payload("mcp__agentmemory__memory_save", child, host="codex", agent_id="thread-2"))
+        plain = self.codex_rollout("work", name="plain.jsonl")
+        self.assertAllowed(self.tool_payload("mcp__agentmemory__memory_save", plain, host="codex", agent_id="thread-2"))
+
+    def test_the_hook_writes_nothing(self):
+        path = self.claude_main(REVIEW)
+        before = self.tree()
+        before.update({str(p): (p.stat().st_size, p.stat().st_mtime_ns) for p in self.base.rglob("*") if p.is_file()})
+        self.denial(self.tool_payload("mcp__agentmemory__memory_save", path))
+        after = self.tree()
+        after.update({str(p): (p.stat().st_size, p.stat().st_mtime_ns) for p in self.base.rglob("*") if p.is_file()})
+        self.assertEqual(after, before)
+
+
+class ReviewHooksRegistrationTests(unittest.TestCase):
+    """S7: the new events are registered in hooks/hooks.json and run the same script."""
+
+    def setUp(self):
+        self.config = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+        self.command = self.config["PreToolUse"][0]["hooks"][0]["command"]
+
+    def test_user_prompt_submit_runs_the_guard_script_with_the_same_budget(self):
+        groups = self.config["UserPromptSubmit"]
+        self.assertEqual(len(groups), 1)
+        self.assertNotIn("matcher", groups[0])  # a prompt has no tool to match
+        (hook,) = groups[0]["hooks"]
+        self.assertEqual((hook["type"], hook["command"], hook["timeout"]), ("command", self.command, 5))
+        self.assertTrue(hook["statusMessage"].startswith("Optimax: "))
+
+    def test_the_tool_matcher_reaches_agentmemory_and_leanctx_mcp_tools_and_nothing_wider(self):
+        matcher = re.compile(self.config["PreToolUse"][0]["matcher"])
+        for name in ("mcp__agentmemory__memory_save", "mcp__plugin_agentmemory_agentmemory__memory_recall",
+                     "mcp__leanctx__ctx_read", "mcp__lean-ctx__ctx_read", "mcp__plugin_lean-ctx_lean-ctx__ctx_read",
+                     "mcp__lean_ctx__ctx_read", "Agent", "spawn_agent", "followup_task"):
+            with self.subTest(name=name):
+                self.assertIsNotNone(matcher.search(name))
+        for name in ("mcp__graphify__query", "mcp__github__get_file", "Bash", "Read", "agentmemory", "ctx_read",
+                     "mcp__other__server_tool"):
+            with self.subTest(name=name):
+                self.assertIsNone(matcher.search(name))
+
+    def test_one_script_serves_every_event(self):
+        for event in ("PreToolUse", "UserPromptSubmit", "Stop"):
+            with self.subTest(event=event):
+                self.assertEqual(self.config[event][0]["hooks"][0]["command"], self.command)
 
 
 def argv_index(line, flag):
