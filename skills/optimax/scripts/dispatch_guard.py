@@ -93,7 +93,7 @@ line) needs the same stack line. The review marker is the scope for all of these
 project's standing default do not matter (OPTIMAX_GUARD=0 switches them off). A
 `PreToolUse` of an `mcp__` tool of agentmemory, or of LeanCTX with a `mode` of map or signatures, is denied inside a
 review session or review subagent, which is found by the marker in the first prompt of its transcript (a bounded read of
-the first 256 KiB of the file the payload names; a Claude subagent's own file is
+the first 2 MiB of the file the payload names; a Claude subagent's own file is
 `<transcript minus .jsonl>/subagents/agent-<agent_id>.jsonl`). Any doubt allows. Both hosts' payload shapes are
 confirmed live (Claude Code 2.1.336, Codex CLI 0.173.0). On Codex, the root's prompt is the user message tagged
 `user.text` (the AGENTS.md message is not it), and a spawned child's own log starts with its `session_meta`, whose
@@ -154,7 +154,7 @@ _STACK_KEYS = ("graphify", "leanctx", "agentmemory")
 _REVIEW_NAME_LINE = re.compile(r"(?:(?i:task[ _-]?name)[ \t]*[:=][ \t]*)?`?(?:/root/)?ox_unscored_review"
                                r"(?:_[a-z0-9_]{1,48})?`?")
 _AGENT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
-_HEAD_BYTES = 256 * 1024  # how much of a transcript is read to find its first prompt
+_HEAD_BYTES = 2 * 1024 * 1024  # how much of a transcript is read to find its first prompt (the text limit)
 _HEAD_LINES = 200
 _META_BYTES = 1024 * 1024  # a Codex child's first line (its session_meta) carries the base instructions inline
 _CONTEXT_BLOCK = re.compile(r"\s*(?:<(?:environment_context|user_instructions|permissions|collaboration_mode|app-context|"

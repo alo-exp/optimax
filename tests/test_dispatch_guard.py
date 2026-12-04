@@ -3962,6 +3962,15 @@ class ReviewToolTests(StackCase):
         self.assertIn("agentmemory", reason)
         self.assertAllowed(payload)  # no CODEX_HOME: the guard cannot tell the host, and any doubt allows
 
+    def test_a_long_first_prompt_is_read_up_to_the_text_limit(self):
+        # PX-C2R1-02: a review brief of 300 KB (more than the 256 KiB head) is still a review; 2 MiB is the bound.
+        big = "background text. " * 18000 + "\n" + REVIEW + "\n" + self.line(None, None)
+        self.assertGreater(len(big), 256 * 1024)
+        self.denial(self.tool_payload("mcp__agentmemory__memory_save", self.claude_main(big)))
+        self.denial(self.tool_payload("mcp__agentmemory__memory_save", self.codex_rollout(big), host="codex"))
+        beyond = "x" * (2 * 1024 * 1024 + 4096) + "\n" + REVIEW
+        self.assertAllowed(self.tool_payload("mcp__agentmemory__memory_save", self.claude_main(beyond)))
+
     def test_agentmemory_is_allowed_outside_a_review(self):
         for first in ("fix the bug", "optimax-run: unscored (research)", "```\n%s\n```" % REVIEW, "mention %s inline" % REVIEW):
             with self.subTest(first=first):
@@ -4003,7 +4012,7 @@ class ReviewToolTests(StackCase):
         garbage = self.claude_dir / "garbage.jsonl"
         garbage.write_bytes(b"\xff\xfe not json \x00\n{\n")
         huge = self.claude_dir / "huge.jsonl"
-        huge.write_text(self.user_line(REVIEW + "\n" + "x" * (300 * 1024)) + "\n", encoding="utf-8")
+        huge.write_text(self.user_line(REVIEW + "\n" + "x" * (2200 * 1024)) + "\n", encoding="utf-8")  # past the 2 MiB limit
         for path in (link, folder, empty, garbage, huge, self.claude_dir / "missing.jsonl", "relative.jsonl", "a\x00b", 5, None):
             with self.subTest(path=str(path)[:40]):
                 data = self.tool_payload("mcp__agentmemory__memory_save", path)
@@ -4284,6 +4293,16 @@ class CodexLiveLogTests(StackCase):
         self.denial(self.call(log, agent=True))
         plain = self.child_log("Plan.", "/root/ox_0123456789ab_build", name="plain.jsonl", base=base)
         self.assertAllowed(self.call(plain, agent=True))
+
+    def test_a_long_review_prompt_is_found_in_a_child_log_up_to_the_text_limit(self):
+        # PX-C2R1-02: the copied parent prompt is read whole up to the 2 MiB text limit, not only its first 256 KiB.
+        big = "background text. " * 18000 + "\n" + REVIEW  # about 300 KB
+        self.assertGreater(len(big), 256 * 1024)
+        log = self.child_log(big, "/root/ox_0123456789ab_build")
+        self.denial(self.call(log, agent=True))
+        beyond = "x" * (2 * 1024 * 1024 + 4096) + "\n" + REVIEW
+        self.assertAllowed(self.call(self.child_log(beyond, "/root/ox_0123456789ab_build", name="beyond.jsonl"),
+                                     agent=True))
 
     def test_a_missing_or_linked_child_log_allows(self):
         log = self.child_log("Plan.", "/root/ox_unscored_review_pass1")
