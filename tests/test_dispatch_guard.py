@@ -3819,7 +3819,9 @@ class ReviewPromptTests(StackCase):
     def test_the_codex_task_name_line_marks_a_review_prompt(self):
         self.manifest()
         for text in ("ox_unscored_review", "ox_unscored_review_pass2", "task name: ox_unscored_review_pass2",
-                     "Task_name = `ox_unscored_review`", "/root/ox_unscored_review_x", "`ox_unscored_review`"):
+                     "Task_name = `ox_unscored_review`", "/root/ox_unscored_review_x", "`ox_unscored_review`",
+                     "- ox_unscored_review", "* ox_unscored_review_pass2", "- `ox_unscored_review`",
+                     "  - task name: ox_unscored_review"):  # PX-C2R1-04: a list-item line is a name line too
             with self.subTest(text=text):
                 self.blocked(self.prompt_payload("Hello.\n" + text + "\nGo.", host="codex"))
         self.assertAllowed(self.prompt_payload("Hello.\nox_unscored_review\n" + self.line(self.graph()), host="codex"))
@@ -3828,6 +3830,8 @@ class ReviewPromptTests(StackCase):
         self.manifest()
         for text in ("Name the task ox_unscored_review and go.", "the line optimax-run: unscored (review) is the marker",
                      "- optimax-run: unscored (review)", "ox_unscored_reviewer", "ox_unscored_research",
+                     "Run this review as ox_unscored_review_px", "- Run it as ox_unscored_review", "-ox_unscored_review",
+                     "1. ox_unscored_review", "```\nox_unscored_review\n```", "- ox_unscored_reviewer",
                      "```\n%s\n```" % REVIEW, "    " + REVIEW, "ox_unscored_review_" + "a" * 49):
             with self.subTest(text=text):
                 self.assertAllowed(self.prompt_payload(text))

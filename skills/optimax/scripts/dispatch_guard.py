@@ -89,7 +89,8 @@ nothing is checked at a Codex spawn. The guard checks the brief, not each tool c
 
 Review sessions: a `UserPromptSubmit` event (block shape `{"decision":"block","reason":...}`) whose prompt carries the
 review marker (the line `optimax-run: unscored (review)`, or the Codex task name `ox_unscored_review[_label]` alone on a
-line) needs the same stack line. The review marker is the scope for all of these checks: the session's ledger state and the
+line, optionally as a `- ` or `* ` list item; a mention inside a sentence is not a name) needs the same stack line. The
+review marker is the scope for all of these checks: the session's ledger state and the
 project's standing default do not matter (OPTIMAX_GUARD=0 switches them off). A
 `PreToolUse` of an `mcp__` tool of agentmemory, or of LeanCTX with a `mode` of map or signatures, is denied inside a
 review session or review subagent, which is found by the marker in the first prompt of its transcript (a bounded read of
@@ -150,8 +151,9 @@ _RUN_ID = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _MARKER_LINE = re.compile(r"optimax-run:[ \t]*(.*)")
 _STACK_LINE = re.compile(r"optimax-stack:[ \t]*(.*)")
 _STACK_KEYS = ("graphify", "leanctx", "agentmemory")
-# A Codex review is marked by its task name; in a prompt it stands alone on a line, optionally after `task name:`.
-_REVIEW_NAME_LINE = re.compile(r"(?:(?i:task[ _-]?name)[ \t]*[:=][ \t]*)?`?(?:/root/)?ox_unscored_review"
+# A Codex review is marked by its task name; in a prompt it stands alone on a line, optionally as a list item (`- ` or
+# `* `) and optionally after `task name:`.
+_REVIEW_NAME_LINE = re.compile(r"(?:[-*][ \t]+)?(?:(?i:task[ _-]?name)[ \t]*[:=][ \t]*)?`?(?:/root/)?ox_unscored_review"
                                r"(?:_[a-z0-9_]{1,48})?`?")
 _AGENT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _HEAD_BYTES = 2 * 1024 * 1024  # how much of a transcript is read to find its first prompt (the text limit)
