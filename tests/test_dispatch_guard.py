@@ -2989,6 +2989,187 @@ class PreSweepGuardTests(GuardCase):
         return json.loads(result.stdout)["reason"].splitlines()
 
 
+class BatchTwoGuardTests(GuardCase):
+    """Batch 2 (R9b): dot-only session ids, session ids that start with '-', near-miss hint for a prepared run,
+    a ledger cut inside its last quoted field, and the Stop text per host."""
+
+    def stop_payload(self, host="claude", session=SESSION, **extra):
+        data = {"session_id": session, "cwd": str(self.root), "hook_event_name": "Stop",
+                "stop_hook_active": False, "permission_mode": "auto"}
+        data["transcript_path"] = "/home/x/.%s/projects/p/s.jsonl" % host
+        data.update(extra)
+        return data
+
+    def stop_reason(self, host="claude", session=SESSION):
+        result = self.run_guard(self.stop_payload(host, session=session))
+        self.assertTrue(result.stdout.strip(), "expected a Stop block")
+        return json.loads(result.stdout)["reason"]
+
+    # ------------------------------------------------------------ dot-only session ids
+    def test_dot_only_session_ids_are_not_sessions_for_the_guard(self):
+        # receipt.py refuses "." and ".." (path parts); the guard mirrors it, so such an id is never judged.
+        for session in (".", "..", "...."):
+            with self.subTest(session=session):
+                self.write_ledger("alice", [self.session_entry(session)])
+                self.assertAllowed(self.payload(session=session))
+                self.assertAllowed(self.codex_payload(session=session))
+                self.assertAllowed(self.stop_payload(session=session))
+        self.write_ledger("alice", [self.session_entry("a.b")])
+        self.assertIn("No marker line", self.denial(self.payload(session="a.b", brief="see optimax-run: x")))
+
+    # ------------------------------------------------------------ leading '-' session ids
+    def test_leading_dash_session_is_printed_in_the_equals_form(self):
+        session = "-sess-dash"
+        self.enable(session)
+        reason = self.denial(self.payload(session=session))
+        self.assertIn(" --session=%s " % session, reason)
+        self.assertNotIn(" --session %s" % session, reason)
+        self.assertIn(" --session=%s off" % session, reason)
+
+    def test_leading_dash_stop_text_uses_equals_forms_for_both_hosts(self):
+        session = "-thread-dash"
+        engine = self.enable(session)
+        self.prepare(engine, session)
+        reason = self.stop_reason("claude", session)
+        self.assertIn(" claude --agent-id <agentId> --session-id=%s" % session, reason)
+        self.assertIn(" --session=%s abandon " % session, reason)
+        self.assertNotIn("--session-id %s" % session, reason)
+        self.assertNotIn("--session %s" % session, reason)
+        engine.set_enabled(session, False)
+        engine.set_enabled(session, True, platform="codex")
+        self.prepare_codex(engine, session)
+        reason = self.stop_reason("codex", session)
+        self.assertIn(" codex --parent-thread=%s --task-name " % session, reason)
+        self.assertNotIn("--parent-thread %s" % session, reason)
+
+    def test_leading_dash_followup_and_unset_texts_use_the_equals_form(self):
+        import dispatch_guard
+        base = dispatch_guard._base_command("/p", "-s", "/x", "alice", False)
+        self.assertIn("--session=-s", base)
+        self.assertNotIn("--session -s", base)
+        self.assertIn("--session s1", dispatch_guard._base_command("/p", "s1", "/x", "alice", False))  # unchanged
+        self.assertIn('--session="-s"', dispatch_guard._base_command("C:\\p", "-s", "C:\\x", "alice", True))
+
+    def test_the_printed_equals_forms_parse_in_performance_and_receipt(self):
+        session = "-sess-dash"
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.home)}
+        status = subprocess.run([sys.executable, "-I", "-B", str(PERFORMANCE), "--root", str(self.root), "--user", "alice",
+                                 "--session=" + session, "status"], capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual((status.returncode, status.stderr), (0, ""))
+        receipt = SCRIPTS / "receipt.py"
+        projects = self.home / "projects"
+        projects.mkdir()
+        for args in (("claude", "--agent-id", "a1", "--session-id=" + session, "--projects-dir", str(projects)),
+                     ("codex", "--parent-thread=" + session, "--sessions-dir", str(self.home))):
+            with self.subTest(args=args[0]):
+                result = subprocess.run([sys.executable, "-I", "-B", str(receipt), *args], capture_output=True,
+                                        text=True, env=env, timeout=60)
+                self.assertEqual(json.loads(result.stderr)["error"], "not_found", result.stderr)  # parsed, then searched
+
+    # ------------------------------------------------------------ near miss for an already prepared run
+    def test_near_miss_with_a_prepared_run_gives_a_short_hint_not_the_prepare_block(self):
+        run = self.prepare(self.enable())
+        reason = self.denial(self.payload(brief="Run X.\n```\noptimax-run: %s\n```\nGo." % run["run_id"]))
+        self.assertIn("put this line alone, above any code fence", reason)
+        self.assertIn("optimax-run: " + run["run_id"], reason.splitlines())
+        self.assertNotIn(STDIN_PREPARE, reason)
+        self.assertNotIn('"available_steps"', reason)
+        self.assertLessEqual(len(reason.splitlines()), 8, reason)
+
+    def test_near_miss_without_a_prepared_run_still_prints_the_prepare_block(self):
+        self.enable()
+        reason = self.denial(self.payload(brief="see optimax-run: x"))
+        self.assertIn(STDIN_PREPARE, reason)
+        self.assertIn("No marker line found", reason)
+        self.assertNotIn("put this line alone", reason)
+
+    def test_near_miss_ignores_assessed_and_other_session_runs(self):
+        engine = self.enable()
+        run = self.prepare(engine)
+        self.assess(run, engine)
+        other = self.enable("sess-other")
+        self.prepare(other, "sess-other")
+        reason = self.denial(self.payload(brief="see optimax-run: x"))
+        self.assertIn(STDIN_PREPARE, reason)
+        self.assertNotIn("put this line alone", reason)
+
+    # ------------------------------------------------------------ a ledger cut inside its last quoted field
+    def test_ledger_cut_inside_the_last_quoted_field_gets_the_recovery_text(self):
+        # The cut leaves `...""alice""}` inside an open quote: the data looks like whole JSON, but the controller's
+        # strict CSV reader refuses the file ("unexpected end of data"), so it needs `doctor` and `off`.
+        self.prepare(self.enable())
+        data = self.ledger().read_bytes()
+        self.assertTrue(data.endswith(b'}"\r\n'))
+        self.ledger().write_bytes(data[:-3])
+        reason = self.denial(self.payload())
+        self.assertIn("has a damaged row", reason)
+        self.assertIn(" doctor", reason)
+        self.assertIn(" off", reason)
+        self.assertNotIn(STDIN_PREPARE, reason)
+
+    def test_whole_ledgers_are_not_damaged_by_the_strict_reader(self):
+        run = self.prepare(self.enable())
+        self.assertNotIn("damaged", self.denial(self.payload()))
+        self.assertAllowed(self.payload(brief="optimax-run: " + run["run_id"]))
+        self.ledger().write_bytes(self.ledger().read_bytes()[:-2])  # no final newline: the quote is closed
+        self.assertAllowed(self.payload(brief="optimax-run: " + run["run_id"]))
+
+    # ------------------------------------------------------------ Stop text per host
+    def test_codex_stop_text_says_to_wait_for_a_running_helper_then_assess(self):
+        engine = self.enable_codex()
+        self.prepare_codex(engine)
+        reason = self.stop_reason("codex")
+        self.assertEqual(reason.splitlines()[-1], "If a helper is still running, wait for it to finish, then get its "
+                                                  "receipt and assess it.")
+        self.assertNotIn("say so and stop again", reason)
+
+    def test_claude_stop_text_keeps_the_running_helper_line(self):
+        self.prepare(self.enable())
+        self.assertEqual(self.stop_reason("claude").splitlines()[-1],
+                         "If a helper is still running, say so and stop again.")
+
+    def test_codex_stop_text_names_a_receipt_command_for_every_listed_run(self):
+        engine = self.enable_codex()
+        runs = [self.prepare_codex(engine) for _ in range(2)]
+        lines = self.stop_reason("codex").splitlines()
+        for run in runs:
+            self.assertTrue(any(" codex --parent-thread %s --task-name /root/%s_<label>" % (SESSION, run["task_name_marker"])
+                                in line for line in lines), (run["task_name_marker"], lines))
+
+    def test_stop_text_receipt_commands_are_accepted_by_receipt_py(self):
+        # Every receipt command the Stop text prints parses in receipt.py (placeholders aside): same flags and forms.
+        engine = self.enable()
+        self.prepare(engine)
+        import receipt
+        parser = receipt._parser()
+        reason = self.stop_reason("claude")
+        line = next(item for item in reason.splitlines() if " claude --agent-id " in item)
+        args = shlex.split(line)[4:]
+        self.assertEqual(parser.parse_args(["claude", "--agent-id", "a1"] + args[3:]).session_id, SESSION)
+
+    def test_codex_stop_with_a_run_that_names_no_platform_still_blocks_with_a_receipt_command(self):
+        gen = "g" * 32
+        run_id = "ab" * 16
+        self.write_ledger("alice", [self.session_entry(generation=gen),
+                                    ("launch", dict(session=SESSION, session_generation=gen, role="executor", tier="low",
+                                                    model_id="m", effort="high"), run_id)])
+        reason = self.stop_reason("codex")
+        self.assertIn(" codex --parent-thread %s --task-name /root/ox_%s_<label>" % (SESSION, run_id[:12]), reason)
+
+    # ------------------------------------------------------------ follow-up to a pending helper (documented, not denied)
+    def test_followup_to_a_pending_run_is_allowed_because_the_guard_cannot_tell_finished_from_running(self):
+        # RT-rtB-4: a Codex followup_task payload carries no status and an unassessed run has none in the ledger, so a
+        # finished helper looks exactly like a running one. Denying it would block legitimate steering of a live helper.
+        engine = self.enable_codex()
+        run = self.prepare_codex(engine)
+        for tool in ("followup_task", "send_message"):
+            with self.subTest(tool=tool):
+                data = self.fixture("codex-followup-task-ox", session_id=SESSION)
+                data["tool_name"] = tool
+                data["tool_input"] = dict(data["tool_input"], target="/root/" + run["task_name_marker"] + "_x")
+                self.assertAllowed(data)
+
+
 def argv_index(line, flag):
     return shlex.split(line).index(flag)
 
