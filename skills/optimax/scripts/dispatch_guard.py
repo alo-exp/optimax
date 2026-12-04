@@ -893,7 +893,7 @@ def _request(payload, env):
     request.bases = []
     name = payload.get("tool_name")
     codex = (_is_codex(name) if _is_dispatch(name) else
-             name != "SendMessage" if _is_followup(name) else _stop_host(payload) == "codex")
+             name != "SendMessage" if _is_followup(name) else _stop_host(payload, env) == "codex")
     cwd, inherited = payload.get("cwd"), env.get("CLAUDE_PROJECT_DIR")
     # A Codex started from a Claude terminal inherits CLAUDE_PROJECT_DIR for another project: the hook only knows its
     # own cwd, so the inherited directory is used only when cwd is unusable, and never to judge an unset session.
@@ -1435,10 +1435,40 @@ def _background_running(tasks):
     return False
 
 
-def _stop_host(payload):
-    """claude or codex, from the transcript path or a host-specific key; a placeholder when it cannot be told."""
+def _under(path, directory):
+    """True when the absolute `path` lies inside the absolute `directory`, as activation._under compares them."""
+    try:
+        base = os.path.normcase(os.path.normpath(os.path.expanduser(directory)))
+        text = os.path.normcase(os.path.normpath(path))
+    except (TypeError, ValueError):
+        return False
+    return bool(directory) and os.path.isabs(base) and text.startswith(base.rstrip("\\/") + os.sep)
+
+
+def _env_home_host(path, env):
+    """codex or claude when the transcript `path` lies under $CODEX_HOME or $CLAUDE_CONFIG_DIR (the deeper directory
+    wins when one holds the other), as activation._hook_host decides; else None."""
+    best, host = -1, None
+    for name, found in (("CODEX_HOME", "codex"), ("CLAUDE_CONFIG_DIR", "claude")):
+        try:
+            directory = env.get(name)
+        except AttributeError:
+            directory = None
+        directory = directory.strip() if isinstance(directory, str) else ""
+        if directory and _under(path, directory) and len(directory) > best:
+            best, host = len(directory), found
+    return host
+
+
+def _stop_host(payload, env=None):
+    """claude or codex, from the transcript path (under $CODEX_HOME or $CLAUDE_CONFIG_DIR, else a `.codex` or `.claude`
+    directory) or a host-specific key; a placeholder when it cannot be told."""
     path = payload.get("transcript_path")
     if isinstance(path, str):
+        if env is not None and os.path.isabs(path) and "\x00" not in path:
+            host = _env_home_host(path, env)
+            if host:
+                return host
         if "/.codex/" in path or "\\.codex\\" in path:
             return "codex"
         if "/.claude/" in path or "\\.claude\\" in path:
@@ -1656,13 +1686,13 @@ def _review_transcript(path):
     return _is_review_prompt(_first_prompt(rest[:_HEAD_BYTES], inherited=True) or "")
 
 
-def _prompt_transcript(payload):
+def _prompt_transcript(payload, env=None):
     """The transcript that holds the first prompt of whoever is calling the tool.
 
     Claude: a subagent's PreToolUse names its parent's transcript, so its own is `<transcript minus .jsonl>/subagents/
     agent-<agent_id>.jsonl`. Codex: the payload's own transcript path. _Allow when it cannot be named."""
     path, agent = payload.get("transcript_path"), payload.get("agent_id")
-    if _stop_host(payload) != "codex" and isinstance(agent, str) and agent.strip():
+    if _stop_host(payload, env) != "codex" and isinstance(agent, str) and agent.strip():
         if not _AGENT_ID.fullmatch(agent) or not isinstance(path, str) or not path.endswith(".jsonl"):
             raise _Allow
         return os.path.join(path[:-len(".jsonl")], "subagents", "agent-%s.jsonl" % agent)
@@ -1700,7 +1730,7 @@ def _decide_stack_tool(payload, env, kind):
 
     The review is recognised by its marker in the first prompt of the session (or of the subagent): the transcript the
     payload names is read, bounded, and any doubt allows."""
-    if not _review_transcript(_prompt_transcript(payload)):
+    if not _review_transcript(_prompt_transcript(payload, env)):
         raise _Allow
     return "\n".join((_FIRST_LINE, _STACK_TOOL_TEXT[kind]))
 
@@ -1732,7 +1762,7 @@ def _decide_stop(payload, env):
         raise _Allow
     request = _request(payload, env)
     root, on, roots, seen = _survey(request, env)
-    host = _stop_host(payload)
+    host = _stop_host(payload, env)
     if not on:
         if seen or request.inherited:
             raise _Allow

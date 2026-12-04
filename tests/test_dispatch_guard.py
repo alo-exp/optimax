@@ -2397,6 +2397,27 @@ class StandingDefaultTests(GuardCase):
         self.assertIn("--platform <claude|codex>", reason)
         self.assertEqual(self.tree(), before)
 
+    def test_stop_host_follows_codex_home_and_claude_config_dir(self):
+        # P1-C2R1-03 / PX-C2R1-03: a transcript under a custom CODEX_HOME names no ".codex" directory, and a Codex Stop
+        # may carry no turn_id; the host is then told the way activation._hook_host tells it, from the environment.
+        self.activation.clear_default(self.root, "project", env=self.env, home=self.home)
+        base = Path(self.temp.name).resolve()
+        env = dict(self.env, OPTIMAX_DEFAULT="on", OPTIMAX_USER="alice",
+                   CODEX_HOME=str(base / "cx"), CLAUDE_CONFIG_DIR=str(base / "cl"))
+        unknown = {"session_id": SESSION, "cwd": str(self.root), "hook_event_name": "Stop", "stop_hook_active": False}
+        codex = dict(unknown, transcript_path=str(base / "cx" / "sessions" / "2026" / "12" / "04" / "rollout-x.jsonl"))
+        claude = dict(unknown, transcript_path=str(base / "cl" / "projects" / "p" / (SESSION + ".jsonl")))
+        reason = json.loads(self.run_guard(codex, env=env).stdout)["reason"]
+        on = self.commands(reason)[0]
+        self.assertEqual(shlex.split(on)[-2:], ["--platform", "codex"], reason)
+        self.assertNotIn("--source", on)  # a Codex hook's OPTIMAX_DEFAULT is not in the agent's shell
+        reason = json.loads(self.run_guard(claude, env=env).stdout)["reason"]
+        self.assertEqual(shlex.split(self.commands(reason)[0])[-2:], ["--platform", "claude"], reason)
+        self.assertIn("--source auto:env", reason)
+        # without the environment variables the same paths still name no host
+        reason = json.loads(self.run_guard(codex, env=dict(env, CODEX_HOME="", CLAUDE_CONFIG_DIR="")).stdout)["reason"]
+        self.assertIn("--platform <claude|codex>", reason)
+
     def test_unset_texts_for_windows_paths(self):
         import dispatch_guard
         state = {"user_id": "alice", "source": "auto:project", "default": "on"}
@@ -3903,6 +3924,21 @@ class ReviewToolTests(StackCase):
                 self.assertIn("agentmemory", reason)
                 self.assertIn("review", reason)
                 self.assertLessEqual(len(reason.splitlines()), 6, reason)
+
+    def test_codex_call_under_a_custom_codex_home_reads_its_own_transcript(self):
+        # PX-C2R1-03: with CODEX_HOME set the transcript path names no ".codex" directory; an `agent_id` must not send
+        # the guard to a Claude subagent file, so the Codex rollout itself is read and the review is found.
+        home = self.base / "cx-home"
+        lines = [json.dumps({"type": "session_meta", "payload": {"id": SESSION}}),
+                 self.user_line("You review.\n" + REVIEW + "\n" + self.line(None, None), "codex")]
+        path = self.write(home / "sessions" / "2026" / "12" / "04" / "rollout.jsonl", lines)
+        payload = {"session_id": SESSION, "cwd": str(self.root), "hook_event_name": "PreToolUse",
+                   "tool_name": "mcp__agentmemory__memory_save", "tool_input": {"query": "x"},
+                   "transcript_path": str(path), "agent_id": "child-1"}
+        env = dict(self.env, CODEX_HOME=str(home))
+        reason = self.denial(payload, env=env)
+        self.assertIn("agentmemory", reason)
+        self.assertAllowed(payload)  # no CODEX_HOME: the guard cannot tell the host, and any doubt allows
 
     def test_agentmemory_is_allowed_outside_a_review(self):
         for first in ("fix the bug", "optimax-run: unscored (research)", "```\n%s\n```" % REVIEW, "mention %s inline" % REVIEW):
