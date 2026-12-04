@@ -1048,11 +1048,109 @@ class AbandonTests(ControllerCase):
         super().setUp()
         self.root = self.base / "proj"
         self.root.mkdir()
+        (self.root / ".git").mkdir()  # keep root discovery inside this fixture
         self.ok(self.root, "u1", "s1", "on")
         self.run = self.ok(self.root, "u1", "s1", "prepare", request=self.prepare_request())
 
+    def prepare_claude_abandon(self):
+        self.env["CLAUDE_CONFIG_DIR"] = str(self.home / ".claude")
+        return self.ok(self.root, "u1", "s1", "prepare", request=dict(
+            platform="claude", role="executor", tier="low", available_steps=list(range(8)),
+            models={name: name + "-test" for name in ("haiku", "sonnet", "opus", "fable")}))
+
+    def claude_transcript(self, agent, *prompts, session="s1", project="fixture"):
+        directory = self.home / ".claude" / "projects" / project / session / "subagents"
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / ("agent-" + agent + ".jsonl")
+        path.write_text("".join(json.dumps(dict(type="user", agentId=agent, message={"content": content})) + "\n"
+                                for content in prompts), encoding="utf-8")
+        return path
+
+    def test_claude_abandon_resolves_only_the_exact_initial_marker_in_the_run_session(self):
+        run = self.prepare_claude_abandon()
+        marker = "optimax-run: " + run["run_id"]
+        self.claude_transcript("a-hit", [{"type": "text", "text": "Role: executor\n`" + marker + "`\nScope: x"}])
+        self.claude_transcript("a-other-session", marker, session="other")
+        self.claude_transcript("a-later", "original brief", marker)
+        self.claude_transcript("a-near-miss", "example: " + marker)
+        self.claude_transcript("a-fenced", "```\n" + marker + "\n```")
+        closed = self.ok(self.root, "u1", "other", "abandon", run["run_id"])
+        self.assertEqual(closed["execution_id"], "abandoned-" + run["run_id"] + ":a-hit")
+        self.assertTrue(closed["abandoned_from_other_session"])
+        status = self.ok(self.root, "u1", "s1", "status")
+        self.assertEqual([item["run_id"] for item in status["pending_runs"]], [self.run["run_id"]])
+        self.assertEqual(status.get("unverified_runs", []), [])
+
+    def test_claude_abandon_refuses_missing_or_ambiguous_evidence_and_accepts_no_helper(self):
+        run = self.prepare_claude_abandon()
+        run_id = run["run_id"]
+        marker = "optimax-run: " + run_id
+        before = self.ledger(self.root, "u1").read_bytes()
+        outside = self.claude_transcript("a-linked", marker, session="other")
+        link = self.claude_transcript("a-link", "")
+        link.unlink()
+        link.symlink_to(outside)
+        for detail in ("no subagent", "more than one"):
+            with self.subTest(detail=detail):
+                if detail == "more than one":
+                    self.claude_transcript("a-first", marker)
+                    self.claude_transcript("a-first", marker, project="second-fixture")
+                done = self.cli(self.root, "u1", "s1", "abandon", run_id)
+                self.assertEqual(done.returncode, 1, done.stdout)
+                for text in (detail, "--agent-id", "--no-helper-id"):
+                    self.assertIn(text, done.stderr)
+                self.assertEqual(self.ledger(self.root, "u1").read_bytes(), before)
+        closed = self.ok(self.root, "u1", "s1", "abandon", run_id, "--no-helper-id")
+        self.assertEqual(closed["execution_id"], "abandoned-" + run_id)
+
+    def test_claude_abandon_refuses_conflicting_or_invalid_identity(self):
+        run = self.prepare_claude_abandon()
+        self.claude_transcript("a-wrong", "optimax-run: " + self.run["run_id"])
+        before = self.ledger(self.root, "u1").read_bytes()
+        for flags, message in ((["--agent-id", "a-wrong"], "conflicts"),
+                               (["--agent-id", "a/b"], "--agent-id must match"),
+                               (["--agent-id", "a" * 129], "--agent-id must match"),
+                               (["--task-name", "worker"], "--task-name is only valid for a Codex run"),
+                               (["--agent-id", "a-right", "--no-helper-id"], "not allowed with")):
+            with self.subTest(flags=flags):
+                done = self.cli(self.root, "u1", "s1", "abandon", run["run_id"], *flags)
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn(message, done.stderr)
+                self.assertEqual(self.ledger(self.root, "u1").read_bytes(), before)
+        self.claude_transcript("a-right", "optimax-run: " + run["run_id"])
+        self.ok(self.root, "u1", "s1", "abandon", run["run_id"], "--agent-id", "a-right")
+
+    def test_codex_abandon_accepts_a_labeled_task_name_with_the_reservation_token(self):
+        run_id = self.run["run_id"]
+        marker = self.run["task_name_marker"]
+        before = self.ledger(self.root, "u1").read_bytes()
+        for flags, message in ((["--task-name", marker + "/wrong"], "reservation token"),
+                               (["--task-name", "/root?/" + marker], "reservation token"),
+                               (["--agent-id", "a-helper"], "--agent-id is only valid for a Claude run")):
+            with self.subTest(flags=flags):
+                done = self.cli(self.root, "u1", "s1", "abandon", run_id, *flags)
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn(message, done.stderr)
+                self.assertEqual(self.ledger(self.root, "u1").read_bytes(), before)
+        label = "/root/" + marker + "_tests"
+        closed = self.ok(self.root, "u1", "s1", "abandon", run_id, "--task-name", label)
+        self.assertEqual(closed["execution_id"], "abandoned-" + run_id + ":" + label)
+
+    def test_assess_reserves_abandoned_sentinels_on_new_writes(self):
+        run_id = self.run["run_id"]
+        before = self.ledger(self.root, "u1").read_bytes()
+        for suffix in ("", ":" + self.run["task_name_marker"], ":", ":invalid target"):
+            with self.subTest(suffix=suffix):
+                request = dict(run_id=run_id, score=0, effective_model_id=self.run["model_id"],
+                               effective_effort=self.run["effort"], execution_id="abandoned-" + run_id + suffix,
+                               verified=False)
+                done = self.cli(self.root, "u1", "s1", "assess", request=request)
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn("execution_id is reserved for abandon", done.stderr)
+                self.assertEqual(self.ledger(self.root, "u1").read_bytes(), before)
+
     def test_abandon_appends_a_zero_score_unverified_assessment_with_the_runs_own_model_and_effort(self):
-        result = self.ok(self.root, "u1", "s1", "abandon", self.run["run_id"])
+        result = self.ok(self.root, "u1", "s1", "abandon", self.run["run_id"], "--no-helper-id")
         self.assertIs(result["abandoned"], True)
         self.assertEqual(result["run_id"], self.run["run_id"])
         self.assertIs(result["eligible"], False)
@@ -1063,6 +1161,10 @@ class AbandonTests(ControllerCase):
             effective_effort=self.run["effort"], execution_id="abandoned-" + self.run["run_id"], verified=False))
         self.assertIs(data["attribution"]["verified"], False)
         self.assertEqual(data["attribution"]["score"], 0)
+
+    def test_codex_abandon_defaults_to_the_canonical_task_selector(self):
+        result = self.ok(self.root, "u1", "s1", "abandon", self.run["run_id"])
+        self.assertEqual(result["execution_id"], "abandoned-" + self.run["run_id"] + ":" + self.run["task_name_marker"])
 
     def test_an_abandoned_run_is_no_longer_pending_and_never_enters_a_window(self):
         self.ok(self.root, "u1", "s1", "abandon", self.run["run_id"])

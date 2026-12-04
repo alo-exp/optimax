@@ -472,7 +472,8 @@ class OptimaxPackagingTests(unittest.TestCase):
             build = subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             with zipfile.ZipFile(output / 'optimax-plugin.zip') as z:
-                self.assertEqual(z.read('skills/optimax/scripts/receipt.py'), (RUNTIME / 'scripts/receipt.py').read_bytes())
+                for script in ('receipt.py', 'run_identity.py'):
+                    self.assertEqual(z.read('skills/optimax/scripts/' + script), (RUNTIME / 'scripts' / script).read_bytes())
 
     def test_release_archives_match_current_changelog_and_runtime_sources(self):
         release = re.search(r'^## (\d+\.\d+\.\d+)(?:\s|$)', (ROOT / 'CHANGELOG.md').read_text(encoding='utf-8'), re.MULTILINE)

@@ -61,13 +61,17 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
-ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
+try:
+    from .run_identity import AGENT_ID as ID_PATTERN, TASK_NAME as TASK_PATTERN, valid_agent_id
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from run_identity import AGENT_ID as ID_PATTERN, TASK_NAME as TASK_PATTERN, valid_agent_id
 # A session or parent-thread id: dispatch_guard._SESSION_ID (its receipt command prints the session as it is), plus "_".
 SESSION_PATTERN = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
-TASK_PATTERN = re.compile(r"^[A-Za-z0-9_./-]+$")
 SYNTHETIC_MODEL = "<synthetic>"
 HANDBACK_TOOLS = {"SubagentHandback"}
 EXIT_CODES = {
@@ -89,7 +93,7 @@ def _fail(error, message, **details):
 
 
 def _check_id(value, label):
-    if not isinstance(value, str) or not ID_PATTERN.fullmatch(value) or len(value) > 128:
+    if not valid_agent_id(value):
         _fail("invalid_argument", f"{label} must match {ID_PATTERN.pattern}")
     return value
 
@@ -160,7 +164,10 @@ def _claude_is_prompt(record):
     """A user record that starts a prompt segment (not a tool result or host note)."""
     if record.get("type") != "user" or record.get("isMeta") or record.get("isCompactSummary"):
         return False
-    content = (record.get("message") or {}).get("content")
+    message = record.get("message")
+    if not isinstance(message, dict):
+        return False
+    content = message.get("content")
     if isinstance(content, list):
         return any(not (isinstance(item, dict) and item.get("type") == "tool_result") for item in content)
     return True
@@ -253,17 +260,97 @@ def _claude_completion(path, records, truncated):
     return "no finished marker or final reply yet; the run may still be running"
 
 
+def _claude_projects(projects_dir):
+    if projects_dir is not None:
+        return Path(projects_dir)
+    base = os.environ.get("CLAUDE_CONFIG_DIR")
+    return (Path(base) if base else Path.home() / ".claude") / "projects"
+
+
+def _claude_subagents(project, session):
+    return project / session / "subagents"
+
+
+def _claude_initial_prompt(path, agent_id, limit=2 * 1024 * 1024):
+    """Read only complete records within the bounded start of an ordinary transcript."""
+    flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+             | getattr(os, "O_BINARY", 0))
+    if path.is_symlink():
+        return None
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            return None
+        while limit:
+            line = stream.readline(limit + 1)
+            if not line or len(line) > limit:
+                return None
+            limit -= len(line)
+            record = json.loads(line)
+            if not isinstance(record, dict) or record.get("agentId") not in (None, agent_id):
+                return None
+            if _claude_is_prompt(record):
+                content = record["message"].get("content")
+                if isinstance(content, str):
+                    return content
+                return "\n".join(item["text"] for item in _claude_content_items(record)
+                                 if item.get("type") == "text" and isinstance(item.get("text"), str))
+    return None
+
+
+def claude_agents_for_run(run_id, session_id, projects_dir=None, *, explicit_id=None):
+    """Find agent IDs by the exact dispatch marker in their initial prompt, not by recency."""
+    _check_session(session_id, "--session-id")
+    try:
+        from .dispatch_guard import _markers
+    except ImportError:
+        from dispatch_guard import _markers
+
+    root = _claude_projects(projects_dir)
+    if root.is_symlink() or not root.is_dir():
+        return []
+    remaining, matches = 4096, []
+    with os.scandir(root) as projects:
+        for project in projects:
+            remaining -= 1
+            if remaining < 0:
+                _fail("incomplete", "Claude transcript lookup limit reached")
+            if not stat.S_ISDIR(os.lstat(project.path).st_mode):
+                continue
+            directory = _claude_subagents(Path(project.path), session_id)
+            if directory.parent.is_symlink() or directory.is_symlink() or not directory.is_dir():
+                continue
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    remaining -= 1
+                    if remaining < 0:
+                        _fail("incomplete", "Claude transcript lookup limit reached")
+                    if not (entry.name.startswith("agent-") and entry.name.endswith(".jsonl")
+                            and stat.S_ISREG(os.lstat(entry.path).st_mode)):
+                        continue
+                    agent_id = entry.name[len("agent-"):-len(".jsonl")]
+                    if not valid_agent_id(agent_id):
+                        continue
+                    try:
+                        prompt = _claude_initial_prompt(Path(entry.path), agent_id)
+                    except (ValueError, RecursionError):
+                        continue  # malformed or partial transcript is not evidence for an ID
+                    markers = set(_markers({"prompt": prompt})) if prompt else set()
+                    if markers == {run_id}:
+                        matches.append(agent_id)
+                    elif agent_id == explicit_id and markers:
+                        _fail("conflict", "--agent-id conflicts with the Claude subagent transcript for this run")
+    return matches
+
+
 def find_claude(agent_id, session_id=None, projects_dir=None):
     _check_id(agent_id, "--agent-id")
     if session_id is not None:
         _check_session(session_id, "--session-id")
-    if projects_dir is None:
-        base = os.environ.get("CLAUDE_CONFIG_DIR")
-        projects_dir = Path(base) / "projects" if base else Path.home() / ".claude" / "projects"
-    root = Path(projects_dir)
+    root = _claude_projects(projects_dir)
     if not root.is_dir():
         _fail("not_found", f"projects directory does not exist: {root}")
-    pattern = f"*/{session_id or '*'}/subagents/agent-{agent_id}.jsonl"
+    pattern = str(_claude_subagents(Path("*"), session_id or "*") / f"agent-{agent_id}.jsonl")
     matches = sorted(p for p in root.glob(pattern) if p.is_file())
     if not matches:
         _fail("not_found", f"no subagent transcript matches {root / pattern}")

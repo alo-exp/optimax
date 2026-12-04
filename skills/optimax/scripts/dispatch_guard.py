@@ -61,10 +61,11 @@ near-miss marker deny for a session that already holds a prepared, unassessed Cl
 `optimax-run: <run_id>` line alone, above any code fence) without the prepare block.
 
 Follow-ups (Claude `SendMessage`; Codex `followup_task` and `send_message`, also host-prefixed): from the root only,
-a message to an already assessed (or abandoned) helper is denied, because new or fix work is a new prepared dispatch (a continued
-helper cannot be scored). Claude: `to` or `recipient` equals the `request.execution_id` of an assessment row (a row
-is parsed only when the target occurs in it). Codex: the last `/`-segment of `target` fully matches `ox_<12 hex>`
-(plus an optional `_label`) and that prefix names an assessed run of this session. The matcher names exactly
+a message to an already assessed or identified abandoned helper is denied: new or fix work is a new prepared dispatch
+(a continued helper cannot be scored). Claude: `to` or `recipient` must exactly match the assessment's execution ID
+or the agent ID in `abandoned-<run_id>:<agent_id>`, for a Claude launch in this session. An old or `--no-helper-id`
+Claude abandon row has no agent ID to block. Codex: the last `/`-segment of `target` fully matches `ox_<12 hex>`
+(plus an optional `_label`) and uniquely names a closed run of this session, even for an old abandon row. The matcher names exactly
 `followup_task` and `send_message`: a live check on Codex CLI 0.173.0 lists the root's collaboration tools as
 spawn_agent, followup_task, send_message, wait_agent, interrupt_agent and list_agents, with no `send_input`, and only
 `followup_task` resumes a finished child. Anything else (a running or
@@ -137,6 +138,12 @@ import sys
 import time
 sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
+try:
+    from .run_identity import TASK_TOKEN as _TASK_TOKEN, abandoned_target
+except ImportError:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from run_identity import TASK_TOKEN as _TASK_TOKEN, abandoned_target
+
 _VERSION = "0.7.6"
 _STDIN_LIMIT = 4 * 1024 * 1024
 _STDIN_DEADLINE = 2.0  # stdin wait + scan budget stay well under the 5 s hook timeout (a timeout is a fail-open too)
@@ -180,7 +187,6 @@ _READ_ONLY_TYPES = frozenset(("explore", "plan", "claude-code-guide", "web-fetch
 _CLAUDE_FAMILIES = ("haiku", "sonnet", "opus", "fable")
 _SHOWN_CHARS = 80
 _READ_ONLY_TEXT = "Explore, Plan, claude-code-guide, web-fetch"
-_TASK_TOKEN = re.compile(r"ox_([0-9a-f]{12})(?:_[A-Za-z0-9_-]{1,64})?")
 _TASK_UNSCORED = re.compile(r"ox_unscored_(review|research)(?:_[a-z0-9_]{1,48})?")
 _CODEX_TOOLS = frozenset(("spawn_agent", "collaborationspawn_agent"))
 _SELFTEST_NAME = "ox_guard_selftest"
@@ -660,7 +666,7 @@ class _Scan(object):
         self.launches = {}        # run id -> launch data (this session's, plus the wanted marker run ids)
         self.launched = {}        # run id -> the launch row's timestamp text (what the Codex receipt window starts from)
         self.assessed = set()     # every assessed run id (an abandoned run is closed by an assessment row too)
-        self.abandoned = set()    # the run ids among them that `abandon` closed (execution id `abandoned-<run_id>`)
+        self.abandoned = set()    # follow-up candidates identified by an exact abandon sentinel
         self.damaged = False      # a row the controller would refuse was seen
         self.bad_line = None      # line number of the first such row, when known
         self.mentioned = False    # a bad row mentions this session
@@ -678,7 +684,7 @@ class _Scan(object):
 def _scan(text, session, wanted, targets=(), prefixes=()):
     """One pass over a ledger. A bad row is skipped and flagged, never fatal; a bad header raises _Allow.
 
-    `targets` are follow-up target strings: an assessment row is parsed only when one occurs in it. `prefixes` are
+    `targets` are Claude follow-up target strings. `prefixes` are
     the 12-character run id prefixes of a Codex task name: a launch row of any session starting with one is kept, so a
     copied name of another session's run can be told from one that is in no ledger.
     """
@@ -750,16 +756,23 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
                 result.launches[row[ident]] = data
                 result.launched[row[ident]] = row[stamp_at]
         elif event == "assessment":
-            result.assessed.add(row[ident])
-            if "abandoned-" + row[ident] in raw:
-                result.abandoned.add(row[ident])
-            if targets and any(target in raw for target in targets):
+            run_id = row[ident]
+            result.assessed.add(run_id)
+            launch = result.launches.get(run_id)
+            if launch and ((targets and launch.get("platform") == "claude" and launch.get("session") == session)
+                           or (prefixes and run_id.startswith(prefixes))):
                 try:
                     execution = json.loads(raw)["request"]["execution_id"]
                 except (ValueError, KeyError, TypeError):
+                    result.flag(reader.line_num, True)
                     continue
-                if isinstance(execution, str) and execution in targets:
-                    result.executions.setdefault(execution, row[ident])
+                platform = launch.get("platform")
+                helper = abandoned_target(execution, run_id, platform)
+                if helper is not None:
+                    result.abandoned.add(run_id)
+                target = execution if helper is None else helper
+                if target in targets:
+                    result.executions.setdefault(target, run_id)
         elif event == "metadata" and result.bound is None:
             try:
                 bound = json.loads(raw).get("root")
@@ -1111,7 +1124,7 @@ def _decide_followup(payload, env, name):
     if host == "claude" and not targets:
         raise _Allow
     request = _request(payload, env)
-    root, on, _, _ = _survey(request, env, frozenset(), targets)
+    root, on, _, _ = _survey(request, env, targets=targets, prefixes=(prefix,) if prefix else ())
     for holder in on:
         if holder.scan.damaged:
             continue  # the controller commands would fail: never block on a damaged ledger

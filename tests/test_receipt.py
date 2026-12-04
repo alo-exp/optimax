@@ -1348,7 +1348,7 @@ class ReadOnlyTests(ReceiptTestCase):
     def test_script_is_stdlib_only_and_opens_nothing_for_writing(self):
         source = SCRIPT.read_text(encoding="utf-8")
         imports = set(re.findall(r"^(?:from|import) ([a-z_]+)", source, re.MULTILINE))
-        self.assertLessEqual(imports, {"argparse", "datetime", "json", "os", "pathlib", "re", "sys"})
+        self.assertLessEqual(imports, {"argparse", "datetime", "json", "os", "pathlib", "re", "stat", "sys"})
         for forbidden in ("write_text", "write_bytes", "mkdir", "unlink", "rename", "replace(", "remove(",
                           "rmtree", "'w'", '"w"', "'a'", '"a"', "subprocess"):
             self.assertNotIn(forbidden, source)

@@ -1884,11 +1884,41 @@ class FollowUpTests(GuardCase):
         self.assertNotIn("optimax-run:", reason)  # no marker escape: a follow-up is never unscored
         self.assertNotIn("unscored", reason)
 
+    def test_real_sendmessage_to_an_abandoned_agent_is_denied(self):
+        (self.root / ".git").mkdir()  # keep CLI root discovery inside this fixture
+        run = self.prepare(self.engine_)
+        closed = subprocess.run([sys.executable, "-I", "-B", str(PERFORMANCE), "--root", str(self.root),
+                                 "--session", SESSION, "abandon", run["run_id"], "--agent-id", AGENT_ID],
+                                capture_output=True, text=True, env=self.env, timeout=30)
+        self.assertEqual(closed.returncode, 0, closed.stderr)
+        self.assertIn("abandoned", self.denial(self.claude_followup()).splitlines()[1])
+        recipient_only = self.claude_followup()
+        del recipient_only["tool_input"]["to"]
+        self.assertIn("abandoned", self.denial(recipient_only).splitlines()[1])
+        self.assertAllowed(self.claude_followup(to="a" + "0" * 16))
+        self.assertAllowed(self.claude_followup(agent_id="lead-1", agent_type="general-purpose"))
+
     def test_recipient_alone_also_names_the_target(self):
         self.assessed_claude_run()
         data = self.claude_followup()
         del data["tool_input"]["to"]
         self.denial(data)
+
+    def test_abandoned_agent_id_is_scoped_to_the_launch_session_and_host(self):
+        other = self.enable("sess-other")
+        run = self.prepare(other, session="sess-other")
+        other.abandon(run["run_id"], agent_id=AGENT_ID)
+        self.assertAllowed(self.claude_followup())
+        codex = self.enable_codex()
+        run = self.prepare_codex(codex)
+        self.assess(run, codex, AGENT_ID)
+        self.assertAllowed(self.claude_followup())
+
+    def test_legacy_abandon_has_no_agent_target(self):
+        run = self.prepare(self.engine_)
+        self.engine_.abandon(run["run_id"], no_helper_id=True)
+        self.assertAllowed(self.claude_followup())
+        self.assertAllowed(self.claude_followup(to="abandoned-" + run["run_id"]))
 
     def test_pending_unknown_and_teammate_targets_are_allowed(self):
         run = self.prepare(self.engine_)  # prepared, never assessed: the helper is still running
@@ -1974,6 +2004,14 @@ class FollowUpTests(GuardCase):
         done = self.prepare_codex(self.engine_)
         self.assess(done, self.engine_, "thread-2")
         reason = self.denial(self.codex_followup(done["task_name_marker"], tool="followup_task"))
+        self.assertIn("and it is assessed.", reason)
+        self.assertNotIn("abandoned", reason)
+
+    def test_abandoned_substring_in_an_assessed_codex_receipt_is_not_a_sentinel(self):
+        self.engine_.set_enabled(SESSION, True, platform="codex")
+        run = self.prepare_codex(self.engine_)
+        self.assess(run, self.engine_, "abandoned-" + run["run_id"] + "-other")
+        reason = self.denial(self.codex_followup(run["task_name_marker"]))
         self.assertIn("and it is assessed.", reason)
         self.assertNotIn("abandoned", reason)
 
@@ -2187,8 +2225,7 @@ class StopHookTests(GuardCase):
         reason = self.block(self.stop())
         self.assertIn(current["run_id"], reason)
         self.assertNotIn(stale["run_id"], reason)
-        self.engine_.assess(current["run_id"], 0, current["model_id"], current["effort"], "abandoned-" + current["run_id"],
-                            False)  # what `abandon` records
+        self.engine_.abandon(current["run_id"], no_helper_id=True)
         self.assertAllowed(self.stop())
 
     def test_at_most_four_runs_are_listed(self):

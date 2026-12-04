@@ -60,8 +60,9 @@ header it says to run `doctor --repair` and then `off` again. A ledger recorded 
 system is read as a moved project (`relocate`), not as damage. A session another user's ledger already holds is
 not recorded under a second user without --allow-second-user.
 `abandon <run_id> [--reason TEXT]` closes a run that will never be assessed with an ordinary assessment row (score 0,
-verified false, the run's own model and effort, execution id `abandoned-<run_id>`), so replay excludes it as
-`unverified`. prepare/assess/import-history/relocate read their JSON from a file, from stdin (`-`) or from
+verified false, the run's own model and effort, execution id `abandoned-<run_id>:<target>`, or the old
+`abandoned-<run_id>` with `--no-helper-id`), so replay excludes it as `unverified`.
+prepare/assess/import-history/relocate read their JSON from a file, from stdin (`-`) or from
 `--json`; a file inside model-perf/ is refused. status/on report `pending_runs` (this session and generation, no
 assessment yet) and, for an on session, ready-to-fill `prepare_template`, `prepare_advisor_template` and
 `assess_template` commands in the stdin form. `--user` is optional (default `auto`): Optimax uses OPTIMAX_USER, the
@@ -132,7 +133,8 @@ try:
                          parse_timestamp, policy, policy_lineage, recommend)
     from .session_policy import advisor_context, execution_contract, orchestrator_recommendation
     from .instruction_audit import audit_instructions
-    from . import activation
+    from . import activation, receipt
+    from .run_identity import abandoned_target, valid_task_name
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from ladder import (_FLOORS, _LADDERS, _TRACK_FIELDS, _validate_fields, ADVICE_FLOORS, CONTEXTUAL_ADVISOR_POLICIES,
@@ -141,6 +143,8 @@ except ImportError:
     from session_policy import advisor_context, execution_contract, orchestrator_recommendation
     from instruction_audit import audit_instructions
     import activation
+    import receipt
+    from run_identity import abandoned_target, valid_task_name
 
 SCHEMA_VERSION = "2"
 _REPLACE_ATTEMPTS, _REPLACE_PAUSE = 8, 0.05  # about 1.4 s of waiting in all
@@ -1776,12 +1780,12 @@ class Engine:
     @staticmethod
     def _unverified_runs(session, state):
         """This session's runs that were assessed with verified false (output only). A run closed by `abandon`
-        is not one of them: it never had a helper to get a receipt from."""
+        is not one of them: it was deliberately closed without a receipt."""
         return [dict(run_id=run_id, role=run["role"], tier=run["tier"], score=data["request"]["score"])
                 for run_id, run in state["runs"].items()
                 if run["session"] == session and run_id in state["assessments"]
                 and (data := state["assessments"][run_id])["request"]["verified"] is False
-                and data["request"]["execution_id"] != "abandoned-" + run_id]
+                and abandoned_target(data["request"]["execution_id"], run_id, run["platform"]) is None]
 
     @staticmethod
     def _pending_runs(session, state, latest):
@@ -2781,9 +2785,11 @@ class Engine:
                                      % self._assessed_summary(run_id, previous))
                 self._confirm_mutation_namespace(root_fd)
                 return dict(previous["result"], **notes)
+            if re.match(r"abandoned-[0-9a-f]{32}(?::|\Z)", request["execution_id"].strip()):
+                raise ValueError("execution_id is reserved for abandon; pass the actual receipt ID to assess")
             result = self._append_assessment(rows, state, request)
             self._commit(rows, root_fd)
-            if request["verified"] is False and request["execution_id"] != "abandoned-" + run_id:
+            if request["verified"] is False:
                 notes["unverified_notice"] = _UNVERIFIED_NOTICE
             return dict(result, **notes)
 
@@ -2822,12 +2828,55 @@ class Engine:
         return ValueError("assess needs %s; %s come%s from the helper's receipt: %s" % (
             _names(needed), _names(receipt), "s" if len(receipt) == 1 else "", commands))
 
-    def abandon(self, run_id, reason=None, session=None):
+    @staticmethod
+    def _abandon_target(run, agent_id, task_name, no_helper_id):
+        if no_helper_id:
+            if agent_id is not None or task_name is not None:
+                raise ValueError("--no-helper-id is not allowed with --agent-id or --task-name")
+            return None
+        run_id = run["run_id"]
+        if run["platform"] == "codex":
+            if agent_id is not None:
+                raise ValueError("--agent-id is only valid for a Claude run")
+            if task_name is None:
+                return "ox_" + run_id[:12]
+            if not valid_task_name(task_name, run_id):
+                raise ValueError("--task-name must end with this run's reservation token ox_%s, optionally with a label"
+                                 % run_id[:12])
+            return task_name
+        if task_name is not None:
+            raise ValueError("--task-name is only valid for a Codex run")
+        if agent_id is not None:
+            try:
+                receipt._check_id(agent_id, "--agent-id")
+            except receipt.ReceiptError as error:
+                raise ValueError(str(error)) from None
+        hint = "; pass --agent-id from the Agent result or use --no-helper-id to close without a target"
+        try:
+            matches = receipt.claude_agents_for_run(run_id, run["session"], explicit_id=agent_id)
+        except (receipt.ReceiptError, OSError) as error:
+            if isinstance(error, receipt.ReceiptError) and error.error == "conflict":
+                raise ValueError(str(error)) from None
+            if agent_id is not None:
+                return agent_id  # the Agent result is sufficient when transcripts are unavailable
+            raise ValueError("could not scan Claude subagent transcripts for this run" + hint) from None
+        if agent_id is not None:
+            if matches and agent_id not in matches:
+                raise ValueError("--agent-id conflicts with the Claude subagent transcript for this run")
+            return agent_id
+        if not matches:
+            raise ValueError("no subagent transcript has this run's marker in its initial prompt" + hint)
+        if len(matches) != 1:
+            raise ValueError("more than one subagent transcript has this run's marker in its initial prompt" + hint)
+        return matches[0]
+
+    def abandon(self, run_id, reason=None, session=None, *, agent_id=None, task_name=None, no_helper_id=False):
         """Close a prepared run that will never be assessed (the helper never started, was skipped or died).
 
         Appends the ordinary assessment row: score 0, verified false, the run's own model and effort and the
-        execution id `abandoned-<run_id>`. Replay therefore excludes it as `unverified`: it never enters a
-        window, and every earlier controller reads it as an assessment. `reason` is echoed in the output only.
+        execution id `abandoned-<run_id>:<target>` (`abandoned-<run_id>` with `no_helper_id`). Replay therefore
+        excludes it as `unverified`: it never enters a window, and earlier controllers read it as an assessment.
+        `reason` is echoed in the output only.
         """
         _string(run_id, "run_id")
         if reason is not None:
@@ -2851,8 +2900,10 @@ class Engine:
             if run_id in state["assessments"]:
                 raise ValueError("run %s is already assessed; abandon only closes a run with no assessment"
                                  % run_id)
+            target = self._abandon_target(run, agent_id, task_name, no_helper_id)
+            execution_id = "abandoned-" + run_id + (":" + target if target is not None else "")
             request = dict(run_id=run_id, score=0, effective_model_id=run["model_id"],
-                           effective_effort=run["effort"], execution_id="abandoned-" + run_id, verified=False)
+                           effective_effort=run["effort"], execution_id=execution_id, verified=False)
             _validate_assessment_request(request)
             result = self._append_assessment(rows, state, request)
             self._commit(rows, root_fd)
@@ -3729,6 +3780,11 @@ def main(argv=None):
     parser.add_argument("--json", dest="inline_json", metavar="JSON",
                         help="the request of prepare/assess as inline JSON instead of a file path or `-` (stdin)")
     parser.add_argument("--reason", help="with abandon: why the run was abandoned (echoed, never stored)")
+    helper = parser.add_mutually_exclusive_group()
+    helper.add_argument("--agent-id", help="with abandon: the Claude Agent result's ID")
+    helper.add_argument("--task-name", help="with abandon: the Codex task name (defaults to the reservation token)")
+    helper.add_argument("--no-helper-id", action="store_true",
+                        help="with abandon: close without recording a helper ID; cannot block follow-ups by ID")
     parser.add_argument("command", choices=("status", "on", "off", "prepare", "assess", "abandon", "import-history",
                                             "adopt-policy", "relocate", "sync", "reconcile", "doctor"))
     parser.add_argument("request", nargs="?",
@@ -3756,6 +3812,12 @@ def main(argv=None):
             raise ValueError("--repair is only valid for doctor")
         if arguments.reason is not None and command != "abandon":
             raise ValueError("--reason is only valid for abandon")
+        if command != "abandon":
+            for flag, present in (("--agent-id", arguments.agent_id is not None),
+                                  ("--task-name", arguments.task_name is not None),
+                                  ("--no-helper-id", arguments.no_helper_id)):
+                if present:
+                    raise ValueError(flag + " is only valid for abandon")
         if arguments.inline_json is not None and command not in _REQUEST_COMMANDS:
             raise ValueError("this command does not accept --json")
         if arguments.sync:
@@ -3797,7 +3859,9 @@ def main(argv=None):
         elif command == "abandon":
             if arguments.request is None:
                 raise ValueError("abandon requires a run_id: abandon <run_id> [--reason TEXT]")
-            result = engine.abandon(arguments.request, reason=arguments.reason, session=arguments.session)
+            result = engine.abandon(arguments.request, reason=arguments.reason, session=arguments.session,
+                                    agent_id=arguments.agent_id, task_name=arguments.task_name,
+                                    no_helper_id=arguments.no_helper_id)
         else:
             request = _request_object(arguments)
             if command == "relocate":

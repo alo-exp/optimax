@@ -150,7 +150,8 @@ class CrossVersionTests(CrossVersionBase):
         kept = self.ok(NEW, sub, "alice", "s3", "prepare", "--json", json.dumps(self.prepare_request()))
         listed = self.ok(NEW, sub, "alice", "s3", "status")["pending_runs"]
         self.assertEqual([item["run_id"] for item in listed], [gone["run_id"], kept["run_id"]])
-        abandoned = self.ok(NEW, sub, "alice", "s3", "abandon", gone["run_id"], "--reason", "helper never started")
+        abandoned = self.ok(NEW, sub, "alice", "s3", "abandon", gone["run_id"],
+                            "--no-helper-id", "--reason", "helper never started")
         self.assertIs(abandoned["abandoned"], True)
         self.assertIn("unverified", abandoned["exclusions"])
         self.abandoned = gone
@@ -219,6 +220,63 @@ class CrossVersionTests(CrossVersionBase):
         self.assertEqual(again.returncode, 1)
         self.assertIn("already assessed", again.stderr)
         self.assertEqual(self.ok(NEW, root, "fred", "s1", "status")["pending_runs"], [])
+
+    def test_new_form_abandon_replays_under_074_and_075(self):
+        # Read the local release tag without switching the worktree, and use the frozen 0.7.5 fixture.
+        release = self.base / "v074"
+        release.mkdir()
+        for name in OLD_SHA256:
+            content = subprocess.run(["git", "-C", str(HERE), "show", "v0.7.4:skills/optimax/scripts/" + name],
+                                     check=True, capture_output=True).stdout
+            (release / name).write_bytes(content)
+        root, user, session = self.repo, "alice", "s1"
+        self.ok(NEW, root, user, session, "on")
+        scored = self.ok(NEW, root, user, session, "prepare", request=self.prepare_request())
+        self.ok(NEW, root, user, session, "assess", request=self.assess_request(scored, execution="scored"))
+        run = self.ok(NEW, root, user, session, "prepare", request=self.prepare_request())
+        run_id = run["run_id"]
+        ledger = root / "model-perf" / "alice-model-perf.csv"
+        common = ledger.read_bytes()
+        closed = self.ok(NEW, root, user, session, "abandon", run_id)
+        sentinel = "abandoned-" + run_id + ":" + run["task_name_marker"]
+        self.assertEqual(closed["execution_id"], sentinel)
+        self.assertEqual(closed["exclusions"], ["unverified"])
+        status = self.ok(NEW, root, user, session, "status")
+        self.assertEqual(status["pending_runs"], [])
+        self.assertEqual(status["tracks"][0]["window_run_ids"], [scored["run_id"]])
+        before = ledger.read_bytes()
+        same = dict(self.assess_request(run, execution=sentinel), score=0, verified=False)
+        # Exercise the frozen reconcile writer on a diverged suffix, without a remote or branch changes.
+        reconcile = """
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from performance import Engine
+engine = Engine(sys.argv[2], sys.argv[3])
+with engine._locked() as access:
+    print(json.dumps(engine._reconcile_locked(access, engine._load(access),
+                                             engine._parse_ledger_bytes(sys.stdin.buffer.read())[0], sys.argv[4])))
+"""
+        for script in (release / "performance.py", OLD):
+            with self.subTest(release=script.parent.name):
+                old = self.ok(script, root, user, session, "status")
+                self.assertEqual(self.plain(old), self.plain(status))
+                retry = self.ok(script, root, user, session, "assess", request=same)
+                self.assertEqual((retry["eligible"], retry["exclusions"]), (False, ["unverified"]))
+                for changed in (dict(same, score=1), dict(same, execution_id="different")):
+                    other = self.run_cli(script, root, user, session, "assess", request=changed)
+                    self.assertEqual(other.returncode, 1)
+                    self.assertIn("already assessed", other.stderr)
+                self.assertEqual(ledger.read_bytes(), before)
+                ledger.write_bytes(common)
+                self.ok(script, root, user, "base-side", "on")
+                base = ledger.read_bytes()
+                ledger.write_bytes(before)
+                merged = subprocess.run([sys.executable, "-I", "-B", "-c", reconcile, str(script.parent),
+                                         str(root), user, session], input=base, capture_output=True, env=self.env)
+                self.assertEqual(merged.returncode, 0, merged.stderr.decode())
+                self.assertTrue(json.loads(merged.stdout)["changed"])
+                self.assertEqual(json.loads(self.records(ledger)[-1][-1])["request"], same)
+                ledger.write_bytes(before)
 
     def test_a_gateway_attested_assessment_replays_identically_under_075(self):
         # Uses only existing stored keys: verified false, effective_* and a pi-<id> execution id.

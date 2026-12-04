@@ -490,7 +490,8 @@ class ReferenceDocTests(DocTestCase):
         result = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "skills/optimax/scripts/performance.py"),
                                  "--help"], capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
-        documented = ("abandon", "doctor", "--exact-root", "--allow-second-user", "--repair", "--json", "--reason")
+        documented = ("abandon", "doctor", "--exact-root", "--allow-second-user", "--repair", "--json", "--reason",
+                      "--agent-id", "--task-name", "--no-helper-id")
         self.assertDocHasAll(result.stdout, documented, "performance.py --help")
         text = normal(read("skills/optimax/references/calculator.md"))
         self.assertDocHasAll(text, documented, "calculator.md")
@@ -545,9 +546,9 @@ class MirroredMessageDocTests(DocTestCase):
 
 
 TESTING_PAGE = "site/content/docs/testing-and-verification.md"
-# One row per test file (the tests that passed in that file's run), and one dated total that the rows sum to.
+# One row per test file and a collection total that the rows sum to.
 TESTING_ROW = re.compile(r"^\| `(test_\w+\.py)` \| (\d+) \|", re.MULTILINE)
-TESTING_TOTAL = re.compile(r"On (\d{1,2} [A-Z][a-z]+ \d{4}),[^\n]*? ran ([\d,]+) tests with none failing")
+TESTING_TOTAL = re.compile(r"The current suite collects ([\d,]+) tests")
 
 
 def collected_counts():
@@ -582,12 +583,12 @@ class TestingPageCountDocTests(DocTestCase):
             "symlinks", "case-sensitive", "case-insensitive", "fifo", "too slow to time", "not counted",
         ), TESTING_PAGE)
 
-    def test_the_rows_sum_to_the_dated_total(self):
+    def test_the_rows_sum_to_the_collection_total(self):
         text = read(TESTING_PAGE)
         total = TESTING_TOTAL.search(text)
-        self.assertTrue(total, "the page must state 'On <date>, ... ran N tests with none failing'")
+        self.assertTrue(total, "the page must state 'The current suite collects N tests'")
         rows = sum(int(count) for _, count in TESTING_ROW.findall(text))
-        self.assertEqual(rows, int(total.group(2).replace(",", "")))
+        self.assertEqual(rows, int(total.group(1).replace(",", "")))
 
     def test_each_row_is_the_count_unittest_collects_for_its_file(self):
         # P5-C2R1-01: the page cannot drift from the suite; the counts come from unittest.TestLoader, skips included.
@@ -597,11 +598,11 @@ class TestingPageCountDocTests(DocTestCase):
         differing = {name: (rows.get(name), counts[name]) for name in counts if rows.get(name) != counts[name]}
         self.assertEqual(differing, {}, "rows that differ from unittest.TestLoader (page, collected)")
 
-    def test_the_dated_total_is_the_count_unittest_collects_for_the_suite(self):
+    def test_the_documented_total_is_the_count_unittest_collects_for_the_suite(self):
         counts, _ = collected_counts()
         total = TESTING_TOTAL.search(read(TESTING_PAGE))
-        self.assertTrue(total, "the page must state the dated total")
-        self.assertEqual(int(total.group(2).replace(",", "")), sum(counts.values()))
+        self.assertTrue(total, "the page must state the collection total")
+        self.assertEqual(int(total.group(1).replace(",", "")), sum(counts.values()))
 
 
 class UserIdDocTests(DocTestCase):
