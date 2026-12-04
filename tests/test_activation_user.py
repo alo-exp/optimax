@@ -278,6 +278,14 @@ class PrecedenceUserTests(UserSandbox):
         del self.env["OPTIMAX_USER"]
         self.assertEqual(self.who(session_user="a b")["source"], "pin")
 
+    def test_a_reserved_auto_session_user_is_ignored_like_no_session_ledger(self):
+        # HYP (S4): `auto` is never a user id, not even as the name of the ledger that holds the session.
+        del self.env["OPTIMAX_USER"]
+        for value in ("auto", "AUTO", "Auto"):
+            with self.subTest(value=value):
+                found = self.who(session_user=value)
+                self.assertEqual((found["user_id"], found["source"]), ("pinned", "pin"))
+
     def test_resolving_never_writes(self):
         del self.env["OPTIMAX_USER"]
         before = (base.snapshot(self.root), base.snapshot(self.home))
@@ -795,6 +803,120 @@ class StandingDefaultUserTests(HookSandbox):
         self.project_file().unlink()
         self.put(self.user_file(), record("on", "user", user="carol"))
         self.activate_and_check(dict(self.env), pin="bob")
+
+
+class SessionHolderUserTests(HookSandbox):
+    """P3-C3R1-01: a ledger that already holds the session is the id the controller uses, so the printed status and on
+    commands take no --user and the holder wins over the standing default. Without a holder, a standing default under
+    another id still names its own id (P3-C2R1-01)."""
+
+    def setUp(self):
+        super().setUp()
+        self.put(self.user_file(), record("on", "user", user="bob"))
+
+    def controller(self, *arguments):
+        """Run performance.py for this project as a printed command does (the real controller writes the ledger)."""
+        words = ["python3", "-I", "-B", str(base.SCRIPTS / "performance.py"), "--root", str(self.root)]
+        return self.run_command(" ".join(shlex.quote(word) for word in words + list(arguments)))
+
+    def hold(self, user, *flags):
+        return self.controller("--session", "sess-123", "--user", user, *flags, "on", "--platform", "claude")
+
+    def printed(self, text):
+        """The one status and the one on command printed in the hook text."""
+        commands = self.commands(text)
+        status = [command for command in commands if command.endswith(" status")]
+        on = [command for command in commands if re.search(r" on --(platform|user) ", command)]
+        self.assertEqual((len(status), len(on)), (1, 1), text)
+        return status[0], on[0]
+
+    def test_the_printed_status_reports_on_for_a_session_held_under_the_pin(self):
+        activation.write_pin(self.root, "carol", now=NOW)
+        self.hold("carol")
+        text = self.text("resume")
+        status, on = self.printed(text)
+        self.assertNotIn("--user", status)
+        self.assertNotIn("--user", on)
+        self.assertNotIn("--source", on)  # the default belongs to bob: an auto:user `on` would be refused for carol
+        self.assertIn("Optimax user id: carol (from the ledger that already holds this session)", text)
+        self.assertIn("This session is already recorded under carol", text)
+        done = self.run_command(status)
+        self.assertEqual((done["session_state"], done["user_id"]), ("on", "carol"))
+
+    def test_the_printed_status_then_on_never_hit_a_second_user_refusal(self):
+        activation.write_pin(self.root, "carol", now=NOW)
+        self.hold("carol")
+        for source in ("startup", "resume", "compact"):
+            with self.subTest(source=source):
+                status, on = self.printed(self.text(source))
+                self.assertEqual(self.run_command(status)["session_state"], "on")
+                # a refusal here ("recorded under user carol") fails the run; on an already-on session it is a no-op
+                done = self.run_command(on)
+                self.assertEqual((done["session_state"], done["user_id"]), ("on", "carol"))
+
+    def test_without_a_holder_the_printed_commands_name_the_default_user(self):
+        activation.write_pin(self.root, "carol", now=NOW)
+        for source in ("startup", "resume", "compact"):
+            with self.subTest(source=source):
+                text = self.text(source)
+                status, on = self.printed(text)
+                self.assertIn("--user bob --session sess-123 status", status)
+                self.assertIn("on --user bob --source auto:user --platform claude", on)
+                self.assertIn("no ledger holds this session yet", text)
+                self.assertNotIn("already recorded under", text)
+        status, on = self.printed(self.text("resume"))
+        self.assertEqual(self.run_command(status)["session_state"], "unset")
+        done = self.run_command(on)
+        self.assertEqual((done["session_state"], done["user_id"]), ("on", "bob"))
+
+    def test_two_ledgers_holding_the_session_are_no_single_holder_so_the_default_is_named(self):
+        # The controller takes a holder only when exactly one ledger records the session, and so does the hook.
+        activation.write_pin(self.root, "carol", now=NOW)
+        self.hold("carol")
+        self.hold("dana", "--allow-second-user")
+        text = self.text("resume")
+        status, _on = self.printed(text)
+        self.assertIn("--user bob --session sess-123 status", status)
+        self.assertNotIn("already recorded under", text)
+
+    def test_a_ledger_named_auto_is_never_the_session_holder(self):
+        # `auto` is not a user id, so a ledger file named auto-model-perf.csv that holds the session counts for nothing.
+        activation.write_pin(self.root, "carol", now=NOW)
+        self.put(self.root / "model-perf" / "auto-model-perf.csv", 'x,"session":"sess-123"\n')
+        text = self.text("resume")
+        status, _on = self.printed(text)
+        self.assertIn("--user bob --session sess-123 status", status)
+        self.assertNotIn("user id: auto", text)
+        self.assertNotIn("already recorded under", text)
+
+    def test_the_hook_scan_finds_the_same_ledgers_as_the_controller(self):
+        # Parity with performance._ledger_holders, file by file: plain and CSV-quoted keys, a longer session id, a
+        # reserved name, a directory, a non-ledger and a symbolic link (where the system has them).
+        import performance
+        directory = self.root / "model-perf"
+        self.put(directory / "carol-model-perf.csv", 'h\nrow,"{""session"":""sess-123""}"\n')
+        self.put(directory / "dana-model-perf.csv", 'h\nrow,{"session":"sess-123"}\n')
+        self.put(directory / "bob-model-perf.csv", 'h\nrow,{"session":"sess-1234"}\n')
+        self.put(directory / "auto-model-perf.csv", 'h\n"session":"sess-123"\n')
+        self.put(directory / "notes.txt", '"session":"sess-123"')
+        (directory / "erin-model-perf.csv").mkdir()
+        try:
+            os.symlink(directory / "carol-model-perf.csv", directory / "frank-model-perf.csv")
+        except (OSError, NotImplementedError):
+            pass  # no symbolic links here: the other files still decide
+        expected = performance._ledger_holders(directory, "sess-123")
+        self.assertEqual(expected, ["auto", "carol", "dana"])
+        self.assertEqual(activation.session_holders(self.root, "sess-123"), expected)
+
+    def test_a_session_key_split_across_reads_is_still_found(self):
+        needle = '"session":"sess-123"'
+        path = self.root / "model-perf" / "split-model-perf.csv"
+        for lead in range(10):
+            with self.subTest(lead=lead):
+                self.put(path, "a" * lead + needle + "c")
+                self.assertTrue(activation._file_holds(str(path), (needle.encode("utf-8"),), chunk=3))
+                self.put(path, "a" * lead + needle[:-1] + "c")
+                self.assertFalse(activation._file_holds(str(path), (needle.encode("utf-8"),), chunk=3))
 
 
 class NoDefaultNoOnCommandTests(HookSandbox):

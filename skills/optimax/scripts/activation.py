@@ -3,10 +3,11 @@
 A preference file holds only consent metadata (who set a default, on or off, at which
 scope, under which activation policy version). It never holds scores, transitions or
 session state and is not a learning store. Defaults are written only by
-`performance.py on|off --scope project|user`; the `hook` command never writes anything,
-never reads a ledger (it checks that the `model-perf/` directory exists and, only when it has a detected id to
-match, lists the file names there) and never enables a session: it only emits fixed-template context that tells the
-model to run the normal explicit `on` flow. Standard library only; this module imports one sibling, `identity`
+`performance.py on|off --scope project|user`; the `hook` command never writes anything and never enables a session:
+it only emits fixed-template context that tells the model to run the normal explicit `on` flow. It reads a ledger
+only to find the one that already holds the session (a bounded search of the file contents, the controller's own test,
+and only when a command with a user id is printed), lists the file names only to match a detected id, and never
+keeps what it reads. Standard library only; this module imports one sibling, `identity`
 (the GitHub, GitLab and git configuration reader), lazily inside `resolve_user`.
 
 User id (0.7.6): `resolve_user` answers "which user id?" for the controller, the hook and the guard in one order: the
@@ -774,6 +775,8 @@ _PIN_KEYS = frozenset(("schema", "user_id", "root", "set_at"))  # plus "root_id"
 _LEDGER_SUFFIX = "-model-perf.csv"
 _LEDGER_LISTING_LIMIT = 4096
 _OTHERS_SHOWN = 5
+_HOLDER_FILES = 256  # the controller's bounds (performance._HOLDER_FILES, _HOLDER_BUDGET); the two must agree
+_HOLDER_BUDGET = 2.5  # seconds
 
 
 def _identity():
@@ -893,6 +896,55 @@ def _ledger_ids(root):
     return sorted(item for item in found if _safe_id(item))[:_LEDGER_LISTING_LIMIT]
 
 
+def _file_holds(path, needles, chunk=1 << 20):
+    """True when one of `needles` (bytes) occurs in the regular file at `path`; a symbolic link is never followed."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    if not getattr(os, "O_NOFOLLOW", 0) and os.path.islink(path):
+        raise ValueError("symbolic link")
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            return False
+        keep, tail = max(len(item) for item in needles) - 1, b""
+        while True:
+            block = stream.read(chunk)
+            if not block:
+                return False
+            window = tail + block
+            if any(item in window for item in needles):
+                return True
+            tail = window[-keep:] if keep else b""
+
+
+def session_holders(root, session):
+    """Ids whose `*-model-perf.csv` in `root`/model-perf already records `session`, sorted by file name.
+
+    The controller's holder test (performance._ledger_holders), with the same bounds, so the hook names the id the
+    controller's status and on commands resolve to: a read-only search of the ledger files for the session's JSON key
+    and value (plain, or CSV-quoted), at most _HOLDER_FILES files within _HOLDER_BUDGET seconds. A symbolic link,
+    an unreadable or damaged file is skipped. Never raises.
+    """
+    if not (isinstance(session, str) and _SESSION_ID.fullmatch(session)):
+        return []
+    try:
+        needle = ('"session":' + json.dumps(session)).encode("utf-8")
+        needles = (needle, needle.replace(b'"', b'""'))
+        directory = os.path.join(str(root), "model-perf")
+        names = sorted(name for name in os.listdir(directory)
+                       if name.endswith(_LEDGER_SUFFIX) and len(name) > len(_LEDGER_SUFFIX))
+    except Exception:
+        return []
+    deadline, holders = time.monotonic() + _HOLDER_BUDGET, []
+    for name in names[:_HOLDER_FILES]:
+        if time.monotonic() > deadline:
+            break
+        try:
+            if _file_holds(os.path.join(directory, name), needles):
+                holders.append(name[:-len(_LEDGER_SUFFIX)])
+        except Exception:
+            continue
+    return holders
+
+
 def _sync_expected(root, env, home):
     try:
         state = resolve(root, env=env, home=home)
@@ -909,7 +961,8 @@ def _others_note(others):
 def resolve_user(root, env=None, home=None, explicit=None, session_user=None, allow_git=True, git_timeout=1.0):
     """Who is the user for `root`? Never raises, never writes, never uses the network or the OS user name.
 
-    `auto`, in any letter case, as the flag or as OPTIMAX_USER means "resolve": it is never a user id.
+    `auto`, in any letter case, as the flag, as OPTIMAX_USER or as the ledger holding the session means "resolve": it is
+    never a user id.
 
     Order (`source`): the `--user` flag (`flag`), OPTIMAX_USER (`env`), the ledger already holding this session
     (`session_user`, `session_ledger`), the project pin (`pin`), a valid project record then user record
@@ -944,7 +997,7 @@ def resolve_user(root, env=None, home=None, explicit=None, session_user=None, al
             return result(raw, "env")
         reasons.append("unsafe_user_id")  # set but unusable: never fall through to a guess
         return result(None, "env")
-    if _safe_id(session_user):
+    if _safe_id(session_user) and not _is_auto(session_user):
         return result(session_user, "session_ledger")
     pinned = read_pin(root)
     if pinned:
@@ -1199,7 +1252,7 @@ def _hook_project(data, env, home):
     for root in roots:
         state = resolve(root, env=env, home=home)  # no team_check, the only git use here; _hook_user may run one bounded `git config` later
         # In this function only: model-perf/ is checked for existence, never listed, scanned or read here (_hook_user
-        # lists it later, and only when a command with a user id is printed).
+        # lists and searches it later, and only when a command with a user id is printed).
         ledger = os.path.isdir(os.path.join(str(root), "model-perf"))
         found = (root, state, ledger)
         if state["default"] in ("on", "off") or ledger:
@@ -1217,10 +1270,16 @@ _SOURCE_WORDS = {"gh": "the GitHub CLI login", "git_github_user": "git config gi
 _HOOK_GIT_TIMEOUT = 0.5  # seconds the hook allows `git config` (a slow git then reads as no id)
 
 
-def _hook_user(root, env, home):
-    """resolve_user for the hook; never raises. A failure reads as no id (the ask text)."""
+def _hook_user(root, env, home, session=None):
+    """resolve_user for the hook; never raises. A failure reads as no id (the ask text).
+
+    The ledger that already holds `session` counts as the controller counts it: only a single holder is the session's
+    id (the controller passes no holder when several ledgers record the session).
+    """
     try:
-        return resolve_user(root, env=env, home=home, git_timeout=_HOOK_GIT_TIMEOUT)
+        holders = session_holders(root, session)
+        return resolve_user(root, env=env, home=home, session_user=holders[0] if len(holders) == 1 else None,
+                            git_timeout=_HOOK_GIT_TIMEOUT)
     except Exception:
         return dict(user_id=None, source="none", note=None, ask="none", others=[], reasons=[], candidate=None)
 
@@ -1230,17 +1289,21 @@ def _default_origin(state):
     return state["source"] + (", set " + state["set_at"][:10] if state["set_at"] else "")
 
 
-def _activation_flow(source, command, note=""):
+def _activation_flow(source, command, note="", holder=None):
     """Explicit activation steps for a standing default, shared by the startup and resume or compact texts.
 
-    `command` is the ready `on` command line, or None when the id question in the same text already holds it.
+    `command` is the ready `on` command line, or None when the id question in the same text already holds it. With
+    `holder` (the id whose ledger already records the session) the activation is explicit, not from the default.
     """
     run = "run `{}` (--platform is your actual host)".format(command) if command else \
         "run the `on` command given above (--platform is your actual host)"
+    phrase = ("tell the user this activation is explicit, not from the standing default, because the session is "
+              "already recorded under {}".format(holder)) if holder else \
+        "tell the user this activation comes from the {} default".format(source)
     return ("If session_state is unset, run the explicit activation flow: do the fresh instruction audit and "
-            "Orchestrator recommendation, tell the user this activation comes from the {0} default, then {1}. "
+            "Orchestrator recommendation, {0}, then {1}. "
             "Optional flags: --complexity (optional: low|medium|high|super_high); --instruction-context (optional, a "
-            "JSON object of host facts, normally omitted). ").format(source, run) + note
+            "JSON object of host facts, normally omitted). ").format(phrase, run) + note
 
 
 _HOST_DIRS = {".claude": "claude", ".codex": "codex"}
@@ -1356,11 +1419,16 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=Fals
     if default_on or (ledger and not startup):
         memo = {} if memo is None else memo
         if "user" not in memo:
-            memo["user"] = _hook_user(root, env, home)
+            memo["user"] = _hook_user(root, env, home, data.get("session_id"))
         resolved = memo["user"]
     user = resolved["user_id"] if resolved else None
     # The id the standing default itself belongs to: `on --source` is refused for any other id.
     default_user = state["user_id"] if default_on else None
+    # A ledger already holding this session is the id the controller uses (performance.py _resolve_user). When it
+    # belongs to another id than the default, the printed status and on commands take no --user, and the on command
+    # takes no --source either: an auto:* `on` is refused for an id other than the default's.
+    held = resolved is not None and resolved["source"] == "session_ledger"
+    held_elsewhere = held and bool(default_user) and user != default_user
     known = default_user or user
     on_user = default_user or user
 
@@ -1376,23 +1444,37 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=Fals
         return "python3 -I -B {} --root {} {} on --user {}{} --platform {}".format(
             scripts, root_word, session_flag, user_argument, source_flag, host)
 
+    def ready_held():
+        """The on command for a session that another ledger holds (held_elsewhere): the controller takes the holder."""
+        return "python3 -I -B {} --root {} {} on --platform {}".format(scripts, root_word, session_flag, host)
+
     # The status command has no --user once an id is known: the controller then looks for the ledger that already
-    # holds this session before it falls back to the project's saved id. When the standing default belongs to another
-    # id than the project's, that fallback is the wrong ledger, so the default's id is named in status as well.
-    default_differs = bool(default_user) and user != default_user
-    status_user = "" if known and not hook_env_id and not default_differs else "--user %s " % (known or "<user>")
+    # holds this session before it falls back to the project's saved id. When no ledger holds the session and the
+    # standing default belongs to another id than the project's, that fallback is the wrong ledger, so the default's id
+    # is named in status as well.
+    default_differs = bool(default_user) and user != default_user and not held
+    if held_elsewhere:
+        status_user = ""
+    else:
+        status_user = "" if known and not hook_env_id and not default_differs else "--user %s " % (known or "<user>")
     status = "python3 -I -B {} --root {} {}{} status".format(scripts, root_word, status_user, session_flag)
 
     def lead_for(with_on):
         """(text before the commands, whether it already holds the `on` command line)."""
+        if held_elsewhere:
+            text = ("Optimax user id: {0} (from {1}). This session is already recorded under {0}, so the status and "
+                    "`on` commands take no --user; do not ask the user for an id. The standing default belongs to {2}, "
+                    "and it is not used to activate this session. ").format(user, _SOURCE_WORDS["session_ledger"],
+                                                                            default_user)
+            return text, False
         if default_differs:
             words = _SOURCE_WORDS["project_record" if state["source"] == _SOURCES["project"] else
                                   "user_record" if state["source"] == _SOURCES["user"] else "env"]
             text = ("Optimax user id: {} (from {}). Use it as --user in the status and `on` commands; do not ask the "
                     "user for an id. ").format(default_user, words)
             if user and user != default_user:
-                text += ("This project's saved id is {0}, but the standing default belongs to {1}, so the status and "
-                         "`on` commands name {1}. ").format(user, default_user)
+                text += ("This project's saved id is {0}, but the standing default belongs to {1}, and no ledger holds "
+                         "this session yet, so the status and `on` commands name {1}. ").format(user, default_user)
             return text, False
         if user:
             text = "Optimax user id: {} (from {}). {} ".format(
@@ -1416,6 +1498,8 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=Fals
 
     def flow():
         _text, has_on = lead_for(True)
+        if held_elsewhere:
+            return _activation_flow(None, None if has_on else ready_held(), holder=user)
         source = "OPTIMAX_DEFAULT environment" if codex_env_default else state["source"]
         return _activation_flow(source, None if has_on else ready(on_user or "<your-id>"),
                                 _CODEX_ENV_DEFAULT_NOTE if codex_env_default else "")
