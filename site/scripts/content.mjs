@@ -18,18 +18,18 @@ const EDIT_ROOT = `${REPO_BLOB}site/content/`;
 // site/content. These files carry no frontmatter and are not written to the content contract, so
 // everything the page needs is set here. `file` is relative to the repository root; `slug` is the
 // page's place in its section, and the name other pages link to it by (`<slug>.md`).
-const PLAN_NOTICE = 'Plan for the version after 0.7.0. Not yet shipped; details may change.';
+const PLAN_NOTICE = 'Plan for the next version (0.8 to 1.0). Not yet shipped; details may change.';
 export const EXTERNAL_DOCS = [
   {
     file: 'docs/next/product-vision.md', section: 'docs', slug: 'vision', title: 'Product vision', group: 'Plans', order: 50,
-    summary: 'The product vision for the version after 0.7.0: a plan for learned routing that cannot be skipped quietly, parallel planning and measured savings, not a description of shipped behaviour.',
-    keywords: ['vision', 'roadmap', 'plan', 'next version', 'enforcement', 'routing', 'plan card', 'Agent Plugins', 'principles', 'decisions'],
+    summary: 'The product vision for the next version (0.8 to 1.0): a plan for a minimal kernel for process, context and memory, with learned routing that cannot be skipped quietly, not a description of shipped behaviour.',
+    keywords: ['vision', 'roadmap', 'plan', 'next version', 'enforcement', 'routing', 'plan card', 'kernel', 'principles', 'decisions'],
     notice: PLAN_NOTICE,
   },
   {
     file: 'docs/next/architecture-and-design.md', section: 'docs', slug: 'architecture-and-design', title: 'Architecture and design (next version)', group: 'Plans', order: 51,
-    summary: 'The architecture and design for the version after 0.7.0: a plan for the components, data model, host integration and decisions behind it, not a description of shipped behaviour.',
-    keywords: ['architecture', 'design', 'decisions', 'plan', 'next version', 'enforcement', 'routing', 'plan card', 'Agent Plugins', 'ledger', 'hooks', 'data model'],
+    summary: 'The architecture and design for the next version (0.8 to 1.0): a plan for the components, data model, host integration and decisions behind it, not a description of shipped behaviour.',
+    keywords: ['architecture', 'design', 'decisions', 'plan', 'next version', 'enforcement', 'routing', 'plan card', 'kernel', 'ledger', 'hooks', 'data model'],
     notice: PLAN_NOTICE,
   },
 ];
