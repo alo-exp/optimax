@@ -78,6 +78,24 @@ lead to wait for it, then get its receipt and assess). It never blocks
 when `stop_hook_active` is set, for a nested sender, or while `background_tasks` lists a subagent that is still
 running; a damaged ledger allows. Every ledger problem allows.
 
+Review stack line (0.7.6): a Claude brief with the escape `optimax-run: unscored (review)` must also carry exactly one line
+`optimax-stack: graphify=<absolute path to graph.json>; leanctx=exact; agentmemory=off` (same line rules as the marker).
+The context-stack manifest ($OPTIMAX_STACK_HOME or ~/.optimax/stack, read as activation.py reads it) decides what is
+required: a listed Graphify needs a path to an existing regular file named graph.json that is not a link, a listed
+LeanCTX needs `exact`, and `agentmemory=off` is required whenever the line is present. A missing or unusable manifest
+requires nothing but `agentmemory=off` when a line is given, and `unavailable` is allowed. A bad line is denied with the
+line to add and `graphify update <copy> --no-cluster`; the guard builds and writes nothing. Codex hides the brief, so
+nothing is checked at a Codex spawn. The guard checks the brief, not each tool call.
+
+Review sessions: a `UserPromptSubmit` event (block shape `{"decision":"block","reason":...}`) whose prompt carries the
+review marker (the line `optimax-run: unscored (review)`, or the Codex task name `ox_unscored_review[_label]` alone on a
+line) needs the same stack line, when this session is on or was never activated under a standing default that is ON. A
+`PreToolUse` of an `mcp__` tool of agentmemory, or of LeanCTX with a `mode` of map or signatures, is denied inside a
+review session or review subagent, which is found by the marker in the first prompt of its transcript (a bounded read of
+the first 256 KiB of the file the payload names; a Claude subagent's own file is
+`<transcript minus .jsonl>/subagents/agent-<agent_id>.jsonl`). Any doubt allows. The Claude payload shapes are
+confirmed live; the Codex ones follow the documented hook schema and are not confirmed live.
+
 Standing default: a session that no ledger holds, in a project whose standing default is ON with a recorded user id
 and no kill switch, was never activated. A ledger the guard could not read (unreadable, linked, oversize, a header that
 is not the controller's, a scan that ran out of files or time) counts as having seen the session, so that case allows.
