@@ -148,6 +148,7 @@ _BOM_REASON = "a byte order mark (EF BB BF) precedes the ledger header"
 _BOM_HINT = ("this version does not read a byte order mark in front of the header: `off` drops it (a copy is "
              "saved), and doctor --repair strips it and keeps every row (a copy is saved)")
 _SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")  # same rule as activation.py and dispatch_guard.py
+_SESSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")  # same rule as dispatch_guard.py and activation.py
 PROJECTIONS = ("platform", "role", "tier", "run_id", "epoch")
 FIELDS = ("schema_version", "sequence", "timestamp", "event_type", "user_id", *PROJECTIONS, "data")
 LEGACY_FIELDS = tuple(field for field in FIELDS if field != "tier")
@@ -159,6 +160,13 @@ EVENT_TYPES = {"metadata", "session", "transition", "launch", "assessment", "leg
 def _string(value, label):
     if not isinstance(value, str) or not value.strip() or len(value) > 4096:
         raise ValueError(label + " must be a nonempty string of at most 4096 characters")
+
+def _session_id(value):
+    """A session id the dispatch guard and the receipt command also accept; anything else would be switched on
+    here and never guarded there."""
+    _string(value, "session")
+    if not _SESSION_ID.fullmatch(value) or set(value) == {"."}:
+        raise ValueError("session must be 1 to 128 characters: letters, digits and . _ : - (not only dots)")
 
 def _validate_mode(platform, mode):
     if mode not in ("direct", "codex-ultra", "claude-ultracode"):
@@ -1854,7 +1862,7 @@ class Engine:
         return {"from_root": from_root, "to_root": str(self.root)}
 
     def status(self, session, platform=None):
-        _string(session, "session")
+        _session_id(session)
         with self._locked(create=False) as root_fd:
             return self._status(session, self._state(self._load(root_fd)), platform)
 
@@ -2264,7 +2272,7 @@ class Engine:
         reported `source` stays that of the existing session event. `sync=True` (the retired
         `--sync` flag) is refused before any write: sync is enabled per project by team.json.
         """
-        _string(session, "session")
+        _session_id(session)
         if type(enabled) is not bool:
             raise ValueError("enabled must be a boolean")
         if source not in SESSION_SOURCES:
@@ -2413,7 +2421,7 @@ class Engine:
                 mode="direct", advice_level=None, purpose=None, complexity=None, needed=False,
                 allow_model_revert=False):
         """Reserve settings; purpose/complexity optionally enforce consultation policy."""
-        _string(session, "session")
+        _session_id(session)
         if type(allow_model_revert) is not bool:
             raise ValueError("allow_model_revert must be a boolean")
         if platform not in ("codex", "claude") or role not in ("executor", "advisor"):

@@ -328,5 +328,44 @@ class ReplaceRetry(ControllerCase):
         self.assertLess(sum(self.sleeps), 5, "the wait is bounded")
 
 
+class SessionGrammar(ControllerCase):
+    """PX-R1-02: the controller accepts exactly the session ids the guard and receipt accept."""
+
+    BAD = ("a+b c", ".", "..", "...", "a/b", "x" * 129, "a\nb", "caf\u00e9", "a;b")
+    GOOD = ("s1", "-lead", "a.b", ".hidden", "a:b_c-d", "x" * 128, "..a")
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.base / "proj"
+        self.root.mkdir()
+        self.engine = Engine(self.root, "u1")
+
+    def test_on_off_status_and_prepare_refuse_a_bad_id_and_write_nothing(self):
+        for session in self.BAD:
+            with self.subTest(session=session):
+                for call in (lambda: self.engine.set_enabled(session, True), lambda: self.engine.set_enabled(session, False),
+                             lambda: self.engine.status(session),
+                             lambda: self.engine.prepare(session, "codex", "executor", "low",
+                                                         {"terra": "terra-v1", "sol": "sol-v1"}, [0, 1, 2])):
+                    with self.assertRaisesRegex(ValueError, "session must be 1 to 128 characters"):
+                        call()
+        self.assertFalse((self.root / "model-perf").exists())
+
+    def test_every_id_the_guard_accepts_is_accepted(self):
+        for session in self.GOOD:
+            with self.subTest(session=session):
+                self.assertEqual(self.engine.set_enabled(session, True)["session_state"], "on")
+                self.assertEqual(self.engine.status(session)["session_state"], "on")
+
+    def test_the_cli_refuses_a_bad_id_for_on_off_and_status_before_writing(self):
+        for command in ("on", "off", "status"):
+            for session in ("a+b c", ".."):
+                with self.subTest(command=command, session=session):
+                    done = self.cli(self.root, "u1", session, command)
+                    self.assertEqual(done.returncode, 1)
+                    self.assertIn("session must be 1 to 128 characters", done.stderr)
+        self.assertFalse((self.root / "model-perf").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
