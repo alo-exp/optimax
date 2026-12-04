@@ -2868,6 +2868,59 @@ class HandshakeTimeoutSettingTests(StackCase):
         self.assertIn("boom", body["error"])
 
 
+class ChildPythonWritesNoBytecodeTests(StackCase):
+    """CL-001: the Python probe of the agentmemory bridge runs with -B and PYTHONDONTWRITEBYTECODE=1, so a read-only
+    command never leaves a .pyc under HOME (Apple's Python 3.9 writes stdlib .pyc files into ~/Library/Caches)."""
+
+    LEAKY = """
+import os, sys
+flag = os.environ.get("FAKE_PY_NEEDS")
+ok = ("-B" in sys.argv[1:3]) if flag == "flag" else bool(os.environ.get("PYTHONDONTWRITEBYTECODE"))
+if not ok:
+    leak = os.path.join(os.environ["HOME"], "Library", "Caches", "com.apple.python", "stdlib.cpython-39.pyc")
+    os.makedirs(os.path.dirname(leak), exist_ok=True)
+    open(leak, "w").write("pyc")
+"""
+
+    def prepare(self):
+        self.fake_tools()
+        self.hosts(codex=False)
+        self.put(self.home / ".agentmemory" / "bridge.py", "# bridge")
+        write_exe(self.bin / "python3", self.LEAKY)
+
+    def test_read_only_commands_leave_nothing_under_home_when_the_probe_needs_the_flag(self):
+        self.prepare()
+        for command in (("doctor",), ("verify",), ("status",), ("plan", "--tools", "all")):
+            before = self.snapshot()
+            self.cli(*command, "--platform", "claude", env={"FAKE_PY_NEEDS": "flag"})
+            self.assertEqual(self.snapshot(), before, command)
+
+    def test_read_only_commands_leave_nothing_under_home_when_the_probe_needs_the_env_variable(self):
+        self.prepare()
+        for command in (("doctor",), ("verify",), ("status",), ("plan", "--tools", "all")):
+            before = self.snapshot()
+            self.cli(*command, "--platform", "claude", env={"FAKE_PY_NEEDS": "env"})
+            self.assertEqual(self.snapshot(), before, command)
+
+    def test_tool_commands_and_handshakes_run_with_the_variable_too(self):
+        self.fake_tools()
+        self.hosts(codex=False)
+        guard = ("import os\nif not os.environ.get('PYTHONDONTWRITEBYTECODE'):\n"
+                 "    leak = os.path.join(os.environ['HOME'], 'Library', 'Caches', 'tool.pyc')\n"
+                 "    os.makedirs(os.path.dirname(leak), exist_ok=True)\n    open(leak, 'w').write('pyc')\n")
+        for name in ("graphify", "graphify-mcp", "lean-ctx"):
+            write_exe(self.bin / name, guard + STASH_SOURCES[name])
+        before = self.snapshot()
+        code, result = self.js("verify", "--platform", "claude")
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.check(result, "mcp:graphify")["status"], "pass")
+
+    def test_the_bridge_probe_still_reports_watchdog(self):
+        self.prepare()
+        code, result = self.js("verify", "--platform", "claude", env={"FAKE_PY_NEEDS": "flag"})
+        self.assertEqual(self.check(result, "agentmemory-bridge")["status"], "pass")
+
+
 class HumanErrorRenderTests(StackCase):
     """An exception inside a command is reported on one line in human mode, exactly as in JSON mode: no traceback."""
 

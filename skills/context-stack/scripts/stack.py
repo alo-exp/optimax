@@ -279,11 +279,13 @@ class Controller:
     def _runner(self, argv, env=None, timeout=None, cwd=None):
         merged = dict(self.env)
         merged.update(env or {})
+        merged["PYTHONDONTWRITEBYTECODE"] = "1"  # a Python child never writes .pyc files (Apple's 3.9 writes them under HOME)
         return stack_probe._default_runner(argv, env=merged, timeout=timeout, cwd=cwd)
 
     def child_env(self, extra=None):
         merged = dict(self.env)
         merged.update(extra or {})
+        merged["PYTHONDONTWRITEBYTECODE"] = "1"
         return merged
 
     def _hosts(self):
@@ -1823,7 +1825,9 @@ def run_verify(c):
             (c.home / "Library" / "LaunchAgents" / "com.agentmemory.bridge.plist").is_file()
         if bridge:
             python = rt.find_on_path("python3", c.env.get("PATH", "")) or sys.executable
-            rc, _, err = c.ctx.runner([python, "-c", "import watchdog"], env=None, timeout=15)
+            # -B and the variable keep an interpreter that writes bytecode caches (Apple's 3.9 does, under HOME) from doing so
+            rc, _, err = c.ctx.runner([python, "-B", "-c", "import watchdog"], env={"PYTHONDONTWRITEBYTECODE": "1"},
+                                      timeout=15)
             add("agentmemory-bridge", "pass" if rc == 0 else "warn",
                 "agentmemory bridge present and Python `watchdog` imports" if rc == 0 else
                 "agentmemory bridge is installed but Python module `watchdog` is missing, so it will crash "
