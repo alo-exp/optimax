@@ -25,6 +25,7 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -76,6 +77,10 @@ class TomlRequired(UsageError):
 TOML_PYTHONS = ("python3.13", "python3.12", "python3.11")
 
 
+def _is_windows():
+    return os.name == "nt"
+
+
 def toml_python(c):
     """The first of python3.13, 3.12, 3.11 found on PATH, or None."""
     path = (c.env or {}).get("PATH", "")
@@ -86,6 +91,8 @@ def toml_rerun_command(c):
     """The same command line under the first of python3.13, 3.12, 3.11 found on PATH (shell-quoted, with -I);
     python3.11 when none is found (that Python then still has to be installed)."""
     argv = [toml_python(c) or TOML_PYTHONS[-1], "-I", os.path.abspath(__file__)] + list(c.argv)
+    if _is_windows():  # cmd.exe does not know POSIX single quotes
+        return subprocess.list2cmdline(argv)
     return " ".join(shlex.quote(part) for part in argv)
 
 
@@ -151,12 +158,26 @@ def read_json(path):
     return data if isinstance(data, dict) else None
 
 
+_SECRET_NAME = r"(?:token|secret|passw(?:or)?d|key|credential|auth)"
+_SECRET_ENV_LINE = re.compile(r"^([+-]\s*(?:export\s+)?[\w.-]*%s[\w.-]*\s*=\s*).*$" % _SECRET_NAME, re.I)
+_SECRET_JSON_VALUE = re.compile(r'("[^"\n]*%s[^"\n]*"\s*:\s*)("(?:[^"\\\n]|\\.)*"|[^,\s}\]]+)' % _SECRET_NAME, re.I)
+
+
+def mask_secrets(line):
+    """A diff line with the value of a secret-looking setting (``*_TOKEN=...``, ``"api_key": "..."``) replaced."""
+    if line.startswith(("+++", "---")):
+        return line
+    line = _SECRET_ENV_LINE.sub(lambda m: m.group(1) + "***", line)
+    return _SECRET_JSON_VALUE.sub(lambda m: m.group(1) + '"***"', line)
+
+
 def unified(before, after, path):
+    """A diff of just the changed lines (no neighbouring lines: they may hold secrets), secret values masked."""
     a = (before or "").splitlines(keepends=True)
     b = (after or "").splitlines(keepends=True)
     label = str(path).lstrip("/\\")
-    return "".join(line if line.endswith("\n") else line + "\n"
-                   for line in difflib.unified_diff(a, b, "a/" + label, "b/" + label, n=2))
+    return "".join(mask_secrets(line if line.endswith("\n") else line + "\n")
+                   for line in difflib.unified_diff(a, b, "a/" + label, "b/" + label, n=0))
 
 
 def encode_manifest(payload):

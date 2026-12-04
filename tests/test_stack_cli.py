@@ -2515,6 +2515,21 @@ class TomlRefusalBeforeSideEffectsTests(NoTomlCase):
         result = self.js("wire", "--tools", "all", "--yes", "--platform", "both")[1]
         self.assertEqual(shlex.split(result["rerun"])[0], str(self.bin / "python3.13"))
 
+    def test_the_rerun_is_quoted_for_cmd_exe_on_windows(self):
+        """CL-022: shlex.quote single quotes mean nothing to cmd.exe; a path with a space needs double quotes."""
+        self.codex_stack()
+        spaced = self.base / "my home"
+        spaced.mkdir()
+        (spaced / ".codex").mkdir()
+        self.env["HOME"] = str(spaced)
+        with mock.patch.object(stack, "_is_windows", return_value=True):
+            code, out, err = self.cli("--home", str(spaced), "wire", "--tools", "graphify", "--yes", "--platform",
+                                      "codex", "--json", home=False)
+        rerun = json.loads(out)["rerun"]
+        self.assertEqual(code, 2)
+        self.assertNotIn("'", rerun)
+        self.assertIn('"%s"' % spaced, rerun)
+
     def test_the_rerun_is_shell_quoted(self):
         self.codex_stack()
         spaced = self.base / "my home"
@@ -2958,6 +2973,48 @@ class ReadOnlyCommandsDoNotLetToolsWriteIntoHomeTests(StackCase):
         before = self.snapshot()
         self.js("wire", "--tools", "all", "--yes", "--dry-run", "--platform", "both")
         self.assertEqual(self.snapshot(), before)
+
+
+class DiffsShowNoNeighbouringSecretsTests(StackCase):
+    """CL-033: plan, plan --json and wire --dry-run print only what changes, never an unchanged neighbouring secret."""
+
+    ENV_SECRET = "SENTINEL-ENV-4f9a1c"
+    SERVER_SECRET = "SENTINEL-SERVER-77b2e0"
+    LAST_LINE_SECRET = "SENTINEL-LASTLINE-31d8aa"
+
+    def seed(self, env_text):
+        self.full_stack()
+        self.put(self.home / ".agentmemory" / ".env", env_text)
+        claude = self.jread(self.claude_json)
+        claude["mcpServers"] = {"github": {"command": "gh-mcp", "args": [], "env": {"GITHUB_TOKEN": self.SERVER_SECRET}}}
+        self.put(self.claude_json, claude)
+
+    def outputs(self):
+        argv = ("--tools", "agentmemory,graphify", "--platform", "claude")
+        text = []
+        for command in (("plan",), ("plan", "--json"), ("wire", "--dry-run", "--yes")):
+            code, out, err = self.cli(command[0], *argv, *command[1:])
+            self.assertIn(code, (0, 1), (command, out, err))
+            text.append(out + err)
+        return "\n".join(text)
+
+    def test_the_env_file_and_a_sibling_server_token_are_not_printed(self):
+        self.seed("API_TOKEN=%s\nOTHER=1\n" % self.ENV_SECRET)
+        text = self.outputs()
+        self.assertIn("optimax context-stack managed block", text)  # the change itself is still shown
+        for secret in (self.ENV_SECRET, self.SERVER_SECRET):
+            self.assertNotIn(secret, text)
+
+    def test_an_env_file_without_a_final_newline_does_not_print_its_last_line(self):
+        self.seed("OTHER=1\nAPI_TOKEN=%s" % self.LAST_LINE_SECRET)
+        self.assertNotIn(self.LAST_LINE_SECRET, self.outputs())
+
+    def test_a_changed_line_that_holds_a_secret_is_masked(self):
+        self.assertEqual(stack.unified('X=1\nAPI_TOKEN=abc\n', 'X=1\nAPI_TOKEN=def\n', "f").count("abc"), 0)
+        diff = stack.unified('{\n "env": {"GITHUB_TOKEN": "abc"}\n}\n', '{\n "env": {"GITHUB_TOKEN": "def"}\n}\n', "f")
+        self.assertNotIn("abc", diff)
+        self.assertNotIn("def", diff)
+        self.assertIn("GITHUB_TOKEN", diff)
 
 
 class HumanErrorRenderTests(StackCase):
