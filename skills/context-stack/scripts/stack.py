@@ -171,13 +171,102 @@ def mask_secrets(line):
     return _SECRET_JSON_VALUE.sub(lambda m: m.group(1) + '"***"', line)
 
 
+REDACTED = "<redacted>"  # what an MCP server's env value shows as in any output; its key name stays
+_SECRET_OPTION = re.compile(r"^--?[\w.-]*%s[\w.-]*(?:=|$)" % _SECRET_NAME, re.I)
+
+
+def mask_args(args):
+    """Server arguments with the value of a secret-looking option hidden: ``--token x`` and ``--api-key=x`` keep the
+    option and show <redacted> for the value."""
+    out, hide_next = [], False
+    for arg in args:
+        if hide_next:
+            out.append(REDACTED)
+            hide_next = False
+        elif isinstance(arg, str) and _SECRET_OPTION.match(arg):
+            if "=" in arg:
+                out.append(arg.split("=", 1)[0] + "=" + REDACTED)
+            else:
+                out.append(arg)
+                hide_next = True
+        else:
+            out.append(arg)
+    return out
+
+
+def _redact_servers(servers):
+    for entry in servers.values():
+        if isinstance(entry, dict):
+            if isinstance(entry.get("env"), dict):
+                entry["env"] = {key: REDACTED for key in entry["env"]}
+            if isinstance(entry.get("args"), list):
+                entry["args"] = mask_args(entry["args"])
+
+
+def _redact_json(node, manifest):
+    """``node`` with every server entry (``mcpServers``; a manifest's ``tools``) redacted in place."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if isinstance(value, dict) and (key == "mcpServers" or (manifest and key == "tools")):
+                _redact_servers(value)
+            _redact_json(value, manifest)
+    elif isinstance(node, list):
+        for item in node:
+            _redact_json(item, manifest)
+    return node
+
+
+def _json_view(text):
+    data = json.loads(text)
+    manifest = isinstance(data, dict) and data.get("schema") == rt.MANIFEST_SCHEMA
+    return hosts_mod._dump_json(_redact_json(data, manifest), text)  # keeps the file's own layout
+
+
+def _toml_view(text):
+    """Codex config text with each server's env values and secret-looking options redacted through the TOML editor
+    (it refuses inline env tables, which then withhold the diff)."""
+    for name in stack_toml.list_servers(text):
+        config = stack_toml.get_server(text, name) or {}
+        env = config.get("env")
+        if isinstance(env, dict) and env:
+            text = stack_toml.set_server(text, name, {"env": {key: REDACTED for key in env}})
+        args = config.get("args")
+        if isinstance(args, list) and mask_args(args) != args:
+            text = stack_toml.set_server(text, name, {"args": mask_args(args)})
+    return text
+
+
+def _display_text(text, path):
+    """The text a diff is made from: MCP server env values and secret-looking options redacted."""
+    if not text:
+        return text
+    name = str(path)
+    if name.endswith(".json") and ('"mcpServers"' in text or '"tools"' in text):
+        return _json_view(text)
+    if name.endswith(".toml") and "mcp_servers" in text:
+        return _toml_view(text)
+    return text
+
+
 def unified(before, after, path):
-    """A diff of just the changed lines (no neighbouring lines: they may hold secrets), secret values masked."""
+    """A diff of just the changed lines (no neighbouring lines: they may hold secrets), secret values masked. Server
+    env values show as <redacted>; a host file that cannot be redacted safely withholds its diff instead."""
+    try:
+        before, after = _display_text(before, path), _display_text(after, path)
+    except (ValueError, TypeError, stack_toml.TomlEditError):
+        note = "(diff withheld for %s: MCP server settings could not be redacted safely; review the file by hand)\n"
+        return note % str(path)
     a = (before or "").splitlines(keepends=True)
     b = (after or "").splitlines(keepends=True)
     label = str(path).lstrip("/\\")
     return "".join(mask_secrets(line if line.endswith("\n") else line + "\n")
                    for line in difflib.unified_diff(a, b, "a/" + label, "b/" + label, n=0))
+
+
+def _hidden_env_values(rows):
+    """The agentmemory .env differences with the key names kept and each value shown as <redacted>."""
+    return [dict(row, existing=None if row.get("existing") is None else REDACTED,
+                 desired=None if row.get("desired") is None else REDACTED) for row in rows]
 
 
 def encode_manifest(payload):
@@ -1268,7 +1357,7 @@ def build_wire(c, view, post_install=True):
         if env_plan["action"] == "skip-existing":
             if env_plan["differing"]:
                 w.notes.append("an existing managed block from another tool sets these keys; it was left untouched; "
-                               "differing values: " + json.dumps(env_plan["differing"]))
+                               "differing values: " + json.dumps(_hidden_env_values(env_plan["differing"])))
         elif env_plan["action"] not in ("unchanged",) and env_plan["text"] is not None:
             before = read_text(env_plan["path"])
             w.items.append({"id": "file:%s" % env_plan["path"], "kind": "file", "gate": None, "granted": True,
