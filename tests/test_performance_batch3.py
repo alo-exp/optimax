@@ -367,5 +367,36 @@ class SessionGrammar(ControllerCase):
         self.assertFalse((self.root / "model-perf").exists())
 
 
+class DeviceNameUsers(ControllerCase):
+    """P1-R1-01 (controller copy): an id whose part before its first dot is a Windows device name is refused."""
+
+    REFUSED = ("aux.smith", "AUX.smith", "con", "con.x", "nul.tar", "com1.5", "COM0", "lpt0", "lpt9.txt", "prn.a.b",
+               "com0.x")
+    ALLOWED = ("auxiliary", "console.x", "smith.aux", "a.con", "com10", "lpt", "com", "nulled.x")
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.base / "proj"
+        self.root.mkdir()
+
+    def test_the_engine_refuses_device_names_and_creates_nothing(self):
+        for user in self.REFUSED:
+            with self.subTest(user=user), self.assertRaisesRegex(ValueError, "user must be an explicit safe user ID"):
+                Engine(self.root, user)
+        self.assertFalse((self.root / "model-perf").exists())
+
+    def test_other_ids_stay_valid(self):
+        for user in self.ALLOWED:
+            with self.subTest(user=user):
+                self.assertEqual(Engine(self.root, user).user, user)
+
+    def test_the_cli_refuses_aux_smith_with_a_nonzero_exit_and_writes_nothing(self):
+        done = self.cli(self.root, "aux.smith", "s1", "on")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("safe user ID", done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertFalse((self.root / "model-perf").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

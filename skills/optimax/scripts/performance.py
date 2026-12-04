@@ -149,6 +149,8 @@ _BOM_HINT = ("this version does not read a byte order mark in front of the heade
              "saved), and doctor --repair strips it and keeps every row (a copy is saved)")
 _SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")  # same rule as activation.py and dispatch_guard.py
 _SESSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")  # same rule as dispatch_guard.py and activation.py
+_DEVICE_NAMES = frozenset(("con", "prn", "aux", "nul") + tuple("com%d" % n for n in range(10))
+                          + tuple("lpt%d" % n for n in range(10)))  # Windows opens these instead of a file
 PROJECTIONS = ("platform", "role", "tier", "run_id", "epoch")
 FIELDS = ("schema_version", "sequence", "timestamp", "event_type", "user_id", *PROJECTIONS, "data")
 LEGACY_FIELDS = tuple(field for field in FIELDS if field != "tier")
@@ -873,8 +875,9 @@ class Engine:
     """Reserve settings and record independently reviewed execution receipts."""
 
     def __init__(self, root, user):
-        if not isinstance(user, str) or not _SAFE_ID.fullmatch(user):
-            raise ValueError("user must be an explicit safe user ID (letters, digits, _, ., -)")
+        if not isinstance(user, str) or not _SAFE_ID.fullmatch(user) or user.split(".")[0].casefold() in _DEVICE_NAMES:
+            raise ValueError("user must be an explicit safe user ID (letters, digits, _, ., -; the part before the "
+                             "first dot is not a Windows device name such as con, aux, nul, com1 or lpt1)")
         self.root = Path(root).resolve(strict=True)
         if not self.root.is_dir():
             raise ValueError("root must be an existing project directory")
