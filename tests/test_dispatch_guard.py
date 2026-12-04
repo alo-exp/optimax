@@ -3300,6 +3300,24 @@ class BatchThreeGuardTests(GuardCase):
                 abandon = next(i for i, line in enumerate(lines) if line.startswith("For a helper that never ran"))
                 self.assertTrue(assess < at < abandon, lines)
 
+    # ------------------------------------------------------------ CL-044
+    def test_stop_text_with_several_runs_does_not_hard_code_the_first_run_id_in_the_assess_template(self):
+        for host, make in (("claude", lambda e: self.prepare(e)), ("codex", lambda e: self.prepare_codex(e))):
+            with self.subTest(host=host):
+                if self.ledger().exists():
+                    self.ledger().unlink()
+                engine = self.enable() if host == "claude" else self.enable_codex()
+                runs = [make(engine) for _ in range(3)]
+                reason = self.stop_reason(host)
+                template = next(line for line in reason.splitlines() if line.startswith('{"run_id":'))
+                for run in runs:
+                    self.assertNotIn(run["run_id"], template)  # no run id is taken for the others
+                    self.assertIn("run " + run["run_id"], reason)  # every run stays listed above the template
+                self.assertIn("<run_id", template)
+        self.ledger().unlink()
+        run = self.prepare(self.enable())  # a single run keeps its own id in the template
+        self.assertIn('{"run_id":"%s","score":' % run["run_id"], self.stop_reason("claude"))
+
     # ------------------------------------------------------------ P1-R1-06
     def test_a_user_id_that_starts_with_a_dash_is_printed_in_the_equals_form(self):
         import dispatch_guard

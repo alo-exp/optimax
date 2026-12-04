@@ -1243,7 +1243,10 @@ def _stop_reason(root, session, here, holder, pending, host, windows=None):
                  "For helpers that finished, find the receipts:")
     lines += commands
     lines.append("Then assess it with the receipt's model, effort and execution id and your 0-5 score of its work:")
-    lines += _stdin_lines(base, "assess", _ASSESS_TEMPLATE.format(run=json.dumps(shown[0][0])), windows)
+    # One run: its id is filled in. Several: the id is a placeholder to take from the list above (a template per run
+    # would make the text too long), so the first run's id is never taken for the others.
+    run = json.dumps(shown[0][0]) if len(shown) == 1 else '"<run_id of the run you are assessing, from the list above>"'
+    lines += _stdin_lines(base, "assess", _ASSESS_TEMPLATE.format(run=run), windows)
     lines.append("If no receipt can be found, still assess it, with verified false, and tell the user that the run "
                  "could not be verified.")
     lines.append("For a helper that never ran or failed, abandon its run instead:")
