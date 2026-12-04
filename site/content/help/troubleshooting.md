@@ -99,7 +99,7 @@ The hook does not block a second time. It does not block while a background suba
 
 Symptom: a session starts with `Optimax settings check: <n> cost settings differ from recommended (...)`.
 
-Since 0.7.7, while Optimax is on, the startup hook checks a few Claude Code settings that drive cost and names the ones that differ. It reads your user settings, then the project's `.claude/settings.json` and `.claude/settings.local.json`, and the environment, the same way Claude Code layers them. It never changes them. The line comes back every session until the settings are fixed.
+Since 0.7.7, when a standing default is on, or on resume or compact when a ledger exists, the startup hook checks a few Claude Code settings that drive cost and names the ones that differ. It reads your user settings, then the project's `.claude/settings.json` and `.claude/settings.local.json`, and the environment, the same way Claude Code layers them. It never changes them. The line comes back every session until the settings are fixed.
 
 | Setting | Recommended | Why |
 | --- | --- | --- |

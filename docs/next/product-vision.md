@@ -16,7 +16,7 @@ The stance is the exokernel idea: the hosts execute, and Optimax is the smallest
 
 ### Agent work is expensive, and the bill is hard to read
 
-Anthropic reports that its customers average about $13 per developer per active day, or $150 to $250 per developer per month [2] (vendor, API-style figures). Many people instead pay a flat subscription with a rolling five-hour window and a weekly cap, and neither Anthropic nor OpenAI publishes those limits in tokens [2][8]. OpenAI's own estimates for a Plus plan run from 6 to 50 messages per five hours on its top model and 17 to 180 on its everyday model [8]. People feel the cost without seeing its cause, as the January 2026 allowance shocks showed [15]. The hosts now show usage themselves. What nobody does is check whether a routing choice paid off, which needs a per-run record joined to the result.
+Anthropic reports an average spend per developer per active day and per month for API-style use [2] (vendor figures, not repeated here because they change). Many people instead pay a flat subscription with a rolling five-hour window and a weekly cap, and neither Anthropic nor OpenAI publishes those limits in tokens [2][8]. OpenAI's own estimates for a Plus plan run from 6 to 50 messages per five hours on its top model and 17 to 180 on its everyday model [8]. People feel the cost without seeing its cause, as the January 2026 allowance shocks showed [15]. The hosts now show usage themselves. What nobody does is check whether a routing choice paid off, which needs a per-run record joined to the result.
 
 ### Naive parallelism multiplies the bill
 

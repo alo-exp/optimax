@@ -598,6 +598,14 @@ class TestingPageCountDocTests(DocTestCase):
             "symlinks", "case-sensitive", "case-insensitive", "fifo", "too slow to time", "not counted",
         ), TESTING_PAGE)
 
+    def test_the_page_names_the_source_tree_it_was_counted_against_and_no_removed_coverage(self):
+        # 0.7.7 P6-8: the label names 0.7.7, and the CLI surface row no longer claims graph staleness (removed in P5b-5).
+        text = read(TESTING_PAGE)
+        self.assertDocHas(text, "against the 0.7.7 source tree", TESTING_PAGE)
+        self.assertDocLacks(text, "against the 0.7.6 source tree", TESTING_PAGE)
+        row = next(line for line in text.splitlines() if line.startswith("| `test_stack_cli_surface.py`"))
+        self.assertDocLacks(row, "staleness", "the test_stack_cli_surface.py row")
+
     def test_the_rows_sum_to_the_dated_total(self):
         text = read(TESTING_PAGE)
         total = TESTING_TOTAL.search(text)
@@ -917,9 +925,13 @@ class StackSurfaceDocTests(DocTestCase):
                                     "`lean-ctx read <file> -m full`"), "SKILL.md")
 
     def test_the_documented_flags_exist_in_the_controller(self):
-        script = read("skills/optimax/scripts/performance.py")
+        # P6-9: the documented `on` command parses, so its help lists both flags (not just a substring in the source).
+        result = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "skills/optimax/scripts/performance.py"),
+                                 "--root", str(ROOT), "--session", "doc-test", "on", "--help"],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr[-300:])
         for option in ("--auto-install", "--no-auto-install"):
-            self.assertDocHas(script, option, "performance.py")
+            self.assertDocHas(result.stdout, option, "performance.py on --help")
 
     def test_the_matcher_docs_say_bash_is_in_the_guard(self):
         for name in ("skills/optimax/references/calculator.md", "skills/optimax/references/platforms.md"):
@@ -1377,14 +1389,33 @@ class PreToolUseMatcherDocTests(DocTestCase):
                 continue
             yield path
 
+    @staticmethod
+    def changelog_text_to_check(changelog):
+        """The newest CHANGELOG section when its version is 0.7.7 or later; older sections are exempt (empty text)."""
+        head = changelog.index("\n## ") + 1
+        end = changelog.find("\n## ", head)
+        section = changelog[head:end if end != -1 else len(changelog)]
+        version = re.match(r"## \[?v?(\d+)\.(\d+)\.(\d+)", section)
+        if version is None or tuple(int(part) for part in version.groups()) < (0, 7, 7):
+            return ""
+        return section
+
+    def test_the_newest_changelog_section_is_checked_from_0_7_7_on(self):
+        old = "# Changelog\n\n## 0.7.6\n\n`^(Agent|Task|SendMessage)$|old`\n\n## 0.7.5\n"
+        new = "# Changelog\n\n## 0.7.7\n\n`^(Agent|Task|SendMessage)$|new`\n\n## 0.7.6\n\n`^(Agent|Task|SendMessage)$|old`\n"
+        self.assertEqual(self.changelog_text_to_check(old), "")
+        checked = self.QUOTED.findall(self.changelog_text_to_check(new))
+        self.assertEqual(checked, ["^(Agent|Task|SendMessage)$|new"])
+        self.assertEqual(self.changelog_text_to_check(new.replace("## 0.7.7", "## 0.8.0")).count("|old"), 0)
+
     def test_every_quoted_pretooluse_matcher_is_the_shipped_one(self):
         shipped = self.shipped_matcher()
         found, mismatches = set(), []
         for path in self.scanned_files():
             label = str(path.relative_to(ROOT))
-            if label == "CHANGELOG.md":
-                continue  # historical release notes keep the matcher of the release they shipped in
             text = path.read_text(encoding="utf-8")
+            if label == "CHANGELOG.md":
+                text = self.changelog_text_to_check(text)  # older sections keep the matcher of the release they shipped in
             for quoted in self.QUOTED.findall(text):
                 found.add(label)
                 if quoted != shipped:
@@ -1394,6 +1425,96 @@ class PreToolUseMatcherDocTests(DocTestCase):
                          "site/content/docs/hosts-and-native-modes.md"} <= found,
                         "the scan no longer finds the known quotes")
         self.assertEqual(mismatches, [], f"matcher quotes differ from hooks/hooks.json: {shipped}")
+
+
+class PublishedPlanDocTests(DocTestCase):
+    """0.7.7 P6-1: the plan documents that site/scripts/content.mjs publishes carry no currency amounts (the site has no prices)."""
+
+    @staticmethod
+    def published_plan_docs():
+        return re.findall(r"file: '(docs/next/[\w.-]+\.md)'", read("site/scripts/content.mjs"))
+
+    def test_the_site_publishes_the_two_plan_documents(self):
+        self.assertTrue({"docs/next/product-vision.md", "docs/next/architecture-and-design.md"}
+                        <= set(self.published_plan_docs()), "content.mjs no longer lists the plan documents")
+
+    def test_published_plan_documents_hold_no_dollar_amounts(self):
+        offenders = []
+        for name in self.published_plan_docs():
+            for number, line in enumerate(read(name).splitlines(), 1):
+                if re.search(r"\$\s?\d", line):
+                    offenders.append(f"{name}:{number}")
+        self.assertEqual(offenders, [], "dollar amounts in a document the site publishes")
+
+
+class ReviewLadderBriefDocTests(DocTestCase):
+    """0.7.7 P6-3 and X2-2: the review-ladder skill does not contradict itself, and reviewer briefs state a turn budget."""
+
+    def test_fix_verification_is_diff_scoped_while_every_clean_pass_stays_full_scope(self):
+        text = normal(read("skills/review-ladder/SKILL.md"))
+        self.assertDocHas(text, "verifying a fix batch is scoped to the diff and its blast radius (`graphify affected`); "
+                                "every clean pass still covers the full scope.", "review-ladder SKILL.md")
+        self.assertDocLacks(text, "require a fresh full-scope inspection and verification of claimed fixes", "review-ladder SKILL.md")
+        # The two-clean-pass rule itself is unchanged.
+        self.assertDocHas(text, "after two consecutive complete clean passes, advance to the next rung.", "review-ladder SKILL.md")
+
+    def test_the_orchestrator_states_a_turn_budget_in_each_reviewer_brief(self):
+        text = normal(read("skills/review-ladder/SKILL.md"))
+        self.assertDocHas(text, "`turn budget: n turns`", "review-ladder SKILL.md")
+        self.assertDocHas(text, "as well as the work limit", "review-ladder SKILL.md")
+
+
+class Release077DocsBatchTests(DocTestCase):
+    """0.7.7 review pass 1, docs batch (P6-2, P6-6, P6-10 and the code Executors' doc to-dos): each claim is checked
+    against the shipped code elsewhere; here the docs must say it."""
+
+    def test_platforms_states_the_one_hour_write_ratio_and_the_fix_command_details(self):
+        text = normal(read("skills/optimax/references/platforms.md"))
+        self.assertDocHasAll(text, (
+            "2x input (1.6x a 5-minute write)", "--root <project>", "only the first `.bak` is kept",
+            "a project, local or `env`-block value gets a note", "names the file and the key",
+        ), "platforms.md")
+        self.assertDocLacks(text, "cost 1.6x input", "platforms.md")
+
+    def test_the_settings_line_condition_is_the_real_one(self):
+        # activation._hook_text adds the line for a standing default, or after resume or compact with a ledger.
+        for name in ("skills/optimax/references/platforms.md", "site/content/help/troubleshooting.md"):
+            text = normal(read(name))
+            self.assertDocLacks(text, "while optimax is on", name)
+            self.assertDocHas(text, "a standing default is on, or on resume or compact when a ledger exists", name)
+
+    def test_calculator_documents_the_budget_cap_the_prelaunch_rule_and_not_recorded(self):
+        text = normal(read("skills/optimax/references/calculator.md"))
+        self.assertDocHasAll(text, (
+            "a finding's `fix` is null", "when there is no command, and each finding has a `note`",
+            "never above 200", "the role agents' `maxturns`",
+            "`assess` computes the budget only from observations recorded before the run's launch",
+            "`not_recorded`", "the gitignore warning",
+        ), "calculator.md")
+
+    def test_context_stack_skill_documents_backoff_rotation_and_installer_environment(self):
+        text = normal(read("skills/context-stack/SKILL.md"))
+        self.assertDocHasAll(text, (
+            "the back-off is per host", "24 hours", "per-tool failure back-off", "a new pin table resets",
+            "`install-log.jsonl` and `ensure.out` rotate to `.1` at 256 kib",
+            "registry, mirror and ca variables", "passed to the installers",
+        ), "context-stack SKILL.md")
+
+    def test_no_doc_says_windows_gets_the_auto_install_line(self):
+        for name in ("skills/optimax/SKILL.md", "skills/context-stack/SKILL.md"):
+            self.assertDocHas(normal(read(name)), "no line is printed on windows", name)
+
+    def test_the_changelog_draft_lists_the_user_visible_0_7_7_behaviour(self):
+        text = normal(read("docs/next/0.7.7-changelog-draft.md"))
+        self.assertDocHasAll(text, (
+            "multiple of 50", "`wave_ok`", "settings-check line", "context-size line", "turn-budget line",
+            "`.git/optimax/usage.local.jsonl`", "`.optimax/`", "`status` usage section",
+            "per-host back-off", "24-hour per-tool failure back-off", "a new pin table resets",
+            "256 kib", "registry, mirror and ca variables", "`--remove-mcp` keeps",
+            "the role agents' tools now include the stack's mcp servers", "user settings only",
+            "a role agent must match the run's role", "capped at 200", "computed at assess",
+        ), "the changelog draft")
+        self.assertDocLacks(text, "about 50 ms", "the changelog draft")
 
 
 class Batch4DocTests(DocTestCase):

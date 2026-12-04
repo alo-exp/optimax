@@ -10,7 +10,7 @@ Optimax separates four kinds of evidence, and so should every claim about it: a 
 
 ## The Python suite
 
-Run it from the repository root with `python3 -B -m unittest discover -s tests`. On 4 December 2026, a run of the full suite on Linux with Python 3.13.18 ran 3,143 tests with none failing, skipped tests included, against the 0.7.6 source tree. The suite uses temporary directories, fake binaries, fake MCP servers and real temporary git repositories, and its stack tests run against temporary homes.
+Run it from the repository root with `python3 -B -m unittest discover -s tests`. On 4 December 2026, a run of the full suite on Linux with Python 3.13.18 ran 3,273 tests with none failing, skipped tests included, against the 0.7.7 source tree. The suite uses temporary directories, fake binaries, fake MCP servers and real temporary git repositories, and its stack tests run against temporary homes.
 
 | File | Tests | What it covers |
 | --- | --- | --- |
@@ -22,11 +22,11 @@ Run it from the repository root with `python3 -B -m unittest discover -s tests`.
 | `test_identity.py` | 73 | The automatic user id detector: GitHub CLI, global git `github.user` and GitLab CLI config files read from fixtures, host choice, hostile and oversized files, the scrubbed git child process and its timeout, and the shared safe-id pattern |
 | `test_activation_user.py` | 161 | The user id resolution in the activation module: precedence, the project pin file, matching against existing ledgers, the one-time question, the `SessionStart` hook text and the guard's read-only hint |
 | `test_performance_user.py` | 59 | The controller's automatic user id: `--user` optional, `user` and `user_source` output, pin writing and `--pin-user`, the ask errors, and that no id is stored in the ledger |
-| `test_performance_usage.py` | 36 | 0.7.7 usage and settings in the controller: usage capture at `assess`, run budgets, the 50-run wave gate, and the `usage` and `settings` sections of `status` |
-| `test_activation.py` | 205 | The read-only preference resolver and `SessionStart` hook: precedence, consent records, ownership and root binding, the team file |
-| `test_settings_check.py` | 24 | The read-only Claude Code settings check: effective settings across the user, project and local layers, the environment override for `autoCompactWindow`, printed fixes and the `SessionStart` line |
-| `test_dispatch_guard.py` | 438 | The read-only `PreToolUse` dispatch guard: denials and allowances, marker parsing, fail-open paths, and that it writes nothing |
-| `test_doc_commands.py` | 136 | Doc contracts: controller commands and their flags, dispatch-guard text, the changelog, the skill and references, the mirrored messages, and this page's counts. They read documents only, so they show what the docs say, not that a host follows it |
+| `test_performance_usage.py` | 40 | 0.7.7 usage and settings in the controller: usage capture at `assess`, run budgets, the 50-run wave gate, and the `usage` and `settings` sections of `status` |
+| `test_activation.py` | 206 | The read-only preference resolver and `SessionStart` hook: precedence, consent records, ownership and root binding, the team file |
+| `test_settings_check.py` | 30 | The read-only Claude Code settings check: effective settings across the user, project and local layers, the environment override for `autoCompactWindow`, printed fixes and the `SessionStart` line |
+| `test_dispatch_guard.py` | 456 | The read-only `PreToolUse` dispatch guard: denials and allowances, marker parsing, fail-open paths, and that it writes nothing |
+| `test_doc_commands.py` | 150 | Doc contracts: controller commands and their flags, dispatch-guard text, the changelog, the skill and references, the mirrored messages, and this page's counts. They read documents only, so they show what the docs say, not that a host follows it |
 | `test_policy_v5.py` | 23 | Policy v5 ledgers: v4-to-v5 adoption, Claude track migration, the Design tier, and frozen v4 and v5 replay |
 | `test_policy_v6.py` | 26 | Policy v6 ledgers: `business_doc` merging into `design`, adoption, migration, replay and routing |
 | `test_ladder.py` | 55 | The pure calculator and its CLI: windows, thresholds, floors, capability fallback |
@@ -38,24 +38,24 @@ Run it from the repository root with `python3 -B -m unittest discover -s tests`.
 | `test_receipt.py` | 88 | The receipt finder, tested against sanitised copies of real Claude Code and Codex host records, plus the Pi `pi-preflight` check and the gateway-attested `pi` report against synthetic Pi sessions, `models.json` files and gateway logs |
 | `test_receipt_docs.py` | 14 | Packaged instruction contracts for receipts, the Pi gateway section and trusted ids; the module says these do not prove host compliance |
 | `test_review_contracts.py` | 30 | Packaged instruction-contract regressions; the module says these do not prove host compliance |
-| `test_role_agents.py` | 14 | The role subagent definitions in `agents/`: frontmatter, models, effort, turn limits and the Haiku variants |
-| `test_usage_cost.py` | 40 | `usage_cost.py`: list-price token cost from Claude transcripts and the observation sidecar, on small synthetic fixtures |
+| `test_role_agents.py` | 17 | The role subagent definitions in `agents/`: frontmatter, models, effort, turn limits and the Haiku variants |
+| `test_usage_cost.py` | 44 | `usage_cost.py`: list-price token cost from Claude transcripts and the observation sidecar, on small synthetic fixtures |
 | `test_isolated_mode.py` | 5 | Scripts run under `-I`, `-P` and `PYTHONSAFEPATH=1` from any working directory |
 | `test_0_bootstrap.py` | 2 | The shared no-bytecode bootstrap: its flags are set, and a plain unittest run of a copy of `skills/` writes no bytecode |
 | `test_no_bytecode.py` | 3 | Entry scripts never write bytecode into the plugin directory: each sets `sys.dont_write_bytecode` before importing a sibling module |
 | `test_python_floor.py` | 10 | The kernel scripts parse and run on the Python 3.9 floor: a feature-version parse, an AST deny-list of 3.10-only library calls and syntax, and a smoke run under a real 3.9 interpreter when one is present |
 | `test_windows_locking.py` | 17 | Portable regressions for Windows lock selection, errors and cleanup |
-| `test_optimax_packaging.py` | 36 | Archive contents, manifests, versions against the changelog, four hooks, no root `plugin.json`, determinism |
+| `test_optimax_packaging.py` | 38 | Archive contents, manifests, versions against the changelog, four hooks, no root `plugin.json`, determinism |
 | `test_release_safety.py` | 21 | Failure safety for archive building and promotion: rollback, interruption, symlinks, foreign files |
-| `test_stack_cli.py` | 358 | The `stack.py` CLI against temporary homes, fake binaries and fake MCP servers |
-| `test_stack_cli_surface.py` | 50 | The context CLI surface: trusted tool resolution, the `SessionStart` routing line, loopback-only agentmemory recall and graph staleness |
-| `test_stack_hosts.py` | 177 | Claude and Codex host planners and the atomic applier |
-| `test_stack_install.py` | 128 | The consent store, install plans, services and project files |
-| `test_stack_pins.py` | 12 | The context-stack pin table: the only tool versions Optimax may auto-install |
-| `test_stack_ensure.py` | 112 | The idempotent, consent-gated context-stack auto-installer, against temporary homes and fake installers |
+| `test_stack_cli.py` | 378 | The `stack.py` CLI against temporary homes, fake binaries and fake MCP servers |
+| `test_stack_cli_surface.py` | 41 | The context CLI surface: trusted tool resolution, the `SessionStart` routing line, and loopback-only agentmemory recall |
+| `test_stack_hosts.py` | 196 | Claude and Codex host planners and the atomic applier |
+| `test_stack_install.py` | 130 | The consent store, install plans, services and project files |
+| `test_stack_pins.py` | 13 | The context-stack pin table: the only tool versions Optimax may auto-install |
+| `test_stack_ensure.py` | 131 | The idempotent, consent-gated context-stack auto-installer, against temporary homes and fake installers |
 | `test_stack_ensure_live.py` | 1 | A live install of the pinned graphify and agentmemory packages into a temporary stack home. It skips unless `OPTIMAX_LIVE_INSTALL=1` |
 | `test_stack_probe.py` | 61 | MCP handshakes, health, identity, versions and duplicate detection |
-| `test_stack_runtime.py` | 85 | The manifest runtime |
+| `test_stack_runtime.py` | 86 | The manifest runtime |
 | `test_stack_toml.py` | 55 | The structural, text-preserving Codex `config.toml` editor |
 
 Each count is the number of tests that `unittest.TestLoader` collects from that file on the same date. Skipped tests are included, subtests are not, and the rows sum to the total above. The table lists every `test_*.py` file in `tests/`.
