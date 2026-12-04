@@ -73,6 +73,34 @@ class UnusableCodexCwdTests(user_tests.HookSandbox):
         self.assertNotIn(str(self.root), text)
 
 
+class StatusUserTests(user_tests.HookSandbox):
+    """P3-R1-03 and P3-R1-02: the status command names the user the text tells the model to use."""
+
+    def status_command(self, text):
+        return [c for c in self.commands(text) if c.endswith(" status")][0]
+
+    def test_p3_r1_03_the_text_does_not_tell_the_model_to_pass_the_default_user_to_status(self):
+        # The status command stays without --user (P3-05: the controller finds the ledger that already holds the
+        # session), so the text may not say "Use it as --user" without saying it is for the `on` command.
+        self.put(self.project_file(), record("on", user="bob"))
+        activation.write_pin(self.root, "carol", now=base.NOW)
+        for source in ("startup", "resume", "compact"):
+            with self.subTest(source=source):
+                text = self.text(source, env=self.env)
+                self.assertIn("Optimax user id: bob", text)
+                self.assertIn("on --user bob", text)
+                self.assertNotIn("--user", self.status_command(text))
+                self.assertNotIn("Use it as --user;", text)
+                self.assertIn("Use it as --user in the `on` command; the status command finds the id by itself", text)
+
+    def test_p3_r1_02_the_hook_comment_does_not_claim_git_is_never_run(self):
+        source = activation.__file__
+        with open(source, encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertFalse("the hook never runs git" in text, "the comment in _hook_project is false")
+        self.assertFalse("This module\nnever runs git:" in text, "the module docstring is false for the hook's id lookup")
+
+
 class HostFromTurnIdTests(unittest.TestCase):
     """P3-R1-08: a turn_id marks Codex when the transcript path names no host."""
 

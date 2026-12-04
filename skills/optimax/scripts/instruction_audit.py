@@ -65,7 +65,21 @@ def _safe_open(path):
     dirfd = os.open("/", os.O_RDONLY | directory | nofollow)
     try:
         for part in path.parts[1:-1]:
-            nextfd = os.open(part, os.O_RDONLY | directory | nofollow, dir_fd=dirfd)
+            try:
+                nextfd = os.open(part, os.O_RDONLY | directory | nofollow, dir_fd=dirfd)
+            except OSError as error:
+                if error.errno != errno.ENOTDIR:
+                    raise
+                # Linux reports a symlinked directory as ENOTDIR too: only a real symlink is a symlink.
+                try:
+                    kind = os.stat(part, dir_fd=dirfd, follow_symlinks=False)
+                except FileNotFoundError as vanished:
+                    raise _Disappeared("candidate directory disappeared before open") from vanished
+                except OSError:
+                    raise error
+                if stat.S_ISLNK(kind.st_mode):
+                    raise OSError(errno.ELOOP, "symlink directory component") from error
+                raise
             os.close(dirfd)
             dirfd = nextfd
         metadata = os.stat(path.name, dir_fd=dirfd, follow_symlinks=False)
@@ -189,7 +203,11 @@ def audit_instructions(platform=None, context=None):
                 record["read_status"] = "size_limit"
                 gaps.append("Candidate exceeded audit byte limit: " + str(path))
                 continue
-            lines = data.decode("utf-8", errors="strict").splitlines()
+            # Lines are what grep and editors count: split on \n only (str.splitlines also splits on \x0c, \x85, \u2028).
+            lines = data.decode("utf-8", errors="strict").split("\n")
+            if lines and lines[-1] == "":
+                lines.pop()
+            lines = [line[:-1] if line.endswith("\r") else line for line in lines]
             record["read_status"] = "read"
             if any(len(line) > MAX_SCAN_LINE for line in lines):
                 gaps.append("Lines longer than %d characters were scanned only to that length: %s" % (MAX_SCAN_LINE, path))
@@ -201,15 +219,17 @@ def audit_instructions(platform=None, context=None):
                             findings.append(dict(path=str(path), scope=scope, category=category, line=number, excerpt=line[:240]))
                         elif "Finding limit reached." not in gaps:
                             gaps.append("Finding limit reached.")
-        except FileNotFoundError:
-            pass
+        except (FileNotFoundError, _Disappeared):
+            pass  # the status stays "missing": the file was never there or went away before it could be read
         except NotImplementedError:
             record["read_status"] = "unreviewed"
             if "Safe no-follow directory traversal unavailable; candidates unreviewed." not in gaps:
                 gaps.append("Safe no-follow directory traversal unavailable; candidates unreviewed.")
         except (OSError, UnicodeError) as error:
-            if isinstance(error, OSError) and error.errno in (errno.ELOOP, errno.ENOTDIR):
+            if isinstance(error, OSError) and error.errno == errno.ELOOP:
                 record["read_status"] = "unsafe_symlink"
+            elif isinstance(error, OSError) and error.errno == errno.ENOTDIR:
+                record["read_status"] = "not_directory"
             else:
                 record["read_status"] = "error"
             gaps.append("Could not read candidate " + str(path) + ": " + type(error).__name__)

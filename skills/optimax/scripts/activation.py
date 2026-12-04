@@ -27,9 +27,11 @@ never enables activation: it only ever yields `suggest: true`.
 Ledger git sync (0.6.0) is enabled per project only: a `PROJECTROOT/.optimax/team.json` with
 `"sync": "on"` that is committed unchanged in git HEAD. Precedence: kill switch, then
 `OPTIMAX_SYNC=0` (a personal opt-out), then that team setting; otherwise sync is disabled.
-`OPTIMAX_SYNC=1` and the retired personal sync consent files never enable it. This module
-never runs git: the caller (performance.py) supplies `team_check`, which verifies the commit
-with read-only git; without it a team "sync": "on" reports `team_unverified` and stays off.
+`OPTIMAX_SYNC=1` and the retired personal sync consent files never enable it. The team check
+never runs git here: the caller (performance.py) supplies `team_check`, which verifies the commit
+with read-only git; without it a team "sync": "on" reports `team_unverified` and stays off. The only
+other git use is the id lookup in `resolve_user` (one `git config --global --includes --get github.user`
+with a scrubbed environment and a short timeout), which the guard switches off (`allow_git=False`).
 """
 from datetime import datetime, timezone
 import json
@@ -1190,7 +1192,7 @@ def _hook_project(data, env, home):
             roots.append(root)
     fallback = None
     for root in roots:
-        state = resolve(root, env=env, home=home)  # no team_check: the hook never runs git
+        state = resolve(root, env=env, home=home)  # no team_check, the only git use here; _hook_user may run one bounded `git config` later
         # In this function only: model-perf/ is checked for existence, never listed, scanned or read here (_hook_user
         # lists it later, and only when a command with a user id is printed).
         ledger = os.path.isdir(os.path.join(str(root), "model-perf"))
@@ -1380,8 +1382,8 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=Fals
         if default_user and user != default_user:
             words = _SOURCE_WORDS["project_record" if state["source"] == _SOURCES["project"] else
                                   "user_record" if state["source"] == _SOURCES["user"] else "env"]
-            text = "Optimax user id: {} (from {}). Use it as --user; do not ask the user for an id. ".format(
-                default_user, words)
+            text = ("Optimax user id: {} (from {}). Use it as --user in the `on` command; the status command finds "
+                    "the id by itself, so give it no --user; do not ask the user for an id. ").format(default_user, words)
             if user and user != default_user:
                 text += ("This project's saved id is {0}, but the standing default belongs to {1}, so the `on` "
                          "command names {1}. ").format(user, default_user)

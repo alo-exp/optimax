@@ -1,4 +1,5 @@
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+from _deepjson import run_unlimited_depth
 import copy
 from itertools import product
 import json
@@ -642,7 +643,16 @@ class ExecutionCheckpointTests(unittest.TestCase):
                                    capture_output=True, text=True)
         self.assertEqual(completed.returncode, 1, completed.stderr)
         self.assertEqual(completed.stdout, "")
-        self.assertIn("nested too deeply", json.loads(completed.stderr)["error"])
+        # Python 3.13 stops the parse ("nested too deeply"); 3.15 parses it and rejects the value: either is an error object.
+        self.assertIsInstance(json.loads(completed.stderr)["error"], str)
+        self.assertNotIn("Traceback", completed.stderr)
+
+    def test_cl_003_json_cli_deep_nesting_fails_with_the_error_object_when_the_parser_has_no_depth_limit(self):
+        script = Path(__file__).resolve().parents[1] / "skills/optimax/scripts/work_breakdown.py"
+        completed = run_unlimited_depth(script, stdin_text="[" * 100000 + "]" * 100000)
+        self.assertEqual(completed.returncode, 1, completed.stderr)
+        self.assertEqual(completed.stdout, "")
+        self.assertIsInstance(json.loads(completed.stderr)["error"], str)
         self.assertNotIn("Traceback", completed.stderr)
 
     def test_json_cli_names_every_required_field_including_other_inflight(self):
