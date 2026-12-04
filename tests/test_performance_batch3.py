@@ -14,7 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/optimax/scripts"))
 import activation
 from performance import Engine
-from test_performance_controller import (CLAUDE_MODELS, SCRIPT, ControllerCase, DamagedLedgerCase, read_records,
+from test_performance_controller import (CLAUDE_MODELS, SCRIPT, ControllerCase, DamagedLedgerCase, git, read_records,
                                          write_records)
 
 
@@ -436,6 +436,73 @@ class NoFollowWithoutOnofollow(ControllerCase):
             self.engine.path.unlink()
             with self.engine._transaction(None) as access:
                 self.assertIsNone(self.engine._read_ledger_bytes(access))
+
+
+class TrackedDamagedLedger(ControllerCase):
+    """CL-010 (doctor reads the committed copy in memory) and CL-012 (a restore command that works anywhere)."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.repo()
+        engine = Engine(self.root, "u1")
+        engine.set_enabled("sA", True)
+        self.path = engine.path
+        git(self.root, "add", "-f", "model-perf")
+        git(self.root, "commit", "-q", "-m", "ledger")
+        self.good = self.path.read_bytes()
+        self.path.write_bytes(self.good + b'1,2,3,"torn')
+
+    def test_read_only_doctor_needs_no_temporary_file(self):
+        with patch("tempfile.TemporaryFile", side_effect=OSError("no usable temporary directory")):
+            report = Engine(self.root, "u1").doctor()
+        self.assertTrue(report["git_tracked"])
+        self.assertTrue(report["head_copy_valid"])
+        self.assertIn("restore_command", report)
+
+    def test_a_committed_copy_that_is_unparseable_is_reported_as_not_valid_without_a_temporary_file(self):
+        git(self.root, "commit", "-q", "-a", "-m", "damaged")
+        with patch("tempfile.TemporaryFile", side_effect=OSError("no usable temporary directory")):
+            report = Engine(self.root, "u1").doctor()
+        self.assertTrue(report["git_tracked"])
+        self.assertFalse(report["head_copy_valid"])
+
+    def test_the_restore_command_works_from_any_directory(self):
+        report = Engine(self.root, "u1").doctor()
+        command = report["restore_command"]
+        self.assertIn("-C", command)
+        outside = self.base / "elsewhere"
+        outside.mkdir()
+        done = subprocess.run(shlex.split(command), cwd=outside, capture_output=True, text=True,
+                              env=dict(os.environ, **{"GIT_CONFIG_GLOBAL": os.devnull}))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.path.read_bytes(), self.good)
+
+    def test_the_restore_hint_in_the_off_refusal_is_root_anchored_too(self):
+        self.path.write_bytes(b"not a ledger\n")
+        done = self.cli(self.root, "u1", "sA", "off")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("git -C %s restore -- model-perf/u1-model-perf.csv" % shlex.quote(str(self.root)), done.stderr)
+
+
+class WindowsQuoting(ControllerCase):
+    """CL-011: the printed doctor command uses the hook's quoting rule on Windows."""
+
+    def command_for(self, name):
+        root = self.base / name
+        root.mkdir()
+        engine = Engine(root, "u1")
+        with patch.object(sys, "platform", "win32"):
+            return engine.doctor_command()
+
+    def test_dollar_backtick_percent_and_quote_in_the_root_give_the_placeholder(self):
+        for name in ("p$x", "b`t", "pc%x"):
+            with self.subTest(root=name):
+                command = self.command_for(name)
+                self.assertIn("--root \"<path>\" --user u1", command)
+
+    def test_a_plain_windows_root_is_double_quoted(self):
+        command = self.command_for("plain dir")
+        self.assertIn('--root "%s" --user u1' % (self.base / "plain dir"), command)
 
 
 if __name__ == "__main__":

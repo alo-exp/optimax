@@ -163,6 +163,12 @@ def _string(value, label):
     if not isinstance(value, str) or not value.strip() or len(value) > 4096:
         raise ValueError(label + " must be a nonempty string of at most 4096 characters")
 
+def _shell_word(value):
+    """One path as a single shell word for a printed command: the same rule as the hook's commands
+    (activation._shell_path), so a Windows path with $ or a backtick gets the placeholder, not a broken line."""
+    return activation._shell_path(value, "<path>", windows=sys.platform == "win32")
+
+
 def _session_id(value):
     """A session id the dispatch guard and the receipt command also accept; anything else would be switched on
     here and never guarded there."""
@@ -342,12 +348,18 @@ def _read_ledger_csv(stream):
         # Discard the failed parse and reuse the guarded descriptor, never its path.
         line = reader.line_num + 1  # DictReader keeps the last good row's line: the bad row starts after it
         stream.seek(0)
+    fed = None
+    try:
+        stream.fileno()
+    except (OSError, ValueError, AttributeError):  # an in-memory stream: hand its bytes to the child instead
+        stream.buffer.seek(0)
+        fed = stream.buffer.read()
     with subprocess.Popen(
             [sys.executable, "-I", "-c", _CSV_READER_CODE, str(_CSV_FIELD_LIMIT)],
-            stdin=stream, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            stdin=stream if fed is None else subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             shell=False, close_fds=True) as process:
         try:
-            output, _ = process.communicate()
+            output, _ = process.communicate(fed)
         except BaseException:
             process.kill()
             process.wait()
@@ -1193,13 +1205,12 @@ class Engine:
 
     def _script_command(self, *flags):
         """The doctor command line to print: quoted so a copy and paste keeps spaces and metacharacters."""
-        script = str(Path(__file__).resolve())
-        if sys.platform == "win32":
-            quote = lambda text: '"%s"' % text if not re.search(r'["%]', text) else "<path>"
-        else:
-            quote = shlex.quote
-        return "python3 -I -B %s --root %s --user %s %s" % (quote(script), quote(str(self.root)),
-                                                           self.user, " ".join(flags))
+        return "python3 -I -B %s --root %s --user %s %s" % (_shell_word(Path(__file__).resolve()),
+                                                           _shell_word(self.root), self.user, " ".join(flags))
+
+    def _restore_command(self):
+        """`git restore` for the ledger, anchored at the project root so it works from any directory."""
+        return "git -C %s restore -- %s" % (_shell_word(self.root), self._relative_ledger())
 
     def _relocate_command(self, bound):
         """The complete relocate command for a ledger recorded at `bound`: one line, quoted for this system."""
@@ -1294,14 +1305,11 @@ class Engine:
 
     def _parse_ledger_bytes(self, payload):
         """Validate ledger bytes obtained from git (another revision or merge stage)."""
-        with tempfile.TemporaryFile() as raw:
-            raw.write(payload)
-            raw.seek(0)
-            stream = io.TextIOWrapper(raw, encoding="utf-8", newline="")
-            try:
-                header, rows = _read_ledger_csv(stream)
-            finally:
-                stream.detach()
+        stream = io.TextIOWrapper(io.BytesIO(payload), encoding="utf-8", newline="")  # in memory: no temp dir needed
+        try:
+            header, rows = _read_ledger_csv(stream)
+        finally:
+            stream.detach()
         rows, bound = self._validate_rows(header, rows)
         self._state(rows)
         return rows, bound
@@ -2094,7 +2102,7 @@ class Engine:
             return report
         tracked, head_valid = self._head_copy()
         report.update(git_tracked=tracked, head_copy_valid=head_valid)
-        restore = "git restore -- " + self._relative_ledger()
+        restore = self._restore_command()
         if head_valid:
             report["restore_command"] = restore
         keep, drop = found["valid_rows"], found["rows"] - found["valid_rows"]
@@ -2149,8 +2157,8 @@ class Engine:
         """The error when `off` cannot be appended to the ledger (its header is not the current one): it names
         `doctor --repair`, then `off`, and ends with the read-only doctor command."""
         tracked, valid = self._head_copy()
-        way = ("the committed copy is valid: restore it with `git restore -- %s` and run `off` again"
-               % self._relative_ledger()) if valid else (
+        way = ("the committed copy is valid: restore it with `%s` and run `off` again"
+               % self._restore_command()) if valid else (
             "run `doctor --repair` (%s) and then `off` again; if --repair finds no row to keep, restore the file "
             "from git history or a backup first" % self.doctor_command(repair=True))
         return LedgerError(

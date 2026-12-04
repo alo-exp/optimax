@@ -528,10 +528,11 @@ class DoctorTests(DamagedLedgerCase):
         result = self.ok(repo, "u1", "sA", "doctor")
         self.assertTrue(result["git_tracked"])
         self.assertTrue(result["head_copy_valid"])
-        self.assertEqual(result["restore_command"], "git restore -- model-perf/u1-model-perf.csv")
+        restore = "git -C %s restore -- model-perf/u1-model-perf.csv" % shlex.quote(str(repo.resolve()))
+        self.assertEqual(result["restore_command"], restore)
         refused = self.cli(repo, "u1", "sA", "--repair", "doctor")
         self.assertEqual(refused.returncode, 1)
-        self.assertIn("git restore -- model-perf/u1-model-perf.csv", refused.stderr)
+        self.assertIn(restore, refused.stderr)
         self.assertEqual(os.listdir(repo / "model-perf"), [ledger.name], "no backup written on refusal")
 
     def test_tracked_ledger_with_an_invalid_committed_copy_can_be_repaired(self):
@@ -1062,7 +1063,7 @@ class AssessErrorTests(ControllerCase):
         self.assert_one_clean_line(done)
         self.assertIn("error: assess needs effective_model_id, effective_effort and execution_id from the helper's "
                       "receipt: python3 -I -B ", done.stderr)
-        self.assertIn("receipt.py codex --parent-thread s1 --task-name /root/ox_%s_" % self.run["run_id"][:12],
+        self.assertIn("receipt.py codex --parent-thread s1 --task-name /root/ox_%s[_<label>]" % self.run["run_id"][:12],
                       done.stderr)
         self.assertEqual(self.ledger(self.root, "u1").read_bytes(), before)
 
@@ -1793,7 +1794,8 @@ class LenientOffRepairTests(DamagedLedgerCase):
         path.write_bytes(path.read_bytes().replace(b"event_type", b"kind", 1))
         done = self.cli(repo, "u1", "sA", "off")
         self.assertEqual(done.returncode, 1)
-        self.assertIn("git restore -- model-perf/u1-model-perf.csv", done.stderr)
+        self.assertIn("git -C %s restore -- model-perf/u1-model-perf.csv" % shlex.quote(str(repo.resolve())),
+                      done.stderr)
         self.assertNotIn("--repair", done.stderr.split("Or diagnose")[0])
 
 
