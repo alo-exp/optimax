@@ -16,9 +16,15 @@ MAX_FILE = 65536
 MAX_TOTAL = 524288
 MAX_FINDINGS = 100
 MAX_ANCESTORS = 64
+MAX_SCAN_LINE = 4096  # characters of one line that are pattern-scanned; the rest is reported as a coverage gap
+# Every family the helper and Advisor ladders use (ladder.py), as a word, before or after a helper word.
+_FAMILIES = r"\b(?:haiku|sonnet|opus|fable|sol|terra|luna|astra)\b"
+# Helper words start at a word boundary, and any suffix is bounded: an unbounded stem backtracked quadratically.
+_HELPERS = r"\b(?:sub.?agents?|delegat\w{0,20}|helpers?|advisors?)"
 PATTERNS = {
-    "fixed_helper_model_effort": re.compile(r"(?i)(sub.?agents?|delegat\w*|helpers?|advisors?).{0,100}(model|effort|\bsol\b|\bterra\b|\bopus\b|\bhaiku\b|\bsonnet\b)|(model|effort).{0,100}(sub.?agents?|delegat\w*|helpers?|advisors?)"),
-    "delegation_advisor_restrictions": re.compile(r"(?i)(no|never|do not|must not|prohibit|restrict|only).{0,80}(delegat\w*|sub.?agents?|advisors?)|(delegat\w*|sub.?agents?|advisors?).{0,80}(prohibit|restrict|only|must not)"),
+    "fixed_helper_model_effort": re.compile(r"(?i)" + _HELPERS + r".{0,100}(model|effort|" + _FAMILIES + r")|(model|effort).{0,100}"
+                                            + _HELPERS + r"|" + _FAMILIES + r".{0,100}" + _HELPERS),
+    "delegation_advisor_restrictions": re.compile(r"(?i)(no|never|do not|must not|prohibit|restrict|only).{0,80}(\bdelegat\w{0,20}|\bsub.?agents?|\badvisors?)|(\bdelegat\w{0,20}|\bsub.?agents?|\badvisors?).{0,80}(prohibit|restrict|only|must not)"),
     "assessment_storage_performance_policy": re.compile(r"(?i)(assessment|performance|scores?|ledger|csv).{0,80}(must|only|never|prohibit|store|retain|record|disable)|(must|only|never|prohibit).{0,80}(assessment|performance|scores?|ledger|csv)"),
 }
 
@@ -36,7 +42,7 @@ def validate_context(context):
         if key in context and (not isinstance(context[key], list) or len(context[key]) > 32 or any(not isinstance(x, str) or not x or len(x) > 4096 for x in context[key])):
             raise ValueError("invalid instruction_context " + key)
     for name in context.get("codex_fallback_names", []):
-        if name in (".", "..") or Path(name).name != name or "/" in name or "\\" in name:
+        if name in (".", "..") or Path(name).name != name or "/" in name or "\\" in name or "\x00" in name:
             raise ValueError("fallback names must be file names")
     if "codex_max_bytes" in context and (type(context["codex_max_bytes"]) is not int or not 1 <= context["codex_max_bytes"] <= MAX_TOTAL):
         raise ValueError("invalid codex_max_bytes")
@@ -73,6 +79,27 @@ def _safe_open(path):
         os.close(dirfd)
 
 
+def _open_candidate(path):
+    """Return (stream, stat) for a regular candidate, or (None, stat) for any other file type, never leaking a descriptor."""
+    fd = _safe_open(path)
+    try:
+        info = os.fstat(fd)
+    except OSError:
+        os.close(fd)
+        raise
+    if not stat.S_ISREG(info.st_mode):
+        os.close(fd)
+        return None, info
+    return os.fdopen(fd, "rb"), info
+
+
+def _resolved(text):
+    try:
+        return Path(text).expanduser().resolve()
+    except (RuntimeError, OSError):
+        return None
+
+
 def _codex_ancestors(cwd, gaps):
     for directory in (cwd, *cwd.parents):
         try:
@@ -92,8 +119,15 @@ def audit_instructions(platform=None, context=None):
         raise ValueError("invalid platform")
     context = validate_context(context)
     cwd = Path.cwd().resolve()
-    home = Path.home().resolve()
-    codex_home = Path(os.environ.get("CODEX_HOME", str(home / ".codex"))).expanduser().resolve()
+    try:
+        home = Path.home().resolve()
+    except (RuntimeError, OSError):
+        home = None  # no home directory: global candidates are skipped and reported, never an error
+    configured = os.environ.get("CODEX_HOME", "")
+    if configured.strip():
+        codex_home = _resolved(configured)
+    else:
+        codex_home = None if home is None else home / ".codex"
     platforms = {platform} if platform else {"codex", "claude"}
     gaps = ["Discovered files are current bytes, not proof of instructions loaded in this session; host must review applicability, priority and conversation.",
             "Host instruction inventory, settings, imports and managed instructions may be incomplete; pattern matches are potential conflicts only."]
@@ -115,8 +149,11 @@ def audit_instructions(platform=None, context=None):
             seen.add(key)
             candidates.append((path, scope, root))
     if "codex" in platforms:
-        for name in ("AGENTS.override.md", "AGENTS.md", *context.get("codex_fallback_names", [])):
-            add(codex_home / name, "codex_global", codex_home)
+        if codex_home is None:
+            gaps.append("Codex home directory could not be determined; Codex global candidates were skipped.")
+        else:
+            for name in ("AGENTS.override.md", "AGENTS.md", *context.get("codex_fallback_names", [])):
+                add(codex_home / name, "codex_global", codex_home)
         codex_ancestors = _codex_ancestors(cwd, gaps)
         if len(codex_ancestors) > MAX_ANCESTORS:
             codex_ancestors = codex_ancestors[-MAX_ANCESTORS:]
@@ -125,7 +162,10 @@ def audit_instructions(platform=None, context=None):
             for name in ("AGENTS.override.md", "AGENTS.md", *context.get("codex_fallback_names", [])):
                 add(directory / name, "codex_ancestor", directory)
     if "claude" in platforms:
-        add(home / ".claude" / "CLAUDE.md", "claude_global", home / ".claude")
+        if home is None:
+            gaps.append("Home directory could not be determined; the global Claude candidate was skipped.")
+        else:
+            add(home / ".claude" / "CLAUDE.md", "claude_global", home / ".claude")
         for directory in ancestors:
             for name in ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"):
                 add(directory / name, "claude_ancestor", directory)
@@ -135,13 +175,12 @@ def audit_instructions(platform=None, context=None):
         record = {"path": str(path), "scope": scope, "read_status": "missing"}
         results.append(record)
         try:
-            fd = _safe_open(path)
-            with os.fdopen(fd, "rb") as stream:
-                file_info = os.fstat(stream.fileno())
-                if not stat.S_ISREG(file_info.st_mode):
-                    record["read_status"] = "not_regular"
-                    gaps.append("Skipped non-regular candidate: " + str(path))
-                    continue
+            stream, file_info = _open_candidate(path)
+            if stream is None:
+                record["read_status"] = "not_regular"
+                gaps.append("Skipped non-regular candidate: " + str(path))
+                continue
+            with stream:
                 host_limit = context.get("codex_max_bytes", MAX_FILE) if scope.startswith("codex_") else MAX_FILE
                 cap = min(MAX_FILE, remaining, host_limit)
                 data = stream.read(min(cap + 1, remaining))
@@ -150,11 +189,14 @@ def audit_instructions(platform=None, context=None):
                 record["read_status"] = "size_limit"
                 gaps.append("Candidate exceeded audit byte limit: " + str(path))
                 continue
-            content = data.decode("utf-8", errors="strict")
+            lines = data.decode("utf-8", errors="strict").splitlines()
             record["read_status"] = "read"
-            for number, line in enumerate(content.splitlines(), 1):
+            if any(len(line) > MAX_SCAN_LINE for line in lines):
+                gaps.append("Lines longer than %d characters were scanned only to that length: %s" % (MAX_SCAN_LINE, path))
+            for number, line in enumerate(lines, 1):
+                scanned = line[:MAX_SCAN_LINE]
                 for category, pattern in PATTERNS.items():
-                    if pattern.search(line):
+                    if pattern.search(scanned):
                         if len(findings) < MAX_FINDINGS:
                             findings.append(dict(path=str(path), scope=scope, category=category, line=number, excerpt=line[:240]))
                         elif "Finding limit reached." not in gaps:
@@ -183,6 +225,9 @@ def main(argv=None):
     try:
         context = json.loads(args.instruction_context) if args.instruction_context is not None else None
         print(json.dumps(audit_instructions(args.platform, context), ensure_ascii=False))
+    except RecursionError:
+        print("error: instruction context is nested too deeply", file=sys.stderr)
+        return 1
     except (ValueError, TypeError, OSError) as error:
         print("error: " + str(error), file=sys.stderr)
         return 1

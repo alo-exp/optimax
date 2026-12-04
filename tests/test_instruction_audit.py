@@ -1,4 +1,5 @@
 """Observable instruction audit behavior and safety boundaries."""
+import errno
 import json
 import os
 from pathlib import Path
@@ -215,3 +216,120 @@ class InstructionAuditTests(unittest.TestCase):
         self.assertTrue(swapped)
         self.assertNotIn("ESCAPED_LEAF", json.dumps(audit))
         self.assertEqual(next(x for x in audit["candidates"] if x["path"] == str(source))["read_status"], "unsafe_symlink")
+
+    def test_pathological_long_line_is_scanned_in_bounded_time(self):
+        # A repeated word stem used to backtrack quadratically (about 14 s for a 5.6 KB line). The scan is now bounded.
+        (self.root / "AGENTS.md").write_text("delegat" * 9000 + "\n", encoding="utf-8")  # 63 KB, one line
+        code = ("import sys, time; sys.dont_write_bytecode = True; sys.path.insert(0, %r)\n"
+                "import instruction_audit as ia\n"
+                "start = time.perf_counter()\n"
+                "ia.audit_instructions('codex', {'codex_fallback_names': []})\n"
+                "print(time.perf_counter() - start)\n") % str(SCRIPT.parent)
+        environment = dict(os.environ, CODEX_HOME=str(self.root / "empty"), HOME=str(self.root / "home"))
+        try:
+            completed = subprocess.run([sys.executable, "-I", "-c", code], cwd=self.root, env=environment,
+                                       capture_output=True, text=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            self.fail("instruction audit did not finish a 63 KB line within 60 seconds")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertLess(float(completed.stdout), 1.0)
+
+    def test_long_line_scan_is_capped_and_reported_as_a_gap(self):
+        from instruction_audit import audit_instructions
+        (self.root / "AGENTS.md").write_text("x" * 5000 + " No delegation to advisors.\n", encoding="utf-8")
+        with patch("os.getcwd", return_value=str(self.root)), patch.dict(os.environ, {"CODEX_HOME": str(self.root / "empty")}):
+            audit = audit_instructions("codex")
+        self.assertTrue(any("scanned only" in gap and "AGENTS.md" in gap for gap in audit["coverage"]["gaps"]))
+        self.assertFalse(audit["coverage"]["complete"])
+
+    def test_fixed_helper_phrasings_match_for_every_family_and_each_category_is_table_driven(self):
+        from instruction_audit import audit_instructions
+        families = ("haiku", "sonnet", "opus", "fable", "sol", "terra", "luna", "astra")
+        expected = []  # (line text, the categories it must produce)
+        for family in families:
+            title = family.capitalize()
+            for text in ("Use {F} for all subagents.", "Helpers always run on {F} High.",
+                         "All sub-agents must use the {F} model.", "Delegated work runs on {F} at high effort.",
+                         "The advisor model is {F}."):
+                expected.append((text.replace("{F}", title).replace("{f}", family), {"fixed_helper_model_effort"}))
+        expected += [
+            ("No delegation to advisors.", {"delegation_advisor_restrictions"}),
+            ("Advisors must not run tools.", {"delegation_advisor_restrictions"}),
+            ("Never use subagents for edits.", {"delegation_advisor_restrictions"}),
+            ("Scores must be stored in the ledger.", {"assessment_storage_performance_policy"}),
+            ("Never disable the performance ledger.", {"assessment_storage_performance_policy"}),
+        ]
+        negative = ["Use the default model for code review.", "Haiku is the cheapest option.", "Write tests first."]
+        lines = [text for text, _ in expected] + negative
+        (self.root / "AGENTS.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        with patch("os.getcwd", return_value=str(self.root)), patch.dict(os.environ, {"CODEX_HOME": str(self.root / "empty")}):
+            audit = audit_instructions("codex")
+        found = {}
+        for item in audit["findings"]:
+            found.setdefault(item["line"], set()).add(item["category"])
+        for number, (text, categories) in enumerate(expected, 1):
+            with self.subTest(text=text):
+                self.assertEqual(found.get(number, set()), categories)
+        for number in range(len(expected) + 1, len(lines) + 1):
+            with self.subTest(text=lines[number - 1]):
+                self.assertEqual(found.get(number, set()), set())
+
+    def test_missing_home_directory_skips_global_candidates_with_a_gap(self):
+        from instruction_audit import audit_instructions
+        unknown_home = RuntimeError("Could not determine home directory.")
+        for platform in ("codex", "claude"):
+            with self.subTest(platform=platform), patch("os.getcwd", return_value=str(self.root)), \
+                 patch("instruction_audit.Path.home", side_effect=unknown_home), patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("CODEX_HOME", None)
+                audit = audit_instructions(platform)
+                self.assertFalse(any(x["scope"].endswith("_global") for x in audit["candidates"]))
+                self.assertTrue(any("home directory" in gap.lower() for gap in audit["coverage"]["gaps"]))
+
+    def test_directory_candidate_is_not_regular_and_leaks_no_descriptor(self):
+        from instruction_audit import audit_instructions
+        (self.root / "AGENTS.md").mkdir()
+        opened = []
+        real_open = os.open
+
+        def recording_open(*args, **kwargs):
+            descriptor = real_open(*args, **kwargs)
+            opened.append(descriptor)
+            return descriptor
+
+        with patch("os.getcwd", return_value=str(self.root)), patch.dict(os.environ, {"CODEX_HOME": str(self.root / "empty")}), \
+             patch("instruction_audit.os.open", side_effect=recording_open):
+            audit = audit_instructions("codex")
+        candidate = next(x for x in audit["candidates"] if x["path"] == str(self.root.resolve() / "AGENTS.md"))
+        self.assertEqual(candidate["read_status"], "not_regular")
+        self.assertTrue(any("Skipped non-regular candidate" in gap for gap in audit["coverage"]["gaps"]))
+        self.assertTrue(opened)
+        for descriptor in opened:
+            with self.subTest(descriptor=descriptor), self.assertRaises(OSError) as closed:
+                os.fstat(descriptor)
+            self.assertEqual(closed.exception.errno, errno.EBADF)
+
+    def test_nul_in_a_fallback_name_is_the_documented_validation_error(self):
+        from instruction_audit import audit_instructions
+        for name in ("bad\x00name", "AGENTS\x00.md"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "fallback names must be file names"):
+                audit_instructions("codex", {"codex_fallback_names": [name]})
+
+    def test_empty_codex_home_means_the_default_codex_home(self):
+        from instruction_audit import audit_instructions
+        home = self.root / "home"
+        (home / ".codex").mkdir(parents=True)
+        with patch("os.getcwd", return_value=str(self.root)), patch("instruction_audit.Path.home", return_value=home), \
+             patch.dict(os.environ, {"CODEX_HOME": ""}):
+            audit = audit_instructions("codex")
+        global_paths = {x["path"] for x in audit["candidates"] if x["scope"] == "codex_global"}
+        self.assertEqual(global_paths, {str(home.resolve() / ".codex" / "AGENTS.override.md"),
+                                        str(home.resolve() / ".codex" / "AGENTS.md")})
+
+    def test_cli_deeply_nested_context_fails_with_one_error_line(self):
+        deep = "[" * 10000 + "]" * 10000
+        completed = subprocess.run([sys.executable, str(SCRIPT), "--platform", "codex", "--instruction-context", deep],
+                                   cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(completed.returncode, 1, completed.stderr)
+        self.assertEqual(completed.stdout, "")
+        self.assertEqual(len(completed.stderr.strip().splitlines()), 1)
+        self.assertNotIn("Traceback", completed.stderr)
