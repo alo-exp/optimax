@@ -230,6 +230,30 @@ class ClaudeMcpTests(HostCase):
         for kept in ("Authorization", "--api-key", "--token=", "--keep", "plain", "GRAPH_TOKEN", "<redacted>"):
             self.assertIn(kept, drift.description)
 
+    def test_drift_message_hides_secrets_that_are_not_shaped_like_an_option_and_value(self):
+        # P4b-C2R1-01: header, -e and URL query values, whether in the next argument or after =
+        args = ["--header", "Authorization: Bearer SENT-H1", "--header=X-Api-Key: SENT-H2", "-H", "Authorization: Bearer SENT-H3",
+                "-e", "API_KEY=SENT-E1", "--env=GRAPH_TOKEN=SENT-E2", "https://h.example/mcp?token=SENT-Q1&mode=ro", "--keep", "plain"]
+        self.put(self.claude_json, {"mcpServers": {"graphify": {"command": "/mine/graphify", "args": args}}})
+        drift = self.only(sh.plan_claude_mcp(ENTRIES, self.home, self.env), "drift")
+        for secret in ("SENT-H1", "SENT-H2", "SENT-H3", "SENT-E1", "SENT-E2", "SENT-Q1"):
+            self.assertNotIn(secret, drift.description)
+        for kept in ("--header", "Authorization", "API_KEY", "GRAPH_TOKEN", "mode=ro", "--keep", "plain", "<redacted>"):
+            self.assertIn(kept, drift.description)
+
+    def test_drift_message_names_the_env_header_and_arg_values_that_differ_but_not_the_values(self):
+        # P4a-C2R1-02: with every secret hidden the two sides looked identical
+        custom = {"command": "/b/agentmemory", "args": ["mcp", "--token", "SENT-A1"], "headers": {"X-Org": "SENT-H1"},
+                  "env": {"AGENTMEMORY_URL": "SENT-E1", "SAME": "x"}}
+        wanted = {"command": "/b/agentmemory", "args": ["mcp", "--token", "SENT-A2"], "headers": {"X-Org": "SENT-H2"},
+                  "env": {"AGENTMEMORY_URL": "SENT-E2", "SAME": "x"}}
+        self.put(self.claude_json, {"mcpServers": {"agentmemory": custom}})
+        drift = self.only(sh.plan_claude_mcp({"agentmemory": wanted}, self.home, self.env), "drift")
+        for secret in ("SENT-A1", "SENT-A2", "SENT-H1", "SENT-H2", "SENT-E1", "SENT-E2"):
+            self.assertNotIn(secret, drift.description)
+        self.assertIn("hidden values differ: env AGENTMEMORY_URL, headers X-Org, args", drift.description)
+        self.assertNotIn("SAME", drift.description.split("hidden values differ")[1])
+
     def test_adopt_overwrites_drifted_entry_and_records_projection(self):
         self.put(self.claude_json, {"mcpServers": {"graphify": {"command": "/mine", "args": []}}})
         change = self.only(sh.plan_claude_mcp({"graphify": ENTRIES["graphify"]}, self.home, self.env, adopt=True))
@@ -773,6 +797,22 @@ class ContextModeAndAliasTests(HostCase):
         self.assertEqual(servers["context-mode"]["env"], {"K": "v"})
         self.assertIn("fold", change.description)
 
+    def test_claude_does_not_fold_an_unrelated_server_that_only_has_a_lean_ctx_prefixed_name(self):
+        # P4b-C2R1-03: the alias key is lean-ctx but the server is another package whose name starts with lean-ctx-
+        for args in (["-y", "@acme/lean-ctx-helper"], ["-y", "@acme/lean-ctx"], ["-y", "lean-ctx-helper"], ["lean-ctx-other", "mcp"]):
+            self.put(self.claude_json, {"mcpServers": {"lean-ctx": {"command": "npx", "args": args, "env": {"K": "v"}}}})
+            changes = sh.plan_claude_mcp({"leanctx": ENTRIES["leanctx"]}, self.home, self.env)
+            servers = self.written(self.only(changes))["mcpServers"]
+            self.assertEqual(servers["lean-ctx"], {"command": "npx", "args": args, "env": {"K": "v"}}, args)
+            self.assertNotIn("env", servers["leanctx"], args)
+
+    def test_claude_still_folds_the_lean_ctx_binary_and_a_versioned_npx_launch(self):
+        for entry in ({"command": "/usr/bin/lean-ctx", "args": ["mcp"]}, {"command": "npx", "args": ["-y", "lean-ctx@1.2.3"]}):
+            self.put(self.claude_json, {"mcpServers": {"lean-ctx": dict(entry, env={"K": "v"})}})
+            servers = self.written(self.only(sh.plan_claude_mcp({"leanctx": ENTRIES["leanctx"]}, self.home, self.env)))["mcpServers"]
+            self.assertNotIn("lean-ctx", servers, entry)
+            self.assertEqual(servers["leanctx"]["env"], {"K": "v"}, entry)
+
     def test_claude_fold_into_existing_canonical_entry_keeps_canonical_values(self):
         self.put(self.claude_json, {"mcpServers": {
             "leanctx": dict(ENTRIES["leanctx"], env={"A": "canon"}),
@@ -821,6 +861,16 @@ class ContextModeAndAliasTests(HostCase):
         self.assertEqual(list(servers), ["leanctx"])
         self.assertEqual(servers["leanctx"]["env"], {"LEAN_CTX_X": "1"})
         self.assertEqual(servers["leanctx"]["startup_timeout_sec"], 45)
+
+    @needs_toml
+    def test_codex_does_not_fold_an_unrelated_server_that_only_has_a_lean_ctx_prefixed_name(self):
+        self.put(self.codex_toml, '[mcp_servers.lean-ctx]\ncommand = "npx"\nargs = ["-y", "@acme/lean-ctx-helper"]\n'
+                                  '\n[mcp_servers.lean-ctx.env]\nK = "v"\n')
+        change = self.only(sh.plan_codex_mcp({"leanctx": ENTRIES["leanctx"]}, self.home, self.env))
+        servers = tomllib.loads(change.after)["mcp_servers"]
+        self.assertEqual(servers["lean-ctx"]["args"], ["-y", "@acme/lean-ctx-helper"])
+        self.assertEqual(servers["lean-ctx"]["env"], {"K": "v"})
+        self.assertNotIn("env", servers["leanctx"])
 
     def test_context_mode_cache_heal_session_hook_is_on_the_removal_list(self):
         heal = 'node "/home/u/.claude/plugins/cache/context-mode/context-mode/1.0.9/hooks/context-mode-cache-heal.mjs"'
@@ -1499,6 +1549,25 @@ class BatchThreeHostTests(HostCase):
         path = rt.receipts_path(self.env, self.home)
         sh.record_receipts([("claude", "graphify", {"command": "g"})], self.env, self.home)
         sh.record_receipts([("claude", "agentmemory", {"command": "a"})], self.env, self.home)
+        self.assertEqual([p.name for p in path.parent.iterdir() if "corrupt" in p.name], [])
+
+    def test_p4b_c2r1_04_receipts_with_a_wrongly_shaped_projections_value_are_backed_up(self):
+        path = rt.receipts_path(self.env, self.home)
+        for text in ('{"projections": "oops"}', '{"projections": {"claude": ["x"]}}', '{"projections": []}'):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+            sh.record_receipts([("claude", "graphify", {"command": "g"})], self.env, self.home)
+            backups = sorted(p for p in path.parent.iterdir() if p.name.startswith("receipts.json.corrupt-"))
+            self.assertEqual(backups[-1].read_text(), text, text)
+            self.assertEqual(self.jread(path)["projections"]["claude"]["graphify"], {"command": "g"})
+        self.assertEqual(len(backups), 3)
+
+    def test_p4b_c2r1_04_receipts_without_projections_or_with_object_buckets_are_not_backed_up(self):
+        path = rt.receipts_path(self.env, self.home)
+        path.parent.mkdir(parents=True)
+        for text in ('{}', '{"schema": 1}', '{"projections": {}}', '{"projections": {"claude": {}, "codex": {}}}'):
+            path.write_text(text)
+            self.assertIsNone(sh.backup_corrupt_receipts(self.env, self.home), text)
         self.assertEqual([p.name for p in path.parent.iterdir() if "corrupt" in p.name], [])
 
     def test_p4b_r1_08_a_null_hooks_key_is_treated_as_no_hooks(self):

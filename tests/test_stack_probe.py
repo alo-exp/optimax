@@ -652,6 +652,18 @@ class BatchThreeProbeTests(unittest.TestCase):
         found = stack_probe.duplicate_registrations({}, None, None, toml)
         self.assertEqual([(d["tool"], d["kind"]) for d in found], [("leanctx", "alias")])
 
+    def test_p4b_c2r1_02_a_multi_line_string_may_end_with_up_to_two_extra_quotes(self):
+        for body in ('k = """a""""\n', 'k = """a"""""\n', "k = '''a''''\n", "k = '''a'''''\n"):
+            self.assertEqual(stack_probe._codex_names(body + "[mcp_servers.x]\ncommand = \"c\"\n"), ["x"], body)
+
+    def test_p4b_c2r1_02_an_unterminated_one_line_string_stops_at_the_newline(self):
+        for body in ('k = "abc\n', "k = 'abc\n", 'k = "abc\\\n'):
+            self.assertEqual(stack_probe._codex_names(body + "[mcp_servers.x]\ncommand = \"c\"\n"), ["x"], body)
+
+    def test_p4b_c2r1_02_a_header_inside_a_string_that_ends_with_extra_quotes_is_still_text(self):
+        toml = 'k = """\n[mcp_servers.y]\na""""\n[mcp_servers.x]\n'
+        self.assertEqual(stack_probe._codex_names(toml), ["x"])
+
     def test_p4b_r1_10_a_wrapper_entry_path_with_a_space_resolves_whole(self):
         with tempfile.TemporaryDirectory() as tmp:
             pkg = Path(tmp) / "my node" / "context-mode"

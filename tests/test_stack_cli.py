@@ -1410,6 +1410,18 @@ class LeanctxExecuteLanguagesCliTests(StackCase):
         self.assertIn("javascript needs LeanCTX's approval", message)
 
     @needs_toml
+    def test_verify_empty_language_list_message_does_not_contradict_itself(self):
+        # P4a-C2R1-07: "allows no interpreted language without an approval prompt; python ... need LeanCTX's approval"
+        self.full_stack()
+        self.assertEqual(self.wire_all()[0], 0)
+        self.edit_wired_config()
+        message = self.check(self.js("verify", "--platform", "both")[1], "leanctx-execute-languages")["message"]
+        self.assertNotIn("allows no interpreted language", message)
+        self.assertIn("no language that runs without an approval prompt. python and javascript need LeanCTX's approval", message)
+        for needle in ("[BLOCKED]", "language=shell", self.GATE):
+            self.assertIn(needle, message)
+
+    @needs_toml
     def test_verify_warns_for_the_missing_one_when_only_python_is_allowed(self):
         self.full_stack()
         self.assertEqual(self.wire_all()[0], 0)
@@ -3181,9 +3193,11 @@ class MalformedStateShapeTests(StackCase):
             self.hosts(codex=False)
             self.place(kind, value)
             for command in (("wire", "--tools", "graphify", "--yes"), ("retire", "--tools", "rtk,context_mode", "--yes")):
-                code, out, err = self.cli(*command, "--platform", "claude")
+                code, out, err = self.cli(*command, "--platform", "claude", "--json")
                 self.assertNotIn("Traceback", out + err)
                 self.assertIn(code, (0, 1, 2), (kind, command, (out + err)[-300:]))
+                result = json.loads(out)  # a report, not a crash: the JSON parses and is not an internal error
+                self.assertNotIn("internal_error", result, (kind, command, out[-300:]))
 
 
 class ProjectFilesScopeTests(StackCase):
@@ -3795,6 +3809,42 @@ class FailedGateWithdrawsOptInTests(StackCase):
         self.assertEqual(code, 1, result)
         self.assertFalse(stack.si.opted_in("project_files", self.home, self.env))
 
+    def refused_gitignore(self):
+        self.full_stack()
+        (self.proj / ".git").mkdir()
+        (self.proj / ".gitignore").write_text("# === agentmemory managed block ===\n.agentmemory/*\n")  # no end marker
+
+    def test_a_refused_gitignore_plan_fails_the_wire_and_does_not_keep_the_project_files_opt_in(self):
+        # P4a-C2R1-03: the refusal was only a note; the command reported success and kept the opt-in
+        self.refused_gitignore()
+        code, result = self.js("wire", "--tools", "agentmemory", "--yes", "--platform", "claude",
+                               "--opt-in", "project_files", "--project", str(self.proj))
+        self.assertEqual(code, 1, result)
+        self.assertFalse(result["ok"])
+        self.assertTrue(any(".gitignore" in e and "end marker" in e for e in result["errors"]), result["errors"])
+        self.assertIn("project_files", result["failed_opt_ins"])
+        self.assertFalse(stack.si.opted_in("project_files", self.home, self.env))
+        self.assertIn("project_files", result.get("opt_ins_not_kept", []))
+
+    def test_a_refused_gitignore_plan_is_a_note_only_while_project_files_is_not_granted(self):
+        self.refused_gitignore()
+        code, result = self.js("wire", "--tools", "agentmemory", "--platform", "claude", "--project", str(self.proj),
+                               "--dry-run")
+        self.assertEqual(code, 0, result)
+        self.assertTrue(any(".gitignore" in n and "end marker" in n for n in result["notes"]), result["notes"])
+
+    def test_a_gitignore_write_that_raises_an_os_error_fails_the_wire_and_withdraws_the_opt_in(self):
+        self.full_stack()
+        (self.proj / ".git").mkdir()
+        with mock.patch.object(stack.si, "apply_project_gitignore", side_effect=OSError("read-only file system")):
+            code, result = self.js("wire", "--tools", "agentmemory", "--yes", "--platform", "claude",
+                                   "--opt-in", "project_files", "--project", str(self.proj))
+        self.assertEqual(code, 1, result)
+        self.assertNotIn("internal_error", json.dumps(result))
+        self.assertTrue(any(".gitignore" in e and "read-only file system" in e for e in result["errors"]), result["errors"])
+        self.assertIn("project_files", result["failed_opt_ins"])
+        self.assertFalse(stack.si.opted_in("project_files", self.home, self.env))
+
     def test_a_manifest_that_cannot_be_written_does_not_keep_any_new_opt_in(self):
         self.full_stack()
         (self.home / ".optimax" / "stack" / "manifest.json").unlink()
@@ -3915,6 +3965,41 @@ class McpEntryOutputRedactionTests(StackCase):
         for secret in (self.SENTINEL, self.ARG_SECRET, self.ARG_SECRET_2):
             self.assertNotIn(secret, text)
 
+    def test_the_retired_group_of_a_migrated_legacy_manifest_is_redacted_in_wire_and_plan_json(self):
+        # P4a-C2R1-01: the legacy manifest's retired context_mode env and --token args reach the manifest diff
+        MigrationTests.put_legacy(self)
+        legacy = self.jread(self.legacy_manifest)
+        legacy["tools"]["context_mode"]["env"] = {"CM_ORG": self.SENTINEL}
+        legacy["tools"]["context_mode"]["args"] = ["server", "--token", self.ARG_SECRET, "--api-key=" + self.ARG_SECRET_2]
+        self.put(self.legacy_manifest, legacy)
+        for argv in (("wire", "--tools", "graphify", "--platform", "claude", "--dry-run", "--json"),
+                     ("plan", "--tools", "graphify", "--platform", "claude", "--json"),
+                     ("wire", "--tools", "graphify", "--platform", "claude", "--dry-run", "--yes")):
+            code, out, err = self.cli(*argv)
+            if "--json" in argv:
+                self.assertIn("CM_ORG", out + err, argv)  # the retired entry is shown, with its key names kept
+            for secret in (self.SENTINEL, self.ARG_SECRET, self.ARG_SECRET_2):
+                self.assertNotIn(secret, out + err, argv)
+
+    @needs_toml
+    def test_an_env_only_change_of_a_managed_entry_is_listed_by_key_under_adopt_and_in_the_drift_text(self):
+        # P4a-C2R1-02: the redacted before and after were identical, so the diff was empty and --yes --adopt applied it unseen
+        self.full_stack()
+        self.wire_all()
+        claude = self.jread(self.claude_json)
+        claude["mcpServers"]["agentmemory"]["env"]["AGENTMEMORY_URL"] = self.SENTINEL
+        self.put(self.claude_json, claude)
+        code, result = self.js("wire", "--tools", "all", "--platform", "claude", "--adopt", "--dry-run")
+        item = [i for i in result["items"] if i["path"] == str(self.claude_json)][0]
+        self.assertIn("AGENTMEMORY_URL", item["diff"], item)
+        self.assertIn("changed", item["diff"])
+        self.assertIn("<redacted>", item["diff"])
+        self.assertNotIn(self.SENTINEL, json.dumps(result))
+        code, result = self.js("wire", "--tools", "all", "--platform", "claude", "--dry-run")
+        drift = [i["description"] for i in result["items"] if i["kind"] == "drift"]
+        self.assertTrue(any("AGENTMEMORY_URL" in d and "hidden values differ" in d for d in drift), drift)
+        self.assertNotIn(self.SENTINEL, json.dumps(result))
+
     def test_manifest_diff_redacts_the_tool_env_values(self):
         self.full_stack()
         payload = self.jread(self.manifest)
@@ -4014,6 +4099,26 @@ class DiffRedactionUnitTests(unittest.TestCase):
         self.assertIn("--token", diff)
         self.assertIn("--api-key=<redacted>", diff)
 
+    def test_json_header_env_and_url_query_secrets_in_args_are_hidden(self):
+        # P4b-C2R1-01: secrets that are not shaped like "--option value"
+        before = json.dumps({"mcpServers": {"a": {"command": "x", "args": ["mcp"]}}}, indent=2) + "\n"
+        after = json.dumps({"mcpServers": {"a": {"command": "x", "args": [
+            "mcp", "--header", "Authorization: Bearer " + self.SENTINEL, "-H", "X-Api-Key: " + self.SENTINEL,
+            "-e", "API_KEY=" + self.SENTINEL, "https://h.example/mcp?token=" + self.SENTINEL + "&mode=ro"]}}}, indent=2) + "\n"
+        diff = stack.unified(before, after, Path("/home/u/.claude.json"))
+        self.assertNotIn(self.SENTINEL, diff)
+        for kept in ("--header", "Authorization", "API_KEY", "mode=ro", "<redacted>"):
+            self.assertIn(kept, diff)
+
+    def test_json_http_headers_tables_are_hidden_too(self):
+        # P4a-C2R1-08: the JSON redaction uses the same table list as the drift text (env, headers, http_headers)
+        before = json.dumps({"mcpServers": {"h": {"url": "https://x.example/mcp", "http_headers": {"X-Vendor": self.SENTINEL}}}},
+                            indent=2) + "\n"
+        after = before.replace(self.SENTINEL, self.SENTINEL + "-NEW")
+        diff = stack.unified(before, after, Path("/home/u/.claude.json"))
+        self.assertNotIn(self.SENTINEL, diff)
+        self.assertIn('"X-Vendor": "<redacted>"', diff)
+
     def test_manifest_tool_args_are_masked_too(self):
         before = json.dumps({"schema": rt.MANIFEST_SCHEMA, "tools": {}}, indent=2) + "\n"
         after = json.dumps({"schema": rt.MANIFEST_SCHEMA, "tools": {"leanctx": {
@@ -4081,6 +4186,27 @@ class DiffRedactionUnitTests(unittest.TestCase):
         diff = stack.unified(before, after, Path("/home/u/.codex/config.toml"))
         self.assertNotIn(self.SENTINEL, diff)
         self.assertIn("withheld", diff)
+
+    def test_a_hidden_value_that_changes_is_listed_by_key_and_marked_changed_with_other_changes_present(self):
+        def doc(command, org, token):
+            return json.dumps({"mcpServers": {"a": {"command": command, "args": ["--token", token],
+                                                    "env": {"ORG": org, "SAME": "s"}}}}, indent=2) + "\n"
+        diff = stack.unified(doc("x", self.SENTINEL, "T1"), doc("y", self.SENTINEL + "2", "T2"), Path("/home/u/.claude.json"))
+        for secret in (self.SENTINEL, "T1", "T2"):
+            self.assertNotIn(secret, diff)
+        self.assertIn('+        "ORG": "<redacted>",  (value changed)', diff)
+        self.assertIn('+        "<redacted>"  (value changed)', diff)  # the --token value
+        self.assertNotIn("SAME", diff)  # an unchanged neighbour is not shown
+        self.assertIn('+      "command": "y",', diff)
+
+    @needs_toml
+    def test_a_hidden_toml_env_value_that_changes_is_listed_by_key(self):
+        before = '[mcp_servers.a]\ncommand = "x"\n\n[mcp_servers.a.env]\nORG = "%s"\nSAME = "s"\n' % self.SENTINEL
+        after = before.replace(self.SENTINEL, self.SENTINEL + "2")
+        diff = stack.unified(before, after, Path("/home/u/.codex/config.toml"))
+        self.assertNotIn(self.SENTINEL, diff)
+        self.assertIn('+ORG = "<redacted>"  (value changed)', diff)
+        self.assertNotIn("SAME", diff)
 
     def test_a_file_without_server_entries_is_diffed_as_before(self):
         self.assertEqual(stack.unified('X=1\n', 'X=2\n', Path("/home/u/.agentmemory/.env")),

@@ -267,6 +267,16 @@ def load_receipts(env: Optional[Mapping[str, str]] = None, home: Optional[Any] =
     return data
 
 
+def _receipt_shape_ok(data: Dict[str, Any]) -> bool:
+    """Whether ``projections`` (when present) is an object and so is each host bucket in it (a missing key is fine)."""
+    projections = data.get("projections")
+    if projections is None:
+        return "projections" not in data
+    if not isinstance(projections, dict):
+        return False
+    return all(isinstance(projections[host], dict) for host in ("claude", "codex") if host in projections)
+
+
 def backup_corrupt_receipts(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None) -> Optional[Path]:
     """Move an unreadable or wrongly shaped ``receipts.json`` aside (``receipts.json.corrupt-<time>``) so the next
     write does not destroy it; returns the backup path, or None when the file is absent or fine."""
@@ -276,7 +286,8 @@ def backup_corrupt_receipts(env: Optional[Mapping[str, str]] = None, home: Optio
     except OSError:
         return None
     try:
-        if isinstance(json.loads(raw.decode("utf-8")), dict):
+        loaded = json.loads(raw.decode("utf-8"))
+        if isinstance(loaded, dict) and _receipt_shape_ok(loaded):
             return None
     except (ValueError, UnicodeDecodeError):
         pass
@@ -377,11 +388,33 @@ def _redacted(entry: Any) -> Any:
     return out
 
 
+def _hidden_differences(current: Any, desired: Any) -> List[str]:
+    """Names (never values) of the hidden settings that differ between two entries: ``env KEY`` and ``headers NAME`` for
+    a value in both that differs, and ``args`` when a hidden argument differs. The redacted views alone show them equal."""
+    if not isinstance(current, Mapping) or not isinstance(desired, Mapping):
+        return []
+    found = []  # type: List[str]
+    for table in stack_redact.VALUE_TABLES:
+        now, want = current.get(table), desired.get(table)
+        if isinstance(now, Mapping) and isinstance(want, Mapping):
+            found.extend("{} {}".format(table, key) for key in now if key in want and now[key] != want[key])
+    now, want = current.get("args"), desired.get("args")
+    if isinstance(now, (list, tuple)) and isinstance(want, (list, tuple)):
+        def hidden(args: Any) -> List[Any]:
+            return [a for a, shown in zip(args, stack_redact.mask_args(args)) if a != shown]
+        if hidden(now) != hidden(want):
+            found.append("args")
+    return found
+
+
 def _drift(path: Path, host: str, name: str, current: Any, desired: Mapping[str, Any], text: Optional[str]) -> Change:
-    return Change(path, "drift: {} MCP entry '{}' differs from the Optimax projection (current {}; wanted {}); "
+    differing = _hidden_differences(current, desired)
+    return Change(path, "drift: {} MCP entry '{}' differs from the Optimax projection (current {}; wanted {}{}); "
                         "left unchanged - pass adopt=True to overwrite it".format(
                             host, name, json.dumps(_redacted(current), sort_keys=True, default=str),
-                            json.dumps(_redacted(desired), sort_keys=True, default=str)), text, text, kind="drift", host=host, name=name)
+                            json.dumps(_redacted(desired), sort_keys=True, default=str),
+                            "; hidden values differ: " + ", ".join(differing) if differing else ""),
+                  text, text, kind="drift", host=host, name=name)
 
 
 # ---------------------------------------------------------------- Claude MCP
@@ -410,8 +443,10 @@ def _alias_is_tool(canon: str, alias: str, entry: Any) -> bool:
     program = _program_name(entry.get("command"))
     args = [a for a in entry.get("args", []) if isinstance(a, str)] if isinstance(entry.get("args"), list) else []
     if canon == "leanctx":
-        names = [program] + [os.path.basename(a.replace("\\", "/")).lower() for a in args if not a.startswith("-")][:1]
-        return any(n == "lean-ctx" or n.startswith("lean-ctx@") or n.startswith("lean-ctx-") for n in names if n)
+        # only the lean-ctx binary, or an exact lean-ctx / lean-ctx@<version> package argument (not lean-ctx-helper)
+        first = [a for a in args if not a.startswith("-")][:1]  # a scoped package (@acme/...) is someone else's
+        names = [program] + [os.path.basename(a.replace("\\", "/")).lower() for a in first if not a.startswith("@")]
+        return any(n == "lean-ctx" or n.startswith("lean-ctx@") for n in names if n)
     return True
 
 

@@ -176,7 +176,7 @@ def mask_secrets(line):
 def _redact_servers(servers):
     for entry in servers.values():
         if isinstance(entry, dict):
-            for table in ("env", "headers"):  # headers: HTTP servers' request headers, which may carry a token
+            for table in stack_redact.VALUE_TABLES:  # env values and HTTP servers' request headers (may carry a token)
                 if isinstance(entry.get(table), dict):
                     entry[table] = {key: REDACTED for key in entry[table]}
             if isinstance(entry.get("args"), list):
@@ -184,10 +184,10 @@ def _redact_servers(servers):
 
 
 def _redact_json(node, manifest):
-    """``node`` with every server entry (``mcpServers``; a manifest's ``tools``) redacted in place."""
+    """``node`` with every server entry (``mcpServers``; a manifest's ``tools`` and ``retired`` groups) redacted in place."""
     if isinstance(node, dict):
         for key, value in node.items():
-            if isinstance(value, dict) and (key == "mcpServers" or (manifest and key == "tools")):
+            if isinstance(value, dict) and (key == "mcpServers" or (manifest and key in ("tools", "retired"))):
                 _redact_servers(value)
             _redact_json(value, manifest)
     elif isinstance(node, list):
@@ -198,7 +198,7 @@ def _redact_json(node, manifest):
 
 def _json_view(text):
     data = json.loads(text)
-    manifest = isinstance(data, dict) and data.get("schema") == rt.MANIFEST_SCHEMA
+    manifest = isinstance(data, dict) and data.get("schema") in (rt.MANIFEST_SCHEMA, rt.LEGACY_MANIFEST_SCHEMA)
     return hosts_mod._dump_json(_redact_json(data, manifest), text)  # keeps the file's own layout
 
 
@@ -241,9 +241,30 @@ def _display_text(text, path):
     return text
 
 
+HIDDEN_CHANGE_MARK = "  (value changed)"
+
+
+def _mark_hidden_changes(raw_a, raw_b, shown_a, shown_b):
+    """``shown_b`` with a mark on each line whose real text differs from the old text but whose redacted text equals an
+    old line's (an env, header or option value that changed and is hidden), so the diff still lists the key. Redaction
+    keeps the line count; a pair that does not line up is returned unmarked."""
+    if len(raw_a) != len(shown_a) or len(raw_b) != len(shown_b):
+        return shown_b
+    marked = list(shown_b)
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, raw_a, raw_b, autojunk=False).get_opcodes():
+        if tag != "replace":
+            continue
+        old = set(shown_a[i1:i2])
+        for j in range(j1, j2):
+            if shown_b[j] in old:
+                marked[j] = shown_b[j].rstrip("\r\n") + HIDDEN_CHANGE_MARK + "\n"
+    return marked
+
+
 def unified(before, after, path):
     """A diff of just the changed lines (no neighbouring lines: they may hold secrets), secret values masked. Server
     env values show as <redacted>; a host file that cannot be redacted safely withholds its diff instead."""
+    raw_before, raw_after = before or "", after or ""
     try:
         before, after = _display_text(before, path), _display_text(after, path)
     except (ValueError, TypeError, stack_toml.TomlEditError):
@@ -251,6 +272,7 @@ def unified(before, after, path):
         return note % str(path)
     a = (before or "").splitlines(keepends=True)
     b = (after or "").splitlines(keepends=True)
+    b = _mark_hidden_changes(raw_before.splitlines(keepends=True), raw_after.splitlines(keepends=True), a, b)
     label = str(path).lstrip("/\\")
     return "".join(mask_secrets(line if line.endswith("\n") else line + "\n")
                    for line in difflib.unified_diff(a, b, "a/" + label, "b/" + label, n=0))
@@ -1244,7 +1266,7 @@ def build_wire(c, view, post_install=True):
     base_finals = _finals(base)
     for change in base:
         if change.kind == "write" and change.changes_file:
-            if change.path and (str(change.path) not in [i["path"] for i in w.items if i["kind"] == "file"]):
+            if change.path and (str(change.path) not in [i["path"] for i in w.items if i["kind"] == "file"]):  # one item per file
                 w.items.append(_file_item(change))
         elif change.kind == "drift":
             w.drift.append(change.description)
@@ -1256,17 +1278,6 @@ def build_wire(c, view, post_install=True):
                             "path": str(change.path), "description": change.description, "diff": ""})
         elif change.kind == "info":
             w.notes.append(change.description)
-    # merge per-file items: one item per path with the combined diff of the base chain
-    merged = {}
-    for item in list(w.items):
-        if item["kind"] == "file" and item["path"] != str(rt.manifest_path(w.env2, c.home)):
-            merged.setdefault(item["path"], []).append(item)
-    for path_key, group in merged.items():
-        if len(group) > 1:
-            first, final = base_finals[path_key]
-            keep = dict(group[0], description="; ".join(i["description"] for i in group),
-                        diff=unified(first, final, path_key))
-            w.items = [i for i in w.items if i not in group] + [keep]
     for gate in ("disable_cm_plugin", "remove_conflicting_hooks"):
         with_gate = plan_hosts(c, view, w, {gate: True})
         gate_finals = _finals(with_gate)
@@ -1390,7 +1401,11 @@ def build_wire(c, view, post_install=True):
             plan = si.plan_gitignore_block(project)
             w.gitignore_plan = plan
             if plan["action"] == "refused":
-                w.notes.append("project .gitignore not changed: %s" % plan["reason"])
+                if granted:  # the opt-in is for a change that cannot happen: a failure, not a note
+                    w.errors.append("project .gitignore not changed: %s" % plan["reason"])
+                    w.failed_gates.add("project_files")
+                else:
+                    w.notes.append("project .gitignore not changed: %s" % plan["reason"])
             elif plan["action"] != "unchanged":
                 before = read_text(plan["path"])
                 w.items.append({"id": "file:%s" % plan["path"], "kind": "file", "gate": "project_files", "granted": granted,
@@ -1610,8 +1625,16 @@ def execute_wire(c, view, w, post_install=True):
                                "not written or run")
     elif view.project(c.project_dir()) and not project_refusal(c, c.project_dir()):
         if w.gitignore_plan is not None and w.gitignore_plan["action"] not in ("unchanged", "refused"):
-            g = si.apply_project_gitignore(c.project_dir(), c.ctx)
-            if g["written"]:
+            try:
+                g = si.apply_project_gitignore(c.project_dir(), c.ctx)
+            except OSError as exc:
+                g = None
+                failed.add("project_files")
+                result["errors"].append("project .gitignore not written: %s" % (getattr(exc, "strerror", None) or exc))
+            if g is not None and g["action"] == "refused":  # the file changed since the plan was made
+                failed.add("project_files")
+                result["errors"].append("project .gitignore not changed: %s" % g["reason"])
+            elif g is not None and g["written"]:
                 result["applied"].append(g["path"])
         if w.index_plan is not None and not w.index_plan.blocked:
             res = si.run_plan(w.index_plan, dry_run=False, ctx=c.ctx)
@@ -2042,13 +2065,14 @@ def run_verify(c):
                     "lean-ctx ctx_execute runs %s without an approval prompt (%s); that code runs as you, outside the "
                     "host's permission prompt" % (", ".join(allowed), LEANCTX_EXECUTE_KEY), allowed=allowed)
             else:
+                lead = ("lean-ctx ctx_execute allows %s without an approval prompt; " % ", ".join(allowed) if allowed else
+                        "lean-ctx ctx_execute has no language that runs without an approval prompt. ")
                 add("leanctx-execute-languages", "warn",
-                    "lean-ctx ctx_execute allows %s without an approval prompt; %s LeanCTX's approval, which "
+                    "%s%s LeanCTX's approval, which "
                     "neither Claude Code nor Codex can show, so ctx_execute returns [BLOCKED]: use language=shell, or "
                     "opt in with `stack.py wire --tools leanctx --yes --opt-in %s` (python and javascript then run as "
                     "you, outside the host's permission prompt)" % (
-                        ", ".join(allowed) or "no interpreted language",
-                        " and ".join(absent) + (" needs" if len(absent) == 1 else " need"), LEANCTX_EXECUTE_GATE),
+                        lead, " and ".join(absent) + (" needs" if len(absent) == 1 else " need"), LEANCTX_EXECUTE_GATE),
                     allowed=allowed, missing=absent)
         status, message = instruction_block_verdict(c)
         add("instruction-leanctx-block", status, message)
@@ -2086,7 +2110,6 @@ def repair_plan(c):
         plan["notes"].append("no host configuration directory found; pass --platform to plan host repairs")
         return plan, view
     w = build_wire(c, view, post_install=False)
-    plan["blocked"] = None
     plan["items"] = w.items
     plan["notes"] = w.notes
     plan["skipped_tools"] = w.skipped
@@ -2344,8 +2367,7 @@ def cmd_plan(c):
     install = []
     for tool in c.tools:
         action = "update" if c.cli_path(tool, manifest) else "install"
-        entry = install_entries(c, view, action if action == "update" else "install")
-        install.extend(public_entry(e) for e in entry if e["tool"] == tool)
+        install.extend(public_entry(e) for e in install_entries(c, view, action) if e["tool"] == tool)
         install[-1]["action"] = action
     w = build_wire(c, view, post_install=True)
     leftovers = hosts_mod.retired_wiring(c.home, c.hosts, c.project_dir(), env=c.env) if c.hosts else []
@@ -2431,8 +2453,6 @@ def render(c, result, code):
         if result["retired"]["next"]:
             c.say("note: " + result["retired"]["next"])
         wire = result["wire"]
-        if wire["blocked"]:
-            c.say("wire: BLOCKED - %s" % wire["blocked"])
         render_items(c, wire["items"])
         for note in wire["notes"]:
             c.say("note: " + note)
@@ -2514,8 +2534,6 @@ def render(c, result, code):
             c.say("Repair plan:")
             for entry in plan.get("install", []):
                 c.say("  install %s: %s" % (entry["tool"], entry["status"]))
-            if plan.get("blocked"):
-                c.say("  BLOCKED: " + plan["blocked"])
             render_items(c, plan["items"])
             if plan.get("pending_opt_ins"):
                 c.say("  gated by opt-ins: " + ", ".join(plan["pending_opt_ins"]))
