@@ -1105,6 +1105,10 @@ class ContextBoundTests(HookSandbox):
                 self.assertLessEqual(len(text), LIMIT)
                 self.assertIn("--root", text)  # the command is still printed, with placeholders for the paths
                 self.assertIn("status", text)
+                # The 290-character root is under the 300-character path bound, so the hook prints it in full (resolved,
+                # as primary_root resolves it), never as the <project-root> placeholder.
+                self.assertIn("--root " + shlex.quote(str(root.resolve())), text)
+                self.assertNotIn("<project-root>", text)
 
     def hook_with_limit(self, root, limit, source="startup"):
         with patch.object(activation, "__file__", self.long_script()), patch.object(activation, "HOOK_CONTEXT_LIMIT", limit):
