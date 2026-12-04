@@ -6,12 +6,14 @@ Read-only and stdlib only. Run as ``python3 -I -B receipt.py HOST ...``:
       Reads DIR/*/<SID or *>/subagents/agent-<ID>.jsonl (DIR defaults to
       $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects). ID is the agentId the
       Agent tool returned; SID is the parent session id ($CLAUDE_CODE_SESSION_ID
-      where the host sets it).
+      where the host sets it). A session id or thread id is 1 to 128 characters of
+      letters, digits, "_", "-", "." and ":" (the dispatch guard's grammar plus "_"),
+      and is never only dots.
   codex --parent-thread ID [--task-name NAME] [--since ISO] [--sessions-dir DIR] [--now ISO]
       Scans DIR/YYYY/MM/DD/rollout-*.jsonl (DIR defaults to $CODEX_HOME/sessions,
       else ~/.codex/sessions) for direct children of thread ID ($CODEX_THREAD_ID in
-      the parent). Without --since it scans today and yesterday in both UTC and
-      local time; --now fixes "today" for reproducible scans.
+      the parent; the same grammar as SID). Without --since it scans today and yesterday
+      in both UTC and local time; --now fixes "today" for reproducible scans.
 
   pi-preflight --model ID --thinking LEVEL [--provider NAME] [--models-json PATH]
       Reads Pi's models.json ($PI_CODING_AGENT_DIR/models.json, else ~/.pi/agent/models.json)
@@ -57,6 +59,8 @@ import sys
 sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
 ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
+# A session or parent-thread id: dispatch_guard._SESSION_ID (its receipt command prints the session as it is), plus "_".
+SESSION_PATTERN = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 TASK_PATTERN = re.compile(r"^[A-Za-z0-9_./-]+$")
 SYNTHETIC_MODEL = "<synthetic>"
 HANDBACK_TOOLS = {"SubagentHandback"}
@@ -84,20 +88,37 @@ def _check_id(value, label):
     return value
 
 
+def _check_session(value, label):
+    # "." and ".." are path parts, not ids: a session folder glob would read them as the current or parent folder.
+    if not isinstance(value, str) or not SESSION_PATTERN.fullmatch(value) or set(value) == {"."}:
+        _fail("invalid_argument", f"{label} must match {SESSION_PATTERN.pattern} and hold a character other than '.'")
+    return value
+
+
 def _read_jsonl(path):
-    """Return parsed records; a truncated final line is reported separately."""
+    """Return (records, truncated). A final line the host has not finished writing is reported as truncated."""
     try:
-        # Only "\n" ends a JSONL record; splitlines() would also break on U+2028 etc.
-        lines = Path(path).read_text(encoding="utf-8").split("\n")
-    except (OSError, UnicodeError) as exc:
+        data = Path(path).read_bytes()
+    except OSError as exc:
         _fail("unrecognised_format", f"cannot read {path}: {exc}")
-    records, truncated = [], False
-    content = [(n, line) for n, line in enumerate(lines, 1) if line.strip()]
-    for index, (number, line) in enumerate(content):
+    # Only "\n" ends a JSONL record; splitlines() would also break on U+2028 etc.
+    lines = []
+    for number, raw in enumerate(data.split(b"\n"), 1):
         try:
-            record = json.loads(line)
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            lines.append((number, None))  # a line cut inside a character is not blank
+        else:
+            if text.strip():
+                lines.append((number, text))
+    records, truncated = [], False
+    for index, (number, text) in enumerate(lines):
+        try:
+            if text is None:
+                raise ValueError("not UTF-8")
+            record = json.loads(text)
         except ValueError:
-            if index == len(content) - 1:
+            if index == len(lines) - 1:
                 truncated = True
                 break
             _fail("unrecognised_format", f"{path}:{number} is not a JSON record")
@@ -198,8 +219,11 @@ def _claude_completion(path, records, truncated):
     if meta_path.is_file():
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, ValueError):
-            _fail("unrecognised_format", f"cannot parse {meta_path}")
+        except (UnicodeError, ValueError):
+            # The host writes this file as the run ends: text that is not yet a whole JSON object is still being written.
+            return "the run's meta file is still being written"
+        except OSError as exc:
+            _fail("unrecognised_format", f"cannot read {meta_path}: {exc}")
         if not isinstance(meta, dict):
             _fail("unrecognised_format", f"{meta_path} is not an object")
     if meta is not None and meta.get("finished") is True and not truncated:
@@ -216,7 +240,7 @@ def _claude_completion(path, records, truncated):
 def find_claude(agent_id, session_id=None, projects_dir=None):
     _check_id(agent_id, "--agent-id")
     if session_id is not None:
-        _check_id(session_id, "--session-id")
+        _check_session(session_id, "--session-id")
     if projects_dir is None:
         base = os.environ.get("CLAUDE_CONFIG_DIR")
         projects_dir = Path(base) / "projects" if base else Path.home() / ".claude" / "projects"
@@ -247,6 +271,10 @@ def find_claude(agent_id, session_id=None, projects_dir=None):
                 _fail("unrecognised_format", f"{path} has an assistant record without message.model")
             assistants.append(record)
     if not prompts:
+        if truncated or not records:
+            # Nothing complete is written yet: the host has made the transcript but not finished its first record.
+            _fail("incomplete", "the transcript holds no complete record yet; the run is still being written",
+                  source_path=str(path))
         _fail("unrecognised_format", f"{path} has no initial prompt record")
 
     pairs = set()
@@ -303,19 +331,25 @@ def _first_record(path):
     try:
         with open(path, encoding="utf-8") as stream:
             record = json.loads(stream.readline())
-    except (OSError, UnicodeError, ValueError):
-        return None
+    except (OSError, UnicodeError, ValueError, RecursionError):
+        return None  # not a rollout we can read: another file in the folder, so it is skipped
     if isinstance(record, dict) and record.get("type") == "session_meta" and isinstance(record.get("payload"), dict):
         return record["payload"]
     return None
 
 
+def _texts(*values):
+    """The non-empty text among host-written values; any other shape in a foreign record is ignored."""
+    return {value for value in values if isinstance(value, str) and value}
+
+
 def _codex_spawn(meta):
     source = meta.get("source")
-    spawn = source.get("subagent", {}).get("thread_spawn") if isinstance(source, dict) else None
+    subagent = source.get("subagent") if isinstance(source, dict) else None
+    spawn = subagent.get("thread_spawn") if isinstance(subagent, dict) else None
     spawn = spawn if isinstance(spawn, dict) else {}
-    parents = {v for v in (meta.get("parent_thread_id"), spawn.get("parent_thread_id")) if v}
-    paths = {v for v in (meta.get("agent_path"), spawn.get("agent_path")) if v}
+    parents = _texts(meta.get("parent_thread_id"), spawn.get("parent_thread_id"))
+    paths = _texts(meta.get("agent_path"), spawn.get("agent_path"))
     return parents, paths
 
 
@@ -361,7 +395,7 @@ def _codex_listing(children):
 
 
 def find_codex(parent_thread, task_name=None, since=None, sessions_dir=None, now=None):
-    _check_id(parent_thread, "--parent-thread")
+    _check_session(parent_thread, "--parent-thread")
     if task_name is not None and (not TASK_PATTERN.fullmatch(task_name) or len(task_name) > 256):
         _fail("invalid_argument", f"--task-name must match {TASK_PATTERN.pattern}")
     since_time = _parse_time(since, "--since") if since is not None else None
@@ -618,7 +652,11 @@ def _parse_instant(value):
 
 def _pi_session(path):
     records, truncated = _read_jsonl(path)
-    session = records[0] if records else {}
+    if not records:
+        # Nothing complete is written yet: the host has made the session file but not finished its first record.
+        _fail("incomplete", "the session file holds no complete record yet; the session is still being written",
+              source_path=str(path))
+    session = records[0]
     if session.get("type") != "session" or not isinstance(session.get("id"), str) \
             or not ID_PATTERN.fullmatch(session["id"]) or len(session["id"]) > 128:
         _fail("unrecognised_format", f"{path} does not start with a Pi session record that has an id")
@@ -654,7 +692,7 @@ def _gateway_scan(paths, model, start, end):
     for path in paths:
         try:
             with open(path, encoding="utf-8", errors="replace") as stream:
-                for line in stream:
+                for number, line in enumerate(stream, 1):
                     if model not in line:
                         continue
                     try:
@@ -664,14 +702,22 @@ def _gateway_scan(paths, model, start, end):
                     when = _parse_instant(record.get("time")) if isinstance(record, dict) else None
                     if when is None or not start <= when <= end:
                         continue
-                    if record.get("tag") == "ROUTING":
-                        left, arrow, right = (record.get("msg") or "").partition(GATEWAY_ROUTE)
+                    tag = record.get("tag")
+                    if tag not in ("ROUTING", "HTTP"):
+                        continue
+                    msg = record.get("msg")
+                    if msg is None:
+                        continue  # no text, so no request and no route
+                    if not isinstance(msg, str):
+                        # Its request or route cannot be read, so the attested effort cannot be trusted either.
+                        _fail("unrecognised_format", f"{path}:{number} is a gateway record ({tag}) for {model} in the "
+                              "session window whose msg is not text")
+                    if tag == "ROUTING":
+                        left, arrow, right = msg.partition(GATEWAY_ROUTE)
                         if arrow and left.strip() == model and right.strip():
                             upstreams.add(right.strip())
                         continue
-                    if record.get("tag") != "HTTP":
-                        continue
-                    match = GATEWAY_REQUEST.match(record.get("msg") or "")
+                    match = GATEWAY_REQUEST.match(msg)
                     if match and match.group(1) == model:
                         effort = GATEWAY_EFFORT.search(match.group(2))
                         requests.append(effort.group(1) if effort else None)
@@ -801,6 +847,11 @@ def main(argv=None):
     except ReceiptError as exc:
         print(json.dumps(exc.details, sort_keys=True), file=sys.stderr)
         return EXIT_CODES[exc.error]
+    except Exception as exc:  # a shape no reader above anticipated: a JSON error with its exit code, never a traceback
+        details = dict(error="unrecognised_format", message=(
+            "the host record has a shape this finder does not read (%s)" % type(exc).__name__))
+        print(json.dumps(details, sort_keys=True), file=sys.stderr)
+        return EXIT_CODES["unrecognised_format"]
     print(json.dumps(receipt, sort_keys=True))
     return 0
 

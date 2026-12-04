@@ -106,9 +106,19 @@ class ReceiptTestCase(unittest.TestCase):
         result = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), *args], cwd=self.work,
                                 capture_output=True, text=True, env=env, timeout=60)
         self.raw_output = result.stdout + result.stderr
-        out = json.loads(result.stdout) if result.stdout.strip() else None
-        err = json.loads(result.stderr) if result.stderr.strip() else None
+        out = self.json_object(result, result.stdout, "stdout")
+        err = self.json_object(result, result.stderr, "stderr")
         return result.returncode, out, err
+
+    @staticmethod
+    def json_object(result, text, stream):
+        """The one JSON object a stream holds, or None when it is empty. Any other output fails the test with its text."""
+        if not text.strip():
+            return None
+        try:
+            return json.loads(text)
+        except ValueError:
+            raise AssertionError(f"exit {result.returncode}: {stream} is not one JSON object:\n{text[-2000:]}") from None
 
     def claude(self, agent, *extra):
         return self.run_script("claude", "--agent-id", agent, "--projects-dir", str(self.projects), *extra)
@@ -160,6 +170,16 @@ class ClaudeReceiptTests(ReceiptTestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(out["execution_id"], LIVE_AGENT)
         self.assertError(self.claude(LIVE_AGENT, "--session-id", "209add1c-7ade-410b-9e4c-363a69c145d0"), 2, "not_found")
+
+    def test_session_ids_may_hold_dots_and_colons_as_the_guard_prints_them(self):
+        # dispatch_guard._SESSION_ID allows "." and ":", and the receipt command it prints carries the session as it is.
+        session = "sess.2026:12-03"
+        folder = self.projects / f"-fixture-live-r2/{session}/subagents"
+        folder.mkdir(parents=True)
+        shutil.copy(self.live_path(), folder / f"agent-{LIVE_AGENT}.jsonl")
+        code, out, err = self.claude(LIVE_AGENT, "--session-id", session)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Path(out["source_path"]), folder / f"agent-{LIVE_AGENT}.jsonl")
 
     def test_unknown_agent_is_not_found(self):
         self.assertError(self.claude("affffffffffffffff"), 2, "not_found")
@@ -306,6 +326,45 @@ class ClaudeReceiptTests(ReceiptTestCase):
                 self.live_path().write_text("\n".join(lines) + "\n", encoding="utf-8")
                 self.assertError(self.claude(LIVE_AGENT), 6, "unrecognised_format")
 
+    def test_unexpected_failure_is_a_json_error_not_a_traceback(self):
+        # A line nested too deep for the JSON reader is a shape the finder does not read: a JSON error, never a traceback.
+        lines = self.live_path().read_text(encoding="utf-8").splitlines()
+        lines.insert(3, "[" * 200000)
+        self.live_path().write_text("\n".join(lines) + "\n", encoding="utf-8")
+        err = self.assertError(self.claude(LIVE_AGENT), 6, "unrecognised_format")
+        self.assertNotIn("Traceback", self.raw_output)
+        self.assertIn("RecursionError", err["message"])
+
+    def test_empty_or_partly_written_transcript_is_incomplete(self):
+        # The host has created the transcript but has not finished writing its first record.
+        self.live_path().write_bytes(b"")
+        self.assertError(self.claude(LIVE_AGENT), 5, "incomplete")
+        self.live_path().write_text('{"type": "user", "mess', encoding="utf-8")
+        self.assertError(self.claude(LIVE_AGENT), 5, "incomplete")
+        # Cut inside a multi-byte character: the first byte of "é" is written, the second is not.
+        raw = json.dumps({"type": "user", "message": {"role": "user", "content": "café"}}, ensure_ascii=False).encode("utf-8")
+        self.live_path().write_bytes(raw[:raw.index("é".encode("utf-8")) + 1])
+        self.assertError(self.claude(LIVE_AGENT), 5, "incomplete")
+
+    def test_crlf_line_endings_read_like_lf(self):
+        # Guard, green before and after the byte-level reader: a CR before each line end is not part of the record.
+        text = self.live_path().read_text(encoding="utf-8")
+        self.live_path().write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
+        code, out, err = self.claude(LIVE_AGENT)
+        self.assertEqual(code, 0, err)
+        self.assertEqual((out["effective_model_id"], out["effective_effort"], out["record_count"]),
+                         ("claude-haiku-5-5", "high", 9))
+
+    def test_half_written_meta_file_is_incomplete(self):
+        # The host writes the meta file as the run ends: text that is not yet a whole JSON object is still being written.
+        for text in ("", '{"finished": tr', '{"finished": true'):
+            with self.subTest(meta=text):
+                self.live_path(".meta.json").write_text(text, encoding="utf-8")
+                self.assertError(self.claude(LIVE_AGENT), 5, "incomplete")
+        # A whole meta file that is not an object is a format error, not a run in progress.
+        self.live_path(".meta.json").write_text("[]", encoding="utf-8")
+        self.assertError(self.claude(LIVE_AGENT), 6, "unrecognised_format")
+
     def test_traversal_and_glob_ids_are_rejected(self):
         for bad in ("../a3e0dfe24d022cad5", "a/b", "*", "a?", "", "..", "a3e0 dfe"):
             with self.subTest(agent=bad):
@@ -335,6 +394,22 @@ class CodexReceiptTests(ReceiptTestCase):
                 self.assertEqual(out["execution_id"], child)
         self.assertError(self.codex(PARENT_B, "--since", "2026-12-02T00:00:00Z", "--task-name", "executor_9"),
                          2, "not_found")
+
+    def test_parent_thread_ids_may_hold_dots_and_colons(self):
+        # The guard prints the session as --parent-thread too, so the finder takes the same grammar.
+        parent = "thread.a:01"
+        path = self.sessions / CHILD_A_REL
+        path.write_text(path.read_text(encoding="utf-8").replace(PARENT_A, parent), encoding="utf-8")
+        code, out, err = self.codex(parent, "--since", "2026-12-02T00:00:00Z")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["execution_id"], CHILD_A)
+
+    def test_session_ids_outside_the_guard_grammar_are_invalid_arguments(self):
+        # "." and ".." are path parts, not ids: as a glob part ".." steps out of the session folder. Ids are 1 to 128 characters.
+        for bad in (".", "..", "...", "a b", "a/b", "x" * 129):
+            with self.subTest(session=bad):
+                self.assertError(self.claude(LIVE_AGENT, "--session-id", bad), 1, "invalid_argument")
+                self.assertError(self.codex(bad), 1, "invalid_argument")
 
     def test_wrong_parent_thread_finds_nothing(self):
         # A child's own id, the root of the root, and an unrelated thread have no children here.
@@ -399,6 +474,17 @@ class CodexReceiptTests(ReceiptTestCase):
         folder = self.sessions / "2026/12/03"
         (folder / "rollout-2026-12-03T00-00-00-junk.jsonl").write_text("not json\n")
         (folder / "rollout-2026-12-03T00-00-01-other.jsonl").write_text('{"type": "something_else"}\n')
+        # Foreign session_meta shapes that name no parent of ours: a string subagent source (a review run),
+        # an object subagent without thread_spawn, and a parent id that is a list rather than text.
+        foreign = [{"source": {"subagent": "review"}}, {"source": {"subagent": {"other": "x"}}},
+                   {"parent_thread_id": ["x"]}]
+        for index, extra in enumerate(foreign, 2):
+            meta = dict(id=f"01a2b3c4-0000-7000-8000-00000000000{index}", timestamp="2026-12-02T16:53:08.124Z", **extra)
+            (folder / f"rollout-2026-12-03T00-00-0{index}-foreign.jsonl").write_text(
+                json.dumps({"type": "session_meta", "payload": meta}) + "\n")
+        # A first record nested too deep to parse is not ours either.
+        (folder / "rollout-2026-12-03T00-00-06-deep.jsonl").write_text(
+            '{"type": "session_meta", "payload": {"x": ' + "[" * 100000 + "]" * 100000 + "}}\n")
         code, out, err = self.codex(PARENT_A, "--since", "2026-12-02T00:00:00Z")
         self.assertEqual(code, 0, err)
         self.assertEqual(out["execution_id"], CHILD_A)
@@ -745,6 +831,33 @@ class PiReceiptTests(ReceiptTestCase):
                        encoding="utf-8")
         self.assertIsNone(self.receipt()[1]["upstream_model_id"])
 
+    def test_non_text_gateway_msg_is_refused_and_a_missing_one_is_ignored(self):
+        # A line for the session's model in its window whose msg is not text cannot be read as a request or a route.
+        base = self.log_path().read_text(encoding="utf-8")
+
+        def gateway_line(tag, **fields):
+            record = {"level": 30, "time": "2026-12-04T08:04:00.400Z", "service": "omniroute", "module": "sse",
+                      "tag": tag, "model": "claude/claude-opus-5-5", **fields}
+            return json.dumps(record, ensure_ascii=False) + "\n"
+
+        cases = {
+            "request msg is a list": gateway_line("HTTP", msg=["POST /v1/chat/completions | claude/claude-opus-5-5 | effort=xhigh"]),
+            "request msg is a number": gateway_line("HTTP", msg=42),
+            "routing msg is a list": gateway_line("ROUTING", msg=["claude/claude-opus-5-5 → claude/claude-opus-5-5"]),
+        }
+        for label, line in cases.items():
+            with self.subTest(case=label):
+                self.log_path().write_text(base + line, encoding="utf-8")
+                err = self.assertError(self.receipt(), 6, "unrecognised_format")
+                self.assertIn(str(self.log_path()), err["message"])
+        # A line with no msg, or a null one, has no request or route in it and is ignored.
+        for label, line in {"no msg": gateway_line("HTTP"), "null msg": gateway_line("HTTP", msg=None)}.items():
+            with self.subTest(case=label):
+                self.log_path().write_text(base + line, encoding="utf-8")
+                code, out, err = self.receipt()
+                self.assertEqual((code, err), (0, None))
+                self.assertEqual((out["attested_effort"], out["gateway_request_count"]), ("xhigh", 1))
+
     def test_response_model_keepalive_is_never_used(self):
         before = self.receipt()
         self.assertEqual(before[0], 0, before)
@@ -846,6 +959,14 @@ class PiReceiptTests(ReceiptTestCase):
         # A transcript cut mid-record is still being written.
         text = (FIXTURES / "pi" / PI_OPUS_REL).read_text(encoding="utf-8")
         self.session_path().write_text(text[:-40], encoding="utf-8")
+        self.assertError(self.receipt(), 5, "incomplete")
+
+    def test_empty_or_partly_written_session_is_incomplete(self):
+        # The session file exists, but its first record is not written yet or is cut short.
+        self.session_path().write_bytes(b"")
+        self.assertError(self.receipt(), 5, "incomplete")
+        first = (FIXTURES / "pi" / PI_OPUS_REL).read_text(encoding="utf-8").split("\n")[0]
+        self.session_path().write_text(first[:40], encoding="utf-8")
         self.assertError(self.receipt(), 5, "incomplete")
 
     def test_unrecognised_session_is_refused(self):
