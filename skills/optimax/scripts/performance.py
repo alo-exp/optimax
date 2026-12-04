@@ -251,7 +251,7 @@ def _receipt_commands(platforms, session, run_id, windows=None):
     marker = run_id[:12] if isinstance(run_id, str) and re.fullmatch(r"[0-9a-f]{12,}", run_id) else "<run_id first 12>"
     joint = "=" if session.startswith("-") or session.startswith('"-') else " "
     commands = {"claude": "python3 -I -B %s claude --agent-id <agentId> --session-id%s%s" % (script, joint, session),
-                "codex": "python3 -I -B %s codex --parent-thread%s%s --task-name /root/ox_%s_<label>"
+                "codex": "python3 -I -B %s codex --parent-thread%s%s --task-name /root/ox_%s[_<label>]"
                          % (script, joint, session, marker)}
     return [commands[platform] for platform in platforms]
 
@@ -2524,7 +2524,7 @@ class Engine:
             self._append(rows, "launch", run)
             self._commit(rows, root_fd)
             # Not stored in the ledger: what the PreToolUse dispatch guard reads. Codex hides the brief from hooks,
-            # so there the task name (`ox_<first 12 of run_id>_<label>`) carries the marker.
+            # so there the task name (`ox_<first 12 of run_id>` plus an optional `_<label>`) carries the marker.
             extra = {"task_name_marker": "ox_" + run["run_id"][:12]} if platform == "codex" else {}
             if reported:
                 extra["reported_model_ids"] = reported  # output only: what the host said, not what is stored
