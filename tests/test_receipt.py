@@ -106,9 +106,19 @@ class ReceiptTestCase(unittest.TestCase):
         result = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), *args], cwd=self.work,
                                 capture_output=True, text=True, env=env, timeout=60)
         self.raw_output = result.stdout + result.stderr
-        out = json.loads(result.stdout) if result.stdout.strip() else None
-        err = json.loads(result.stderr) if result.stderr.strip() else None
+        out = self.json_object(result, result.stdout, "stdout")
+        err = self.json_object(result, result.stderr, "stderr")
         return result.returncode, out, err
+
+    @staticmethod
+    def json_object(result, text, stream):
+        """The one JSON object a stream holds, or None when it is empty. Any other output fails the test with its text."""
+        if not text.strip():
+            return None
+        try:
+            return json.loads(text)
+        except ValueError:
+            raise AssertionError(f"exit {result.returncode}: {stream} is not one JSON object:\n{text[-2000:]}") from None
 
     def claude(self, agent, *extra):
         return self.run_script("claude", "--agent-id", agent, "--projects-dir", str(self.projects), *extra)
