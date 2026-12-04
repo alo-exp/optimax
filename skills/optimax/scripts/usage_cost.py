@@ -5,11 +5,13 @@ Pure and stdlib only. Costs are the list-price equivalent of the tokens a transc
 recorded under PRICE_TABLE_VERSION; they are not a bill. Missing or unattributable
 data yields status "unknown" with cost_usd None, never a zero cost.
 """
+import errno
 import json
 import math
 import os
 from pathlib import Path
 import re
+import stat
 
 PRICE_TABLE_VERSION = "anthropic-2026-12-04"
 # USD per 1M tokens. Per model: (max prompt tokens, rates) tiers checked in order; None = no
@@ -264,18 +266,24 @@ def summarize_usage_file(path, platform):
 
 
 def append_sidecar(path, record):
-    """Append one JSON line with a single write, then fsync. A new sidecar is created private (0o600)."""
+    """Append one JSON line with a single write, then fsync. A new sidecar is created private (0o600). A symbolic
+    link (or any non-regular file) at `path` is refused with OSError: O_NOFOLLOW where the system has it, and an
+    lstat check before the open elsewhere."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     line = json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n"
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    if os.path.islink(path):
+        raise OSError(errno.ELOOP, "the usage sidecar must not be a symbolic link", str(path))
+    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+                 | getattr(os, "O_BINARY", 0), 0o600)
     try:
-        size = os.fstat(fd).st_size
-        if size:
-            with open(path, "rb") as probe:
-                probe.seek(size - 1)
-                if probe.read(1) != b"\n":      # a crashed earlier write left a partial line
-                    line = "\n" + line
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError(errno.EINVAL, "the usage sidecar must be a regular file", str(path))
+        if info.st_size:
+            os.lseek(fd, info.st_size - 1, os.SEEK_SET)
+            if os.read(fd, 1) != b"\n":      # a crashed earlier write left a partial line
+                line = "\n" + line
         os.write(fd, line.encode("utf-8"))
         os.fsync(fd)
     finally:

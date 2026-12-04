@@ -338,7 +338,7 @@ def _view(entry: Optional[Mapping[str, Any]], keys: Iterable[str]) -> Dict[str, 
         return out
     for key in keys:
         if key in entry and not (key == "env" and not entry[key]):
-            out[key] = json.loads(json.dumps(entry[key]))
+            out[key] = json.loads(json.dumps(entry[key], default=str))  # a TOML date or time compares as text
     return out
 
 

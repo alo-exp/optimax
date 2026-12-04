@@ -1,7 +1,10 @@
 """Idempotent, consent-gated installer for the three context-stack CLIs (Graphify, agentmemory, LeanCTX).
 
-One module serves three callers: a detached SessionStart hook (`spawn_background`), the foreground
-`performance.py on --auto-install`, and a cloud environment setup script (`setup-script`). It only
+It runs only when a person or a script runs it: `stack.py ensure` or `stack_ensure.py ensure` in the
+foreground; `stack.py ensure --background`, which starts one detached `stack_ensure.py ensure --background`
+run through `spawn_background` (that run honours the back-offs); and a cloud environment setup script
+(`stack_ensure.py setup-script`). No hook spawns it: the SessionStart hook only prints the
+command to run. It only
 installs the exact pins from `stack_pins`, only with explicit consent (env var or a record under the
 Optimax state dir, never a project file), only through argv lists (no shell), and each tool is
 installed into a private staging directory, verified, then moved into place atomically.
@@ -55,7 +58,8 @@ PASS_THROUGH_ENV = ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "htt
                     "npm_config_https_proxy", "NPM_CONFIG_HTTPS_PROXY", "npm_config_proxy", "NPM_CONFIG_PROXY",
                     "UV_INDEX_URL", "UV_DEFAULT_INDEX", "UV_EXTRA_INDEX_URL", "UV_INDEX", "UV_NATIVE_TLS",
                     "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_CERT",
-                    "CARGO_HOME", "RUSTUP_HOME", "CARGO_REGISTRIES_CRATES_IO_PROTOCOL", "CARGO_HTTP_PROXY")
+                    "CARGO_HOME", "RUSTUP_HOME", "CARGO_REGISTRIES_CRATES_IO_PROTOCOL", "CARGO_HTTP_PROXY",
+                    "XDG_CONFIG_HOME")  # uv, pipx and npm read their user config (index, proxy, CA) from it
 VENV_CHANNELS = ("uv", "pipx")  # virtualenvs embed their install path, so they install in place
 BIN_SUBDIRS = ("bin", os.path.join("node_modules", ".bin"))
 
@@ -63,7 +67,9 @@ KNOWN_HOSTS = ("github.com", "objects.githubusercontent.com", "release-assets.gi
                "leanctx.com", "api.workers.iii.dev", "registry.npmjs.org", "crates.io",
                "static.crates.io", "pypi.org", "files.pythonhosted.org")
 _REFUSAL_RE = re.compile(
-    r"403 forbidden|(?<![\d.])407(?![\d.])|proxy authentication required|err_proxy_tunnel"
+    # a bare 407 also counts packages ("added 407 packages"): only a 407 in proxy or HTTP-status context is a refusal
+    r"403 forbidden|(?<![\d.])407 proxy|(?:status|code|http(?:/[\d.]+)?)[ :=]*407(?![\d.])|\be407\b"
+    r"|proxy authentication required|err_proxy_tunnel"
     r"|connect tunnel failed|tunnel connection failed|could not resolve host|enotfound"
     r"|temporary failure in name resolution|certificate verify failed|unable to get local issuer certificate",
     re.IGNORECASE)
@@ -102,7 +108,12 @@ def _env(env):
 
 
 def _sh(home, env):
-    return Path(os.path.abspath(str(stack_install.stack_home(home, _env(env)))))
+    """The state dir. A relative OPTIMAX_STACK_HOME is ignored (it would depend on the working directory), as in
+    activation.py: ~/.optimax/stack is used instead."""
+    path = stack_install.stack_home(home, _env(env))
+    if not path.is_absolute():
+        path = stack_install._home(home) / ".optimax" / "stack"
+    return Path(os.path.abspath(str(path)))
 
 
 def _read_json(path):
@@ -263,7 +274,9 @@ def _lock_state(path, now_ts, pid_alive):
     try:
         start = float(data.get("start"))
         pid = int(data.get("pid"))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: a pid of Infinity
+        return "stale"
+    if start != start or start in (float("inf"), float("-inf")):  # NaN or infinite: never a real start time
         return "stale"
     if now_ts - start > LOCK_MAX_AGE or not pid_alive(pid):
         return "stale"
@@ -764,10 +777,14 @@ def _ensure_locked(sh, wanted, grant, env, home, runner, which, moment, foregrou
                     if host not in result["blocked"]:
                         result["blocked"].append(host)
     result["blocked"] = [h for h in KNOWN_HOSTS if h in result["blocked"]]
-    # A foreground run tried every wanted tool regardless of back-off, so only its own blocks stand;
-    # a background run keeps the host back-offs it honoured. Tool failures are replaced for tools seen now.
+    # A foreground run tried every wanted tool regardless of back-off, so it clears the host back-offs of the hosts
+    # those tools' channels reach (only its own blocks stand there) and keeps the rest; a background run keeps the
+    # host back-offs it honoured. Tool failures are replaced for tools seen now.
     retry = _iso(moment + BACKOFF)
-    hosts = {} if foreground else dict(old_hosts)
+    tried = set(result["installed"]) | set(result["failed"])
+    reached = {h for t in tried for entry in stack_pins.PINS[t]["channels"]
+               for h in PROGRAM_HOSTS.get(entry["program"], ())}
+    hosts = {h: v for h, v in old_hosts.items() if not (foreground and h in reached)}
     hosts.update((h, retry) for h in result["blocked"])
     seen = set(result["installed"]) | set(result["failed"]) | set(result["present"])
     failed = {t: e for t, e in old_failed.items() if t not in seen}

@@ -95,6 +95,21 @@ def _argument_schema(route, capabilities):
     return tool, allowed, required, mapping
 
 
+def _plugin_has(name):
+    """True when this plugin ships agents/<name>.md: the dispatch guard's own rule (dispatch_guard._plugin_has)."""
+    try:
+        return (Path(__file__).resolve().parents[3] / "agents" / (name + ".md")).is_file()
+    except (OSError, IndexError):
+        return False
+
+
+def _role_agent(identity):
+    """The `optimax:` role agent a claude-agent dispatch runs on, or None when the plugin does not ship it (F1-5)."""
+    name = "optimax-advisor" if identity["role"] == "advisor" else (
+        "optimax-executor-haiku" if str(identity["family"]).casefold() == "haiku" else "optimax-executor")
+    return "optimax:" + name if _plugin_has(name) else None
+
+
 def _brief_marker(reservation, identity):
     """The exact marker line that the dispatch guard reads from a Claude brief for this run."""
     expected = "optimax-run: " + identity["run_id"]
@@ -189,6 +204,9 @@ def prepare_dispatch(reservation, brief, route, capabilities):
     if route == "claude-agent":
         # The dispatch guard reads the marker from the first line of a Claude prompt; a Codex brief is encrypted to hooks.
         prompt = _brief_marker(reservation, identity) + "\n" + body
+        agent = _role_agent(identity) if "subagent_type" in allowed and "subagent_type" not in static else None
+        if agent:  # the guard denies a prepared helper that is not on its role agent (plugin installs only)
+            arguments["subagent_type"] = agent
     arguments[mapping["prompt"]] = prompt
     if route == "codex-spawn":
         arguments["fork_turns"] = "none"

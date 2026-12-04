@@ -286,6 +286,15 @@ class SidecarTest(FixtureCase):
         usage_cost.append_sidecar(path, {"schema": usage_cost.SCHEMA, "run_id": "r"})
         self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
 
+    def test_append_refuses_a_symlinked_sidecar(self):
+        target = self.dir / "target.txt"
+        target.write_text("keep\n", encoding="utf-8")
+        link = self.dir / "usage.local.jsonl"
+        os.symlink(target, link)
+        with self.assertRaises(OSError):
+            usage_cost.append_sidecar(link, {"schema": usage_cost.SCHEMA, "run_id": "r"})
+        self.assertEqual(target.read_text(encoding="utf-8"), "keep\n")
+
     def test_read_missing_sidecar_is_empty(self):
         self.assertEqual(usage_cost.read_sidecar(self.dir / "none.jsonl"), [])
 

@@ -1,7 +1,7 @@
 ---
 name: optimax-reviewer
 description: Read-only Optimax reviewer for review-ladder passes and research; reports findings.
-tools: Read, Grep, Glob, Bash, mcp__graphify__*, mcp__leanctx__*
+tools: Read, Grep, Glob, Bash, WebFetch, WebSearch, mcp__graphify__*, mcp__leanctx__*
 maxTurns: 200
 autoCompactWindow: 150000
 ---

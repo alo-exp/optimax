@@ -40,10 +40,10 @@ def transcript(path, requests=1, prompts=1, per_request=None):
 
 
 def observation(run_id, total, requests, platform="claude", role="executor", tier="high", status="ok",
-                cost=1.0, session="s1", when=None):
+                cost=1.0, session="s1", when=None, **budgets):
     tokens = dict.fromkeys(usage_cost.TOKEN_NAMES, 0)
     tokens["cache_read"] = total
-    return {"schema": "observation-1", "run_id": run_id, "tokens": tokens, "requests": requests,
+    return {**budgets, "schema": "observation-1", "run_id": run_id, "tokens": tokens, "requests": requests,
             "cost_usd": cost if status == "ok" else None, "price_table": usage_cost.PRICE_TABLE_VERSION,
             "status": status, "reason": None, "platform": platform, "role": role, "tier": tier,
             "session": session, "recorded_at": (when or datetime.now(timezone.utc)).isoformat()}
@@ -101,6 +101,28 @@ class SidecarPathTest(Base):
                          self.root.resolve() / ".git" / "optimax" / "usage.local.jsonl")
 
 
+    def test_a_symlinked_sidecar_directory_is_refused_and_nothing_is_written(self):
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        os.symlink(elsewhere, self.root / ".optimax")
+        with self.assertRaises(ValueError):
+            performance.usage_sidecar_path(self.root)
+        run = self.prepare()
+        result = self.assess(run, usage=str(transcript(self.root / "t.jsonl")))
+        self.assertTrue(result["eligible"])
+        self.assertEqual(result["usage_observation"]["status"], "error")
+        self.assertEqual(list(elsewhere.iterdir()), [])
+        self.assertIn("error", self.engine.status("s1")["usage"])
+
+    def test_the_tail_read_refuses_a_symlinked_sidecar(self):
+        real = self.root / "real.jsonl"
+        usage_cost.append_sidecar(real, observation("r", 1, 1))
+        self.sidecar.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(real, self.sidecar)
+        self.assertEqual(performance._read_usage_tail(self.sidecar)[0], [])
+        self.assertEqual(len(performance._read_usage_tail(real)[0]), 1)
+
+
 class BudgetTest(Base):
     def test_tier_table(self):
         table = performance.TIER_BUDGETS
@@ -148,6 +170,33 @@ class BudgetTest(Base):
         self.seed([observation("b%d" % n, 90_000_000, 900, tier="low") for n in range(5)])
         low = self.prepare("low")
         self.assertEqual((low["turn_budget"], low["token_budget"]), (80, 3_000_000))
+
+    def test_runs_capped_at_eighty_percent_of_their_budget_hold_it_steady(self):
+        # F1-2: helpers obey the 80% handoff rule, so their observed requests sit at about 80% of the budget. Such a
+        # run is censored and counts at its recorded budget; without that each p75 is lower and the budget ratchets.
+        for n in range(20):
+            run = self.prepare("high")
+            turns, tokens = run["turn_budget"], run["token_budget"]
+            self.seed([observation("c%d" % n, int(tokens * 0.8), int(turns * 0.8), turn_budget=turns,
+                                   token_budget=tokens)])
+        run = self.prepare("high")
+        self.assertEqual(run["budget_source"], "p75")
+        self.assertEqual((run["turn_budget"], run["token_budget"]), (120, 8_000_000))
+
+    def test_only_runs_that_reached_eighty_percent_count_at_their_budget(self):
+        # Below 80% of its own budget a run is observed; a run with no recorded budget is observed too.
+        self.seed([observation("o%d" % n, 2_000_000, 50, turn_budget=120, token_budget=8_000_000) for n in range(3)])
+        self.seed([observation("c%d" % n, 6_400_000, 96, turn_budget=100, token_budget=7_000_000) for n in range(2)])
+        run = self.prepare("high")  # observed 50,50,50 and censored 100,100: p75 100; tokens 2M x3, 7M x2: p75 7M
+        self.assertEqual((run["turn_budget"], run["token_budget"]), (100, 7_000_000))
+        self.seed([observation("n%d" % n, 1_000_000, 30) for n in range(5)])
+        run = self.prepare("high")  # ten observations: 30 x5, 50 x3, 100 x2; p75 (8th) 50
+        self.assertEqual((run["turn_budget"], run["token_budget"]), (60, 4_000_000))
+
+    def test_token_text_never_prints_a_thousand_k(self):
+        self.assertEqual(performance._token_text(999_999), "1M")
+        self.assertEqual(performance._token_text(999_400), "999k")
+        self.assertEqual(performance._token_text(1_500_000), "1.5M")
 
     def test_the_turn_budget_never_passes_the_agents_max_turns(self):
         self.assertEqual(performance.AGENT_MAX_TURNS, 200)
@@ -337,24 +386,62 @@ class WaveGateTest(Base):
 
 
 class StatusSettingsTest(Base):
-    def test_status_carries_the_settings_findings_of_the_primary_root(self):
-        with patch.object(settings_check, "check", return_value=[{"key": "k"}]) as check:
-            report = self.engine.status("s1")
-        self.assertEqual(report["settings"], [{"key": "k"}])
+    FINDINGS = [{"key": "k", "fix": "python3 -I -c 'long program'", "why": "w", "note": None},
+                {"key": "j", "fix": None, "note": "change it yourself", "content": "agent text"}]
+
+    def test_status_carries_the_keys_summary_and_command_of_the_primary_root(self):
+        with patch.object(settings_check, "check", return_value=self.FINDINGS) as check:
+            report = self.engine.status("s1", "claude")
+        settings = report["settings"]
+        self.assertEqual(settings["keys"], ["k", "j"])
+        self.assertIn("2 cost settings differ from recommended (k, j)", settings["summary"])
+        self.assertIn("settings_check.py --root", settings["command"])
+        self.assertTrue(settings["command"].startswith("python3 -I -B "))
+        self.assertNotIn("long program", json.dumps(report))  # the fix programs stay in settings_check
+        self.assertNotIn("agent text", json.dumps(report))
         env, home, root = check.call_args[0]
         self.assertIs(env, os.environ)
         self.assertEqual(Path(home), Path.home())
         self.assertEqual(Path(root), self.engine.root)
 
-    def test_status_settings_is_a_list_of_findings(self):
-        report = self.engine.status("s1")
-        self.assertIsInstance(report["settings"], list)
-        for finding in report["settings"]:
-            self.assertIn("key", finding)
+    def test_no_findings_is_an_empty_key_list_and_no_summary(self):
+        with patch.object(settings_check, "check", return_value=[]):
+            settings = self.engine.status("s1", "claude")["settings"]
+        self.assertEqual((settings["keys"], settings["summary"]), ([], None))
 
-    def test_status_settings_fails_open_to_an_empty_list(self):
+    def test_the_settings_section_is_omitted_on_codex_only(self):
+        # F3-3/F1-1: Claude Code settings findings mean nothing on Codex; without --platform they stay (as 0.7.6).
+        with patch.object(settings_check, "check", return_value=self.FINDINGS) as check:
+            self.assertNotIn("settings", self.engine.status("s1", "codex"))
+            check.assert_not_called()
+            self.assertEqual(self.engine.status("s1")["settings"]["keys"], ["k", "j"])
+
+    def test_status_settings_fails_open_to_no_keys(self):
         with patch.object(settings_check, "check", side_effect=RuntimeError("boom")):
-            self.assertEqual(self.engine.status("s1")["settings"], [])
+            settings = self.engine.status("s1", "claude")["settings"]
+        self.assertEqual((settings["keys"], settings["summary"]), ([], None))
+
+
+class AssessTemplateUsageTest(Base):
+    # F3-2: the templates `on` and `status` print carry the optional usage (the receipt's source_path).
+    def test_both_assess_templates_and_the_instruction_carry_usage(self):
+        for platform in ("claude", "codex"):
+            report = self.engine.status("s1", platform)
+            with self.subTest(platform=platform):
+                self.assertIn('"usage"', report["assess_template"])
+                self.assertIn('"usage"', report["assess_json_template"])
+                self.assertIn("source_path", report["assess_template"])
+                self.assertIn("`usage`", report["assess_instruction"])
+                self.assertIn("source_path", report["assess_instruction"])
+                self.assertIn("still assess, with verified false", report["assess_instruction"])
+
+    def test_the_filled_json_template_is_accepted_with_and_without_usage(self):
+        run = self.prepare()
+        receipt = transcript(Path(self._tmp.name) / "t.jsonl", requests=2)
+        result = self.assess(run, usage=str(receipt))
+        self.assertEqual(result["usage_observation"]["status"], "ok")
+        other = self.prepare()
+        self.assertNotIn("usage_observation", self.assess(other))  # 0.7.6 requests still pass
 
 
 class StatusUsageTest(Base):

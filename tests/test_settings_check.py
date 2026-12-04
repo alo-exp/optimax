@@ -105,7 +105,7 @@ class FindingTests(SettingsCase):
         self.assertIn("2x input", finding["why"])
         self.assertIn("1.6x a 5-minute write", finding["why"])
         self.assertNotIn("\n", finding["why"])
-        self.assertIn("python3 -c", finding["fix"])
+        self.assertIn("python3 -I -c", finding["fix"])
 
     def test_absent_values_name_the_default(self):
         self.agent()
@@ -280,6 +280,26 @@ class FixCommandTests(SettingsCase):
         self.assertEqual(finding["source"], "env")
         self.assertIn("CLAUDE_CODE_AUTO_COMPACT_WINDOW", finding["fix"])
 
+    def test_every_fix_program_runs_isolated(self):
+        for finding in self.check():
+            with self.subTest(key=finding["key"]):
+                self.assertTrue(finding["fix"].startswith("python3 -I -c "), finding["fix"])
+
+    def test_a_non_finite_compact_window_is_reported_invalid_never_as_json_infinity(self):
+        self.agent()
+        for text in ("inf", "nan", "-inf", "1e999"):
+            with self.subTest(text=text):
+                self.layers(user=GOOD)
+                (finding,) = self.check({"CLAUDE_CODE_AUTO_COMPACT_WINDOW": text})
+                self.assertEqual(finding["key"], "autoCompactWindow")
+                self.assertEqual(finding["source"], "env")
+                self.assertTrue(str(finding["current"]).startswith("invalid"), finding["current"])
+                json.dumps(finding, allow_nan=False)
+        self.layers(user=dict(GOOD, autoCompactWindow=float("inf")))  # a settings file may hold Infinity too
+        (finding,) = self.check()
+        self.assertTrue(str(finding["current"]).startswith("invalid"), finding["current"])
+        json.dumps(finding, allow_nan=False)
+
     def test_the_agent_fix_creates_the_file_and_never_overwrites(self):
         self.layers(user=GOOD)
         (finding,) = self.check()
@@ -338,6 +358,16 @@ class MainTests(SettingsCase):
         self.assertIn("never runs", data["note"])
         self.assertEqual(sorted(str(p) for p in Path(self.temp.name).rglob("*")), before)
         self.assertEqual(list((SCRIPTS / "__pycache__").glob("settings_check*")) if (SCRIPTS / "__pycache__").exists() else [], [])
+
+    def test_main_never_prints_json_infinity(self):
+        self.layers(user=GOOD)
+        env = {key: value for key, value in os.environ.items() if not key.startswith(("CLAUDE_", "OPTIMAX_"))}
+        env.update(HOME=str(self.home), CLAUDE_CODE_AUTO_COMPACT_WINDOW="inf")
+        result = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), "--root", str(self.root)], env=env,
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertNotIn("Infinity", result.stdout)
+        self.assertIn("autoCompactWindow", [f["key"] for f in json.loads(result.stdout)["findings"]])
 
     def test_main_fix_commands_are_shell_parsable(self):
         for finding in self.check():

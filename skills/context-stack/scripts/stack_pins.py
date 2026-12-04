@@ -21,7 +21,7 @@ _VERSION_RE = re.compile(r"[0-9]+(\.[0-9]+)*")  # used with fullmatch: no traili
 PINS = {
     "graphify": {
         "version": "0.9.126",
-        "binaries": ("graphify",),
+        "binaries": ("graphify", "graphify-mcp"),  # graphify-mcp: the MCP launcher the mcp surface records
         "verify": ["graphify", "--help"],
         "channels": [
             {"channel": "uv", "program": "uv",

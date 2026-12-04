@@ -360,7 +360,11 @@ BRIEF_BUDGET_LINE = ("Turn budget: %d turns (~%s tokens). At about 80%% of it, s
 
 
 def usage_sidecar_path(root):
-    return activation._project_layout(root)[0] / USAGE_SIDECAR
+    """The sidecar path; ValueError when its directory is a symbolic link (as activation's `_project_target`)."""
+    directory = activation._project_layout(root)[0]
+    if os.path.islink(directory):
+        raise ValueError("%s must not be a symbolic link" % directory.name)
+    return directory / USAGE_SIDECAR
 
 
 def _read_usage_tail(path, limit=USAGE_SCAN_LIMIT):
@@ -368,7 +372,11 @@ def _read_usage_tail(path, limit=USAGE_SCAN_LIMIT):
     right after a newline has no cut line)."""
     scan = {"bytes_read": 0, "truncated": False, "records": 0}
     try:
-        with open(path, "rb") as stream:
+        if os.path.islink(path):  # O_NOFOLLOW below where the system has it; this check covers the rest
+            return [], scan
+        flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+                 | getattr(os, "O_BINARY", 0))  # O_NONBLOCK: a FIFO never hangs the open; S_ISREG below refuses it
+        with os.fdopen(os.open(path, flags), "rb") as stream:
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode):
                 return [], scan
@@ -414,22 +422,34 @@ def _budget_key(role, tier):
 
 
 def _token_text(tokens):
-    if tokens >= 1_000_000:
+    if round(tokens / 1e3) >= 1000:  # 999999 is "1M", never "1000k"
         return ("%.1f" % (tokens / 1e6)).rstrip("0").rstrip(".") + "M"
     return "%dk" % round(tokens / 1e3)
 
 
+def _censored(value, recorded_budget):
+    """A run that reached 80% of its own recorded budget handed off under the 80% rule (censored): it counts at that
+    budget, so a history of such runs holds the budget steady instead of ratcheting it down. No recorded budget:
+    the observed value."""
+    if type(recorded_budget) is int and recorded_budget > 0 and value * 5 >= recorded_budget * 4:
+        return recorded_budget
+    return value
+
+
 def run_budget(platform, role, tier, records):
     """Turn and token budget of a run: the tier default, or the p75 of at least BUDGET_MIN_OBSERVATIONS measured
-    (status ok) sidecar runs of the same platform, role and tier, clamped to 0.5x..2x the default."""
+    (status ok) sidecar runs of the same platform, role and tier, clamped to 0.5x..2x the default. A run whose requests
+    (or tokens) reached 80% of its recorded turn (or token) budget counts at that budget (see _censored)."""
     turns, tokens = TIER_BUDGETS.get(_budget_key(role, tier), TIER_BUDGETS["high"])  # see TIER_BUDGETS
     same = [record for record in records
             if record.get("status") == "ok" and record.get("platform") == platform and record.get("role") == role
             and record.get("tier") == tier and type(record.get("requests")) is int and record["requests"] > 0]
     budget = {"turn_budget": turns, "token_budget": tokens, "budget_source": "tier_default"}
     if len(same) >= BUDGET_MIN_OBSERVATIONS:
-        budget = {"turn_budget": min(AGENT_MAX_TURNS, 2 * turns, max(turns // 2, _p75([r["requests"] for r in same]))),
-                  "token_budget": min(2 * tokens, max(tokens // 2, _p75([_total_tokens(r) for r in same]))),
+        observed_turns = [_censored(r["requests"], r.get("turn_budget")) for r in same]
+        observed_tokens = [_censored(_total_tokens(r), r.get("token_budget")) for r in same]
+        budget = {"turn_budget": min(AGENT_MAX_TURNS, 2 * turns, max(turns // 2, _p75(observed_turns))),
+                  "token_budget": min(2 * tokens, max(tokens // 2, _p75(observed_tokens))),
                   "budget_source": "p75", "budget_observations": len(same)}
     budget["brief_budget_line"] = BRIEF_BUDGET_LINE % (budget["turn_budget"], _token_text(budget["token_budget"]))
     return budget
@@ -727,9 +747,9 @@ def _normalize_effort(value):
     return {"extrahigh": "xhigh", "med": "medium"}.get(text, text)
 
 
-_CODEX_HOOK_EVENTS = ("session_start", "pre_tool_use", "stop", "user_prompt_submit")
+_CODEX_HOOK_EVENTS = ("session_start", "pre_tool_use", "stop", "user_prompt_submit", "subagent_start")
 _CODEX_HOOK_KEY = re.compile(
-    r'^[ \t]*\[?[ \t]*hooks\.state\.[ \t]*"optimax@([^":\n]+):hooks/hooks\.json:(session_start|pre_tool_use|stop|user_prompt_submit):[^"\n]*"',
+    r'^[ \t]*\[?[ \t]*hooks\.state\.[ \t]*"optimax@([^":\n]+):hooks/hooks\.json:(session_start|pre_tool_use|stop|user_prompt_submit|subagent_start):[^"\n]*"',
     re.MULTILINE)
 _CODEX_CONFIG_LIMIT = 2 << 20
 GUARD_SELF_TEST_TASK = "ox_guard_selftest"
@@ -2056,7 +2076,8 @@ class Engine:
         assess_fields = [("run_id", '"<run_id>"'), ("score", "<integer 0-5>"),
                          ("effective_model_id", '"<model id from the receipt>"'),
                          ("effective_effort", '"<effort from the receipt>"'),
-                         ("execution_id", '"<agent or thread id>"'), ("verified", "<true|false>")]
+                         ("execution_id", '"<agent or thread id>"'), ("verified", "<true|false>"),
+                         ("usage", '"<the receipt\'s source_path; optional, leave out with no receipt>"')]
         platforms = [platform] if platform in ("claude", "codex") else ["claude", "codex"]
         receipt = " or ".join(_receipt_commands(platforms, session, None, windows))
         return dict(
@@ -2069,7 +2090,9 @@ class Engine:
             receipt_command=receipt,
             assess_instruction=(
                 "Before `assess`, get the helper's receipt with receipt_command (fill in the helper's agent id or "
-                "task name) and copy effective_model_id, effective_effort and execution_id from its output. If no "
+                "task name) and copy effective_model_id, effective_effort and execution_id from its output, and pass "
+                "the receipt's source_path as `usage` (optional) so the run's tokens and cost go to the local usage "
+                "sidecar. If no "
                 "receipt can be found, still assess, with verified false, and tell the user that the run could not "
                 "be verified. In a headless or one-command-per-call shell use the *_json_template commands: one "
                 "command, no heredoc, no `;`."))
@@ -2119,14 +2142,23 @@ class Engine:
                                         for key, track in sorted(state["retired"].items(),
                                                                  key=lambda item: tuple(map(str, item[0])))],
                     execution_contract=execution_contract(state["sessions"].get(session, {}).get("enabled", False)),
-                    usage=self._status_usage(session), settings=self._status_settings())
+                    usage=self._status_usage(session),
+                    **({} if platform == "codex" else {"settings": self._status_settings()}))
 
     def _status_settings(self):
-        """The read-only Claude Code settings findings (settings_check) for this project; fails open to []."""
+        """Not on Codex: the keys of the read-only Claude Code settings findings (settings_check) for this project, the
+        SessionStart summary line, and the command that prints the fixes (never the fix programs). Fails open to no
+        keys."""
+        script = activation._shell_path(Path(__file__).resolve().parent / "settings_check.py",
+                                        "<path-to-optimax>/settings_check.py")
+        root = activation._shell_path(self.root, "<project-root>")
         try:
-            return settings_check.check(os.environ, Path.home(), self.root)
+            findings = settings_check.check(os.environ, Path.home(), self.root)
+            keys = [finding["key"] for finding in findings]
+            summary = settings_check.summary_line(findings, script, root)
         except Exception:  # noqa: BLE001 - the settings section never fails status
-            return []
+            keys, summary = [], None
+        return {"keys": keys, "summary": summary, "command": "python3 -I -B %s --root %s" % (script, root)}
 
     def _status_usage(self, session):
         try:
@@ -3038,8 +3070,9 @@ class Engine:
         """Append the run's usage observation to the sidecar; any failure is reported, never raised. The budget counts
         only observations recorded before the run's launch row (`launched`), the ones prepare briefed it from. When
         `.optimax/.gitignore` cannot be made to ignore the sidecar, nothing is written (status `not_recorded`)."""
-        path = usage_sidecar_path(self.root)
+        path = None
         try:
+            path = usage_sidecar_path(self.root)  # ValueError for a symlinked sidecar directory: reported below
             if not isinstance(usage, str) or not usage:
                 raise ValueError("usage must be the receipt's source_path, a non-empty string")
             summary = usage_cost.summarize_usage_file(usage, run["platform"])
@@ -3058,7 +3091,7 @@ class Engine:
             usage_cost.append_sidecar(path, record)
         except Exception as error:  # noqa: BLE001 - usage capture must never fail an assessment
             return {"status": "error", "error": " ".join(("%s: %s" % (type(error).__name__, error)).split())[:300],
-                    "sidecar": str(path)}
+                    "sidecar": None if path is None else str(path)}
         return {"status": record["status"], "reason": record["reason"], "cost_usd": record["cost_usd"],
                 "requests": record["requests"], "over_budget": record["over_budget"],
                 "turn_budget": record["turn_budget"], "token_budget": record["token_budget"], "sidecar": str(path)}

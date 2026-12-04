@@ -387,6 +387,7 @@ class OptimaxPackagingTests(unittest.TestCase):
         # -B keeps the hooks from writing __pycache__ into the installed plugin cache.
         expected_command = 'python3 -I -B "${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/activation.py" hook'
         guard_command = 'python3 -I -B "${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/dispatch_guard.py"'
+        subagent_command = 'python3 -I -B "${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/activation.py" subagent-hook'
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
             build = subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
@@ -400,7 +401,14 @@ class OptimaxPackagingTests(unittest.TestCase):
                 config = json.loads(plugin.read('hooks/hooks.json'))
                 self.assertEqual(set(config), {'description', 'hooks'})
                 self.assertIn('dispatch guard', config['description'])
-                self.assertEqual(set(config['hooks']), {'SessionStart', 'PreToolUse', 'UserPromptSubmit', 'Stop'})
+                self.assertEqual(set(config['hooks']), {'SessionStart', 'SubagentStart', 'PreToolUse', 'UserPromptSubmit',
+                                                        'Stop'})
+                # A helper gets the context stack line from activation.py's read-only subagent-hook mode (Claude Code).
+                helpers = config['hooks']['SubagentStart']
+                self.assertEqual(len(helpers), 1)
+                self.assertNotIn('matcher', helpers[0])
+                self.assertEqual(helpers[0]['hooks'], [{'type': 'command', 'command': subagent_command, 'timeout': 5,
+                                                        'statusMessage': 'Optimax: loading helper context'}])
                 groups = config['hooks']['SessionStart']
                 self.assertEqual(len(groups), 1)
                 self.assertEqual(groups[0]['matcher'], 'startup|resume|clear|compact')
@@ -425,7 +433,8 @@ class OptimaxPackagingTests(unittest.TestCase):
                 self.assertEqual(stops[0]['hooks'], [{'type': 'command', 'command': guard_command, 'timeout': 5,
                                                       'statusMessage': 'Optimax: checking pending helper runs'}])
                 # Each command's script path must resolve to an archived member.
-                for command in (hook['command'], guards[0]['hooks'][0]['command'], stops[0]['hooks'][0]['command']):
+                for command in (hook['command'], guards[0]['hooks'][0]['command'], stops[0]['hooks'][0]['command'],
+                                helpers[0]['hooks'][0]['command']):
                     match = re.search(r'\$\{CLAUDE_PLUGIN_ROOT\}/([^"]+)"', command)
                     self.assertIsNotNone(match)
                     self.assertIn(match.group(1), names)
@@ -512,7 +521,9 @@ class OptimaxPackagingTests(unittest.TestCase):
             project, home = Path(tmp) / 'project', Path(tmp) / 'home'
             for directory in (project, home):
                 directory.mkdir()
-            payload = json.dumps({'hook_event_name': 'SessionStart', 'source': 'startup', 'session_id': 's1', 'cwd': str(project)})
+            # The settings line is the Claude host's only (F3-3): Claude always sends a transcript path.
+            payload = json.dumps({'hook_event_name': 'SessionStart', 'source': 'startup', 'session_id': 's1', 'cwd': str(project),
+                                  'transcript_path': str(home / '.claude' / 'projects' / 'p' / 's1.jsonl')})
             env = {'PATH': os.environ.get('PATH', ''), 'HOME': str(home), 'OPTIMAX_DEFAULT': 'on', 'OPTIMAX_USER': 'alice',
                    'CLAUDE_PROJECT_DIR': str(project), 'GIT_CONFIG_GLOBAL': os.devnull}
             done = subprocess.run([sys.executable, '-I', '-B', str(extracted / 'skills/optimax/scripts/activation.py'), 'hook'],

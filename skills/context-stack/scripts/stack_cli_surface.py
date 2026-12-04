@@ -35,12 +35,13 @@ def resolve_tool(binary, env, project_root=None, extra_dirs=()):
     """Absolute real path of an executable named ``binary``, or None.
 
     Search order: ``extra_dirs`` (known install locations), then the entries of ``env["PATH"]``. Relative and empty
-    entries are skipped. A PATH candidate is refused when its real path lies inside ``project_root`` (a binary
-    planted by the repository); ``extra_dirs`` are trusted install locations and never refused by that rule, and a
-    ``project_root`` that is the user's home (by real path) is not treated as a project root. A PATH candidate is
-    also refused when its real path lies inside the working directory, unless the working directory is itself one
-    of ``extra_dirs``. That working-directory rule is waived when the working
-    directory is the user's home (``env["HOME"]``, else the platform home), which is not a project, and for the
+    entries are skipped. A PATH candidate is refused when its real path, or the PATH directory it was found in
+    (normalised, or resolved), lies inside ``project_root`` (a binary, or a symlink to one, planted by the
+    repository); ``extra_dirs`` are trusted install locations and never refused by that rule, and a
+    ``project_root`` that is the user's home or a directory above it (by real path) is not treated as a project
+    root. A PATH candidate is also refused when its real path or its PATH directory lies inside the working
+    directory, unless the working directory is itself one of ``extra_dirs``. That working-directory rule is
+    waived when the working directory is the user's home (``env["HOME"]``, else the platform home), which is not a project, and for the
     standard per-user bin directories under home (``~/.local/bin``, ``~/.cargo/bin``, ...), so tools installed
     there stay reachable. Only regular executable files qualify. Nothing is run.
     """
@@ -51,8 +52,10 @@ def resolve_tool(binary, env, project_root=None, extra_dirs=()):
     path_dirs = _absolute_dirs(((env or {}).get("PATH") or "").split(os.pathsep))
     home = _home_dir(env)
     root = os.path.realpath(os.fspath(project_root)) if project_root else None
-    if root is not None and root == home:
-        root = None  # home is not a project: refusing it would refuse every per-user install
+    if root is not None and home is not None and _within(home, root):
+        root = None  # home (or a directory above it, such as / or /Users) is not a project: refusing it would
+        #              refuse every per-user install
+    roots = {root, os.path.normpath(os.path.abspath(os.fspath(project_root)))} if root is not None else set()
     cwd = _working_dir()
     cwd_is_known = cwd is not None and cwd in known_real
     cwd_is_home = cwd is not None and home is not None and cwd == home
@@ -62,9 +65,14 @@ def resolve_tool(binary, env, project_root=None, extra_dirs=()):
         real = _regular_executable(os.path.join(directory, binary))
         if real is None:
             continue
-        if not trusted and root is not None and _within(real, root):
+        if trusted:
+            return real
+        # the candidate itself and the PATH entry it was found through (as written, normalised, and resolved):
+        # a symlink planted in a project directory is refused even when it points at an executable outside
+        places = (real, os.path.normpath(directory), os.path.realpath(directory))
+        if any(_within(place, base) for place in places for base in roots):
             continue
-        if (not trusted and cwd is not None and not cwd_is_known and not cwd_is_home and _within(real, cwd)
+        if (cwd is not None and not cwd_is_known and not cwd_is_home and any(_within(p, cwd) for p in places)
                 and os.path.realpath(directory) not in user_bins):
             continue
         return real
@@ -124,6 +132,11 @@ def routing_line(paths, stack_py=None):
     fits with it. A tool whose path is too long to fit is skipped, and a later, shorter one may still appear: a
     partial route beats none, and the line never reorders tools. Paths are shell-quoted in the commands.
     """
+    return routing_plan(paths, stack_py)[0]
+
+
+def routing_plan(paths, stack_py=None):
+    """``(line, tools)``: the routing_line and the tools it names, in order (``(None, [])`` when none fits)."""
     stack = _usable_path(stack_py)
     items = []
     for tool in TOOL_ORDER:
@@ -132,15 +145,15 @@ def routing_line(paths, stack_py=None):
             continue
         items.append((tool, path))
     if not items:
-        return None
+        return None, []
     full = _render(items, stack, True)
     if len(full) <= LINE_CAP:
-        return full
+        return full, [tool for tool, _ in items]
     kept = []  # examples are gone; keep tools in priority order while the compact line still fits
     for item in items:
         if len(_render(kept + [item], stack, False)) <= LINE_CAP:
             kept.append(item)
-    return _render(kept, stack, False) if kept else None
+    return (_render(kept, stack, False), [tool for tool, _ in kept]) if kept else (None, [])
 
 
 def _render(items, stack, examples):

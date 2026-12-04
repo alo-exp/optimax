@@ -600,7 +600,25 @@ def cli_paths(c, tools=None):
 
 def cli_routing_for(c, tools):
     """The one routing line for the tools in ``tools`` that resolve, or None when none does."""
-    return stack_cli_surface.routing_line(cli_paths(c, tools), STACK_PY)
+    return cli_routing_plan(c, tools)[0]
+
+
+def cli_routing_plan(c, tools):
+    """``(line, routed)``: the routing line and the tools it names (the 400-character cap may drop some)."""
+    return stack_cli_surface.routing_plan(cli_paths(c, tools), STACK_PY)
+
+
+def stale_routing_warning(c, manifest):
+    """A warning when the recorded cli_routing line differs from a fresh one (for instance it still names the
+    stack.py of an older plugin version, or a CLI that moved); None when it is current or no line is recorded."""
+    recorded = (manifest or {}).get("cli_routing")
+    if rt.surface_of(manifest) != "cli" or not recorded:
+        return None
+    covered = [t for t in rt.ACTIVE_TOOLS if si.granted(t, "wire", c.home, c.env)]
+    if cli_routing_for(c, covered) == recorded:
+        return None
+    return ("the recorded cli_routing line is out of date (a plugin update moves stack.py, or a CLI moved); run "
+            "`stack.py wire --yes` (a bare wire keeps the cli surface) to rewrite it")
 
 
 def registered_mcp(c, names):
@@ -1284,6 +1302,7 @@ class Wire:
         self.base_url = si.AGENTMEMORY_BASE_URL
         self.surface = "mcp"
         self.routing = None
+        self.routed = []          # the tools the routing line names
         self.remove_mcp = []      # MCP names whose Optimax-owned entries the cli surface removes
 
 
@@ -1318,6 +1337,7 @@ def plan_hosts(c, view, w, flags):
 
 def build_wire(c, view, post_install=True):
     w = Wire()
+    w.surface = wire_surface(c)  # the early return below reports the surface that was asked for
     for tool in c.tools:
         if not view.tool(tool, "wire"):
             w.skipped[tool] = "no wire consent"
@@ -1337,7 +1357,7 @@ def build_wire(c, view, post_install=True):
     surface_args = {}
     if w.surface == "cli":
         covered = [t for t in rt.ACTIVE_TOOLS if t in w.wire_tools or si.granted(t, "wire", c.home, c.env)]
-        w.routing = cli_routing_for(c, covered)
+        w.routing, w.routed = cli_routing_plan(c, covered)
         surface_args = {"surface": "cli", "cli_routing": w.routing}
     elif c.args.command == "wire":
         surface_args = {"surface": "mcp"}  # an mcp wire (--surface mcp, or a recorded mcp surface) drops the cli keys
@@ -1385,14 +1405,20 @@ def build_wire(c, view, post_install=True):
         wired_names = set()
         names = [rt.MCP_NAMES[t] for t in rt.ACTIVE_TOOLS if t in w.wire_tools]
         if getattr(c.args, "remove_mcp", False):
-            # an MCP entry goes only when its CLI resolves, so no tool is left without a route
+            # an MCP entry goes only when the recorded routing line names its tool, so no tool is left without a
+            # route: a CLI that does not resolve, or one the 400-character cap dropped, keeps its MCP entry
             active = [t for t in rt.ACTIVE_TOOLS if t in w.wire_tools]
             paths = cli_paths(c, active)
-            w.remove_mcp = [rt.MCP_NAMES[t] for t in active if paths.get(t)]
+            w.remove_mcp = [rt.MCP_NAMES[t] for t in active if t in w.routed]
             kept = [rt.MCP_NAMES[t] for t in active if not paths.get(t)]
+            dropped = [rt.MCP_NAMES[t] for t in active if paths.get(t) and t not in w.routed]
             if kept:
                 w.notes.append("--remove-mcp kept the MCP entries of tools whose CLI does not resolve (%s); install "
                                "the CLI and re-run to remove them" % ", ".join(kept))
+            if dropped:
+                w.notes.append("--remove-mcp kept the MCP entries of tools the routing line left out to stay within "
+                               "400 characters (%s); a shorter install path lets the line name them"
+                               % ", ".join(dropped))
         else:
             left = registered_mcp(c, names)
             if left:
@@ -2017,6 +2043,9 @@ def run_verify(c):
         if not (manifest or {}).get("cli_routing"):
             add("cli-routing", "warn", "the manifest records no cli_routing line, so SessionStart cannot name the CLIs; "
                 "re-run `stack.py wire --surface cli --yes`")
+        else:
+            stale = stale_routing_warning(c, manifest)
+            add("cli-routing", "warn" if stale else "pass", stale or "the recorded cli_routing line is current")
     # MCP handshakes (none under the cli surface)
     mcp_tools = [t for t in MCP_TOOLS if t in tools] if not cli else []
     lean_cfg_text, lean_cfg, lean_cfg_err = leanctx_state(c) if "leanctx" in tools else (None, {}, None)
@@ -2548,6 +2577,7 @@ def cmd_status(c):
                     "opt_ins": {n: si.opted_in(n, c.home, c.env) for n in si.OPT_INS},
                     "licenses": {n: si.license_accepted(n, c.home, c.env) for n in store["licenses"]}},
         "surface": rt.surface_of(manifest), "cli_routing": (manifest or {}).get("cli_routing"),
+        "cli_routing_warning": stale_routing_warning(c, manifest),
         "active_tools": list(rt.ACTIVE_TOOLS), "retired_tools": list(rt.RETIRED_TOOLS),
         "versions": c.versions(c.tools if c.tools_explicit else list(ALL_TOOLS), manifest or None),
         "installs": installs.get("tools", {}),
@@ -2564,6 +2594,9 @@ def cmd_ensure(c):
     and every runtime outcome exits 0 with a summary (a problem is a reason in the summary, never a failure of this
     command); argparse still rejects bad arguments with exit 2."""
     ov = c.overrides
+    if c.args.tools is not None and not split_csv([c.args.tools]):
+        raise UsageError("--tools needs at least one tool name (%s) or 'all'; an empty list is not 'all'"
+                         % ", ".join(stack_ensure.stack_pins.ALLOWED_TOOLS))
     try:
         if getattr(c.args, "background", False):
             spawned = stack_ensure.spawn_background(
@@ -2693,7 +2726,8 @@ def render(c, result, code):
         m = result["manifest"]
         c.say("manifest: %s (%s)" % (m["path"], "valid" if m["valid"] else "present but invalid" if m["exists"] else "absent"))
         c.say("surface: %s" % result["surface"] + (" - %s" % result["cli_routing"] if result.get("cli_routing") else ""))
-        for warning in m.get("warnings") or []:
+        for warning in (m.get("warnings") or []) + ([result["cli_routing_warning"]]
+                                                     if result.get("cli_routing_warning") else []):
             c.say("  warning: " + warning)
         for tool, info in result["versions"].items():
             consent = result["consent"]["tools"][tool]

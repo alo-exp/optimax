@@ -67,10 +67,9 @@ class FakeRunner:
             self._exe(prefix / "node_modules" / ".bin" / BIN_FOR_PACKAGE[package])
         elif program == "cargo":
             self._exe(Path(argv[argv.index("--root") + 1]) / "bin" / "lean-ctx")
-        elif program == "uv":
-            self._exe(Path(env["UV_TOOL_BIN_DIR"]) / "graphify")
-        elif program == "pipx":
-            self._exe(Path(env["PIPX_BIN_DIR"]) / "graphify")
+        elif program in ("uv", "pipx"):  # the graphifyy package installs both entry points
+            for name in ("graphify", "graphify-mcp"):
+                self._exe(Path(env["UV_TOOL_BIN_DIR" if program == "uv" else "PIPX_BIN_DIR"]) / name)
 
     @staticmethod
     def _exe(path):
@@ -542,6 +541,14 @@ class InstallTests(Base):
         self.assertEqual(result["installed"], ["graphify"])
         self.assertTrue((self.sh / "bin" / "graphify").is_symlink())
 
+    def test_graphify_links_graphify_mcp_too_for_the_mcp_surface(self):
+        result, _ = self.run_ensure("graphify")
+        self.assertEqual(result["installed"], ["graphify"])
+        for name in ("graphify", "graphify-mcp"):
+            link = self.sh / "bin" / name
+            self.assertTrue(link.is_symlink(), name)
+            self.assertTrue(os.path.isfile(str(link)), name)
+
     def test_uv_success_stops_before_pipx(self):
         _, runner = self.run_ensure("graphify")
         self.assertEqual([os.path.basename(c["argv"][0]) for c in runner.installs()], ["uv"])
@@ -732,9 +739,10 @@ class VenvRunner(FakeRunner):
             bindir = Path(env["UV_TOOL_BIN_DIR"] if program == "uv" else env["PIPX_BIN_DIR"])
             venv_bin = home / "graphifyy" / "bin"
             self._exe(venv_bin / "python", "#!/bin/sh\nexit 0\n")
-            self._exe(venv_bin / "graphify", "#!%s\nprint('graphify')\n" % (venv_bin / "python"))
             bindir.mkdir(parents=True, exist_ok=True)
-            os.symlink(str(venv_bin / "graphify"), str(bindir / "graphify"))
+            for name in ("graphify", "graphify-mcp"):
+                self._exe(venv_bin / name, "#!%s\nprint('graphify')\n" % (venv_bin / "python"))
+                os.symlink(str(venv_bin / name), str(bindir / name))
         else:
             super()._install(program, argv, env)
 
@@ -889,6 +897,8 @@ class RecoveryTests(Base):
 
     def make_tree(self, path, marker, binary="graphify"):
         FakeRunner._exe(path / "bin" / binary)
+        if binary == "graphify":  # the graphifyy package's second entry point
+            FakeRunner._exe(path / "bin" / "graphify-mcp")
         (path / "marker").write_text(marker)
 
     def link(self, tool, binary):
@@ -1389,6 +1399,58 @@ class CliTests(Base):
         code, _ = self.run_main(["setup-script"], env=env, runner=FakeRunner(), which=all_programs)
         self.assertEqual(code, 0)
         self.assertFalse((self.sh / "auto_install.json").exists())
+
+
+
+class FinalReviewS4Tests(Base):
+    def test_a_lock_with_an_infinite_pid_is_stale_not_a_crash(self):
+        self.sh.mkdir(parents=True)
+        lock = self.sh / "ensure.lock"
+        for body in ('{"pid": Infinity, "start": %f}', '{"pid": 1, "start": Infinity}', '{"pid": -Infinity, "start": %f}'):
+            lock.write_text(body.replace("%f", str(NOW.timestamp())))
+            self.assertEqual(se._lock_state(lock, NOW.timestamp(), lambda pid: True), "stale", body)
+
+    def test_the_407_marker_needs_proxy_context(self):
+        self.assertEqual(se.classify_failure("added 407 packages from registry.npmjs.org in 12s"), [])
+        self.assertEqual(se.classify_failure("audited 407 packages, registry.npmjs.org"), [])
+        for text in ("407 Proxy Authentication registry.npmjs.org", "npm ERR! status 407 registry.npmjs.org",
+                     "Received HTTP code 407 from proxy after CONNECT registry.npmjs.org",
+                     "HTTP/1.1 407 registry.npmjs.org"):
+            self.assertEqual(se.classify_failure(text), ["registry.npmjs.org"], text)
+
+    def test_xdg_config_home_reaches_the_installers(self):
+        env = dict(self.env, XDG_CONFIG_HOME=str(self.home / "cfg"))
+        runner = FakeRunner()
+        se.ensure("agentmemory", env=env, home=self.home, runner=runner, which=all_programs, now=NOW)
+        self.assertEqual(runner.installs()[0]["env"].get("XDG_CONFIG_HOME"), str(self.home / "cfg"))
+
+    def test_a_foreground_run_keeps_the_host_backoffs_of_tools_it_did_not_try(self):
+        refusal = "error: 403 Forbidden https://pypi.org/simple/graphifyy/"
+        se.ensure("graphify", env=self.env, home=self.home, runner=FakeRunner(overrides={
+            "uv": (1, "", refusal), "pipx": (1, "", refusal)}), which=all_programs, now=NOW)
+        state = json.loads((self.sh / "ensure-state.json").read_text())
+        self.assertIn("pypi.org", state["hosts"])
+        result = se.ensure("agentmemory", env=self.env, home=self.home, runner=FakeRunner(), which=all_programs,
+                           now=NOW + datetime.timedelta(hours=1), foreground=True)
+        self.assertEqual(result["installed"], ["agentmemory"])
+        state = json.loads((self.sh / "ensure-state.json").read_text())
+        self.assertIn("pypi.org", state["hosts"])
+        self.assertIn("graphify", state["failed"])
+        # a foreground run that tries graphify again clears its back-offs
+        se.ensure("graphify", env=self.env, home=self.home, runner=FakeRunner(), which=all_programs,
+                  now=NOW + datetime.timedelta(hours=2), foreground=True)
+        self.assertFalse((self.sh / "ensure-state.json").exists())
+
+    def test_a_relative_stack_home_is_ignored(self):
+        env = dict(self.env, OPTIMAX_STACK_HOME="rel/stack")
+        self.assertEqual(se._sh(self.home, env), self.home / ".optimax" / "stack")
+        env = dict(self.env, OPTIMAX_STACK_HOME=str(self.home / "abs"))
+        self.assertEqual(se._sh(self.home, env), self.home / "abs")
+
+    def test_the_docstring_does_not_claim_a_sessionstart_spawn_or_a_performance_caller(self):
+        doc = se.__doc__
+        self.assertNotIn("detached SessionStart hook", doc)
+        self.assertNotIn("performance.py on --auto-install", doc)
 
 
 if __name__ == "__main__":

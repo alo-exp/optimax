@@ -1,7 +1,7 @@
 ---
 name: optimax-executor-haiku
 description: Bounded Optimax Executor for runs whose brief carries an `optimax-run:` marker. Haiku variant.
-tools: Read, Edit, Write, Grep, Glob, Bash, mcp__graphify__*, mcp__leanctx__*, mcp__agentmemory__*
+tools: Read, Edit, Write, Grep, Glob, Bash, Skill, WebFetch, WebSearch, Agent, mcp__graphify__*, mcp__leanctx__*, mcp__agentmemory__*
 maxTurns: 200
 autoCompactWindow: 100000
 ---

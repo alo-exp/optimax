@@ -1815,6 +1815,18 @@ class RemoveMcpTests(HostCase):
         self.assertIn("startup_timeout_sec = 30", text)
         self.assertNotIn("[mcp_servers.leanctx]", text)
 
+    def test_s4_a_toml_datetime_value_in_an_entry_does_not_raise(self):
+        self.wire_entries()
+        text = self.codex_toml.read_text()
+        self.put(self.codex_toml, text.replace("[mcp_servers.graphify]\n",
+                                               "[mcp_servers.graphify]\nadded = 2026-12-01T10:00:00Z\n", 1))
+        changes = sh.plan_remove_mcp(("graphify", "leanctx"), self.home, self.env, hosts=("codex",))
+        result = sh.apply(changes, self.env, self.home)
+        self.assertTrue(result.ok, result.errors)
+        text = self.codex_toml.read_text()
+        self.assertIn("added = 2026-12-01T10:00:00Z", text)  # a key the user added: the entry is theirs
+        self.assertNotIn("[mcp_servers.leanctx]", text)
+
     def test_p4_4_missing_host_configs_still_drop_the_stale_receipts(self):
         self.wire_entries()
         self.claude_json.unlink()

@@ -3,7 +3,8 @@
 A preference file holds only consent metadata (who set a default, on or off, at which
 scope, under which activation policy version). It never holds scores, transitions or
 session state and is not a learning store. Defaults are written only by
-`performance.py on|off --scope project|user`; the `hook` command never writes anything and never enables a session:
+`performance.py on|off --scope project|user`; the `hook` command (and `subagent-hook`, the SubagentStart hook that
+gives a helper the context stack line) never writes anything and never enables a session:
 it only emits fixed-template context that tells the model to run the normal explicit `on` flow. It reads a ledger
 only to find the one that already holds the session (a bounded search of the file contents, the controller's own test,
 and only when a command with a user id is printed), lists the file names only to match a detected id, and never
@@ -1796,8 +1797,10 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=Fals
         parts.append(stack)
     # 0.7.7 W6: while Optimax is on (a standing default, or a ledger after resume or compact), one line names the cost
     # settings that differ from the recommended values, every session until they are fixed. It is the first to go.
-    # A standing default that is off keeps the line away.
-    if (parts and not quiet and (default_on or (ledger and not startup and state["default"] != "off"))
+    # A standing default that is off keeps the line away. The settings are Claude Code's, so only a payload that is
+    # Claude's gets the line (F3-3): never Codex, never a host the payload cannot tell.
+    if (parts and not quiet and host == "claude"
+            and (default_on or (ledger and not startup and state["default"] != "off"))
             and "kill_switch" not in state["reasons"]):
         line = _settings_line(root, env, home, shorten)
         if line:
@@ -1840,6 +1843,29 @@ def hook_output(stdin_obj, env=None, home=None):
         if not text:
             return None
         return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}
+    except Exception:
+        return None
+
+
+def subagent_hook_output(stdin_obj, env=None, home=None):
+    """Return the SubagentStart hook JSON object (Claude Code and Codex), or None. Never raises, never writes, starts nothing.
+
+    A helper gets the context stack line the main thread got at SessionStart: `_stack_line` for this user (the
+    manifest's `cli_routing` on the cli surface, else the MCP line), with the same gates, a usable manifest plus
+    recorded wire consent. Those gates are what "on" means here: the line is the user-global stack's routing, which
+    SessionStart prints whatever the Optimax session state, so a helper gets it exactly when its parent did, and no
+    ledger is read. Codex fires SubagentStart too (codex-rs hooks: the same `hookSpecificOutput` shape, with
+    `hookEventName` "SubagentStart" and `additionalContext`), so a Codex helper gets the same line. Another event and a
+    payload that is not an object get nothing.
+    """
+    try:
+        env = os.environ if env is None else env
+        if not isinstance(stdin_obj, dict) or stdin_obj.get("hook_event_name", "SubagentStart") != "SubagentStart":
+            return None
+        line = _stack_line(env, home)
+        if not line:
+            return None
+        return {"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": line}}
     except Exception:
         return None
 
@@ -1931,9 +1957,9 @@ def _read_descriptor_payload(descriptor, limit, deadline):
             return value
 
 
-def _run_hook():
+def _run_hook(build=None):
     try:
-        output = hook_output(_read_stdin())
+        output = (build or hook_output)(_read_stdin())
         if output is not None:
             sys.stdout.write(json.dumps(output) + "\n")
             sys.stdout.flush()
@@ -1958,6 +1984,8 @@ def _parser():
     clear_parser.add_argument("--root", required=True)
     clear_parser.add_argument("--scope", choices=_SCOPES, required=True)
     commands.add_parser("hook", help="SessionStart hook: reads hook JSON on stdin, always exits 0, writes nothing")
+    commands.add_parser("subagent-hook", help="SubagentStart hook (Claude Code and Codex): prints the context stack line for a "
+                        "helper; reads hook JSON on stdin, always exits 0, writes nothing")
     return parser
 
 
@@ -1965,9 +1993,13 @@ def main(argv=None):
     arguments = sys.argv[1:] if argv is None else list(argv)
     if arguments[:1] == ["hook"] and not {"-h", "--help"} & set(arguments):
         return _run_hook()
+    if arguments[:1] == ["subagent-hook"] and not {"-h", "--help"} & set(arguments):
+        return _run_hook(subagent_hook_output)
     parsed = _parser().parse_args(arguments)
     if parsed.command == "hook":
         return _run_hook()
+    if parsed.command == "subagent-hook":
+        return _run_hook(subagent_hook_output)
     try:
         if not Path(parsed.root).is_dir():
             raise ValueError("root must be an existing project directory")

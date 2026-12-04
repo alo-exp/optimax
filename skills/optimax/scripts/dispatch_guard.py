@@ -13,7 +13,10 @@ brief with a valid marker there is judged as usual; in an `on` session one with 
 optimax-run line must be near the top" (outside an `on` session any doubt allows).
 More than one distinct marker line denies. The escape is `optimax-run: unscored (review)`;
 `unscored (research)` and `unscored (native)` are allowed only when `subagent_type` is a read-only type
-(Explore, Plan, claude-code-guide, web-fetch), so an edit-capable helper cannot be labeled as research.
+(Explore, Plan, claude-code-guide, web-fetch, and the Optimax reviewer, reviewer-haiku and advisor agents, bare or
+`optimax:`-prefixed), so an edit-capable helper cannot be labeled as research. Any unscored call on an Optimax role
+agent must carry `model` and `effort`, with the Haiku pairing (the advisor is exempt), or it would inherit the parent's
+settings (0.7.7 F1-4).
 `review` is allowed for any type on purpose: a reviewer must run the tests and is dispatched as a model-pinned
 custom agent type, which is never read-only (Codex has no agent type to check at all). `unscored (controller-error)`
 is no longer an escape (0.7.6): it is denied with one hint line that names the `off` and `doctor` commands (a helper
@@ -48,7 +51,7 @@ no `-haiku` variant, so a Haiku advisor row (never prepared: every Claude Adviso
 matching agent named (the launch row's `role` picks executor, reviewer or advisor; a Haiku launch gets the `-haiku`
 variant), but only when `<plugin root>/agents/<name>.md` exists (the root is four levels above this file), so a skill-only
 install keeps the 0.7.6 behaviour. Other types, an unreadable `subagent_type`, a launch row without a Claude family, an
-effort or a known role, and any internal error allow; the `unscored (...)` escapes are unchanged.
+effort or a known role, and any internal error allow. The deny names the agent to use on its first line.
 
 Ledgers: the guard looks at every ledger under `model-perf/` that holds the session (named users first, then
 the newest files, at most 256 files and 1.5 seconds; the stdin wait is a separate 2.0 seconds, both inside the 5 s hook timeout), and at the project root named by `CLAUDE_PROJECT_DIR`
@@ -196,7 +199,9 @@ _PROMPT_FIRST_LINE = "Optimax review guard: expected policy stop, not a crash. D
 _NEAR_MISS = re.compile(r"optimax[-_ ]?run", re.IGNORECASE)
 _FENCE_OPEN = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 _UNSCORED = re.compile(r"unscored[ \t]*\((review|research|native|controller-error)\)")
-_READ_ONLY_TYPES = frozenset(("explore", "plan", "claude-code-guide", "web-fetch"))
+_READ_ONLY_ROLE_AGENTS = ("optimax-reviewer", "optimax-reviewer-haiku", "optimax-advisor")  # no Edit or Write tool
+_READ_ONLY_TYPES = frozenset(("explore", "plan", "claude-code-guide", "web-fetch") + _READ_ONLY_ROLE_AGENTS
+                             + tuple("optimax:" + name for name in _READ_ONLY_ROLE_AGENTS))
 _CLAUDE_FAMILIES = ("haiku", "sonnet", "opus", "fable")
 _SHOWN_CHARS = 80
 _AGENT_PREFIX = "optimax:"
@@ -207,7 +212,8 @@ _ROLE_AGENTS = frozenset(("optimax-executor", "optimax-executor-haiku", "optimax
 # and the generic branch of `_agent_problem` instead of failing open in one and not the other.
 _LAUNCH_ROLE_AGENTS = {"executor": "optimax-executor", "reviewer": "optimax-reviewer", "advisor": "optimax-advisor"}
 _GENERIC_TYPES = frozenset(("general-purpose", "claude"))
-_READ_ONLY_TEXT = "Explore, Plan, claude-code-guide, web-fetch"
+_READ_ONLY_TEXT = ("Explore, Plan, claude-code-guide, web-fetch, optimax:optimax-reviewer, "
+                   "optimax:optimax-reviewer-haiku, optimax:optimax-advisor")
 _TASK_TOKEN = re.compile(r"ox_([0-9a-f]{12})(?:_[A-Za-z0-9_-]{1,64})?")
 _TASK_UNSCORED = re.compile(r"ox_unscored_(review|research)(?:_[a-z0-9_]{1,48})?")
 _CODEX_TOOLS = frozenset(("spawn_agent", "collaborationspawn_agent"))
@@ -1198,11 +1204,55 @@ def _unscored_problem(category, fields):
     """Raise _Allow for an escape this agent type may use, else the problem. controller-error is no escape (0.7.6)."""
     if category == "controller-error":
         return ("controller",)  # `off` and `doctor` are the way out of a broken controller
+    agent = _unscored_agent_problem(fields)
+    if agent:
+        return ("agent", agent)
     subagent = fields.get("subagent_type")
     read_only = isinstance(subagent, str) and subagent.strip().casefold() in _READ_ONLY_TYPES
     if category == "review" or read_only:
         raise _Allow
     return ("edit",)
+
+
+def _unscored_agent_problem(fields):
+    """The deny line when an unscored call on an Optimax role agent lacks `model` or `effort` or breaks the Haiku pairing
+    (F1-4: without them it inherits the parent's settings), else None. The advisor has no -haiku variant and is exempt
+    from the pairing. Any unexpected error allows."""
+    try:
+        named = _role_agent(fields)
+        if named is None:
+            return None
+        base = named[:-len("-haiku")] if named.endswith("-haiku") else named
+        model, level = fields.get("model"), fields.get("effort")
+        model = model.strip() if isinstance(model, str) else ""
+        level = level.strip() if isinstance(level, str) else ""
+        family = _claude_family(model) if model else None
+        paired = base != "optimax-advisor"
+        if paired and named.endswith("-haiku"):
+            wanted_model, hint = "haiku", ""
+        elif paired:
+            wanted_model, hint = "<sonnet|opus|fable>", " (a Haiku model uses %s%s-haiku)" % (_AGENT_PREFIX, base)
+        else:
+            wanted_model, hint = "<family>", ""
+        shown_level = _shown(level) if level else "<level>"
+        if not model or not level:
+            missing = " and ".join(name for name, value in (("model", model), ("effort", level)) if not value)
+            return "This unscored Agent call to %s%s omits %s, so it would inherit the parent's settings. Pass model: " \
+                   "%s and effort: %s%s." % (_AGENT_PREFIX, named, missing, _shown(model) if model else wanted_model,
+                                            shown_level, "" if model else hint)
+        if family is None:
+            return "This unscored Agent call to %s%s asks for model %s, which names no Claude family. Pass model: %s " \
+                   "and effort: %s%s." % (_AGENT_PREFIX, named, _shown(model), wanted_model, shown_level, hint)
+        haiku = family == "haiku"
+        if not paired or haiku == named.endswith("-haiku"):
+            return None
+        wanted = base + "-haiku" if haiku else base
+        why = ("%s%s compacts at 150k and Haiku costs 5x above 100k" % (_AGENT_PREFIX, named) if haiku else
+               "%s%s is the Haiku variant" % (_AGENT_PREFIX, named))
+        return "This unscored Agent call asks for model %s, but %s. Use subagent_type: %s%s with model: %s and " \
+               "effort: %s." % (_shown(model), why, _AGENT_PREFIX, wanted, family, shown_level)
+    except Exception:
+        return None
 
 
 def _marker_problem(value, launches, assessed, generation, session, host, fields):
@@ -1289,7 +1339,9 @@ def _plugin_has(name):
 def _agent_problem(run_id, launch, fields):
     """The deny line when a prepared Claude dispatch is not on the matching Optimax role agent with the launch row's
     model and effort, else None. Any doubt (a launch row without a readable family or effort or role, an unreadable
-    `subagent_type`, an unexpected error) allows: the `_asked_mismatch` check and the receipt check at assess follow."""
+    `subagent_type`, an unexpected error) allows: the `_asked_mismatch` check and the receipt check at assess follow.
+    Each line ends `or prepare a new run only if the role or tier is wrong`, so a fixable call is not re-prepared."""
+    again = "or prepare a new run only if the role or tier is wrong."
     try:
         model_id, effort, family = launch.get("model_id"), launch.get("effort"), launch.get("family")
         family = family if isinstance(family, str) and family else (
@@ -1311,18 +1363,18 @@ def _agent_problem(run_id, launch, fields):
                 return None
             if not _plugin_has(wanted):
                 return None  # a skill-only install: keep the 0.7.6 behaviour
-            return "%s, but this Agent call uses %s. Use subagent_type: %s%s with model: %s and effort: %s, or prepare a " \
-                   "new run." % (prepared, generic, _AGENT_PREFIX, wanted, family, effort)
+            return "%s, but this Agent call uses %s. Use subagent_type: %s%s with model: %s and effort: %s, %s" % (
+                prepared, generic, _AGENT_PREFIX, wanted, family, effort, again)
         base = named[:-len("-haiku")] if named.endswith("-haiku") else named
         if role_base is not None and base != role_base:
             return "%s for the %s role, but this Agent call uses %s. Use subagent_type: %s%s with model: %s and effort: " \
-                   "%s, or prepare a new run." % (prepared, role, _shown(fields["subagent_type"].strip()), _AGENT_PREFIX,
-                                                 wanted, family, effort)
+                   "%s, %s" % (prepared, role, _shown(fields["subagent_type"].strip()), _AGENT_PREFIX, wanted, family,
+                               effort, again)
         if base != "optimax-advisor" and haiku != named.endswith("-haiku"):
             wanted = base + "-haiku" if haiku else base
             why = ("%s%s compacts at 150k and Haiku costs 5x above 100k" % (_AGENT_PREFIX, named) if haiku else
                    "%s%s is the Haiku variant" % (_AGENT_PREFIX, named))
-            return "%s, but %s. Use subagent_type: %s%s, or prepare a new run." % (prepared, why, _AGENT_PREFIX, wanted)
+            return "%s, but %s. Use subagent_type: %s%s, %s" % (prepared, why, _AGENT_PREFIX, wanted, again)
         model, level = fields.get("model"), fields.get("effort")
         asks = []
         if not (isinstance(model, str) and model.strip()):
@@ -1342,8 +1394,8 @@ def _agent_problem(run_id, launch, fields):
         else:
             text = " and ".join(item[0] for item in asks)
         shown = _shown(str(fields.get("subagent_type")).strip())
-        return "%s, but this Agent call to %s %s. Pass model: %s and effort: %s, or prepare a new run." % (
-            prepared, shown, text, family, effort)
+        return "%s, but this Agent call to %s %s. Pass model: %s and effort: %s, %s" % (
+            prepared, shown, text, family, effort, again)
     except Exception:
         return None
 
@@ -1544,6 +1596,9 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
                   "`off` again. Tell the user the ledger needs repair."]
         return _finish(host, lines + _other_ledgers(on))
     problem_line = _problem_line(problem, host, ledger, base, nested)
+    if problem and problem[0] == "agent" and problem_line:
+        lines.append(problem_line)  # S4: the line that names the agent to use is read first
+        problem_line = None
     prepared = [run_id for run_id, data in _pending(primary) if data.get("platform") != "codex"]
     if problem and problem[0] == "near" and host == "claude" and not nested and prepared:
         # The run is already prepared: only the marker line is wrong, so do not repeat the whole prepare block.

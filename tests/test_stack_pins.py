@@ -42,7 +42,7 @@ class PinsTests(unittest.TestCase):
         self.assertEqual(sp.PINS["graphify"]["verify"], ["graphify", "--help"])
         self.assertEqual(sp.PINS["agentmemory"]["verify"], ["agentmemory", "--help"])
         self.assertEqual(sp.PINS["leanctx"]["verify"], ["lean-ctx", "--version"])
-        self.assertEqual(tuple(sp.PINS["graphify"]["binaries"]), ("graphify",))
+        self.assertEqual(tuple(sp.PINS["graphify"]["binaries"]), ("graphify", "graphify-mcp"))
         self.assertEqual(tuple(sp.PINS["agentmemory"]["binaries"]), ("agentmemory",))
         self.assertEqual(tuple(sp.PINS["leanctx"]["binaries"]), ("lean-ctx",))
 
@@ -60,7 +60,7 @@ class PinsTests(unittest.TestCase):
     def test_pins_hash_golden_digest(self):
         # Pinned literal: a change to the table or to the canonical JSON form must update this on purpose,
         # because recorded consent binds to it.
-        self.assertEqual(sp.pins_hash(), "4e3737af1845bf50c56f2e915161cbb5f1f6f2b873589532b455eedab3f4bf04")
+        self.assertEqual(sp.pins_hash(), "e2401e45585ba5b4832b8bc3a5bda9beb56fb7dc776ee8e3b7205a57a3a158e8")
 
     def test_pins_hash_changes_when_a_version_changes(self):
         before = sp.pins_hash()

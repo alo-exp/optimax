@@ -18,12 +18,16 @@ AGENTS_DIR = ROOT / "agents"
 # user's other MCP servers stay out by design. Reviews run with agentmemory off, so reviewers do not list it.
 STACK_MCP = {"mcp__graphify__*", "mcp__leanctx__*", "mcp__agentmemory__*"}
 READ_MCP = {"mcp__graphify__*", "mcp__leanctx__*"}
+# 0.7.7 F1-6: executors run document-generation skills, research and start nested helpers (Skill, WebFetch, WebSearch,
+# Agent); reviewers and the advisor research (WebFetch, WebSearch). The MCP exclusion above stays.
+EXECUTOR_EXTRA = {"Skill", "WebFetch", "WebSearch", "Agent"}
+RESEARCH = {"WebFetch", "WebSearch"}
 EXPECTED_TOOLS = {
-    "optimax-executor": {"Read", "Edit", "Write", "Grep", "Glob", "Bash"} | STACK_MCP,
-    "optimax-reviewer": {"Read", "Grep", "Glob", "Bash"} | READ_MCP,
-    "optimax-advisor": {"Read", "Grep", "Glob"} | READ_MCP,
-    "optimax-executor-haiku": {"Read", "Edit", "Write", "Grep", "Glob", "Bash"} | STACK_MCP,
-    "optimax-reviewer-haiku": {"Read", "Grep", "Glob", "Bash"} | READ_MCP,
+    "optimax-executor": {"Read", "Edit", "Write", "Grep", "Glob", "Bash"} | EXECUTOR_EXTRA | STACK_MCP,
+    "optimax-reviewer": {"Read", "Grep", "Glob", "Bash"} | RESEARCH | READ_MCP,
+    "optimax-advisor": {"Read", "Grep", "Glob"} | RESEARCH | READ_MCP,
+    "optimax-executor-haiku": {"Read", "Edit", "Write", "Grep", "Glob", "Bash"} | EXECUTOR_EXTRA | STACK_MCP,
+    "optimax-reviewer-haiku": {"Read", "Grep", "Glob", "Bash"} | RESEARCH | READ_MCP,
 }
 HAIKU_VARIANTS = {"optimax-executor-haiku": "optimax-executor", "optimax-reviewer-haiku": "optimax-reviewer"}
 MAX_TURNS = "200"

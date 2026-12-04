@@ -1508,8 +1508,10 @@ class StackReminderTests(Sandbox):
 
     def test_hook_json_matches_shipped_command_unchanged(self):
         config = json.loads((SCRIPTS.parents[2] / "hooks" / "hooks.json").read_text(encoding="utf-8"))
-        # The read-only PreToolUse dispatch guard and its Stop hook ship beside it (tests/test_dispatch_guard.py).
-        self.assertEqual(set(config["hooks"]), {"SessionStart", "PreToolUse", "UserPromptSubmit", "Stop"})
+        # The read-only PreToolUse dispatch guard and its Stop hook ship beside it (tests/test_dispatch_guard.py); the
+        # SubagentStart hook is this script's subagent-hook mode (SubagentStartHookTests).
+        self.assertEqual(set(config["hooks"]), {"SessionStart", "SubagentStart", "PreToolUse", "UserPromptSubmit",
+                                                "Stop"})
         self.assertEqual(len(config["hooks"]["SessionStart"][0]["hooks"]), 1)
 
 
@@ -2179,7 +2181,9 @@ class ReleaseFixTests(Sandbox):
     def test_env_and_cwd_naming_one_project_report_it_once(self):
         primary, worktree = make_worktree(self.base)
         activation.write_default(primary, "project", "alice", True, env={}, home=self.home, now=NOW)
-        text = self.text(self.payload(cwd=str(worktree)), env={"CLAUDE_PROJECT_DIR": str(worktree)})
+        transcript = str(self.home / ".claude" / "projects" / "p" / "sess-123.jsonl")  # the settings line is Claude's
+        text = self.text(self.payload(cwd=str(worktree), transcript_path=transcript),
+                         env={"CLAUDE_PROJECT_DIR": str(worktree)})
         # The status command, the on command and the settings-check command each name the root; all three name the
         # primary checkout, once each.
         self.assertEqual(re.findall(r"--root ([^\s`]+)", text), [shlex.quote(str(primary))] * 3)
@@ -2335,11 +2339,13 @@ class SettingsLineTests(Sandbox):
     def default_on(self):
         activation.write_default(self.root, "project", "alice", True, env={}, home=self.home, now=NOW)
 
-    def payload(self, source="startup"):
-        return {"hook_event_name": "SessionStart", "source": source, "session_id": "sess-123", "cwd": str(self.root)}
+    def payload(self, source="startup", host=".claude"):
+        # Claude always sends a transcript path; the settings line is for the Claude host only (F3-3).
+        return {"hook_event_name": "SessionStart", "source": source, "session_id": "sess-123", "cwd": str(self.root),
+                "transcript_path": str(self.home / host / "projects" / "p" / "sess-123.jsonl")}
 
-    def text(self, source="startup"):
-        out = activation.hook_output(self.payload(source), env=self.env, home=self.home)
+    def text(self, source="startup", host=".claude"):
+        out = activation.hook_output(self.payload(source, host), env=self.env, home=self.home)
         return None if out is None else out["hookSpecificOutput"]["additionalContext"]
 
     def settings_line(self, text):
@@ -2426,11 +2432,140 @@ class SettingsLineTests(Sandbox):
         self.assertIsNone(self.settings_line(text))
         self.assertEqual(text, baseline.replace("\n" + self.settings_line(baseline), ""))
 
+    def test_a_codex_payload_gets_no_settings_line(self):
+        # F3-3 / F1-1: the reviewer's case, a `.codex` transcript, OPTIMAX_DEFAULT=on and an empty home.
+        self.env["OPTIMAX_DEFAULT"] = "on"
+        self.assertIsNotNone(self.settings_line(self.text("startup")))  # the Claude twin of the payload has the line
+        for source in ("startup", "resume", "compact"):
+            with self.subTest(source=source):
+                text = self.text(source, host=".codex")
+                self.assertIsNotNone(text)  # Codex still gets its activation text
+                self.assertIsNone(self.settings_line(text))
+
+    def test_a_payload_whose_host_cannot_be_told_gets_no_settings_line(self):
+        self.default_on()
+        payload = self.payload()
+        del payload["transcript_path"]
+        out = activation.hook_output(payload, env=self.env, home=self.home)
+        self.assertIsNone(self.settings_line(out["hookSpecificOutput"]["additionalContext"]))
+
     def test_the_hook_still_writes_nothing(self):
         self.default_on()
         self.put(self.home / ".claude/settings.json", {"subagentPromptCacheTtl": "1h"})
         before = snapshot(self.base)
         self.assertIsNotNone(self.settings_line(self.text()))
+        self.assertEqual(snapshot(self.base), before)
+
+
+# 0.7.7 F1-3: a SubagentStart hook (Claude Code and Codex) gives every helper the context stack line the main thread got at
+# SessionStart (the manifest's `cli_routing` on the cli surface, else the MCP line). Same gates as that line.
+HOOKS_JSON = Path(__file__).resolve().parents[1] / "hooks" / "hooks.json"
+SUBAGENT_COMMAND = 'python3 -I -B "${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/activation.py" subagent-hook'
+
+
+class SubagentStartHookTests(Sandbox):
+    CLI_LINE = StackReminderTests.CLI_LINE
+    entry = staticmethod(StackReminderTests.entry)
+    new_manifest = StackReminderTests.new_manifest
+    manifest_file = StackReminderTests.manifest_file
+    put_manifest = StackReminderTests.put_manifest
+    put_cli_manifest = StackReminderTests.put_cli_manifest
+    consent_file = StackReminderTests.consent_file
+    put_consent = StackReminderTests.put_consent
+
+    def payload(self, **extra):
+        data = {"hook_event_name": "SubagentStart", "session_id": "s1", "cwd": str(self.root),
+                "transcript_path": str(self.home / ".claude" / "projects" / "p" / "s1.jsonl"),
+                "agent_id": "agent-abc123", "agent_type": "optimax:optimax-executor"}
+        data.update(extra)
+        return data
+
+    def output(self, payload=None, env=None):
+        return activation.subagent_hook_output(self.payload() if payload is None else payload,
+                                               env={} if env is None else env, home=self.home)
+
+    def test_hooks_json_has_a_subagent_start_entry(self):
+        config = json.loads(HOOKS_JSON.read_text(encoding="utf-8"))
+        groups = config["hooks"]["SubagentStart"]
+        self.assertEqual(len(groups), 1)
+        self.assertNotIn("matcher", groups[0])  # every helper type gets the line
+        self.assertEqual(groups[0]["hooks"], [{"type": "command", "command": SUBAGENT_COMMAND, "timeout": 5,
+                                               "statusMessage": "Optimax: loading helper context"}])
+
+    def test_a_cli_manifest_gives_the_routing_line(self):
+        self.put_cli_manifest(self.CLI_LINE)
+        self.put_consent()
+        self.assertEqual(self.output(), {"hookSpecificOutput": {"hookEventName": "SubagentStart",
+                                                                "additionalContext": self.CLI_LINE}})
+
+    def test_the_mcp_surface_gives_the_same_line_as_session_start(self):
+        self.put_manifest()
+        self.put_consent()
+        line = activation._stack_line({}, self.home)
+        self.assertIn("context stack", line)
+        self.assertEqual(self.output()["hookSpecificOutput"]["additionalContext"], line)
+
+    def test_no_output_without_a_valid_manifest_or_consent(self):
+        self.assertIsNone(self.output())
+        self.put_consent()
+        self.assertIsNone(self.output())  # consent, no manifest
+        self.put_cli_manifest(None)  # cli surface with no routing line
+        self.assertIsNone(self.output())
+        self.put(self.manifest_file(), "{not json")
+        self.assertIsNone(self.output())
+        self.consent_file().unlink()
+        self.put_cli_manifest(self.CLI_LINE)
+        self.assertIsNone(self.output())  # manifest, no consent
+
+    def test_a_codex_helper_gets_the_same_line(self):
+        # Codex (codex-rs hooks SubagentStartCommandInput) sends turn_id, model, permission_mode and a nullable
+        # transcript_path; its SubagentStart output takes the same hookSpecificOutput shape.
+        self.put_cli_manifest(self.CLI_LINE)
+        self.put_consent()
+        expected = {"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": self.CLI_LINE}}
+        for transcript in (str(self.home / ".codex" / "sessions" / "s1.jsonl"), None):
+            with self.subTest(transcript=transcript):
+                codex = self.payload(transcript_path=transcript, turn_id="t1", model="gpt-5", agent_type="worker",
+                                     permission_mode="default")
+                self.assertEqual(self.output(codex), expected)
+        self.consent_file().unlink()
+        self.assertIsNone(self.output(self.payload(transcript_path=None, turn_id="t1")))
+
+    def test_other_events_get_nothing(self):
+        self.put_cli_manifest(self.CLI_LINE)
+        self.put_consent()
+        self.assertIsNone(self.output(self.payload(hook_event_name="SessionStart")))
+        self.assertIsNone(self.output("not a dict"))
+
+    def test_no_context_stack_script_is_imported(self):
+        source = SCRIPT.read_text(encoding="utf-8")
+        self.assertNotRegex(source, r"(?m)^\s*(import|from)\s+(stack\w*|context_stack)\b")
+        self.assertNotIn("importlib", source)
+
+    def test_the_hook_spawns_writes_nothing_and_is_fast(self):
+        self.put_cli_manifest(self.CLI_LINE)
+        self.put_consent()
+        before = snapshot(self.base)
+        environment = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.home)}
+        if "SYSTEMROOT" in os.environ:
+            environment["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+        started = time.monotonic()
+        result = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), "subagent-hook"],
+                                input=json.dumps(self.payload()).encode(), capture_output=True, env=environment,
+                                timeout=20)
+        elapsed = time.monotonic() - started
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"hookSpecificOutput": {"hookEventName": "SubagentStart",
+                                                                            "additionalContext": self.CLI_LINE}})
+        self.assertEqual(result.stderr, b"")
+        self.assertLess(elapsed, 2)
+        self.assertEqual(snapshot(self.base), before)
+        self.consent_file().unlink()
+        before = snapshot(self.base)
+        result = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), "subagent-hook"],
+                                input=json.dumps(self.payload()).encode(), capture_output=True, env=environment,
+                                timeout=20)
+        self.assertEqual((result.returncode, result.stdout), (0, b""))
         self.assertEqual(snapshot(self.base), before)
 
 

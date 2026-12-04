@@ -2385,10 +2385,13 @@ class CodexTrustIsScopedToThisInstall(ControllerCase):
         result = self.trust(script)
         self.assertEqual(result["guard_trust"], "unverified")
         self.assertEqual(result["hooks_trust"], {"session_start": "untrusted", "pre_tool_use": "unverified",
-                                                 "stop": "untrusted", "user_prompt_submit": "untrusted"})
-        self.assertIn("session_start, stop and user_prompt_submit hooks", result["guard_trust_instruction"])
+                                                 "stop": "untrusted", "user_prompt_submit": "untrusted",
+                                                 "subagent_start": "untrusted"})
+        self.assertIn("session_start, stop, user_prompt_submit and subagent_start hooks",
+                      result["guard_trust_instruction"])
         full = "".join('[hooks.state."optimax@alo-labs-codex:hooks/hooks.json:%s:0:0"]\ntrusted_hash = "sha256:1"\n'
-                       % event for event in ("session_start", "pre_tool_use", "stop", "user_prompt_submit"))
+                       % event for event in ("session_start", "pre_tool_use", "stop", "user_prompt_submit",
+                                             "subagent_start"))
         self.config.write_text(full, encoding="utf-8")
         result = self.trust(script)
         self.assertEqual(set(result["hooks_trust"].values()), {"unverified"})
@@ -2396,20 +2399,38 @@ class CodexTrustIsScopedToThisInstall(ControllerCase):
         self.config.write_text(full.replace("alo-labs-codex", "optimax-local"), encoding="utf-8")
         self.assertEqual(self.trust(script)["hooks_trust"]["stop"], "untrusted")
 
+    def test_the_fifth_hook_subagent_start_is_checked_and_named_when_missing(self):
+        # 0.7.7 F1-3: the SubagentStart hook gives a Codex helper the stack line too, so it is a fifth trust key.
+        script = self.cache_script("alo-labs-codex")
+        key = '[hooks.state."optimax@alo-labs-codex:hooks/hooks.json:%s:0:0"]\ntrusted_hash = "sha256:1"\n'
+        four = ("session_start", "pre_tool_use", "stop", "user_prompt_submit")
+        self.config.write_text("".join(key % event for event in four), encoding="utf-8")
+        result = self.trust(script)
+        self.assertEqual(result["hooks_trust"]["subagent_start"], "untrusted")
+        self.assertIn("no entry for the subagent_start hook", result["guard_trust_instruction"])
+        self.config.write_text("".join(key % event for event in four + ("subagent_start",)), encoding="utf-8")
+        result = self.trust(script)
+        self.assertEqual(set(result["hooks_trust"]), set(four) | {"subagent_start"})
+        self.assertEqual(set(result["hooks_trust"].values()), {"unverified"})
+        self.assertNotIn("no entry for", result["guard_trust_instruction"])
+
     def test_the_fourth_hook_user_prompt_submit_is_checked_and_named_when_missing(self):
         script = self.cache_script("alo-labs-codex")
         key = '[hooks.state."optimax@alo-labs-codex:hooks/hooks.json:%s:0:0"]\ntrusted_hash = "sha256:1"\n'
-        self.config.write_text("".join(key % event for event in ("session_start", "pre_tool_use", "stop")),
-                               encoding="utf-8")  # only the old three hooks are trusted
+        self.config.write_text("".join(key % event for event in ("session_start", "pre_tool_use", "stop",
+                                                                 "subagent_start")),
+                               encoding="utf-8")  # every hook but user_prompt_submit is trusted
         result = self.trust(script)
         self.assertEqual(result["hooks_trust"]["user_prompt_submit"], "untrusted")
         self.assertEqual(result["hooks_trust"]["stop"], "unverified")
         self.assertIn("no entry for the user_prompt_submit hook", result["guard_trust_instruction"])
         self.config.write_text("".join(key % event for event in
-                                       ("session_start", "pre_tool_use", "stop", "user_prompt_submit")),
+                                       ("session_start", "pre_tool_use", "stop", "user_prompt_submit",
+                                        "subagent_start")),
                                encoding="utf-8")
         result = self.trust(script)
-        self.assertEqual(set(result["hooks_trust"]), {"session_start", "pre_tool_use", "stop", "user_prompt_submit"})
+        self.assertEqual(set(result["hooks_trust"]), {"session_start", "pre_tool_use", "stop", "user_prompt_submit",
+                                                      "subagent_start"})
         self.assertEqual(set(result["hooks_trust"].values()), {"unverified"})
         self.assertNotIn("no entry for", result["guard_trust_instruction"])
 

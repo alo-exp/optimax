@@ -196,6 +196,48 @@ class ResolveToolTests(Base):
         link.symlink_to(home)
         self.assertEqual(cs.resolve_tool("graphify", env, project_root=link), self.real(local))
 
+    def test_f2_3_a_symlink_planted_in_the_project_root_pointing_outside_is_refused(self):
+        outside = self.exe(self.system)
+        (self.repo / "bin").mkdir(parents=True)
+        os.symlink(str(outside), str(self.repo / "bin" / "graphify"))
+        env = {"PATH": str(self.repo / "bin")}
+        self.assertIsNone(cs.resolve_tool("graphify", env, project_root=self.repo))
+
+    def test_f2_3_a_symlink_planted_in_the_working_directory_pointing_outside_is_refused(self):
+        outside = self.exe(self.system)
+        (self.work / "bin").mkdir()
+        os.symlink(str(outside), str(self.work / "bin" / "graphify"))
+        self.assertIsNone(cs.resolve_tool("graphify", {"PATH": str(self.work / "bin")}))
+
+    def test_f2_3_an_unnormalised_path_entry_into_the_project_is_refused(self):
+        outside = self.exe(self.system)
+        (self.repo / "bin").mkdir(parents=True)
+        os.symlink(str(outside), str(self.repo / "bin" / "graphify"))
+        env = {"PATH": str(self.root / "elsewhere" / ".." / "repo" / "bin")}
+        self.assertIsNone(cs.resolve_tool("graphify", env, project_root=self.repo))
+
+    def test_f2_3_a_symlink_in_a_trusted_or_user_bin_dir_still_resolves(self):
+        home = self.root / "home"
+        outside = self.exe(self.system)
+        local = home / ".local" / "bin"
+        local.mkdir(parents=True)
+        os.symlink(str(outside), str(local / "graphify"))
+        os.chdir(str(home))
+        env = {"PATH": str(local), "HOME": str(home)}
+        self.assertEqual(cs.resolve_tool("graphify", env, project_root=home), self.real(outside))
+        known = self.repo / "known"
+        known.mkdir(parents=True)
+        os.symlink(str(outside), str(known / "graphify"))
+        self.assertEqual(cs.resolve_tool("graphify", {"PATH": ""}, project_root=self.repo,
+                                         extra_dirs=[str(known)]), self.real(outside))
+
+    def test_s4_a_project_root_above_home_is_not_a_project_root(self):
+        home = self.root / "users" / "me"
+        local = self.exe(home / ".local" / "bin")
+        env = {"HOME": str(home), "PATH": str(local.parent)}
+        for root in (self.root / "users", self.root, Path(os.sep)):
+            self.assertEqual(cs.resolve_tool("graphify", env, project_root=root), self.real(local), root)
+
     def test_relative_extra_dir_is_ignored(self):
         self.exe(self.work / "rel" / "bin")
         self.assertIsNone(cs.resolve_tool("graphify", {"PATH": ""}, extra_dirs=["rel/bin"]))

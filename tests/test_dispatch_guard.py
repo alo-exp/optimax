@@ -569,6 +569,14 @@ class ClaudeModelAndEffortTests(GuardCase):
         self.assertNotIn("asks for", reason)
 
 
+def data_run(case, data):
+    """The prepared run a RoleAgentDispatchTests payload names."""
+    for run in (case.haiku, case.sonnet, case.opus, case.advisor):
+        if run["run_id"] in data["tool_input"]["prompt"]:
+            return run
+    raise AssertionError("no run in the payload")
+
+
 class RoleAgentDispatchTests(GuardCase):
     """0.7.7 W1: a prepared Claude helper runs on an Optimax role agent, with the launch row's model and effort."""
 
@@ -624,10 +632,10 @@ class RoleAgentDispatchTests(GuardCase):
                 data["tool_input"].pop(field, None)
                 reason = self.denial(data)
                 self.assertIn("%s, but this Agent call to %s %s. Pass model: sonnet and effort: high, or prepare a new "
-                              "run." % (self.prepared(self.sonnet), agent, omits), reason.splitlines())
+                              "run only if the role or tier is wrong." % (self.prepared(self.sonnet), agent, omits), reason.splitlines())
         reason = self.denial(self.call(self.sonnet))
         self.assertIn("%s, but this Agent call to %s omits model and effort. Pass model: sonnet and effort: high, or "
-                      "prepare a new run." % (self.prepared(self.sonnet), agent), reason.splitlines())
+                      "prepare a new run only if the role or tier is wrong." % (self.prepared(self.sonnet), agent), reason.splitlines())
         for blank in ("", "  ", None, 5, ["sonnet"]):  # an unusable value is as good as none
             with self.subTest(model=blank):
                 data = self.ready(self.sonnet, agent)
@@ -645,15 +653,15 @@ class RoleAgentDispatchTests(GuardCase):
             with self.subTest(model=asked):
                 reason = self.denial(self.ready(self.sonnet, agent, model=asked))
                 self.assertIn("%s, but this Agent call to %s asks for model %s. Pass model: sonnet and effort: high, "
-                              "or prepare a new run." % (self.prepared(self.sonnet), agent, asked), reason.splitlines())
+                              "or prepare a new run only if the role or tier is wrong." % (self.prepared(self.sonnet), agent, asked), reason.splitlines())
         for asked in ("low", "medium", "xhigh", "max"):
             with self.subTest(effort=asked):
                 reason = self.denial(self.ready(self.sonnet, agent, effort=asked))
                 self.assertIn("%s, but this Agent call to %s asks for effort %s. Pass model: sonnet and effort: high, "
-                              "or prepare a new run." % (self.prepared(self.sonnet), agent, asked), reason.splitlines())
+                              "or prepare a new run only if the role or tier is wrong." % (self.prepared(self.sonnet), agent, asked), reason.splitlines())
         reason = self.denial(self.ready(self.opus, "optimax-executor", model="sonnet", effort="high"))
         self.assertIn("%s, but this Agent call to optimax-executor asks for model sonnet and effort high. Pass model: "
-                      "opus and effort: medium, or prepare a new run." % self.prepared(self.opus),
+                      "opus and effort: medium, or prepare a new run only if the role or tier is wrong." % self.prepared(self.opus),
                       reason.splitlines())
 
     def test_the_settings_rules_cover_every_claude_dispatch_tool_and_nested_helpers(self):
@@ -674,7 +682,7 @@ class RoleAgentDispatchTests(GuardCase):
                 with self.subTest(family=run["family"], role=run["role"], generic=generic):
                     reason = self.denial(self.ready(run, generic))
                     self.assertIn("%s, but this Agent call uses %s. Use subagent_type: %s with model: %s and effort: "
-                                  "%s, or prepare a new run." % (self.prepared(run), used, agent, run["family"],
+                                  "%s, or prepare a new run only if the role or tier is wrong." % (self.prepared(run), used, agent, run["family"],
                                                                  run["effort"]), reason.splitlines())
 
     def test_a_generic_type_is_denied_even_when_the_call_has_no_settings(self):
@@ -702,7 +710,7 @@ class RoleAgentDispatchTests(GuardCase):
     def test_a_haiku_launch_on_a_standard_role_agent_is_denied(self):
         reason = self.denial(self.ready(self.haiku, "optimax:optimax-executor"))
         self.assertIn("%s, but optimax:optimax-executor compacts at 150k and Haiku costs 5x above 100k. Use "
-                      "subagent_type: optimax:optimax-executor-haiku, or prepare a new run." % self.prepared(self.haiku),
+                      "subagent_type: optimax:optimax-executor-haiku, or prepare a new run only if the role or tier is wrong." % self.prepared(self.haiku),
                       reason.splitlines())
         reason = self.denial(self.call(self.haiku, "optimax:optimax-executor"))  # the agent is wrong before the settings
         self.assertNotIn("omits", reason)
@@ -719,7 +727,7 @@ class RoleAgentDispatchTests(GuardCase):
             with self.subTest(role=run["role"], family=run["family"], agent=agent):
                 reason = self.denial(self.ready(run, agent))
                 self.assertIn("%s for the %s role, but this Agent call uses %s. Use subagent_type: %s with model: %s "
-                              "and effort: %s, or prepare a new run." % (self.prepared(run), run["role"], agent.strip(),
+                              "and effort: %s, or prepare a new run only if the role or tier is wrong." % (self.prepared(run), run["role"], agent.strip(),
                                                                          wanted, run["family"], run["effort"]),
                               reason.splitlines())
 
@@ -748,7 +756,7 @@ class RoleAgentDispatchTests(GuardCase):
             with self.subTest(family=run["family"]):
                 reason = self.denial(self.ready(run, "optimax:optimax-executor-haiku"))
                 self.assertIn("%s, but optimax:optimax-executor-haiku is the Haiku variant. Use subagent_type: %s, or "
-                              "prepare a new run." % (self.prepared(run), agent), reason.splitlines())
+                              "prepare a new run only if the role or tier is wrong." % (self.prepared(run), agent), reason.splitlines())
 
     def test_an_advisor_launch_on_a_haiku_variant_is_denied(self):
         reason = self.denial(self.ready(self.advisor, "optimax-executor-haiku"))
@@ -756,22 +764,41 @@ class RoleAgentDispatchTests(GuardCase):
 
     def test_unscored_escapes_are_unchanged(self):
         brief = "x\noptimax-run: unscored (%s)"
-        for agent in ("optimax:optimax-reviewer", "optimax-reviewer-haiku", "optimax:optimax-executor",
-                      "general-purpose", None):
+        for agent in ("general-purpose", None):
             with self.subTest(agent=agent, category="review"):
                 self.assertAllowed(self.claude_payload(brief % "review", agent))
+        for agent, model in (("optimax:optimax-reviewer", "sonnet"), ("optimax-reviewer-haiku", "haiku"),
+                             ("optimax:optimax-executor", "opus")):  # a role agent carries model and effort (F1-4)
+            with self.subTest(agent=agent, category="review"):
+                data = self.claude_payload(brief % "review", agent)
+                data["tool_input"].update(model=model, effort="high")
+                self.assertAllowed(data)
         for agent in READ_ONLY_TYPES:
             self.assertAllowed(self.claude_payload(brief % "research", agent))
         for category in ("research", "native"):
             for agent in ("general-purpose", "optimax:optimax-executor", None):
                 with self.subTest(agent=agent, category=category):
-                    self.assertIn("This agent type can edit files", self.denial(self.claude_payload(brief % category, agent)))
+                    data = self.claude_payload(brief % category, agent)
+                    data["tool_input"].update(model="sonnet", effort="high")
+                    self.assertIn("This agent type can edit files", self.denial(data))
 
     def test_other_marker_problems_keep_their_own_message(self):
         self.assess(self.sonnet, self.engine_)
         reason = self.denial(self.call(self.sonnet, "general-purpose"))
         self.assertIn("is already assessed; prepare a new run.", reason)
         self.assertNotIn("Use subagent_type", reason)
+
+    def test_the_role_agent_line_comes_first(self):
+        # S4 (0.7.7 final review): the line that names the agent to use is read before the prepare block.
+        for data in (self.ready(self.sonnet, "general-purpose"), self.call(self.sonnet),
+                     self.ready(self.haiku, "optimax:optimax-executor")):
+            lines = self.denial(data).splitlines()
+            with self.subTest(line=lines[1]):
+                self.assertTrue(lines[1].startswith(self.prepared(data_run(self, data))), lines)
+                self.assertTrue(lines[1].endswith(", or prepare a new run only if the role or tier is wrong."), lines)
+        nested = self.call(self.sonnet, agent_id="helper-1")
+        lines = self.denial(nested).splitlines()
+        self.assertTrue(lines[1].startswith(self.prepared(self.sonnet)), lines)
 
     def test_codex_dispatches_are_unaffected(self):
         codex = self.enable_codex(session="sess-codex")
@@ -797,6 +824,100 @@ class RoleAgentDispatchTests(GuardCase):
         self.write_ledger("alice", [self.session_entry(), ("launch", row, "r" * 32)])
         result = self.run_guard(self.call(dict(row, run_id="r" * 32), "optimax:optimax-executor"))
         self.assertEqual((result.returncode, result.stderr), (0, ""))
+
+
+class UnscoredRoleAgentTests(GuardCase):
+    """F3-4 and F1-4 (0.7.7 final review): an unscored call on an Optimax role agent. The read-only role agents
+    (reviewer, reviewer-haiku, advisor) accept `research` and `native`; every unscored call on a role agent carries
+    `model` and `effort`, and the Haiku pairing applies (the advisor is exempt)."""
+
+    role_agents = True
+    brief = "Review the diff\noptimax-run: unscored (%s)"
+
+    def setUp(self):
+        super().setUp()
+        self.enable()
+
+    def call(self, category, agent, **fields):
+        data = self.claude_payload(self.brief % category, agent)
+        data["tool_input"].pop("model", None)
+        data["tool_input"].update({key: value for key, value in fields.items() if value is not None})
+        return data
+
+    def test_research_and_native_are_allowed_on_the_read_only_role_agents(self):
+        for agent, model in (("reviewer", "sonnet"), ("reviewer-haiku", "haiku"), ("advisor", "opus"),
+                             ("advisor", "haiku")):
+            for spelling in ("optimax:optimax-" + agent, "optimax-" + agent, "OPTIMAX:OPTIMAX-" + agent.upper(),
+                             " optimax-%s " % agent):
+                for category in ("research", "native", "review"):
+                    with self.subTest(agent=spelling, model=model, category=category):
+                        self.assertAllowed(self.call(category, spelling, model=model, effort="high"))
+
+    def test_research_on_an_executor_role_agent_still_needs_a_prepared_run(self):
+        for agent, model in (("optimax:optimax-executor", "sonnet"), ("optimax-executor-haiku", "haiku")):
+            for category in ("research", "native"):
+                with self.subTest(agent=agent, category=category):
+                    self.assertIn("This agent type can edit files",
+                                  self.denial(self.call(category, agent, model=model, effort="high")))
+
+    def test_a_role_agent_without_model_or_effort_is_denied(self):
+        reason = self.denial(self.call("review", "optimax:optimax-reviewer-haiku"))
+        line = ("This unscored Agent call to optimax:optimax-reviewer-haiku omits model and effort, so it would inherit "
+                "the parent's settings. Pass model: haiku and effort: <level>.")
+        self.assertIn(line, reason.splitlines())
+        self.assertEqual(reason.splitlines()[1], line)  # the fix is read first (S4)
+        reason = self.denial(self.call("research", "optimax-reviewer-haiku", effort="low"))
+        self.assertIn("This unscored Agent call to optimax:optimax-reviewer-haiku omits model, so it would inherit the "
+                      "parent's settings. Pass model: haiku and effort: low.", reason.splitlines())
+        reason = self.denial(self.call("review", "optimax:optimax-reviewer", model="sonnet"))
+        self.assertIn("This unscored Agent call to optimax:optimax-reviewer omits effort, so it would inherit the "
+                      "parent's settings. Pass model: sonnet and effort: <level>.", reason.splitlines())
+        reason = self.denial(self.call("review", "optimax:optimax-reviewer"))
+        self.assertIn("This unscored Agent call to optimax:optimax-reviewer omits model and effort, so it would inherit "
+                      "the parent's settings. Pass model: <sonnet|opus|fable> and effort: <level> (a Haiku model uses "
+                      "optimax:optimax-reviewer-haiku).", reason.splitlines())
+        reason = self.denial(self.call("research", "optimax:optimax-advisor"))
+        self.assertIn("This unscored Agent call to optimax:optimax-advisor omits model and effort, so it would inherit "
+                      "the parent's settings. Pass model: <family> and effort: <level>.", reason.splitlines())
+        reason = self.denial(self.call("review", "optimax-executor", model="opus"))
+        self.assertIn("omits effort", reason)
+        for blank in ("", "  ", 5, ["haiku"]):
+            with self.subTest(model=blank):
+                data = self.call("review", "optimax:optimax-reviewer-haiku", effort="high")
+                data["tool_input"]["model"] = blank
+                self.assertIn("omits model", self.denial(data))
+
+    def test_the_haiku_pairing_applies(self):
+        reason = self.denial(self.call("review", "optimax:optimax-reviewer-haiku", model="sonnet", effort="high"))
+        line = ("This unscored Agent call asks for model sonnet, but optimax:optimax-reviewer-haiku is the Haiku "
+                "variant. Use subagent_type: optimax:optimax-reviewer with model: sonnet and effort: high.")
+        self.assertIn(line, reason.splitlines())
+        self.assertEqual(reason.splitlines()[1], line)
+        reason = self.denial(self.call("research", "optimax-reviewer", model="claude-haiku-4-5", effort="low"))
+        self.assertIn("This unscored Agent call asks for model claude-haiku-4-5, but optimax:optimax-reviewer compacts "
+                      "at 150k and Haiku costs 5x above 100k. Use subagent_type: optimax:optimax-reviewer-haiku with "
+                      "model: haiku and effort: low.", reason.splitlines())
+        reason = self.denial(self.call("review", "optimax:optimax-executor", model="haiku", effort="high"))
+        self.assertIn("Use subagent_type: optimax:optimax-executor-haiku with model: haiku and effort: high.", reason)
+        self.assertAllowed(self.call("review", "optimax:optimax-reviewer-haiku", model="haiku", effort="high"))
+        self.assertAllowed(self.call("review", "optimax:optimax-advisor", model="haiku", effort="high"))
+
+    def test_a_model_of_no_claude_family_is_denied(self):
+        for asked in ("inherit", "default"):
+            with self.subTest(model=asked):
+                reason = self.denial(self.call("review", "optimax:optimax-reviewer", model=asked, effort="high"))
+                self.assertIn("This unscored Agent call to optimax:optimax-reviewer asks for model %s, which names no "
+                              "Claude family. Pass model: <sonnet|opus|fable> and effort: high (a Haiku model uses "
+                              "optimax:optimax-reviewer-haiku)." % asked, reason.splitlines())
+
+    def test_other_agent_types_are_unchanged(self):
+        self.assertAllowed(self.call("review", "general-purpose"))
+        self.assertAllowed(self.call("review", None))
+        self.assertAllowed(self.call("review", "some-plugin:reviewer"))
+        self.assertAllowed(self.call("research", "Explore"))
+        for odd in (5, ["optimax-reviewer"]):  # unreadable: any doubt allows the review escape
+            with self.subTest(subagent_type=odd):
+                self.assertAllowed(self.call("review", odd))
 
 
 class SkillOnlyInstallTests(GuardCase):
@@ -969,7 +1090,8 @@ class ClaudeUnscoredTests(GuardCase):
                 with self.subTest(category=category, subagent_type=subagent_type):
                     reason = self.denial(self.claude_payload("x\noptimax-run: unscored (%s)" % category, subagent_type))
                     self.assertIn("This agent type can edit files: prepare it, or use a read-only agent type "
-                                  "(Explore, Plan, claude-code-guide, web-fetch).", reason)
+                                  "(Explore, Plan, claude-code-guide, web-fetch, optimax:optimax-reviewer, "
+                                  "optimax:optimax-reviewer-haiku, optimax:optimax-advisor).", reason)
 
     def test_research_and_native_allowed_for_read_only_types(self):
         for category in ("research", "native"):

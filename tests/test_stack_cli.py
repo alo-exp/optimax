@@ -4400,9 +4400,9 @@ class DiffRedactionUnitTests(unittest.TestCase):
 
 # ===================================================================== CLI surface (0.7.7)
 class CliSurfaceTests(StackCase):
-    def wire_cli(self, *extra, platform="both"):
+    def wire_cli(self, *extra, platform="both", env=None):
         return self.js("wire", "--tools", "all", "--yes", "--platform", platform, "--surface", "cli",
-                       "--opt-in", self.OPT_INS, *extra)
+                       "--opt-in", self.OPT_INS, *extra, env=env)
 
     def lean_cli_binaries(self):
         """The plain CLIs the cli surface routes to (the fake graphify-mcp is the MCP launcher, not the CLI)."""
@@ -4554,6 +4554,25 @@ class CliSurfaceTests(StackCase):
         self.assertTrue(any("leanctx" in n and "--remove-mcp" in n for n in result["notes"]), result["notes"])
 
     @needs_toml
+    def test_f2_2_remove_mcp_keeps_the_entry_of_a_tool_the_routing_line_dropped(self):
+        self.full_stack()
+        self.lean_cli_binaries()
+        self.assertEqual(self.wire_all(opt_ins=False)[0], 0)
+        deep = self.base.joinpath("Library", "Application Support", "Some Vendor Toolchain Manager",
+                                  "installations", "x86_64-unknown-linux-gnu-toolchain-2026.11.30", "packages",
+                                  "context-stack-command-line-interfaces", "bin")
+        for name in ("graphify", "lean-ctx"):
+            write_exe(deep / name, STASH_SOURCES[name])
+        self.assertGreater(len(str(deep)), 170)
+        code, result = self.wire_cli("--remove-mcp", env={"PATH": "%s%s%s" % (deep, os.pathsep, self.bin)})
+        self.assertEqual(code, 0, result)
+        routing = self.jread(self.manifest)["cli_routing"]
+        self.assertIn("graphify:", routing)
+        self.assertNotIn("leanctx:", routing)  # the 400-character cap dropped it
+        self.assertEqual(self.mcp_names(), {"claude": {"leanctx"}, "codex": {"leanctx"}})
+        self.assertTrue(any("leanctx" in n and "routing line" in n for n in result["notes"]), result["notes"])
+
+    @needs_toml
     def test_without_remove_mcp_existing_entries_stay_and_are_reported(self):
         self.full_stack()
         self.lean_cli_binaries()
@@ -4637,12 +4656,103 @@ class CliSurfaceTests(StackCase):
         self.assertIn("--remove-mcp", self.check(result, "claude-mcp")["message"])
         self.assertEqual(self.check(result, "codex-mcp")["status"], "warn")
 
+    def stale_routing(self):
+        """Record a routing line that names the stack.py of an older plugin version, as after a plugin update."""
+        manifest = self.jread(self.manifest)
+        here = str(Path(stack.__file__).resolve())
+        self.assertIn(here, manifest["cli_routing"])
+        manifest["cli_routing"] = manifest["cli_routing"].replace(here, "/old/plugins/optimax/0.7.6/stack.py")
+        self.put(self.manifest, manifest)
+
+    @needs_toml
+    def test_f2_4_verify_and_status_warn_about_a_stale_routing_line(self):
+        self.full_stack()
+        self.assertEqual(self.wire_cli("--remove-mcp")[0], 0)
+        code, result = self.js("verify")
+        self.assertEqual(self.check(result, "cli-routing")["status"], "pass")
+        self.stale_routing()
+        code, result = self.js("verify")
+        check = self.check(result, "cli-routing")
+        self.assertEqual(check["status"], "warn")
+        self.assertIn("stack.py wire --yes", check["message"])
+        status = self.js("status")[1]
+        self.assertIn("stack.py wire --yes", status["cli_routing_warning"])
+        self.assertIn("stack.py wire --yes", self.cli("status")[1])
+
+    @needs_toml
+    def test_f2_4_a_bare_wire_and_repair_rewrite_a_stale_routing_line(self):
+        self.full_stack()
+        self.assertEqual(self.wire_cli("--remove-mcp")[0], 0)
+        fresh = self.jread(self.manifest)["cli_routing"]
+        for argv in (("wire", "--tools", "all", "--yes", "--platform", "both"),
+                     ("repair", "--tools", "all", "--yes", "--platform", "both", "--opt-in", self.OPT_INS)):
+            self.stale_routing()
+            code, result = self.js(*argv)
+            self.assertEqual(code, 0, result)
+            self.assertEqual(self.jread(self.manifest)["cli_routing"], fresh, argv)
+            self.assertIsNone(self.js("status")[1]["cli_routing_warning"])
+
     def test_verify_without_a_surface_key_still_runs_the_mcp_checks(self):
         self.full_stack()
         code, result = self.js("verify")
         ids = {c["id"] for c in result["checks"]}
         self.assertIn("mcp:graphify", ids)
         self.assertNotIn("cli:graphify", ids)
+
+
+class EnsureLayoutWireTests(StackCase):
+    """F2-1: tools that `ensure` linked into <stack_home>/bin (off PATH) are visible to wire, verify and status."""
+
+    def ensure_layout(self, stack_home=None):
+        bin_dir = (stack_home or self.home / ".optimax" / "stack") / "bin"
+        for name in ("graphify", "graphify-mcp", "lean-ctx", "agentmemory"):
+            write_exe(bin_dir / name, STASH_SOURCES[name])
+        self.hosts()
+        return bin_dir
+
+    def wire_cli(self, env=None):
+        return self.js("wire", "--tools", "all", "--yes", "--platform", "both", "--surface", "cli",
+                       "--opt-in", self.OPT_INS, env=env)
+
+    @needs_toml
+    def test_wire_cli_records_every_tool_installed_only_in_the_stack_bin(self):
+        bin_dir = self.ensure_layout()
+        code, result = self.wire_cli()
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["skipped_tools"], {}, result)
+        routing = self.jread(self.manifest)["cli_routing"]
+        self.assertIn(str(bin_dir / "graphify"), routing)
+        self.assertIn(str(bin_dir / "lean-ctx"), routing)
+        self.assertIn("agentmemory:", routing)
+
+    @needs_toml
+    def test_verify_passes_tool_and_cli_checks_for_the_ensure_layout(self):
+        self.ensure_layout()
+        self.assertEqual(self.wire_cli()[0], 0)
+        code, result = self.js("verify")
+        for tool in rt.ACTIVE_TOOLS:
+            self.assertEqual(self.check(result, "tool:%s" % tool)["status"], "pass", tool)
+            self.assertEqual(self.check(result, "cli:%s" % tool)["status"], "pass", tool)
+
+    @needs_toml
+    def test_an_optimax_stack_home_override_is_searched_too(self):
+        other = self.home / "elsewhere"
+        bin_dir = self.ensure_layout(other)
+        env = {"OPTIMAX_STACK_HOME": str(other)}
+        code, result = self.wire_cli(env=env)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["skipped_tools"], {}, result)
+        self.assertIn(str(bin_dir / "lean-ctx"), result["cli_routing"])
+
+    def test_status_sees_the_ensure_layout(self):
+        self.ensure_layout()
+        result = self.js("status")[1]
+        self.assertTrue(all(result["versions"][t]["ok"] for t in rt.ACTIVE_TOOLS), result["versions"])
+
+    def test_the_early_return_reports_the_requested_surface(self):
+        self.hosts()
+        code, result = self.wire_cli()
+        self.assertEqual(result["surface"], "cli", result)
 
 
 class EnsureCommandTests(StackCase):
@@ -4683,6 +4793,15 @@ class EnsureCommandTests(StackCase):
         self.assertEqual(code, 0)
         self.assertEqual(result["reason"], "nothing_to_do")
         self.assertEqual(sorted(result["present"]), ["agentmemory", "graphify", "leanctx"])
+        self.assertEqual(calls, [])
+
+    def test_an_empty_tools_list_is_a_usage_error(self):
+        calls, run = self.runner()
+        for value in ("", " , "):
+            code, out, err = self.cli("ensure", "--tools", value, env={"OPTIMAX_STACK_AUTO_INSTALL": "1"},
+                                      overrides={"ensure_runner": run})
+            self.assertEqual(code, 2, (value, out, err))
+            self.assertIn("--tools", err)
         self.assertEqual(calls, [])
 
     def test_an_unknown_tool_is_a_summary_not_an_error(self):

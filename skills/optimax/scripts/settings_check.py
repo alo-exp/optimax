@@ -20,6 +20,7 @@ not a JSON object) means no settings finding at all, because the effective value
 `python3 -I -B settings_check.py [--root DIR]` prints the findings as JSON. Standard library only; Python 3.9+.
 """
 import json
+import math
 import os
 from pathlib import Path
 import shlex
@@ -132,10 +133,22 @@ def _env_number(text):
             return None
 
 
+class _Invalid(str):
+    """A non-finite number (inf, -inf, nan) shown as text: it is flagged as invalid, never emitted as JSON Infinity."""
+
+
+def _finite(value):
+    if isinstance(value, float) and not math.isfinite(value):
+        return _Invalid("invalid ({})".format(value))
+    return value
+
+
 def _off(key, value, recommended):
-    """True, False, or None when the value cannot be judged (junk is never flagged)."""
+    """True, False, or None when the value cannot be judged (junk is never flagged; a non-finite number is)."""
     if key == "subagentPromptCacheTtl":
         return value == "1h" if isinstance(value, str) else None
+    if isinstance(value, _Invalid):
+        return True
     if key == "autoCompactWindow" and value == "auto":
         return True
     number = _number(value)
@@ -146,7 +159,7 @@ def _off(key, value, recommended):
 
 
 def _set_command(path, key, value):
-    return "python3 -c {} {} {} {}".format(shlex.quote(_SET_PROGRAM), shlex.quote(str(path)), shlex.quote(key),
+    return "python3 -I -c {} {} {} {}".format(shlex.quote(_SET_PROGRAM), shlex.quote(str(path)), shlex.quote(key),
                                            shlex.quote(json.dumps(value)))
 
 
@@ -166,7 +179,7 @@ def _agent_finding(env, home, project_root):
         except (OSError, ValueError):
             return None  # unreadable: no finding
     path = candidates[0]
-    fix = "python3 -c {} {} {}".format(shlex.quote(_AGENT_PROGRAM), shlex.quote(str(path)),
+    fix = "python3 -I -c {} {} {}".format(shlex.quote(_AGENT_PROGRAM), shlex.quote(str(path)),
                                        shlex.quote(json.dumps(AGENT_TEXT)))
     return dict(key=AGENT_KEY, current="absent", recommended="present", source="default", why=_AGENT_WHY,
                 fix=fix, note=None, path=str(path), content=AGENT_TEXT)
@@ -205,6 +218,7 @@ def check(env, home, project_root):
                         env_path = env_paths.get(variable) if env_value is not None else None
                 if env_value is not None:
                     value, source = env_value, "env"
+                value = _finite(value)  # an env or settings value of inf or nan is reported as invalid
                 flagged = _off(key, value, recommended)
                 if not flagged:
                     continue
@@ -257,7 +271,8 @@ def main(argv=None):
         home = None
     findings = check(os.environ, home, root)
     print(json.dumps({"findings": findings, "note": "Optimax never runs these fixes: copy the ones you want. A "
-                      "settings fix edits your user settings only and keeps a .bak copy of the file the first time."}, indent=2))
+                      "settings fix edits your user settings only and keeps a .bak copy of the file the first time."}, indent=2,
+                     allow_nan=False))
     return 0
 
 

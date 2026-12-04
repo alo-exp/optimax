@@ -46,6 +46,13 @@ def claude_live_capabilities():
                 supported_efforts=["high", "xhigh", "max", "medium"])
 
 
+def claude_agent_capabilities():
+    """The live Agent tool schema with its `subagent_type` field, which names the Optimax role agent (F1-5)."""
+    result = claude_live_capabilities()
+    result["allowed_arguments"] = result["allowed_arguments"] + ["subagent_type", "description"]
+    return result
+
+
 def codex_live_capabilities():
     return dict(schema_verified=True, tool="collaboration.spawn_agent",
                 allowed_arguments=["model", "reasoning_effort", "message", "fork_turns", "task_name"],
@@ -404,6 +411,43 @@ class DispatchTests(unittest.TestCase):
             self.assertNotIn("Traceback", done.stderr)
 
 
+class RoleAgentArgumentTests(unittest.TestCase):
+    """F1-5 (0.7.7 final review): on a plugin install that ships agents/*.md, the claude-agent route names the role
+    agent, so the guard allows the adapter's output unmodified."""
+
+    def prepare(self, role="executor", family="opus", capabilities=None, **static):
+        run = dict(reservation("claude"), role=role, family=family, model_id=family + "-test")
+        c = capabilities or claude_agent_capabilities()
+        if static:
+            c["static_arguments"] = static
+        return adapter.prepare_dispatch(run, "Do it.", "claude-agent", c)["arguments"]
+
+    def test_the_role_and_family_name_the_role_agent(self):
+        for role, family, agent in (("executor", "opus", "optimax:optimax-executor"),
+                                    ("executor", "sonnet", "optimax:optimax-executor"),
+                                    ("executor", "haiku", "optimax:optimax-executor-haiku"),
+                                    ("advisor", "opus", "optimax:optimax-advisor"),
+                                    ("advisor", "haiku", "optimax:optimax-advisor")):
+            with self.subTest(role=role, family=family):
+                self.assertEqual(self.prepare(role, family)["subagent_type"], agent)
+
+    def test_a_static_subagent_type_is_kept(self):
+        self.assertEqual(self.prepare(subagent_type="general-purpose")["subagent_type"], "general-purpose")
+
+    def test_no_subagent_type_without_the_agent_file_or_the_schema_field(self):
+        with mock.patch.object(adapter, "_plugin_has", return_value=False):
+            self.assertNotIn("subagent_type", self.prepare())
+        self.assertNotIn("subagent_type", self.prepare(capabilities=claude_live_capabilities()))
+
+    def test_the_plugin_check_finds_the_shipped_agents(self):
+        self.assertTrue(adapter._plugin_has("optimax-executor-haiku"))
+        self.assertFalse(adapter._plugin_has("optimax-missing"))
+
+    def test_codex_arguments_carry_no_subagent_type(self):
+        result = adapter.prepare_dispatch(reservation(), "Do it.", "codex-spawn", capabilities())
+        self.assertNotIn("subagent_type", result["arguments"])
+
+
 class ReservationThroughGuardTests(unittest.TestCase):
     """Real `prepare` reservations go through the adapter, then unchanged through the real dispatch guard."""
 
@@ -442,8 +486,9 @@ class ReservationThroughGuardTests(unittest.TestCase):
         engine.set_enabled("claude-session", True, platform="claude")
         run = engine.prepare("claude-session", "claude", "executor", tier="low", models=CLAUDE_MODELS,
                              available_steps=list(range(8)))
-        prepared = adapter.prepare_dispatch(run, "Do the assigned work.", "claude-agent", claude_live_capabilities())
-        tool_input = dict(prepared["arguments"], description="Executor work", subagent_type="optimax:optimax-executor-haiku")
+        prepared = adapter.prepare_dispatch(run, "Do the assigned work.", "claude-agent", claude_agent_capabilities())
+        tool_input = prepared["arguments"]  # F1-5: the adapter's output, unmodified
+        self.assertEqual(tool_input["subagent_type"], "optimax:optimax-executor-haiku")
         allowed = self.guard("Agent", "claude-session", tool_input)
         self.assertEqual((allowed.returncode, allowed.stdout.strip(), allowed.stderr), (0, "", ""))
         # Control: without its marker line the same dispatch is denied, so the allowance above is not vacuous.
