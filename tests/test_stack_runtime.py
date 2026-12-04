@@ -673,6 +673,12 @@ class ShapeGuardTests(SandboxCase):
         self.assertTrue(rt.validate(payload)["valid"], rt.validate(payload))
 
 
+def same_file(found, expected):
+    """True when `found` is `expected` under either spelling. A case-insensitive disk (APFS, NTFS) can return the PATHEXT
+    spelling (rtk.EXE) of rtk.exe, and os.path.normcase changes no case on POSIX, so the two paths are compared as files."""
+    return found is not None and os.path.samefile(found, expected)
+
+
 class WindowsPathLookupTests(SandboxCase):
     """CL-029: a tool on PATH is found on Windows even when the current directory also holds a copy."""
 
@@ -681,9 +687,23 @@ class WindowsPathLookupTests(SandboxCase):
         with mock.patch.object(rt, "_windows_host", return_value=True), \
                 mock.patch.dict(os.environ, {"PATHEXT": ".COM;.EXE;.BAT;.CMD"}), \
                 mock.patch("shutil.which", return_value=".\\rtk.exe"):  # what Windows returns for a cwd copy
-            self.assertEqual(rt.find_on_path("rtk", str(self.sb.root / "winbin")), str(exe))
+            found = rt.find_on_path("rtk", str(self.sb.root / "winbin"))
+            self.assertTrue(same_file(found, str(exe)), found)  # either spelling of the one file
             self.assertEqual(rt.find_on_path("rtk.exe", str(self.sb.root / "winbin")), str(exe))
             self.assertIsNone(rt.find_on_path("graphify", str(self.sb.root / "winbin")))
+
+    def test_cl029_a_case_insensitive_disk_finds_the_file_under_its_pathext_spelling(self):
+        # MAC-C2-F2: on a case-insensitive disk (APFS) "rtk.EXE" names the same file as "rtk.exe", so the PATHEXT loop
+        # returns the PATHEXT spelling. Simulated here with a symbolic link that both spellings resolve to.
+        exe = self.sb.fake("rtk.exe", self.sb.root / "winbin")
+        try:
+            (exe.parent / "rtk.EXE").symlink_to(exe)
+        except (OSError, NotImplementedError):
+            self.skipTest("this account cannot create a symbolic link")
+        with mock.patch.object(rt, "_windows_host", return_value=True), \
+                mock.patch.dict(os.environ, {"PATHEXT": ".COM;.EXE;.BAT;.CMD"}):
+            found = rt.find_on_path("rtk", str(self.sb.root / "winbin"))
+            self.assertTrue(same_file(found, str(exe)), found)
 
     def test_cl029_posix_lookup_is_unchanged(self):
         exe = self.sb.fake("rtk", self.sb.root / "pbin")
