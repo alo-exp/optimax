@@ -3915,6 +3915,22 @@ class McpEntryOutputRedactionTests(StackCase):
         for secret in (self.SENTINEL, self.ARG_SECRET, self.ARG_SECRET_2):
             self.assertNotIn(secret, text)
 
+    def test_the_retired_group_of_a_migrated_legacy_manifest_is_redacted_in_wire_and_plan_json(self):
+        # P4a-C2R1-01: the legacy manifest's retired context_mode env and --token args reach the manifest diff
+        MigrationTests.put_legacy(self)
+        legacy = self.jread(self.legacy_manifest)
+        legacy["tools"]["context_mode"]["env"] = {"CM_ORG": self.SENTINEL}
+        legacy["tools"]["context_mode"]["args"] = ["server", "--token", self.ARG_SECRET, "--api-key=" + self.ARG_SECRET_2]
+        self.put(self.legacy_manifest, legacy)
+        for argv in (("wire", "--tools", "graphify", "--platform", "claude", "--dry-run", "--json"),
+                     ("plan", "--tools", "graphify", "--platform", "claude", "--json"),
+                     ("wire", "--tools", "graphify", "--platform", "claude", "--dry-run", "--yes")):
+            code, out, err = self.cli(*argv)
+            if "--json" in argv:
+                self.assertIn("CM_ORG", out + err, argv)  # the retired entry is shown, with its key names kept
+            for secret in (self.SENTINEL, self.ARG_SECRET, self.ARG_SECRET_2):
+                self.assertNotIn(secret, out + err, argv)
+
     def test_manifest_diff_redacts_the_tool_env_values(self):
         self.full_stack()
         payload = self.jread(self.manifest)

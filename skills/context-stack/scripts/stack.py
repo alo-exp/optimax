@@ -184,10 +184,10 @@ def _redact_servers(servers):
 
 
 def _redact_json(node, manifest):
-    """``node`` with every server entry (``mcpServers``; a manifest's ``tools``) redacted in place."""
+    """``node`` with every server entry (``mcpServers``; a manifest's ``tools`` and ``retired`` groups) redacted in place."""
     if isinstance(node, dict):
         for key, value in node.items():
-            if isinstance(value, dict) and (key == "mcpServers" or (manifest and key == "tools")):
+            if isinstance(value, dict) and (key == "mcpServers" or (manifest and key in ("tools", "retired"))):
                 _redact_servers(value)
             _redact_json(value, manifest)
     elif isinstance(node, list):
@@ -198,7 +198,7 @@ def _redact_json(node, manifest):
 
 def _json_view(text):
     data = json.loads(text)
-    manifest = isinstance(data, dict) and data.get("schema") == rt.MANIFEST_SCHEMA
+    manifest = isinstance(data, dict) and data.get("schema") in (rt.MANIFEST_SCHEMA, rt.LEGACY_MANIFEST_SCHEMA)
     return hosts_mod._dump_json(_redact_json(data, manifest), text)  # keeps the file's own layout
 
 
