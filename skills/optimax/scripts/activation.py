@@ -62,6 +62,7 @@ _SYNC_OFF_VALUES = ("0", "false", "no", "off")
 _SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")  # same rule as performance.py user IDs
 _SESSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _SET_AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)")
+_WINDOWS_UNSAFE = re.compile(r'["%$`]')  # still expanded inside double quotes by cmd.exe, Git Bash or PowerShell
 _PATH_TEXT = re.compile(r"[^\x00-\x1f\x7f]{1,300}")  # control characters and very long paths get a placeholder
 _RECORD_KEYS = frozenset(("schema", "user_id", "default", "scope", "policy_version", "set_at", "set_by"))
 _PROJECT_KEYS = _RECORD_KEYS | {"root"}  # plus "root_id" outside a real .git directory
@@ -70,6 +71,7 @@ _SOURCES = {"project": "auto:project", "env": "auto:env", "user": "auto:user"}
 _KILL_VALUES = ("0", "false", "no", "off")
 _PREF_LIMIT = 16384
 _STDIN_LIMIT = 65536
+HOOK_CONTEXT_LIMIT = 3000  # characters of additionalContext; see hook_output for what happens above it
 _STDIN_DEADLINE = 3.5  # seconds for one hook payload in total; partial JSON at the deadline fails open
 _WINDOWS = os.name == "nt"
 
@@ -113,6 +115,11 @@ def _safe_id(value):
     return isinstance(value, str) and _SAFE_ID.fullmatch(value) is not None
 
 
+def _is_auto(value):
+    """`auto`, in any letter case, asks for resolution; it is never a user id."""
+    return isinstance(value, str) and value.strip().lower() == "auto"
+
+
 def _read_small(path, limit, owned=False, nofollow=False):
     """Return (status, bytes): status is "ok", "missing", "bad" or (owned only) "foreign".
 
@@ -120,7 +127,8 @@ def _read_small(path, limit, owned=False, nofollow=False):
     the check is skipped where `os.getuid` does not exist. With `nofollow`, a symbolic link
     is "bad" where `O_NOFOLLOW` exists.
     """
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = (os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0) | getattr(os, "O_CLOEXEC", 0)
+             | getattr(os, "O_BINARY", 0))  # Windows: never translate line ends or stop at a Ctrl-Z byte
     if nofollow:
         flags |= getattr(os, "O_NOFOLLOW", 0)
     try:
@@ -519,7 +527,7 @@ def resolve(root, env=None, home=None, team_check=None):
         reasons.append("kill_switch")
 
     env_user = env.get("OPTIMAX_USER")
-    if env_user in (None, ""):
+    if env_user in (None, "") or _is_auto(env_user):
         env_user = None
     elif not _safe_id(env_user):
         reasons.append("unsafe_user_id")
@@ -877,6 +885,8 @@ def _others_note(others):
 def resolve_user(root, env=None, home=None, explicit=None, session_user=None, allow_git=True, git_timeout=1.0):
     """Who is the user for `root`? Never raises, never writes, never uses the network or the OS user name.
 
+    `auto`, in any letter case, as the flag or as OPTIMAX_USER means "resolve": it is never a user id.
+
     Order (`source`): the `--user` flag (`flag`), OPTIMAX_USER (`env`), the ledger already holding this session
     (`session_user`, `session_ledger`), the project pin (`pin`), a valid project record then user record
     (`project_record`, `user_record`), then an id detected from the GitHub CLI, `git config --global github.user`
@@ -899,13 +909,13 @@ def resolve_user(root, env=None, home=None, explicit=None, session_user=None, al
         return dict(user_id=user_id, source=source, note=note, ask=ask, others=list(others or []),
                     reasons=unique, candidate=candidate)
 
-    if explicit is not None and explicit != "auto":
+    if explicit is not None and not _is_auto(explicit):
         if _safe_id(explicit):
             return result(explicit, "flag")
         reasons.append("unsafe_user_id")
         return result(None, "flag")
     raw = env.get("OPTIMAX_USER") if hasattr(env, "get") else None
-    if raw not in (None, ""):
+    if raw not in (None, "") and not _is_auto(raw):
         if _safe_id(raw):
             return result(raw, "env")
         reasons.append("unsafe_user_id")  # set but unusable: never fall through to a guess
@@ -1119,15 +1129,19 @@ def _usable_dir(value):
         return None
 
 
-def _shell_path(value, placeholder):
+def _shell_path(value, placeholder, force_placeholder=False):
     """One path as a single shell word for the command text the model copies.
 
-    POSIX: shlex.quote, so spaces, quotes, backticks and $(...) stay literal. Windows: double quotes, with the
-    placeholder instead when the path holds a double quote or a percent sign (cmd.exe expands %VAR%). A path with
-    control characters, or longer than 300 characters, always gets the placeholder.
+    POSIX: shlex.quote, so spaces, quotes, backticks and $(...) stay literal. Windows: double quotes, which cmd.exe,
+    Git Bash and PowerShell all accept, with the placeholder instead when the path holds a character one of them
+    would still expand or unescape inside double quotes (a double quote, % for cmd.exe, $ or a backtick for Git Bash
+    and PowerShell, a doubled backslash such as a UNC path for Git Bash) or ends in a backslash (it would escape the
+    closing quote). A path with control characters, or longer than 300 characters, always gets the placeholder, and
+    so does any path when `force_placeholder` is set (the text bound).
     """
     text = str(value)
-    if not _PATH_TEXT.fullmatch(text) or (_WINDOWS and ('"' in text or "%" in text)):
+    if force_placeholder or not _PATH_TEXT.fullmatch(text) or (_WINDOWS and (
+            _WINDOWS_UNSAFE.search(text) or "\\\\" in text or text.endswith("\\"))):
         text = placeholder
     if _WINDOWS:
         return '"' + text + '"'
@@ -1182,79 +1196,175 @@ def _default_origin(state):
     return state["source"] + (", set " + state["set_at"][:10] if state["set_at"] else "")
 
 
-def _activation_flow(source):
-    """Explicit activation steps for a standing default, shared by the startup and resume or compact texts."""
+def _activation_flow(source, command):
+    """Explicit activation steps for a standing default, shared by the startup and resume or compact texts.
+
+    `command` is the ready `on` command line, or None when the id question in the same text already holds it.
+    """
+    run = "run `{}` (--platform is your actual host)".format(command) if command else \
+        "run the `on` command given above (--platform is your actual host)"
     return ("If session_state is unset, run the explicit activation flow: do the fresh instruction audit and "
-            "Orchestrator recommendation, tell the user this activation comes from the {0} default, then run that "
-            "same command with `status` replaced by `on --source {0} --platform <claude|codex>` (your actual host). "
+            "Orchestrator recommendation, tell the user this activation comes from the {0} default, then {1}. "
             "Optional flags: --complexity (optional: low|medium|high|super_high); --instruction-context (optional, a "
-            "JSON object of host facts, normally omitted). ").format(source)
+            "JSON object of host facts, normally omitted). ").format(source, run)
 
 
 _HOST_DIRS = {".claude": "claude", ".codex": "codex"}
 
 
-def _hook_host(data):
-    """The host named by the payload's transcript_path, which lives under ~/.claude or ~/.codex; else None.
+def _under(path, directory):
+    """True when the absolute `path` lies inside the absolute `directory`, compared as written (case folded on Windows)."""
+    try:
+        base = os.path.normcase(os.path.normpath(os.path.expanduser(directory)))
+        text = os.path.normcase(os.path.normpath(path))
+    except (TypeError, ValueError):
+        return False
+    if not directory or not os.path.isabs(base):
+        return False
+    return text.startswith(base.rstrip("\\/") + os.sep)
+
+
+def _codex_shaped(data):
+    """A Codex payload without a usable transcript: `transcript_path` is present and null, or it carries a `turn_id`."""
+    return ("turn_id" in data) or ("transcript_path" in data and data["transcript_path"] is None)
+
+
+def _hook_host(data, env=None):
+    """The host this payload comes from, or None when it cannot be told.
 
     The payload is the only per-session signal: CLAUDE_PROJECT_DIR can be inherited from another host's terminal.
+    A transcript under $CODEX_HOME is Codex and one under $CLAUDE_CONFIG_DIR is Claude (the deeper directory wins when
+    one holds the other); otherwise the transcript path names `.claude` or `.codex`. A null transcript or a `turn_id`
+    marks Codex (Claude always sends a transcript path).
     """
+    env = {} if env is None else env
     path = data.get("transcript_path")
-    if not isinstance(path, str) or not os.path.isabs(path) or "\x00" in path:
-        return None
-    hosts = {_HOST_DIRS[part.lower()] for part in Path(path).parts if part.lower() in _HOST_DIRS}
-    return hosts.pop() if len(hosts) == 1 else None
+    if isinstance(path, str) and os.path.isabs(path) and "\x00" not in path:
+        best, host = -1, None
+        for name, found in (("CODEX_HOME", "codex"), ("CLAUDE_CONFIG_DIR", "claude")):
+            directory = _env_text(env, name)
+            if directory and _under(path, directory) and len(directory) > best:
+                best, host = len(directory), found
+        if host:
+            return host
+        hosts = {_HOST_DIRS[part.lower()] for part in Path(path).parts if part.lower() in _HOST_DIRS}
+        return hosts.pop() if len(hosts) == 1 else None
+    return "codex" if _codex_shaped(data) else None
 
 
 def _hook_bases(data, env):
     """Candidate project directories for this hook run, in order.
 
     Codex: only the payload cwd, because a Codex started from a Claude terminal inherits CLAUDE_PROJECT_DIR for
-    another project. Claude, or a host that cannot be told from the payload: CLAUDE_PROJECT_DIR first, then the
-    payload cwd (the dispatch guard looks in the same order), and _hook_project picks the first that has a standing
-    default or a ledger.
+    another project (a payload that is only Codex-shaped, with no transcript path to prove it, may still fall back to
+    CLAUDE_PROJECT_DIR when its cwd is unusable). Claude, or a host that cannot be told from the payload:
+    CLAUDE_PROJECT_DIR first, then the payload cwd (the dispatch guard looks in the same order), and _hook_project
+    picks the first that has a standing default or a ledger.
     """
-    if _hook_host(data) == "codex":
-        return [_usable_dir(data.get("cwd"))]
-    return [_usable_dir(env.get("CLAUDE_PROJECT_DIR")), _usable_dir(data.get("cwd"))]
+    cwd = _usable_dir(data.get("cwd"))
+    if _hook_host(data, env) == "codex":
+        if cwd is None and _codex_shaped(data) and not isinstance(data.get("transcript_path"), str):
+            return [_usable_dir(env.get("CLAUDE_PROJECT_DIR"))]
+        return [cwd]
+    return [_usable_dir(env.get("CLAUDE_PROJECT_DIR")), cwd]
 
 
-def _hook_text(data, env, home):
+_STATUS_ID_WORDS = "in place of <user> in the status command. "
+
+
+def _ask_for_status(result):
+    """The one-time question when no `on` command may be offered (no standing default): only the id for `status`."""
+    if result.get("ask") == "continuity":
+        others, new = result.get("others") or [], result.get("candidate")
+        label = "GitLab" if result.get("source") == "glab" else "GitHub"
+        if len(others) == 1:
+            held = "This project has a ledger for {} and your {} id is {}. ".format(others[0], label, new)
+        else:
+            held = "This project has ledgers for {} and your {} id is {}. ".format(", ".join(others), label, new)
+        return held + "Ask the user once which id is theirs, then use it as --user " + _STATUS_ID_WORDS
+    return ("Optimax could not find a GitHub or GitLab user id on this machine. Ask the user once for the id to use "
+            "(it names their ledger file, model-perf/<id>-model-perf.csv; do not take it from the ledger files in "
+            "model-perf/), then use it as --user " + _STATUS_ID_WORDS)
+
+
+def _hook_text(data, env, home, shorten=False, lean=False, memo=None):
+    """The SessionStart text (see `hook_output` for the three options).
+
+    `shorten` replaces every path by its placeholder, `lean` leaves out the context-stack line, and `memo` (a dict)
+    keeps the resolved user id between calls so a second pass never starts git again.
+    """
     matcher = data.get("source")
     startup = matcher in ("startup", "clear")
-    stack = _stack_line(env, home)
+    stack = "" if lean else _stack_line(env, home)
     chosen = _hook_project(data, env, home)
     if chosen is None:
         return stack
     root, state, ledger = chosen
     session = data.get("session_id")
     session = session if isinstance(session, str) and _SESSION_ID.fullmatch(session) else "<session>"
-    scripts = _shell_path(Path(__file__).resolve().parent / "performance.py", "<path-to-optimax>/performance.py")
+    scripts = _shell_path(Path(__file__).resolve().parent / "performance.py", "<path-to-optimax>/performance.py",
+                          shorten)
+    root_word = _shell_path(root, "<project-root>", shorten)
     default_on = state["default"] == "on"
-    host = _hook_host(data) or "<claude|codex>"
+    host = _hook_host(data, env) or "<claude|codex>"
     # The id is needed only where a status or on command is printed; otherwise nothing is resolved (no git, no listing).
-    resolved = _hook_user(root, env, home) if (default_on or (ledger and not startup)) else None
+    resolved = None
+    if default_on or (ledger and not startup):
+        memo = {} if memo is None else memo
+        if "user" not in memo:
+            memo["user"] = _hook_user(root, env, home)
+        resolved = memo["user"]
     user = resolved["user_id"] if resolved else None
+    # The id the standing default itself belongs to: `on --source` is refused for any other id.
+    default_user = state["user_id"] if default_on else None
+    known = default_user or user
+    on_user = default_user or user
 
     def ready(user_argument):
         return "python3 -I -B {} --root {} --session {} on --user {}{} --platform {}".format(
-            scripts, _shell_path(root, "<project-root>"), session, user_argument,
+            scripts, root_word, session, user_argument,
             " --source " + state["source"] if default_on and state["source"] else "", host)
 
-    status = "python3 -I -B {} --root {} --user {} --session {} status".format(
-        scripts, _shell_path(root, "<project-root>"), user or "<user>", session)
-    lead = ""
-    if user:
-        lead = "Optimax user id: {} (from {}). Use it as --user; do not ask the user for an id. {}".format(
-            user, _SOURCE_WORDS.get(resolved["source"], "this machine"),
-            resolved["note"] + " " if resolved["note"] else "")
-    elif resolved is not None and resolved["ask"]:
-        lead = "{} Use that id for --user in place of <user> in the status command. ".format(
-            ask_text(resolved, ready))
-    elif resolved is not None:
-        lead = ("OPTIMAX_USER is set but is not a valid user id (letters, digits, _, ., -), so Optimax will not "
-                "guess one. Ask the user to fix or unset it, or for the id to use, then run `{}`. ".format(
-                    ready("<your-id>")))
+    # The status command has no --user once an id is known: the controller then looks for the ledger that already
+    # holds this session before it falls back to the project's saved id.
+    status = "python3 -I -B {} --root {} {}--session {} status".format(
+        scripts, root_word, "" if known else "--user <user> ", session)
+
+    def lead_for(with_on):
+        """(text before the commands, whether it already holds the `on` command line)."""
+        if default_user and user != default_user:
+            words = _SOURCE_WORDS["project_record" if state["source"] == _SOURCES["project"] else
+                                  "user_record" if state["source"] == _SOURCES["user"] else "env"]
+            text = "Optimax user id: {} (from {}). Use it as --user; do not ask the user for an id. ".format(
+                default_user, words)
+            if user and user != default_user:
+                text += ("This project's saved id is {0}, but the standing default belongs to {1}, so the `on` "
+                         "command names {1}. ").format(user, default_user)
+            return text, False
+        if user:
+            text = "Optimax user id: {} (from {}). {} ".format(
+                user, _SOURCE_WORDS.get(resolved["source"], "this machine"),
+                "Use it as --user; do not ask the user for an id." if with_on else
+                "The status command finds it by itself; do not ask the user for an id.")
+            return text + (resolved["note"] + " " if resolved["note"] else ""), False
+        if resolved is not None and resolved["ask"]:
+            if with_on:
+                return "{} Use that id for --user in place of <user> in the status command. ".format(
+                    ask_text(resolved, ready)), True
+            return _ask_for_status(resolved), False
+        if resolved is not None:
+            if with_on:
+                return ("OPTIMAX_USER is set but is not a valid user id (letters, digits, _, ., -), so Optimax will "
+                        "not guess one. Ask the user to fix or unset it, or for the id to use, then run `{}`. "
+                        .format(ready("<your-id>"))), True
+            return ("OPTIMAX_USER is set but is not a valid user id (letters, digits, _, ., -), so Optimax will not "
+                    "guess one. Ask the user to fix or unset it, or for the id to use " + _STATUS_ID_WORDS), False
+        return "", False
+
+    def flow():
+        _text, has_on = lead_for(True)
+        return _activation_flow(state["source"], None if has_on else ready(on_user or "<your-id>"))
+
     parts = []
     if startup:
         if default_on:
@@ -1270,7 +1380,7 @@ def _hook_text(data, env, home):
                 "Check the session with `{}`. {}"
                 "Do this check before answering the user's first request; if it is skipped the session stays off. "
                 "{} If session_state is off, do nothing. {}"
-                .format(origin, lead, status, _activation_flow(state["source"]), _CASUAL_LINE, stop))
+                .format(origin, lead_for(True)[0], status, flow(), _CASUAL_LINE, stop))
         elif (state["reconfirm_scopes"] and state["default"] == "unset"
               and "kill_switch" not in state["reasons"]):
             parts.append(
@@ -1298,9 +1408,10 @@ def _hook_text(data, env, home):
             "first (Claude: the `optimax:optimax` skill; Codex: `$optimax`). Then run `{}`. {}"
             "Do this before answering the user's next request; if it is skipped the session stays off. {} {}"
             "If session_state is off, do nothing. This is a reminder, not enforcement."
-            .format(matcher, _default_origin(state), lead, status, _activation_flow(state["source"]),
+            .format(matcher, _default_origin(state), lead_for(True)[0], status, flow(),
                     _CASUAL_LINE, _CONTRACT_LINE))
     elif default_on or ledger:
+        lead = lead_for(False)[0]
         if matcher in ("resume", "compact"):
             check = "Optimax context check after {}: {}Run `{}`.".format(matcher, lead, status)
         else:  # a missing or unknown source is never called a resume: the status check is conditional
@@ -1313,11 +1424,32 @@ def _hook_text(data, env, home):
     return "\n".join(parts) or None
 
 
+_OVERLONG_TEXT = (
+    "Optimax context check: a standing default or a model-perf ledger exists here, but the full instructions were too "
+    "long to print. Load the Optimax skill instructions first (Claude: the `optimax:optimax` skill; Codex: "
+    "`$optimax`), then run its `performance.py --root <project-root> --session <session> status` command and follow "
+    "session_state: if it is unset and a standing default is on, run the explicit activation flow; if it is off, do "
+    "nothing.")
+
+
 def hook_output(stdin_obj, env=None, home=None):
-    """Return the SessionStart hook JSON object, or None. Never raises, never writes."""
+    """Return the SessionStart hook JSON object, or None. Never raises, never writes.
+
+    The text is bounded by HOOK_CONTEXT_LIMIT characters whatever the paths and ids: over the bound, the paths become
+    their placeholders, then the context-stack line is left out, and a text that is still too long (it cannot be with
+    ids of at most 128 characters) is replaced by a short fixed text that sends the model to the skill's status check.
+    """
     try:
         env = os.environ if env is None else env
-        text = _hook_text(stdin_obj if isinstance(stdin_obj, dict) else {}, env, home)
+        data = stdin_obj if isinstance(stdin_obj, dict) else {}
+        memo = {}
+        text = None
+        for options in ({}, {"shorten": True}, {"shorten": True, "lean": True}):
+            text = _hook_text(data, env, home, memo=memo, **options)
+            if not text or len(text) <= HOOK_CONTEXT_LIMIT:
+                break
+        else:
+            text = _OVERLONG_TEXT
         if not text:
             return None
         return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}
@@ -1339,31 +1471,69 @@ def _read_stdin(limit=_STDIN_LIMIT, deadline=_STDIN_DEADLINE):
 
     Returns as soon as the bytes read so far are one complete JSON object, so a pipe that stays open after the
     payload costs nothing. Otherwise it reads until EOF, the size limit, or `deadline` seconds in total (a partial
-    object then gives None). Every failure is None, which the hook treats as fail-open.
+    object then gives None). Every failure is None, which the hook treats as fail-open. Windows has no select() on a
+    pipe, so a helper thread does the blocking reads and the deadline is kept by waiting on a queue.
     """
     try:
         descriptor = sys.stdin.fileno()
     except (AttributeError, ValueError, OSError):
         return None
     try:
-        if os.name == "nt":
-            data = sys.stdin.buffer.read(limit + 1)
-            return _payload_object(data) if len(data) <= limit else None
+        if _WINDOWS:
+            try:
+                import msvcrt
+                msvcrt.setmode(descriptor, os.O_BINARY)  # no line-end translation, no Ctrl-Z end of file
+            except (ImportError, AttributeError, OSError, ValueError):
+                pass
         return _read_descriptor_payload(descriptor, limit, deadline)
     except (OSError, ValueError, ImportError):
         return None
 
 
+def _chunk_source(descriptor):
+    """`next_chunk(seconds)` -> bytes (b"" at end of file) or None when nothing arrived in time."""
+    if not _WINDOWS:
+        import select
+
+        def from_select(seconds):
+            if not select.select([descriptor], [], [], seconds)[0]:
+                return None
+            return os.read(descriptor, 65536)
+        return from_select
+    import queue
+    import threading
+    chunks = queue.Queue()
+
+    def reader():
+        while True:
+            try:
+                chunk = os.read(descriptor, 65536)
+            except (OSError, ValueError):
+                chunk = b""
+            chunks.put(chunk)
+            if not chunk:
+                return
+
+    threading.Thread(target=reader, daemon=True).start()
+
+    def from_queue(seconds):
+        try:
+            return chunks.get(timeout=seconds)
+        except queue.Empty:
+            return None
+    return from_queue
+
+
 def _read_descriptor_payload(descriptor, limit, deadline):
-    """POSIX reader behind _read_stdin: select() with the time left until the total deadline, one chunk at a time."""
-    import select
+    """Reader behind _read_stdin: one chunk at a time, each waiting at most the time left until the total deadline."""
     end = time.monotonic() + deadline
+    next_chunk = _chunk_source(descriptor)
     buffer = b""
     while True:
         remaining = end - time.monotonic()
-        if remaining <= 0 or not select.select([descriptor], [], [], remaining)[0]:
+        if remaining <= 0:
             return None
-        chunk = os.read(descriptor, 65536)
+        chunk = next_chunk(remaining)
         if not chunk:
             return None
         buffer += chunk
