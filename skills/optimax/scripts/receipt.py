@@ -681,7 +681,7 @@ def _gateway_scan(paths, model, start, end):
     for path in paths:
         try:
             with open(path, encoding="utf-8", errors="replace") as stream:
-                for line in stream:
+                for number, line in enumerate(stream, 1):
                     if model not in line:
                         continue
                     try:
@@ -691,14 +691,22 @@ def _gateway_scan(paths, model, start, end):
                     when = _parse_instant(record.get("time")) if isinstance(record, dict) else None
                     if when is None or not start <= when <= end:
                         continue
-                    if record.get("tag") == "ROUTING":
-                        left, arrow, right = (record.get("msg") or "").partition(GATEWAY_ROUTE)
+                    tag = record.get("tag")
+                    if tag not in ("ROUTING", "HTTP"):
+                        continue
+                    msg = record.get("msg")
+                    if msg is None:
+                        continue  # no text, so no request and no route
+                    if not isinstance(msg, str):
+                        # Its request or route cannot be read, so the attested effort cannot be trusted either.
+                        _fail("unrecognised_format", f"{path}:{number} is a gateway record ({tag}) for {model} in the "
+                              "session window whose msg is not text")
+                    if tag == "ROUTING":
+                        left, arrow, right = msg.partition(GATEWAY_ROUTE)
                         if arrow and left.strip() == model and right.strip():
                             upstreams.add(right.strip())
                         continue
-                    if record.get("tag") != "HTTP":
-                        continue
-                    match = GATEWAY_REQUEST.match(record.get("msg") or "")
+                    match = GATEWAY_REQUEST.match(msg)
                     if match and match.group(1) == model:
                         effort = GATEWAY_EFFORT.search(match.group(2))
                         requests.append(effort.group(1) if effort else None)

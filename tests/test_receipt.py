@@ -805,6 +805,33 @@ class PiReceiptTests(ReceiptTestCase):
                        encoding="utf-8")
         self.assertIsNone(self.receipt()[1]["upstream_model_id"])
 
+    def test_non_text_gateway_msg_is_refused_and_a_missing_one_is_ignored(self):
+        # A line for the session's model in its window whose msg is not text cannot be read as a request or a route.
+        base = self.log_path().read_text(encoding="utf-8")
+
+        def gateway_line(tag, **fields):
+            record = {"level": 30, "time": "2026-12-04T08:04:00.400Z", "service": "omniroute", "module": "sse",
+                      "tag": tag, "model": "claude/claude-opus-5-5", **fields}
+            return json.dumps(record, ensure_ascii=False) + "\n"
+
+        cases = {
+            "request msg is a list": gateway_line("HTTP", msg=["POST /v1/chat/completions | claude/claude-opus-5-5 | effort=xhigh"]),
+            "request msg is a number": gateway_line("HTTP", msg=42),
+            "routing msg is a list": gateway_line("ROUTING", msg=["claude/claude-opus-5-5 → claude/claude-opus-5-5"]),
+        }
+        for label, line in cases.items():
+            with self.subTest(case=label):
+                self.log_path().write_text(base + line, encoding="utf-8")
+                err = self.assertError(self.receipt(), 6, "unrecognised_format")
+                self.assertIn(str(self.log_path()), err["message"])
+        # A line with no msg, or a null one, has no request or route in it and is ignored.
+        for label, line in {"no msg": gateway_line("HTTP"), "null msg": gateway_line("HTTP", msg=None)}.items():
+            with self.subTest(case=label):
+                self.log_path().write_text(base + line, encoding="utf-8")
+                code, out, err = self.receipt()
+                self.assertEqual((code, err), (0, None))
+                self.assertEqual((out["attested_effort"], out["gateway_request_count"]), ("xhigh", 1))
+
     def test_response_model_keepalive_is_never_used(self):
         before = self.receipt()
         self.assertEqual(before[0], 0, before)
