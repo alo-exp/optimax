@@ -167,7 +167,7 @@ def backups_dir(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = N
 
 
 BACKUPS_KEEP = 20   # newest backup folders kept per kind (host-file backups; -pre-install snapshots)
-CORRUPT_KEEP = 5    # newest consent.json.corrupt-* copies kept
+CORRUPT_KEEP = 5    # newest consent.json.corrupt-* and receipts.json.corrupt-* copies kept (each)
 _BACKUP_STAMP = re.compile(r"^\d{8}T\d{6}(?:\d{6})?Z(?:-pre-install)?$")
 
 
@@ -183,7 +183,7 @@ def _remove(path: Path) -> None:
 
 def prune_backups(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None,
                   keep: int = BACKUPS_KEEP, keep_corrupt: int = CORRUPT_KEEP) -> List[str]:
-    """Delete the oldest backup folders and corrupt-consent copies beyond the bounds; returns what was removed.
+    """Delete the oldest backup folders and corrupt consent and receipts copies beyond the bounds; returns what was removed.
 
     Only folders named like Optimax's own stamps are touched, host-file backups and ``-pre-install`` snapshots
     each keep their newest ``keep``.  Never raises."""
@@ -195,9 +195,9 @@ def prune_backups(env: Optional[Mapping[str, str]] = None, home: Optional[Any] =
                   [p for p in entries if p.name.endswith("-pre-install")])
         stale = [p for group in groups for p in group[:max(len(group) - keep, 0)]]
         state = state_dir(env, home)
-        copies = sorted(p for p in state.iterdir() if p.name.startswith("consent.json.corrupt-")) \
-            if state.is_dir() else []
-        stale += copies[:max(len(copies) - keep_corrupt, 0)]
+        for prefix in ("consent.json.corrupt-", "receipts.json.corrupt-"):
+            copies = sorted(p for p in state.iterdir() if p.name.startswith(prefix)) if state.is_dir() else []
+            stale += copies[:max(len(copies) - keep_corrupt, 0)]
     except OSError:
         return removed
     for path in stale:

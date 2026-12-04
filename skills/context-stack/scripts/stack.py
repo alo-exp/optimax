@@ -181,6 +181,8 @@ def _redact_servers(servers):
                     entry[table] = {key: REDACTED for key in entry[table]}
             if isinstance(entry.get("args"), list):
                 entry["args"] = mask_args(entry["args"])
+            if isinstance(entry.get("url"), str):
+                entry["url"] = stack_redact.mask_url(entry["url"])
 
 
 def _redact_json(node, manifest):
@@ -226,6 +228,9 @@ def _toml_view(text):
         args = config.get("args")
         if isinstance(args, list) and mask_args(args) != args:
             text = stack_toml.set_server(text, name, {"args": mask_args(args)})
+        url = config.get("url")
+        if isinstance(url, str) and stack_redact.mask_url(url) != url:
+            text = stack_toml.set_server(text, name, {"url": stack_redact.mask_url(url)})
     return text
 
 
@@ -244,11 +249,16 @@ def _display_text(text, path):
 HIDDEN_CHANGE_MARK = "  (value changed)"
 
 
+def _lines_align(raw, shown):
+    """Redaction normally keeps the line count; a file whose layout it changes (an inline object) cannot be paired."""
+    return len(raw) == len(shown)
+
+
 def _mark_hidden_changes(raw_a, raw_b, shown_a, shown_b):
     """``shown_b`` with a mark on each line whose real text differs from the old text but whose redacted text equals an
-    old line's (an env, header or option value that changed and is hidden), so the diff still lists the key. Redaction
-    keeps the line count; a pair that does not line up is returned unmarked."""
-    if len(raw_a) != len(shown_a) or len(raw_b) != len(shown_b):
+    old line's (an env, header or option value that changed and is hidden), so the diff still lists the key. A pair
+    that does not line up is returned unmarked (``_unmarked_hidden_changes`` then lists the changes by name)."""
+    if not (_lines_align(raw_a, shown_a) and _lines_align(raw_b, shown_b)):
         return shown_b
     marked = list(shown_b)
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, raw_a, raw_b, autojunk=False).get_opcodes():
@@ -259,6 +269,59 @@ def _mark_hidden_changes(raw_a, raw_b, shown_a, shown_b):
             if shown_b[j] in old:
                 marked[j] = shown_b[j].rstrip("\r\n") + HIDDEN_CHANGE_MARK + "\n"
     return marked
+
+
+def _json_servers(node, manifest, trail=""):
+    """``{path: entry}`` for every MCP server entry in a parsed host or manifest file."""
+    found = {}
+    if isinstance(node, dict):
+        for key, value in node.items():
+            here = "%s/%s" % (trail, key)
+            if isinstance(value, dict) and (key == "mcpServers" or (manifest and key in ("tools", "retired"))):
+                for name, entry in value.items():
+                    if isinstance(entry, dict):
+                        found["%s/%s" % (here, name)] = entry
+            found.update(_json_servers(value, manifest, here))
+    elif isinstance(node, list):
+        for index, item in enumerate(node):
+            found.update(_json_servers(item, manifest, "%s[%d]" % (trail, index)))
+    return found
+
+
+def _servers_of(text, path):
+    """``{path: entry}`` of the MCP server entries in a host file's text (nothing for text that does not parse)."""
+    if not text:
+        return {}
+    try:
+        if str(path).endswith(".toml"):
+            return {"/mcp_servers/" + name: stack_toml.get_server(text, name) or {} for name in stack_toml.list_servers(text)}
+        data = json.loads(text)
+        manifest = isinstance(data, dict) and data.get("schema") in (rt.MANIFEST_SCHEMA, rt.LEGACY_MANIFEST_SCHEMA)
+        return _json_servers(data, manifest)
+    except (ValueError, TypeError, stack_toml.TomlEditError):
+        return {}
+
+
+def _hidden_changes(raw_before, raw_after, path):
+    """``(server name, what)`` for each hidden setting (env or header value, secret argument, secret part of a URL)
+    whose real value changed in a server entry present before and after; never the values."""
+    old, new = _servers_of(raw_before, path), _servers_of(raw_after, path)
+    found = []
+    for key in new:
+        if key in old:
+            for what in hosts_mod._hidden_differences(old[key], new[key]):
+                found.append((key.rsplit("/", 1)[-1], what))
+    return found
+
+
+def _unmarked_hidden_changes(raw_before, raw_after, path, diff_lines):
+    """One ``+`` line per hidden change the in-place marks did not cover (names kept, values hidden), whatever the
+    file's layout."""
+    changes = _hidden_changes(raw_before, raw_after, path)
+    marked = sum(1 for line in diff_lines if line.startswith("+") and HIDDEN_CHANGE_MARK in line)
+    if marked >= len(changes):
+        return []
+    return ["+ %s: %s = %s%s\n" % (name, what, REDACTED, HIDDEN_CHANGE_MARK) for name, what in changes]
 
 
 def unified(before, after, path):
@@ -274,8 +337,11 @@ def unified(before, after, path):
     b = (after or "").splitlines(keepends=True)
     b = _mark_hidden_changes(raw_before.splitlines(keepends=True), raw_after.splitlines(keepends=True), a, b)
     label = str(path).lstrip("/\\")
-    return "".join(mask_secrets(line if line.endswith("\n") else line + "\n")
-                   for line in difflib.unified_diff(a, b, "a/" + label, "b/" + label, n=0))
+    diff = list(difflib.unified_diff(a, b, "a/" + label, "b/" + label, n=0))
+    extra = _unmarked_hidden_changes(raw_before, raw_after, path, diff)
+    if extra and not diff:
+        diff = ["--- a/%s\n" % label, "+++ b/%s\n" % label]
+    return "".join(mask_secrets(line if line.endswith("\n") else line + "\n") for line in diff + extra)
 
 
 def _hidden_env_values(rows):
@@ -1266,8 +1332,16 @@ def build_wire(c, view, post_install=True):
     base_finals = _finals(base)
     for change in base:
         if change.kind == "write" and change.changes_file:
-            if change.path and (str(change.path) not in [i["path"] for i in w.items if i["kind"] == "file"]):  # one item per file
+            key = str(change.path)
+            earlier = [i for i in w.items if i["kind"] == "file" and i["path"] == key and i["gate"] is None]
+            if change.path and not earlier:
                 w.items.append(_file_item(change))
+            elif earlier:  # one item per file: a later write to it is merged in (first before, last after)
+                item = earlier[0]
+                before, after = base_finals[key]
+                item["diff"] = unified(before, after, key)
+                if change.description not in item["description"].split("; "):
+                    item["description"] += "; " + change.description
         elif change.kind == "drift":
             w.drift.append(change.description)
             w.items.append({"id": "drift:%s" % change.description[:60], "kind": "drift", "gate": None, "granted": True,
@@ -1390,12 +1464,16 @@ def build_wire(c, view, post_install=True):
                 w.pending_gates.append("service")
     # project files (opt-in, for one repository root)
     project = c.project_dir()
-    if view.project_refused:
-        w.notes.append("project files not changed and the project_files opt-in not recorded: %s" % view.project_refused)
+    if view.project_refused:  # the opt-in was given with this command for a root that cannot take it: a failure
+        w.errors.append("project files not changed and the project_files opt-in not recorded: %s" % view.project_refused)
+        w.failed_gates.add("project_files")
     elif c.project is not None or view.project(project):
         refusal = project_refusal(c, project)
         granted = view.project(project)
-        if refusal:
+        if refusal and granted:  # granted earlier for this root, which no longer qualifies: report it, keep the grant
+            w.errors.append("project files not changed: %s" % refusal)
+            w.failed_gates.add("project_files")
+        elif refusal:
             w.notes.append("project files not changed: %s" % refusal)
         if "agentmemory" in w.wire_tools and not refusal:
             plan = si.plan_gitignore_block(project)
@@ -1442,7 +1520,7 @@ def save_post_install(c, done):
 def wire_view_result(c, w):
     return {"items": w.items, "blocked": None, "skipped_tools": w.skipped,
             "handshakes": handshake_summary(w.handshakes), "disabled_tools": w.disabled, "notes": w.notes,
-            "pending_opt_ins": sorted(w.pending_gates)}
+            "errors": list(w.errors), "drift": list(w.drift), "pending_opt_ins": sorted(w.pending_gates)}
 
 
 def run_leanctx_config(c, w, result):
@@ -1660,7 +1738,9 @@ def cmd_wire(c, repair=False):
               "consent_needed": view.needed(), "disclosures": disclosures_for(c), **wire_view_result(c, w)}
     if c.args.dry_run:
         result["dry_run"] = True
-        result["ok"] = not w.errors
+        result["ok"] = not w.errors and not w.drift  # the same test as the real run
+        if w.drift:
+            result["notes"].append("drifting entries would be left unchanged; re-run with --adopt to overwrite them")
         return result, EXIT_OK if result["ok"] else EXIT_FAIL
     refusal = approve(c, view, result, "repair" if repair else "wire")
     if refusal:
@@ -2243,6 +2323,9 @@ def cmd_retire(c):
         for cap in si.CAPABILITIES:
             if si.granted(tool, cap, c.home, c.env):
                 result["consent_changes"].append("revoke %s %s consent" % (tool, cap))
+    if not result["items"] and not result["consent_changes"]:
+        result["message"] = "nothing to retire: no %s wiring found in the %s configuration, and no consent recorded for it" % (
+            " or ".join(tools[::-1]), " or ".join(c.hosts))
     if c.args.dry_run:
         result["dry_run"] = True
         result["ok"] = not result["errors"]
@@ -2478,6 +2561,8 @@ def render(c, result, code):
         if result.get("next"):
             c.say(result["next"])
     elif name == "retire":
+        if result.get("message"):
+            c.say(result["message"])
         if not c.plan_shown:
             render_items(c, result.get("items", []))
             for line in result.get("consent_changes", []):

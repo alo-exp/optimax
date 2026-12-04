@@ -1124,9 +1124,9 @@ class BatchThreeInstallTests(Base):
         self.assertEqual(data, ("A=1\nB=2\n" + self.BLOCK).replace("\n", "\r\n").encode())
 
     def test_p4b_r1_09_a_crlf_gitignore_stays_crlf(self):
-        si.opt_in(["project_files"], "t", home=self.home, env={})
         project = Path(self.tmp.name) / "project"
         project.mkdir()
+        si.grant_project_root(project, "t", home=self.home, env={})
         crlf = GITIGNORE_BLOCK.replace("\n", "\r\n")
         old = GITIGNORE_BLOCK.replace("!.agentmemory/memory/**\n", "").replace("\n", "\r\n")
         (project / ".gitignore").write_bytes(("a\n".replace("\n", "\r\n")).encode() + old.encode() + b"z\r\n")
@@ -1328,13 +1328,26 @@ class ProjectFilesTests(Base):
         self.project.mkdir()
 
     def optin(self):
-        si.opt_in(["project_files"], "t", home=self.home, env={})
+        si.grant_project_root(self.project, "t", home=self.home, env={})
 
     def test_requires_project_files_opt_in(self):
         result = si.apply_project_gitignore(self.project, self.ctx())
         self.assertFalse(result["written"])
         self.assertEqual(result["missing"], ["opt-in: project_files"])
         self.assertFalse((self.project / ".gitignore").exists())
+
+    def test_p4b_c3r1_09_a_global_opt_in_without_this_root_does_not_write_the_gitignore(self):
+        si.opt_in(["project_files"], "t", home=self.home, env={})  # granted, but for no repository root
+        result = si.apply_project_gitignore(self.project, self.ctx())
+        self.assertFalse(result["written"])
+        self.assertTrue(result["missing"], result)
+        self.assertFalse((self.project / ".gitignore").exists())
+        other = Path(self.tmp.name) / "other"
+        other.mkdir()
+        si.grant_project_root(other, "t", home=self.home, env={})
+        self.assertFalse(si.apply_project_gitignore(self.project, self.ctx())["written"])
+        si.grant_project_root(self.project, "t", home=self.home, env={})
+        self.assertTrue(si.apply_project_gitignore(self.project, self.ctx())["written"])
 
     def test_creates_exact_block(self):
         self.optin()
@@ -1467,7 +1480,7 @@ class NonUtf8BytesTests(Base):
         project = Path(self.tmp.name) / "proj"
         project.mkdir()
         (project / ".gitignore").write_bytes(b"caf\xe9/\n")
-        si.opt_in(["project_files"], "t", home=self.home, env={})
+        si.grant_project_root(project, "t", home=self.home, env={})
         result = si.apply_project_gitignore(project, self.ctx())
         self.assertTrue(result["written"], result)
         self.assertTrue((project / ".gitignore").read_bytes().startswith(b"caf\xe9/\n"))
@@ -1513,6 +1526,25 @@ class ChildEnvironmentTests(Base):
         while time.monotonic() < deadline and not (log.exists() and log.read_text()):
             time.sleep(0.05)
         self.assertEqual(log.read_text(), "None")
+
+
+class DetachedSpawnWarningTests(Base):
+    def test_p5_c3r1_a_detached_server_start_does_not_leave_a_resource_warning(self):
+        import gc
+        import warnings
+        ctx = self.ctx(env={"PATH": str(self.bin), "HOME": str(self.home)})
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            pid = ctx.spawn([sys.executable, "-c", "import time; time.sleep(2)"], {"X": "1"}, self.home / "spawn.log")
+            gc.collect()
+
+        def reap():
+            try:
+                os.waitpid(pid, 0)
+            except (OSError, AttributeError):
+                pass
+        self.addCleanup(reap)
+        self.assertEqual([str(w.message) for w in caught if issubclass(w.category, ResourceWarning)], [])
 
 
 class CwdLookupTests(Base):
