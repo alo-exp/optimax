@@ -871,9 +871,11 @@ class HookCountDocTests(DocTestCase):
             for key in CODEX_KEYS:
                 self.assertDocHas(read(name), key, name)
 
-    def test_the_install_guide_says_what_the_review_prompt_check_blocks_and_that_it_is_unconfirmed_on_codex(self):
-        text = read("INSTALL.md")
-        self.assertDocHasAll(text, ("`UserPromptSubmit`", "`optimax-stack:`", "not confirmed live"), "INSTALL.md")
+    def test_the_install_guide_says_what_the_review_prompt_check_blocks_and_that_it_is_confirmed_on_codex(self):
+        text = normal(read("INSTALL.md"))
+        self.assertDocHasAll(text, ("`userpromptsubmit`", "`optimax-stack:`", "codex cli 0.173.0", "confirmed live"),
+                             "INSTALL.md")
+        self.assertDocLacks(text, "not confirmed live", "INSTALL.md")
 
 
 TIMING_PAGES = ("skills/optimax/references/calculator.md", "site/content/help/troubleshooting.md",
@@ -1111,9 +1113,9 @@ class Release076RepairDocTests(DocTestCase):
             "`signatures` views", "not checked at a codex spawn",
         ), "README.md")
 
-    def test_the_guard_limits_page_says_the_review_checks_are_unconfirmed_on_codex(self):
+    def test_the_guard_limits_page_says_the_review_checks_are_confirmed_live_on_both_hosts(self):
         self.assertDocHasAll(normal(read("site/content/help/limits.md")), (
-            "have their claude code payload shapes confirmed live",
+            "have their claude code and codex payload shapes confirmed live",
             "not checked at a codex spawn",
         ), "site/content/help/limits.md")
 
@@ -1148,3 +1150,74 @@ class Release076RepairDocTests(DocTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# The files the S11 package owns that talk about the Codex review checks (the hosts and architecture pages belong to the
+# docs package and are checked by their own owner).
+CODEX_REVIEW_DOCS = (
+    "CHANGELOG.md", "README.md", "INSTALL.md", "site/content/help/limits.md", "site/content/help/install.md",
+    "site/content/help/troubleshooting.md", "site/content/docs/review-ladder.md", "skills/review-ladder/SKILL.md",
+    "skills/optimax/references/calculator.md", "skills/optimax/references/platforms.md",
+)
+
+
+class CodexReviewLiveFactsDocTests(DocTestCase):
+    """S11: Codex CLI 0.173.0 was run live (December 2026). The review prompt check fires and blocks, an agentmemory deny is
+    honoured, a review subagent is recognised from its own log, `codex exec` shows no block reason, and an upgrade asks
+    for hook review again. No doc may still call the Codex payload shapes unconfirmed."""
+
+    STALE = ("not confirmed live", "documented hook schema", "is not established", "are not confirmed",
+             "is not confirmed live")
+
+    def text(self, path):
+        text = read(path)
+        if path == "CHANGELOG.md":
+            text = ChangelogDocTests().section()
+        return normal(text)
+
+    def test_no_doc_calls_the_codex_review_payload_shapes_unconfirmed(self):
+        for path in CODEX_REVIEW_DOCS:
+            text = self.text(path)
+            for stale in self.STALE:
+                self.assertDocLacks(text, stale, path)
+
+    def test_the_guard_script_no_longer_calls_the_codex_shapes_unconfirmed(self):
+        text = normal(read(GUARD_SCRIPT))
+        self.assertDocLacks(text, "not confirmed live", GUARD_SCRIPT)
+        self.assertDocHas(text, "agent_path", GUARD_SCRIPT)
+
+    def test_each_doc_that_describes_the_check_says_it_is_confirmed_on_codex_0_173_0(self):
+        for path in ("CHANGELOG.md", "README.md", "INSTALL.md", "site/content/help/limits.md",
+                     "site/content/docs/review-ladder.md", "skills/review-ladder/SKILL.md",
+                     "skills/optimax/references/calculator.md", "skills/optimax/references/platforms.md"):
+            text = self.text(path)
+            self.assertDocHas(text, "0.173.0", path)
+            self.assertDocHas(text, "confirmed live", path)
+
+    def test_the_docs_say_a_review_subagent_is_recognised_from_its_own_log(self):
+        for path in ("CHANGELOG.md", "skills/optimax/references/calculator.md", "skills/optimax/references/platforms.md",
+                     "skills/review-ladder/SKILL.md", "site/content/docs/review-ladder.md"):
+            text = self.text(path)
+            self.assertDocHas(text, "agent_path", path)
+            self.assertDocHas(text, "session_meta" if "calculator" in path else "log", path)
+
+    def test_the_docs_say_codex_exec_shows_no_block_reason_and_headless_reviews_check_the_stack_line_first(self):
+        for path in ("CHANGELOG.md", "INSTALL.md", "site/content/help/limits.md", "site/content/help/troubleshooting.md",
+                     "site/content/docs/review-ladder.md", "skills/review-ladder/SKILL.md",
+                     "skills/optimax/references/calculator.md"):
+            text = self.text(path)
+            self.assertDocHasAll(text, ("`codex exec`", "blocked by hook"), path)
+            self.assertDocHas(text, "stack line", path)
+
+    def test_the_docs_say_an_agentmemory_deny_is_honoured_on_codex(self):
+        for path in ("CHANGELOG.md", "skills/optimax/references/calculator.md"):
+            text = self.text(path)
+            self.assertDocHas(text, "honoured", path)
+
+    def test_the_trust_key_is_no_longer_called_unconfirmed(self):
+        for path in ("CHANGELOG.md", "README.md", "INSTALL.md", "site/content/help/install.md",
+                     "site/content/help/troubleshooting.md", "skills/optimax/references/platforms.md"):
+            text = self.text(path)
+            self.assertDocHas(text, "user_prompt_submit:0:0", path)
+            self.assertDocLacks(text, "key is not confirmed", path)
+            self.assertDocLacks(text, "not confirmed live", path)
