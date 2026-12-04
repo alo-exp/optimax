@@ -3170,6 +3170,23 @@ class BatchTwoGuardTests(GuardCase):
                 self.assertAllowed(data)
 
 
+class BatchThreeGuardTests(GuardCase):
+    """Batch 3 (S1): reserved user ids, Windows stdin deadline, dash-safe --user, Codex env default remedy, label."""
+
+    # ------------------------------------------------------------ P1-R1-01
+    def test_user_ids_whose_part_before_the_first_dot_is_a_device_name_are_refused(self):
+        import dispatch_guard
+        for bad in ("aux.smith", "con.x", "nul.tar", "com1.5", "lpt1.2", "com0", "lpt0", "COM0.x", "Prn.a.b", "AUX"):
+            with self.subTest(user=bad):
+                self.assertEqual(dispatch_guard._ledger_paths(str(self.root), [bad]), [])
+        for good in ("alice", "auxiliary", "console.x", "alice.con", "com10", "a.com1", "auto", "bob.smith"):
+            with self.subTest(user=good):
+                self.assertEqual([path for path, _ in dispatch_guard._ledger_paths(str(self.root), [good])],
+                                 [str(self.root / "model-perf" / (good + "-model-perf.csv"))])
+        self.assertEqual([path for path, _ in dispatch_guard._ledger_paths(str(self.root), ["aux.smith", "alice"])],
+                         [str(self.root / "model-perf" / "alice-model-perf.csv")])
+
+
 def argv_index(line, flag):
     return shlex.split(line).index(flag)
 

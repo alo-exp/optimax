@@ -114,6 +114,8 @@ _FIELDS = ("schema_version", "sequence", "timestamp", "event_type", "user_id", "
 _LEGACY_FIELDS = tuple(field for field in _FIELDS if field != "tier")
 _SESSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+_DEVICES = frozenset(("con", "prn", "aux", "nul") + tuple("com%d" % n for n in range(10))
+                     + tuple("lpt%d" % n for n in range(10)))  # Windows device names (com0 and lpt0 count)
 _RUN_ID = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _MARKER_LINE = re.compile(r"optimax-run:[ \t]*(.*)")
 _NEAR_MISS = re.compile(r"optimax[-_ ]?run", re.IGNORECASE)
@@ -184,6 +186,12 @@ def _read_stdin(limit=_STDIN_LIMIT, deadline=_STDIN_DEADLINE):
     if total > limit:
         raise _Allow
     return json.loads(b"".join(chunks))
+
+
+def _safe_user(value):
+    """A user id the guard names a ledger file after: the id grammar, and no Windows device name before its first dot."""
+    return (isinstance(value, str) and _SAFE_ID.fullmatch(value) is not None
+            and value.partition(".")[0].lower() not in _DEVICES)
 
 
 def _session_ok(value):
@@ -455,7 +463,7 @@ def _ledger_paths(root, users, unreadable=None):
     directory = os.path.join(root, "model-perf")
     named = []
     for user in users:
-        if user and _SAFE_ID.fullmatch(user):
+        if _safe_user(user):
             path = os.path.join(directory, user + "-model-perf.csv")
             if path not in named:
                 named.append(path)
@@ -518,7 +526,7 @@ def _holders(root, env, sessions, wanted, targets, activation, deadline, prefixe
         note(directory)
         return []
     env_user = env.get("OPTIMAX_USER")
-    env_user = env_user if isinstance(env_user, str) and _SAFE_ID.fullmatch(env_user) else None
+    env_user = env_user if _safe_user(env_user) else None
     selected = env_user  # a user the environment or the project pin names selects its ledger alone when it holds the session
     if env_user:
         users = [env_user]
@@ -653,7 +661,7 @@ def _unset_default(roots, env, activation):
             raise _Allow from None
         if state.get("default") in ("on", "off"):
             user = state.get("user_id")
-            if (state["default"] == "on" and isinstance(user, str) and _SAFE_ID.fullmatch(user)
+            if (state["default"] == "on" and _safe_user(user)
                     and "kill_switch" not in state.get("reasons", ()) and state.get("source") in
                     ("auto:project", "auto:env", "auto:user")):
                 return root, state

@@ -53,6 +53,19 @@ class NormalizeTests(unittest.TestCase):
             with self.subTest(value=bad):
                 self.assertIsNone(identity.normalize(bad))
 
+    def test_a_reserved_device_name_before_the_first_dot_is_rejected(self):
+        # P1-R1-01: Windows opens <id>-model-perf.csv as a device when the part before the first dot is a device name.
+        for bad in ("aux.smith", "con.x", "nul.tar", "com1.5", "lpt1.2", "com0", "lpt0", "COM0.x", "Lpt0.a", "PRN.b.c",
+                    "com9.x.y"):
+            with self.subTest(value=bad):
+                self.assertIsNone(identity.normalize(bad))
+
+    def test_names_that_only_contain_or_end_in_a_device_name_are_kept(self):
+        for good in ("auxiliary", "console.x", "alice.con", "smith.aux", "com10", "lpt10.x", "nullable", "a.com1",
+                     "com-1"):
+            with self.subTest(value=good):
+                self.assertEqual(identity.normalize(good), good)
+
     def test_the_longest_safe_id_is_kept(self):
         self.assertEqual(identity.normalize("a" * 128), "a" * 128)
 

@@ -13,8 +13,9 @@ import sys
 sys.dont_write_bytecode = True
 
 SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
-_RESERVED = frozenset(("auto", "con", "prn", "aux", "nul") + tuple("com%d" % n for n in range(1, 10))
-                      + tuple("lpt%d" % n for n in range(1, 10)))
+_DEVICES = frozenset(("con", "prn", "aux", "nul") + tuple("com%d" % n for n in range(10))
+                     + tuple("lpt%d" % n for n in range(10)))  # Windows device names (com0 and lpt0 count)
+_RESERVED = frozenset(("auto",)) | _DEVICES
 
 
 def normalize(value):
@@ -22,8 +23,9 @@ def normalize(value):
     if not isinstance(value, str):
         return None
     text = value.strip().lower()
-    if (SAFE_ID.fullmatch(text) is None or text in _RESERVED or text.endswith(".")
-            or text.endswith("-model-perf")):
+    # Windows opens `<id>-model-perf.csv` as a device when the part before the id's first dot is a device name.
+    if (SAFE_ID.fullmatch(text) is None or text in _RESERVED or text.partition(".")[0] in _DEVICES
+            or text.endswith(".") or text.endswith("-model-perf")):
         return None
     return text
 
