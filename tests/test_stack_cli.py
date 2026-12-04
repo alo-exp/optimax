@@ -1410,6 +1410,18 @@ class LeanctxExecuteLanguagesCliTests(StackCase):
         self.assertIn("javascript needs LeanCTX's approval", message)
 
     @needs_toml
+    def test_verify_empty_language_list_message_does_not_contradict_itself(self):
+        # P4a-C2R1-07: "allows no interpreted language without an approval prompt; python ... need LeanCTX's approval"
+        self.full_stack()
+        self.assertEqual(self.wire_all()[0], 0)
+        self.edit_wired_config()
+        message = self.check(self.js("verify", "--platform", "both")[1], "leanctx-execute-languages")["message"]
+        self.assertNotIn("allows no interpreted language", message)
+        self.assertIn("no language that runs without an approval prompt. python and javascript need LeanCTX's approval", message)
+        for needle in ("[BLOCKED]", "language=shell", self.GATE):
+            self.assertIn(needle, message)
+
+    @needs_toml
     def test_verify_warns_for_the_missing_one_when_only_python_is_allowed(self):
         self.full_stack()
         self.assertEqual(self.wire_all()[0], 0)
@@ -3181,9 +3193,11 @@ class MalformedStateShapeTests(StackCase):
             self.hosts(codex=False)
             self.place(kind, value)
             for command in (("wire", "--tools", "graphify", "--yes"), ("retire", "--tools", "rtk,context_mode", "--yes")):
-                code, out, err = self.cli(*command, "--platform", "claude")
+                code, out, err = self.cli(*command, "--platform", "claude", "--json")
                 self.assertNotIn("Traceback", out + err)
                 self.assertIn(code, (0, 1, 2), (kind, command, (out + err)[-300:]))
+                result = json.loads(out)  # a report, not a crash: the JSON parses and is not an internal error
+                self.assertNotIn("internal_error", result, (kind, command, out[-300:]))
 
 
 class ProjectFilesScopeTests(StackCase):
@@ -4095,6 +4109,15 @@ class DiffRedactionUnitTests(unittest.TestCase):
         self.assertNotIn(self.SENTINEL, diff)
         for kept in ("--header", "Authorization", "API_KEY", "mode=ro", "<redacted>"):
             self.assertIn(kept, diff)
+
+    def test_json_http_headers_tables_are_hidden_too(self):
+        # P4a-C2R1-08: the JSON redaction uses the same table list as the drift text (env, headers, http_headers)
+        before = json.dumps({"mcpServers": {"h": {"url": "https://x.example/mcp", "http_headers": {"X-Vendor": self.SENTINEL}}}},
+                            indent=2) + "\n"
+        after = before.replace(self.SENTINEL, self.SENTINEL + "-NEW")
+        diff = stack.unified(before, after, Path("/home/u/.claude.json"))
+        self.assertNotIn(self.SENTINEL, diff)
+        self.assertIn('"X-Vendor": "<redacted>"', diff)
 
     def test_manifest_tool_args_are_masked_too(self):
         before = json.dumps({"schema": rt.MANIFEST_SCHEMA, "tools": {}}, indent=2) + "\n"

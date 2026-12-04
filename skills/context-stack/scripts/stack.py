@@ -176,7 +176,7 @@ def mask_secrets(line):
 def _redact_servers(servers):
     for entry in servers.values():
         if isinstance(entry, dict):
-            for table in ("env", "headers"):  # headers: HTTP servers' request headers, which may carry a token
+            for table in stack_redact.VALUE_TABLES:  # env values and HTTP servers' request headers (may carry a token)
                 if isinstance(entry.get(table), dict):
                     entry[table] = {key: REDACTED for key in entry[table]}
             if isinstance(entry.get("args"), list):
@@ -1266,7 +1266,7 @@ def build_wire(c, view, post_install=True):
     base_finals = _finals(base)
     for change in base:
         if change.kind == "write" and change.changes_file:
-            if change.path and (str(change.path) not in [i["path"] for i in w.items if i["kind"] == "file"]):
+            if change.path and (str(change.path) not in [i["path"] for i in w.items if i["kind"] == "file"]):  # one item per file
                 w.items.append(_file_item(change))
         elif change.kind == "drift":
             w.drift.append(change.description)
@@ -1278,17 +1278,6 @@ def build_wire(c, view, post_install=True):
                             "path": str(change.path), "description": change.description, "diff": ""})
         elif change.kind == "info":
             w.notes.append(change.description)
-    # merge per-file items: one item per path with the combined diff of the base chain
-    merged = {}
-    for item in list(w.items):
-        if item["kind"] == "file" and item["path"] != str(rt.manifest_path(w.env2, c.home)):
-            merged.setdefault(item["path"], []).append(item)
-    for path_key, group in merged.items():
-        if len(group) > 1:
-            first, final = base_finals[path_key]
-            keep = dict(group[0], description="; ".join(i["description"] for i in group),
-                        diff=unified(first, final, path_key))
-            w.items = [i for i in w.items if i not in group] + [keep]
     for gate in ("disable_cm_plugin", "remove_conflicting_hooks"):
         with_gate = plan_hosts(c, view, w, {gate: True})
         gate_finals = _finals(with_gate)
@@ -2076,13 +2065,14 @@ def run_verify(c):
                     "lean-ctx ctx_execute runs %s without an approval prompt (%s); that code runs as you, outside the "
                     "host's permission prompt" % (", ".join(allowed), LEANCTX_EXECUTE_KEY), allowed=allowed)
             else:
+                lead = ("lean-ctx ctx_execute allows %s without an approval prompt; " % ", ".join(allowed) if allowed else
+                        "lean-ctx ctx_execute has no language that runs without an approval prompt. ")
                 add("leanctx-execute-languages", "warn",
-                    "lean-ctx ctx_execute allows %s without an approval prompt; %s LeanCTX's approval, which "
+                    "%s%s LeanCTX's approval, which "
                     "neither Claude Code nor Codex can show, so ctx_execute returns [BLOCKED]: use language=shell, or "
                     "opt in with `stack.py wire --tools leanctx --yes --opt-in %s` (python and javascript then run as "
                     "you, outside the host's permission prompt)" % (
-                        ", ".join(allowed) or "no interpreted language",
-                        " and ".join(absent) + (" needs" if len(absent) == 1 else " need"), LEANCTX_EXECUTE_GATE),
+                        lead, " and ".join(absent) + (" needs" if len(absent) == 1 else " need"), LEANCTX_EXECUTE_GATE),
                     allowed=allowed, missing=absent)
         status, message = instruction_block_verdict(c)
         add("instruction-leanctx-block", status, message)
@@ -2120,7 +2110,6 @@ def repair_plan(c):
         plan["notes"].append("no host configuration directory found; pass --platform to plan host repairs")
         return plan, view
     w = build_wire(c, view, post_install=False)
-    plan["blocked"] = None
     plan["items"] = w.items
     plan["notes"] = w.notes
     plan["skipped_tools"] = w.skipped
@@ -2378,8 +2367,7 @@ def cmd_plan(c):
     install = []
     for tool in c.tools:
         action = "update" if c.cli_path(tool, manifest) else "install"
-        entry = install_entries(c, view, action if action == "update" else "install")
-        install.extend(public_entry(e) for e in entry if e["tool"] == tool)
+        install.extend(public_entry(e) for e in install_entries(c, view, action) if e["tool"] == tool)
         install[-1]["action"] = action
     w = build_wire(c, view, post_install=True)
     leftovers = hosts_mod.retired_wiring(c.home, c.hosts, c.project_dir(), env=c.env) if c.hosts else []
@@ -2465,8 +2453,6 @@ def render(c, result, code):
         if result["retired"]["next"]:
             c.say("note: " + result["retired"]["next"])
         wire = result["wire"]
-        if wire["blocked"]:
-            c.say("wire: BLOCKED - %s" % wire["blocked"])
         render_items(c, wire["items"])
         for note in wire["notes"]:
             c.say("note: " + note)
@@ -2548,8 +2534,6 @@ def render(c, result, code):
             c.say("Repair plan:")
             for entry in plan.get("install", []):
                 c.say("  install %s: %s" % (entry["tool"], entry["status"]))
-            if plan.get("blocked"):
-                c.say("  BLOCKED: " + plan["blocked"])
             render_items(c, plan["items"])
             if plan.get("pending_opt_ins"):
                 c.say("  gated by opt-ins: " + ", ".join(plan["pending_opt_ins"]))
