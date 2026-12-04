@@ -303,19 +303,25 @@ def _first_record(path):
     try:
         with open(path, encoding="utf-8") as stream:
             record = json.loads(stream.readline())
-    except (OSError, UnicodeError, ValueError):
-        return None
+    except (OSError, UnicodeError, ValueError, RecursionError):
+        return None  # not a rollout we can read: another file in the folder, so it is skipped
     if isinstance(record, dict) and record.get("type") == "session_meta" and isinstance(record.get("payload"), dict):
         return record["payload"]
     return None
 
 
+def _texts(*values):
+    """The non-empty text among host-written values; any other shape in a foreign record is ignored."""
+    return {value for value in values if isinstance(value, str) and value}
+
+
 def _codex_spawn(meta):
     source = meta.get("source")
-    spawn = source.get("subagent", {}).get("thread_spawn") if isinstance(source, dict) else None
+    subagent = source.get("subagent") if isinstance(source, dict) else None
+    spawn = subagent.get("thread_spawn") if isinstance(subagent, dict) else None
     spawn = spawn if isinstance(spawn, dict) else {}
-    parents = {v for v in (meta.get("parent_thread_id"), spawn.get("parent_thread_id")) if v}
-    paths = {v for v in (meta.get("agent_path"), spawn.get("agent_path")) if v}
+    parents = _texts(meta.get("parent_thread_id"), spawn.get("parent_thread_id"))
+    paths = _texts(meta.get("agent_path"), spawn.get("agent_path"))
     return parents, paths
 
 
@@ -801,6 +807,11 @@ def main(argv=None):
     except ReceiptError as exc:
         print(json.dumps(exc.details, sort_keys=True), file=sys.stderr)
         return EXIT_CODES[exc.error]
+    except Exception as exc:  # a shape no reader above anticipated: a JSON error with its exit code, never a traceback
+        details = dict(error="unrecognised_format", message=(
+            "the host record has a shape this finder does not read (%s)" % type(exc).__name__))
+        print(json.dumps(details, sort_keys=True), file=sys.stderr)
+        return EXIT_CODES["unrecognised_format"]
     print(json.dumps(receipt, sort_keys=True))
     return 0
 

@@ -316,6 +316,15 @@ class ClaudeReceiptTests(ReceiptTestCase):
                 self.live_path().write_text("\n".join(lines) + "\n", encoding="utf-8")
                 self.assertError(self.claude(LIVE_AGENT), 6, "unrecognised_format")
 
+    def test_unexpected_failure_is_a_json_error_not_a_traceback(self):
+        # A line nested too deep for the JSON reader is a shape the finder does not read: a JSON error, never a traceback.
+        lines = self.live_path().read_text(encoding="utf-8").splitlines()
+        lines.insert(3, "[" * 200000)
+        self.live_path().write_text("\n".join(lines) + "\n", encoding="utf-8")
+        err = self.assertError(self.claude(LIVE_AGENT), 6, "unrecognised_format")
+        self.assertNotIn("Traceback", self.raw_output)
+        self.assertIn("RecursionError", err["message"])
+
     def test_traversal_and_glob_ids_are_rejected(self):
         for bad in ("../a3e0dfe24d022cad5", "a/b", "*", "a?", "", "..", "a3e0 dfe"):
             with self.subTest(agent=bad):
@@ -409,6 +418,17 @@ class CodexReceiptTests(ReceiptTestCase):
         folder = self.sessions / "2026/12/03"
         (folder / "rollout-2026-12-03T00-00-00-junk.jsonl").write_text("not json\n")
         (folder / "rollout-2026-12-03T00-00-01-other.jsonl").write_text('{"type": "something_else"}\n')
+        # Foreign session_meta shapes that name no parent of ours: a string subagent source (a review run),
+        # an object subagent without thread_spawn, and a parent id that is a list rather than text.
+        foreign = [{"source": {"subagent": "review"}}, {"source": {"subagent": {"other": "x"}}},
+                   {"parent_thread_id": ["x"]}]
+        for index, extra in enumerate(foreign, 2):
+            meta = dict(id=f"01a2b3c4-0000-7000-8000-00000000000{index}", timestamp="2026-12-02T16:53:08.124Z", **extra)
+            (folder / f"rollout-2026-12-03T00-00-0{index}-foreign.jsonl").write_text(
+                json.dumps({"type": "session_meta", "payload": meta}) + "\n")
+        # A first record nested too deep to parse is not ours either.
+        (folder / "rollout-2026-12-03T00-00-06-deep.jsonl").write_text(
+            '{"type": "session_meta", "payload": {"x": ' + "[" * 100000 + "]" * 100000 + "}}\n")
         code, out, err = self.codex(PARENT_A, "--since", "2026-12-02T00:00:00Z")
         self.assertEqual(code, 0, err)
         self.assertEqual(out["execution_id"], CHILD_A)
