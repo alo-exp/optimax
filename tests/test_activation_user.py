@@ -7,8 +7,13 @@ ledger merely because it is the only file in model-perf/.
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import stat
+import subprocess
 import sys
+import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -17,6 +22,7 @@ import test_activation as base
 activation = base.activation
 record = base.record
 NOW = base.NOW
+LIMIT = getattr(activation, "HOOK_CONTEXT_LIMIT", 2400)  # the code's bound; 2400 is the bound the old tests used
 
 
 class UserSandbox(base.Sandbox):
@@ -476,7 +482,7 @@ class HookUserTests(UserSandbox):
         if out is None:
             return None
         text = out["hookSpecificOutput"]["additionalContext"]
-        self.assertLess(len(text), 2400)
+        self.assertLessEqual(len(text), activation.HOOK_CONTEXT_LIMIT)
         return text
 
     def fake_git(self, body):
@@ -491,7 +497,8 @@ class HookUserTests(UserSandbox):
         text = self.text()
         self.assertIn("Optimax user id: alice (from the GitHub CLI login). Use it as --user; do not ask the user "
                       "for an id.", text)
-        self.assertIn("--user alice --session sess-123 status", text)
+        self.assertIn("on --user alice --source auto:env", text)
+        self.assertRegex(text, r"performance\.py --root \S+ --session sess-123 status")  # no --user: P3-05
         self.assertNotIn("<user>", text)
         self.assertNotIn("<your-id>", text)
         self.assertNotIn("could not find", text)
@@ -517,8 +524,11 @@ class HookUserTests(UserSandbox):
         self.assertIn("(from this project's saved id)", self.text())
         activation.write_pin(self.root, "pinned", now=NOW)
         text = self.text()
-        self.assertIn("Optimax user id: pinned (from this project's saved id)", text)
-        self.assertIn("--user pinned", text)
+        # PX-03: the standing default belongs to projrec; a different pin is named, never used for `on --source`.
+        self.assertIn("Optimax user id: projrec (from this project's saved id)", text)
+        self.assertIn("This project's saved id is pinned, but the standing default belongs to projrec", text)
+        self.assertIn("on --user projrec --source auto:project", text)
+        self.assertNotIn("--user pinned", text)
 
     def test_the_resume_and_compact_texts_state_the_id_too(self):
         self.gh_user("alice")
@@ -549,12 +559,12 @@ class HookUserTests(UserSandbox):
         self.ledger("bob")
         self.gh_user("alice")
         text = self.text("resume")
-        self.assertIn("This project has a ledger for bob and your GitHub id is alice. Ask the user once which to use",
-                      text)
-        self.assertIn("on --user bob --platform", text)
-        self.assertIn("on --user alice --platform", text)
-        self.assertIn("(continue the existing history)", text)
-        self.assertIn("(start a new ledger)", text)
+        self.assertIn("This project has a ledger for bob and your GitHub id is alice. Ask the user once which id is "
+                      "theirs", text)
+        # P3-01: no standing default here, so no `on` command is printed; only the id for `status` is asked.
+        self.assertNotRegex(text, r"\bon --user")
+        self.assertNotIn("--source", text)
+        self.assertIn("--user <user> --session sess-123 status", text)
         self.assertNotIn("Optimax user id:", text)
 
     def test_with_team_sync_on_the_detected_id_is_used_and_the_other_ledgers_are_named(self):
@@ -656,6 +666,514 @@ class UserCommandLineTests(UserSandbox):
     def test_help_lists_the_subcommand(self):
         done = self.cli("--help")
         self.assertIn("user", done.stdout)
+
+
+# ---------------------------------------------------------------- 0.7.6 pre-sweep repairs (R5)
+
+
+class HookSandbox(UserSandbox):
+    """A project with no standing default unless a test writes one; every id source is a fixture."""
+
+    def setUp(self):
+        super().setUp()
+        self.env["CLAUDE_PROJECT_DIR"] = str(self.root)
+
+    def transcript(self, host="claude"):
+        directory = ".claude" if host == "claude" else ".codex"
+        return str(self.home / directory / "projects" / "p" / "sess.jsonl")
+
+    def payload(self, source="startup", host="claude", **extra):
+        data = {"hook_event_name": "SessionStart", "source": source, "session_id": "sess-123",
+                "cwd": str(self.root), "transcript_path": self.transcript(host)}
+        data.update(extra)
+        return data
+
+    def text(self, source="startup", env=None, host="claude", **extra):
+        out = activation.hook_output(self.payload(source, host, **extra), env=env if env is not None else self.env,
+                                     home=self.home)
+        if out is None:
+            return None
+        return out["hookSpecificOutput"]["additionalContext"]
+
+    @staticmethod
+    def commands(text):
+        return [span for span in re.findall(r"`([^`]+)`", text) if span.startswith("python3 ")]
+
+    def run_command(self, command, env=None):
+        """Run one printed command with this interpreter; the environment is the fixture one."""
+        words = shlex.split(command)
+        self.assertEqual(words[:3], ["python3", "-I", "-B"], command)
+        process_env = {"HOME": str(self.home), "PATH": str(self.nobin), "GH_CONFIG_DIR": str(self.gh),
+                       "GLAB_CONFIG_DIR": str(self.glab), "CODEX_HOME": str(self.home / ".codex")}
+        process_env.update(env or {})
+        done = subprocess.run([sys.executable] + words[1:], stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, env=process_env, timeout=60)
+        self.assertEqual(done.returncode, 0, "%s\n%s\n%s" % (command, done.stdout, done.stderr))
+        return json.loads(done.stdout)
+
+
+class StandingDefaultUserTests(HookSandbox):
+    """PX-03 / P3-05: with a standing default on, the printed commands name the default's own user id."""
+
+    def setUp(self):
+        super().setUp()
+        self.put(self.project_file(), record("on", user="alice"))
+
+    def test_the_on_command_names_the_default_user_when_the_project_pin_differs(self):
+        activation.write_pin(self.root, "bob", now=NOW)
+        for source in ("startup", "resume", "compact"):
+            with self.subTest(source=source):
+                text = self.text(source)
+                self.assertIn("on --user alice --source auto:project --platform claude", text)
+                self.assertNotIn("--user bob", text)
+                self.assertIn("This project's saved id is bob, but the standing default belongs to alice", text)
+
+    def test_no_pin_note_when_the_pin_is_the_default_user(self):
+        activation.write_pin(self.root, "alice", now=NOW)
+        text = self.text()
+        self.assertIn("on --user alice --source auto:project --platform claude", text)
+        self.assertNotIn("saved id is", text)
+
+    def test_the_status_command_has_no_user_so_the_session_ledger_applies(self):
+        activation.write_pin(self.root, "bob", now=NOW)
+        for source in ("startup", "resume", "compact"):
+            with self.subTest(source=source):
+                text = self.text(source)
+                self.assertRegex(text, r"performance\.py --root \S+ --session sess-123 status")
+                self.assertNotRegex(text, r"--user \S+ --session sess-123 status")
+
+    def test_a_user_scope_default_names_its_own_user_too(self):
+        self.project_file().unlink()
+        self.put(self.user_file(), record("on", "user", user="carol"))
+        activation.write_pin(self.root, "bob", now=NOW)
+        text = self.text()
+        self.assertIn("on --user carol --source auto:user --platform claude", text)
+        self.assertIn("standing default belongs to carol", text)
+
+    def activate_and_check(self, env, pin=None):
+        if pin:
+            activation.write_pin(self.root, pin, now=NOW)
+        startup = self.text("startup", env=env)
+        for command in self.commands(startup):
+            self.assertNotIn("<", command)  # every printed command is runnable as it stands
+        status, on = None, None
+        for command in self.commands(startup):
+            if command.endswith(" status"):
+                status = command
+            elif " on --user" in command:
+                on = command
+        self.assertIsNotNone(status, startup)
+        self.assertIsNotNone(on, startup)
+        self.assertEqual(self.run_command(status)["session_state"], "unset")
+        self.assertEqual(self.run_command(on)["session_state"], "on")
+        for source in ("resume", "compact"):
+            later = self.text(source, env=env)
+            for command in self.commands(later):
+                self.assertNotIn("<", command)
+                if command.endswith(" status"):  # the on command is only for an unset session: it is refused now
+                    self.assertEqual(self.run_command(command)["session_state"], "on", command)
+
+    def test_every_printed_command_exits_zero_when_the_pin_differs(self):
+        self.activate_and_check(dict(self.env), pin="bob")
+
+    def test_every_printed_command_exits_zero_without_a_pin(self):
+        self.activate_and_check(dict(self.env))
+
+    def test_every_printed_command_exits_zero_for_a_user_scope_default(self):
+        self.project_file().unlink()
+        self.put(self.user_file(), record("on", "user", user="carol"))
+        self.activate_and_check(dict(self.env), pin="bob")
+
+
+class NoDefaultNoOnCommandTests(HookSandbox):
+    """P3-01: without a standing default the hook never prints a ready `on` command."""
+
+    def assert_no_on_command(self, text):
+        self.assertIsNotNone(text)
+        for command in self.commands(text):
+            self.assertNotRegex(command, r"\bon\b", command)
+        self.assertNotIn("--source", text)
+        self.assertNotRegex(text, r"\bon --user")
+
+    def test_an_unknown_id_asks_only_for_the_status_id(self):
+        self.ledger("bob")  # model-perf/ exists, nobody is detected, no default
+        for source in ("resume", "compact"):
+            with self.subTest(source=source):
+                text = self.text(source)
+                self.assert_no_on_command(text)
+                self.assertIn("could not find a GitHub or GitLab user id", text)
+                self.assertIn("Ask the user once", text)
+                self.assertIn("--user <user> --session sess-123 status", text)
+                self.assertIn("in the status command. Run `", text)
+
+    def test_a_continuity_choice_asks_only_for_the_status_id(self):
+        self.ledger("bob")
+        self.gh_user("alice")
+        for source in ("resume", "compact"):
+            with self.subTest(source=source):
+                text = self.text(source)
+                self.assert_no_on_command(text)
+                self.assertIn("This project has a ledger for bob and your GitHub id is alice. Ask the user once", text)
+                self.assertIn("--user <user> --session sess-123 status", text)
+
+    def test_several_ledgers_ask_only_for_the_status_id(self):
+        self.ledger("bob")
+        self.ledger("carl")
+        self.gh_user("alice")
+        self.assert_no_on_command(self.text("resume"))
+
+    def test_an_invalid_environment_user_asks_for_the_status_id_only(self):
+        self.ledger("bob")
+        text = self.text("resume", env=dict(self.env, OPTIMAX_USER="not valid!"))
+        self.assert_no_on_command(text)
+        self.assertIn("OPTIMAX_USER is set but is not a valid user id", text)
+
+    def test_a_known_id_status_command_has_no_user(self):
+        self.ledger("alice")
+        self.gh_user("alice")
+        text = self.text("resume")
+        self.assert_no_on_command(text)
+        self.assertIn("Optimax user id: alice (from the GitHub CLI login)", text)
+        self.assertRegex(text, r"performance\.py --root \S+ --session sess-123 status")
+        self.assertNotRegex(text, r"--user \S+ --session sess-123 status")
+
+    def test_a_standing_default_that_is_on_still_prints_its_on_command(self):
+        self.put(self.project_file(), record("on", user="alice"))
+        self.assertIn("on --user alice --source auto:project", self.text("resume"))
+
+
+class HostDetectionTests(HookSandbox):
+    """P3-06: the host comes from the transcript path under $CODEX_HOME or $CLAUDE_CONFIG_DIR, or a null transcript."""
+
+    def setUp(self):
+        super().setUp()
+        self.other = self.base / "other"
+        self.other.mkdir()
+        activation.write_default(self.other, "project", "bob", True, env={}, home=self.home, now=NOW)
+        self.put(self.project_file(), record("on", user="alice"))
+
+    def codex_payload(self, **extra):
+        data = {"hook_event_name": "SessionStart", "source": "startup", "session_id": "sess-123",
+                "cwd": str(self.other)}
+        data.update(extra)
+        return data
+
+    def context(self, payload, env):
+        out = activation.hook_output(payload, env=env, home=self.home)
+        return out["hookSpecificOutput"]["additionalContext"] if out else None
+
+    def test_a_transcript_under_a_custom_codex_home_is_codex(self):
+        custom = self.base / "stores" / "agent-home"
+        env = dict(self.env, CODEX_HOME=str(custom))
+        text = self.context(self.codex_payload(transcript_path=str(custom / "sessions" / "2026" / "rollout-1.jsonl")),
+                            env)
+        self.assertIn("--root " + shlex.quote(str(self.other)), text)
+        self.assertNotIn(str(self.root), text)
+        self.assertIn("--platform codex", text)
+
+    def test_a_transcript_under_a_custom_claude_config_dir_is_claude(self):
+        custom = self.base / "stores" / "cfg"
+        env = dict(self.env, CLAUDE_CONFIG_DIR=str(custom))
+        text = self.context(self.codex_payload(transcript_path=str(custom / "projects" / "p" / "s.jsonl")), env)
+        self.assertIn("--root " + shlex.quote(str(self.root)), text)
+        self.assertIn("--platform claude", text)
+
+    def test_a_null_transcript_on_a_codex_payload_does_not_let_the_claude_project_dir_win(self):
+        text = self.context(self.codex_payload(transcript_path=None), self.env)
+        self.assertIn("--root " + shlex.quote(str(self.other)), text)
+        self.assertNotIn(str(self.root), text)
+        self.assertIn("--platform codex", text)
+
+    def test_a_turn_id_marks_a_codex_payload(self):
+        text = self.context(self.codex_payload(turn_id="t-1"), self.env)
+        self.assertIn("--root " + shlex.quote(str(self.other)), text)
+
+    def test_a_null_transcript_with_an_unusable_cwd_may_still_use_the_project_dir(self):
+        text = self.context(self.codex_payload(transcript_path=None, cwd="relative"), self.env)
+        self.assertIn("--root " + shlex.quote(str(self.root)), text)
+
+    def test_a_payload_without_a_transcript_key_keeps_the_claude_project_dir_first(self):
+        text = self.context(self.codex_payload(), self.env)
+        self.assertIn("--root " + shlex.quote(str(self.root)), text)
+
+    def test_the_literal_dot_dirs_still_name_the_host(self):
+        for host, directory in (("codex", ".codex"), ("claude", ".claude")):
+            with self.subTest(host=host):
+                path = str(self.home / directory / "sessions" / "r.jsonl")
+                self.assertEqual(activation._hook_host({"transcript_path": path}, {}), host)
+
+    def test_the_environment_homes_outrank_a_misleading_dot_dir(self):
+        custom = self.base / ".claude" / "codexdata"
+        path = str(custom / "sessions" / "r.jsonl")
+        self.assertEqual(activation._hook_host({"transcript_path": path}, {"CODEX_HOME": str(custom)}), "codex")
+
+
+class AutoIsNotAUserTests(HookSandbox):
+    """P2-09: `auto`, in any case, means unset; it is never a literal user id."""
+
+    def test_the_environment_value_auto_resolves_like_unset(self):
+        self.gh_user("alice")
+        for value in ("auto", "AUTO", "Auto"):
+            with self.subTest(value=value):
+                found = self.who(env=dict(self.env, OPTIMAX_USER=value))
+                self.assertEqual((found["user_id"], found["source"]), ("alice", "gh"))
+
+    def test_the_flag_value_auto_resolves_in_any_case(self):
+        self.gh_user("alice")
+        for value in ("auto", "AUTO", "Auto"):
+            with self.subTest(value=value):
+                found = self.who(explicit=value)
+                self.assertEqual((found["user_id"], found["source"]), ("alice", "gh"))
+
+    def test_the_environment_value_auto_with_nothing_known_asks(self):
+        found = self.who(env=dict(self.env, OPTIMAX_USER="AUTO"))
+        self.assertEqual((found["user_id"], found["ask"]), (None, "none"))
+        self.assertEqual(found["reasons"], [])
+
+    def test_the_standing_default_does_not_mismatch_on_auto(self):
+        self.put(self.project_file(), record("on", user="alice"))
+        for value in ("auto", "AUTO"):
+            with self.subTest(value=value):
+                state = activation.resolve(self.root, env={"OPTIMAX_USER": value}, home=self.home)
+                self.assertEqual((state["default"], state["user_id"]), ("on", "alice"))
+                self.assertNotIn("user_mismatch", state["reasons"])
+
+    def test_the_hook_never_names_auto_as_the_user(self):
+        self.put(self.project_file(), record("on", user="alice"))
+        text = self.text(env=dict(self.env, OPTIMAX_USER="auto"))
+        self.assertIsNotNone(text)
+        self.assertIn("--user alice", text)
+        self.assertNotRegex(text, r"--user auto\b|user id: auto", "auto must not be taken as an id")
+
+
+class WindowsQuotingTests(base.Sandbox):
+    """P3-13: a path given to a Windows shell is one literal word under cmd.exe, Git Bash and PowerShell."""
+
+    def quoted(self, text):
+        with patch.object(activation, "_WINDOWS", True):
+            return activation._shell_path(text, "<project-root>")
+
+    def test_a_plain_windows_path_is_double_quoted(self):
+        self.assertEqual(self.quoted("C:\\Users\\me\\my project"), '"C:\\Users\\me\\my project"')
+
+    def test_characters_a_shell_would_expand_get_the_placeholder(self):
+        for text in ("C:\\work\\a$b", "C:\\work\\a`b", "C:\\work\\$(x)", 'C:\\work\\a"b', "C:\\work\\%PATH%",
+                     "C:\\work\\", "\\\\server\\share\\dir", "C:\\work\\a\nb"):
+            with self.subTest(text=text):
+                self.assertEqual(self.quoted(text), '"<project-root>"')
+
+    def test_the_posix_form_is_unchanged(self):
+        with patch.object(activation, "_WINDOWS", False):
+            self.assertEqual(activation._shell_path("/tmp/a b", "<p>"), "'/tmp/a b'")
+            self.assertEqual(activation._shell_path("/tmp/a$b", "<p>"), "'/tmp/a$b'")
+
+    def test_the_hook_text_never_carries_an_expandable_path_on_windows(self):
+        root = self.base / "dollar$dir"
+        root.mkdir()
+        activation.write_default(root, "project", "alice", True, env={}, home=self.home, now=NOW)
+        with patch.object(activation, "_WINDOWS", True):
+            out = activation.hook_output({"source": "startup", "session_id": "s", "cwd": str(root)},
+                                         env={"CLAUDE_PROJECT_DIR": str(root)}, home=self.home)
+        text = out["hookSpecificOutput"]["additionalContext"]
+        self.assertNotIn("dollar$dir", text)
+        self.assertIn('--root "<project-root>"', text)
+
+
+class WindowsReadTests(base.Sandbox):
+    """P3-14: binary opens where the flag exists, and a stdin read that stops at its deadline."""
+
+    FLAG = 1 << 30  # stands in for os.O_BINARY, which only Windows has
+
+    def test_preference_files_are_opened_with_o_binary_where_it_exists(self):
+        path = self.base / "pref.json"
+        path.write_bytes(b"{}")
+        seen = []
+        real_open = os.open
+
+        def spy(file, flags, *args, **keywords):
+            seen.append(flags)
+            return real_open(file, flags & ~self.FLAG, *args, **keywords)
+
+        with patch.object(os, "O_BINARY", self.FLAG, create=True), patch.object(os, "open", spy):
+            self.assertEqual(activation._read_small(str(path), 100), ("ok", b"{}"))
+        self.assertTrue(seen and seen[0] & self.FLAG, "O_BINARY was not requested")
+
+    def test_a_system_without_o_binary_still_opens_files(self):
+        path = self.base / "pref.json"
+        path.write_bytes(b"{}")
+        self.assertEqual(activation._read_small(str(path), 100), ("ok", b"{}"))
+
+    def windows_stdin(self, descriptor):
+        class Buffer:
+            def read(self, size=-1):  # a text-mode style read: blocks until the writer closes
+                time.sleep(3)
+                return b""
+
+        class Stdin:
+            buffer = Buffer()
+
+            def fileno(self):
+                return descriptor
+
+        return Stdin()
+
+    def read_on_windows(self, descriptor, deadline):
+        with patch.object(os, "name", "nt"), patch.object(activation, "_WINDOWS", True), \
+                patch.object(sys, "stdin", self.windows_stdin(descriptor)):
+            started = time.monotonic()
+            value = activation._read_stdin(deadline=deadline)
+            return value, time.monotonic() - started
+
+    def pipe(self):
+        read_end, write_end = os.pipe()
+        self.addCleanup(os.close, read_end)
+        self.addCleanup(os.close, write_end)
+        return read_end, write_end
+
+    def test_a_partial_payload_on_an_open_pipe_ends_at_the_deadline(self):
+        read_end, write_end = self.pipe()
+        os.write(write_end, b'{"source": "startup", ')
+        value, elapsed = self.read_on_windows(read_end, 0.4)
+        self.assertIsNone(value)
+        self.assertLess(elapsed, 1.5)
+
+    def test_a_complete_payload_on_an_open_pipe_returns_at_once(self):
+        read_end, write_end = self.pipe()
+        os.write(write_end, b'{"source": "startup", "session_id": "s1", "cwd": "/x"}')
+        value, elapsed = self.read_on_windows(read_end, 3.5)
+        self.assertEqual(value, {"source": "startup", "session_id": "s1", "cwd": "/x"})
+        self.assertLess(elapsed, 1.0)
+
+    def test_a_payload_in_two_pieces_is_assembled(self):
+        read_end, write_end = self.pipe()
+        os.write(write_end, b'{"source": "sta')
+        timer = threading.Timer(0.3, os.write, (write_end, b'rtup", "cwd": "/y"}'))
+        timer.start()
+        self.addCleanup(timer.join)
+        value, elapsed = self.read_on_windows(read_end, 3.5)
+        self.assertEqual(value, {"source": "startup", "cwd": "/y"})
+
+    def test_an_oversize_payload_is_refused(self):
+        read_end, write_end = self.pipe()
+        os.write(write_end, b'{"pad": "' + b"x" * 30000)
+        with patch.object(os, "name", "nt"), patch.object(activation, "_WINDOWS", True), \
+                patch.object(sys, "stdin", self.windows_stdin(read_end)):
+            self.assertIsNone(activation._read_stdin(limit=1000, deadline=1.0))
+
+
+class ContextBoundTests(HookSandbox):
+    """P5-14: the hook text is bounded in code, with paths as long as the checkout and project allow."""
+
+    def long_root(self):
+        root = self.base
+        while len(str(root)) < 285:
+            root = root / ("long-directory-name-%d" % len(str(root)))
+        root.mkdir(parents=True)
+        return root
+
+    def long_script(self):
+        directory = self.base / ("s" * 120) / ("t" * 120)
+        return str(directory / "scripts" / "activation.py")
+
+    def test_long_paths_never_push_the_text_past_the_bound(self):
+        root = self.long_root()
+        activation.write_default(root, "project", "alice", True, env={}, home=self.home, now=NOW)
+        for source in ("startup", "resume", "compact"):
+            with self.subTest(source=source), patch.object(activation, "__file__", self.long_script()):
+                out = activation.hook_output({"source": source, "session_id": "s" * 100, "cwd": str(root),
+                                              "transcript_path": self.transcript()},
+                                             env={"CLAUDE_PROJECT_DIR": str(root)}, home=self.home)
+                text = out["hookSpecificOutput"]["additionalContext"]
+                self.assertLessEqual(len(text), LIMIT)
+                self.assertIn("--root", text)  # the command is still printed, with placeholders for the paths
+                self.assertIn("status", text)
+
+    def hook_with_limit(self, root, limit, source="startup"):
+        with patch.object(activation, "__file__", self.long_script()), patch.object(activation, "HOOK_CONTEXT_LIMIT", limit):
+            out = activation.hook_output({"source": source, "session_id": "sess-123", "cwd": str(root),
+                                          "transcript_path": self.transcript()},
+                                         env={"CLAUDE_PROJECT_DIR": str(root)}, home=self.home)
+        return out["hookSpecificOutput"]["additionalContext"]
+
+    def test_a_text_over_the_bound_uses_placeholders_for_the_paths(self):
+        root = self.long_root()
+        activation.write_default(root, "project", "alice", True, env={}, home=self.home, now=NOW)
+        full = self.hook_with_limit(root, 100000)
+        self.assertIn(str(root), full)
+        shortened = self.hook_with_limit(root, len(full) - 1)
+        self.assertLess(len(shortened), len(full))
+        self.assertNotIn(str(root), shortened)
+        self.assertIn('--root "<project-root>"' if os.name == "nt" else "--root '<project-root>'", shortened)
+        self.assertIn("<path-to-optimax>/performance.py", shortened)
+        self.assertIn("on --user alice --source auto:project --platform claude", shortened)
+
+    def test_a_text_that_cannot_be_shortened_enough_is_replaced_by_the_short_fixed_text(self):
+        root = self.long_root()
+        activation.write_default(root, "project", "alice", True, env={}, home=self.home, now=NOW)
+        text = self.hook_with_limit(root, 700)
+        self.assertEqual(text, activation._OVERLONG_TEXT)
+        self.assertLessEqual(len(text), 700)
+        self.assertIn("status", text)
+        self.assertIn("optimax:optimax", text)
+
+    def test_the_context_stack_line_is_dropped_before_the_fixed_text(self):
+        root = self.long_root()
+        activation.write_default(root, "project", "alice", True, env={}, home=self.home, now=NOW)
+        with patch.object(activation, "_stack_line", return_value="STACK-LINE " * 40):
+            with_stack = self.hook_with_limit(root, 100000)
+            self.assertIn("STACK-LINE", with_stack)
+            shortened = self.hook_with_limit(root, len(with_stack) - 1)
+            self.assertIn("STACK-LINE", shortened)  # shortening the paths comes first
+            without = self.hook_with_limit(root, len(shortened) - 1)
+        self.assertNotIn("STACK-LINE", without)
+        self.assertIn("on --user alice --source auto:project", without)
+
+    def test_short_paths_are_printed_in_full(self):
+        self.put(self.project_file(), record("on", user="alice"))
+        text = self.text()
+        self.assertIn(str(self.root), text)
+        self.assertIn(str(base.SCRIPTS / "performance.py"), text)
+
+    def test_the_worst_case_with_placeholders_fits_the_bound(self):
+        # Five 128-character other ledgers, a 128-character session id and a detected id: the longest text there is.
+        self.gh_user("alice")
+        for index in range(5):
+            self.ledger(("%d" % index) * 128)
+        self.sync_on()
+        self.put(self.project_file(), record("on", user="alice"))
+        root = self.root
+        with patch.object(activation, "__file__", self.long_script()):
+            out = activation.hook_output({"source": "startup", "session_id": "s" * 128, "cwd": str(root),
+                                          "transcript_path": self.transcript()},
+                                         env=dict(self.env), home=self.home)
+        self.assertLessEqual(len(out["hookSpecificOutput"]["additionalContext"]), LIMIT)
+
+    def test_the_bound_holds_for_the_ask_texts(self):
+        for index in range(5):
+            self.ledger(("%d" % index) * 128)
+        self.gh_user("a" * 100)
+        root = self.long_root()
+        for index in range(5):
+            path = root / "model-perf" / (("%d" % index) * 128 + "-model-perf.csv")
+            path.parent.mkdir(exist_ok=True)
+            path.write_text("x")
+        env = dict(self.env, CLAUDE_PROJECT_DIR=str(root))
+        with patch.object(activation, "__file__", self.long_script()):
+            out = activation.hook_output({"source": "resume", "session_id": "s" * 128, "cwd": str(root),
+                                          "transcript_path": self.transcript()}, env=env, home=self.home)
+        self.assertLessEqual(len(out["hookSpecificOutput"]["additionalContext"]), LIMIT)
+
+
+class HookStillWritesNothingTests(HookSandbox):
+    def test_the_hook_writes_nothing_in_the_new_branches(self):
+        self.put(self.project_file(), record("on", user="alice"))
+        activation.write_pin(self.root, "bob", now=NOW)
+        self.ledger("alice")
+        before = (base.snapshot(self.root), base.snapshot(self.home))
+        for source in ("startup", "resume", "compact"):
+            self.text(source)
+            self.text(source, host="codex", turn_id="t")
+        self.assertEqual((base.snapshot(self.root), base.snapshot(self.home)), before)
 
 
 if __name__ == "__main__":

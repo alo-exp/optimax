@@ -577,7 +577,8 @@ class HookOutputTests(Sandbox):
         self.assertEqual(set(inner), {"hookEventName", "additionalContext"})
         self.assertEqual(inner["hookEventName"], "SessionStart")
         self.assertIsInstance(inner["additionalContext"], str)
-        self.assertLess(len(inner["additionalContext"]), 2000)
+        # The bound is the code's own (P5-14): it holds whatever the length of the checkout and project paths.
+        self.assertLessEqual(len(inner["additionalContext"]), activation.HOOK_CONTEXT_LIMIT)
         return inner["additionalContext"]
 
     def payload(self, source="startup", **extra):
@@ -611,7 +612,7 @@ class HookOutputTests(Sandbox):
                 self.assertIn(" status", text)
                 self.assertIn("session_state", text)
                 self.assertIn("unset", text)
-                self.assertIn("on --source auto:project", text)
+                self.assertIn("on --user alice --source auto:project", text)
                 self.assertIn("instruction audit", text)
                 self.assertIn(CASUAL, text)
                 self.assertIn("Orchestrator recommendation", text)
@@ -624,11 +625,10 @@ class HookOutputTests(Sandbox):
     def test_startup_sources_env_and_user(self):
         env = dict(self.env, OPTIMAX_DEFAULT="on", OPTIMAX_USER="bob")
         text = self.context(self.payload(), env)
-        self.assertIn("on --source auto:env", text)
-        self.assertIn("--user bob", text)
+        self.assertIn("on --user bob --source auto:env", text)
         self.put(self.user_file(), record("on", "user"))
         text = self.context(self.payload(), self.env)
-        self.assertIn("on --source auto:user", text)
+        self.assertIn("on --user alice --source auto:user", text)
 
     def test_unknown_user_asks_to_establish_identity(self):
         text = self.context(self.payload(), dict(self.env, OPTIMAX_DEFAULT="on"))
@@ -649,11 +649,14 @@ class HookOutputTests(Sandbox):
                                        r"--user <your-id> --source auto:env --platform %s" % re.escape(host))
                 self.assertIn("Do not take it from the ledger files in model-perf/", text)
 
-    def test_unknown_user_with_a_ledger_only_gives_the_plain_ready_command(self):
+    def test_unknown_user_with_a_ledger_only_asks_for_the_status_id_and_prints_no_on_command(self):
+        # P3-01: without a standing default the hook must not hand over a ready `on` command.
         (self.root / "model-perf").mkdir()
         text = self.context(self.payload("resume", transcript_path="/h/.codex/sessions/r.jsonl"))
-        self.assertIn("sess-123 on --user <your-id> --platform codex", text)
-        self.assertNotIn("--source", text[text.index("--user <your-id>"):])
+        self.assertIn("Ask the user once for the id to use", text)
+        self.assertIn("--user <user> --session sess-123 status", text)
+        self.assertNotRegex(text, r"sess-123 on\b")
+        self.assertNotIn("--source", text)
 
     def test_a_known_user_gets_no_placeholder_id_command(self):
         self.put(self.user_file(), record("off", "user", user="carol"))
@@ -665,7 +668,7 @@ class HookOutputTests(Sandbox):
         self.put(self.project_file(), record("on", user="bob"))
         (self.root / "model-perf").mkdir()
         text = self.context(self.payload("resume"), dict(self.env, OPTIMAX_AUTOACTIVATE="0"))
-        self.assertIn("--user bob", text)
+        self.assertIn("Optimax user id: bob (from this project's saved id)", text)
         self.assertNotIn("could not find a GitHub or GitLab user id", text)
         self.assertNotIn("<user>", text)
 
@@ -674,14 +677,13 @@ class HookOutputTests(Sandbox):
         self.put(self.user_file(), record("on", "user", user="carol"))
         (self.root / "model-perf").mkdir()
         text = self.context(self.payload("resume"), dict(self.env, OPTIMAX_AUTOACTIVATE="0"))
-        self.assertIn("--user bob", text)
+        self.assertIn("Optimax user id: bob (from this project's saved id)", text)
         self.assertNotIn("carol", text)
 
     def test_user_hint_takes_user_record_when_env_default_wins(self):
         self.put(self.user_file(), record("off", "user", user="carol"))
         text = self.context(self.payload(), dict(self.env, OPTIMAX_DEFAULT="on"))
-        self.assertIn("on --source auto:env", text)
-        self.assertIn("--user carol", text)
+        self.assertIn("on --user carol --source auto:env", text)
         self.assertNotIn("could not find a GitHub or GitLab user id", text)
 
     def test_user_hint_skips_an_invalid_project_record(self):
@@ -689,7 +691,7 @@ class HookOutputTests(Sandbox):
         self.put(self.project_file(), "{not json")
         self.put(self.user_file(), record("on", "user", user="dave"))
         text = self.context(self.payload("resume"), self.env)
-        self.assertIn("--user dave", text)
+        self.assertIn("Optimax user id: dave (from your preferences)", text)
         self.assertNotIn("could not find a GitHub or GitLab user id", text)
 
     def test_user_hint_never_guesses_from_the_model_perf_listing(self):
@@ -752,7 +754,7 @@ class HookOutputTests(Sandbox):
                 self.assertIn("bounded Executors", text)
                 self.assertIn("Advisor consultation is not execution", text)
                 self.assertIn("checkpoint", text)
-                self.assertIn("on --source auto:project --platform <claude|codex>", text)
+                self.assertIn("on --user alice --source auto:project --platform <claude|codex>", text)
                 self.assertIn(CASUAL, text)
                 self.assertIn("optimax:optimax", text)
                 self.assertLess(text.index("optimax:optimax"), text.index("run the explicit activation flow"))
@@ -767,11 +769,12 @@ class HookOutputTests(Sandbox):
         env = dict(self.env, OPTIMAX_USER="alice")
         text = self.context(self.payload("compact"), env)
         self.assertIn("bounded Executors", text)
-        self.assertIn("--user alice", text)
+        self.assertIn("Optimax user id: alice (from OPTIMAX_USER)", text)
         self.assertNotIn("ignore all", text)
         self.assertIsNone(self.hook(self.payload("startup"), env))
         # Existence of model-perf/ is the whole condition: another or unknown user still gets the reminder.
-        self.assertIn("--user carol", self.context(self.payload("resume"), dict(self.env, OPTIMAX_USER="carol")))
+        self.assertIn("Optimax user id: carol (from OPTIMAX_USER)",
+                      self.context(self.payload("resume"), dict(self.env, OPTIMAX_USER="carol")))
 
     def test_ledger_contents_never_read(self):
         ledger = self.root / "model-perf" / "alice-model-perf.csv"
@@ -1080,7 +1083,7 @@ class StackReminderTests(Sandbox):
         text = self.line("startup")
         self.assertIn("standing default is ON", text)
         self.assertIn("context stack", text)
-        self.assertLess(len(text), 2000)
+        self.assertLessEqual(len(text), activation.HOOK_CONTEXT_LIMIT)
 
     def test_install_only_declined_or_revoked_consent_is_not_enough(self):
         self.put_manifest()
@@ -1474,14 +1477,16 @@ class ReviewFixTests(Sandbox):
         out = self.hook({"source": "startup", "session_id": "s", "cwd": str(self.root)},
                         env={"CLAUDE_PROJECT_DIR": str(self.root)})
         text = out["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("on --source auto:project --platform <claude|codex>", text)
+        self.assertIn("on --user alice --source auto:project --platform <claude|codex>", text)
         self.assertIn("actual host", text)
         self.assertIn("--complexity (optional: low|medium|high|super_high)", text)
         self.assertIn("--instruction-context (optional, a JSON object of host facts, normally omitted)", text)
         self.assertNotIn("usual", text)
         self.assertIn("before answering the user's first request", text)
         self.assertIn("session stays off", text)
-        self.assertLess(len(text), 1500)
+        # Fixed wording only: the paths (as long as the temporary directory happens to be) are not counted.
+        wording = text.replace(str(self.root), "").replace(str(SCRIPTS / "performance.py"), "")
+        self.assertLess(len(wording), 1700)
 
     # --- stop hint by source -------------------------------------------------------
 
@@ -1688,7 +1693,7 @@ class CommandLineTests(Sandbox):
             out = json.loads(result.stdout)
             context = out["hookSpecificOutput"]["additionalContext"]
             self.assertIn("--session abc-1", context)
-            self.assertIn("on --source auto:project", context)
+            self.assertIn("on --user alice --source auto:project", context)
 
     def test_hook_always_exits_zero_on_bad_stdin(self):
         activation.write_default(self.root, "project", "alice", True, env={}, home=self.home, now=NOW)
@@ -1880,7 +1885,7 @@ class ReleaseFixTests(Sandbox):
         text = self.text(self.payload(cwd=str(root)))
         self.assertIn(shlex.quote(str(SCRIPTS / "performance.py")), text)
         self.assertIn("--root " + shlex.quote(str(root)), text)
-        words = text[text.index("--root "):text.index(" --user ")]
+        words = text[text.index("--root "):text.index(" --session ")]
         shell = subprocess.run(["/bin/sh", "-c", "printf '%s\\n' " + words], cwd=str(self.base),
                                capture_output=True, timeout=10)
         self.assertEqual(shell.returncode, 0, shell.stderr)
@@ -1934,8 +1939,8 @@ class ReleaseFixTests(Sandbox):
         primary, worktree = make_worktree(self.base)
         activation.write_default(primary, "project", "alice", True, env={}, home=self.home, now=NOW)
         text = self.text(self.payload(cwd=str(worktree)), env={"CLAUDE_PROJECT_DIR": str(worktree)})
-        self.assertEqual(text.count("--root "), 1)
-        self.assertIn("--root " + shlex.quote(str(primary)), text)
+        # The status and the on command each name the root; both name the primary checkout, once each.
+        self.assertEqual(re.findall(r"--root (\S+)", text), [shlex.quote(str(primary))] * 2)
 
     # --- the SessionStart wording follows the payload source
 
