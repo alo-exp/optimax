@@ -3738,6 +3738,16 @@ class ReviewStackDispatchTests(StackCase):
         self.assertAllowed(self.review(self.line(self.graph())))
         self.assertAllowed(self.review(), env=dict(self.env, OPTIMAX_GUARD="0"))
 
+    def test_the_auto_activation_switch_does_not_turn_the_review_check_off(self):
+        # PX-C2R1-01 (Orchestrator decision): the review checks honour only OPTIMAX_GUARD=0.
+        self.manifest()
+        off = dict(self.env, OPTIMAX_AUTOACTIVATE="0")
+        self.denial(self.review(), env=off)
+        self.assertAllowed(self.review(self.line(self.graph())), env=off)
+        self.assertAllowed(self.review(), env=dict(off, OPTIMAX_GUARD="0"))
+        # the scored dispatch rules keep both switches
+        self.assertAllowed(self.payload(), env=off)
+
     def test_an_off_session_still_follows_the_manifest_rules(self):
         self.engine().set_enabled(SESSION, False)
         self.assertAllowed(self.review())  # no manifest: the line may be left out
@@ -3844,6 +3854,14 @@ class ReviewPromptTests(StackCase):
         self.blocked(self.prompt_payload(text, session="sess-never-seen"))  # no ledger at all
         self.assertAllowed(self.prompt_payload(text, session="sess-never-seen"), env=dict(self.env, OPTIMAX_GUARD="0"))
         self.assertAllowed(self.prompt_payload(text + "\n" + self.line(self.graph())))
+
+    def test_the_auto_activation_switch_does_not_turn_the_prompt_check_off(self):
+        # PX-C2R1-01 (Orchestrator decision): the review checks honour only OPTIMAX_GUARD=0.
+        self.manifest()
+        text = "x\n" + REVIEW
+        off = dict(self.env, OPTIMAX_AUTOACTIVATE="0")
+        self.blocked(self.prompt_payload(text), env=off)
+        self.assertAllowed(self.prompt_payload(text), env=dict(off, OPTIMAX_GUARD="0"))
 
     def test_unreadable_or_odd_payloads_allow(self):
         self.manifest()
@@ -4031,6 +4049,14 @@ class ReviewToolTests(StackCase):
     def test_leanctx_compressed_views_are_allowed_outside_a_review(self):
         path = self.claude_main("fix the bug")
         self.assertAllowed(self.tool_payload("mcp__leanctx__ctx_read", path, tool_input={"mode": "map"}))
+
+    def test_the_auto_activation_switch_does_not_turn_the_tool_denials_off(self):
+        # PX-C2R1-01 (Orchestrator decision): the review checks honour only OPTIMAX_GUARD=0.
+        path = self.claude_main(REVIEW)
+        off = dict(self.env, OPTIMAX_AUTOACTIVATE="0")
+        self.denial(self.tool_payload("mcp__agentmemory__memory_save", path), env=off)
+        self.denial(self.tool_payload("mcp__leanctx__ctx_read", path, tool_input={"mode": "map"}), env=off)
+        self.assertAllowed(self.tool_payload("mcp__agentmemory__memory_save", path), env=dict(off, OPTIMAX_GUARD="0"))
 
     # -------------------------------------------------------------------- scope and hosts
     def test_the_rule_applies_whatever_the_session_state(self):

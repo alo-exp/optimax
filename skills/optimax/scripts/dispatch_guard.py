@@ -113,8 +113,8 @@ The guard is stateless, read-only and fails open: it takes no lock, writes nothi
 run it with `-B`), runs no subprocess and never validates the ledger. It reads each ledger once, without
 following symlinks. Any doubt (unreadable or oversize file, no valid header, unexpected exception, unknown
 session, scan budget spent) allows the dispatch. Limits: it cannot see whether one run id is reused by two
-spawns, and it does nothing on a host that has not trusted the hook. Opt out with OPTIMAX_GUARD=0 or
-OPTIMAX_AUTOACTIVATE=0. Standard library only; Python 3.9 or newer.
+spawns, and it does nothing on a host that has not trusted the hook. Opt out with OPTIMAX_GUARD=0 (every check) or
+OPTIMAX_AUTOACTIVATE=0 (the dispatch rules, follow-ups and Stop, not the review checks). Standard library only; Python 3.9 or newer.
 """
 import csv
 import datetime
@@ -869,10 +869,17 @@ class _Request(object):
     __slots__ = ("session", "sessions", "nested", "bases", "inherited", "activation", "here")
 
 
+def _guard_off(env):
+    """The kill switch every check honours (OPTIMAX_GUARD=0); the review checks honour no other."""
+    if str(env.get("OPTIMAX_GUARD", "")).strip().lower() in _OFF_VALUES:
+        raise _Allow
+
+
 def _switched_off(env):
-    for name in ("OPTIMAX_GUARD", "OPTIMAX_AUTOACTIVATE"):
-        if str(env.get(name, "")).strip().lower() in _OFF_VALUES:
-            raise _Allow
+    """The scored dispatch rules, follow-ups and Stop also honour OPTIMAX_AUTOACTIVATE=0."""
+    _guard_off(env)
+    if str(env.get("OPTIMAX_AUTOACTIVATE", "")).strip().lower() in _OFF_VALUES:
+        raise _Allow
 
 
 def _usable_dir(candidate):
@@ -962,12 +969,16 @@ def _unset_default(roots, env, activation):
 
 
 def _decide(payload, env):
-    """The deny reason for a PreToolUse payload; raises _Allow to allow."""
-    _switched_off(env)
+    """The deny reason for a PreToolUse payload; raises _Allow to allow.
+
+    The review checks (the stack line of a review brief, agentmemory and LeanCTX denials in a review) honour only
+    OPTIMAX_GUARD=0; follow-ups and the scored dispatch rules also honour OPTIMAX_AUTOACTIVATE=0."""
+    _guard_off(env)
     if not isinstance(payload, dict):
         raise _Allow
     name = payload.get("tool_name")
     if _is_followup(name):
+        _switched_off(env)
         return _decide_followup(payload, env, name)
     kind = _stack_tool(payload)
     if kind:
@@ -980,6 +991,7 @@ def _decide(payload, env):
         denial = _review_dispatch_check(payload.get("tool_input"), env)
         if denial:
             return denial
+    _switched_off(env)
     request = _request(payload, env)
     session = request.session
     tool_input = payload.get("tool_input")
@@ -1740,8 +1752,8 @@ def _decide_prompt(payload, env):
 
     A reviewer that is a separate session (a headless run, a project thread) gets no Agent dispatch to check, so its own
     first prompt is checked. The review marker is the scope: the session's ledger state and the project's standing
-    default do not matter. Raises _Allow."""
-    _switched_off(env)
+    default do not matter. Only OPTIMAX_GUARD=0 turns it off. Raises _Allow."""
+    _guard_off(env)
     if not isinstance(payload, dict) or payload.get("hook_event_name") != "UserPromptSubmit":
         raise _Allow
     prompt = payload.get("prompt")
