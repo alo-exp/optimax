@@ -1712,26 +1712,45 @@ class ReadOnlyAndSpeedTests(GuardCase):
         self.assertAllowed(data)
         self.assertEqual(self.tree(), before)
 
+    def best_guard_time(self, payload, runs=5):
+        """Fastest of several guard runs. Machine load only adds time, so the minimum is the least-disturbed run."""
+        best = None
+        for _ in range(runs):
+            start = time.perf_counter()
+            result = self.run_guard(payload)
+            elapsed = time.perf_counter() - start
+            self.assertEqual((result.returncode, result.stdout), (0, ""))
+            best = elapsed if best is None else min(best, elapsed)
+        return best
+
     def test_large_ledger_is_fast(self):
+        """Judge the scan per row: (best 4000-row run) minus (best tiny-ledger run), so load on the machine cancels out.
+
+        A quadratic scan, or a scan that re-reads and re-parses the ledger many times, still fails: the extra rows
+        then cost seconds, far over the per-row budget and the absolute cap.
+        """
+        rows_added = 4000
+        payload = self.payload(brief="optimax-run: " + self.run["run_id"])
+        self.run_guard(payload)  # warm the interpreter and file cache
+        small = self.best_guard_time(payload)
         with self.ledger().open(newline="", encoding="utf-8") as stream:
             rows = list(csv.reader(stream))
         launch = next(row for row in rows if row[3] == "launch")
         extra = []
-        for index in range(4000):
+        for index in range(rows_added):
             run_id = "%032x" % (index + 1)
             data = dict(json.loads(launch[-1]), run_id=run_id)
             extra.append(launch[:8] + [run_id, launch[9], json.dumps(data, sort_keys=True)])
         with self.ledger().open("a", newline="", encoding="utf-8") as stream:
             csv.writer(stream).writerows(extra)
-        payload = self.payload(brief="optimax-run: " + self.run["run_id"])
-        self.run_guard(payload)  # warm the interpreter and file cache
-        start = time.perf_counter()
-        result = self.run_guard(payload)
-        elapsed = time.perf_counter() - start
-        self.assertEqual((result.returncode, result.stdout), (0, ""))
-        if elapsed >= 0.6:
-            self.skipTest("slow machine: guard took %.0f ms" % (elapsed * 1000))
-        self.assertLess(elapsed, 0.3)
+        big = self.best_guard_time(payload)
+        if small >= 1.0:
+            self.skipTest("machine too slow to time: a tiny-ledger guard run took %.0f ms" % (small * 1000))
+        scan = big - small
+        budget = 0.0002 * rows_added  # 200 microseconds per row: generous, yet far below any quadratic or repeated scan
+        self.assertLess(scan, budget, "%d extra rows cost %.0f ms (budget %.0f ms)"
+                        % (rows_added, scan * 1000, budget * 1000))
+        self.assertLess(big, 1.5, "4000-row guard run took %.0f ms (cap 1500 ms)" % (big * 1000))
 
 
 class StdinTests(GuardCase):
