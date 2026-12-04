@@ -625,5 +625,43 @@ class ReleaseVersionTests(unittest.TestCase):
         self.assertEqual(stack.VERSION, "0.7.6")
 
 
+class BatchThreeProbeTests(unittest.TestCase):
+    """P4b-R1-07 and P4b-R1-10 (ladder rung 1 pass 1)."""
+
+    def test_p4b_r1_07_a_projects_list_in_claude_json_is_tolerated(self):
+        for projects in ([], ["a", "b"], [{"mcpServers": {"leanctx": {}}}], "x", 3):
+            claude = {"mcpServers": {"leanctx": {"command": "l"}}, "projects": projects}
+            self.assertEqual(stack_probe.duplicate_registrations(claude, None, None, ""), [], projects)
+
+    def test_p4b_r1_07_a_project_body_that_is_not_an_object_is_skipped(self):
+        claude = {"projects": {"/p": ["not", "an", "object"], "/q": {"mcpServers": ["x"]}}}
+        self.assertEqual(stack_probe.duplicate_registrations(claude, None, None, ""), [])
+
+    def test_p4b_r1_07_other_shapes_of_the_json_documents_are_tolerated(self):
+        self.assertEqual(stack_probe.duplicate_registrations([], [], [], ""), [])
+        self.assertEqual(stack_probe.duplicate_registrations({"enabledPlugins": []}, {"enabledPlugins": ["x"]}, None, ""), [])
+
+    def test_cl041_a_header_line_inside_a_multi_line_toml_string_is_not_a_registration(self):
+        toml = ('[mcp_servers.leanctx]\ncommand = "l"\n\n[notes]\ntext = """\n[mcp_servers.lean-ctx]\n"""\n'
+                "other = \'\'\'\n[mcp_servers.lean-ctx-standalone]\n\'\'\'\n")
+        self.assertEqual(stack_probe.duplicate_registrations({}, None, None, toml), [])
+
+    def test_cl041_real_headers_around_a_multi_line_string_still_count(self):
+        toml = ('[mcp_servers.leanctx]\ncommand = "l"\n\n[notes]\ntext = """\n[x]\n"""\n\n'
+                '[mcp_servers.lean-ctx]\ncommand = "l"\n')
+        found = stack_probe.duplicate_registrations({}, None, None, toml)
+        self.assertEqual([(d["tool"], d["kind"]) for d in found], [("leanctx", "alias")])
+
+    def test_p4b_r1_10_a_wrapper_entry_path_with_a_space_resolves_whole(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp) / "my node" / "context-mode"
+            pkg.mkdir(parents=True)
+            entry = pkg / "cli.bundle.mjs"
+            entry.write_text("")
+            wrapper = Path(tmp) / "context-mode"
+            wrapper.write_text('#!/bin/sh\n# optimax-wrapper entry=%s\nexec node \'%s\' "$@"\n' % (entry, entry))
+            self.assertEqual(stack_probe._resolve_entry(str(wrapper)), os.path.realpath(str(entry)))
+
+
 if __name__ == "__main__":
     unittest.main()

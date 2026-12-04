@@ -774,6 +774,39 @@ class ServiceTests(Base):
         plan = si.plan_service(self.ctx(platform="linux", runner=runner, opener=lambda u, t: (200, "{}")))
         self.assertEqual([s.action for s in plan.steps], ["wait_health"])
 
+    def test_cl034_systemd_changed_unit_is_restarted_even_when_the_server_is_healthy(self):
+        self.exe("systemctl")
+        runner = FakeRunner({("systemctl", "--user", "show-environment"): (0, "X=1", "")})
+        unit = self.home / ".config/systemd/user/agentmemory.service"
+        unit.parent.mkdir(parents=True)
+        unit.write_text("[Service]\nExecStart=/old/node /old/agentmemory\n")
+        plan = si.plan_service(self.ctx(platform="linux", runner=runner, opener=lambda u, t: (200, "{}")))
+        argvs = [s.argv for s in plan.steps if s.kind == "command"]
+        self.assertIn(["systemctl", "--user", "restart", "agentmemory.service"], argvs)
+        self.assertLess(argvs.index(["systemctl", "--user", "daemon-reload"]),
+                        argvs.index(["systemctl", "--user", "restart", "agentmemory.service"]))
+
+    def test_cl034_systemd_unchanged_unit_with_an_unhealthy_server_is_restarted(self):
+        self.exe("systemctl")
+        runner = FakeRunner({("systemctl", "--user", "show-environment"): (0, "X=1", "")})
+        first = si.plan_service(self.ctx(platform="linux", runner=runner))
+        write = self.steps(first, "write_file")[0]
+        Path(write.params["path"]).parent.mkdir(parents=True, exist_ok=True)
+        Path(write.params["path"]).write_text(write.params["content"])
+        plan = si.plan_service(self.ctx(platform="linux", runner=runner, opener=lambda u, t: (503, "{}")))
+        argvs = [s.argv for s in plan.steps if s.kind == "command"]
+        self.assertIn(["systemctl", "--user", "restart", "agentmemory.service"], argvs)
+
+    def test_cl034_systemd_unchanged_healthy_unit_is_left_running(self):
+        self.exe("systemctl")
+        runner = FakeRunner({("systemctl", "--user", "show-environment"): (0, "X=1", "")})
+        first = si.plan_service(self.ctx(platform="linux", runner=runner))
+        write = self.steps(first, "write_file")[0]
+        Path(write.params["path"]).parent.mkdir(parents=True, exist_ok=True)
+        Path(write.params["path"]).write_text(write.params["content"])
+        plan = si.plan_service(self.ctx(platform="linux", runner=runner, opener=lambda u, t: (200, "{}")))
+        self.assertEqual([s for s in plan.steps if s.kind == "command"], [])
+
     def test_systemd_user_unit_when_available(self):
         self.exe("systemctl")
         runner = FakeRunner({("systemctl", "--user", "show-environment"): (0, "X=1", "")})
@@ -784,7 +817,8 @@ class ServiceTests(Base):
         self.assertIn("Restart=on-failure", write.params["content"])
         argvs = [s.argv for s in plan.steps if s.kind == "command"]
         self.assertEqual(argvs, [["systemctl", "--user", "daemon-reload"],
-                                 ["systemctl", "--user", "enable", "--now", "agentmemory.service"]])
+                                 ["systemctl", "--user", "enable", "--now", "agentmemory.service"],
+                                 ["systemctl", "--user", "restart", "agentmemory.service"]])
 
     def test_nohup_fallback_with_pidfile_and_log(self):
         runner = FakeRunner(default=(1, "", "no systemd"))
@@ -1044,6 +1078,172 @@ GITIGNORE_BLOCK = (
     "# === agentmemory managed block ===\n# Most contents are gitignored, specific files committed\n"
     ".agentmemory/*\n!.agentmemory/memory/\n!.agentmemory/memory/**\n!.agentmemory/snapshots/\n"
     "!.agentmemory/snapshots/**\n!.agentmemory/profile.md\n# === end agentmemory managed block ===\n")
+
+
+class BatchThreeInstallTests(Base):
+    """P4b-R1-06, -09 and -12 (ladder rung 1 pass 1)."""
+    BLOCK = AgentmemoryEnvTests.BLOCK
+    OLD_BLOCK = AgentmemoryEnvTests.OLD_BLOCK
+
+    def env_file(self):
+        return self.home / ".agentmemory/.env"
+
+    def put_bytes(self, path, data):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    def test_p4b_r1_06_two_managed_blocks_are_collapsed_into_one(self):
+        si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})
+        stale = self.BLOCK.replace("AUTO_COMPRESS=false", "AUTO_COMPRESS=true")
+        self.put_bytes(self.env_file(), ("A=1\n" + stale + "B=2\n" + self.OLD_BLOCK.replace("false", "true") + "C=3\n").encode())
+        result = si.apply_agentmemory_env(self.ctx())
+        self.assertTrue(result["written"], result)
+        self.assertEqual(self.env_file().read_text(), "A=1\n" + self.BLOCK + "B=2\nC=3\n")
+        self.assertEqual(si.apply_agentmemory_env(self.ctx())["action"], "unchanged")
+
+    def test_p4b_r1_06_a_second_identical_block_is_removed_too(self):
+        si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})
+        self.put_bytes(self.env_file(), (self.BLOCK + "B=2\n" + self.BLOCK).encode())
+        result = si.apply_agentmemory_env(self.ctx())
+        self.assertEqual(result["action"], "replace")
+        self.assertEqual(self.env_file().read_text(), self.BLOCK + "B=2\n")
+
+    def test_p4b_r1_09_a_crlf_env_file_stays_crlf_when_the_block_is_replaced(self):
+        si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})
+        old = ("A=1\n" + self.OLD_BLOCK + "B=2\n").replace("\n", "\r\n")
+        self.put_bytes(self.env_file(), old.encode())
+        si.apply_agentmemory_env(self.ctx())
+        data = self.env_file().read_bytes()
+        self.assertEqual(data, ("A=1\n" + self.BLOCK + "B=2\n").replace("\n", "\r\n").encode())
+
+    def test_p4b_r1_09_a_crlf_env_file_stays_crlf_when_the_block_is_appended(self):
+        si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})
+        self.put_bytes(self.env_file(), b"A=1\r\nB=2")
+        si.apply_agentmemory_env(self.ctx())
+        data = self.env_file().read_bytes()
+        self.assertEqual(data, ("A=1\nB=2\n" + self.BLOCK).replace("\n", "\r\n").encode())
+
+    def test_p4b_r1_09_a_crlf_gitignore_stays_crlf(self):
+        si.opt_in(["project_files"], "t", home=self.home, env={})
+        project = Path(self.tmp.name) / "project"
+        project.mkdir()
+        crlf = GITIGNORE_BLOCK.replace("\n", "\r\n")
+        old = GITIGNORE_BLOCK.replace("!.agentmemory/memory/**\n", "").replace("\n", "\r\n")
+        (project / ".gitignore").write_bytes(("a\n".replace("\n", "\r\n")).encode() + old.encode() + b"z\r\n")
+        si.apply_project_gitignore(project, self.ctx())
+        self.assertEqual((project / ".gitignore").read_bytes(), b"a\r\n" + crlf.encode() + b"z\r\n")
+        (project / ".gitignore").write_bytes(b"node_modules/\r\n*.log")
+        # a fresh append in a CRLF file
+        (project / ".gitignore").unlink()
+        (project / ".gitignore").write_bytes(b"node_modules/\r\n*.log\r\n")
+        si.apply_project_gitignore(project, self.ctx())
+        self.assertEqual((project / ".gitignore").read_bytes(), b"node_modules/\r\n*.log\r\n\r\n" + crlf.encode())
+
+    def test_cl024_a_symlinked_env_backup_is_replaced_not_followed(self):
+        si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})
+        victim = Path(self.tmp.name) / "victim.txt"
+        victim.write_text("precious")
+        victim.chmod(0o644)
+        self.put_bytes(self.env_file(), b"A=1\n")
+        os.symlink(str(victim), str(self.env_file()) + ".bak")
+        result = si.apply_agentmemory_env(self.ctx())
+        self.assertTrue(result["written"], result)
+        self.assertEqual(victim.read_text(), "precious")
+        self.assertEqual(stat.S_IMODE(victim.stat().st_mode), 0o644)
+        backup = Path(str(self.env_file()) + ".bak")
+        self.assertFalse(backup.is_symlink())
+        self.assertEqual(backup.read_text(), "A=1\n")
+        self.assertEqual(stat.S_IMODE(backup.stat().st_mode), 0o600)
+
+    def test_cl026_a_bom_led_env_file_keeps_its_first_key_and_its_bom(self):
+        si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})
+        self.put_bytes(self.env_file(), "\ufeffAGENTMEMORY_INJECT_CONTEXT=false\nX=1\n".encode("utf-8"))
+        result = si.apply_agentmemory_env(self.ctx())
+        self.assertIn("AGENTMEMORY_INJECT_CONTEXT", result["kept_user_values"])
+        data = self.env_file().read_bytes()
+        self.assertTrue(data.startswith("\ufeffAGENTMEMORY_INJECT_CONTEXT=false\nX=1\n".encode("utf-8")))
+        self.assertEqual(data.decode("utf-8").count("AGENTMEMORY_INJECT_CONTEXT"), 1)
+
+    def test_cl039_two_writers_at_once_do_not_lose_each_others_updates(self):
+        import threading
+        original = si._load_for_update
+
+        def slow(home, env):
+            data = original(home, env)
+            time.sleep(0.3)  # widen the read-modify-write window
+            return data
+
+        errors = []
+
+        def work(fn):
+            try:
+                fn()
+            except Exception as exc:  # pragma: no cover
+                errors.append(exc)
+
+        with mock.patch.object(si, "_load_for_update", slow):
+            first = threading.Thread(target=work, args=(lambda: si.grant(["rtk"], ["install"], "a", home=self.home, env={}),))
+            second = threading.Thread(target=work, args=(lambda: si.opt_in(["service"], "b", home=self.home, env={}),))
+            first.start()
+            time.sleep(0.05)
+            second.start()
+            first.join()
+            second.join()
+        self.assertEqual(errors, [])
+        self.assertTrue(si.granted("rtk", "install", home=self.home, env={}))
+        self.assertTrue(si.opted_in("service", home=self.home, env={}))
+
+    def test_cl039_a_withdrawn_opt_in_is_not_restored_by_a_slower_writer(self):
+        import threading
+        si.opt_in(["service"], "t", home=self.home, env={})
+        original = si._load_for_update
+
+        def slow(home, env):
+            data = original(home, env)
+            time.sleep(0.3)
+            return data
+
+        with mock.patch.object(si, "_load_for_update", slow):
+            first = threading.Thread(target=lambda: si.grant(["rtk"], ["install"], "a", home=self.home, env={}))
+            second = threading.Thread(target=lambda: si.opt_out(["service"], "b", home=self.home, env={}))
+            first.start()
+            time.sleep(0.05)
+            second.start()
+            first.join()
+            second.join()
+        self.assertFalse(si.opted_in("service", home=self.home, env={}))
+        self.assertTrue(si.granted("rtk", "install", home=self.home, env={}))
+
+    def corrupt_names(self):
+        return sorted(n for n in os.listdir(self.home / ".optimax/stack") if n.startswith("consent.json.corrupt-"))
+
+    def test_p4b_r1_12_two_corrupt_stores_in_one_second_keep_both_copies(self):
+        path = self.home / ".optimax/stack/consent.json"
+        path.parent.mkdir(parents=True)
+        with mock.patch.object(si.time, "strftime", return_value="20260101000000"):
+            path.write_text("{first")
+            si.grant(["rtk"], ["install"], "x", home=self.home, env={})
+            path.write_text("{second")
+            si.grant(["rtk"], ["install"], "x", home=self.home, env={})
+        names = self.corrupt_names()
+        self.assertEqual(len(names), 2, names)
+        self.assertEqual(sorted((path.parent / n).read_text() for n in names), ["{first", "{second"])
+
+    def test_p4b_r1_12_malformed_entries_are_kept_in_a_copy_before_the_save_drops_them(self):
+        path = self.home / ".optimax/stack/consent.json"
+        path.parent.mkdir(parents=True)
+        original = json.dumps({"schema": 1, "tools": {"graphify": {"wire": 5}, "rtk": []}, "opt_ins": {"service": "yes"}})
+        path.write_text(original)
+        si.grant(["rtk"], ["install"], "x", home=self.home, env={})
+        names = self.corrupt_names()
+        self.assertEqual(len(names), 1, names)
+        self.assertEqual((path.parent / names[0]).read_text(), original)
+        self.assertTrue(si.granted("rtk", "install", home=self.home, env={}))
+
+    def test_p4b_r1_12_a_healthy_store_makes_no_copy(self):
+        si.grant(["rtk"], ["install"], "x", home=self.home, env={})
+        si.grant(["graphify"], ["install"], "x", home=self.home, env={})
+        self.assertEqual(self.corrupt_names(), [])
 
 
 class NestedShapeTests(Base):

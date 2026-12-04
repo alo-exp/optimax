@@ -27,6 +27,7 @@ import re
 import shlex
 import stat
 import tempfile
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -85,6 +86,7 @@ class Change:
     host: Optional[str] = None
     argv: Optional[List[str]] = None
     receipts: List[Tuple[str, str, Optional[Dict[str, Any]]]] = field(default_factory=list)
+    name: Optional[str] = None  # for ``drift``: the MCP entry that was left unchanged
 
     @property
     def changes_file(self) -> bool:
@@ -263,8 +265,34 @@ def load_receipts(env: Optional[Mapping[str, str]] = None, home: Optional[Any] =
     return data
 
 
+def backup_corrupt_receipts(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None) -> Optional[Path]:
+    """Move an unreadable or wrongly shaped ``receipts.json`` aside (``receipts.json.corrupt-<time>``) so the next
+    write does not destroy it; returns the backup path, or None when the file is absent or fine."""
+    path = rt.receipts_path(env, home)
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    try:
+        if isinstance(json.loads(raw.decode("utf-8")), dict):
+            return None
+    except (ValueError, UnicodeDecodeError):
+        pass
+    stamp = time.strftime("%Y%m%d%H%M%S")
+    for attempt in range(1000):
+        backup = path.with_name("receipts.json.corrupt-{}{}".format(stamp, "" if attempt == 0 else "-{}".format(attempt)))
+        if not backup.exists():
+            break
+    try:
+        os.replace(str(path), str(backup))
+    except OSError:
+        return None
+    return backup
+
+
 def record_receipts(receipts: Iterable[Tuple[str, str, Optional[Dict[str, Any]]]],
                     env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None) -> Path:
+    backup_corrupt_receipts(env, home)
     data = load_receipts(env, home)
     for host, name, entry in receipts:
         bucket = data["projections"].setdefault(host, {})
@@ -333,11 +361,20 @@ def _merged_entry(current: Mapping[str, Any], desired: Mapping[str, Any], record
     return out
 
 
+def _redacted(entry: Any) -> Any:
+    """``entry`` with its env values hidden (the variable names stay), so a secret never reaches plan or doctor output."""
+    if isinstance(entry, Mapping) and isinstance(entry.get("env"), Mapping):
+        out = dict(entry)
+        out["env"] = {key: "<redacted>" for key in entry["env"]}
+        return out
+    return entry
+
+
 def _drift(path: Path, host: str, name: str, current: Any, desired: Mapping[str, Any], text: Optional[str]) -> Change:
     return Change(path, "drift: {} MCP entry '{}' differs from the Optimax projection (current {}; wanted {}); "
                         "left unchanged - pass adopt=True to overwrite it".format(
-                            host, name, json.dumps(current, sort_keys=True, default=str),
-                            json.dumps(desired, sort_keys=True)), text, text, kind="drift", host=host)
+                            host, name, json.dumps(_redacted(current), sort_keys=True, default=str),
+                            json.dumps(_redacted(desired), sort_keys=True, default=str)), text, text, kind="drift", host=host, name=name)
 
 
 # ---------------------------------------------------------------- Claude MCP
@@ -355,6 +392,20 @@ def native_connect_entry(name: str, current: Any) -> bool:
     if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
         return False
     return (args[1:] if args[:1] == ["-y"] else args) == ["@agentmemory/mcp"]
+
+
+def _alias_is_tool(canon: str, alias: str, entry: Any) -> bool:
+    """True when an alias-named entry really launches the tool it is an alias of (never fold an unrelated server)."""
+    if not isinstance(entry, Mapping):
+        return False
+    if canon == "context-mode":
+        return _is_cm_server(alias, entry)
+    program = _program_name(entry.get("command"))
+    args = [a for a in entry.get("args", []) if isinstance(a, str)] if isinstance(entry.get("args"), list) else []
+    if canon == "leanctx":
+        names = [program] + [os.path.basename(a.replace("\\", "/")).lower() for a in args if not a.startswith("-")][:1]
+        return any(n == "lean-ctx" or n.startswith("lean-ctx@") or n.startswith("lean-ctx-") for n in names if n)
+    return True
 
 
 def _fold_entry(canonical: Mapping[str, Any], alias: Mapping[str, Any]) -> Dict[str, Any]:
@@ -408,7 +459,7 @@ def plan_claude_mcp(entries: Mapping[str, Mapping[str, Any]], home: Optional[Any
         if canon not in entries or canon in drifting:
             continue  # only registrations being projected are folded; a retired tool's entries are left alone
         if alias in new_servers and canon in new_servers and isinstance(new_servers[alias], dict) \
-                and isinstance(new_servers[canon], dict):
+                and isinstance(new_servers[canon], dict) and _alias_is_tool(canon, alias, new_servers[alias]):
             new_servers[canon] = _fold_entry(new_servers[canon], new_servers[alias])
             del new_servers[alias]
             notes.append("fold duplicate mcpServers.{} into {} (env and options carried over)".format(alias, canon))
@@ -446,9 +497,17 @@ def _command_identity(command: Any) -> Tuple[Optional[str], List[str]]:
 def _hook_is(hook: Any, program: str, lead: Sequence[str]) -> bool:
     if not isinstance(hook, dict):
         return False
-    if program == "*":  # substring match on the whole command (used for script-named hooks)
+    if program == "*":  # a script-named hook: some word of the command ends with the script path, exactly
         command = hook.get("command")
-        return isinstance(command, str) and all(token in command.replace("\\", "/") for token in lead)
+        if not isinstance(command, str):
+            return False
+        command = command.replace("\\", "/")
+        try:
+            words = shlex.split(command)
+        except ValueError:
+            words = command.split()
+        words = [w.strip("\"'") for w in words]
+        return all(any(w == token or w.endswith("/" + token) for w in words) for token in lead)
     prog, args = _command_identity(hook.get("command"))
     return prog == program and tuple(args[:len(lead)]) == tuple(lead)
 
@@ -516,7 +575,9 @@ def plan_claude_hooks(home: Optional[Any] = None, env: Optional[Mapping[str, str
     if isinstance(hooks, dict) and hooks.get("PreToolUse") is not None and not isinstance(hooks["PreToolUse"], list):
         return [_blocked(path, "claude", "hooks.PreToolUse in {} is not a list".format(path), text)]
     new = copy.deepcopy(data)
-    events = new.setdefault("hooks", {}) if (hooks is not None or ensure_rtk) else {}
+    if new.get("hooks") is None and (hooks is not None or ensure_rtk):
+        new["hooks"] = {}  # an absent key and an explicit null both mean "no hooks yet"
+    events = new["hooks"] if new.get("hooks") is not None else {}
     notes = []  # type: List[str]
     if remove_leanctx and events:
         for command in _strip_hooks(events, CLAUDE_REMOVE_ALL):
@@ -555,9 +616,13 @@ def plan_claude_hooks(home: Optional[Any] = None, env: Optional[Mapping[str, str
 
 def plan_claude_plugin(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None,
                        disable_cm_plugin: bool = False, mcp_present: Optional[bool] = None,
-                       pending: Optional[Mapping[str, str]] = None) -> List[Change]:
+                       pending: Optional[Mapping[str, str]] = None,
+                       drifting: Iterable[str] = ()) -> List[Change]:
     """Disable the Context Mode Claude plugin (opt-in) once the shared MCP entry is in use, and any
-    enabled ``lean-ctx@*`` Claude plugin (lean-ctx's updater can re-enable it)."""
+    enabled ``lean-ctx@*`` Claude plugin (lean-ctx's updater can re-enable it).
+
+    ``drifting`` names the shared MCP entries (``leanctx``, ``context-mode``) that this run leaves unchanged because
+    they differ from the Optimax projection: a plugin is not disabled in favour of an entry that stays as it is."""
     if not disable_cm_plugin:
         return []
     path = claude_settings_path(home, env)
@@ -572,7 +637,13 @@ def plan_claude_plugin(home: Optional[Any] = None, env: Optional[Mapping[str, st
     cj, _, bad = _json_object(claude_json_path(home, env), "claude", pending)
     servers = cj.get("mcpServers") if cj and not bad else None
     servers = servers if isinstance(servers, dict) else {}
-    if targets and "leanctx" not in servers:
+    drifting = set(drifting)
+    if targets and "leanctx" in drifting:
+        infos.append(Change(path, "info: not disabling {} because the 'leanctx' MCP entry in ~/.claude.json differs from "
+                                  "the Optimax projection and is left unchanged (adopt it to let the plugin be disabled)"
+                                  .format(", ".join(targets)), text, text, kind="info", host="claude"))
+        targets = []
+    elif targets and "leanctx" not in servers:
         # the plugin is what serves lean-ctx until the shared 'leanctx' entry exists: disabling it first would leave none
         infos.append(Change(path, "info: not disabling {} because the shared 'leanctx' MCP entry is not present in "
                                   "~/.claude.json".format(", ".join(targets)), text, text, kind="info", host="claude"))
@@ -580,7 +651,11 @@ def plan_claude_plugin(home: Optional[Any] = None, env: Optional[Mapping[str, st
     if plugins.get(CM_PLUGIN) is True:
         if mcp_present is None:
             mcp_present = "context-mode" in servers
-        if mcp_present:
+        if mcp_present and "context-mode" in drifting:
+            infos.append(Change(path, "info: not disabling {} because the 'context-mode' MCP entry in ~/.claude.json "
+                                      "differs from the Optimax projection and is left unchanged (adopt it to let the "
+                                      "plugin be disabled)".format(CM_PLUGIN), text, text, kind="info", host="claude"))
+        elif mcp_present:
             targets.insert(0, CM_PLUGIN)
         else:
             infos.append(Change(path, "info: not disabling {} because the shared 'context-mode' MCP entry is not "
@@ -647,7 +722,7 @@ def plan_codex_mcp(entries: Mapping[str, Mapping[str, Any]], home: Optional[Any]
                 continue
             alias_cfg = stack_toml.get_server(text, alias)
             canon_cfg = stack_toml.get_server(text, canon)
-            if alias_cfg is not None and canon_cfg is not None:
+            if alias_cfg is not None and canon_cfg is not None and _alias_is_tool(canon, alias, alias_cfg):
                 carry = {k: v for k, v in alias_cfg.items()
                          if k not in ("command", "args", "env") and k not in canon_cfg and not isinstance(v, dict)}
                 alias_env = alias_cfg.get("env") if isinstance(alias_cfg.get("env"), dict) else {}
@@ -894,15 +969,24 @@ def retired_wiring(home: Optional[Any] = None, hosts: Sequence[str] = ("claude",
     ``scope`` is ``user`` for what Optimax's wiring writes and ``retire`` removes, and ``project`` for registrations
     inside a project (``~/.claude.json`` projects, ``.mcp.json``) that are reported but never edited.  A config
     file that exists but cannot be read (no ``tomllib`` on Python < 3.11, invalid TOML, not UTF-8) is appended to
-    ``unreadable`` as ``{"path", "reason"}`` when a list is passed: its wiring is then unknown, not absent."""
+    ``unreadable`` as ``{"path", "reason"}`` when a list is passed: its wiring is then unknown, not absent.  This
+    covers the Claude JSON files and the Codex hooks file as well as ``config.toml``."""
     found = []  # type: List[Dict[str, Any]]
 
-    def load(path: Path) -> Dict[str, Any]:
+    def load(path: Path, report: bool = True) -> Dict[str, Any]:
         try:
             data = json.loads(Path(path).read_bytes().decode("utf-8"))
-        except (OSError, ValueError, UnicodeDecodeError):
+        except FileNotFoundError:
             return {}
-        return data if isinstance(data, dict) else {}
+        except (OSError, ValueError, UnicodeDecodeError) as exc:
+            if report and unreadable is not None:
+                unreadable.append({"path": str(path), "reason": "cannot read it: {}".format(exc)})
+            return {}
+        if not isinstance(data, dict):
+            if report and unreadable is not None:
+                unreadable.append({"path": str(path), "reason": "it does not contain a JSON object"})
+            return {}
+        return data
 
     if "claude" in hosts:
         cj_path, settings_path = claude_json_path(home, env), claude_settings_path(home, env)
@@ -920,7 +1004,7 @@ def retired_wiring(home: Optional[Any] = None, hosts: Sequence[str] = ("claude",
                     found.append(_finding("context_mode", "claude", "mcp", cj_path,
                                           "projects[{}].mcpServers.{}".format(root, name), "project"))
         if project is not None:
-            mcp = load(Path(project) / ".mcp.json")
+            mcp = load(Path(project) / ".mcp.json", report=False)  # project scope: never decides the user-level state
             for name, entry in (mcp.get("mcpServers") or {}).items() if isinstance(mcp.get("mcpServers"), dict) else []:
                 if _is_cm_server(name, entry):
                     found.append(_finding("context_mode", "claude", "mcp", Path(project) / ".mcp.json",
@@ -1143,9 +1227,11 @@ def plan_all(entries: Mapping[str, Mapping[str, Any]], home: Optional[Any] = Non
         changes.extend(items)
 
     if "claude" in hosts:
-        collect(plan_claude_mcp((host_entries or {}).get("claude", entries), home, env, adopt, pending))
+        mcp_changes = plan_claude_mcp((host_entries or {}).get("claude", entries), home, env, adopt, pending)
+        collect(mcp_changes)
         collect(plan_claude_hooks(home, env, pending, ensure_rtk=with_rtk, remove_leanctx=remove_conflicting_hooks))
-        collect(plan_claude_plugin(home, env, disable_cm_plugin, None, pending))
+        collect(plan_claude_plugin(home, env, disable_cm_plugin, None, pending,
+                                   drifting=[c.name for c in mcp_changes if c.kind == "drift" and c.name]))
     if "codex" in hosts:
         collect(plan_codex_mcp((host_entries or {}).get("codex", entries), home, env, adopt, pending))
         collect(plan_codex_hooks(home, env, pending, ensure_rtk=with_rtk, remove_leanctx=remove_conflicting_hooks))
@@ -1274,6 +1360,9 @@ def apply(changes: Iterable[Change], env: Optional[Mapping[str, str]] = None, ho
         rt.prune_backups(env, home)  # the backups just written must not pile up past the bound
     if pending_receipts and not dry_run:
         try:
+            saved = backup_corrupt_receipts(env, home)
+            if saved is not None:
+                result.notes.append("receipts.json was corrupt; it was kept as {} and a new one was written".format(saved))
             record_receipts(pending_receipts, env, home)
         except OSError as exc:
             result.errors.append("could not record receipts: {}".format(exc))

@@ -1335,5 +1335,158 @@ class EndToEndTests(HostCase):
         self.assertFalse((self.home / ".config" / "other-tool").exists())
 
 
+class BatchThreeSecretAndFoldTests(HostCase):
+    """F-S4-7 (secrets in drift text) and CL-040 (Codex alias fold)."""
+    SECRET = "sentinel-secret-7f3a91"
+
+    def test_fs47_a_drifting_claude_entry_does_not_print_env_values(self):
+        entry = {"command": "/other/agentmemory", "args": ["serve"], "env": {"API_TOKEN": self.SECRET, "X": "1"}}
+        self.put(self.claude_json, {"mcpServers": {"agentmemory": entry}})
+        changes = sh.plan_claude_mcp({"agentmemory": dict(ENTRIES["agentmemory"],
+                                                          env={"AGENTMEMORY_URL": "http://localhost:3111",
+                                                               "API_TOKEN": "desired-" + self.SECRET})}, self.home, self.env)
+        drift = [c for c in changes if c.kind == "drift"]
+        self.assertEqual(len(drift), 1)
+        blob = drift[0].description + json.dumps(drift[0].to_dict())
+        self.assertNotIn(self.SECRET, blob)
+        self.assertIn("API_TOKEN", blob)  # the entry stays identifiable
+        self.assertIn("/other/agentmemory", blob)
+
+    @needs_toml
+    def test_fs47_a_drifting_codex_entry_does_not_print_env_values(self):
+        self.put(self.codex_toml, '[mcp_servers.agentmemory]\ncommand = "/other/agentmemory"\n'
+                                  '[mcp_servers.agentmemory.env]\nAPI_TOKEN = "%s"\n' % self.SECRET)
+        changes = sh.plan_codex_mcp({"agentmemory": ENTRIES["agentmemory"]}, self.home, self.env)
+        drift = [c for c in changes if c.kind == "drift"]
+        self.assertEqual(len(drift), 1)
+        self.assertNotIn(self.SECRET, drift[0].description)
+        self.assertIn("API_TOKEN", drift[0].description)
+
+    @needs_toml
+    def test_cl040_codex_fold_leaves_an_unrelated_lean_ctx_named_server_alone(self):
+        self.put(self.codex_toml, '[mcp_servers.leanctx]\ncommand = "/b/lean-ctx"\nargs = ["mcp"]\n\n'
+                                  '[mcp_servers.lean-ctx]\ncommand = "/usr/bin/some-other-tool"\nargs = ["serve"]\n')
+        changes = sh.plan_codex_mcp({"leanctx": ENTRIES["leanctx"]}, self.home, self.env)
+        after = [c.after for c in changes if c.kind == "write" and c.after]
+        text = after[-1] if after else self.codex_toml.read_text()
+        self.assertIn("some-other-tool", text)
+        self.assertIn("[mcp_servers.lean-ctx]", text)
+
+    @needs_toml
+    def test_cl040_a_real_lean_ctx_alias_is_still_folded(self):
+        self.put(self.codex_toml, '[mcp_servers.leanctx]\ncommand = "/b/lean-ctx"\nargs = ["mcp"]\n\n'
+                                  '[mcp_servers.lean-ctx]\ncommand = "/usr/local/bin/lean-ctx"\nargs = ["mcp"]\n')
+        change = self.only(sh.plan_codex_mcp({"leanctx": ENTRIES["leanctx"]}, self.home, self.env))
+        self.assertNotIn("[mcp_servers.lean-ctx]", change.after)
+
+
+class BatchThreeMacHostTests(HostCase):
+    """CL-027 and CL-036 (Codex ladder on C1)."""
+
+    def test_cl027_retire_removes_the_context_mode_hook_but_not_a_sibling_backup_file(self):
+        real = 'node "/opt/x/node_modules/context-mode/hook.mjs" --agent codex'
+        backup = 'node "/opt/x/node_modules/context-mode/hook.mjs.backup" --agent codex'
+        notes = 'echo "see context-mode/hook.mjs.md"'
+        self.put(self.codex_hooks, {"hooks": {"PreToolUse": [group("Bash", real, backup, notes)]}})
+        change = self.only(sh.plan_retire_codex(self.home, self.env, ("context_mode",)))
+        left = json.loads(change.after)["hooks"]["PreToolUse"][0]["hooks"]
+        self.assertEqual([h["command"] for h in left], [backup, notes])
+
+    def test_cl027_a_windows_style_hook_path_still_matches(self):
+        real = 'node "C:\\Users\\u\\npm\\node_modules\\context-mode\\hook.mjs" --agent codex'
+        self.put(self.codex_hooks, {"hooks": {"PreToolUse": [group("Bash", real, "echo keep")]}})
+        change = self.only(sh.plan_retire_codex(self.home, self.env, ("context_mode",)))
+        left = json.loads(change.after)["hooks"]["PreToolUse"][0]["hooks"]
+        self.assertEqual([h["command"] for h in left], ["echo keep"])
+
+    def test_cl027_the_claude_cache_heal_hook_is_matched_exactly_too(self):
+        heal = 'node "/h/.claude/plugins/cache/context-mode/context-mode/1.0.9/hooks/context-mode-cache-heal.mjs"'
+        other = 'node "/h/context-mode-cache-heal.mjs.bak"'
+        self.put(self.settings, {"hooks": {"SessionStart": [group("startup", heal, other)]}})
+        change = self.only(sh.plan_claude_hooks(self.home, self.env, ensure_rtk=False))
+        self.assertEqual(json.loads(change.after)["hooks"]["SessionStart"][0]["hooks"][0]["command"], other)
+
+    DRIFTING_LEANCTX = {"command": "/custom/lean-ctx", "args": ["mcp", "--custom"]}
+
+    def test_cl036_the_leanctx_plugin_stays_enabled_while_the_leanctx_entry_drifts(self):
+        self.put(self.settings, {"enabledPlugins": {"lean-ctx@lean-ctx": True}})
+        self.put(self.claude_json, {"mcpServers": {"leanctx": self.DRIFTING_LEANCTX}})
+        changes = sh.plan_all({"leanctx": ENTRIES["leanctx"]}, self.home, self.env, hosts=("claude",),
+                              disable_cm_plugin=True, with_rtk=False, remove_conflicting_hooks=False)
+        self.assertEqual([c.kind for c in changes if c.kind == "drift"], ["drift"])
+        self.assertEqual([c for c in changes if c.path == self.settings and c.kind == "write"], [])
+        self.assertTrue(any(c.kind == "info" and "leanctx" in c.description for c in changes))
+
+    def test_cl036_adopting_the_drifting_entry_lets_the_plugin_be_disabled(self):
+        self.put(self.settings, {"enabledPlugins": {"lean-ctx@lean-ctx": True}})
+        self.put(self.claude_json, {"mcpServers": {"leanctx": self.DRIFTING_LEANCTX}})
+        changes = sh.plan_all({"leanctx": ENTRIES["leanctx"]}, self.home, self.env, hosts=("claude",), adopt=True,
+                              disable_cm_plugin=True, with_rtk=False, remove_conflicting_hooks=False)
+        final = [c for c in changes if c.path == self.settings and c.kind == "write"][-1]
+        self.assertFalse(json.loads(final.after)["enabledPlugins"]["lean-ctx@lean-ctx"])
+
+    def test_cl036_the_context_mode_plugin_stays_enabled_while_its_entry_drifts(self):
+        self.put(self.settings, {"enabledPlugins": {"context-mode@context-mode": True}})
+        self.put(self.claude_json, {"mcpServers": {"context-mode": {"command": "/custom/cm", "args": ["x"]}}})
+        changes = sh.plan_all({"context-mode": ENTRIES["context-mode"]}, self.home, self.env, hosts=("claude",),
+                              disable_cm_plugin=True, with_rtk=False, remove_conflicting_hooks=False)
+        self.assertEqual([c for c in changes if c.path == self.settings and c.kind == "write"], [])
+
+
+class BatchThreeHostTests(HostCase):
+    """P4b-R1-01, P4b-R1-05 and P4b-R1-08 (ladder rung 1 pass 1)."""
+
+    def test_p4b_r1_01_invalid_json_config_makes_context_mode_unknown_not_absent(self):
+        self.claude_json.write_text("{ this is not json")
+        unreadable = []
+        sh.retired_wiring(self.home, ("claude",), unreadable=unreadable)
+        self.assertEqual([u["path"] for u in unreadable], [str(self.claude_json)])
+        self.assertEqual(sh.context_mode_state(self.home), "unknown")
+
+    def test_p4b_r1_01_a_non_utf8_settings_file_is_unreadable_too(self):
+        self.settings.parent.mkdir(parents=True)
+        self.settings.write_bytes(b'{"mcpServers": {"context-mode": {"command": "x"}}, "bad": "\xff\xfe"}')
+        self.assertEqual(sh.context_mode_state(self.home), "unknown")
+
+    def test_p4b_r1_01_a_missing_config_is_still_absent_and_a_readable_one_is_not_flagged(self):
+        self.assertEqual(sh.context_mode_state(self.home), "absent")
+        self.put(self.claude_json, {"mcpServers": {"graphify": {"command": "g"}}})
+        unreadable = []
+        sh.retired_wiring(self.home, ("claude",), unreadable=unreadable)
+        self.assertEqual(unreadable, [])
+        self.assertEqual(sh.context_mode_state(self.home), "absent")
+
+    def test_p4b_r1_05_a_corrupt_receipts_file_is_backed_up_before_it_is_rewritten(self):
+        path = rt.receipts_path(self.env, self.home)
+        path.parent.mkdir(parents=True)
+        path.write_text("{ corrupt receipts")
+        sh.record_receipts([("claude", "graphify", {"command": "g"})], self.env, self.home)
+        backups = [p for p in path.parent.iterdir() if p.name.startswith("receipts.json.corrupt-")]
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_text(), "{ corrupt receipts")
+        self.assertEqual(self.jread(path)["projections"]["claude"]["graphify"], {"command": "g"})
+
+    def test_p4b_r1_05_apply_tells_the_user_about_the_receipts_backup(self):
+        path = rt.receipts_path(self.env, self.home)
+        path.parent.mkdir(parents=True)
+        path.write_text("[1, 2]")
+        result = sh.apply(sh.plan_claude_mcp({"graphify": ENTRIES["graphify"]}, self.home, self.env), self.env, self.home)
+        self.assertEqual(result.errors, [])
+        self.assertTrue(any("receipts" in note and "corrupt" in note for note in result.notes), result.notes)
+
+    def test_p4b_r1_05_a_healthy_or_missing_receipts_file_makes_no_backup(self):
+        path = rt.receipts_path(self.env, self.home)
+        sh.record_receipts([("claude", "graphify", {"command": "g"})], self.env, self.home)
+        sh.record_receipts([("claude", "agentmemory", {"command": "a"})], self.env, self.home)
+        self.assertEqual([p.name for p in path.parent.iterdir() if "corrupt" in p.name], [])
+
+    def test_p4b_r1_08_a_null_hooks_key_is_treated_as_no_hooks(self):
+        self.put(self.settings, {"hooks": None, "theme": "dark"})
+        change = self.only(sh.plan_claude_hooks(self.home, self.env))
+        after = json.loads(change.after)
+        self.assertEqual(after["theme"], "dark")
+        self.assertEqual(after["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "rtk hook claude")
+
+
 if __name__ == "__main__":
     unittest.main()
