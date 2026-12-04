@@ -109,7 +109,7 @@ The controller commands below are normally run by the model. They are listed so 
 | `abandon <run_id> --reason "..."` | Close a run that will never be assessed (the helper never started, was skipped or died). It scores 0 and never enters a window |
 | `doctor` and `doctor --repair` | Check a ledger without changing it, or keep its longest valid prefix after saving a copy |
 
-`off` works on a damaged ledger whose header is intact, and then reports `ledger_damaged`. If the end of the file is torn, `off` first cuts it after the last row that parses and reports the longer original as `ledger_backup` (`<ledger>.corrupt-<time>`). If the header is not intact, `off` refuses: run `doctor --repair` and then `off` again, or, when `doctor` says the committed git copy is valid, `git restore -- <ledger>` and run `off` again. Assess or abandon pending runs before you turn a session off: runs prepared before `off` are recorded as ineligible.
+`off` works on a damaged ledger whose header is intact. It saves the original as `ledger_backup` (`<ledger>.corrupt-<time>`), cuts the file before the first row that does not validate (or after the last row that parses, when the end of the file cannot be read), and appends one row. A damaged first row is only appended to. It reports `ledger_damaged: false` when that leaves a ledger that loads, and `ledger_damaged: true` otherwise. If the header is not intact, `off` refuses: run `doctor --repair` and then `off` again, or, when `doctor` says the committed git copy is valid, `git restore -- <ledger>` and run `off` again. Assess or abandon pending runs before you turn a session off: runs prepared before `off` are recorded as ineligible.
 
 ## What the hooks do
 

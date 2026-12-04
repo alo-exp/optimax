@@ -25,6 +25,7 @@ What this means for you:
 
 - A model can skip a step. For example, it can ignore the startup context, and the session then stays off.
 - A helper can still run without a prepared run. This happens when the helper uses an unscored escape, when the host has not trusted the guard, when `OPTIMAX_GUARD=0` is set, when the session is not on, or when the guard cannot judge (a damaged or very large ledger, or more than 256 ledgers or 1.5 seconds of scanning). The orchestrator can also do helper work itself without dispatching anyone, and the guard cannot stop that.
+- The guard reads only the first 2 MiB of a Claude brief. The optimax-run line (and, in a review, the optimax-stack line) must be within it. A longer brief with a valid marker there is judged as usual; in a session that is on, one with no marker there is denied ('put the optimax-run line near the top'). Outside a session that is on it is allowed.
 - On Claude Code the guard cannot bind a helper's role or tier at dispatch. It checks the call's `model` and `effort` only when the call carries them, and denies a mismatch with the model or effort to pass, for example `Marker run <id> was prepared for <model id> <effort>, but this Agent call asks for <model>. Pass model: <family> (and effort: <effort>) or prepare a new run.` A model picked only through a pinned agent type is not read. The receipt you submit at `assess` is the backstop: a receipt that differs from the reservation is excluded, never credited.
 - A helper continued after its run was assessed cannot be scored. The guard denies the follow-up from the root, and rework needs a new prepared dispatch.
 - The review checks have their Claude Code and Codex payload shapes confirmed live (Codex CLI 0.173.0). On Codex the brief is hidden from hooks, so the stack line is not checked at a Codex spawn. The Codex prompt check blocks a review prompt, an agentmemory deny is honoured, and a review subagent is recognised from its own log. A spawned Codex child whose task is not named `ox_unscored_review` counts as a review only when its parent prompt was a review. A block in `codex exec` (also with `--json`) shows no reason, so a headless Codex review run should check its stack line before it starts.
@@ -121,6 +122,7 @@ Each feature page ends with the limits that apply to it:
 - [Context stack](context-stack.md#limits)
 
 - **Pi and gateway helpers.** Optimax can check that Pi will send the effort you asked for (`receipt.py pi-preflight`) and can report what a saved Pi session asked an OmniRoute gateway for (`receipt.py pi`). That is a gateway-attested request: it does not show what the provider applied, so these lanes never count toward learning.
+- **Controller requests.** A request file, and a request on stdin, are each limited to 4 MiB. `prepare`, `assess`, `import-history` and `relocate` take their JSON either way, and a request file inside `model-perf/` is refused.
 
 ## Report a problem
 

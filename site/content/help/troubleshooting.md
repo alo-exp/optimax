@@ -99,7 +99,7 @@ Symptom: a controller command stops with an error that names a ledger file, a ro
 
 1. Run `doctor`. It reads the ledger without a lock, writes nothing, and says whether the ledger is healthy and where the first bad row is.
 2. Run `doctor --repair` to keep the longest valid prefix. It saves a copy of the ledger first, as `<ledger>.corrupt-<time>`. A ledger written by a newer Optimax can look damaged: upgrade instead of repairing.
-3. If you only need the session off, run `off`. It works on a damaged ledger whose header is intact and appends one well-formed row. If the end of the file is torn, `off` first cuts it after the last row that parses and reports the saved original as `ledger_backup` (`<ledger>.corrupt-<time>`). If the header itself is mangled, `off` refuses: run `doctor --repair` and then `off` again, or, when `doctor` says the committed git copy is valid, `git restore -- <ledger>` and run `off` again.
+3. If you only need the session off, run `off`. It works on a damaged ledger whose header is intact. It saves the original as `ledger_backup` (`<ledger>.corrupt-<time>`), cuts the file before the first row that does not validate (or after the last row that parses, when the end of the file cannot be read), and appends one row. A damaged first row is only appended to. If the header itself is mangled, `off` refuses: run `doctor --repair` and then `off` again, or, when `doctor` says the committed git copy is valid, `git restore -- <ledger>` and run `off` again.
 
 ## The effort was silently dropped through Pi or OmniRoute
 

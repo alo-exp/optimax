@@ -113,7 +113,7 @@ A data file (proposed: `skills/optimax/data/support-matrix.json`) lists tested h
 
 ### 2.6 Word caps and overhead
 
-Optimax must pay for itself visibly, and the rule is the same for every pack (D25). Each `SKILL.md` has at most 1,500 words and each reference file at most 2,000 words, checked in CI. In 0.7.5 `SKILL.md` is about 4,560 words, `calculator.md` about 7,580, `policy.md` about 6,060, `platforms.md` about 2,660, `parallel-execution.md` about 2,210 and the review ladder skill about 2,260, so all of them are over. Controller work moves into hooks, and pattern text (advisor, delegation, test-first) leaves the kernel skill for the packs that own it, which is how the caps are met. `calculator.md` becomes unloaded developer documentation. Fewer instructions also means fewer to skip. The CI table is in section 9.6.
+Optimax must pay for itself visibly, and the rule is the same for every pack (D25). Each `SKILL.md` has at most 1,500 words and each reference file at most 2,000 words, a cap proposed for 0.8 (section 9.6). In 0.7.5 `SKILL.md` is about 4,560 words, `calculator.md` about 7,580, `policy.md` about 6,060, `platforms.md` about 2,660, `parallel-execution.md` about 2,210 and the review ladder skill about 2,260, so all of them are over. Controller work moves into hooks, and pattern text (advisor, delegation, test-first) leaves the kernel skill for the packs that own it, which is how the caps are met. `calculator.md` becomes unloaded developer documentation. Fewer instructions also means fewer to skip. The overhead table is proposed in section 9.6.
 
 ## 3. Kernel overview
 

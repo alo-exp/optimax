@@ -52,7 +52,7 @@ The packaging tests also require that both manifests credit Ālo Labs as author,
 This is the sequence the repository's own checks imply. Maintainers publish the release and the catalog entry outside this repository.
 
 1. Make the change test first and run the full suite. See [contributing](contributing.md).
-2. Bump `version` in both manifests and add a new top `## x.y.z` section to `CHANGELOG.md`. The file must start with `# Changelog`. Describe migration steps, behavior changes and known limits, as the 0.7.6 entry does.
+2. Bump `version` in both manifests, the `_VERSION` constant in `skills/optimax/scripts/dispatch_guard.py`, the `VERSION` constant in `skills/context-stack/scripts/stack.py` and the `CLIENT_INFO` version in `skills/context-stack/scripts/stack_probe.py`, and add a new top `## x.y.z` section to `CHANGELOG.md`. The file must start with `# Changelog`. Describe migration steps, behavior changes and known limits, as the 0.7.6 entry does. The packaging tests fail until every one of these carries the same version as the new heading.
 3. Update the README, `INSTALL.md` and the skill text that describe the behavior. Record dated live evidence in `docs/VERIFICATION.md` or the host acceptance files, and keep claims scoped to what was run.
 4. Build into a fresh directory and compare the archive with the source. The packaging tests already assert that every archive member equals its source file and that the runtime reports `enabled: false` for a fresh ledger.
 5. Create the GitHub release for the tag with the archive attached.

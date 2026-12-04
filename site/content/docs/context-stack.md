@@ -62,7 +62,7 @@ python3 -I "$S" verify
 | `retire` | Unwires RTK and Context Mode and revokes their consent. |
 | `migrate` | Writes the Optimax manifest from an Optimax 0.5 to 0.7.2 manifest. `--dry-run` shows the result first. Idempotent; reports `changed`. |
 
-Options: `--platform claude|codex|both` (default: every host whose config directory exists), `--tools graphify,agentmemory,leanctx` or `all`, `--yes`, `--dry-run`, `--opt-in LIST`, `--adopt`, `--project DIR`, `--home DIR` and `--json`. Exit codes are 0 for success, 1 for a failure and 2 for a refusal. Without a TTY and without `--yes`, a mutating command prints its plan and exits 2. Mutating commands need an explicit `--tools`, so a bare `--yes` cannot consent to everything. Host writes are skipped when `CI=true` or `OPTIMAX_STACK_SKIP_HOST=1`.
+Options: `--platform claude|codex|both` (default: every host whose config directory exists), `--tools graphify,agentmemory,leanctx` or `all`, `--yes`, `--dry-run`, `--opt-in LIST`, `--adopt`, `--project DIR`, `--home DIR` and `--json`. Exit codes are 0 for success, 1 for a failure and 2 for a refusal. Without a TTY and without `--yes`, a mutating command prints its plan and exits 2. Mutating commands need an explicit `--tools`, so a bare `--yes` cannot consent to everything. Host writes are skipped when `CI=true` or `OPTIMAX_STACK_SKIP_HOST=1`. `wire --dry-run` and `repair --dry-run` report drift and exit 1 when the real run would fail, because a drifted entry is left unchanged unless `--adopt` overwrites it.
 
 ## Consent model
 
@@ -85,7 +85,7 @@ The opt-ins are separate yeses:
 | `telemetry_off` | Runs `lean-ctx telemetry off`. |
 | `leanctx_execute_languages` | Adds `python` and `javascript` to `execute_allowed_languages` in `~/.config/lean-ctx/config.toml`, so `ctx_execute` runs them without LeanCTX's approval prompt. Existing entries are kept, the file is backed up, and an invalid config is left alone. Off by default, and shown in `plan` only once requested. With it on, code the model writes for `ctx_execute` runs as you, with your files and network, outside the host's permission prompt. |
 | `service` | Starts the agentmemory server. |
-| `project_files` | Writes the agentmemory `.gitignore` block and a Graphify index in the project. The opt-in is recorded for one git repository root, so it never reaches another directory; the home directory and a directory without `.git` are refused, and an opt-in stored by an older release applies nowhere until it is given again with `--project`. |
+| `project_files` | Writes the agentmemory `.gitignore` block and a Graphify index in the project. The opt-in is recorded for one git repository root, so it never reaches another directory; the home directory and a directory without `.git` are refused with an error and a fresh opt-in there is not kept, and an opt-in stored by an older release applies nowhere until it is given again with `--project`. The `.gitignore` block is written only for the repository root that the opt-in covers. |
 
 An opt-in can be withdrawn with `--opt-out` and a name on `wire` or `repair`: it records the withdrawal in `consent.json`, stops the opt-in applying to later runs and changes no file. Optimax edits `AGENTS.md` or `CLAUDE.md` only to remove lean-ctx's marked rules block under `repair_tool_config`, because that block routes agents to `ctx_shell` and `ctx_search` instead of this stack's tools. It never runs `rtk init --codex`. When `lean-ctx update` rewrites instruction files and hooks, `stack.py update` snapshots them first, restores the instruction files byte for byte and re-wires under stored consent.
 
@@ -107,7 +107,7 @@ Optimax 0.5 to 0.7.2 wrote a `five-tool-stack/v1` manifest. When the new manifes
 
 ## Secrets in output
 
-Hidden values show as `<redacted>`, with their names or options kept, in plan, wire and drift output: every value in an MCP entry's `env`, `headers` and `http_headers` tables, and every secret-looking value in a server argument (a `--token` or `--api-key` option value, a `--header` or `-H` value or an `-e` or `--env` value whose name looks secret, or a secret-looking URL query value). A name looks secret when it contains token, secret, password, passwd, key, credential or auth. A changed hidden value is marked `(value changed)` in a diff, and the drift report lists `hidden values differ: env KEY` without printing the value; `wire --adopt` names the changed key the same way.
+Hidden values show as `<redacted>`, with their names or options kept, in plan, wire and drift output: every value in an MCP entry's `env`, `headers` and `http_headers` tables, and every secret-looking value in a server argument (a `--token` or `--api-key` option value, a `--header` or `-H` value or an `-e` or `--env` value whose name looks secret, or a secret-looking URL query value). A name looks secret when it contains token, secret, password, passwd, key, credential, auth, cookie, bearer, jwt or signature, or when it is the whole word `pat` or `sig`. A server `url` shows its password and any secret-looking query value as `<redacted>` too. A changed hidden value is marked `(value changed)` in a diff, and the drift report lists `hidden values differ: env KEY` without printing the value; `wire --adopt` names the changed key the same way.
 
 ## What verify checks
 

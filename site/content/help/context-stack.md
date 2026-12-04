@@ -97,7 +97,7 @@ Each is a separate yes:
 | `telemetry_off` | Runs `lean-ctx telemetry off` |
 | `leanctx_execute_languages` | Lets LeanCTX's `ctx_execute` run Python and JavaScript without its approval prompt, which neither Claude Code nor Codex can show. Off by default. With it on, code the model writes for `ctx_execute` runs as you, with your files and network, outside the host's permission prompt, so say yes only if you accept that. Without it, those calls return `[BLOCKED]`, and `language=shell` still works |
 | `service` | Starts the agentmemory server |
-| `project_files` | Adds an agentmemory block to `.gitignore` and builds a Graphify index in the project. It is recorded for one git repository root (the project you name with `--project`) and never reaches another directory; the home directory and a directory without `.git` are refused |
+| `project_files` | Adds an agentmemory block to `.gitignore` and builds a Graphify index in the project. It is recorded for one git repository root (the project you name with `--project`) and never reaches another directory; the home directory and a directory without `.git` are refused with an error, and a fresh opt-in there is not kept |
 
 You can withdraw an opt-in later with `--opt-out` and a name on `wire` or `repair` (for example `--opt-out leanctx_execute_languages`): it stops the opt-in applying to later runs and changes no file.
 
@@ -126,7 +126,7 @@ The stack keeps one manifest, owned by Optimax: `optimax-context-stack/v1` at `~
 - Upgrade LeanCTX through the stack's `update` command rather than running `lean-ctx update` yourself. LeanCTX's own updater rewrites `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` and host hooks. The stack's `update` saves those instruction files first, restores them byte for byte afterwards and re-wires under the consent you already gave.
 - Install commands come from a built-in table, with no `curl | sh`.
 
-Hidden values show as `<redacted>`, with their names or options kept, in plan, wire and drift output: every value in an MCP entry's `env`, `headers` and `http_headers` tables, and every secret-looking value in a server argument (a `--token` or `--api-key` option value, a `--header` or `-H` value or an `-e` or `--env` value whose name looks secret, or a secret-looking URL query value). A name looks secret when it contains token, secret, password, passwd, key, credential or auth. A changed hidden value is marked `(value changed)` in a diff, and the drift report lists `hidden values differ: env KEY` without printing the value; `wire --adopt` names the changed key the same way.
+Hidden values show as `<redacted>`, with their names or options kept, in plan, wire and drift output: every value in an MCP entry's `env`, `headers` and `http_headers` tables, and every secret-looking value in a server argument (a `--token` or `--api-key` option value, a `--header` or `-H` value or an `-e` or `--env` value whose name looks secret, or a secret-looking URL query value). A name looks secret when it contains token, secret, password, passwd, key, credential, auth, cookie, bearer, jwt or signature, or when it is the whole word `pat` or `sig`. A server `url` shows its password and any secret-looking query value as `<redacted>` too. A changed hidden value is marked `(value changed)` in a diff, and the drift report lists `hidden values differ: env KEY` without printing the value; `wire --adopt` names the changed key the same way.
 
 ## Keep it healthy
 
