@@ -1715,12 +1715,15 @@ def run_verify(c):
     else:
         # only the active tools' commands must resolve: a retired tool's binary may be uninstalled
         verdict = rt.validate(manifest, require_commands=True, env=c.env, required_tools=rt.ACTIVE_TOOLS)
+        # the warnings (e.g. an OPTIMAX_<TOOL>_COMMAND override that is not used) are reported whatever the verdict
+        shown = [w for w in verdict["warnings"] if not w.split(" ", 1)[0] in rt.RETIRED_TOOLS]
         if not verdict["valid"]:
-            add("manifest", "fail", "manifest at %s is invalid: %s" % (path, "; ".join(verdict["errors"])),
-                errors=verdict["errors"])
-        elif [w for w in verdict["warnings"] if not w.split(" ", 1)[0] in rt.RETIRED_TOOLS]:
-            add("manifest", "warn", "manifest valid with warnings: %s" % "; ".join(
-                w for w in verdict["warnings"] if not w.split(" ", 1)[0] in rt.RETIRED_TOOLS))
+            message = "manifest at %s is invalid: %s" % (path, "; ".join(verdict["errors"]))
+            if shown:
+                message += "; warnings: " + "; ".join(shown)
+            add("manifest", "fail", message, errors=verdict["errors"], warnings=shown)
+        elif shown:
+            add("manifest", "warn", "manifest valid with warnings: %s" % "; ".join(shown), warnings=shown)
         else:
             add("manifest", "pass", "manifest valid (%s)" % path)
         payload = manifest
@@ -2321,6 +2324,8 @@ def render(c, result, code):
         c.say("home: %s   hosts: %s" % (result["home"], ", ".join(result["hosts"]) or "none detected"))
         m = result["manifest"]
         c.say("manifest: %s (%s)" % (m["path"], "valid" if m["valid"] else "present but invalid" if m["exists"] else "absent"))
+        for warning in m.get("warnings") or []:
+            c.say("  warning: " + warning)
         for tool, info in result["versions"].items():
             consent = result["consent"]["tools"][tool]
             c.say("  %-12s %-10s install:%-3s wire:%-3s %s" % (

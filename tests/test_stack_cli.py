@@ -3805,5 +3805,56 @@ class FailedGateWithdrawsOptInTests(StackCase):
         self.assertFalse(stack.si.opted_in("telemetry_off", self.home, self.env))
 
 
+class OverrideWarningReportTests(StackCase):
+    """P4b-R1-03: an OPTIMAX_<TOOL>_COMMAND override that Optimax does not use is reported, not silently dropped."""
+
+    WARNING = "OPTIMAX_LEANCTX_COMMAND is set to"
+
+    def odd_override(self):
+        odd = self.base / "odd"
+        odd.mkdir()
+        write_exe(odd / "my-leanctx-wrapper", STASH_SOURCES["lean-ctx"])
+        return str(odd / "my-leanctx-wrapper")
+
+    def test_status_human_output_prints_the_override_warning(self):
+        self.full_stack()
+        code, out, err = self.cli("status", env={"OPTIMAX_LEANCTX_COMMAND": self.odd_override()})
+        self.assertEqual(code, 0, (out, err))
+        self.assertIn(self.WARNING, out)
+
+    def test_status_json_lists_the_override_warning(self):
+        self.full_stack()
+        code, result = self.js("status", env={"OPTIMAX_LEANCTX_COMMAND": self.odd_override()})
+        self.assertEqual(code, 0, result)
+        self.assertTrue(any(self.WARNING in w for w in result["manifest"]["warnings"]), result["manifest"])
+
+    @needs_toml
+    def test_verify_and_doctor_show_the_override_warning_for_a_valid_manifest(self):
+        self.full_stack()
+        env = {"OPTIMAX_LEANCTX_COMMAND": self.odd_override()}
+        code, result = self.js("verify", env=env)
+        self.assertIn(self.WARNING, self.check(result, "manifest")["message"])
+        code, out, err = self.cli("verify", env=env)
+        self.assertIn(self.WARNING, out)
+        code, out, err = self.cli("doctor", env=env)
+        self.assertIn(self.WARNING, out)
+
+    @needs_toml
+    def test_verify_keeps_the_override_warning_when_the_manifest_is_invalid(self):
+        self.full_stack()
+        payload = self.jread(self.manifest)
+        del payload["tools"]["agentmemory"]["identity"]
+        self.put(self.manifest, payload)
+        env = {"OPTIMAX_LEANCTX_COMMAND": self.odd_override()}
+        code, result = self.js("verify", env=env)
+        check = self.check(result, "manifest")
+        self.assertEqual(check["status"], "fail")
+        self.assertIn("agentmemory identity is missing", check["message"])
+        self.assertIn(self.WARNING, check["message"])
+        self.assertTrue(any(self.WARNING in w for w in check["detail"]["warnings"]), check)
+        code, out, err = self.cli("verify", env=env)
+        self.assertIn(self.WARNING, out)
+
+
 if __name__ == "__main__":
     unittest.main()
