@@ -5,7 +5,10 @@ from __future__ import annotations
 import re
 
 REDACTED = "<redacted>"  # what a secret value shows as in any output; its key or option name stays
-SECRET_NAME = r"(?:token|secret|passw(?:or)?d|key|credential|auth)"
+# A name that looks secret. ``pat`` (personal access token) and ``sig`` only count as whole words, so ``--path``,
+# ``--design`` and ``--sigint`` stay readable.
+SECRET_NAME = (r"(?:token|secret|passw(?:or)?d|key|credential|auth|cookie|bearer|jwt|signature"
+               r"|(?<![a-z0-9])(?:pat|sig)(?![a-z0-9]))")
 _SECRET_OPTION = re.compile(r"^--?[\w.-]*%s[\w.-]*(?:=|$)" % SECRET_NAME, re.I)
 # Tables of an MCP entry whose values are all hidden: env values, and HTTP servers' request headers (Claude `headers`,
 # Codex `http_headers`), which may carry a token.
@@ -14,43 +17,93 @@ VALUE_TABLES = ("env", "headers", "http_headers")
 
 # Options whose value is itself a "NAME: value" header or a "NAME=value" setting (the next argument, or after =).
 _PAIR_OPTIONS = ("--header", "--headers", "-H", "--env", "-e")
-_SECRET_PAIR = re.compile(r"^(\s*[\w.-]*%s[\w.-]*\s*[:=]\s*).*$" % SECRET_NAME, re.I | re.S)
-_SECRET_QUERY = re.compile(r"([?&;][^=&;#\s]*%s[^=&;#\s]*=)[^&;#\s]*" % SECRET_NAME, re.I)
+_SECRET_PAIR = re.compile(r"^(\s*[\w.-]*%s[\w.-]*\s*[:=]\s*)(.*)$" % SECRET_NAME, re.I | re.S)
+_SECRET_QUERY = re.compile(r"([?&;][^=&;#\s]*%s[^=&;#\s]*=)([^&;#\s]*)" % SECRET_NAME, re.I)
+_USERINFO = re.compile(r"(://)([^/?#@\s]*)@")
 
 
-def _mask_pair(value):
-    """``Authorization: Bearer x`` or ``API_KEY=x`` with the value hidden when the name looks secret; else unchanged."""
+def _mask_pair(value, found):
+    """``Authorization: Bearer x`` or ``API_KEY=x`` with the value hidden when the name looks secret; else unchanged.
+    The hidden text is appended to ``found``."""
     if not isinstance(value, str):
         return value
-    return _SECRET_PAIR.sub(lambda m: m.group(1) + REDACTED, value)
+    match = _SECRET_PAIR.match(value)
+    if not match:
+        return value
+    found.append(match.group(2))
+    return match.group(1) + REDACTED
 
 
-def mask_args(args):
-    """Server arguments with secrets hidden: the value of a secret-looking option (``--token x``, ``--api-key=x``), a
-    secret-looking header or setting given to ``--header``/``-H``/``-e``/``--env`` (``Authorization: Bearer x``,
-    ``API_KEY=x``), and a secret-looking query value in a URL (``?token=x``). Names and options stay."""
-    out, hide_next, pair_next = [], False, False
+def _mask_url_text(text, found):
+    """``text`` with the password of a URL's user info (or the whole user info when it has no password) and every
+    secret-looking query value hidden; the hidden text is appended to ``found``."""
+    def userinfo(match):
+        user, colon, password = match.group(2).partition(":")
+        if colon:
+            found.append(password)
+            return match.group(1) + user + ":" + REDACTED + "@"
+        found.append(user)
+        return match.group(1) + REDACTED + "@"
+
+    def query(match):
+        found.append(match.group(2))
+        return match.group(1) + REDACTED
+
+    if "://" in text:
+        text = _USERINFO.sub(userinfo, text)
+    if "?" in text:
+        text = _SECRET_QUERY.sub(query, text)
+    return text
+
+
+def mask_url(value):
+    """A server ``url`` with the user-info password and secret-looking query values hidden (host, path and the other
+    query values stay); anything that is not a string is returned unchanged."""
+    return _mask_url_text(value, []) if isinstance(value, str) else value
+
+
+def url_secrets(value):
+    """The hidden texts of a server ``url`` (what ``mask_url`` replaces), in order; ``[]`` for a non-string."""
+    found = []
+    if isinstance(value, str):
+        _mask_url_text(value, found)
+    return found
+
+
+def split_args(args):
+    """``(shown, hidden)``: the server arguments with secrets hidden, and the list of the hidden texts in order. Hidden:
+    the value of a secret-looking option (``--token x``, ``--api-key=x``), a secret-looking header or setting given to
+    ``--header``/``-H``/``-e``/``--env`` (``Authorization: Bearer x``, ``API_KEY=x``), a secret-looking query value in
+    a URL (``?token=x``) and the password in a URL's user info. Names and options stay."""
+    out, found, hide_next, pair_next = [], [], False, False
     for arg in args:
         if hide_next:
+            found.append(arg)
             out.append(REDACTED)
             hide_next = False
         elif pair_next:
-            out.append(_mask_pair(arg))
+            out.append(_mask_pair(arg, found))
             pair_next = False
         elif isinstance(arg, str) and arg in _PAIR_OPTIONS:
             out.append(arg)
             pair_next = True
         elif isinstance(arg, str) and arg.split("=", 1)[0] in _PAIR_OPTIONS and "=" in arg:
             option, value = arg.split("=", 1)
-            out.append(option + "=" + _mask_pair(value))
+            out.append(option + "=" + _mask_pair(value, found))
         elif isinstance(arg, str) and _SECRET_OPTION.match(arg):
             if "=" in arg:
+                found.append(arg.split("=", 1)[1])
                 out.append(arg.split("=", 1)[0] + "=" + REDACTED)
             else:
                 out.append(arg)
                 hide_next = True
-        elif isinstance(arg, str) and "?" in arg:
-            out.append(_SECRET_QUERY.sub(lambda m: m.group(1) + REDACTED, arg))
+        elif isinstance(arg, str):
+            out.append(_mask_url_text(arg, found))
         else:
             out.append(arg)
-    return out
+    return out, found
+
+
+def mask_args(args):
+    """The server arguments with secrets hidden (see ``split_args``)."""
+    return split_args(args)[0]

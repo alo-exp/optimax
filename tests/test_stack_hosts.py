@@ -1578,5 +1578,170 @@ class BatchThreeHostTests(HostCase):
         self.assertEqual(after["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "rtk hook claude")
 
 
+import stack_redact
+
+
+class BatchFiveRedactionTests(HostCase):
+    """P4b-C3R1-01, -02, -06: secrets in url, cookie/bearer/jwt/pat/sig options; host-only URL change is not hidden."""
+    S = "SENTINEL-B5-91c2"
+
+    def test_p4b_c3r1_02_more_secret_shaped_arguments_are_masked(self):
+        for args in (["--header", "Cookie: sid=" + self.S], ["--cookie", self.S], ["--bearer", self.S],
+                     ["--pat", self.S], ["--jwt", self.S], ["https://h.example/mcp?sig=" + self.S],
+                     ["https://h.example/mcp?X-Amz-Signature=" + self.S], ["--cookie=" + self.S],
+                     ["-H", "Set-Cookie: a=" + self.S], ["--my-pat", self.S], ["-e", "GH_PAT=" + self.S]):
+            self.assertNotIn(self.S, json.dumps(stack_redact.mask_args(args)), args)
+
+    def test_p4b_c3r1_02_pat_and_sig_match_only_as_whole_words(self):
+        for args in (["--path", "/x"], ["--design", "a"], ["--passthrough", "b"], ["--sigint", "c"], ["--patch", "d"]):
+            self.assertEqual(stack_redact.mask_args(args), args)
+
+    def test_p4b_c3r1_01_an_http_entry_url_secrets_never_reach_the_drift_text(self):
+        url = "https://user:%s@h.example/mcp?token=%sQ&mode=ro" % (self.S + "UPW", self.S + "QSEC")
+        self.put(self.claude_json, {"mcpServers": {"graphify": {"type": "http", "url": url}}})
+        changes = sh.plan_claude_mcp({"graphify": ENTRIES["graphify"]}, self.home, self.env)
+        drift = [c for c in changes if c.kind == "drift"]
+        self.assertEqual(len(drift), 1)
+        blob = drift[0].description + json.dumps(drift[0].to_dict())
+        self.assertNotIn(self.S, blob)
+        self.assertIn("h.example", blob)
+        self.assertIn("mode=ro", blob)
+        self.assertIn("user", blob)
+
+    def test_p4b_c3r1_01_url_masking_unit(self):
+        masked = stack_redact.mask_url("https://user:PW@h.example/mcp?token=T&sig=S&x=1#f")
+        self.assertEqual(masked, "https://user:<redacted>@h.example/mcp?token=<redacted>&sig=<redacted>&x=1#f")
+        self.assertEqual(stack_redact.mask_url("https://h.example/mcp"), "https://h.example/mcp")
+        self.assertEqual(stack_redact.mask_url(5), 5)
+
+    def test_p4b_c3r1_01_userinfo_inside_an_argument_url_is_masked(self):
+        shown = stack_redact.mask_args(["mcp", "https://u:" + self.S + "@h.example/x"])
+        self.assertNotIn(self.S, json.dumps(shown))
+
+    def test_p4b_c3r1_06_a_host_only_url_change_does_not_claim_hidden_values_differ(self):
+        self.put(self.claude_json, {"mcpServers": {"graphify": {
+            "command": "/b/graphify-mcp", "args": ["--transport", "stdio", "https://old.example/mcp?token=" + self.S]}}})
+        desired = dict(ENTRIES["graphify"], args=["--transport", "stdio", "https://new.example/mcp?token=" + self.S])
+        drift = [c for c in sh.plan_claude_mcp({"graphify": desired}, self.home, self.env) if c.kind == "drift"]
+        self.assertEqual(len(drift), 1)
+        self.assertNotIn("hidden values differ", drift[0].description)
+        self.assertNotIn(self.S, drift[0].description)
+        self.assertIn("old.example", drift[0].description)
+
+    def test_p4b_c3r1_06_a_changed_hidden_query_value_still_says_so(self):
+        self.put(self.claude_json, {"mcpServers": {"graphify": {
+            "command": "/b/graphify-mcp", "args": ["--transport", "stdio", "https://h.example/mcp?token=" + self.S]}}})
+        desired = dict(ENTRIES["graphify"], args=["--transport", "stdio", "https://h.example/mcp?token=" + self.S + "2"])
+        drift = [c for c in sh.plan_claude_mcp({"graphify": desired}, self.home, self.env) if c.kind == "drift"]
+        self.assertEqual(len(drift), 1)
+        self.assertIn("hidden values differ: args", drift[0].description)
+        self.assertNotIn(self.S, drift[0].description)
+
+
+class BatchFiveReceiptAndHookShapeTests(HostCase):
+    """P4b-C3R1-03, -04, -07: wrongly shaped receipts entries and hooks values never crash a planner."""
+    BAD_ENTRIES = (5, True, "x", [1])
+
+    def put_receipt(self, entry):
+        path = rt.receipts_path(self.env, self.home)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"projections": {"claude": {"graphify": entry}, "codex": {"graphify": entry}}}))
+        return path
+
+    def test_p4b_c3r1_03_a_non_object_receipt_entry_does_not_crash_the_claude_planner(self):
+        self.put(self.claude_json, {"mcpServers": {"graphify": dict(ENTRIES["graphify"])}})
+        for entry in self.BAD_ENTRIES:
+            self.put_receipt(entry)
+            changes = sh.plan_claude_mcp({"graphify": ENTRIES["graphify"]}, self.home, self.env)
+            self.assertTrue(changes, entry)
+            self.assertTrue(all(c.kind != "blocked" for c in changes), (entry, [c.description for c in changes]))
+
+    @needs_toml
+    def test_p4b_c3r1_03_a_non_object_receipt_entry_does_not_crash_the_codex_planner(self):
+        self.put(self.codex_toml, '[mcp_servers.graphify]\ncommand = "/b/graphify-mcp"\nargs = ["--transport", "stdio"]\n')
+        for entry in self.BAD_ENTRIES:
+            self.put_receipt(entry)
+            changes = sh.plan_codex_mcp({"graphify": ENTRIES["graphify"]}, self.home, self.env)
+            self.assertTrue(changes, entry)
+
+    def test_p4b_c3r1_03_a_non_object_receipt_entry_is_backed_up_and_a_null_entry_is_not(self):
+        for entry in self.BAD_ENTRIES:
+            path = self.put_receipt(entry)
+            self.assertIsNotNone(sh.backup_corrupt_receipts(self.env, self.home), entry)
+            self.assertFalse(path.exists())
+            for backup in path.parent.glob("receipts.json.corrupt-*"):
+                backup.unlink()
+        path = self.put_receipt(None)
+        self.assertIsNone(sh.backup_corrupt_receipts(self.env, self.home))
+        self.assertTrue(path.exists())
+
+    def test_p4b_c3r1_04_a_null_event_list_in_claude_hooks_is_treated_as_empty(self):
+        self.put(self.settings, {"hooks": {"PreToolUse": None, "Stop": None}})
+        change = self.only(sh.plan_claude_hooks(self.home, self.env))
+        after = json.loads(change.after)
+        self.assertEqual(after["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "rtk hook claude")
+        self.assertEqual(after["hooks"]["Stop"], None)
+
+    def test_p4b_c3r1_07_codex_hooks_that_are_not_an_object_are_blocked(self):
+        for hooks in ([], "x", 5):
+            self.put(self.codex_hooks, {"hooks": hooks})
+            changes = sh.plan_codex_hooks(self.home, self.env)
+            self.assertEqual([c.kind for c in changes], ["blocked"], hooks)
+            self.assertIn("hooks", changes[0].description)
+
+    def test_p4b_c3r1_04_a_null_pretooluse_in_codex_hooks_is_treated_as_empty(self):
+        self.put(self.codex_hooks, {"hooks": {"PreToolUse": None}})
+        change = self.only(sh.plan_codex_hooks(self.home, self.env))
+        self.assertEqual(json.loads(change.after)["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "rtk hook codex")
+
+
+class BatchFiveLeanCtxFoldTests(HostCase):
+    """P4b-C3R1-05: fold exactly the lean-ctx binary, lean-ctx@<version>, the lean-ctx-bin npm package (any version)
+    and the lean-ctx-standalone binary; never scoped packages or other lean-ctx-* names."""
+    FOLDED = (
+        {"command": "/usr/local/bin/lean-ctx-standalone", "args": ["mcp"]},
+        {"command": "lean-ctx-standalone", "args": []},
+        {"command": "npx", "args": ["-y", "lean-ctx-bin", "mcp"]},
+        {"command": "npx", "args": ["lean-ctx-bin@2.1.0", "mcp"]},
+        {"command": "npx", "args": ["-y", "lean-ctx@1.2.3"]},
+        {"command": "/usr/bin/lean-ctx", "args": ["mcp"]},
+    )
+    KEPT = (
+        {"command": "npx", "args": ["-y", "@acme/lean-ctx-bin"]},
+        {"command": "npx", "args": ["-y", "@lean-ctx-bin/server"]},
+        {"command": "npx", "args": ["-y", "lean-ctx-bin-extra"]},
+        {"command": "npx", "args": ["-y", "lean-ctx-helper"]},
+        {"command": "/usr/local/bin/lean-ctx-standalone-x", "args": ["mcp"]},
+        {"command": "/usr/local/bin/lean-ctx-other", "args": ["mcp"]},
+        {"command": "npx", "args": ["-y", "lean-ctx-binx@1"]},
+    )
+
+    def test_claude_folds_the_known_launch_shapes(self):
+        for entry in self.FOLDED:
+            self.put(self.claude_json, {"mcpServers": {"lean-ctx": dict(entry, env={"K": "v"})}})
+            servers = self.written(self.only(sh.plan_claude_mcp({"leanctx": ENTRIES["leanctx"]}, self.home, self.env)))["mcpServers"]
+            self.assertNotIn("lean-ctx", servers, entry)
+            self.assertEqual(servers["leanctx"]["env"], {"K": "v"}, entry)
+
+    def test_claude_keeps_other_lean_ctx_named_servers(self):
+        for entry in self.KEPT:
+            full = dict(entry, env={"K": "v"})
+            self.put(self.claude_json, {"mcpServers": {"lean-ctx": full}})
+            servers = self.written(self.only(sh.plan_claude_mcp({"leanctx": ENTRIES["leanctx"]}, self.home, self.env)))["mcpServers"]
+            self.assertEqual(servers["lean-ctx"], full, entry)
+            self.assertNotIn("env", servers["leanctx"], entry)
+
+    @needs_toml
+    def test_codex_folds_and_keeps_the_same_shapes(self):
+        import stack_toml as st
+        for entry in self.FOLDED + self.KEPT:
+            text = st.set_server("", "lean-ctx", dict(entry, env={"K": "v"}))
+            self.put(self.codex_toml, text)
+            changes = sh.plan_codex_mcp({"leanctx": ENTRIES["leanctx"]}, self.home, self.env)
+            after = self.only(changes).after
+            folded = entry in self.FOLDED
+            self.assertEqual("[mcp_servers.lean-ctx]" not in after, folded, entry)
+
+
 if __name__ == "__main__":
     unittest.main()

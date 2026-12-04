@@ -25,6 +25,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import warnings
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -527,7 +528,11 @@ def _default_spawn(argv, env, log_path, cwd=None):
                                 env=full, cwd=cwd, **kwargs)
     finally:
         log.close()
-    return proc.pid
+    pid = proc.pid
+    with warnings.catch_warnings():  # the server is detached on purpose and is not waited for
+        warnings.simplefilter("ignore", ResourceWarning)
+        del proc
+    return pid
 
 
 # =========================================================================== plans
@@ -1415,6 +1420,9 @@ def apply_project_gitignore(project_root, ctx=None, dry_run=False):
     ctx = ctx or Context()
     result = plan_gitignore_block(project_root)
     result["missing"] = check_requires({"opt_ins": ["project_files"]}, ctx.home, ctx.env)
+    if not result["missing"] and not opted_in_for(project_root, ctx.home, ctx.env):
+        # defence in depth: the opt-in is per repository, so a grant for other roots (or none) does not cover this one
+        result["missing"] = ["opt-in: project_files for %s" % project_root]
     if dry_run or result["missing"] or result["action"] in ("refused", "unchanged"):
         return result
     path = Path(result["path"])

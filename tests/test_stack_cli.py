@@ -2036,6 +2036,21 @@ class RetireCliTests(StackCase):
         self.assertTrue(any("context-mode/hook.mjs" in line for line in removed))
         self.assertIn("revoke", " ".join(result["consent_changes"]))
 
+    def test_p5_c3r1_dry_run_with_nothing_to_retire_says_so(self):
+        self.hosts()  # hosts exist, but nothing is wired and no consent is recorded
+        for extra in (("--dry-run",), ("--yes",)):
+            code, out, err = self.cli("retire", "--tools", "rtk,context_mode", "--platform", "both", *extra)
+            self.assertEqual(code, 0, (extra, out, err))
+            self.assertIn("nothing to retire", out + err, extra)
+        code, result = self.js("retire", "--tools", "rtk,context_mode", "--platform", "both", "--dry-run")
+        self.assertIn("nothing to retire", result["message"])
+
+    @needs_toml
+    def test_p5_c3r1_retire_with_something_to_unwire_does_not_say_nothing_to_retire(self):
+        self.legacy_stack()
+        code, out, err = self.cli("retire", "--tools", "rtk,context_mode", "--platform", "both", "--dry-run")
+        self.assertNotIn("nothing to retire", out + err)
+
     @needs_toml
     def test_dry_run_writes_nothing_and_records_nothing(self):
         self.legacy_stack()
@@ -3238,20 +3253,20 @@ class ProjectFilesScopeTests(StackCase):
         plain = self.base / "plain"
         plain.mkdir()
         code, result = self.wire(plain, "project_files")
-        self.assertEqual(code, 0, result)
+        self.assertEqual(code, 1, result)  # P4a-C3R1-03: the opt-in was given for a root that cannot take it: an error
         self.assertFalse((plain / ".gitignore").exists())
         self.assertFalse((plain / "graphify-index-built").exists())
-        self.assertTrue(any("not a git repository" in n for n in result["notes"]), result["notes"])
+        self.assertTrue(any("not a git repository" in e for e in result["errors"]), result["errors"])
         self.assertFalse(stack.si.opted_in("project_files", self.home, self.env))
 
     def test_home_is_refused_even_when_it_is_a_repository(self):
         self.full_stack()
         (self.home / ".git").mkdir()
         code, result = self.wire(self.home, "project_files")
-        self.assertEqual(code, 0, result)
+        self.assertEqual(code, 1, result)  # P4a-C3R1-03: an error, not a note
         self.assertFalse((self.home / ".gitignore").exists())
         self.assertFalse((self.home / "graphify-index-built").exists())
-        self.assertTrue(any("home directory" in n for n in result["notes"]), result["notes"])
+        self.assertTrue(any("home directory" in e for e in result["errors"]), result["errors"])
 
     def test_the_default_project_is_the_working_directory_and_is_scoped_the_same_way(self):
         self.full_stack()
@@ -4077,6 +4092,121 @@ class McpEntryOutputRedactionTests(StackCase):
         self.assertNotIn(self.SENTINEL, out + err)
 
 
+@needs_toml
+class BatchFiveWireTests(StackCase):
+    """P4a-C3R1-02 (dry-run result matches the real run), P4a-C3R1-03 (a refused project is an error when the opt-in
+    was given or granted)."""
+
+    def drift_graphify(self):
+        self.full_stack()
+        self.assertEqual(self.wire_all(opt_ins=False)[0], 0)
+        claude = self.jread(self.claude_json)
+        claude["mcpServers"]["graphify"] = {"command": "/custom/graphify-mcp", "args": []}
+        self.put(self.claude_json, claude)
+
+    def test_p4a_c3r1_02_a_dry_run_with_a_drifted_entry_fails_like_the_real_run(self):
+        self.drift_graphify()
+        before = self.snapshot()
+        code, dry = self.js("wire", "--tools", "all", "--platform", "claude", "--dry-run")
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(code, 1, dry)
+        self.assertFalse(dry["ok"])
+        self.assertTrue(any("graphify" in d for d in dry["drift"]), dry.get("drift"))
+        code, real = self.js("wire", "--tools", "all", "--platform", "claude", "--yes")
+        self.assertEqual(code, 1, real)
+        self.assertEqual(dry["ok"], real["ok"])
+        self.assertEqual(dry["drift"], real["drift"])
+
+    def test_p4a_c3r1_02_a_dry_run_repair_with_a_drifted_entry_fails_like_the_real_run(self):
+        self.drift_graphify()
+        code, dry = self.js("repair", "--tools", "all", "--platform", "claude", "--dry-run")
+        self.assertEqual(code, 1, dry)
+        self.assertFalse(dry["ok"])
+        self.assertTrue(any("graphify" in d for d in dry["drift"]), dry.get("drift"))
+
+    def test_p4a_c3r1_02_a_dry_run_with_adopt_has_no_drift_and_succeeds(self):
+        self.drift_graphify()
+        code, dry = self.js("wire", "--tools", "all", "--platform", "claude", "--adopt", "--dry-run")
+        self.assertEqual(code, 0, dry)
+        self.assertTrue(dry["ok"])
+        self.assertEqual(dry["drift"], [])
+
+    def test_p4a_c3r1_04_two_base_writes_to_one_file_are_shown_as_one_merged_item(self):
+        self.full_stack()
+        original = stack.plan_hosts
+        target = str(self.claude_json)
+
+        def doubled(c, view, w, flags):
+            changes = list(original(c, view, w, flags))
+            first = [ch for ch in changes if ch.kind == "write" and str(ch.path) == target and ch.changes_file][0]
+            changes.append(stack.hosts_mod.Change(first.path, "second edit of the same file", first.after,
+                                                  first.after.replace('"numStartups": 3', '"numStartups": 4'),
+                                                  host="claude"))
+            return changes
+
+        with mock.patch.object(stack, "plan_hosts", doubled):
+            code, result = self.js("wire", "--tools", "graphify", "--platform", "claude", "--dry-run")
+        items = [i for i in result["items"] if i["kind"] == "file" and i["path"] == target]
+        self.assertEqual(len(items), 1, items)
+        self.assertIn('"numStartups": 4', items[0]["diff"])  # the later write is not dropped
+        self.assertIn("graphify", items[0]["diff"])
+        self.assertIn("second edit of the same file", items[0]["description"])
+
+    def repo(self, name, git=True):
+        path = self.base / name
+        path.mkdir(parents=True)
+        if git:
+            (path / ".git").mkdir()
+        return path
+
+    def wire_project(self, project, *extra):
+        return self.js("wire", "--tools", "agentmemory,graphify", "--yes", "--platform", "claude",
+                       "--project", str(project), *extra)
+
+    def test_p4a_c3r1_03_a_fresh_opt_in_for_a_directory_without_git_is_an_error(self):
+        self.full_stack()
+        plain = self.repo("plain", git=False)
+        code, result = self.wire_project(plain, "--opt-in", "project_files")
+        self.assertEqual(code, 1, result)
+        self.assertFalse(result["ok"])
+        self.assertTrue(any("not a git repository" in e for e in result["errors"]), result["errors"])
+        self.assertIn("project_files", result["failed_opt_ins"])
+        self.assertFalse(stack.si.opted_in("project_files", self.home, self.env))
+        self.assertFalse((plain / ".gitignore").exists())
+
+    def test_p4a_c3r1_03_a_fresh_opt_in_for_the_home_directory_is_an_error(self):
+        self.full_stack()
+        (self.home / ".git").mkdir()
+        code, result = self.wire_project(self.home, "--opt-in", "project_files")
+        self.assertEqual(code, 1, result)
+        self.assertTrue(any("home directory" in e for e in result["errors"]), result["errors"])
+        self.assertIn("project_files", result["failed_opt_ins"])
+
+    def test_p4a_c3r1_03_an_earlier_grant_whose_root_lost_its_git_directory_fails_and_is_reported(self):
+        self.full_stack()
+        one = self.repo("one")
+        self.assertEqual(self.wire_project(one, "--opt-in", "project_files")[0], 0)
+        (one / ".git").rmdir()
+        code, result = self.wire_project(one)
+        self.assertEqual(code, 1, result)
+        self.assertFalse(result["ok"])
+        self.assertTrue(any("not a git repository" in e for e in result["errors"]), result["errors"])
+        self.assertIn("project_files", result["failed_opt_ins"])
+        # the earlier grant is not withdrawn by this run (it was not recorded by it); fixing the root makes it work again
+        self.assertTrue(stack.si.opted_in_for(one, self.home, self.env))
+        (one / ".git").mkdir()
+        code, result = self.wire_project(one)
+        self.assertEqual(code, 0, result)
+
+    def test_p4a_c3r1_03_a_project_that_is_not_granted_or_given_is_still_only_a_note(self):
+        self.full_stack()
+        plain = self.repo("plain", git=False)
+        code, result = self.wire_project(plain)
+        self.assertEqual(code, 0, result)
+        self.assertTrue(any("not a git repository" in n for n in result["notes"]), result["notes"])
+        self.assertNotIn("project_files", result["failed_opt_ins"])
+
+
 class DiffRedactionUnitTests(unittest.TestCase):
     SENTINEL = "SENTINEL-UNIT-3d7a"
 
@@ -4118,6 +4248,61 @@ class DiffRedactionUnitTests(unittest.TestCase):
         diff = stack.unified(before, after, Path("/home/u/.claude.json"))
         self.assertNotIn(self.SENTINEL, diff)
         self.assertIn('"X-Vendor": "<redacted>"', diff)
+
+    def test_p4b_c3r1_01_json_url_password_and_query_secrets_are_hidden(self):
+        before = json.dumps({"mcpServers": {"h": {"type": "http", "url": "https://h.example/mcp"}}}, indent=2) + "\n"
+        after = json.dumps({"mcpServers": {"h": {"type": "http", "url": "https://u:%s@h.example/mcp?token=%s&mode=ro" % (
+            self.SENTINEL, self.SENTINEL)}}}, indent=2) + "\n"
+        diff = stack.unified(before, after, Path("/home/u/.claude.json"))
+        self.assertNotIn(self.SENTINEL, diff)
+        for kept in ("h.example", "mode=ro", "<redacted>"):
+            self.assertIn(kept, diff)
+
+    @needs_toml
+    def test_p4b_c3r1_01_toml_url_secrets_are_hidden(self):
+        before = '[mcp_servers.h]\nurl = "https://h.example/mcp"\n'
+        after = '[mcp_servers.h]\nurl = "https://u:%s@h.example/mcp?token=%s&mode=ro"\n' % (self.SENTINEL, self.SENTINEL)
+        diff = stack.unified(before, after, Path("/home/u/.codex/config.toml"))
+        self.assertNotIn(self.SENTINEL, diff)
+        self.assertIn("mode=ro", diff)
+
+    def test_p4b_c3r1_02_cookie_bearer_pat_jwt_sig_in_args_are_hidden(self):
+        before = json.dumps({"mcpServers": {"a": {"command": "x", "args": ["mcp"]}}}, indent=2) + "\n"
+        after = json.dumps({"mcpServers": {"a": {"command": "x", "args": [
+            "mcp", "--header", "Cookie: sid=" + self.SENTINEL, "--cookie", self.SENTINEL, "--bearer", self.SENTINEL,
+            "--pat", self.SENTINEL, "--jwt", self.SENTINEL, "https://h.example/mcp?sig=" + self.SENTINEL]}}}, indent=2) + "\n"
+        diff = stack.unified(before, after, Path("/home/u/.claude.json"))
+        self.assertNotIn(self.SENTINEL, diff)
+
+    def test_p4a_c3r1_01_an_inline_env_object_still_lists_the_changed_key(self):
+        # the host file keeps an inline object, so the redacted view is laid out differently and lines cannot be paired
+        before = '{\n  "mcpServers": {\n    "a": {"command": "x", "env": {"K": "%s", "J": "1"}}\n  }\n}\n' % self.SENTINEL
+        after = before.replace(self.SENTINEL, self.SENTINEL + "-NEW")
+        diff = stack.unified(before, after, Path("/home/u/.claude.json"))
+        self.assertNotIn(self.SENTINEL, diff)
+        self.assertNotEqual(diff.strip(), "")
+        self.assertIn("env K", diff)
+        self.assertIn("(value changed)", diff)
+        self.assertNotIn("env J", diff)
+        self.assertEqual(diff.count("(value changed)"), 1)
+
+    def test_p4a_c3r1_01_inline_headers_and_args_and_url_changes_are_listed_too(self):
+        before = ('{\n  "mcpServers": {\n    "h": {"url": "https://h.example/mcp?token=%s", "headers": {"X-Org": "%s"}},\n'
+                  '    "s": {"command": "x", "args": ["mcp", "--token", "%s"]}\n  }\n}\n'
+                  % (self.SENTINEL, self.SENTINEL, self.SENTINEL))
+        after = before.replace(self.SENTINEL, self.SENTINEL + "-NEW")
+        diff = stack.unified(before, after, Path("/home/u/.claude.json"))
+        self.assertNotIn(self.SENTINEL, diff)
+        for what in ("h: url", "h: headers X-Org", "s: args"):
+            self.assertIn(what, diff)
+        self.assertEqual(diff.count("(value changed)"), 3)
+
+    def test_p4a_c3r1_01_the_normal_layout_is_still_marked_in_place_once(self):
+        before = json.dumps({"mcpServers": {"a": {"command": "x", "env": {"K": self.SENTINEL}}}}, indent=2) + "\n"
+        after = before.replace(self.SENTINEL, self.SENTINEL + "-NEW")
+        diff = stack.unified(before, after, Path("/home/u/.claude.json"))
+        self.assertIn('"K": "<redacted>"  (value changed)', diff)
+        self.assertEqual(diff.count("(value changed)"), 1)
 
     def test_manifest_tool_args_are_masked_too(self):
         before = json.dumps({"schema": rt.MANIFEST_SCHEMA, "tools": {}}, indent=2) + "\n"

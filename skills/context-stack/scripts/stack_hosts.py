@@ -262,19 +262,24 @@ def load_receipts(env: Optional[Mapping[str, str]] = None, home: Optional[Any] =
     for host in ("claude", "codex"):
         if not isinstance(projections.get(host), dict):
             projections[host] = {}
+        # an entry that is not an object (null counts as none) is no receipt: it cannot describe a projection
+        projections[host] = {name: entry for name, entry in projections[host].items() if isinstance(entry, dict)}
     data["projections"] = projections
     data.setdefault("schema", 1)
     return data
 
 
 def _receipt_shape_ok(data: Dict[str, Any]) -> bool:
-    """Whether ``projections`` (when present) is an object and so is each host bucket in it (a missing key is fine)."""
+    """Whether ``projections`` (when present) is an object, so is each host bucket in it, and each entry in a bucket is an
+    object or null (a missing key is fine)."""
     projections = data.get("projections")
     if projections is None:
         return "projections" not in data
     if not isinstance(projections, dict):
         return False
-    return all(isinstance(projections[host], dict) for host in ("claude", "codex") if host in projections)
+    buckets = [projections[host] for host in ("claude", "codex") if host in projections]
+    return all(isinstance(bucket, dict) and all(entry is None or isinstance(entry, dict) for entry in bucket.values())
+               for bucket in buckets)
 
 
 def backup_corrupt_receipts(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None) -> Optional[Path]:
@@ -385,12 +390,16 @@ def _redacted(entry: Any) -> Any:
             out[table] = {key: stack_redact.REDACTED for key in entry[table]}
     if isinstance(entry.get("args"), (list, tuple)):
         out["args"] = stack_redact.mask_args(entry["args"])
+    if isinstance(entry.get("url"), str):
+        out["url"] = stack_redact.mask_url(entry["url"])
     return out
 
 
 def _hidden_differences(current: Any, desired: Any) -> List[str]:
     """Names (never values) of the hidden settings that differ between two entries: ``env KEY`` and ``headers NAME`` for
-    a value in both that differs, and ``args`` when a hidden argument differs. The redacted views alone show them equal."""
+    a value in both that differs, ``args`` when a hidden argument value differs and ``url`` when a hidden part of the
+    URL differs (only the hidden parts are compared: a host-only change shows in the redacted views). The redacted
+    views alone show them equal."""
     if not isinstance(current, Mapping) or not isinstance(desired, Mapping):
         return []
     found = []  # type: List[str]
@@ -400,10 +409,12 @@ def _hidden_differences(current: Any, desired: Any) -> List[str]:
             found.extend("{} {}".format(table, key) for key in now if key in want and now[key] != want[key])
     now, want = current.get("args"), desired.get("args")
     if isinstance(now, (list, tuple)) and isinstance(want, (list, tuple)):
-        def hidden(args: Any) -> List[Any]:
-            return [a for a, shown in zip(args, stack_redact.mask_args(args)) if a != shown]
-        if hidden(now) != hidden(want):
+        if stack_redact.split_args(now)[1] != stack_redact.split_args(want)[1]:
             found.append("args")
+    now, want = current.get("url"), desired.get("url")
+    if isinstance(now, str) and isinstance(want, str):
+        if stack_redact.url_secrets(now) != stack_redact.url_secrets(want):
+            found.append("url")
     return found
 
 
@@ -434,6 +445,10 @@ def native_connect_entry(name: str, current: Any) -> bool:
     return (args[1:] if args[:1] == ["-y"] else args) == ["@agentmemory/mcp"]
 
 
+_LEANCTX_NAMES = ("lean-ctx", "lean-ctx-standalone", "lean-ctx-bin")
+_LEANCTX_VERSIONED = ("lean-ctx@", "lean-ctx-bin@")
+
+
 def _alias_is_tool(canon: str, alias: str, entry: Any) -> bool:
     """True when an alias-named entry really launches the tool it is an alias of (never fold an unrelated server)."""
     if not isinstance(entry, Mapping):
@@ -443,10 +458,11 @@ def _alias_is_tool(canon: str, alias: str, entry: Any) -> bool:
     program = _program_name(entry.get("command"))
     args = [a for a in entry.get("args", []) if isinstance(a, str)] if isinstance(entry.get("args"), list) else []
     if canon == "leanctx":
-        # only the lean-ctx binary, or an exact lean-ctx / lean-ctx@<version> package argument (not lean-ctx-helper)
+        # exactly: the lean-ctx or lean-ctx-standalone binary, lean-ctx@<version>, or the lean-ctx-bin npm package (any
+        # version, what the installer's npm fallback installs); no scoped package and no other lean-ctx-* name
         first = [a for a in args if not a.startswith("-")][:1]  # a scoped package (@acme/...) is someone else's
         names = [program] + [os.path.basename(a.replace("\\", "/")).lower() for a in first if not a.startswith("@")]
-        return any(n == "lean-ctx" or n.startswith("lean-ctx@") for n in names if n)
+        return any(n in _LEANCTX_NAMES or n.startswith(_LEANCTX_VERSIONED) for n in names if n)
     return True
 
 
@@ -625,7 +641,9 @@ def plan_claude_hooks(home: Optional[Any] = None, env: Optional[Mapping[str, str
         for command in _strip_hooks(events, CLAUDE_REMOVE_ALL):
             notes.append("remove conflicting hook '{}'".format(command))
     if ensure_rtk:
-        pre = events.setdefault("PreToolUse", [])
+        if events.get("PreToolUse") is None:
+            events["PreToolUse"] = []  # an explicit null means "no PreToolUse hooks yet"
+        pre = events["PreToolUse"]
         is_rtk = lambda h: _hook_is(h, "rtk", RTK_CLAUDE_ARGS)
 
         def bash_groups() -> List[int]:
@@ -794,6 +812,8 @@ def plan_codex_hooks(home: Optional[Any] = None, env: Optional[Mapping[str, str]
     data, text, blocked = _json_object(path, "codex", pending)
     if blocked is not None:
         return [blocked]
+    if data.get("hooks") is not None and not isinstance(data["hooks"], dict):
+        return [_blocked(path, "codex", "hooks in {} is not an object".format(path), text)]
     new = copy.deepcopy(data)
     wrapped = isinstance(new.get("hooks"), dict) or not any(isinstance(v, list) for v in new.values())
     if wrapped and not isinstance(new.get("hooks"), dict):
@@ -804,7 +824,9 @@ def plan_codex_hooks(home: Optional[Any] = None, env: Optional[Mapping[str, str]
         for command in _strip_hooks(events, CODEX_REMOVE):
             notes.append("remove conflicting hook '{}'".format(command))
     if ensure_rtk:
-        pre = events.setdefault("PreToolUse", [])
+        if events.get("PreToolUse") is None:
+            events["PreToolUse"] = []  # an explicit null means "no PreToolUse hooks yet"
+        pre = events["PreToolUse"]
         if not isinstance(pre, list):
             return [_blocked(path, "codex", "PreToolUse in {} is not a list".format(path), text)]
         if not any(_hook_is(h, "rtk", RTK_CODEX_ARGS) for g in pre for h in _group_hooks(g)):

@@ -710,6 +710,25 @@ class WindowsPathLookupTests(SandboxCase):
         self.assertEqual(rt.find_on_path("rtk", str(self.sb.root / "pbin")), str(exe))
 
 
+class BatchFiveRuntimeTests(SandboxCase):
+    """P4b-C3R1-08: corrupt receipts copies are bounded like corrupt consent copies."""
+
+    def test_p4b_c3r1_08_old_corrupt_receipts_copies_are_pruned_and_the_newest_kept(self):
+        state = rt.state_dir(self.env, self.home)
+        state.mkdir(parents=True, exist_ok=True)
+        stamps = ["2026010100000%d" % i for i in range(8)]
+        for stamp in stamps:
+            (state / ("receipts.json.corrupt-" + stamp)).write_text("{}")
+            (state / ("consent.json.corrupt-" + stamp)).write_text("{}")
+        (state / "receipts.json").write_text("{}")
+        removed = rt.prune_backups(self.env, self.home)
+        left = sorted(p.name for p in state.glob("receipts.json.corrupt-*"))
+        self.assertEqual(left, ["receipts.json.corrupt-" + s for s in stamps[-rt.CORRUPT_KEEP:]])
+        self.assertEqual(len(sorted(state.glob("consent.json.corrupt-*"))), rt.CORRUPT_KEEP)
+        self.assertEqual(len(removed), 6)
+        self.assertTrue((state / "receipts.json").exists())
+
+
 class BatchThreeRuntimeTests(SandboxCase):
     """P4b-R1-02, -03, -11 and -13 (ladder rung 1 pass 1)."""
 
