@@ -2768,8 +2768,17 @@ class MalformedStateShapeTests(StackCase):
         ("manifest", {"tools": {"graphify": []}}),
         ("manifest", {"schema": "optimax-context-stack/v1", "tools": {"leanctx": {"command": 5}}, "retired": []}),
         ("manifest", {"schema": "optimax-context-stack/v1", "tools": {"graphify": {"args": "x", "env": []}}}),
+        ("manifest", {"schema": "optimax-context-stack/v1", "scope": "user-global",
+                      "tools": {"graphify": {"command": "graphify", "args": 5, "env": 5, "identity": [], "capabilities": 5},
+                                "agentmemory": [], "context_mode": "x"},
+                      "retired": {"context_mode": 5, "rtk": {"command": ["x"], "args": "x", "identity": 7}}}),
+        ("manifest", {"schema": "optimax-context-stack/v1", "scope": "user-global", "tools": [], "hosts": [], "coordination": 5}),
+        ("manifest", {"schema": "optimax-context-stack/v1", "scope": "user-global", "tools": {"graphify": {"command": None}},
+                      "retired": []}),
         ("consent", {"schema": 1, "tools": {"graphify": []}}),
+        ("consent", {"schema": 1, "tools": {"graphify": "x", "rtk": 5, "leanctx": {"wire": 5, "install": []}}}),
         ("consent", {"schema": 1, "opt_ins": {"service": []}, "licenses": []}),
+        ("consent", {"schema": 1, "opt_ins": {"project_files": {"decision": "granted", "roots": 5}}, "licenses": {"x": 5}}),
         ("claude_json", {"projects": []}),
         ("claude_json", {"projects": {"/x": []}}),
         ("claude_json", {"projects": {"/x": {"mcpServers": {"cm": {"command": 5, "args": "x"}}}}}),
@@ -2795,8 +2804,7 @@ class MalformedStateShapeTests(StackCase):
                     self.assertIn(code, (0, 1, 2), (kind, command, text[-300:]))
                     self.assertNotIn("Traceback", text)
                     self.assertNotIn("KeyError: 'checks'", text)
-                    if kind != "consent" or value.get("tools") != {"graphify": []}:  # that one is stack_install's to type-check
-                        self.assertNotRegex(text, r"(KeyError|AttributeError|TypeError)", (kind, value, command))
+                    self.assertNotRegex(text, r"(KeyError|AttributeError|TypeError)", (kind, value, command))
                     if extra:
                         json.loads(out)
 
@@ -3159,6 +3167,166 @@ class CommandLineTests(StackCase):
 
     def test_no_subcommand_is_a_usage_error(self):
         self.assertEqual(self.run_script().returncode, 2)
+
+
+class RelativePathAndStateDirTests(StackCase):
+    """R9a: stack.py resolves commands and state through the shared runtime helpers (no cwd, no relative PATH)."""
+
+    def in_dir(self, directory):
+        previous = os.getcwd()
+        os.chdir(str(directory))
+        self.addCleanup(os.chdir, previous)
+
+    def test_resolve_cmd_never_resolves_through_the_current_directory(self):
+        work = self.base / "work"
+        work.mkdir()
+        write_exe(work / "graphify", "import sys\n")
+        self.in_dir(work)
+        self.assertIsNone(stack.resolve_cmd("./graphify", {"PATH": str(self.bin)}))
+        self.assertIsNone(stack.resolve_cmd("graphify", {"PATH": "." + os.pathsep + str(self.bin)}))
+        self.assertIsNone(stack.resolve_cmd("graphify", {"PATH": ""}))
+        self.assertEqual(stack.resolve_cmd(str(work / "graphify"), {"PATH": ""}), str(work / "graphify"))
+        write_exe(self.bin / "graphify", "import sys\n")
+        self.assertEqual(stack.resolve_cmd("graphify", {"PATH": "." + os.pathsep + str(self.bin)}),
+                         str(self.bin / "graphify"))
+
+    def test_rebase_env_judges_the_state_dir_the_way_the_runtime_resolves_it(self):
+        outside = self.base / "outside"
+        outside.mkdir()
+        # a "~" value would be expanded against the real HOME by the runtime, whatever the current directory is
+        self.in_dir(self.home)
+        with mock.patch.dict(os.environ, {"HOME": str(outside)}):
+            rebased = stack.rebase_env({"HOME": str(outside), "OPTIMAX_STACK_HOME": "~/stk"}, self.home)
+            state = rt.state_dir(rebased, self.home)
+        self.assertEqual(os.path.commonpath([os.path.abspath(str(state)), str(self.home)]), str(self.home), state)
+        # padded values are stripped by the runtime, so a padded in-home value is kept as the same directory
+        inside = self.home / "mystate"
+        rebased = stack.rebase_env({"HOME": str(outside), "OPTIMAX_STACK_HOME": "  %s  " % inside}, self.home)
+        self.assertEqual(rt.state_dir(rebased, self.home), inside)
+
+    def test_the_toml_rerun_command_ignores_a_relative_path_entry(self):
+        work = self.base / "work"
+        work.mkdir()
+        write_exe(work / "python3.13", "import sys\n")
+        self.in_dir(work)
+        c = type("C", (), {"env": {"PATH": "." + os.pathsep + str(self.bin)}, "argv": ["wire"]})()
+        self.assertEqual(shlex.split(stack.toml_rerun_command(c))[0], "python3.11")
+
+    def test_the_bridge_check_ignores_a_relative_path_entry_when_picking_python3(self):
+        self.fake_tools()
+        self.hosts(codex=False)
+        self.put(self.home / ".agentmemory" / "bridge.py", "# bridge")
+        work = self.base / "work"
+        work.mkdir()
+        write_exe(work / "python3", "import sys\n")
+        self.in_dir(work)
+        seen = []
+        real = stack.stack_probe._default_runner
+
+        def spy(argv, env=None, timeout=None, cwd=None):
+            if argv[1:3] == ["-c", "import watchdog"]:
+                seen.append(argv[0])
+                return 0, "", ""
+            return real(argv, env=env, timeout=timeout, cwd=cwd)
+
+        with mock.patch.object(stack.stack_probe, "_default_runner", spy):
+            self.cli("verify", "--platform", "claude", env={"PATH": "." + os.pathsep + str(self.bin)})
+        self.assertEqual(seen, [sys.executable])
+
+
+class SourceHygieneTests(unittest.TestCase):
+    def test_stack_py_uses_only_the_public_install_api(self):
+        import re
+        source = (SCRIPTS / "stack.py").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"\bsi\._\w+", source), [])
+
+
+class ByteExactAndHomeIsolationTests(StackCase):
+    """R9a (P4-03, P4-09): CLI-level locks for the snapshot/restore round trip and for --home."""
+
+    @needs_toml
+    def test_a_non_utf8_symlinked_claude_md_is_restored_byte_for_byte(self):
+        self.full_stack()
+        real = self.base / "dotfiles" / "CLAUDE.md"
+        real.parent.mkdir()
+        before = b"# r\xe9gles \xff\xfe\n\n## routing\nkeep me\r\n"
+        real.write_bytes(before)
+        link = self.home / ".claude" / "CLAUDE.md"
+        link.symlink_to(real)
+        code, result = self.wire_all(opt_ins=False, env={"FAKE_GRAPHIFY_TRUNCATE": "1"})
+        self.assertEqual(code, 0, result)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(os.path.realpath(str(link)), str(real))
+        self.assertEqual(real.read_bytes(), before)
+        self.assertEqual(result["instruction_files_restored"], [str(link)])
+
+    def test_install_keeps_a_byte_exact_pre_install_copy_of_a_non_utf8_instruction_file(self):
+        self.fake_tools()
+        self.fake_installers()
+        self.hosts(codex=False)
+        before = b"caf\xe9 \xff\n"
+        claude_md = self.home / ".claude" / "CLAUDE.md"
+        claude_md.write_bytes(before)
+        code, result = self.js("install", "--tools", "graphify", "--yes", "--platform", "claude")
+        self.assertEqual(code, 0, result)
+        copies = [p for p in (self.home / ".optimax" / "stack" / "backups").glob("*-pre-install/*CLAUDE.md")]
+        self.assertEqual([p.read_bytes() for p in copies], [before])
+        self.assertEqual(claude_md.read_bytes(), before)
+
+    @needs_toml
+    def test_home_ignores_an_exported_xdg_config_home_and_codex_home(self):
+        outside = self.base / "outside"
+        (outside / "codex").mkdir(parents=True)
+        (outside / "xdg" / "lean-ctx").mkdir(parents=True)
+        sentinel = outside / "xdg" / "lean-ctx" / "config.toml"
+        sentinel.write_text("# mine\n")
+        self.full_stack()
+        env = {"XDG_CONFIG_HOME": str(outside / "xdg"), "CODEX_HOME": str(outside / "codex")}
+        code, result = self.wire_all(env=env)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(sentinel.read_text(), "# mine\n")
+        self.assertEqual(sorted(p.name for p in (outside / "codex").iterdir()), [])
+        self.assertEqual(sorted(p.name for p in (outside / "xdg" / "lean-ctx").iterdir()), ["config.toml"])
+        self.assertTrue(self.leanctx_toml.is_file())
+        self.assertTrue(self.codex_toml.is_file())
+
+
+class BackupBoundTests(StackCase):
+    """R9a: backup folders written by wire and install stay bounded too, not only those before a consent save."""
+
+    def seed(self, suffix):
+        backups = self.home / ".optimax" / "stack" / "backups"
+        for index in range(rt.BACKUPS_KEEP):
+            folder = backups / ("20260101T0000%02dZ%s" % (index, suffix))
+            folder.mkdir(parents=True)
+            (folder / "file").write_text("x")
+        return backups
+
+    def stamps(self, backups, suffix):
+        return sorted(p.name for p in backups.iterdir()
+                      if p.name.endswith("-pre-install") == bool(suffix) and p.name[:2] == "20")
+
+    @needs_toml
+    def test_a_wire_that_backs_up_host_files_leaves_at_most_the_bound(self):
+        self.fake_tools()
+        self.hosts(codex=False)
+        backups = self.seed("")
+        code, result = self.js("wire", "--tools", "graphify", "--yes", "--platform", "claude")
+        self.assertEqual(code, 0, result)
+        names = self.stamps(backups, "")
+        self.assertEqual(len(names), rt.BACKUPS_KEEP, names)
+        self.assertNotIn("20260101T000000Z", names)
+
+    def test_an_install_snapshot_leaves_at_most_the_bound(self):
+        self.fake_tools()
+        self.fake_installers()
+        self.hosts(codex=False)
+        backups = self.seed("-pre-install")
+        code, result = self.js("install", "--tools", "graphify", "--yes", "--platform", "claude")
+        self.assertEqual(code, 0, result)
+        names = self.stamps(backups, "-pre-install")
+        self.assertEqual(len(names), rt.BACKUPS_KEEP, names)
+        self.assertNotIn("20260101T000000Z-pre-install", names)
 
 
 if __name__ == "__main__":

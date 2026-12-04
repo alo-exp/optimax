@@ -1046,6 +1046,81 @@ GITIGNORE_BLOCK = (
     "!.agentmemory/snapshots/**\n!.agentmemory/profile.md\n# === end agentmemory managed block ===\n")
 
 
+class NestedShapeTests(Base):
+    """R9a: wrongly shaped nested values in consent.json read as 'not granted', never as an exception."""
+
+    def put_store(self, data):
+        path = self.home / ".optimax/stack/consent.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data))
+
+    def test_nested_non_dict_tool_entries_are_not_granted(self):
+        for tools in ({"graphify": []}, {"graphify": "x"}, {"graphify": 5, "rtk": None},
+                      {"graphify": {"wire": 5, "install": []}}, []):
+            self.put_store({"schema": 1, "tools": tools})
+            for cap in ("install", "wire"):
+                self.assertFalse(si.granted("graphify", cap, home=self.home, env={}), tools)
+            self.assertEqual(si.load_consent(self.home, {})["tools"].get("graphify", {}).get("wire"), None)
+
+    def test_a_grant_over_a_wrongly_shaped_entry_replaces_it(self):
+        self.put_store({"schema": 1, "tools": {"graphify": []}})
+        si.grant(["graphify"], ["wire"], "t", home=self.home, env={})
+        self.assertTrue(si.granted("graphify", "wire", home=self.home, env={}))
+
+    def test_wrongly_shaped_opt_ins_and_licences_are_not_granted(self):
+        self.put_store({"schema": 1, "opt_ins": {"service": [], "project_files": 5}, "licenses": {"rtk": 5, "x": []}})
+        self.assertFalse(si.opted_in("service", home=self.home, env={}))
+        self.assertFalse(si.opted_in("project_files", home=self.home, env={}))
+        self.assertFalse(si.license_accepted("rtk", home=self.home, env={}))
+        self.assertFalse(si.license_accepted("context-mode", home=self.home, env={}))
+
+
+class PublicOptApiTests(Base):
+    """R9a: stack.py needs no private helper: opt_out, opted_in_for and the project roots are public."""
+
+    def test_opt_out_withdraws_an_opt_in_and_the_log_keeps_both(self):
+        si.opt_in(["service", "project_files"], "cli", home=self.home, env={})
+        si.opt_out(["service"], "cli-out", home=self.home, env={})
+        self.assertFalse(si.opted_in("service", home=self.home, env={}))
+        self.assertTrue(si.opted_in("project_files", home=self.home, env={}))
+        actions = [(e["action"], e["target"]) for e in si.load_consent(self.home, {})["log"]]
+        self.assertIn(("opt_in", "service"), actions)
+        self.assertIn(("opt_out", "service"), actions)
+        with self.assertRaises(si.ConsentError):
+            si.opt_out(["rm_rf"], "cli", home=self.home, env={})
+
+    def test_opted_in_for_needs_the_opt_in_and_the_recorded_root(self):
+        one, two = Path(self.tmp.name) / "one", Path(self.tmp.name) / "two"
+        one.mkdir()
+        two.mkdir()
+        self.assertFalse(si.opted_in_for(one, home=self.home, env={}))
+        si.opt_in(["project_files"], "cli", home=self.home, env={})
+        self.assertFalse(si.opted_in_for(one, home=self.home, env={}))  # opted in, but for no repository yet
+        si.grant_project_root(one, "cli", home=self.home, env={})
+        self.assertTrue(si.opted_in_for(one, home=self.home, env={}))
+        self.assertTrue(si.opted_in_for(str(one) + os.sep + ".", home=self.home, env={}))
+        self.assertFalse(si.opted_in_for(two, home=self.home, env={}))
+        self.assertEqual(si.project_roots(home=self.home, env={}), [os.path.realpath(str(one))])
+        si.opt_out(["project_files"], "cli", home=self.home, env={})
+        self.assertFalse(si.opted_in_for(one, home=self.home, env={}))
+
+    def test_a_second_root_is_added_and_the_first_is_kept(self):
+        one, two = Path(self.tmp.name) / "one", Path(self.tmp.name) / "two"
+        one.mkdir()
+        two.mkdir()
+        si.grant_project_root(one, "cli", home=self.home, env={})
+        si.grant_project_root(two, "cli", home=self.home, env={})
+        self.assertEqual(si.project_roots(home=self.home, env={}),
+                         sorted([os.path.realpath(str(one)), os.path.realpath(str(two))]))
+        self.assertTrue(si.opted_in("project_files", home=self.home, env={}))
+
+    def test_public_clock_and_atomic_write_exist(self):
+        self.assertRegex(si.utc_now(), r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        target = self.home / "sub" / "f.txt"
+        si.atomic_write(target, "x", mode=0o600, private_dir=True)
+        self.assertEqual(target.read_text(), "x")
+
+
 class ProjectFilesTests(Base):
     def setUp(self):
         super().setUp()

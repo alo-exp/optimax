@@ -23,7 +23,6 @@ import json
 import os
 import re
 import shlex
-import shutil
 import sys
 from pathlib import Path
 sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
@@ -77,7 +76,7 @@ TOML_PYTHONS = ("python3.13", "python3.12", "python3.11")
 def toml_rerun_command(c):
     """The same command line under the first of python3.13, 3.12, 3.11 found on PATH (shell-quoted, with -I)."""
     path = (c.env or {}).get("PATH", "")
-    python = next((found for found in (shutil.which(name, path=path) for name in TOML_PYTHONS) if found),
+    python = next((found for found in (rt.find_on_path(name, path) for name in TOML_PYTHONS) if found),
                   TOML_PYTHONS[-1])
     argv = [python, "-I", os.path.abspath(__file__)] + list(c.argv)
     return " ".join(shlex.quote(part) for part in argv)
@@ -123,10 +122,7 @@ def resolve_cmd(value, env):
     """Absolute path of an executable given a path or a bare name; None when unresolvable."""
     if not value or not isinstance(value, str):
         return None
-    candidate = Path(value).expanduser()
-    if candidate.is_absolute() or os.sep in value:
-        return str(candidate) if candidate.is_file() and os.access(str(candidate), os.X_OK) else None
-    return shutil.which(value, path=env.get("PATH", ""))
+    return rt.resolve_executable(value, env)
 
 
 def read_text(path):
@@ -213,8 +209,10 @@ def rebase_env(env, home):
                  "CODEX_HOME", "CLAUDE_CONFIG_DIR"):
         value = out.get(name)
         if value:
+            # the runtime strips and expands OPTIMAX_STACK_HOME; judge the directory it will really use
+            where = rt.state_dir({name: value}, home) if name == "OPTIMAX_STACK_HOME" else value
             try:
-                inside = os.path.commonpath([os.path.abspath(value), str(home)]) == str(home)
+                inside = os.path.commonpath([os.path.abspath(str(where)), str(home)]) == str(home)
             except ValueError:
                 inside = False
             if not inside:
@@ -359,25 +357,12 @@ def project_refusal(c, root):
 
 def project_roots(c):
     """The repository roots the stored ``project_files`` opt-in was given for (empty: it applies nowhere)."""
-    record = si.load_consent(c.home, c.env)["opt_ins"].get("project_files")
-    roots = record.get("roots") if isinstance(record, dict) and record.get("decision") == "granted" else None
-    return [r for r in roots if isinstance(r, str)] if isinstance(roots, list) else []
+    return si.project_roots(c.home, c.env)
 
 
 def grant_project_root(c, root, source):
     """Add ``root`` to the repositories the ``project_files`` opt-in covers (the opt-in itself is recorded separately)."""
-    real = os.path.realpath(str(root))
-    if real in project_roots(c) and si.opted_in("project_files", c.home, c.env):
-        return
-    data = si._load_for_update(c.home, c.env)
-    record = data["opt_ins"].get("project_files")
-    if not (isinstance(record, dict) and record.get("decision") == "granted"):
-        si._record(data, data["opt_ins"], "project_files", "granted", source, "opt_in", None)
-        record = data["opt_ins"]["project_files"]
-    roots = [r for r in record.get("roots", []) if isinstance(r, str)] if isinstance(record.get("roots"), list) else []
-    record["roots"] = sorted(set(roots) | {real})
-    data["log"].append({"at": si._utc_now(), "action": "opt_in_project", "target": real, "source": source})
-    si._save(data, c.home, c.env)
+    si.grant_project_root(root, source, c.home, c.env)
 
 
 class View:
@@ -408,7 +393,7 @@ class View:
             return False
         if "project_files" in self.p_opts:
             return True
-        return si.opted_in("project_files", self.c.home, self.c.env) and os.path.realpath(str(root)) in project_roots(self.c)
+        return si.opted_in_for(root, self.c.home, self.c.env)
 
     def lic(self, name):
         return si.license_accepted(name, self.c.home, self.c.env) or name in self.p_lic
@@ -445,14 +430,7 @@ class View:
 
 def opt_out(c, names, source):
     """Withdraw stored opt-ins (the log keeps the grant and the withdrawal). Changes nothing else on disk."""
-    names = [n for n in names if si.opted_in(n, c.home, c.env)]
-    if not names:
-        return []
-    data = si._load_for_update(c.home, c.env)
-    for name in names:
-        si._record(data, data["opt_ins"], name, "revoked", source, "opt_out", None)
-    si._save(data, c.home, c.env)
-    return names
+    return si.opt_out(names, source, c.home, c.env)
 
 
 def forget_failed_opt_ins(c, result, failed, source):
@@ -806,12 +784,13 @@ def snapshot_files(c):
             snap[str(path)] = Path(path).read_bytes()
         except OSError:
             snap[str(path)] = None
-    stamp = si._utc_now().replace(":", "").replace("-", "")
+    stamp = si.utc_now().replace(":", "").replace("-", "")
     root = rt.backups_dir(c.env, c.home) / (stamp + "-pre-install")
     for key, data in snap.items():
         if data is not None:
             target = root / hosts_mod._backup_name(Path(key))
-            si._atomic_write(target, data.decode("utf-8", "surrogateescape"), mode=0o600, private_dir=True)
+            si.atomic_write(target, data.decode("utf-8", "surrogateescape"), mode=0o600, private_dir=True)
+    rt.prune_backups(c.env, c.home)  # this copy is written after the consent save pruned; keep the bound
     return snap
 
 
@@ -839,7 +818,7 @@ def restore_instruction_files(c, snap):
         if before is None:
             path.unlink()
         else:
-            si._atomic_write(path, before.decode("utf-8", "surrogateescape"), mode=path.stat().st_mode & 0o777
+            si.atomic_write(path, before.decode("utf-8", "surrogateescape"), mode=path.stat().st_mode & 0o777
                              if path.exists() else 0o644)
         restored.append(str(path))
     return restored
@@ -1234,7 +1213,7 @@ def load_post_install(c):
 
 
 def save_post_install(c, done):
-    si._atomic_write(post_install_path(c), json.dumps({"schema": 1, "done": sorted(done)}, indent=2) + "\n",
+    si.atomic_write(post_install_path(c), json.dumps({"schema": 1, "done": sorted(done)}, indent=2) + "\n",
                      mode=0o600, private_dir=True)
 
 
@@ -1797,7 +1776,7 @@ def run_verify(c, include_handshake=True):
         bridge = (c.home / ".agentmemory" / "bridge.py").is_file() or \
             (c.home / "Library" / "LaunchAgents" / "com.agentmemory.bridge.plist").is_file()
         if bridge:
-            python = shutil.which("python3", path=c.env.get("PATH", "")) or sys.executable
+            python = rt.find_on_path("python3", c.env.get("PATH", "")) or sys.executable
             rc, _, err = c.ctx.runner([python, "-c", "import watchdog"], env=None, timeout=15)
             add("agentmemory-bridge", "pass" if rc == 0 else "warn",
                 "agentmemory bridge present and Python `watchdog` imports" if rc == 0 else

@@ -478,6 +478,9 @@ def validate(payload: Mapping[str, Any], require_commands: bool = False,
     command of any other tool is only a warning.  ``retired`` entries are never validated."""
     errors = []  # type: List[str]
     warnings = []  # type: List[str]
+    if not isinstance(payload, dict):
+        return {"valid": False, "errors": ["manifest must be an object"], "warnings": warnings,
+                "platform": platform_name or sys.platform, "tools": 0}
     if payload.get("schema") != MANIFEST_SCHEMA:
         errors.append("schema must be {}".format(MANIFEST_SCHEMA))
     if payload.get("scope") != "user-global":
@@ -626,10 +629,20 @@ def launch_spec(payload: Mapping[str, Any], tool: str) -> Dict[str, Any]:
                  "identity": {"name": tool, "package": definition["package"],
                               "executable": definition["executable"]},
                  "capabilities": definition["capabilities"]}
-    env = value.get("env")
-    return {"command": value["command"], "args": list(value.get("args", [])),
+    definition = TOOL_DEFINITIONS.get(tool) or {}
+    args, env, identity, capabilities = (value.get("args", []), value.get("env"), value.get("identity", {}),
+                                         value.get("capabilities", []))
+    # a wrongly typed part never raises: it falls back to the built-in definition (or to nothing for an unknown tool)
+    if not (isinstance(args, list) and all(isinstance(item, str) for item in args)):
+        args = definition.get("args", [])
+    if not isinstance(identity, dict):
+        identity = {"name": tool, "package": definition["package"], "executable": definition["executable"]} \
+            if definition else {}
+    if not isinstance(capabilities, list):
+        capabilities = definition.get("capabilities", [])
+    return {"command": value["command"], "args": list(args),
             "env": dict(env) if isinstance(env, dict) else {}, "transport": value.get("transport"),
-            "identity": dict(value.get("identity", {})), "capabilities": list(value.get("capabilities", []))}
+            "identity": dict(identity), "capabilities": list(capabilities)}
 
 
 def mcp_entries(payload: Mapping[str, Any], host: Optional[str] = None,

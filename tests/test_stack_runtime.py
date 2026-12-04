@@ -616,5 +616,61 @@ class StateDirResolverTests(SandboxCase):
         self.assertEqual(rt.state_dir(env, self.home), Path("~/stk").expanduser())
 
 
+class ShapeGuardTests(SandboxCase):
+    """R9a: a manifest entry of the wrong type never raises; the built-in definition fills the gap."""
+
+    def test_launch_spec_falls_back_for_wrongly_typed_parts(self):
+        definition = rt.TOOL_DEFINITIONS["graphify"]
+        for bad in ({"args": 5}, {"args": "x"}, {"args": None}, {"args": [1, None]}, {"env": 5}, {"identity": []},
+                    {"identity": "x"}, {"capabilities": 5}, {"capabilities": None}):
+            entry = {"command": "graphify-mcp"}
+            entry.update(bad)
+            spec = rt.launch_spec({"tools": {"graphify": entry}}, "graphify")
+            self.assertEqual(spec["command"], "graphify-mcp", bad)
+            self.assertIsInstance(spec["args"], list, bad)
+            self.assertTrue(all(isinstance(a, str) for a in spec["args"]), bad)
+            self.assertIsInstance(spec["env"], dict, bad)
+            self.assertIsInstance(spec["identity"], dict, bad)
+            self.assertIsInstance(spec["capabilities"], list, bad)
+            if "args" in bad:
+                self.assertEqual(spec["args"], list(definition["args"]), bad)
+
+    def test_mcp_entries_survive_wrongly_typed_entries(self):
+        payload = {"tools": {"graphify": {"command": "graphify-mcp", "args": 5, "env": []},
+                             "agentmemory": [], "leanctx": "x"},
+                   "retired": {"context_mode": {"command": "context-mode", "args": "x"}, "rtk": 5}}
+        entries = rt.mcp_entries(payload, host="claude")
+        self.assertIn("graphify", entries)
+        self.assertIsInstance(entries["graphify"]["args"], list)
+
+    def test_validate_reports_instead_of_raising_for_a_non_object_payload(self):
+        for payload in ([], "x", 5, None):
+            report = rt.validate(payload)
+            self.assertFalse(report["valid"], payload)
+            self.assertTrue(report["errors"], payload)
+
+    def test_validate_reports_wrongly_typed_tool_parts(self):
+        payload, _ = rt.plan_manifest(self.env, self.home)
+        payload["tools"]["graphify"]["identity"] = []
+        payload["tools"]["agentmemory"]["capabilities"] = 5
+        payload["tools"]["leanctx"] = []
+        payload["hosts"] = []
+        payload["coordination"] = 5
+        report = rt.validate(payload)
+        self.assertFalse(report["valid"])
+        self.assertIn("graphify identity is missing", report["errors"])
+        self.assertIn("missing tool: leanctx", report["errors"])
+
+    def test_plan_manifest_tolerates_wrongly_typed_existing_entries(self):
+        path = rt.manifest_path(self.env, self.home)
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"tools": {"graphify": {"command": 5, "env": 5, "identity": 5, "version": []},
+                                              "agentmemory": []},
+                                    "retired": {"rtk": 5}, "migration": []}))
+        payload, changed = rt.plan_manifest(self.env, self.home)
+        self.assertTrue(changed)
+        self.assertTrue(rt.validate(payload)["valid"], rt.validate(payload))
+
+
 if __name__ == "__main__":
     unittest.main()

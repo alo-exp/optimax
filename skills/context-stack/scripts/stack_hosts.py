@@ -1270,6 +1270,8 @@ def apply(changes: Iterable[Change], env: Optional[Mapping[str, str]] = None, ho
             result.applied.append(key)
         for change in chain:
             pending_receipts.extend(change.receipts)
+    if backup_root is not None:
+        rt.prune_backups(env, home)  # the backups just written must not pile up past the bound
     if pending_receipts and not dry_run:
         try:
             record_receipts(pending_receipts, env, home)

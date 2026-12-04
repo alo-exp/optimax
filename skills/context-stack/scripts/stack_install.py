@@ -77,12 +77,12 @@ def consent_path(home=None, env=None):
     return stack_home(home, env) / "consent.json"
 
 
-def _utc_now(now=None):
+def utc_now(now=None):
     moment = now or datetime.datetime.now(datetime.timezone.utc)
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _atomic_write(path, text, mode=0o600, private_dir=False):
+def atomic_write(path, text, mode=0o600, private_dir=False):
     """Write ``text`` (or bytes) to ``path`` atomically, following symlinks so a linked file stays a link.
 
     Text is encoded as UTF-8 with ``surrogateescape``, the inverse of the lossless read the callers use, so
@@ -109,6 +109,10 @@ def _atomic_write(path, text, mode=0o600, private_dir=False):
         raise
 
 
+_utc_now = utc_now  # the short names stay for this module's own callers
+_atomic_write = atomic_write
+
+
 # =========================================================================== consent store
 
 def _empty_consent():
@@ -127,6 +131,11 @@ def load_consent(home=None, env=None):
     for key in ("tools", "opt_ins", "licenses"):
         if isinstance(data.get(key), dict):
             base[key] = data[key]
+    # a wrongly shaped nested value reads as "not granted": drop what is not an object where one is expected
+    base["tools"] = {tool: {cap: rec for cap, rec in caps.items() if isinstance(rec, dict)}
+                     for tool, caps in base["tools"].items() if isinstance(caps, dict)}
+    for key in ("opt_ins", "licenses"):
+        base[key] = {name: rec for name, rec in base[key].items() if isinstance(rec, dict)}
     if isinstance(data.get("log"), list):
         base["log"] = data["log"]
     return base
@@ -223,6 +232,50 @@ def opt_in(names, source, home=None, env=None, now=None):
 def opted_in(name, home=None, env=None):
     record = load_consent(home, env)["opt_ins"].get(name)
     return isinstance(record, dict) and record.get("decision") == "granted"
+
+
+def opt_out(names, source, home=None, env=None, now=None):
+    """Withdraw stored opt-ins (the log keeps the grant and the withdrawal); returns the names withdrawn."""
+    items = [names] if isinstance(names, str) else list(names)
+    for name in items:
+        if name not in OPT_INS:
+            raise ConsentError("unknown opt-in %r (expected one of %s)" % (name, ", ".join(OPT_INS)))
+    items = [name for name in items if opted_in(name, home, env)]
+    if not items:
+        return []
+    data = _load_for_update(home, env)
+    for name in items:
+        _record(data, data["opt_ins"], name, "revoked", source, "opt_out", now)
+    _save(data, home, env)
+    return items
+
+
+def project_roots(home=None, env=None):
+    """The repository roots the stored ``project_files`` opt-in was given for (empty: it applies nowhere)."""
+    record = load_consent(home, env)["opt_ins"].get("project_files")
+    roots = record.get("roots") if isinstance(record, dict) and record.get("decision") == "granted" else None
+    return [r for r in roots if isinstance(r, str)] if isinstance(roots, list) else []
+
+
+def opted_in_for(root, home=None, env=None):
+    """True when the ``project_files`` opt-in is granted and was given for the repository at ``root``."""
+    return opted_in("project_files", home, env) and os.path.realpath(str(root)) in project_roots(home, env)
+
+
+def grant_project_root(root, source, home=None, env=None, now=None):
+    """Record the ``project_files`` opt-in (when not yet granted) and add ``root`` to the repositories it covers."""
+    real = os.path.realpath(str(root))
+    if real in project_roots(home, env) and opted_in("project_files", home, env):
+        return
+    data = _load_for_update(home, env)
+    record = data["opt_ins"].get("project_files")
+    if not (isinstance(record, dict) and record.get("decision") == "granted"):
+        _record(data, data["opt_ins"], "project_files", "granted", source, "opt_in", now)
+        record = data["opt_ins"]["project_files"]
+    roots = [r for r in record.get("roots", []) if isinstance(r, str)] if isinstance(record.get("roots"), list) else []
+    record["roots"] = sorted(set(roots) | {real})
+    data["log"].append({"at": _utc_now(now), "action": "opt_in_project", "target": real, "source": source})
+    _save(data, home, env)
 
 
 def accept_license(spec, source, home=None, env=None, now=None):
