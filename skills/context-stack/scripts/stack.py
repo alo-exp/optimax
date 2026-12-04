@@ -1749,7 +1749,7 @@ def _env_hides(env, where):
     out = []
     for name, tool in LEANCTX_HIDING_FLAGS.items():
         if name in env and _truthy(env[name]):
-            out.append("%s=%s in %s hides %s" % (name, env[name], where, tool))
+            out.append("%s=%s in %s hides %s" % (name, REDACTED, where, tool))  # the flag's value is an env value
     if str(env.get("LEANCTX_PRIMARY_FTS", "")).strip().lower() == "context_mode":
         out.append("LEANCTX_PRIMARY_FTS=context_mode in %s hands search to Context Mode" % where)
     hidden = _overlap_in(env.get("LEAN_CTX_DISABLED_TOOLS"))

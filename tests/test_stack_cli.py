@@ -3958,6 +3958,38 @@ class McpEntryOutputRedactionTests(StackCase):
         self.assertIn("drift: claude MCP entry 'agentmemory'", text)
         self.assertNotIn(self.SENTINEL, text)
 
+    @needs_toml
+    def test_a_hiding_flag_value_in_a_claude_mcp_entry_shows_as_redacted(self):
+        # the lean-ctx check names the hiding flag (its name stays), but the flag's value is an env value and is not printed
+        self.full_stack()
+        self.wire_all()
+        claude = self.jread(self.claude_json)
+        claude["mcpServers"]["leanctx"]["env"] = {"LEANCTX_DISABLE_FTS": self.SENTINEL}
+        self.put(self.claude_json, claude)
+        code, result = self.js("verify")
+        check = self.check(result, "leanctx-hidden-tools")
+        self.assertEqual(check["status"], "warn")
+        self.assertIn("LEANCTX_DISABLE_FTS=<redacted>", check["message"])
+        self.assertNotIn(self.SENTINEL, json.dumps(result))
+        code, out, err = self.cli("verify")
+        self.assertIn("LEANCTX_DISABLE_FTS=<redacted>", out)
+        self.assertNotIn(self.SENTINEL, out + err)
+
+    @needs_toml
+    def test_a_hiding_flag_value_in_a_codex_server_shows_as_redacted(self):
+        self.full_stack()
+        self.wire_all()
+        text = self.codex_toml.read_text()
+        self.codex_toml.write_text(stack_toml.set_server(text, "leanctx", {"env": {"LEANCTX_DISABLE_FTS": self.SENTINEL}}))
+        code, result = self.js("verify")
+        check = self.check(result, "leanctx-hidden-tools")
+        self.assertEqual(check["status"], "warn")
+        self.assertIn("LEANCTX_DISABLE_FTS=<redacted>", check["message"])
+        self.assertNotIn(self.SENTINEL, json.dumps(result))
+        code, out, err = self.cli("verify")
+        self.assertIn("LEANCTX_DISABLE_FTS=<redacted>", out)
+        self.assertNotIn(self.SENTINEL, out + err)
+
 
 class DiffRedactionUnitTests(unittest.TestCase):
     SENTINEL = "SENTINEL-UNIT-3d7a"
