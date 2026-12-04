@@ -20,10 +20,14 @@ import argparse
 import concurrent.futures
 import difflib
 import json
+import math
 import os
 import re
 import shlex
+import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
@@ -73,12 +77,22 @@ class TomlRequired(UsageError):
 TOML_PYTHONS = ("python3.13", "python3.12", "python3.11")
 
 
-def toml_rerun_command(c):
-    """The same command line under the first of python3.13, 3.12, 3.11 found on PATH (shell-quoted, with -I)."""
+def _is_windows():
+    return os.name == "nt"
+
+
+def toml_python(c):
+    """The first of python3.13, 3.12, 3.11 found on PATH, or None."""
     path = (c.env or {}).get("PATH", "")
-    python = next((found for found in (rt.find_on_path(name, path) for name in TOML_PYTHONS) if found),
-                  TOML_PYTHONS[-1])
-    argv = [python, "-I", os.path.abspath(__file__)] + list(c.argv)
+    return next((p for p in (rt.find_on_path(name, path) for name in TOML_PYTHONS) if p), None)
+
+
+def toml_rerun_command(c):
+    """The same command line under the first of python3.13, 3.12, 3.11 found on PATH (shell-quoted, with -I);
+    python3.11 when none is found (that Python then still has to be installed)."""
+    argv = [toml_python(c) or TOML_PYTHONS[-1], "-I", os.path.abspath(__file__)] + list(c.argv)
+    if _is_windows():  # cmd.exe does not know POSIX single quotes
+        return subprocess.list2cmdline(argv)
     return " ".join(shlex.quote(part) for part in argv)
 
 
@@ -86,11 +100,12 @@ def require_toml(c, reasons):
     """Refuse, before any side effect, a command whose steps need TOML on a Python without ``tomllib``."""
     if not reasons or stack_toml.available():
         return
-    rerun = toml_rerun_command(c)
+    rerun, found = toml_rerun_command(c), toml_python(c)
+    advice = ("Re-run it with a newer Python (python3.13, 3.12 or 3.11 on PATH is best): %s" % rerun if found else
+              "No Python 3.11 or newer was found on PATH. Install Python 3.11 or newer first, then re-run it: %s" % rerun)
     raise TomlRequired(
         "%s needs Python 3.11+ for %s, and this is Python %s, which has no TOML reader. Nothing was changed or "
-        "recorded. Re-run it with a newer Python (python3.13, 3.12 or 3.11 on PATH is best): %s"
-        % (c.args.command, " and ".join(reasons), ".".join(str(n) for n in sys.version_info[:3]), rerun),
+        "recorded. %s" % (c.args.command, " and ".join(reasons), ".".join(str(n) for n in sys.version_info[:3]), advice),
         {"requires": "python>=3.11", "rerun": rerun})
 
 
@@ -143,12 +158,26 @@ def read_json(path):
     return data if isinstance(data, dict) else None
 
 
+_SECRET_NAME = r"(?:token|secret|passw(?:or)?d|key|credential|auth)"
+_SECRET_ENV_LINE = re.compile(r"^([+-]\s*(?:export\s+)?[\w.-]*%s[\w.-]*\s*=\s*).*$" % _SECRET_NAME, re.I)
+_SECRET_JSON_VALUE = re.compile(r'("[^"\n]*%s[^"\n]*"\s*:\s*)("(?:[^"\\\n]|\\.)*"|[^,\s}\]]+)' % _SECRET_NAME, re.I)
+
+
+def mask_secrets(line):
+    """A diff line with the value of a secret-looking setting (``*_TOKEN=...``, ``"api_key": "..."``) replaced."""
+    if line.startswith(("+++", "---")):
+        return line
+    line = _SECRET_ENV_LINE.sub(lambda m: m.group(1) + "***", line)
+    return _SECRET_JSON_VALUE.sub(lambda m: m.group(1) + '"***"', line)
+
+
 def unified(before, after, path):
+    """A diff of just the changed lines (no neighbouring lines: they may hold secrets), secret values masked."""
     a = (before or "").splitlines(keepends=True)
     b = (after or "").splitlines(keepends=True)
     label = str(path).lstrip("/\\")
-    return "".join(line if line.endswith("\n") else line + "\n"
-                   for line in difflib.unified_diff(a, b, "a/" + label, "b/" + label, n=2))
+    return "".join(mask_secrets(line if line.endswith("\n") else line + "\n")
+                   for line in difflib.unified_diff(a, b, "a/" + label, "b/" + label, n=0))
 
 
 def encode_manifest(payload):
@@ -170,12 +199,28 @@ def parse_tools(value, command=None):
     names = split_csv([value])
     if not names:
         raise UsageError("--tools needs at least one tool name (%s) or 'all'; an empty list is not 'all'" % ", ".join(ALL_TOOLS))
-    if "all" in names:
-        return list(rt.RETIRED_TOOLS if command == "retire" else rt.ACTIVE_TOOLS)
     for name in names:
-        if name not in ALL_TOOLS:
-            raise UsageError("unknown tool %r (expected one of %s or 'all')" % (name, ", ".join(ALL_TOOLS)))
+        if name != "all" and name not in ALL_TOOLS:
+            raise UsageError("--tools: unknown tool %r (expected one of %s or 'all')" % (name, ", ".join(ALL_TOOLS)))
+    if "all" in names:
+        if len(names) > 1:
+            raise UsageError("--tools 'all' stands alone; do not combine it with other names (got %s)" % ", ".join(names))
+        return list(rt.RETIRED_TOOLS if command == "retire" else rt.ACTIVE_TOOLS)
     return [t for t in ALL_TOOLS if t in names]
+
+
+def parse_handshake_timeout(value, default=20.0):
+    """Seconds to wait for an MCP handshake: ``default`` when unset or empty, else a finite number above zero."""
+    if value is None or not str(value).strip():
+        return default
+    try:
+        seconds = float(str(value).strip())
+    except ValueError:
+        seconds = None
+    if seconds is None or not math.isfinite(seconds) or seconds <= 0:
+        raise UsageError("OPTIMAX_STACK_HANDSHAKE_TIMEOUT must be a number of seconds above zero (got %r); unset it "
+                         "to use %d" % (value, default))
+    return seconds
 
 
 def parse_opt_ins(values):
@@ -211,8 +256,10 @@ def rebase_env(env, home):
         if value:
             # the runtime strips and expands OPTIMAX_STACK_HOME; judge the directory it will really use
             where = rt.state_dir({name: value}, home) if name == "OPTIMAX_STACK_HOME" else value
+            # expand "~" (the host code does, against the real HOME) and follow symlinks before judging containment
             try:
-                inside = os.path.commonpath([os.path.abspath(str(where)), str(home)]) == str(home)
+                target = os.path.realpath(os.path.expanduser(str(where)))
+                inside = os.path.commonpath([target, os.path.realpath(str(home))]) == os.path.realpath(str(home))
             except ValueError:
                 inside = False
             if not inside:
@@ -251,17 +298,31 @@ class Controller:
         passthrough = {k: v for k, v in self.overrides.items()
                        if k in ("fetch", "opener", "spawn", "sleep", "clock", "uid", "pid_alive", "platform", "machine")}
         self.ctx = si.Context(home=self.home, env=self.env, runner=self._runner, **passthrough)
-        self.handshake_timeout = float(self.env.get("OPTIMAX_STACK_HANDSHAKE_TIMEOUT", "20") or 20)
+        self.handshake_timeout = parse_handshake_timeout(self.env.get("OPTIMAX_STACK_HANDSHAKE_TIMEOUT"))
 
     # -- environment -------------------------------------------------------------
     def _runner(self, argv, env=None, timeout=None, cwd=None):
         merged = dict(self.env)
         merged.update(env or {})
+        merged["PYTHONDONTWRITEBYTECODE"] = "1"  # a Python child never writes .pyc files (Apple's 3.9 writes them under HOME)
         return stack_probe._default_runner(argv, env=merged, timeout=timeout, cwd=cwd)
 
-    def child_env(self, extra=None):
+    def child_env(self, extra=None, scratch=None):
+        """The environment of a tool started only to be asked what it offers. With ``scratch`` (an empty temporary
+        directory) the tool's HOME and config directories point there, so whatever it writes on start-up (lean-ctx
+        writes skill and rules files) never lands in the user's home before any consent."""
         merged = dict(self.env)
         merged.update(extra or {})
+        merged["PYTHONDONTWRITEBYTECODE"] = "1"
+        if scratch is not None:
+            scratch = str(scratch)
+            merged.update(HOME=scratch, USERPROFILE=scratch, APPDATA=os.path.join(scratch, "AppData", "Roaming"),
+                          LOCALAPPDATA=os.path.join(scratch, "AppData", "Local"),
+                          XDG_CONFIG_HOME=os.path.join(scratch, ".config"), XDG_DATA_HOME=os.path.join(scratch, ".local", "share"),
+                          XDG_CACHE_HOME=os.path.join(scratch, ".cache"), XDG_STATE_HOME=os.path.join(scratch, ".local", "state"),
+                          CODEX_HOME=os.path.join(scratch, ".codex"))
+            for name in ("HOMEDRIVE", "HOMEPATH"):
+                merged.pop(name, None)
         return merged
 
     def _hosts(self):
@@ -495,15 +556,20 @@ def probe_mcp(c, payload, tools, cm_major=None):
             results[tool] = {"ok": False, "tools": [], "error": "%s is not installed (command %s not found)"
                              % (tool, spec["command"]), "server": None}
             continue
-        jobs[tool] = ([command] + list(spec["args"]), c.child_env(spec["env"]))
+        jobs[tool] = ([command] + list(spec["args"]), spec["env"])
     if jobs:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(jobs)) as pool:
-            futures = {tool: pool.submit(stack_probe.mcp_handshake, argv, env, c.handshake_timeout)
-                       for tool, (argv, env) in jobs.items()}
-            for tool, future in futures.items():
-                got = future.result()
-                results[tool] = {"ok": got["ok"], "tools": list(got["tools"]), "error": got["error"],
-                                 "server": got["server_info"]}
+        scratch = tempfile.mkdtemp(prefix="optimax-probe-")
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+                futures = {tool: pool.submit(stack_probe.mcp_handshake, argv, c.child_env(extra, scratch),
+                                             c.handshake_timeout)
+                           for tool, (argv, extra) in jobs.items()}
+                for tool, future in futures.items():
+                    got = future.result()
+                    results[tool] = {"ok": got["ok"], "tools": list(got["tools"]), "error": got["error"],
+                                     "server": got["server_info"]}
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
     return results
 
 
@@ -524,6 +590,57 @@ def lean_literal(key, value):
 
 
 _HEADER = re.compile(r"^\s*\[(?!\[)(.+?)\]\s*(#.*)?$")
+_KEY_PART = re.compile(r"""\s*(?:"([^"]*)"|'([^']*)'|([A-Za-z0-9_-]+))\s*(?:\.|$)""")
+
+
+def _key_parts(dotted):
+    """The names in a TOML dotted key; a quoted name equals the same bare name (``["setup"]`` is ``[setup]``)."""
+    parts, pos = [], 0
+    while pos < len(dotted):
+        match = _KEY_PART.match(dotted, pos)
+        if not match:
+            return [dotted.strip()]
+        parts.append(next(g for g in match.groups() if g is not None))
+        pos = match.end()
+    return parts
+
+
+def _continuation_lines(lines):
+    """For each ``[body, eol]`` line: True when it starts inside a multi-line string or an unfinished array or inline
+    table, so a ``[`` or ``key =`` there is part of a value, not a table header or a key."""
+    flags, delimiter, depth = [], None, 0
+    for body, _ in lines:
+        flags.append(delimiter is not None or depth > 0)
+        if delimiter is None and depth == 0 and re.match(r"^\s*\[", body):
+            continue  # a table header holds only keys
+        pos = 0
+        while pos < len(body):
+            if delimiter is not None:
+                end = body.find(delimiter, pos)
+                while end > 0 and delimiter == '"""' and body[:end].endswith("\\") and not body[:end].endswith("\\\\"):
+                    end = body.find(delimiter, end + 1)
+                if end < 0:
+                    break
+                delimiter, pos = None, end + 3
+                continue
+            ch = body[pos]
+            if ch == "#":
+                break
+            if ch in "\"'":
+                if body.startswith(ch * 3, pos):
+                    delimiter, pos = ch * 3, pos + 3
+                    continue
+                pos += 1
+                while pos < len(body) and body[pos] != ch:
+                    pos += 2 if ch == '"' and body[pos] == "\\" else 1
+                pos += 1
+                continue
+            if ch in "[{":
+                depth += 1
+            elif ch in "]}":
+                depth = max(0, depth - 1)
+            pos += 1
+    return flags
 
 
 def _split_lines(text):
@@ -539,7 +656,8 @@ def _set_toml_key(lines, table, key, literal, eol):
     """Set ``key`` in ``table`` (None: the top level) on ``lines`` ([body, eol] pairs). An existing value is replaced
     in place (its indentation, spacing, inline comment and line ending stay); a new key goes after the table's last
     key. Raises ValueError for a multi-line value."""
-    headers = [i for i, (body, _) in enumerate(lines) if re.match(r"^\s*\[", body)]
+    inside = _continuation_lines(lines)
+    headers = [i for i, (body, _) in enumerate(lines) if re.match(r"^\s*\[", body) and not inside[i]]
 
     def terminate_last():
         if lines and not lines[-1][1]:
@@ -549,7 +667,8 @@ def _set_toml_key(lines, table, key, literal, eol):
         start, end = 0, (headers[0] if headers else len(lines))
         anchor = -1
     else:
-        found = [i for i in headers if _HEADER.match(lines[i][0]) and _HEADER.match(lines[i][0]).group(1).strip() == table]
+        found = [i for i in headers if _HEADER.match(lines[i][0]) and
+                 _key_parts(_HEADER.match(lines[i][0]).group(1)) == _key_parts(table)]
         if not found:
             terminate_last()
             if lines and lines[-1][0].strip():
@@ -560,10 +679,10 @@ def _set_toml_key(lines, table, key, literal, eol):
         start = anchor + 1
         nxt = [i for i in headers if i > anchor]
         end = nxt[0] if nxt else len(lines)
-    pattern = re.compile(r"^(\s*%s\s*=\s*)(.*)$" % re.escape(key))
+    pattern = re.compile(r"^(\s*(?:%s|\"%s\"|'%s')\s*=\s*)(.*)$" % ((re.escape(key),) * 3))
     last = anchor
     for i in range(start, end):
-        match = pattern.match(lines[i][0])
+        match = None if inside[i] else pattern.match(lines[i][0])
         if match:
             rest = match.group(2).strip()
             if rest.startswith('"""') or rest.startswith("'''") or (rest.startswith("[") and "]" not in rest):
@@ -630,6 +749,11 @@ def leanctx_state(c):
         return text, stack_toml.loads(text), None
     except stack_toml.TomlEditError as exc:
         return text, None, ConfigProblem(str(exc).replace("config.toml is not valid TOML: ", ""))
+
+
+def _dict(value):
+    """``value`` when it is a mapping, else an empty one: state files may hold any shape."""
+    return value if isinstance(value, dict) else {}
 
 
 def as_list(value):
@@ -834,8 +958,6 @@ def rewire_after_tool_change(c):
     try:
         view = c.view(())
         w = build_wire(c, view, post_install=False)
-        if w.blocked:
-            return {"ok": False, "skipped": w.blocked}
         outcome = execute_wire(c, view, w, post_install=False)
     finally:
         c.tools = saved
@@ -896,6 +1018,8 @@ def cmd_install(c, action):
                 result["rewire"] = {k: rewired.get(k) for k in ("ok", "applied", "errors", "drift", "notes", "skipped")}
                 ok = ok and bool(rewired["ok"])
     result["ok"] = ok
+    if ok:
+        migrate_as_side_effect(c, result)
     if ok and not result.get("rewire"):
         result["next"] = "run `stack.py wire --tools ... --yes` to wire the installed tools"
     return result, EXIT_OK if ok else EXIT_FAIL
@@ -907,7 +1031,7 @@ class Wire:
     """Everything `plan`, `wire`, `doctor` and `repair` need to know about wiring."""
 
     def __init__(self):
-        self.blocked = None
+        self.failed_gates = set()  # opt-ins whose gated change cannot happen (decided while planning)
         self.wire_tools = []
         self.skipped = {}
         self.env2 = {}
@@ -1152,7 +1276,7 @@ def build_wire(c, view, post_install=True):
                             "(restart the agentmemory server afterwards)", "diff": unified(before, env_plan["text"], env_plan["path"])})
     # service (opt-in)
     if "agentmemory" in w.wire_tools:
-        am_env = ((w.payload["tools"]["agentmemory"].get("env")) or {}).get("AGENTMEMORY_URL", "http://localhost:3111")
+        am_env = _dict(_dict(w.payload["tools"]["agentmemory"]).get("env")).get("AGENTMEMORY_URL") or "http://localhost:3111"
         w.base_url = am_env.rstrip("/")
         plan = si.plan_service(c.ctx, base_url=w.base_url)
         w.service_plan = plan
@@ -1160,6 +1284,7 @@ def build_wire(c, view, post_install=True):
         if plan.blocked:
             if granted:
                 w.errors.append("agentmemory service: %s" % plan.blocked)
+                w.failed_gates.add("service")
         else:
             for step in plan.steps:
                 if step.kind == "command":
@@ -1218,7 +1343,7 @@ def save_post_install(c, done):
 
 
 def wire_view_result(c, w):
-    return {"items": w.items, "blocked": w.blocked, "skipped_tools": w.skipped,
+    return {"items": w.items, "blocked": None, "skipped_tools": w.skipped,
             "handshakes": handshake_summary(w.handshakes), "disabled_tools": w.disabled, "notes": w.notes,
             "pending_opt_ins": sorted(w.pending_gates)}
 
@@ -1227,6 +1352,9 @@ def run_leanctx_config(c, w, result):
     """Apply lean-ctx config: `lean-ctx config set` first; structural edit of config.toml when the CLI
     lacks the verb or did not persist the change."""
     if hosts_mod.ci_active(c.env):
+        result["host_writes_skipped"] = True
+        result["notes"].append("lean-ctx config not changed (CI or OPTIMAX_STACK_SKIP_HOST is set): re-run outside CI "
+                               "to apply the repair_tool_config changes")
         return
     plan = si.Plan(tool="leanctx", action="config", capability="repair_tool_config",
                    requires={"opt_ins": ["repair_tool_config"]})
@@ -1276,6 +1404,7 @@ def execute_wire(c, view, w, post_install=True):
             result["applied"].append(result["manifest"]["path"])
         except (rt.ManifestConflict, rt.ForbiddenPath, ValueError, OSError) as exc:
             result["errors"].append("manifest not written: %s" % exc)
+            result["failed_opt_ins"] = sorted(si.OPT_INS)  # nothing after the manifest ran: no opt-in is kept for it
             return result
     # 2. each tool's own host commands (first wiring only)
     if post_install and w.post_plans:
@@ -1328,6 +1457,8 @@ def execute_wire(c, view, w, post_install=True):
         result["backups"].extend(applied.backups)
         result["errors"].extend(applied.errors)
         result["notes"].extend(n for n in applied.notes if n not in result["notes"])
+        if applied.errors or any(ch.kind == "blocked" for ch in changes):
+            failed.update(g for g, on in gate_flags.items() if on)
     # 5. lean-ctx config (opt-in)
     if view.opt("repair_tool_config") and "leanctx" in w.wire_tools:
         errors_before = len(result["errors"])
@@ -1384,6 +1515,7 @@ def execute_wire(c, view, w, post_install=True):
         else:
             res = si.run_plan(w.service_plan, dry_run=False, ctx=c.ctx)
             if not res["ok"]:
+                failed.add("service")
                 result["errors"].append("agentmemory service: %s" % res["error"])
             else:
                 result["notes"].append(w.service_plan.notes[-1] if any("not restarted" in n for n in w.service_plan.notes)
@@ -1403,8 +1535,9 @@ def execute_wire(c, view, w, post_install=True):
             res = si.run_plan(w.index_plan, dry_run=False, ctx=c.ctx)
             result["notes"].extend(w.index_plan.disclosures)
             if not res["ok"]:
+                failed.add("project_files")
                 result["errors"].append("graphify index: %s" % res["error"])
-    result["failed_opt_ins"] = sorted(failed)
+    result["failed_opt_ins"] = sorted(failed | w.failed_gates)
     result["errors"] = list(dict.fromkeys(result["errors"]))  # a problem seen at planning and again at apply is one problem
     return result
 
@@ -1420,9 +1553,6 @@ def cmd_wire(c, repair=False):
     w = build_wire(c, view, post_install=not repair)
     result = {"command": "repair" if repair else "wire", "ok": True, "hosts": c.hosts, "tools": c.tools,
               "consent_needed": view.needed(), "disclosures": disclosures_for(c), **wire_view_result(c, w)}
-    if w.blocked:
-        result.update(ok=False, error=w.blocked, host_writes_skipped=False)
-        return result, EXIT_REFUSED
     if c.args.dry_run:
         result["dry_run"] = True
         result["ok"] = not w.errors
@@ -1566,7 +1696,7 @@ def leanctx_hidden_by_host(c, lean_cfg, lean_cfg_err=None):
     return found, unknown
 
 
-def run_verify(c, include_handshake=True):
+def run_verify(c):
     tools = c.tools
     checks, notes = [], []
 
@@ -1609,7 +1739,7 @@ def run_verify(c, include_handshake=True):
         as_list(c.env.get("LEAN_CTX_DISABLED_TOOLS")))
     cm_version = (versions.get("context_mode") or {}).get("version") if "context_mode" in versions else None
     cm_major = major_of(cm_version or recorded_entry(payload, "context_mode").get("version"))
-    probes = probe_mcp(c, payload, mcp_tools, cm_major) if include_handshake else {}
+    probes = probe_mcp(c, payload, mcp_tools, cm_major)
     exposed = {}
     for tool in mcp_tools:
         got = probes[tool]
@@ -1737,6 +1867,8 @@ def run_verify(c, include_handshake=True):
     findings = hosts_mod.retired_wiring(c.home, c.hosts, c.project_dir(), unreadable=unreadable, env=c.env) if c.hosts else []
     user_scope = [f for f in findings if f["scope"] == "user"]
     project_scope = [f for f in findings if f["scope"] == "project"]
+    cannot_tell = ("; cannot tell whether Context Mode is also wired where Optimax could not read: " + "; ".join(
+        "%s: %s" % (u["path"], u["reason"]) for u in unreadable)) if unreadable else ""
     if user_scope:
         left = [t for t in ("rtk", "context_mode") if any(f["tool"] == t for f in user_scope)]
         by_file = {}
@@ -1744,11 +1876,12 @@ def run_verify(c, include_handshake=True):
             by_file.setdefault((f["path"], f["tool"], f["host"]), []).append("%s %s" % (f["kind"], f["detail"]))
         text = "retired tools are still wired: " + "; ".join(
             "%s on %s in %s: %s" % (tool, host, path, ", ".join(details)) for (path, tool, host), details in by_file.items())
-        add("retired-wiring", "fail", "%s; run `stack.py retire --tools %s --yes`" % (text, ",".join(left)),
-            findings=findings)
+        add("retired-wiring", "fail", "%s; run `stack.py retire --tools %s --yes`%s" % (text, ",".join(left), cannot_tell),
+            findings=findings, unreadable=unreadable)
     elif project_scope:
         add("retired-wiring", "warn", "retired tools are registered in project scope (Optimax does not edit these): "
-            + "; ".join("%s (%s: %s)" % (f["tool"], f["path"], f["detail"]) for f in project_scope), findings=findings)
+            + "; ".join("%s (%s: %s)" % (f["tool"], f["path"], f["detail"]) for f in project_scope) + cannot_tell,
+            findings=findings, unreadable=unreadable)
     elif unreadable:
         add("retired-wiring", "warn", "cannot tell whether Context Mode is still wired: " + "; ".join(
             "%s: %s" % (u["path"], u["reason"]) for u in unreadable), findings=findings, unreadable=unreadable)
@@ -1757,8 +1890,9 @@ def run_verify(c, include_handshake=True):
             findings=[])
     # agentmemory
     if "agentmemory" in tools:
-        base = (((payload.get("tools") or {}).get("agentmemory") or {}).get("env") or {}).get("AGENTMEMORY_URL",
-                                                                                              "http://localhost:3111")
+        base = _dict(_dict(_dict(payload.get("tools")).get("agentmemory")).get("env")).get("AGENTMEMORY_URL")
+        if not isinstance(base, str) or not base.strip():
+            base = "http://localhost:3111"
         health = stack_probe.agentmemory_health(base, timeout=3, opener=c.ctx.opener)
         if health["ok"]:
             add("agentmemory-health", "pass", "agentmemory server healthy at %s (via /agentmemory/%s)" % (
@@ -1777,7 +1911,9 @@ def run_verify(c, include_handshake=True):
             (c.home / "Library" / "LaunchAgents" / "com.agentmemory.bridge.plist").is_file()
         if bridge:
             python = rt.find_on_path("python3", c.env.get("PATH", "")) or sys.executable
-            rc, _, err = c.ctx.runner([python, "-c", "import watchdog"], env=None, timeout=15)
+            # -B and the variable keep an interpreter that writes bytecode caches (Apple's 3.9 does, under HOME) from doing so
+            rc, _, err = c.ctx.runner([python, "-B", "-c", "import watchdog"], env={"PYTHONDONTWRITEBYTECODE": "1"},
+                                      timeout=15)
             add("agentmemory-bridge", "pass" if rc == 0 else "warn",
                 "agentmemory bridge present and Python `watchdog` imports" if rc == 0 else
                 "agentmemory bridge is installed but Python module `watchdog` is missing, so it will crash "
@@ -1863,7 +1999,7 @@ def repair_plan(c):
         plan["notes"].append("no host configuration directory found; pass --platform to plan host repairs")
         return plan, view
     w = build_wire(c, view, post_install=False)
-    plan["blocked"] = w.blocked
+    plan["blocked"] = None
     plan["items"] = w.items
     plan["notes"] = w.notes
     plan["skipped_tools"] = w.skipped
@@ -2016,6 +2152,9 @@ def cmd_retire(c):
     source = "stack.py retire %s" % ("--yes" if c.args.yes else "(interactive)")
     if applied.skipped:  # nothing was unwired, so nothing is withdrawn either
         result["notes"].append("consent was not revoked because no host file was changed")
+    elif result["errors"]:  # a retire that did not finish revokes nothing: running it again completes the job
+        result["notes"].append("consent was not revoked and no opt-in was recorded because a change failed; fix the "
+                               "cause and run retire again")
     else:
         for tool in tools:
             for cap in si.CAPABILITIES:
@@ -2025,6 +2164,8 @@ def cmd_retire(c):
         if view.opt("disable_cm_plugin") and not si.opted_in("disable_cm_plugin", c.home, c.env):
             si.opt_in(["disable_cm_plugin"], source, c.home, c.env)
     result["ok"] = not result["errors"]
+    if result["ok"] and not applied.skipped:
+        migrate_as_side_effect(c, result)
     if not result["ok"]:
         result["error"] = "; ".join(result["errors"])
     elif result["applied"]:
@@ -2045,6 +2186,28 @@ def report_manifest_source(c, result):
     result.setdefault("migration_pending", source == "legacy")
 
 
+def carry_over_legacy_manifest(c, write=True):
+    """Write the current manifest from a legacy one (the legacy file is never touched); (payload, changed)."""
+    token = rt.manifest_hash(c.env, c.home)
+    payload, changed = rt.plan_manifest(c.manifest_env(), c.home)
+    if changed and write:
+        rt.write_manifest(payload, token, c.manifest_env(), c.home)
+    return payload, changed
+
+
+def migrate_as_side_effect(c, result):
+    """`install` and `retire` do not otherwise write the manifest: carry a legacy one over, as the docs promise."""
+    if c.manifest_source() != "legacy":
+        return
+    try:
+        carry_over_legacy_manifest(c)
+    except (rt.ManifestConflict, rt.ForbiddenPath, ValueError, OSError) as exc:
+        result.setdefault("notes", []).append("the legacy manifest was not carried over: %s" % exc)
+        return
+    result["manifest"] = {"path": str(c.manifest_file()), "changed": True}
+    result.setdefault("notes", []).append("carried the legacy manifest over to %s" % c.manifest_file())
+
+
 def cmd_migrate(c):
     """Write the new manifest from a legacy one (Optimax 0.5 to 0.7.2). The legacy file is never touched."""
     _, source = rt.load_with_source(c.env, c.home)
@@ -2057,13 +2220,10 @@ def cmd_migrate(c):
         result["message"] = ("nothing to migrate: the context-stack manifest already exists at %s" % path
                              if source == "current" else "nothing to migrate: no manifest found")
         return result, EXIT_OK
-    token = rt.manifest_hash(c.env, c.home)
-    payload, changed = rt.plan_manifest(c.manifest_env(), c.home)
+    payload, changed = carry_over_legacy_manifest(c, write=not c.args.dry_run)
     result["changed"] = changed
     result["tools"] = list(payload["tools"])
     result["retired"] = sorted(payload.get("retired", {}))
-    if changed and not c.args.dry_run:
-        rt.write_manifest(payload, token, c.manifest_env(), c.home)
     result["message"] = "%s %s from %s" % ("would write" if c.args.dry_run else "wrote", path, result["legacy_path"])
     return result, EXIT_OK
 
@@ -2354,6 +2514,8 @@ def main(argv=None, env=None, stdout=None, stderr=None, stdin_isatty=None, input
                         "internal_error": True}, EXIT_FAIL
         if c is None:
             err.write("error: %s\n" % result["error"])
+            if args.json:
+                out.write(json.dumps(result) + "\n")
             return code
     try:
         render(c, result, code)

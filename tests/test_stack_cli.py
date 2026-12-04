@@ -57,6 +57,8 @@ elif args[:1] == ["install"]:
     if os.environ.get("FAKE_GRAPHIFY_FAIL"):
         sys.exit(3)
 elif args[:1] == ["update"]:
+    if os.environ.get("FAKE_GRAPHIFY_UPDATE_FAIL"):
+        sys.exit(4)
     open("graphify-index-built", "w").write(" ".join(args))
 else:
     serve("graphify", ["query", "path", "explain"])
@@ -753,7 +755,7 @@ class WireTests(StackCase):
         self.assertTrue(parser.parse_args(["wire", "--force"]).force)
         for text in (parser.format_help(), parser._subparsers._group_actions[0].choices["wire"].format_help()):
             self.assertNotIn("--force", text)
-            self.assertNotIn("Silver", text)
+            self.assertNotIn("Sil" + "ver", text)
 
     @needs_toml
     def test_a_same_named_entry_optimax_did_not_write_is_never_overwritten_without_adopt(self):
@@ -1363,6 +1365,17 @@ class LeanctxExecuteLanguagesCliTests(StackCase):
         return [p for p in root.rglob("*") if p.is_file() and p.name.endswith("lean-ctx__config.toml")]
 
     @needs_toml
+    def test_a_quoted_key_in_the_config_is_updated_in_place_and_the_write_succeeds(self):
+        """P4a-R1-07: the quoted spelling is the same key; a second line would be a duplicate key and be rolled back."""
+        self.full_stack()
+        self.assertEqual(self.wire_all()[0], 0)
+        self.edit_wired_config('"%s" = ["python"]' % self.KEY)
+        code, result = self.wire_gate()
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.leanctx_toml.read_text().count(self.KEY), 1, self.leanctx_toml.read_text())
+        self.assertIn("javascript", self.allowed())
+
+    @needs_toml
     def test_verify_warns_and_names_the_way_out_while_the_languages_are_not_allowed(self):
         self.full_stack()
         self.assertEqual(self.wire_all()[0], 0)
@@ -1902,6 +1915,36 @@ class MigrationTests(StackCase):
         self.assertEqual(self.jread(self.manifest)["migration"]["from_schema"], rt.LEGACY_MANIFEST_SCHEMA)
         self.assertEqual(hashlib.sha256(self.legacy_manifest.read_bytes()).hexdigest(), digest)
 
+    def test_retire_carries_a_legacy_manifest_over(self):
+        """CL-037: the docs say the next retire migrates; the old file stays as it is."""
+        digest = self.put_legacy()
+        self.hosts()
+        code, result = self.js("retire", "--tools", "rtk,context_mode", "--yes", "--platform", "both")
+        self.assertEqual(code, 0, result)
+        status = self.js("status")[1]
+        self.assertEqual(status["manifest"]["source"], "current")
+        self.assertFalse(status["migration_pending"])
+        self.assertEqual(self.jread(self.manifest)["migration"]["from_schema"], rt.LEGACY_MANIFEST_SCHEMA)
+        self.assertEqual(hashlib.sha256(self.legacy_manifest.read_bytes()).hexdigest(), digest)
+
+    def test_install_with_everything_installed_carries_a_legacy_manifest_over(self):
+        digest = self.put_legacy()
+        self.hosts()
+        code, result = self.js("install", "--tools", "graphify", "--yes", "--platform", "claude")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.js("status")[1]["manifest"]["source"], "current")
+        self.assertFalse(self.js("status")[1]["migration_pending"])
+        self.assertEqual(hashlib.sha256(self.legacy_manifest.read_bytes()).hexdigest(), digest)
+
+    def test_dry_runs_leave_the_legacy_manifest_pending_and_write_nothing(self):
+        self.put_legacy()
+        self.hosts()
+        before = self.snapshot()
+        self.assertEqual(self.js("retire", "--tools", "rtk,context_mode", "--yes", "--dry-run", "--platform", "both")[0], 0)
+        self.assertEqual(self.js("install", "--tools", "graphify", "--yes", "--dry-run", "--platform", "claude")[0], 0)
+        self.assertEqual(self.snapshot(), before)
+        self.assertTrue(self.js("status")[1]["migration_pending"])
+
     def test_the_current_manifest_wins_over_a_legacy_one(self):
         self.put_legacy()
         self.js("migrate")
@@ -2123,6 +2166,33 @@ class RetireCliTests(StackCase):
         code, result = self.retire("--opt-in", "disable_cm_plugin")
         self.assertEqual(code, 0, result)
         self.assertIs(self.jread(self.settings)["enabledPlugins"]["context-mode@context-mode"], False)
+
+    @needs_toml
+    def test_a_failed_host_write_keeps_consent_and_does_not_record_the_plugin_opt_in(self):
+        """P4a-R1-06: a retire that did not finish revokes nothing and stores no opt-in; running it again completes it."""
+        self.legacy_stack()
+        settings = self.jread(self.settings)
+        settings["enabledPlugins"]["context-mode@context-mode"] = True
+        self.put(self.settings, settings)
+        real = stack.hosts_mod._validate_written
+
+        def fail_for_hooks(path, text):
+            if Path(path).name == "hooks.json":
+                raise ValueError("simulated post-write validation failure")
+            return real(path, text)
+
+        with mock.patch.object(stack.hosts_mod, "_validate_written", side_effect=fail_for_hooks):
+            code, result = self.retire("--opt-in", "disable_cm_plugin")
+        self.assertEqual(code, 1, result)
+        self.assertEqual(result["consent_revoked"], [])
+        self.assertTrue(stack.si.granted("context_mode", "wire", self.home, self.env))
+        self.assertFalse(stack.si.opted_in("disable_cm_plugin", self.home, self.env))
+        self.assertFalse(any("no host file was changed" in n for n in result["notes"]), result["notes"])
+        self.assertTrue(any("not revoked" in n for n in result["notes"]), result["notes"])
+        code, result = self.retire("--opt-in", "disable_cm_plugin")  # the failure is gone: the retry finishes the job
+        self.assertEqual(code, 0, result)
+        self.assertFalse(stack.si.granted("context_mode", "wire", self.home, self.env))
+        self.assertTrue(stack.si.opted_in("disable_cm_plugin", self.home, self.env))
 
     @needs_toml
     def test_a_disabled_plugin_is_reported_as_staying_disabled(self):
@@ -2445,7 +2515,7 @@ class TomlRefusalBeforeSideEffectsTests(NoTomlCase):
         self.codex_stack()
         code, out, err = self.cli("wire", "--tools", "all", "--yes", "--platform", "both")
         text = out + err
-        self.assertEqual(text.count("Python 3.11"), 1, text)
+        self.assertEqual(text.count("needs Python 3.11+"), 1, text)
         self.assertEqual(text.count("error:"), 1, text)
         self.assertNotIn("error: error", text.lower())
         self.assertIn("-I", text)
@@ -2475,6 +2545,21 @@ class TomlRefusalBeforeSideEffectsTests(NoTomlCase):
         result = self.js("wire", "--tools", "all", "--yes", "--platform", "both")[1]
         self.assertEqual(shlex.split(result["rerun"])[0], str(self.bin / "python3.13"))
 
+    def test_the_rerun_is_quoted_for_cmd_exe_on_windows(self):
+        """CL-022: shlex.quote single quotes mean nothing to cmd.exe; a path with a space needs double quotes."""
+        self.codex_stack()
+        spaced = self.base / "my home"
+        spaced.mkdir()
+        (spaced / ".codex").mkdir()
+        self.env["HOME"] = str(spaced)
+        with mock.patch.object(stack, "_is_windows", return_value=True):
+            code, out, err = self.cli("--home", str(spaced), "wire", "--tools", "graphify", "--yes", "--platform",
+                                      "codex", "--json", home=False)
+        rerun = json.loads(out)["rerun"]
+        self.assertEqual(code, 2)
+        self.assertNotIn("'", rerun)
+        self.assertIn('"%s"' % spaced, rerun)
+
     def test_the_rerun_is_shell_quoted(self):
         self.codex_stack()
         spaced = self.base / "my home"
@@ -2490,6 +2575,19 @@ class TomlRefusalBeforeSideEffectsTests(NoTomlCase):
         self.codex_stack()
         result = self.js("wire", "--tools", "all", "--yes", "--platform", "both")[1]
         self.assertEqual(shlex.split(result["rerun"])[0], "python3.11")
+
+    def test_the_message_says_to_install_python_first_when_no_new_python_is_on_path(self):
+        """P4a-R1-11: the printed python3.11 may not exist; the message must not pretend it does."""
+        self.codex_stack()
+        result = self.js("wire", "--tools", "all", "--yes", "--platform", "both")[1]
+        error = result["error"]
+        self.assertIn("Install Python 3.11 or newer first", error)
+        self.assertLess(error.index("Install Python 3.11 or newer first"), error.index(result["rerun"]))
+        self.assertNotIn("is best", error)
+        self.fake_python("python3.12")
+        error = self.js("wire", "--tools", "all", "--yes", "--platform", "both")[1]["error"]
+        self.assertNotIn("Install Python", error)
+        self.assertIn(str(self.bin / "python3.12"), error)
 
     def test_dry_run_refuses_too_and_writes_nothing(self):
         self.codex_stack()
@@ -2537,7 +2635,7 @@ class TomlRefusalBeforeSideEffectsTests(NoTomlCase):
         before = self.snapshot()
         code, out, err = self.cli("retire", "--tools", "rtk,context_mode", "--yes", "--platform", "both")
         self.assertEqual(code, 2, out + err)
-        self.assertEqual(out.count("Python 3.11") + err.count("Python 3.11"), 1)
+        self.assertEqual(out.count("needs Python 3.11+") + err.count("needs Python 3.11+"), 1)
         self.assertEqual(self.snapshot(), before)  # hooks.json not stripped, consent not revoked
         self.assertTrue(stack.si.granted("context_mode", "wire", self.home, self.env))
 
@@ -2705,6 +2803,48 @@ class LeanctxStructuralEditTests(unittest.TestCase):
         out = self.edit(text, ("setup.manage_hooks", "false"))
         self.assertEqual(out, text.replace("manage_hooks = true", "manage_hooks = false"))
 
+    def test_a_quoted_key_is_replaced_in_place_not_duplicated(self):
+        for quote in ('"', "'"):
+            text = '[context]\n%sexecute_allowed_languages%s = ["python"]  # mine\nother = 1\n' % (quote, quote)
+            out = self.edit(text, ("context.execute_allowed_languages", "python,bash"))
+            self.assertEqual(out, '[context]\n%sexecute_allowed_languages%s = ["python", "bash"]  # mine\nother = 1\n'
+                             % (quote, quote))
+            self.assertEqual(out.count("execute_allowed_languages"), 1)
+
+    def test_a_quoted_key_at_the_top_level_is_replaced_in_place(self):
+        out = self.edit('"rules_injection" = "on"\n', ("rules_injection", "off"))
+        self.assertEqual(out, '"rules_injection" = "off"\n')
+
+    def test_a_quoted_table_name_is_found(self):
+        out = self.edit('["setup"]\nmanage_hooks = true\n', ("setup.manage_hooks", "false"))
+        self.assertEqual(out, '["setup"]\nmanage_hooks = false\n')
+
+    def test_a_key_that_only_contains_the_name_is_not_matched(self):
+        out = self.edit('"my_rules_injection" = 1\n', ("rules_injection", "off"))
+        self.assertEqual(out, '"my_rules_injection" = 1\nrules_injection = "off"\n')
+
+    def test_a_bracket_line_inside_a_multi_line_array_is_not_a_table_header(self):
+        """CL-035: the new key must land after the array, not inside it."""
+        text = 'tools = [\n  "a",\n[1, 2],\n]\n[setup]\nx = 1\n'
+        out = self.edit(text, ("rules_injection", "off"))
+        self.assertEqual(out, 'tools = [\n  "a",\n[1, 2],\n]\nrules_injection = "off"\n[setup]\nx = 1\n')
+
+    def test_a_table_header_lookalike_inside_a_multi_line_string_is_not_edited(self):
+        text = 'note = """\n[setup]\nmanage_hooks = true\n"""\n'
+        out = self.edit(text, ("setup.manage_hooks", "false"))
+        self.assertEqual(out, text + '\n[setup]\nmanage_hooks = false\n')
+
+    def test_a_key_lookalike_inside_a_multi_line_string_is_not_edited(self):
+        for quote in ('"""', "\'\'\'"):
+            text = 'note = %s\nrules_injection = "on"\n%s\n' % (quote, quote)
+            out = self.edit(text, ("rules_injection", "off"))
+            self.assertEqual(out, text + 'rules_injection = "off"\n')
+
+    def test_a_string_with_brackets_and_a_comment_with_a_quote_do_not_confuse_the_scan(self):
+        text = 'a = "[x"  # it\'s [\nb = [ "]", 1 ]\n[setup]\nmanage_hooks = true\n'
+        out = self.edit(text, ("setup.manage_hooks", "false"))
+        self.assertEqual(out, text.replace("manage_hooks = true", "manage_hooks = false"))
+
     def test_a_new_table_is_appended_after_a_blank_line(self):
         self.assertEqual(self.edit('a = 1\n', ("setup.manage_hooks", "false")), 'a = 1\n\n[setup]\nmanage_hooks = false\n')
 
@@ -2732,6 +2872,226 @@ class EmptyToolsListTests(StackCase):
     def test_all_and_named_tools_still_work(self):
         self.assertEqual(self.js("status", "--tools", "all")[0], 0)
         self.assertEqual(self.js("status", "--tools", "graphify")[0], 0)
+
+
+class ToolNameValidationTests(StackCase):
+    """P4a-R1-03: --tools checks every name; `all` is not mixed with names."""
+
+    def test_all_mixed_with_names_is_a_usage_error_and_changes_nothing(self):
+        self.fake_tools()
+        self.hosts(codex=False)
+        for value in ("all,rtk", "rtk,all", "all,bogus", "all,all"):
+            before = self.snapshot()
+            code, result = self.js("wire", "--tools", value, "--yes", "--platform", "claude")
+            self.assertEqual(code, 2, (value, result))
+            self.assertIn("--tools", result["error"])
+            self.assertEqual(self.snapshot(), before)
+            self.assertFalse(self.consent.exists())
+
+    def test_retire_with_graphify_and_all_is_refused_not_narrowed(self):
+        self.legacy_stack()
+        code, result = self.js("retire", "--tools", "graphify,all", "--yes", "--platform", "both")
+        self.assertEqual(code, 2, result)
+        self.assertIn("all", result["error"])
+
+    def test_an_unknown_name_after_all_is_named_in_the_error(self):
+        code, result = self.js("status", "--tools", "all,bogus")
+        self.assertEqual(code, 2, result)
+        self.assertIn("bogus", result["error"])
+
+    def test_plain_all_and_plain_lists_still_work(self):
+        self.assertEqual(self.js("status", "--tools", "all")[0], 0)
+        self.assertEqual(self.js("status", "--tools", "rtk,graphify")[0], 0)
+
+
+class HandshakeTimeoutSettingTests(StackCase):
+    """P4a-R1-04: a bad OPTIMAX_STACK_HANDSHAKE_TIMEOUT is a usage error with a body, not a crash without one."""
+
+    def test_a_bad_value_is_a_usage_error_with_a_json_body_for_every_command(self):
+        for value in ("abc", "0", "-5", "nan", "inf", "1e999"):
+            for command in ("status", "verify", "doctor"):
+                code, out, err = self.cli(command, "--json", env={"OPTIMAX_STACK_HANDSHAKE_TIMEOUT": value})
+                self.assertEqual(code, 2, (value, command, out, err))
+                body = json.loads(out)
+                self.assertFalse(body["ok"])
+                self.assertIn("OPTIMAX_STACK_HANDSHAKE_TIMEOUT", body["error"])
+                self.assertNotIn("Traceback", out + err)
+
+    def test_a_bad_value_is_reported_in_one_line_in_human_mode(self):
+        code, out, err = self.cli("status", env={"OPTIMAX_STACK_HANDSHAKE_TIMEOUT": "abc"})
+        self.assertEqual(code, 2)
+        self.assertIn("OPTIMAX_STACK_HANDSHAKE_TIMEOUT", err)
+
+    def test_a_good_value_and_an_empty_value_still_work(self):
+        self.assertEqual(self.cli("status", env={"OPTIMAX_STACK_HANDSHAKE_TIMEOUT": "7.5"})[0], 0)
+        self.assertEqual(self.cli("status", env={"OPTIMAX_STACK_HANDSHAKE_TIMEOUT": ""})[0], 0)
+
+    def test_a_failure_before_the_controller_exists_still_gets_a_json_body(self):
+        with mock.patch.object(stack, "Controller", side_effect=RuntimeError("boom")):
+            code, out, err = self.cli("status", "--json")
+        self.assertEqual(code, 1)
+        body = json.loads(out)
+        self.assertFalse(body["ok"])
+        self.assertIn("boom", body["error"])
+
+
+class ChildPythonWritesNoBytecodeTests(StackCase):
+    """CL-001: the Python probe of the agentmemory bridge runs with -B and PYTHONDONTWRITEBYTECODE=1, so a read-only
+    command never leaves a .pyc under HOME (Apple's Python 3.9 writes stdlib .pyc files into ~/Library/Caches)."""
+
+    LEAKY = """
+import os, sys
+flag = os.environ.get("FAKE_PY_NEEDS")
+ok = ("-B" in sys.argv[1:3]) if flag == "flag" else bool(os.environ.get("PYTHONDONTWRITEBYTECODE"))
+if not ok:
+    leak = os.path.join(os.environ["HOME"], "Library", "Caches", "com.apple.python", "stdlib.cpython-39.pyc")
+    os.makedirs(os.path.dirname(leak), exist_ok=True)
+    open(leak, "w").write("pyc")
+"""
+
+    def prepare(self):
+        self.fake_tools()
+        self.hosts(codex=False)
+        self.put(self.home / ".agentmemory" / "bridge.py", "# bridge")
+        write_exe(self.bin / "python3", self.LEAKY)
+
+    def test_read_only_commands_leave_nothing_under_home_when_the_probe_needs_the_flag(self):
+        self.prepare()
+        for command in (("doctor",), ("verify",), ("status",), ("plan", "--tools", "all")):
+            before = self.snapshot()
+            self.cli(*command, "--platform", "claude", env={"FAKE_PY_NEEDS": "flag"})
+            self.assertEqual(self.snapshot(), before, command)
+
+    def test_read_only_commands_leave_nothing_under_home_when_the_probe_needs_the_env_variable(self):
+        self.prepare()
+        for command in (("doctor",), ("verify",), ("status",), ("plan", "--tools", "all")):
+            before = self.snapshot()
+            self.cli(*command, "--platform", "claude", env={"FAKE_PY_NEEDS": "env"})
+            self.assertEqual(self.snapshot(), before, command)
+
+    def test_tool_commands_and_handshakes_run_with_the_variable_too(self):
+        self.fake_tools()
+        self.hosts(codex=False)
+        guard = ("import os\nif not os.environ.get('PYTHONDONTWRITEBYTECODE'):\n"
+                 "    leak = os.path.join(os.environ['HOME'], 'Library', 'Caches', 'tool.pyc')\n"
+                 "    os.makedirs(os.path.dirname(leak), exist_ok=True)\n    open(leak, 'w').write('pyc')\n")
+        for name in ("graphify", "graphify-mcp", "lean-ctx"):
+            write_exe(self.bin / name, guard + STASH_SOURCES[name])
+        before = self.snapshot()
+        code, result = self.js("verify", "--platform", "claude")
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.check(result, "mcp:graphify")["status"], "pass")
+
+    def test_the_bridge_probe_still_reports_watchdog(self):
+        self.prepare()
+        code, result = self.js("verify", "--platform", "claude", env={"FAKE_PY_NEEDS": "flag"})
+        self.assertEqual(self.check(result, "agentmemory-bridge")["status"], "pass")
+
+
+class ReadOnlyCommandsDoNotLetToolsWriteIntoHomeTests(StackCase):
+    """CL-005: the live MCP handshake of plan, verify and doctor must not let a tool write into HOME before any
+    consent (lean-ctx 3.12 writes about 37 skill and rules files under ~/.claude, ~/.codex and ~/.pi when it starts)."""
+
+    WRITER = ("import os, sys\n"
+              "if sys.argv[1:] in (['mcp'], ['--transport', 'stdio']):\n"
+              "    for rel in ('.claude/skills/x/SKILL.md', '.codex/skills/x/SKILL.md', '.pi/agent/AGENTS.md',\n"
+              "                '.config/lean-ctx/state.json'):\n"
+              "        path = os.path.join(os.environ['HOME'], rel)\n"
+              "        os.makedirs(os.path.dirname(path), exist_ok=True)\n"
+              "        open(path, 'w').write('written at start')\n")
+
+    def prepare(self):
+        self.fake_tools()
+        self.hosts()
+        for name in ("lean-ctx", "agentmemory", "graphify-mcp"):
+            write_exe(self.bin / name, self.WRITER + STASH_SOURCES[name])
+
+    def test_plan_verify_and_doctor_leave_home_unchanged_and_still_handshake(self):
+        self.prepare()
+        for command in (("plan", "--tools", "all"), ("verify",), ("doctor",)):
+            before = self.snapshot()
+            code, result = self.js(*command, "--platform", "both")
+            self.assertEqual(self.snapshot(), before, command)
+            if command[0] != "plan":
+                for tool in ("leanctx", "agentmemory", "graphify"):
+                    name = rt.MCP_NAMES[tool]
+                    found = [c for c in result["checks"] if c["id"] == "mcp:%s" % name]
+                    self.assertEqual([c["status"] for c in found], ["pass"], (command, name, found))
+        code, out, err = self.cli("plan", "--tools", "all", "--platform", "both")
+        self.assertEqual(code, 0, out + err)
+
+    def test_wire_dry_run_leaves_home_unchanged(self):
+        self.prepare()
+        before = self.snapshot()
+        self.js("wire", "--tools", "all", "--yes", "--dry-run", "--platform", "both")
+        self.assertEqual(self.snapshot(), before)
+
+
+class DiffsShowNoNeighbouringSecretsTests(StackCase):
+    """CL-033: plan, plan --json and wire --dry-run print only what changes, never an unchanged neighbouring secret."""
+
+    ENV_SECRET = "SENTINEL-ENV-4f9a1c"
+    SERVER_SECRET = "SENTINEL-SERVER-77b2e0"
+    LAST_LINE_SECRET = "SENTINEL-LASTLINE-31d8aa"
+
+    def seed(self, env_text):
+        self.full_stack()
+        self.put(self.home / ".agentmemory" / ".env", env_text)
+        claude = self.jread(self.claude_json)
+        claude["mcpServers"] = {"github": {"command": "gh-mcp", "args": [], "env": {"GITHUB_TOKEN": self.SERVER_SECRET}}}
+        self.put(self.claude_json, claude)
+
+    def outputs(self):
+        argv = ("--tools", "agentmemory,graphify", "--platform", "claude")
+        text = []
+        for command in (("plan",), ("plan", "--json"), ("wire", "--dry-run", "--yes")):
+            code, out, err = self.cli(command[0], *argv, *command[1:])
+            self.assertIn(code, (0, 1), (command, out, err))
+            text.append(out + err)
+        return "\n".join(text)
+
+    def test_the_env_file_and_a_sibling_server_token_are_not_printed(self):
+        self.seed("API_TOKEN=%s\nOTHER=1\n" % self.ENV_SECRET)
+        text = self.outputs()
+        self.assertIn("optimax context-stack managed block", text)  # the change itself is still shown
+        for secret in (self.ENV_SECRET, self.SERVER_SECRET):
+            self.assertNotIn(secret, text)
+
+    def test_an_env_file_without_a_final_newline_does_not_print_its_last_line(self):
+        self.seed("OTHER=1\nAPI_TOKEN=%s" % self.LAST_LINE_SECRET)
+        self.assertNotIn(self.LAST_LINE_SECRET, self.outputs())
+
+    def test_a_changed_line_that_holds_a_secret_is_masked(self):
+        self.assertEqual(stack.unified('X=1\nAPI_TOKEN=abc\n', 'X=1\nAPI_TOKEN=def\n', "f").count("abc"), 0)
+        diff = stack.unified('{\n "env": {"GITHUB_TOKEN": "abc"}\n}\n', '{\n "env": {"GITHUB_TOKEN": "def"}\n}\n', "f")
+        self.assertNotIn("abc", diff)
+        self.assertNotIn("def", diff)
+        self.assertIn("GITHUB_TOKEN", diff)
+
+
+class UnreadableTomlIsKeptNextToOtherFindingsTests(NoTomlCase):
+    """CL-023: a Codex config.toml that cannot be read is still said so when another retired-wiring finding exists."""
+
+    def test_the_unreadable_config_is_named_beside_a_user_finding(self):
+        self.codex_stack()
+        self.put(self.settings, {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+            {"type": "command", "command": "rtk hook claude"}]}]}})
+        code, result = self.js("verify", "--platform", "both")
+        check = self.check(result, "retired-wiring")
+        self.assertEqual(check["status"], "fail")
+        self.assertIn("rtk", check["message"])
+        self.assertIn("config.toml", check["message"])
+        self.assertIn("cannot tell", check["message"])
+        self.assertTrue(check["detail"].get("unreadable"), check["detail"])
+
+    def test_the_unreadable_config_is_named_beside_a_project_finding(self):
+        self.codex_stack()
+        self.put(self.proj / ".mcp.json", {"mcpServers": {"context-mode": {"command": "context-mode", "args": []}}})
+        code, result = self.js("verify", "--platform", "both", "--project", str(self.proj))
+        check = self.check(result, "retired-wiring")
+        self.assertEqual(check["status"], "warn")
+        self.assertIn("project scope", check["message"])
+        self.assertIn("config.toml", check["message"])
 
 
 class HumanErrorRenderTests(StackCase):
@@ -2775,6 +3135,12 @@ class MalformedStateShapeTests(StackCase):
         ("manifest", {"schema": "optimax-context-stack/v1", "scope": "user-global", "tools": [], "hosts": [], "coordination": 5}),
         ("manifest", {"schema": "optimax-context-stack/v1", "scope": "user-global", "tools": {"graphify": {"command": None}},
                       "retired": []}),
+        ("manifest", {"schema": "optimax-context-stack/v1", "scope": "user-global", "tools": ["agentmemory"],
+                      "retired": []}),
+        ("manifest", {"schema": "optimax-context-stack/v1", "scope": "user-global", "retired": [],
+                      "tools": {"agentmemory": {"command": "agentmemory", "args": [], "env": "AGENTMEMORY_URL=x"}}}),
+        ("manifest", {"schema": "optimax-context-stack/v1", "scope": "user-global", "retired": [],
+                      "tools": {"agentmemory": {"command": "agentmemory", "args": [], "env": {"AGENTMEMORY_URL": 5}}}}),
         ("consent", {"schema": 1, "tools": {"graphify": []}}),
         ("consent", {"schema": 1, "tools": {"graphify": "x", "rtk": 5, "leanctx": {"wire": 5, "install": []}}}),
         ("consent", {"schema": 1, "opt_ins": {"service": []}, "licenses": []}),
@@ -2795,7 +3161,7 @@ class MalformedStateShapeTests(StackCase):
     def test_read_only_commands_never_traceback_in_either_output_mode(self):
         self.fake_tools()
         for kind, value in self.SHAPES:
-            for command in (("status",), ("plan", "--tools", "all"), ("doctor",)):
+            for command in (("status",), ("plan", "--tools", "all"), ("doctor",), ("verify",)):
                 for extra in ((), ("--json",)):
                     self.hosts(codex=False)
                     self.place(kind, value)
@@ -2987,6 +3353,20 @@ class CiGuardCoverageTests(StackCase):
         self.assertTrue((self.home / ".agentmemory" / ".env").exists())
         self.assertTrue((self.proj / ".gitignore").exists())
         self.assertTrue((self.proj / "graphify-index-built").exists())
+
+    @needs_toml
+    def test_ci_says_the_leanctx_config_was_not_changed_and_leaves_the_file_alone(self):
+        """P4a-R1-08: a requested lean-ctx config change that CI skips is named, not silent."""
+        self.full_stack()
+        self.put(self.leanctx_toml, '# mine\nrules_injection = "on"\n')
+        for env in ({"CI": "true"}, {"OPTIMAX_STACK_SKIP_HOST": "1"}):
+            code, result = self.js("wire", "--tools", "leanctx", "--yes", "--platform", "claude", "--opt-in",
+                                   "repair_tool_config", env=env)
+            self.assertEqual(code, 0, result)  # a CI skip is a reported skip everywhere in wire, never a failure
+            self.assertEqual(self.leanctx_toml.read_text(), '# mine\nrules_injection = "on"\n')
+            self.assertTrue(result["host_writes_skipped"])
+            self.assertTrue(any("lean-ctx config" in n and "not changed" in n and "CI" in n for n in result["notes"]),
+                            result["notes"])
 
     @needs_toml
     def test_ci_retire_neither_writes_files_nor_revokes_consent(self):
@@ -3204,6 +3584,33 @@ class RelativePathAndStateDirTests(StackCase):
         rebased = stack.rebase_env({"HOME": str(outside), "OPTIMAX_STACK_HOME": "  %s  " % inside}, self.home)
         self.assertEqual(rt.state_dir(rebased, self.home), inside)
 
+    def test_rebase_env_expands_and_resolves_every_override_before_judging_it(self):
+        """CL-038: a literal ~/.codex is the real home's, even when the current directory is inside --home; a
+        symlink inside --home that leads out of it is outside."""
+        outside = self.base / "outside"
+        (outside / "target").mkdir(parents=True)
+        (self.home / "link").symlink_to(outside / "target")
+        self.in_dir(self.home)
+        with mock.patch.dict(os.environ, {"HOME": str(outside)}):
+            rebased = stack.rebase_env({"CODEX_HOME": "~/.codex", "CLAUDE_CONFIG_DIR": "~/c", "XDG_CONFIG_HOME": "~",
+                                        "XDG_DATA_HOME": str(self.home / "link"),
+                                        "XDG_STATE_HOME": str(self.home / "state")}, self.home)
+        for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"):
+            self.assertNotIn(name, rebased, name)
+        self.assertEqual(rebased["XDG_STATE_HOME"], str(self.home / "state"))
+
+    def test_a_literal_tilde_codex_home_never_reaches_the_real_codex_directory(self):
+        real = self.base / "realhome"
+        real.mkdir()
+        self.fake_tools()
+        self.hosts(codex=False)
+        (self.home / ".codex").mkdir(exist_ok=True)
+        self.in_dir(self.home)
+        with mock.patch.dict(os.environ, {"HOME": str(real)}):
+            code, out, err = self.cli("wire", "--tools", "graphify", "--yes", "--platform", "codex", "--json",
+                                      env={"CODEX_HOME": "~/.codex"})
+        self.assertEqual(list(real.rglob("*")), [], out + err)
+
     def test_the_toml_rerun_command_ignores_a_relative_path_entry(self):
         work = self.base / "work"
         work.mkdir()
@@ -3224,7 +3631,7 @@ class RelativePathAndStateDirTests(StackCase):
         real = stack.stack_probe._default_runner
 
         def spy(argv, env=None, timeout=None, cwd=None):
-            if argv[1:3] == ["-c", "import watchdog"]:
+            if argv[-2:] == ["-c", "import watchdog"]:  # after the interpreter flags
                 seen.append(argv[0])
                 return 0, "", ""
             return real(argv, env=env, timeout=timeout, cwd=cwd)
@@ -3235,6 +3642,13 @@ class RelativePathAndStateDirTests(StackCase):
 
 
 class SourceHygieneTests(unittest.TestCase):
+    def test_this_file_and_stack_py_carry_no_fragment_of_the_forbidden_product_name(self):
+        """P5-R1-01: the check also catches the lone first word; it is built from pieces so this file passes it."""
+        fragment = "sil" + "ver"
+        for path in (Path(__file__), SCRIPTS / "stack.py"):
+            lines = path.read_text(encoding="utf-8").lower().splitlines()
+            self.assertEqual([n for n, line in enumerate(lines, 1) if fragment in line], [], path.name)
+
     def test_stack_py_uses_only_the_public_install_api(self):
         import re
         source = (SCRIPTS / "stack.py").read_text(encoding="utf-8")
@@ -3327,6 +3741,68 @@ class BackupBoundTests(StackCase):
         names = self.stamps(backups, "-pre-install")
         self.assertEqual(len(names), rt.BACKUPS_KEEP, names)
         self.assertNotIn("20260101T000000Z-pre-install", names)
+
+
+class FailedGateWithdrawsOptInTests(StackCase):
+    """P4a-R1-01: an opt-in recorded by this command is withdrawn again whenever the change it gates failed."""
+
+    def wire(self, opt_in, *extra, env=None, overrides=None):
+        return self.js("wire", "--tools", "agentmemory,graphify", "--yes", "--platform", "claude",
+                       "--opt-in", opt_in, *extra, env=env, overrides=overrides)
+
+    def service_overrides(self, healthy):
+        ticks = iter(range(0, 10 ** 6, 100))
+        return {"platform": "linux", "sleep": lambda s: None, "clock": lambda: next(ticks),
+                "spawn": lambda argv, env, log: 4242, "pid_alive": lambda pid: False,
+                "opener": (lambda url, timeout: (200, "{}")) if healthy else (lambda url, timeout: (503, "down"))}
+
+    def test_a_blocked_service_does_not_keep_the_service_opt_in(self):
+        self.fake_tools()
+        self.hosts(codex=False)  # no node on PATH: the service is blocked
+        code, result = self.wire("service")
+        self.assertEqual(code, 1, result)
+        self.assertFalse(stack.si.opted_in("service", self.home, self.env))
+        self.assertIn("service", result.get("opt_ins_not_kept", []))
+
+    def test_a_service_that_does_not_come_up_does_not_keep_the_service_opt_in(self):
+        self.full_stack()
+        write_exe(self.bin / "node", NODE)
+        code, result = self.wire("service", overrides=self.service_overrides(healthy=False))
+        self.assertEqual(code, 1, result)
+        self.assertFalse(stack.si.opted_in("service", self.home, self.env))
+
+    def test_a_service_that_comes_up_keeps_the_service_opt_in(self):
+        self.full_stack()
+        write_exe(self.bin / "node", NODE)
+        code, result = self.wire("service", overrides=self.service_overrides(healthy=True))
+        self.assertEqual(code, 0, result)
+        self.assertTrue(stack.si.opted_in("service", self.home, self.env))
+
+    @needs_toml
+    def test_a_failed_host_file_change_does_not_keep_the_host_gate_opt_ins(self):
+        self.full_stack()
+        self.put(self.settings, "{ not json")
+        code, result = self.wire("disable_cm_plugin,remove_conflicting_hooks")
+        self.assertEqual(code, 1, result)
+        self.assertFalse(stack.si.opted_in("disable_cm_plugin", self.home, self.env))
+        self.assertFalse(stack.si.opted_in("remove_conflicting_hooks", self.home, self.env))
+
+    def test_a_failed_project_index_does_not_keep_the_project_files_opt_in(self):
+        self.full_stack()
+        (self.proj / ".git").mkdir()
+        code, result = self.wire("project_files", "--project", str(self.proj), env={"FAKE_GRAPHIFY_UPDATE_FAIL": "1"})
+        self.assertEqual(code, 1, result)
+        self.assertFalse(stack.si.opted_in("project_files", self.home, self.env))
+
+    def test_a_manifest_that_cannot_be_written_does_not_keep_any_new_opt_in(self):
+        self.full_stack()
+        (self.home / ".optimax" / "stack" / "manifest.json").unlink()
+        with mock.patch.object(stack.rt, "write_manifest", side_effect=OSError("disk full")):
+            code, result = self.wire("repair_tool_config,telemetry_off")
+        self.assertEqual(code, 1, result)
+        self.assertTrue(any("manifest not written" in e for e in result["errors"]), result["errors"])
+        self.assertFalse(stack.si.opted_in("repair_tool_config", self.home, self.env))
+        self.assertFalse(stack.si.opted_in("telemetry_off", self.home, self.env))
 
 
 if __name__ == "__main__":
