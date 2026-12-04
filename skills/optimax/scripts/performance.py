@@ -50,7 +50,11 @@ root_normalized_from (sync and reconcile keep following the checkout they are gi
 OPTIMAX_LOCK_TIMEOUT seconds (default 15, 1-120). Model ids and efforts are matched to the stored spelling
 (case, vendor prefix, snapshot date) before storage. A damaged ledger is reported with its file, row, line
 and reason and a read-only `doctor` command; `doctor --repair` keeps the longest valid prefix after saving a
-copy, and `off` always works (one appended, well-formed row). A session another user's ledger already holds is
+copy. `off` works whenever the ledger's header line is intact: it appends one well-formed row (a torn tail
+that CSV cannot parse is first cut after the last parseable row, the longer file saved as <ledger>.corrupt-<time>; a
+header-only ledger also gets its metadata row; the row takes the user spelling the ledger already holds). With a damaged
+header it says to run `doctor --repair` and then `off` again. A ledger recorded at a Windows or POSIX root of the other
+system is read as a moved project (`relocate`), not as damage. A session another user's ledger already holds is
 not recorded under a second user without --allow-second-user.
 `abandon <run_id> [--reason TEXT]` closes a run that will never be assessed with an ordinary assessment row (score 0,
 verified false, the run's own model and effort, execution id `abandoned-<run_id>`), so replay excludes it as
@@ -73,7 +77,7 @@ import argparse
 from contextlib import contextmanager, ExitStack, nullcontext
 import csv
 import ctypes
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import errno
 try:
     import fcntl
@@ -85,8 +89,10 @@ import hashlib
 import inspect
 import io
 import json
+import ntpath
 import os
 from pathlib import Path
+import posixpath
 import re
 import shlex
 import stat
@@ -152,6 +158,13 @@ def _validate_mode(platform, mode):
         raise ValueError("invalid mode")
     if mode != "direct" and not mode.startswith(platform + "-"):
         raise ValueError("mode must match platform")
+
+
+def _validate_model_values(models):
+    """Every value of a prepare request's `models` is a model id string, also those of families no rung uses."""
+    if isinstance(models, dict):
+        for family, value in models.items():
+            _string(value, "models[%s]" % family)
 
 
 def _validate_capabilities(validation, models):
@@ -225,6 +238,54 @@ def _receipt_commands(platforms, session, run_id, windows=None):
 def _json(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
+
+def _windows_argument(text):
+    """`text` as one command-line argument for a Windows program (CommandLineToArgvW quoting)."""
+    quoted, backslashes = ['"'], 0
+    for character in text:
+        if character == "\\":
+            backslashes += 1
+            continue
+        quoted.append("\\" * (backslashes * 2 + 1) + '"' if character == '"' else "\\" * backslashes + character)
+        backslashes = 0
+    quoted.append("\\" * (backslashes * 2) + '"')
+    return "".join(quoted)
+
+
+_TIMESTAMP = re.compile(r"(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|[+-]\d{2}(?::?\d{2})?)",
+                        re.ASCII)
+
+
+def _parse_timestamp(text):
+    """Timezone-aware datetime of a stored timestamp, by one strict grammar that reads the same on Python 3.9
+    to 3.15 (fromisoformat differs between them): `YYYY-MM-DD`, `T` or a space, `HH:MM[:SS[.fraction]]`, then `Z`
+    or `+HH[:MM]`/`-HH[:MM]` (also `+HHMM`). More than six fraction digits are truncated. Anything else is a
+    ValueError, including forms only newer Pythons read (compact dates, week dates, a naive time)."""
+    match = _TIMESTAMP.fullmatch(text) if isinstance(text, str) else None
+    if match is None:
+        raise ValueError("invalid timestamp")
+    year, month, day, hour, minute, second, fraction, zone = match.groups()
+    if zone == "Z":
+        offset = timedelta(0)
+    else:
+        digits = zone[1:].replace(":", "")
+        offset = timedelta(hours=int(digits[:2]), minutes=int(digits[2:] or 0))
+        offset = -offset if zone[0] == "-" else offset
+    return datetime(int(year), int(month), int(day), int(hour), int(minute), int(second or 0),
+                    int((fraction or "0").ljust(6, "0")[:6]), tzinfo=timezone(offset))
+
+
+def _absolute_root(path):
+    """True for a normalized absolute path in either system's syntax: a recorded Windows root is not damage on
+    POSIX and the reverse. Judged by text only; whether it is this project is decided by git or the directory."""
+    if not isinstance(path, str) or not path or "\0" in path:
+        return False
+    if posixpath.isabs(path):
+        return posixpath.normpath(path) == path
+    drive = re.match(r"[A-Za-z]:\\", path) or re.match(r"\\\\[^\\]+\\[^\\]+", path)
+    return drive is not None and ntpath.normpath(path) == path
+
+
 class LedgerError(ValueError):
     """A ledger the controller cannot accept. `reason` is the bare cause; `sequence` the offending
     row (1 = metadata; None when the whole file, such as its header, is at fault)."""
@@ -233,6 +294,14 @@ class LedgerError(ValueError):
         super().__init__(message)
         self.sequence = sequence
         self.reason = message if reason is None else reason
+
+
+def _csv_damage(message, line=None):
+    """The ValueError of a ledger that is not parseable CSV (a torn tail, a stray quote). It stays a plain
+    ValueError (callers match its type); `csv_damage` marks it for `off` and `line` is where the bad row starts."""
+    error = ValueError(message)
+    error.csv_damage, error.line = True, line
+    return error
 
 
 class _Rows(list):
@@ -254,6 +323,7 @@ def _read_ledger_csv(stream):
         return header, rows
     except csv.Error:
         # Discard the failed parse and reuse the guarded descriptor, never its path.
+        line = reader.line_num + 1  # DictReader keeps the last good row's line: the bad row starts after it
         stream.seek(0)
     with subprocess.Popen(
             [sys.executable, "-I", "-c", _CSV_READER_CODE, str(_CSV_FIELD_LIMIT)],
@@ -266,7 +336,7 @@ def _read_ledger_csv(stream):
             process.wait()
             raise
         if process.returncode:
-            raise ValueError("isolated ledger CSV reader failed")
+            raise _csv_damage("invalid ledger CSV near line %d" % line, line)
     try:
         payload = json.loads(output.decode("utf-8"))
     except (UnicodeError, ValueError, AttributeError):
@@ -312,7 +382,10 @@ def _legacy_payload(rows):
                 pending.extend(value.values())
             else:
                 pending.extend(value)
-    payload = _json(rows)
+    try:
+        payload = _json(rows)
+    except RecursionError:
+        raise ValueError("legacy rows are nested too deeply") from None
     return payload, hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -384,8 +457,10 @@ def _normalize_effort(value):
     return {"extrahigh": "xhigh", "med": "medium"}.get(text, text)
 
 
+_CODEX_HOOK_EVENTS = ("session_start", "pre_tool_use", "stop")
 _CODEX_HOOK_KEY = re.compile(
-    r'^[ \t]*\[?[ \t]*hooks\.state\.[ \t]*"optimax@[^":\n]+:hooks/hooks\.json:pre_tool_use:[^"\n]*"', re.MULTILINE)
+    r'^[ \t]*\[?[ \t]*hooks\.state\.[ \t]*"optimax@([^":\n]+):hooks/hooks\.json:(session_start|pre_tool_use|stop):[^"\n]*"',
+    re.MULTILINE)
 _CODEX_CONFIG_LIMIT = 2 << 20
 GUARD_SELF_TEST_TASK = "ox_guard_selftest"
 GUARD_SELF_TEST_EXPECT = "Optimax guard active"
@@ -398,15 +473,36 @@ _SELF_TEST_STEP = (
     % (GUARD_SELF_TEST_TASK, GUARD_SELF_TEST_EXPECT))
 
 
-def codex_guard_trust(env=None):
-    """Output-only probe of whether Codex has an entry for the Optimax PreToolUse hook.
+def _plugin_marketplace(script=None):
+    """The marketplace this running plugin was installed from, read from its path
+    (`.../plugins/cache/<marketplace>/optimax/<version>/...`), or None when the path does not say."""
+    location = Path(__file__ if script is None else script)
+    for candidate in (Path(os.path.abspath(location)), location.resolve()):
+        parts = candidate.parts
+        for index in range(len(parts) - 3):
+            if (parts[index:index + 2] == ("plugins", "cache") and parts[index + 3] == "optimax"
+                    and re.fullmatch(r'[^\s":/\\]+', parts[index + 2])):
+                return parts[index + 2]
+    return None
 
-    Reads at most 2 MiB of `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) with one regex for a
-    `[hooks.state."optimax@<marketplace>:hooks/hooks.json:pre_tool_use:..."]` key. Never writes, never
-    recomputes Codex's hash: "untrusted" (no entry), "unverified" (an entry exists; only the self-test can
-    prove the hook runs) or "unknown" (the file cannot be read). Never reports a hook as trusted.
+
+def codex_guard_trust(env=None, script=None):
+    """Output-only probe of whether Codex has entries for the Optimax hooks of this install.
+
+    Reads at most 2 MiB of `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) with one regex for
+    `[hooks.state."optimax@<marketplace>:hooks/hooks.json:<event>:..."]` keys of the three hooks (session_start,
+    pre_tool_use, stop). Never writes, never recomputes Codex's hash. `guard_trust` is about the dispatch guard
+    (the pre_tool_use hook): "untrusted" (no entry for this install, also when the config file does not exist),
+    "unverified" (an entry exists; only the self-test can prove the hook runs) or "unknown" (the file cannot be
+    read). `hooks_trust` gives the same for each of the three hooks and the text names the ones without an entry.
+    Never reports a hook as trusted. When the plugin path names its marketplace (`script`, default this file), only
+    entries of that marketplace count; otherwise any marketplace's entry counts as unverified and the text says it
+    cannot tell which install it belongs to.
     """
     env = os.environ if env is None else env
+    marketplace = _plugin_marketplace(script)
+    others, entries = [], {}
+    path = None
     try:
         base = Path(env["CODEX_HOME"]) if env.get("CODEX_HOME") else Path.home() / ".codex"
         path = base / "config.toml"
@@ -414,13 +510,31 @@ def codex_guard_trust(env=None):
             if os.fstat(stream.fileno()).st_size > _CODEX_CONFIG_LIMIT:
                 raise ValueError("larger than %d bytes, not scanned" % _CODEX_CONFIG_LIMIT)
             text = stream.read(_CODEX_CONFIG_LIMIT + 1).decode("utf-8", "replace")
-        found = _CODEX_HOOK_KEY.search(text) is not None
+        listed = set(_CODEX_HOOK_KEY.findall(text))
+        entries = {event: any(name == marketplace or marketplace is None for name, kind in listed if kind == event)
+                   for event in _CODEX_HOOK_EVENTS}
+        others = sorted({name for name, kind in listed if kind == "pre_tool_use" and name != marketplace})
+    except FileNotFoundError:
+        # No config file: Codex has trusted nothing, which is an answer, not an unknown.
+        entries = {event: False for event in _CODEX_HOOK_EVENTS}
+        state, detail = "untrusted", "no Codex config at %s, so no hook is trusted" % path
     except (OSError, ValueError, KeyError, RuntimeError) as error:
         state, detail = "unknown", "could not read the Codex config (%s)" % " ".join(str(error).splitlines())[:200]
     else:
+        found = entries["pre_tool_use"]
         state = "unverified" if found else "untrusted"
-        detail = ("an optimax pre_tool_use hook entry exists in %s, but its trust hash is not verified here" % path
-                  if found else "no optimax@<marketplace>:hooks/hooks.json:pre_tool_use entry in %s" % path)
+        if found:
+            detail = ("an optimax pre_tool_use hook entry exists in %s, but its trust hash is not verified here"
+                      % path)
+            if marketplace is None:
+                detail += ("; this run cannot tell which Optimax install (marketplace) it belongs to: the entries "
+                           "found are for %s, so the install running here may be a different one"
+                           % ", ".join(others))
+        elif others:
+            detail = ("this install comes from marketplace %s, but the only optimax pre_tool_use hook entries in %s "
+                      "are for %s" % (marketplace, path, ", ".join(others)))
+        else:
+            detail = "no optimax@%s:hooks/hooks.json:pre_tool_use entry in %s" % (marketplace or "<marketplace>", path)
     if state == "untrusted":
         lead = ("Codex has not trusted the Optimax PreToolUse hook (%s), so the dispatch guard is not running. "
                 % detail)
@@ -429,11 +543,18 @@ def codex_guard_trust(env=None):
                 "after an Optimax upgrade changed the hook. " % detail)
     else:
         lead = "Cannot tell whether Codex trusts the Optimax hook (%s). " % detail
+    missing = [event for event in _CODEX_HOOK_EVENTS if entries and not entries[event] and event != "pre_tool_use"]
+    if missing and state == "unverified":
+        lead += ("There is no entry for the %s hook%s: trust %s too in the startup review (the SessionStart hook "
+                 "activates Optimax, the Stop hook reminds about unassessed runs). "
+                 % (" and ".join(missing), "s" if len(missing) > 1 else "", "them" if len(missing) > 1 else "it"))
     advice = ("Ask the user to start a new Codex session, review the \"Hooks need review\" prompt and press `t` "
               "to trust the Optimax hooks. Trusting from /hooks inside a running session can show Trusted while "
               "that session still does not run them: a new Codex session is required. ")
-    return dict(guard_trust=state,
-                guard_trust_instruction=lead + (advice if state != "unverified" else "") + _SELF_TEST_STEP,
+    hooks = {event: ("unknown" if state == "unknown" else "unverified" if entries.get(event) else "untrusted")
+             for event in _CODEX_HOOK_EVENTS}
+    return dict(guard_trust=state, hooks_trust=hooks,
+                guard_trust_instruction=lead + (advice if state != "unverified" or missing else "") + _SELF_TEST_STEP,
                 guard_self_test=dict(required=True, task_name=GUARD_SELF_TEST_TASK,
                                      expect_deny_containing=GUARD_SELF_TEST_EXPECT, instruction=_SELF_TEST_STEP))
 
@@ -453,6 +574,11 @@ SYNC_FLAG_RETIRED = (
     ".optimax/team.json with \"sync\": \"on\" (for example {\"schema\":1,\"sync\":\"on\"}); "
     "OPTIMAX_SYNC=0 opts you out")
 SYNC_COMMIT_MESSAGE = "optimax: update model-perf ledger"
+LINKED_WORKTREE_NOTE = ("%s is a linked worktree. The ledger that records a session (`on` and its prepared runs) lives in "
+                        "the primary checkout; sync and reconcile here act on this worktree's own committed copy of it, "
+                        "which does not hold that session. To sync it, run the command with --root %s (the primary "
+                        "checkout %s).")
+_WORKTREE_NOTE_REASONS = ("session_not_on", "nothing_to_commit", "no_ledger")
 ROOT_NOT_PRIMARY = ("sync and reconcile act on one git checkout, and the --root given is a subdirectory, not a "
                     "checkout; run them with --root set to %s")
 SYNC_PROTECTED = ("main", "master", "trunk", "release/*")
@@ -705,6 +831,20 @@ class _Access:
         self.namespace_confirmed = False
 
 
+class _Chain:
+    """Ledger rows together with the replayed state of exactly those rows (see Engine._try_append)."""
+
+    def __init__(self, engine, rows):
+        self.rows = rows
+        self.state = engine._state(rows)
+
+    def checkpoint(self):
+        return list(self.rows), self.state
+
+    def rollback(self, checkpoint):
+        self.rows[:], self.state = checkpoint[0], checkpoint[1]
+
+
 class Engine:
     """Reserve settings and record independently reviewed execution receipts."""
 
@@ -720,9 +860,10 @@ class Engine:
         self._root_identity = self.root.stat()
 
     @contextmanager
-    def _locked(self):
+    def _locked(self, create=True):
+        """Hold the project lock. `create=False` (a read-only command) never creates the Windows lock file."""
         if fcntl is None:
-            with self._locked_windows():
+            with self._locked_windows(create):
                 with self._transaction(None) as access:
                     yield access
             return
@@ -766,15 +907,22 @@ class Engine:
             pause(_LOCK_POLL)
 
     @contextmanager
-    def _locked_windows(self):
+    def _locked_windows(self, create=True):
         # Directories cannot be opened or locked on Windows, and a sidecar in the
         # project would alter the ledger directory, so lock outside the project.
         digest = hashlib.sha256(str(self.root).lower().encode("utf-8")).hexdigest()[:32]
         # Keep one namespace across processes with different temp environments.
         # Retain lock files: unlinking can split active locks across file objects.
         lock_directory = Path.home() / ".optimax" / "locks"
-        lock_directory.mkdir(parents=True, exist_ok=True)
         lock_path = lock_directory / (digest + ".lock")
+        if not create and not lock_path.exists():
+            # A reader creates nothing: with no lock file no writer has run here, and ledger writes are atomic.
+            with self._windows_directory_guard(self.root):
+                self._check_root_identity()
+                self._safe_paths()
+                yield
+            return
+        lock_directory.mkdir(parents=True, exist_ok=True)
         with open(lock_path, "a+b") as stream:
             def attempt():
                 stream.seek(0)
@@ -921,8 +1069,10 @@ class Engine:
                     # Keep the exception type; the message gains the file, the line and the remedy.
                     raise self._undecodable(descriptor, error) from None
                 except ValueError as error:
-                    # Plain ValueError: an unparseable CSV is diagnosed by doctor, never repaired in place.
-                    raise ValueError("%s (ledger %s). %s" % (error, self.path, self._remedy())) from None
+                    # An unparseable CSV is diagnosed by doctor, never repaired in place (`off` can still be
+                    # recorded after the longest parseable prefix, see _lenient_off).
+                    raise _csv_damage("%s (ledger %s). %s" % (error, self.path, self._remedy()),
+                                      getattr(error, "line", None)) from None
         rows.origin = "working"
         rows, bound = self._validate_rows(header, rows)
         if bound != (str(self.root) if expected_root is None else expected_root):
@@ -933,9 +1083,7 @@ class Engine:
                     raise ValueError("ledger project binding mismatch: the given from_root %s does not match "
                                      "the ledger's bound root %s" % (expected_root, bound))
                 raise ValueError("ledger project binding mismatch: ledger is bound to project root %s, not %s; "
-                                 "if this project moved, verify it and run: performance.py --root %s --user %s "
-                                 "--session <session> relocate <request.json> with {\"from_root\": \"%s\"}"
-                                 % (bound, self.root, self.root, self.user, bound))
+                                 "if this project moved, verify it and run: %s" % (bound, self.root, self._relocate_command(bound)))
         return rows
 
     def _same_directory(self, bound):
@@ -967,9 +1115,7 @@ class Engine:
                     or row["event_type"] not in EVENT_TYPES):
                 raise LedgerError("unsupported or corrupt ledger event", index)
             try:
-                parsed = datetime.fromisoformat(row["timestamp"])
-                if parsed.tzinfo is None:
-                    raise ValueError()
+                _parse_timestamp(row["timestamp"])
                 data = json.loads(row["data"])
                 if not isinstance(data, dict):
                     raise ValueError()
@@ -979,7 +1125,7 @@ class Engine:
                 # Normalize only in memory; the next successful mutation commits
                 # schema 2 atomically without rewriting historical event data.
                 row.update(schema_version=SCHEMA_VERSION, **projected, data=data)
-            except (TypeError, ValueError, AttributeError):
+            except (TypeError, ValueError, AttributeError, RecursionError):
                 raise LedgerError("corrupt ledger timestamp, projections or event data", index) from None
         metadata_policy = rows[0]["data"].get("policy_version")
         try:
@@ -988,8 +1134,7 @@ class Engine:
             raise LedgerError(str(error), 1) from None
         metadata = rows[0]["data"]
         bound = metadata.get("root")
-        if (rows[0]["event_type"] != "metadata" or not isinstance(bound, str)
-                or not os.path.isabs(bound) or os.path.normpath(bound) != bound
+        if (rows[0]["event_type"] != "metadata" or not _absolute_root(bound)
                 or metadata != {"root": bound, "user_id": self.user, "policy_version": metadata_policy}):
             raise LedgerError("ledger project, user or policy binding mismatch", 1)
         for index, row in enumerate(rows[1:], 2):
@@ -999,8 +1144,7 @@ class Engine:
                 data = row["data"]
                 target = data.get("to_root")
                 if (set(data) != {"from_root", "to_root"} or data["from_root"] != bound
-                        or not isinstance(target, str) or not os.path.isabs(target)
-                        or os.path.normpath(target) != target or target == bound):
+                        or not _absolute_root(target) or target == bound):
                     raise LedgerError("invalid ledger relocation", index)
                 bound = target
         return rows, bound
@@ -1014,6 +1158,15 @@ class Engine:
             quote = shlex.quote
         return "python3 -I -B %s --root %s --user %s %s" % (quote(script), quote(str(self.root)),
                                                            self.user, " ".join(flags))
+
+    def _relocate_command(self, bound):
+        """The complete relocate command for a ledger recorded at `bound`: one line, quoted for this system."""
+        request = json.dumps({"from_root": bound})
+        if sys.platform == "win32":
+            argument = _windows_argument(request) if "%" not in request else "<request.json>"
+        else:
+            argument = shlex.quote(request)
+        return self._script_command("--session", "optimax-relocate", "relocate", "--json", argument)
 
     def doctor_command(self, repair=False):
         return self._script_command(*(("--repair",) if repair else ()), "doctor")
@@ -1196,20 +1349,39 @@ class Engine:
             access.namespace_confirmed = True
         self._check_access(access)
 
-    def _state(self, rows):
+    def _state(self, rows, state=None, first=1):
         try:
-            return self._state_raw(rows)
+            return self._state_raw(rows, state, first)
         except LedgerError as error:
             raise self._damage(error, rows) from None
 
-    def _state_raw(self, rows):
+    @staticmethod
+    def _copy_state(state):
+        """A copy of a replayed state that the replay can mutate without touching the original: every container
+        the replay changes in place is copied (rows and their data are shared; they are never changed)."""
+        copy = dict(state)
+        for key in ("sessions", "runs", "assessments", "lineage_totals", "retired", "launched"):
+            copy[key] = dict(state[key])
+        copy["tracks"] = {key: dict(track) for key, track in state["tracks"].items()}
+        for key in ("executions", "imports"):
+            copy[key] = set(state[key])
+        copy["windows"] = {key: dict(window, records=list(window["records"])) for key, window in state["windows"].items()}
+        for key in ("epochs", "session_generations"):
+            copy[key] = {name: set(items) for name, items in state[key].items()}
+        return copy
+
+    def _state_raw(self, rows, state=None, first=1):
+        """Replay rows[first:] onto `state` (a fresh state when None, which needs first == 1; otherwise the state
+        of rows[:first], which this call changes)."""
         active = rows[0]["data"]["policy_version"] if rows else POLICY_VERSION
         position = None
-        state = dict(sessions={}, tracks={}, runs={}, assessments={}, executions=set(),
-                     imports=set(), policy_version=active, windows={}, lineage_totals={}, epochs={},
-                     session_generations={}, retired={}, launched={})
+        if state is None:
+            state = dict(sessions={}, tracks={}, runs={}, assessments={}, executions=set(),
+                         imports=set(), policy_version=active, windows={}, lineage_totals={}, epochs={},
+                         session_generations={}, retired={}, launched={})
         try:
-            for index, row in enumerate(rows[1:], 1):
+            for index in range(first, len(rows)):
+                row = rows[index]
                 position = index + 1
                 data, event = row["data"], row["event_type"]
                 if event == "session":
@@ -1330,7 +1502,7 @@ class Engine:
                     state["imports"].add(digest)
         except LedgerError:
             raise
-        except (KeyError, TypeError, IndexError):
+        except (KeyError, TypeError, IndexError, RecursionError):
             raise LedgerError("corrupt ledger event structure", position) from None
         except ValueError as error:
             raise LedgerError(str(error), position) from None
@@ -1509,13 +1681,13 @@ class Engine:
         """
         if latest is None or not latest["enabled"]:
             return []
-        now = datetime.fromisoformat(_now())
+        now = _parse_timestamp(_now())
         pending = []
         for run_id, run in state["runs"].items():
             if (run["session"] != session or run_id in state["assessments"]
                     or run["session_generation"] != latest["generation"]):
                 continue
-            launched = datetime.fromisoformat(state["launched"][run_id])
+            launched = _parse_timestamp(state["launched"][run_id])
             item = dict(run_id=run_id, role=run["role"], tier=run["tier"], family=run["family"],
                         model_id=run["model_id"], effort=run["effort"],
                         age_seconds=max(0, int((now - launched).total_seconds())))
@@ -1609,8 +1781,7 @@ class Engine:
 
     def relocate(self, from_root):
         """Record an explicitly verified project move without rewriting history."""
-        if (not isinstance(from_root, str) or not os.path.isabs(from_root)
-                or os.path.normpath(from_root) != from_root or from_root == str(self.root)):
+        if not _absolute_root(from_root) or from_root == str(self.root):
             raise ValueError("from_root must be a different absolute normalized path")
         with self._locked() as root_fd:
             rows = self._load(root_fd, from_root)
@@ -1623,7 +1794,7 @@ class Engine:
 
     def status(self, session, platform=None):
         _string(session, "session")
-        with self._locked() as root_fd:
+        with self._locked(create=False) as root_fd:
             return self._status(session, self._state(self._load(root_fd)), platform)
 
     # ------------------------------------------------------------ damaged ledgers (doctor, lenient off)
@@ -1848,45 +2019,98 @@ class Engine:
         return dict(report, repaired=True, backup=str(backup), kept_rows=keep, dropped_rows=drop,
                     note=report["repair"]["note"])
 
+    def _off_impossible(self, error):
+        """The error when `off` cannot be appended to the ledger (its header is not the current one): it names
+        `doctor --repair`, then `off`, and ends with the read-only doctor command."""
+        tracked, valid = self._head_copy()
+        way = ("the committed copy is valid: restore it with `git restore -- %s` and run `off` again"
+               % self._relative_ledger()) if valid else (
+            "run `doctor --repair` (%s) and then `off` again; if --repair finds no row to keep, restore the file "
+            "from git history or a backup first" % self.doctor_command(repair=True))
+        return LedgerError(
+            "unsupported or corrupt ledger header (ledger %s). `off` cannot be recorded in this ledger: %s. Or "
+            "diagnose it, read-only: %s" % (self.path, way, self.doctor_command()))
+
+    def _event_bytes(self, sequence, user, event_type, data):
+        """One well-formed ledger row (CSV text, CRLF) for `user`; the data is the already built event data."""
+        event = dict(schema_version=SCHEMA_VERSION, sequence=str(sequence), timestamp=_now(), event_type=event_type,
+                     user_id=user, **_projection(data), data=_json(data))
+        buffer = io.StringIO(newline="")
+        csv.DictWriter(buffer, fieldnames=FIELDS).writerow(event)
+        return buffer.getvalue().encode("utf-8")
+
     def _lenient_off(self, access, session, error):
         """Turn `session` off in a ledger that no longer validates, so the guard can always be stopped.
 
-        Bounded: the header must be the exact current one and the CSV must parse to its end; then
-        exactly one well-formed session-off row is appended to the unchanged bytes (a missing final
-        newline is added first), published atomically. Nothing else is read as state or rewritten, and
+        Needs the exact current header line. The unchanged bytes are kept and exactly one well-formed
+        session-off row is appended (a missing final newline is added first). When the CSV itself stops
+        parsing (a torn tail, a stray quote) the file is first cut after its last parseable row, the longer file
+        being saved as <ledger>.corrupt-<time>; a ledger with a header and no rows gets its metadata row too.
+        The row carries the user spelling the ledger already holds when that differs only in case (a
+        case-insensitive volume); another user's ledger is refused. Nothing else is read as state or rewritten, and
         an already-off session appends nothing.
         """
         payload = self._read_ledger_bytes(access)
-        parsed = None if payload is None else self._parse_leniently(payload)
-        if parsed is None or parsed["header"] != FIELDS or parsed["failure"] is not None:
-            raise error
+        if payload is None:
+            raise self._off_impossible(error)
+        header_line = ",".join(FIELDS).encode("ascii")
+        original, fresh, bom = payload, False, payload.startswith(b"\xef\xbb\xbf")
+        if bom:
+            payload = payload[3:]  # a byte order mark in front of the header is dropped, the original saved
+        if not payload.strip() or (len(payload.strip()) < len(header_line) and header_line.startswith(payload.strip())):
+            # Nothing but whitespace, or a header cut short: no row can be lost, so start the ledger over.
+            payload, fresh = header_line + b"\r\n", True
+        parsed = self._parse_leniently(payload)
+        if parsed["header"] != FIELDS:
+            raise self._off_impossible(error)
         rows = parsed["rows"]
+        owner = self.user
+        if rows and isinstance(rows[0].get("user_id"), str) and rows[0]["user_id"] != self.user:
+            owner = rows[0]["user_id"]
+            if owner.casefold() != self.user.casefold():
+                raise LedgerError("ledger %s holds rows recorded for user %s, not %s; nothing was written: rerun "
+                                  "with --user %s" % (self.path, owner, self.user, owner))
         latest = None
         for row in rows:
             if row.get("event_type") != "session":
                 continue
             try:
                 data = json.loads(row["data"])
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, RecursionError):
                 continue
             if isinstance(data, dict) and data.get("session") == session and type(data.get("enabled")) is bool:
                 latest = data["enabled"]
         changed = latest is not False
+        backup = None
         if changed:
+            kept = payload
+            if parsed["failure"] is not None:
+                ends = parsed["ends"]
+                kept = "".join(parsed["lines"][:ends[-1] if ends else 1]).encode("utf-8", "surrogateescape")
+            if (parsed["failure"] is not None or bom or fresh) and original.strip():
+                backup = self._write_backup(access, original)
+            separator = b"" if kept.endswith((b"\n", b"\r")) else b"\r\n"
             numbers = [int(row["sequence"]) for row in rows
                        if isinstance(row.get("sequence"), str) and row["sequence"].isdigit()]
+            sequence = max(numbers + [len(rows)])
+            added = b""
+            if not rows:
+                sequence += 1
+                added += self._event_bytes(sequence, owner, "metadata", {
+                    "root": str(self.root), "user_id": owner, "policy_version": POLICY_VERSION})
             data = dict(session=session, enabled=False, generation=uuid.uuid4().hex, source="explicit")
-            event = dict(schema_version=SCHEMA_VERSION, sequence=str(max(numbers + [len(rows)]) + 1),
-                         timestamp=_now(), event_type="session", user_id=self.user, **_projection(data),
-                         data=_json(data))
-            buffer = io.StringIO(newline="")
-            csv.DictWriter(buffer, fieldnames=FIELDS).writerow(event)
-            separator = b"" if payload.endswith((b"\n", b"\r")) else b"\r\n"
-            self._replace_ledger_bytes(access, payload + separator + buffer.getvalue().encode("utf-8"))
-        return dict(enabled=False, session_state="off", session=session, user_id=self.user, root=str(self.root),
-                    ledger=str(self.path), changed=changed, ledger_damaged=True, ledger_error=str(error),
-                    hint="the session is off, but this ledger is damaged and other commands still fail: see "
-                         "the doctor command at the end of ledger_error")
+            added += self._event_bytes(sequence + 1, owner, "session", data)
+            self._replace_ledger_bytes(access, kept + separator + added)
+        result = dict(enabled=False, session_state="off", session=session, user_id=self.user, root=str(self.root),
+                      ledger=str(self.path), changed=changed, ledger_damaged=True, ledger_error=str(error),
+                      hint="the session is off, but this ledger is damaged and other commands still fail: see "
+                           "the doctor command at the end of ledger_error")
+        if backup is not None:
+            result.update(ledger_backup=str(backup), hint=(
+                "the session is off. The ledger could not be read past its last parseable row, so the file now ends "
+                "there plus the off row; the longer original is saved as %s. Run status to see whether the "
+                "ledger loads, or doctor to diagnose it" % backup.name))
+        return result
 
     def _other_holders(self, session):
         """Users whose ledger in this project already records `session` (best effort, read-only)."""
@@ -1935,16 +2159,26 @@ class Engine:
             platforms = ("claude", "codex") if platform is None else (platform,)
             suggestions = dict(applied=False, recommendations=[dict(
                 platform=item, **orchestrator_recommendation(item, complexity, native_context)) for item in platforms])
-            instruction_audit = audit_instructions(platform, instruction_context)
+            try:
+                instruction_audit = audit_instructions(platform, instruction_context)
+            except (RuntimeError, OSError) as error:
+                # No home directory, no working directory: the audit is a coverage gap, not a failed `on`.
+                instruction_audit = dict(candidates=[], findings=[], host_confirmed_loaded=[], coverage=dict(
+                    complete=False, gaps=["The instruction audit could not run (%s); review the host's instruction "
+                                          "files by hand." % (" ".join(str(error).splitlines())[:200] or
+                                                              type(error).__name__)]))
         with self._locked() as root_fd:
             damage = None
             try:
                 rows = self._load(root_fd)
                 state = self._state(rows)
-            except LedgerError as error:
-                if enabled:
+            except ValueError as error:
+                # Damage is a LedgerError, an undecodable file or CSV that does not parse. Anything else (a
+                # binding mismatch, a symlinked ledger) keeps its own message.
+                if enabled or not (isinstance(error, (LedgerError, UnicodeDecodeError))
+                                   or getattr(error, "csv_damage", False)):
                     raise
-                damage = error  # off must always work: a stuck guard has to be stoppable
+                damage = error  # off must work on a damaged ledger: a stuck guard has to be stoppable
             if damage is not None:
                 result = self._lenient_off(root_fd, session, damage)
             else:
@@ -2093,6 +2327,7 @@ class Engine:
         validation = dict(track=provisional, available_steps=available_steps, assessments=[])
         if role == "advisor":
             validation["advice_level"] = advice_level
+        _validate_model_values(models)
         _validate_capabilities(validation, models)
         models = json.loads(_json(models))
         available_steps = list(available_steps)
@@ -2109,6 +2344,8 @@ class Engine:
             reported = {}
             if track is not None:
                 models, reported = self._known_model_ids(models, track)
+                if not allow_model_revert:
+                    self._refuse_model_revert(rows, track, models)
             retired = state["retired"].get((platform, role, tier))
             if track is None and retired is not None:
                 # First track after a retirement: fresh epoch at the mapped rung.
@@ -2125,14 +2362,6 @@ class Engine:
                 track = self._transition(rows, platform, role, tier, selection["selected_step"], models,
                                          available_steps, "context_floor_raised", track, advice_level=advice_level)
             elif (track["step"] in available_steps and models[track["family"]] != track["model_id"]):
-                requested = models[track["family"]]
-                # A flip back to an id this track already left is a revert: refuse it, unless the host says so.
-                if not allow_model_revert and _model_key(requested) in {
-                        _model_key(earlier) for earlier in _earlier_model_ids(rows, track)}:
-                    raise ValueError("model revert refused: this track already moved from %s to %s; pass the current "
-                                     "id from `status` (%s), or set \"allow_model_revert\": true in the prepare "
-                                     "request if the host really rolled back"
-                                     % (requested, track["model_id"], track["model_id"]))
                 track = self._transition(rows, platform, role, tier, track["step"], models,
                                          available_steps, "model_version_changed", track, advice_level=advice_level)
             else:
@@ -2162,6 +2391,20 @@ class Engine:
                 extra["reported_model_ids"] = reported  # output only: what the host said, not what is stored
             pending = self._pending_runs(session, self._state(rows), session_state)
             return dict(run, brief_marker="optimax-run: " + run["run_id"], pending_runs=pending, **extra)
+
+    @staticmethod
+    def _refuse_model_revert(rows, track, models):
+        """A flip back to an id this track already left is a revert: refuse it, unless the host says so. Checked
+        before any transition (a new model, a raised Advisor floor, a capability fallback), so none of them can
+        write the reverted id as the new current one."""
+        requested = models.get(track["family"])
+        if (isinstance(requested, str) and requested != track["model_id"]
+                and _model_key(requested) in {_model_key(earlier) for earlier in _earlier_model_ids(rows, track)
+                                              if isinstance(earlier, str)}):
+            raise ValueError("model revert refused: this track already moved from %s to %s; pass the current "
+                             "id from `status` (%s), or set \"allow_model_revert\": true in the prepare "
+                             "request if the host really rolled back"
+                             % (requested, track["model_id"], track["model_id"]))
 
     @staticmethod
     def _known_model_ids(models, track):
@@ -2315,12 +2558,15 @@ class Engine:
             state = self._state(rows)
             run = state["runs"].get(run_id)
             if run is None:
-                raise ValueError("run %s is not in this ledger (model-perf/%s, user %s): it belongs to another user "
-                                 "or project, or the id is mistyped. Copy the run_id from its prepare output, with "
+                owners = (_ledger_holders(self.directory, run_id, exclude=self.path.name, needle=run_id)
+                          if re.fullmatch(r"[0-9a-f]{32}", run_id) else [])
+                if owners:
+                    raise ValueError("run %s is not in this ledger (model-perf/%s, user %s): it was prepared by "
+                                     "another user, %s. Abandon it with --user %s."
+                                     % (run_id, self.path.name, self.user, " or ".join(owners), owners[0]))
+                raise ValueError("run %s is not in this ledger (model-perf/%s, user %s): it belongs to another "
+                                 "project, or the id is mistyped. Copy the run_id from its prepare output, with "
                                  "that run's --user and --root." % (run_id, self.path.name, self.user))
-            if run.get("user_id") not in (None, self.user):
-                raise ValueError("run %s was prepared by user %s, not %s: abandon it with --user %s"
-                                 % (run_id, run["user_id"], self.user, run["user_id"]))
             if run_id in state["assessments"]:
                 raise ValueError("run %s is already assessed; abandon only closes a run with no assessment"
                                  % run_id)
@@ -2387,14 +2633,20 @@ class Engine:
         return tuple(_json(row[field]) if field == "data" else row[field] for field in FIELDS)
 
     def _try_append(self, merged, rows):
-        """Append rows (re-sequenced) only if the whole ledger still replays through validation."""
-        candidate = merged + [dict(row, sequence=str(len(merged) + offset + 1))
-                              for offset, row in enumerate(rows)]
+        """Append rows (re-sequenced) to the chain only if what follows still replays through validation.
+
+        `merged` is a _Chain: its rows and the replayed state of exactly those rows. Only the new rows are
+        replayed, on a copy of the state, so a ledger of n rows takes n steps to extend, not n replays."""
+        count = len(merged.rows)
+        added = [dict(row, sequence=str(count + offset + 1)) for offset, row in enumerate(rows)]
+        trial = self._copy_state(merged.state)
+        merged.rows.extend(added)
         try:
-            self._state(candidate)
+            self._state(merged.rows, trial, count)
         except ValueError:
+            del merged.rows[count:]
             return False
-        merged[:] = candidate
+        merged.state = trial
         return True
 
     @staticmethod
@@ -2411,7 +2663,7 @@ class Engine:
         Returns True if the re-anchored launch (and its re-anchored Advisor context) replayed.
         """
         data = row["data"]
-        state = self._state(merged)
+        state = merged.state
         track = state["tracks"].get(_key(data))
         if track is None or track["epoch"] == data["epoch"]:
             return False
@@ -2431,17 +2683,18 @@ class Engine:
             return False
         if selection["reset_required"] or selection["selected_step"] != data["step"]:
             return False
-        candidate = list(merged)
+        checkpoint = merged.checkpoint()
         for item in prelude:
             if item["event_type"] == "advisor_context" and _key(item["data"]) == _key(data):
                 context = dict(item["data"], epoch=track["epoch"])
-                if not self._try_append(candidate, [self._with_data(item, context)]):
+                if not self._try_append(merged, [self._with_data(item, context)]):
+                    merged.rollback(checkpoint)
                     return False
         anchored = dict(data, epoch=track["epoch"], reason=track["reason"],
                         previous_epoch=track["previous_epoch"])
-        if not self._try_append(candidate, [self._with_data(row, anchored)]):
+        if not self._try_append(merged, [self._with_data(row, anchored)]):
+            merged.rollback(checkpoint)
             return False
-        merged[:] = candidate
         return True
 
     def _replay_onto(self, base, ours, session):
@@ -2463,7 +2716,7 @@ class Engine:
         def drop(kind):
             report["dropped_rows"][kind] = report["dropped_rows"].get(kind, 0) + 1
 
-        merged = [dict(row, data=json.loads(_json(row["data"]))) for row in base]
+        merged = _Chain(self, [dict(row, data=json.loads(_json(row["data"]))) for row in base])
         suffix = ours[prefix:]
         if prefix == 0:
             suffix = suffix[1:]  # main's metadata is the base; ours is dropped
@@ -2490,7 +2743,7 @@ class Engine:
             if event == "launch":
                 pending = data["run_id"] not in assessed
                 allowed = not pending or data.get("session") == session
-                saved, kept = list(merged), []
+                saved, kept = merged.checkpoint(), []
                 for item in prelude:
                     if self._try_append(merged, [item]):
                         kept.append(item)
@@ -2505,7 +2758,7 @@ class Engine:
                         report["kept_pending"] += 1
                 else:
                     # Keep only standalone policy adoptions; the epoch rows served this launch alone.
-                    merged[:] = saved
+                    merged.rollback(saved)
                     for item in kept:
                         if not (item["event_type"] == "policy_adoption" and self._try_append(merged, [item])):
                             drop(item["event_type"])
@@ -2529,7 +2782,7 @@ class Engine:
                     drop("legacy_import")
             elif event == "assessment":
                 request = data["request"]
-                state = self._state(merged)
+                state = merged.state
                 if request["run_id"] not in state["runs"]:
                     continue  # its launch no longer matches; counted as a dropped pair above
                 if request["run_id"] in state["assessments"]:
@@ -2537,16 +2790,17 @@ class Engine:
                     continue
                 stored = data["result"]["transition"]
                 following = suffix[index + 1] if index + 1 in consumed else None
-                candidate = list(merged)
-                result = self._append_assessment(candidate, state, request, replayed=(
+                count, trial = len(merged.rows), self._copy_state(state)
+                result = self._append_assessment(merged.rows, self._copy_state(state), request, replayed=(
                     row["timestamp"], data["attribution"]["timestamp"], stored,
                     None if following is None else following["timestamp"]))
                 try:
-                    self._state(candidate)
+                    self._state(merged.rows, trial, count)  # only the rows just added
                 except ValueError:
+                    del merged.rows[count:]
                     report["dropped"] += 1
                     continue
-                merged[:] = candidate
+                merged.state = trial
                 if stored is not None and (result["transition"] is None
                                            or result["transition"].get("epoch") != stored.get("epoch")):
                     drop("transition")  # our recorded move does not follow from the merged window
@@ -2557,7 +2811,7 @@ class Engine:
                     if data["result"]["eligible"]:
                         report["newly_excluded"] += 1
         flush()
-        return merged, report
+        return merged.rows, report
 
     @staticmethod
     def _bound_root(rows):
@@ -2940,14 +3194,14 @@ def _json_object(text, flag):
     return value
 
 
-def _ledger_holders(directory, session, exclude=None):
+def _ledger_holders(directory, session, exclude=None, needle=None):
     """Users whose `*-model-perf.csv` in `directory` already records `session` (best effort, read-only).
 
-    A bounded text scan of the sibling ledgers for the session's JSON key/value pair: at most _HOLDER_FILES
-    files and _HOLDER_BUDGET seconds, damaged or unreadable files are skipped, and anything beyond the budget
-    is not reported.
+    A bounded text scan of the sibling ledgers for the session's JSON key/value pair (or, with `needle`, for that
+    exact text, such as a run id): at most _HOLDER_FILES files and _HOLDER_BUDGET seconds, damaged or unreadable
+    files are skipped, and anything beyond the budget is not reported.
     """
-    needle = '"session":' + json.dumps(session)
+    needle = '"session":' + json.dumps(session) if needle is None else needle
     needles = (needle.encode("utf-8"), needle.replace('"', '""').encode("utf-8"))
     suffix = "-model-perf.csv"
     try:
@@ -2967,8 +3221,11 @@ def _ledger_holders(directory, session, exclude=None):
     return holders
 
 
-def _stray_ledger(directory, user):
-    """Describe a ledger left at a root that main() no longer uses (never migrates or writes)."""
+def _stray_ledger(directory, user, primary=None):
+    """Describe a ledger left at a root that main() no longer uses (never migrates or writes).
+
+    A copy that is only a prefix of the primary checkout's ledger (a linked worktree carrying the committed ledger)
+    holds nothing the primary lacks, so it is not stray."""
     path = Path(directory) / "model-perf" / (user + "-model-perf.csv")
     try:
         if path.is_symlink() or not path.is_file():
@@ -2977,10 +3234,19 @@ def _stray_ledger(directory, user):
         return None
     try:
         engine = Engine(directory, user)
-        state = engine._state(engine._load())
+        rows = engine._load()
+        state = engine._state(rows)
         pending = len([run for run in state["runs"] if run not in state["assessments"]])
     except (OSError, ValueError, TypeError):
         pending = None
+    else:
+        try:
+            ours = Engine(primary, user)._load() if primary is not None else None
+        except (OSError, ValueError, TypeError):
+            ours = None
+        if ours is not None and len(rows) <= len(ours) and all(
+                Engine._row_key(old) == Engine._row_key(new) for old, new in zip(rows, ours)):
+            return None
     return dict(path=str(path), pending_runs=pending,
                 hint="not migrated; to assess runs recorded there rerun with --exact-root --root %s" % directory)
 
@@ -3207,6 +3473,9 @@ def main(argv=None):
             result = (engine.sync(arguments.session, push=arguments.push, requested_root=requested)
                       if command == "sync" else engine.reconcile(arguments.session, requested_root=requested))
             code = 1 if result["status"] in ("refused", "commit_failed", "push_failed") else 0
+            primary = activation.primary_root(given)
+            if given != primary and not (set(result.get("reasons", ())).isdisjoint(_WORKTREE_NOTE_REASONS)):
+                result["linked_worktree_note"] = LINKED_WORKTREE_NOTE % (given, primary, primary)
         elif command in ("status", "on", "off"):
             if arguments.request is not None:
                 raise ValueError("this command does not accept a request file")
@@ -3239,11 +3508,13 @@ def main(argv=None):
         result = _user_fields(result, root, user, user_info, command, arguments.pin_user)
         if root != given:
             result["root_normalized_from"] = str(given)
-            stray = _stray_ledger(given, user)
+            stray = _stray_ledger(given, user, root)
             if stray is not None:
                 result["stray_ledger"] = stray
-    except (OSError, UnicodeError, ValueError, NotImplementedError, csv.Error) as error:
-        print("error: " + " ".join(str(error).splitlines()), file=sys.stderr)
+    except (OSError, UnicodeError, ValueError, NotImplementedError, RuntimeError, csv.Error) as error:
+        # RuntimeError includes RecursionError (a deeply nested ledger row or request) and the "could not
+        # determine home directory" lookup failure.
+        print("error: " + " ".join((str(error) or type(error).__name__).splitlines()), file=sys.stderr)
         return 1
     except TypeError:
         # Python's own text ("... missing 3 required positional arguments ...") means nothing to the user.
