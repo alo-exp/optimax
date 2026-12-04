@@ -3584,6 +3584,24 @@ class ReviewStackDispatchTests(StackCase):
         self.assertIn("frozen copy", reason)
         self.assertNotIn("prepare", reason)
 
+    def test_a_bad_graph_path_of_200_characters_is_printed_in_full(self):
+        # MAC-C2-F1: a long TMPDIR (macOS) made the deny cut the bad path to 80 characters ("frozen-c...").
+        self.manifest()
+        head = str(self.base / "frozen-copy-")
+        tail = "/graphify-out/graph.json"
+        bad = head + "x" * (200 - len(head) - len(tail)) + tail
+        self.assertEqual(len(bad), 200)
+        reason = self.denial(self.review(self.line(bad)))
+        self.assertIn("graphify=%s does not exist" % bad, reason)
+
+    def test_a_bad_graph_path_over_300_characters_is_printed_in_full_too(self):
+        # The printed path is bounded by the 2 MiB text limit, not by a 300-character placeholder.
+        self.manifest()
+        bad = str(self.base / ("d" * 200) / ("e" * 200) / "graphify-out" / "graph.json")
+        self.assertGreater(len(bad), 300)
+        reason = self.denial(self.review(self.line(bad)))
+        self.assertIn("graphify=%s does not exist" % bad, reason)
+
     def test_valid_line_is_allowed_when_the_manifest_lists_all_three(self):
         self.manifest()
         self.assertAllowed(self.review(self.line(self.graph())))
