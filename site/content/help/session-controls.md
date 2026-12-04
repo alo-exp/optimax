@@ -28,7 +28,7 @@ A session is on only in two cases:
 1. You ran `on` in that session.
 2. A standing default that you set yourself with `on --scope project` or `on --scope user` applies at session start.
 
-Installing the plugin, loading the skill, a teammate's settings or a committed `.optimax/team.json` never turn a session on. An explicit `off` in a session always wins for that session.
+Installing the plugin, loading the skill, a teammate's settings or a committed `.optimax/team.json` never turn a session on. An explicit `off` in a session always wins for that session. Casual wording such as "quick", "no setup" or "skip the bookkeeping" does not turn Optimax off: such words never waive activation, at startup, on resume or after compaction. Only you asking for `off` does.
 
 ## Standing defaults
 
@@ -100,7 +100,7 @@ A project default that exists but is invalid (corrupt, copied from another check
 
 ## Commands for helper runs
 
-The controller commands below are normally run by the model. They are listed so you can read what it does. The `status` and `on` output prints ready-to-fill `prepare_template`, `prepare_advisor_template` and `assess_template` commands and a `pending_runs` list.
+The controller commands below are normally run by the model. They are listed so you can read what it does. The `status` and `on` output prints ready-to-fill `prepare_template`, `prepare_advisor_template` and `assess_template` commands, one-line `--json` versions of them for a headless shell, the exact `receipt_command` for your host, and a `pending_runs` list. Runs assessed without a receipt are listed as `unverified_runs`: they do not count toward model choice.
 
 | Command | Effect |
 | --- | --- |
@@ -109,7 +109,7 @@ The controller commands below are normally run by the model. They are listed so 
 | `abandon <run_id> --reason "..."` | Close a run that will never be assessed (the helper never started, was skipped or died). It scores 0 and never enters a window |
 | `doctor` and `doctor --repair` | Check a ledger without changing it, or keep its longest valid prefix after saving a copy |
 
-`off` works on a damaged ledger whose header is intact, and then reports `ledger_damaged`. If the header is not intact, `off` refuses and names `doctor --repair`. Assess or abandon pending runs before you turn a session off: runs prepared before `off` are recorded as ineligible.
+`off` works on a damaged ledger whose header is intact, and then reports `ledger_damaged`. If the end of the file is torn, `off` first cuts it after the last row that parses and reports the longer original as `ledger_backup` (`<ledger>.corrupt-<time>`). If the header is not intact, `off` refuses: run `doctor --repair` and then `off` again, or, when `doctor` says the committed git copy is valid, `git restore -- <ledger>` and run `off` again. Assess or abandon pending runs before you turn a session off: runs prepared before `off` are recorded as ineligible.
 
 ## What the hooks do
 

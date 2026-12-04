@@ -23,7 +23,7 @@ Two operating rules you will notice: a compressed or summarized view is a map, n
 
 ## Before you start
 
-- Python 3.9 or newer. Python 3.11 or newer is needed to read Codex and LeanCTX TOML files.
+- Python 3.9 or newer. Python 3.11 or newer is needed to read Codex and LeanCTX TOML files. On an older Python a command that needs them refuses before it records consent or changes anything, and prints the exact command to re-run under `python3.13`, `3.12` or `3.11` found on `PATH`; with `--json` that command is the `rerun` key.
 - `uv` or `pipx` for Graphify, Node 20 or newer with `npm` for agentmemory, and Homebrew or `cargo` for LeanCTX.
 - Two things you should know before saying yes. Graphify indexing of documentation and other non-code files may call an LLM API (the code-only index does not). LeanCTX sends pseudonymous product telemetry by default. The `telemetry_off` opt-in runs `lean-ctx telemetry off`.
 
@@ -97,7 +97,9 @@ Each is a separate yes:
 | `telemetry_off` | Runs `lean-ctx telemetry off` |
 | `leanctx_execute_languages` | Lets LeanCTX's `ctx_execute` run Python and JavaScript without its approval prompt, which neither Claude Code nor Codex can show. Off by default. With it on, code the model writes for `ctx_execute` runs as you, with your files and network, outside the host's permission prompt, so say yes only if you accept that. Without it, those calls return `[BLOCKED]`, and `language=shell` still works |
 | `service` | Starts the agentmemory server |
-| `project_files` | Adds an agentmemory block to `.gitignore` and builds a Graphify index in the project |
+| `project_files` | Adds an agentmemory block to `.gitignore` and builds a Graphify index in the project. It is recorded for one git repository root (the project you name with `--project`) and never reaches another directory; the home directory and a directory without `.git` are refused |
+
+You can withdraw an opt-in later with `--opt-out` and a name on `wire` or `repair` (for example `--opt-out leanctx_execute_languages`): it stops the opt-in applying to later runs and changes no file.
 
 Without a terminal, a command that changes things prints the plan and exits with status 2 unless you give `--yes`. Mutating commands need an explicit `--tools` list, so a bare `--yes` can never consent to everything. Host file writes are skipped when the `CI` environment variable is `true` or `OPTIMAX_STACK_SKIP_HOST=1` is set. Use `--platform claude|codex|both` to pick hosts; by default every host whose folder (`~/.claude`, `~/.codex`) exists is used.
 

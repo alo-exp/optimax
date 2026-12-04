@@ -39,7 +39,7 @@ RTK (shell-output compression) and Context Mode (sandbox, search, fetch) were pa
 
 ## The CLI
 
-Run the script from the skill's `scripts/` directory, resolved from the installed plugin, never from the working tree being edited. It needs Python 3.9 or newer, and reading the Codex and lean-ctx TOML needs Python 3.11 or newer. It uses only the standard library.
+Run the script from the skill's `scripts/` directory, resolved from the installed plugin, never from the working tree being edited. It needs Python 3.9 or newer, and reading the Codex and lean-ctx TOML needs Python 3.11 or newer. On an older Python the commands that need TOML (writing Codex `config.toml`, editing lean-ctx's `config.toml`, removing Context Mode from Codex) refuse before recording consent or changing anything, name the reason, and print the same command line to re-run under the first of `python3.13`, `python3.12` and `python3.11` found on `PATH`; the `--json` body carries it as `rerun`. It uses only the standard library.
 
 ```sh
 S=<plugin dir>/skills/context-stack/scripts/stack.py
@@ -85,9 +85,9 @@ The opt-ins are separate yeses:
 | `telemetry_off` | Runs `lean-ctx telemetry off`. |
 | `leanctx_execute_languages` | Adds `python` and `javascript` to `execute_allowed_languages` in `~/.config/lean-ctx/config.toml`, so `ctx_execute` runs them without LeanCTX's approval prompt. Existing entries are kept, the file is backed up, and an invalid config is left alone. Off by default, and shown in `plan` only once requested. With it on, code the model writes for `ctx_execute` runs as you, with your files and network, outside the host's permission prompt. |
 | `service` | Starts the agentmemory server. |
-| `project_files` | Writes the agentmemory `.gitignore` block and a Graphify index in the project. |
+| `project_files` | Writes the agentmemory `.gitignore` block and a Graphify index in the project. The opt-in is recorded for one git repository root, so it never reaches another directory; the home directory and a directory without `.git` are refused, and an opt-in stored by an older release applies nowhere until it is given again with `--project`. |
 
-Optimax edits `AGENTS.md` or `CLAUDE.md` only to remove lean-ctx's marked rules block under `repair_tool_config`, because that block routes agents to `ctx_shell` and `ctx_search` instead of this stack's tools. It never runs `rtk init --codex`. When `lean-ctx update` rewrites instruction files and hooks, `stack.py update` snapshots them first, restores the instruction files byte for byte and re-wires under stored consent.
+An opt-in can be withdrawn with `--opt-out` and a name on `wire` or `repair`: it records the withdrawal in `consent.json`, stops the opt-in applying to later runs and changes no file. Optimax edits `AGENTS.md` or `CLAUDE.md` only to remove lean-ctx's marked rules block under `repair_tool_config`, because that block routes agents to `ctx_shell` and `ctx_search` instead of this stack's tools. It never runs `rtk init --codex`. When `lean-ctx update` rewrites instruction files and hooks, `stack.py update` snapshots them first, restores the instruction files byte for byte and re-wires under stored consent.
 
 ## The manifest
 

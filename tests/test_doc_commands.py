@@ -296,7 +296,7 @@ class SkillDocTests(DocTestCase):
 
     def test_marker_rule(self):
         self.assertDocHasAll(self.text, (
-            "a line that is exactly `optimax-run: <run_id>`", "one marker line per brief",
+            "a line that is exactly `optimax-run: <run_id>`", "one distinct marker",
             "ox_<12hex>_<label>", "`ox_unscored_review`", "`ox_unscored_research`",
         ), "SKILL.md")
         self.assertDocLacks(self.text, "ox_unscored_controller_error", "SKILL.md")
@@ -802,3 +802,128 @@ class ReadmeHeadlineTests(DocTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Release076RepairDocTests(DocTestCase):
+    """R10: the behaviour added by the 0.7.6 pre-sweep repairs and live-test follow-ups is documented where users
+    and agents meet it, and the wordings the code no longer supports are gone. Doc contracts only."""
+
+    NEEDLES = {
+        "skills/optimax/references/calculator.md": (
+            # off on a damaged ledger
+            "`ledger_backup`", "`<ledger>.corrupt-<time>`", "git restore -- <ledger>",
+            "cut after its last parseable row", "`doctor --repair` itself refuses",
+            # output keys
+            "`linked_worktree_note`", "`hooks_trust`", "`receipt_command`", "`assess_instruction`",
+            "`prepare_json_template`", "`prepare_advisor_json_template`", "`assess_json_template`",
+            "`unverified_runs`", "`unverified_runs_count`", "`unverified_notice`", "`required_next_step`",
+            # stray ledger, trust, ids
+            "a prefix of the primary checkout's ledger", "a missing `config.toml` is `untrusted`",
+            "only entries of that marketplace count", "leaves out `--user`",
+            "`--session=<id>`", "`--session-id=<id>`", "`--parent-thread=<id>`",
+            "do not run `gh api` or any other network call",
+            # timestamps, follow-ups, stop, assess
+            "one timestamp grammar", "a fraction of 1 to 9 digits",
+            "cannot tell a finished helper from a running one", "no marker escape", "last resort",
+            "wait for it to finish, then get its receipt and assess",
+            "if `exclusions` lists `session_disabled_or_changed`, tell the user",
+            "the same marker line twice is allowed",
+            "the hook's environment", "`shell_environment_policy.set`",
+        ),
+        "skills/optimax/references/platforms.md": (
+            "`claude plugin validate` accepts", "was run live in december 2026", "one command per call",
+            "no heredoc", "`prepare_json_template`", "does not cover",
+            "`shell_environment_policy.set`", "the agent's shell", "a missing `config.toml` is `untrusted`",
+            "do not run `gh api` or any other network call", "host's own question interface",
+            "auto mode can block the instruction-audit reads", "wait for it to finish",
+            "leaves out `--user`", "one distinct marker",
+        ),
+        "skills/optimax/SKILL.md": (
+            "do not grep the plugin docs or your own transcript",
+            "an on session is the explicit skill instruction that codex `multi_agent_mode` requires",
+            "never waive activation", "one distinct marker", "host's own question interface",
+            "never right after `on`", "`session_disabled_or_changed`", "`required_next_step`",
+            "cannot tell a finished helper from a running one", "one command per call",
+        ),
+        "INSTALL.md": (
+            "was run live in december 2026", "one command per call", "no heredoc", "`--json`", "does not cover",
+            "`shell_environment_policy.set`", "`--opt-out`", "`rerun`",
+        ),
+        "README.md": (
+            "one distinct marker", "never waive activation", "one command per call", "`--opt-out`",
+            "`rerun`", "`shell_environment_policy.set`", "`ledger_backup`", "was run live in december 2026",
+        ),
+        "skills/optimax/references/native-modes.md": (
+            "`task_name_marker` as `task_name`", "`brief_marker` line",
+        ),
+        "site/content/help/install.md": (
+            "was run live in december 2026", "one command per call", "no heredoc", "`--json`", "does not cover",
+            "`rerun`", "`shell_environment_policy.set`",
+        ),
+        "site/content/help/troubleshooting.md": (
+            "`ledger_backup`", "git restore", "`session_disabled_or_changed`", "`unverified_runs`",
+            "one command per call", "`shell_environment_policy.set`", "cannot tell a finished helper from a running one",
+            "`linked_worktree_note`", "a prefix of the primary checkout's ledger",
+        ),
+        "site/content/help/session-controls.md": (
+            "`ledger_backup`", "git restore", "never waive activation",
+        ),
+        "site/content/help/limits.md": (
+            "`shell_environment_policy.set`", "auto mode can block the instruction-audit reads",
+            "cannot tell a finished helper from a running one", "one command per call",
+        ),
+        "site/content/docs/ledger-and-controller.md": (
+            "`linked_worktree_note`", "`hooks_trust`", "`receipt_command`", "`prepare_json_template`",
+            "`unverified_runs`", "`required_next_step`", "one timestamp grammar", "`ledger_backup`",
+        ),
+        "site/content/docs/hosts-and-native-modes.md": (
+            "`task_name_marker` as `task_name`", "`claude plugin validate` accepts",
+            "`shell_environment_policy.set`", "a missing `config.toml` is `untrusted`",
+        ),
+        "site/content/docs/context-stack.md": ("`--opt-out`", "`rerun`", "git repository root"),
+        "site/content/help/context-stack.md": ("`--opt-out`", "`rerun`", "git repository root"),
+        "skills/context-stack/SKILL.md": ("`rerun`", "--opt-out", "git repository"),
+    }
+
+    def test_every_new_behaviour_is_documented_where_it_is_met(self):
+        for name, needles in self.NEEDLES.items():
+            self.assertDocHasAll(normal(read(name)), needles, name)
+
+    def test_follow_up_text_matches_the_guard_which_offers_off_as_a_last_resort(self):
+        text = normal(read("skills/optimax/references/calculator.md"))
+        self.assertDocLacks(text, "there is no escape", "calculator.md")
+        script = read("skills/optimax/scripts/dispatch_guard.py")
+        self.assertDocHas(script, "stop the guard for this session", "dispatch_guard.py")
+
+    def test_off_is_never_said_to_work_on_every_damaged_ledger(self):
+        for path in OWNED_DOCS:
+            text = normal(path.read_text(encoding="utf-8"))
+            self.assertDocLacks(text, "`off` always works", str(path.relative_to(ROOT)))
+
+    def test_no_doc_says_the_stop_entry_or_the_headless_rule_is_untested(self):
+        for path in OWNED_DOCS:
+            text = normal(path.read_text(encoding="utf-8"))
+            label = str(path.relative_to(ROOT))
+            self.assertDocLacks(text, "has not been run in a live headless session", label)
+            self.assertDocLacks(text, "acceptance of the new `stop` entry were not confirmed live", label)
+
+    def test_no_doc_says_a_brief_carries_only_one_marker_line(self):
+        for path in OWNED_DOCS:
+            text = normal(path.read_text(encoding="utf-8"))
+            self.assertDocLacks(text, "one marker line per brief", str(path.relative_to(ROOT)))
+            self.assertDocLacks(text, "a brief carries one marker line", str(path.relative_to(ROOT)))
+
+    def test_the_newest_changelog_section_covers_the_repairs_and_the_live_test_follow_ups(self):
+        text = normal(ChangelogDocTests().section())
+        self.assertDocHasAll(text, (
+            "`ledger_backup`", "`linked_worktree_note`", "`hooks_trust`", "`receipt_command`",
+            "`assess_instruction`", "`prepare_json_template`", "`unverified_runs`", "`unverified_notice`",
+            "`required_next_step`", "one timestamp grammar", "`rerun`", "`--opt-out", "`project_files`",
+            "git restore", "`doctor --repair`", "`=` form", "`--session-id=<id>`", "one command per call",
+            "was run live in december 2026", "never waive activation", "do not run `gh api`",
+            "cannot tell a finished helper from a running one", "`stop_hook_active`", "`task_name_marker`",
+            "`shell_environment_policy.set`", "a missing `config.toml` is `untrusted`", "issue #49",
+            "python 3.9", "`mixed_or_unknown_settings`", "`incomplete` (exit 5)", "`abandon`",
+            "`build_release.py`", "`path` entries only", "`session_disabled_or_changed`",
+        ), "the newest CHANGELOG section")
+        self.assertDocLacks(text, "no behavior change in the context stack", "the newest CHANGELOG section")

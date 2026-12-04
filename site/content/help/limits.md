@@ -28,7 +28,7 @@ What this means for you:
 - On Claude Code the guard cannot bind a helper's role or tier at dispatch. It checks the call's `model` and `effort` only when the call carries them, and denies a mismatch with the model or effort to pass, for example `Marker run <id> was prepared for <model id> <effort>, but this Agent call asks for <model>. Pass model: <family> (and effort: <effort>) or prepare a new run.` A model picked only through a pinned agent type is not read. The receipt you submit at `assess` is the backstop: a receipt that differs from the reservation is excluded, never credited.
 - A helper continued after its run was assessed cannot be scored. The guard denies the follow-up from the root, and rework needs a new prepared dispatch.
 - On Codex, every upgrade resets hook trust, so you must trust each changed hook again and start a new session. The `Stop` hook is one more hook to trust (`...:stop:0:0`).
-- The Codex agent shell inherits the environment of the Codex app-server daemon, so an `OPTIMAX_USER` set in your terminal may not arrive. Use the id the hook context names, pass `--user`, or let `on` save the project's id. The daemon may also run with another home folder, so it may not see your `gh` login. The GitLab CLI login layout is not yet verified against a real `glab` install.
+- The Codex agent shell inherits the environment of the Codex app-server daemon, so an `OPTIMAX_USER` set in your terminal may not arrive. Use the id the hook context names, pass `--user`, or let `on` save the project's id. The daemon may also run with another home folder, so it may not see your `gh` login. The same split affects `OPTIMAX_DEFAULT`, `GH_CONFIG_DIR` and `XDG_CONFIG_HOME`: `shell_environment_policy.set` reaches only the agent's shell, never the hooks, so a default that exists only as `OPTIMAX_DEFAULT` in the hook's environment is applied with the plain `on` command the hook prints. Save a default with `on --scope project` or `on --scope user` to make both sides see it. The GitLab CLI login layout is not yet verified against a real `glab` install.
 - The instruction audit that runs when you turn Optimax on reports possible conflicts in your instruction files. It cannot prove which files your host loaded or that nothing else conflicts.
 
 What to do:
@@ -96,8 +96,9 @@ Verification is dated and narrow. The [verification report](https://github.com/a
 
 ## Not covered by live testing
 
-- The 0.7.6 dispatch guard, `Stop` hook and follow-up guard on a live host. A realistic live test of 0.7.5 on Claude Code and Codex drove the changes, and the tests run the scripts with fake hook input. Their live re-check on both hosts is not recorded yet. Whether Codex honours a `Stop` block, and whether the `statusMessage` names show in Codex `/hooks`, are not confirmed.
-- The permission rule for `claude -p` and auto mode.
+- The repairs made after the December 2026 live re-test of the 0.7.6 candidate on Claude Code and Codex. That re-test confirmed that Codex honours a `Stop` block (the second stop, with `stop_hook_active` set, passes), that `claude plugin validate` accepts the `Stop` entry, and that the `claude -p` permission rule lets a single script command through. The repairs that followed have unit tests that run the scripts with fake hook input, and their live re-check on both hosts is not recorded. Whether the `statusMessage` names show in Codex `/hooks` is not confirmed.
+- The permission rule for `claude -p` and auto mode beyond a single script command. It does not cover a call that joins commands, uses a heredoc or runs anything else, so use one command per call. In auto mode the host can also block the reads that the instruction audit makes; auto mode can block the instruction-audit reads, and Optimax cannot work around that.
+- A follow-up message to a helper that has finished but is not yet assessed is not denied: the guard cannot tell a finished helper from a running one, so it allows the message. Assess or abandon a finished helper promptly.
 - Full Ultra or Ultracode modes.
 - Parallel Executor scheduling.
 - Authenticated helper effort.
