@@ -1,12 +1,39 @@
 # Optimax product vision
 
-*Plan for the version after v0.7.5, first written 2026-12-02; revised 2026-12-04 (kernel re-scope). Optimax is the minimal kernel for general AI work: process, context and memory, with per-run usage attribution. Work patterns moved to a workflow layer ([workflow-layer-backlog.md](workflow-layer-backlog.md)), and solutions are built on top of that layer. Decisions D1 to D31 are recorded: D1 to D15 and D17 to D20 on 2026-12-02 (D16 was made by the Orchestrator), with amendments on 2026-12-03 and 2026-12-04, and D21 to D31 from the owner's cards of 2026-12-03 and 2026-12-04. The research is the deep research report (project files, 2026-12-03). Optimax is made by [Ālo Labs](https://alolabs.dev).*
+*Plan for the version after v0.7.5, first written 2026-12-02; revised 2026-12-04 (kernel re-scope, then the value proposition). Optimax is the minimal kernel for general AI work: process, context and memory, with per-run usage attribution. Work patterns moved to a workflow layer ([workflow-layer-backlog.md](workflow-layer-backlog.md)), and solutions are built on top of that layer. Decisions D1 to D31 are recorded: D1 to D15 and D17 to D20 on 2026-12-02 (D16 was made by the Orchestrator), with amendments on 2026-12-03 and 2026-12-04, and D21 to D31 from the owner's cards of 2026-12-03 and 2026-12-04. D32 to D36 (policy v7) are in the architecture document, and D37 records the owner's value proposition of 2026-12-04; its tagline, internal release gates, A/B protocol and the plan card's move to 0.8 were settled the same day. The research is the deep research report (project files, 2026-12-03). Optimax is made by [Ālo Labs](https://alolabs.dev).*
+
+## Value proposition
+
+Stated by the owner on 2026-12-04 (D37): Optimax is the cost-effective equivalent of the hosts' Ultra modes. It lifts the host's own planning and parallelization to Ultra level without the Ultra cost.
+
+**The problem.** The hosts' Ultra modes (Claude Code's ultracode and workflow orchestration, and Codex's comparable Ultra modes) plan the work and run it in parallel well. They pay for it with many agents on strong models, and multi-agent work uses many times the tokens of a single agent [1][3]. The hosts' normal modes cost less, but plan less and parallelize little or badly. Today a user chooses between Ultra quality and speed on one side and normal cost on the other.
+
+**The promise.** Optimax plans the work before it starts, splits it into independent parts with clear ownership, runs those parts in parallel on the host's own runners, and puts on each part the cheapest model that has earned it. The aim is plan quality and parallel speedup at or near Ultra level, at a materially lower cost or quota use than Ultra mode. Doing better than Ultra mode is the further aim.
+
+**Who it is for.** People who want Ultra-level results but cannot pay the Ultra price on every task: subscription users whose window is the binding limit, API users who pay per token, and teams that want the same planning and width discipline on every task. Section 4 lists the personas.
+
+**Honest status.** This is a goal to be proven, not a current claim. Optimax does not yet show Ultra-level results, and "better than Ultra" is a target, not a finding. Neither goes into public copy until the A/B below shows it (D12). The public tagline below is the target wording, and copy that states it as achieved waits for the same A/B.
+
+**Measurable goals.** Each goal is measured on the same tasks in three arms: the host's normal mode, the host's Ultra mode, and the host's normal mode with Optimax on.
+
+1. **Plan quality.** The accepted-result rate with Optimax is at or near Ultra mode. The internal gate is non-inferiority: the one-sided 95% lower confidence bound of the accepted-result rate (Optimax arm minus Ultra arm), paired by task, is above -5 percentage points.
+2. **Parallel speedup.** Wall time with Optimax is at or near Ultra mode on decomposable tasks, and clearly below the normal mode there. Sequential tasks are not made slower.
+3. **Cost.** Materially lower than in Ultra mode. The internal gate is that the one-sided 95% upper confidence bound of the Optimax/Ultra token ratio is below 0.90, so Optimax is at least 10% cheaper. Tokens count input, output and cache writes. Cache reads are excluded, as in the routing tie-break, and the figure that includes them is reported too. On subscriptions the share of the host's window or credits used is reported beside it.
+4. **Better than Ultra.** Claimed only if the lower bound of the accepted-result rate difference (same interval, paired by task) is above 0.
+
+**Evidence the release must produce.** A paired A/B against the host's normal mode and its Ultra mode on the same tasks, on each host that has an Ultra mode. It reports wall time, accepted-result rate, and tokens and quota use read from the host's own numbers, per arm, with confidence intervals. The task set is frozen and pre-registered, with each acceptance check written before any run, and the protocol is in architecture section 9.3. The own-workload harness runs it in 0.8, because the Advisor and the plan card both ship in 0.8. The public benchmark adds the Ultra arm in 0.9 (section 9).
+
+**How it is delivered.** Planning before work and parallelization are core Optimax value and count in comparisons (D37). The kernel supplies the mechanisms: the scheduler and learner choose the cheapest rung that has earned each step, admission and the run table let parallel work run within a width cap and write leases, context budgeting keeps parallel workers from paying for the same context twice, and memory carries what earlier runs learned. The planning and parallel-decomposition packs (the Advisor and the plan card) decide the plan and the width. They sit in the workflow layer and are the first-priority packs. The host's own runners execute; Optimax runs no agents.
+
+**Internal release gates (owner, 2026-12-04).** Goals 1, 3 and 4 above carry the numbers: a margin of -5 percentage points, a token ratio bound of 0.90, and a difference bound of 0. These gates are internal only and never public; D12 stands. The protocol and the sample size are in architecture section 9.3.
 
 ## Summary
 
 Optimax is the minimal kernel for general AI work on Claude Code and Codex. It schedules which model does each task and learns from the results, isolates and limits delegated work, assembles context and memory, and attributes per-run usage from the hosts' own numbers. Patterns such as advisor consultation and review ladders are workflow packs on top of the kernel, and dashboards and team views are solutions built on the workflow layer.
 
-The headline of the next version is learned routing: the right model for every step. Its internal theme is "routing you can't skip"; public copy says "routing that is never skipped silently", because only managed policy is a true can't-skip tier and D12 rules out public pledges. Optimax compiles what it learns on the user's own work into per-role agents, applies the decision at the spawn call with a hook, checks it at stop, reads back which model actually ran, and records what it cost. It runs no agents. One hook dispatcher per host event is the single mechanism that kernel rules and pack rules register into, so an agent cannot skip Optimax's rules silently (D13).
+The value proposition is Ultra-level planning and parallelization without the Ultra cost (above, D37). Learned routing is the cost half of that promise. The planning and parallel-decomposition packs are the quality and speed half.
+
+The public tagline is "Ultra-level planning and parallelization, without the Ultra cost" (2026-12-04, D37). "The right model for every step" is the subline: it says how, because learned routing is how the cost is kept down. Learned routing is still the headline mechanism of the next version. Its internal theme is "routing you can't skip"; public copy says "routing that is never skipped silently", because only managed policy is a true can't-skip tier and D12 rules out public pledges. Optimax compiles what it learns on the user's own work into per-role agents, applies the decision at the spawn call with a hook, checks it at stop, reads back which model actually ran, and records what it cost. It runs no agents. One hook dispatcher per host event is the single mechanism that kernel rules and pack rules register into, so an agent cannot skip Optimax's rules silently (D13).
 
 Optimax shows no meter: the hosts already show usage, and the owner dropped a user-facing cost view on 2026-12-04 (D22). The kernel instead records per-run usage from the host's own data, to measure whether routing really saved money, catch savings that are not real, and later schedule with a budget in mind.
 
@@ -20,7 +47,7 @@ Anthropic reports that its customers average about $13 per developer per active 
 
 ### Naive parallelism multiplies the bill
 
-Anthropic's figures for its research system are about 4 times the tokens of a chat for an agent and about 15 times for multi-agent systems [1], and about 7 times for agent teams in plan mode [3]. Independent work agrees: parallel same-model subagents cost 2.6 to 3.8 times for a gain of 1 to 5 points [12], coordination helped a parallelizable task by 80.9% and made a sequential one 39% to 70% worse [9], and two cooperating agents succeeded about 30% less often than one [10]. So parallel work needs hard limits: a width cap and write ownership that the host does not provide. The kernel enforces them; deciding when to go wide is a workflow.
+Anthropic's figures for its research system are about 4 times the tokens of a chat for an agent and about 15 times for multi-agent systems [1], and about 7 times for agent teams in plan mode [3]. Independent work agrees: parallel same-model subagents cost 2.6 to 3.8 times for a gain of 1 to 5 points [12], coordination helped a parallelizable task by 80.9% and made a sequential one 39% to 70% worse [9], and two cooperating agents succeeded about 30% less often than one [10]. So parallel work needs hard limits: a width cap and write ownership that the host does not provide. The kernel enforces them; deciding when to go wide is a workflow. The hosts' Ultra modes plan and go wide well, but at a multi-agent price. Optimax aims to match them at a lower one.
 
 ### Stacking plugins adds friction and cost
 
@@ -30,7 +57,7 @@ Every installed skill adds a description to every request [2]. Plugins that add 
 
 ### What Optimax is for
 
-Optimax exists so that anyone using an AI agent can spend less per accepted result and trust that the tool adds no hidden cost of its own. Its promise on routing is that an agent cannot skip it quietly: compliance is automatic, and any skipped step is recorded and shown. The tagline is "The right model for every step"; "an exokernel for AI agents" stays the description for engineers.
+Optimax exists so that anyone using an AI agent can spend less per accepted result and trust that the tool adds no hidden cost of its own. Its promise on routing is that an agent cannot skip it quietly: compliance is automatic, and any skipped step is recorded and shown. The public tagline is "Ultra-level planning and parallelization, without the Ultra cost". "The right model for every step" is the subline, the how: routing keeps the cost down. "An exokernel for AI agents" stays the description for engineers.
 
 ### The exokernel stance
 
@@ -38,11 +65,13 @@ An agent session has three scarce resources: process (which model, at what effor
 
 ### Three layers
 
-The **kernel** is the smallest set of mechanisms that every pattern of AI work needs and the host does not provide: scheduling and learning, spawn admission (width cap, write leases, limits), the enforcement mechanism, context, memory and per-run attribution. The **workflow layer** is policy built on kernel mechanisms: "consult an advisor before planning", "review until two clean passes", "write the test first", plan cards and completion rules. First-party workflow packs ship in the same plugin, and the list is in the backlog. **Solutions** are views and products over kernel data: dashboards, usage views, single sign-on and gateways. A mechanism is kernel if every pattern needs it; a decision about whether or how work proceeds is workflow; anything that only presents data across hosts, users or organisations is a solution.
+The **kernel** is the smallest set of mechanisms that every pattern of AI work needs and the host does not provide: scheduling and learning, spawn admission (width cap, write leases, limits), the enforcement mechanism, context, memory and per-run attribution. The **workflow layer** is policy built on kernel mechanisms: "consult an advisor before planning", "review until two clean passes", "write the test first", plan cards and completion rules. First-party workflow packs ship in the same plugin, and the list is in the backlog. **Solutions** are views and products over kernel data: dashboards, usage views, single sign-on and gateways. A mechanism is kernel if every pattern needs it; a decision about whether or how work proceeds is workflow; anything that only presents data across hosts, users or organisations is a solution. Placement is not priority: the planning and parallel-decomposition packs sit in the workflow layer but are core value (D37).
 
 ### What Optimax is compared on
 
-Optimax is compared with other tools on kernel capabilities only: process, context, memory and accounting. The competitor study screens multi-job tools (about 108) on those columns and lists single-job tools in its Limits (D31).
+Optimax is compared with other tools on kernel capabilities (process, context, memory and accounting) and on planning and parallelization. The main reference point is the hosts' own Ultra modes. Planning and parallelization were added on 2026-12-04 (D37); this section said "kernel capabilities only" before, and D37 amends D31 on that point. The competitor study screens multi-job tools (about 108) and lists single-job tools in its Limits (D31).
+
+The competitor study is re-screened with planning and parallelization columns (owner, 2026-12-04). It counts every tool with parallel-group features and every tool with planning-before-work features.
 
 ### Why this stance fits the market
 
@@ -114,7 +143,7 @@ The owner's requirement (D13) is that agents cannot skip Optimax's instructions.
 
 ## 6. The workflow layer
 
-The workflow layer holds Optimax's opinions about how work should be done, written as packs against the kernel interface: a manifest that declares roles, rules, takeovers, tokens, context templates, ladders and default modes, plus a small set of operations for spawning, scoring, plan admission, context and memory. The first-party packs are the Optimax Advisor (mandatory on Claude Code, with its own ladder, enforced at plan exit; native advisor output satisfies it, D23), the plan card kept alongside plan mode (D24), completion rules, delegation discipline (an opt-in root-write gate after a false-block probe, D15) and the review ladder. Team modes, best-of-N, test-first and compliance checks are later. Packs are not separate plugins in 0.8, and a repository file never enables one. Every pack meets the same word caps, latency limits and consent rules as the kernel. The backlog lists each pack, what it needs from the kernel and its status; this document does not describe their behavior.
+The workflow layer holds Optimax's opinions about how work should be done, written as packs against the kernel interface: a manifest that declares roles, rules, takeovers, tokens, context templates, ladders and default modes, plus a small set of operations for spawning, scoring, plan admission, context and memory. The first-party packs are the Optimax Advisor (mandatory on Claude Code, with its own ladder, enforced at plan exit; native advisor output satisfies it, D23), the plan card kept alongside plan mode (D24), completion rules, delegation discipline (an opt-in root-write gate after a false-block probe, D15) and the review ladder. Team modes, best-of-N, test-first and compliance checks are later. The planning and parallel-decomposition packs, the Advisor and the plan card, deliver the value proposition and are the first-priority packs (D37). Packs are not separate plugins in 0.8, and a repository file never enables one. Every pack meets the same word caps, latency limits and consent rules as the kernel. The backlog lists each pack, what it needs from the kernel and its status; this document does not describe their behavior.
 
 ## 7. What Optimax will not do
 
@@ -152,15 +181,16 @@ Rows marked Own that change host behaviour are takeovers, listed in the architec
 
 ## 9. How we will know it worked
 
-Success is tracked from the public benchmark and from own-workload A/B tests (same tasks with routing off and on), and reported as measured, without a numeric target:
+Success is tracked from the public benchmark, from own-workload A/B tests (same tasks with routing off and on) and from the Ultra A/B (same tasks in the host's normal mode, its Ultra mode and the normal mode with Optimax; see the value proposition). It is reported as measured, without a public numeric target:
 
+- against Ultra mode: accepted-result rate, wall time, and tokens and quota use per accepted result (D37),
 - cost per accepted task, in API dollars, from per-run attribution,
 - acceptance,
 - the cache-hit ratio with and without the plugin,
 - adoption: installs from both official marketplaces [21], the share of users who turn routing on and keep it on, and the share of runs in cells with at least five runs (below 50% the learner is not converging, and Optimax alerts),
 - the compliance rate from `/optimax:audit`: the share of delegation activity that went through the hooks, with unattributed changes, orphan runs and overrides counted against it.
 
-The honest context: no source measures the share of total agent spend saved by routing at equal quality on real traffic. The best published figures are a vendor's 11.9% lower cost per task from its advisor pairing [13] and an independent paper's frontier cost falling to 33% to 44% on samples of 50 to 75 tasks, with 50% more wall-clock time [11]. Of the deep research's 934 claims, 155 claim a saving and only 31 of those are verified; no verified, independent measurement of billed cost per accepted task exists. Every saving figure in this plan is a hypothesis for the 0.8 own-workload A/B. The benchmark has two stages: 0.8 runs paired own-workload A/Bs from the per-run records, and 0.9 publishes a public benchmark of about 30 tasks, split between decomposable and sequential work, with routing on and off and a cache arm. Width outcomes are tracked in the backlog.
+The honest context: no source measures the share of total agent spend saved by routing at equal quality on real traffic. The best published figures are a vendor's 11.9% lower cost per task from its advisor pairing [13] and an independent paper's frontier cost falling to 33% to 44% on samples of 50 to 75 tasks, with 50% more wall-clock time [11]. Of the deep research's 934 claims, 155 claim a saving and only 31 of those are verified; no verified, independent measurement of billed cost per accepted task exists. Every saving figure in this plan is a hypothesis for the 0.8 own-workload A/B. The benchmark has two stages: 0.8 runs paired own-workload A/Bs from the per-run records, including the internal Ultra A/B (architecture section 9.3), and 0.9 publishes a public benchmark of about 30 tasks, split between decomposable and sequential work, with routing on and off and a cache arm. Width outcomes are tracked in the backlog.
 
 **Trust.** Overhead budget in CI for description tokens, skill size and hook latency, for the kernel and every pack, with net savings (including Optimax's own overhead) from the A/B harness only. A feature with zero or negative net saving is dropped. Rows whose observed model did not match the request are counted and excluded, and grader agreement with executable gates is measured. Each session carries an enforcement level, Codex and cloud gaps are published in a parity table, and enforcement continuations are counted against savings. Zero telemetry, backed by a privacy statement and readable source.
 
@@ -168,8 +198,8 @@ The honest context: no source measures the share of total agent spend saved by r
 
 | Version | Theme | Kernel outcomes | Packs |
 |---|---|---|---|
-| **0.8, "Routing that is never skipped silently"** | Route by evidence, and make skipping never silent | Per-role compiled routing (dry run, apply, revert), spawn router at PreToolUse and `agent.spawn`, read-back, one dispatcher per event with a shared loop guard, the pack manifest and conformance suite, admission, per-run usage attribution and the opt-in status snippet, ledger shards, `/optimax:audit` with the compliance rate, memory scopes, word caps in CI, own-workload A/B with a cache-hit arm, marketplace submission. Entry gate: plugin delivery of the rewrite and the stop hold. Codex partial/audit | Advisor, completion, delegation discipline (opt-in) |
-| **0.9, "Learn and prove"** | Routing that proves itself | Learner conformance on the richer ledger, compaction and quarantine, Codex enforcement after a live-test gate, public benchmark v1 | Plan card, width benchmark |
+| **0.8, "Routing that is never skipped silently"** | Route by evidence, and make skipping never silent | Per-role compiled routing (dry run, apply, revert), spawn router at PreToolUse and `agent.spawn`, read-back, one dispatcher per event with a shared loop guard, the pack manifest and conformance suite, admission, per-run usage attribution and the opt-in status snippet, ledger shards, `/optimax:audit` with the compliance rate, memory scopes, word caps in CI, own-workload A/B with a cache-hit arm and the Ultra arm (internal gates, architecture section 9.3), marketplace submission. Entry gate: plugin delivery of the rewrite and the stop hold. Codex partial/audit | Advisor and plan card (first priority, D37), completion, delegation discipline (opt-in) |
+| **0.9, "Learn and prove"** | Routing that proves itself | Learner conformance on the richer ledger, compaction and quarantine, Codex enforcement after a live-test gate, public benchmark v1 with the Ultra arm | Width benchmark (first priority, D37) |
 | **0.10, "Team and cross-host"** | Share learning, use both plans | Git fold for team reports, rules published to native files, opt-in dispatch with confirmation | Team rules, cross-host suggestion |
 | **Later** | Budget-aware scheduling | Per-run usage and host rate-limit fields as scheduler inputs; no meter | Best-of-N, team modes |
 | **1.0** | Prove it | Published benchmark and A/B results, schema 3 frozen, supported host-version matrix pinned, a red-team bypass suite | Per the backlog |
@@ -178,7 +208,7 @@ The honest context: no source measures the share of total agent spend saved by r
 
 ## 11. Decision log
 
-D1 to D12 were confirmed by the owner on 2026-12-02. D13 and D14 were typed by the owner the same day and later revised. D15 to D20 were decided or typed on 2026-12-02 (D16 by the Orchestrator on Advisor advice, not put to the owner). D21 to D31 record the owner's cards of 2026-12-03 and 2026-12-04. Tags: none is kernel, [W] workflow layer, [S] solution layer. The full text of every row, with its rationale and components, is in the architecture document; moved rows are in the backlog.
+D1 to D12 were confirmed by the owner on 2026-12-02. D13 and D14 were typed by the owner the same day and later revised. D15 to D20 were decided or typed on 2026-12-02 (D16 by the Orchestrator on Advisor advice, not put to the owner). D21 to D31 record the owner's cards of 2026-12-03 and 2026-12-04. D32 to D36 (policy v7) are listed in the architecture document. D37 records the owner's value proposition of 2026-12-04. Tags: none is kernel, [W] workflow layer, [S] solution layer. The full text of every row, with its rationale and components, is in the architecture document; moved rows are in the backlog.
 
 | ID | Decision | Status |
 |---|---|---|
@@ -191,7 +221,7 @@ D1 to D12 were confirmed by the owner on 2026-12-02. D13 and D14 were typed by t
 | D7 (K, W) | Kernel: a width cap and write leases set by a plan. The plan card [W] (D24) | Decided 2026-12-02; split 2026-12-04 |
 | D8 | No document tool; Graphify's document mapping | Decided 2026-12-02 |
 | D9 | Keep the five-run rule; cost never moves a rung up. Amended: cost may hold a down move as a tie-break | Decided 2026-12-02; amended 2026-12-04 |
-| D10 | Lead with routing. The meter clause is withdrawn; the A/B harness is the proof | Decided 2026-12-02; amended 2026-12-04 |
+| D10 | Lead with routing in the kernel. The meter clause is withdrawn; the A/B harness is the proof. Routing is the cost half of the value proposition (D37). The public tagline leads with the value proposition, "Ultra-level planning and parallelization, without the Ultra cost", and "The right model for every step" is the subline | Decided 2026-12-02; amended 2026-12-04 |
 | D11 [S] | Community priors export: opt-in, off by default, schema reserved | Relocated |
 | D12 | No public success bar or yield pledge; internal principles only | Decided 2026-12-02 |
 | D13 (K, W) | Enforcement via hooks that automate bookkeeping and hold at few choke points; one dispatcher per event; root-edit block opt-in and the unassessed-run stop gate (only while a run is open, accepting host review and advisor output) are packs [W]; a missing header defaults to the role floor | Decided 2026-12-02; refined 2026-12-03; confirmed with additions 2026-12-04 |
@@ -212,7 +242,8 @@ D1 to D12 were confirmed by the owner on 2026-12-02. D13 and D14 were typed by t
 | D28 | `agent.spawn` mod hook in 0.8 as well as PreToolUse | Decided 2026-12-04 |
 | D29 | agentmemory on everywhere | Decided 2026-12-04 |
 | D30 | Opt-in status-line snippet with host rate-limit fields | Decided 2026-12-04 |
-| D31 | Competitor study: screen multi-job tools only; single-job tools in Limits | Decided 2026-12-03 |
+| D31 | Competitor study: screen multi-job tools only; single-job tools in Limits. Amended by D37: planning and parallelization are compared too, and the study counts all parallel-group and planning-before-work features | Decided 2026-12-03; amended 2026-12-04 |
+| D37 (K, W) | Value proposition: Ultra-level planning and parallelization without the Ultra cost, proven by an A/B against the host's normal and Ultra modes. Planning and parallelization are core value and count in comparisons; their packs [W] are first priority, and the kernel supplies the mechanisms. Settled the same day: the tagline, the internal release gates and the A/B protocol (architecture section 9.3), and the plan card ships in 0.8 | Decided 2026-12-04 (owner) |
 
 ## 12. Risks
 
@@ -227,6 +258,7 @@ D1 to D12 were confirmed by the owner on 2026-12-02. D13 and D14 were typed by t
 9. **Enforcement gaps on Codex and cloud are hidden.** Codex ships as partial/audit with a parity table, each session records its enforcement level, and the audit reports the compliance rate.
 10. **Enforcement raises cost.** Each Stop continuation is an extra model turn, and no run measured its cost. The shared loop guard, ledgered overhead counted against savings and the `audit` opt-out limit it.
 11. **Pack interactions.** Several packs in one dispatcher could exceed shared budgets or conflict. The conformance suite and the ordering rule are the mitigation, and 0.8 allows first-party packs only.
+12. **Ultra-level results are not reached.** Optimax may not match Ultra mode on acceptance or speed, or the saving may vanish once its own planning and review turns are counted. The Ultra A/B is the test. Until it shows the result, the claim stays out of public copy, and the planning packs are revised on what it shows.
 
 Risks about width outcomes and false blocks from root-edit gating moved to the backlog with their packs.
 

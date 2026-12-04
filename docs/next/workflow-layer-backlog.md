@@ -1,17 +1,19 @@
 # Workflow layer backlog
 
-**Status:** Created 2026-12-04 under the kernel re-scope (D21); revised the same day for the policy v7 routing packs (D36). It lists the work patterns that moved out of the kernel and the decisions that moved with them. The kernel is described in [architecture-and-design.md](architecture-and-design.md), and the vision is in [product-vision.md](product-vision.md). This is a plan, not a description of shipped behavior.
+**Status:** Created 2026-12-04 under the kernel re-scope (D21); revised the same day for the policy v7 routing packs (D36) and for the value proposition (D37), including the plan card's move to 0.8. It lists the work patterns that moved out of the kernel and the decisions that moved with them. The kernel is described in [architecture-and-design.md](architecture-and-design.md), and the vision is in [product-vision.md](product-vision.md). This is a plan, not a description of shipped behavior.
 
 **What a pack is.** A workflow pack is policy on top of the kernel: it decides whether or how work proceeds, using the kernel's mechanisms (architecture section 4.8). Packs are declared in a manifest (`packs/<name>/pack.json`), compiled into the per-event dispatcher, and inherit the kernel's latency, output, consent and word-cap rules. First-party packs ship inside the same plugin, and a repository file never enables one. Each pack declares a default mode per rule, and managed policy or the user can override it. Solutions (dashboards, usage views, single sign-on, gateways, team reports, managed-policy templates) are built on top of this layer and are not tracked here, except where a moved decision names one.
 
 ## Packs
 
+**First priority (D37).** The planning and parallel-decomposition packs deliver Optimax's value proposition: Ultra-level planning and parallelization without the Ultra cost. They are the Advisor (planning before work), the plan card (verdict, width, ownership and rung per node, which is the parallel decomposition) and the workflow benchmark (the width arms that prove it, beside the kernel's Ultra arm). They come first in build order, review and testing, ahead of other packs in the same release. The plan card moved from 0.9 to 0.8 on 2026-12-04, so the first release can run the Ultra A/B (architecture section 9.3). Review ladders, test-first and best-of-N stay ordinary packs.
+
 One line each: what it enforces or adds, the kernel interface it uses, and its status.
 
 | Pack | What it enforces or adds | Kernel interface used | Status |
 |---|---|---|---|
-| Advisor [W] (D5, D23, T4) | Mandatory Optimax Advisor consultation before plan exit and before the first high-tier spawn of a phase, with its own ladder. Native advisor output satisfies the gate | `role.register` (advisor, read-only, ladder and floors), rules on `ExitPlanMode` and PreToolUse `Agent`, `run.list(role, phase)`, `phase.current`, `host.settings(advisorModel)`, evidence `host_advisor` | 0.8, on by default on Claude Code when Optimax is on |
-| Plan card [W] (D7, D24, T2 policy) | Verdict, width, ownership and rung per node on top of the host's own plan; learned width per task type | `plan.open` (cap and leases), `ladder.get`, `ipc`, `usage.run`, `width` events | 0.9, on by default |
+| Advisor [W] (D5, D23, T4) | Mandatory Optimax Advisor consultation before plan exit and before the first high-tier spawn of a phase, with its own ladder. Native advisor output satisfies the gate | `role.register` (advisor, read-only, ladder and floors), rules on `ExitPlanMode` and PreToolUse `Agent`, `run.list(role, phase)`, `phase.current`, `host.settings(advisorModel)`, evidence `host_advisor` | First priority (D37). 0.8, on by default on Claude Code when Optimax is on |
+| Plan card [W] (D7, D24, T2 policy) | Verdict, width, ownership and rung per node on top of the host's own plan; learned width per task type | `plan.open` (cap and leases), `ladder.get`, `ipc`, `usage.run`, `width` events | First priority (D37). 0.8, on by default |
 | Completion [W] (D13, T5 policy) | Stop held while an Optimax run is open and unassessed, accepting host review and advisor output; assessment sampling; grader and gate agreement | `run.list(awaiting_assessment)`, a Stop rule, `score.record` with `host_review` | 0.8, on by default |
 | Delegation discipline [W] (D15, T3) | Opt-in root-write gate with a small-edit allowance and a typed override; optional strict orchestrator profile; visible checkpoints; when-not-to-delegate thresholds | A write-tool rule, root versus subagent identity, `phase.current`, `token.register`, pack state, a compiler-emitted agent | 0.8, opt-in after the false-block probe |
 | Review ladder [W] | A fixed sweep through every Executor rung, two clean passes per rung | `ladder.list`, `spawn(rung=fixed:n, role=reviewer)`, receipts, `run.list`, pack state for findings | Shipped as a skill; ported to a pack in 0.8 |
@@ -21,7 +23,7 @@ One line each: what it enforces or adds, the kernel interface it uses, and its s
 | Compliance [W] | `/optimax:ci`: a pre-push hook and CI check that commits map to ledger runs, opt-in | A ledger fold query by commit range | 0.9, opt-in |
 | Best-of-N [W] | N candidates at chosen rungs, a reviewer picks one | `spawn(rung=fixed)`, leases or worktrees, `score.record` | Later |
 | Swarm and team modes [W] | Host agent teams with width and receipts | `agent.spawn` coverage, a `TaskCompleted` rule, `ipc` | Later |
-| Workflow benchmark [W] | Width arms: sequential against planned width, by task type | `usage.run` | 0.9 |
+| Workflow benchmark [W] | Width arms: sequential against planned width, by task type, read beside the kernel's Ultra arm (D37) | `usage.run` | First priority (D37). 0.9 |
 | Rung probe [W] (D36, survey item 12) | Runs a small capped slice of eligible tasks one rung lower and reports paired scores | `step_request(source=probe)`, `status`, `run.get`, pack state | After policy v7, opt-in |
 | Mid-run escalation [W] (D36, item 13) | Re-runs a task one rung higher when an objective gate fails inside the run | `step_request(source=escalation, parent_run_id)`, gate records, a PostToolUse rule, pack state | After policy v7, opt-in |
 | Similar-task step-up [W] (D36, item 15) | Starts a task one rung higher when similar past tasks failed on the current rung | `step_request(source=similar_task)`, `run.list`, pack state | Later, once a cell has hundreds of scored runs |
@@ -41,7 +43,7 @@ Claude Code's native `advisor` tool (experimental: `/advisor`, `advisorModel`, `
 
 ### Plan card
 
-The host decomposes (plan mode, the task list, `/batch`, workflows; Codex `update_plan`) and executes. The plan card is kept alongside plan mode (D24): it adds a verdict, width, ownership and a rung per node, and it reads the host plan and writes none, so it does not contradict plan mode. Optimax does not write a second plan (T2).
+The plan card and the Advisor are the first-priority packs (D37): together they are how Optimax aims to plan and parallelize at Ultra level without the Ultra cost. The host decomposes (plan mode, the task list, `/batch`, workflows; Codex `update_plan`) and executes. The plan card is kept alongside plan mode (D24): it adds a verdict, width, ownership and a rung per node, and it reads the host plan and writes none, so it does not contradict plan mode. Optimax does not write a second plan (T2).
 
 | Output | Rule |
 |---|---|
@@ -51,7 +53,7 @@ The host decomposes (plan mode, the task list, `/batch`, workflows; Codex `updat
 | Isolation | Parallel writes use worktrees; the kernel selects the worktree variant for the second concurrent writer |
 | Rung per node | The role's current rung, from `ladder.get` |
 
-The card is rendered as compact text in the brief and saved in the run directory as `plan.json`, and the width reaches the host as constraints (a brief line, `max_concurrent_threads_per_session` on Codex). The kernel enforces the cap and leases at spawn; the pack sets them through `plan.open`. A `parallel` verdict with write nodes puts the shared interfaces first in the contract. Starting widths use vendor multiples (about 4 times a chat for an agent, 15 times for multi-agent research) as priors; none is a proven saving. Evidence: a 180-configuration study found coordinated gains near 81% on a parallelizable task and losses of 39% to 70% on sequential ones, and CooperBench found two cooperating agents succeeded about 30% less often than one. Learned width ships as recording and starting widths in 0.9, and the per-type rule after the width benchmark supplies thresholds. `parallel-execution.md` still asks for a maximal ready set and continuous dispatch, which contradicts D7, and is rewritten with the pack.
+The card is rendered as compact text in the brief and saved in the run directory as `plan.json`, and the width reaches the host as constraints (a brief line, `max_concurrent_threads_per_session` on Codex). The kernel enforces the cap and leases at spawn; the pack sets them through `plan.open`. A `parallel` verdict with write nodes puts the shared interfaces first in the contract. Starting widths use vendor multiples (about 4 times a chat for an agent, 15 times for multi-agent research) as priors; none is a proven saving. Evidence: a 180-configuration study found coordinated gains near 81% on a parallelizable task and losses of 39% to 70% on sequential ones, and CooperBench found two cooperating agents succeeded about 30% less often than one. Learned width ships as recording and starting widths in 0.8, and the per-type rule after the width benchmark supplies thresholds. `parallel-execution.md` still asks for a maximal ready set and continuous dispatch, which contradicts D7, and is rewritten with the pack.
 
 ### Completion
 
@@ -94,7 +96,7 @@ Three packs use the kernel's `step_request` hook (architecture section 4.2). The
 
 ## Relocated decisions
 
-These rows were moved here from the kernel documents on 2026-12-04, with the layer tag added. D36 was decided the same day as a workflow decision. Each is also listed as a one-line row in the architecture document.
+These rows were moved here from the kernel documents on 2026-12-04, with the layer tag added. D36 was decided the same day as a workflow decision, and D37 has a workflow half recorded here. Each is also listed as a one-line row in the architecture document.
 
 | ID | Chosen option | Status | Rationale |
 |---|---|---|---|
@@ -108,6 +110,7 @@ These rows were moved here from the kernel documents on 2026-12-04, with the lay
 | D23 [W] | The Optimax Advisor is kept: mandatory on Claude Code, with its own ladder, enforced at plan exit. Native advisor output satisfies the gate, so there is no second consultation when the native advisor already advised | Decided 2026-12-03 (keep) and 2026-12-04 (native output satisfies the gate) | Keeps the independent consultation while avoiding double billing |
 | D24 [W] | The plan card is kept alongside plan mode, adding verdict, width, ownership and rung per node without contradicting plan mode. The owner overrode a recommendation to drop it | Decided 2026-12-03 | Verdict and ownership are what the host's plan lacks |
 | D36 [W] | Rung probes (survey item 12), mid-run escalation (13) and similar-task step-up (15) are workflow packs on the kernel's `step_request` hook. Observe-only mode (11) and assessor calibration (14) were considered and rejected | Decided 2026-12-04 (owner) | The kernel offers the hook and never acts on the results, so when to probe or escalate is policy |
+| D37 workflow half [W] | The planning and parallel-decomposition packs (the Advisor and the plan card, with the workflow benchmark) deliver the value proposition, Ultra-level planning and parallelization without the Ultra cost, and are the first-priority packs. The Advisor and the plan card ship in 0.8; the workflow benchmark stays in 0.9. Planning and parallelization are core value and count in comparisons. The kernel half (mechanisms and the Ultra arm) is in the architecture document | Decided 2026-12-04 (owner) | Placement in the workflow layer is kept; priority follows the value proposition |
 
 ## Relocated risks, tests and questions
 
