@@ -35,12 +35,21 @@ class TomlEditError(Exception):
     """The file cannot be read or edited safely; nothing was changed."""
 
 
+class TomlUnavailable(TomlEditError):
+    """This interpreter has no TOML reader (Python < 3.11), so the file could not be read at all (not: it is invalid)."""
+
+
+def available() -> bool:
+    """True when ``tomllib`` can be used (evaluated on every call so tests can patch ``tomllib``)."""
+    return tomllib is not None
+
+
 # ---------------------------------------------------------------- parsing helpers
 
 def _require_tomllib() -> None:
     if tomllib is None:
-        raise TomlEditError("editing Codex config.toml needs Python 3.11+ (tomllib is unavailable on this "
-                            "interpreter); refusing to guess")
+        raise TomlUnavailable("reading or editing a config.toml needs Python 3.11+ (tomllib is unavailable on this "
+                              "interpreter); refusing to guess")
 
 
 def loads(text: str) -> Dict[str, Any]:
@@ -488,7 +497,11 @@ def set_server(text: str, name: str, config: Mapping[str, Any], remove_keys: Ite
             expected["env"] = merged_env
     if out == text:
         return text
-    _verify(before, out, name, json.loads(json.dumps(expected)))
+    try:
+        expected = json.loads(json.dumps(expected))
+    except TypeError:  # a TOML date/time value in the edited server has no JSON form to compare against
+        raise TomlEditError("refusing to edit [{}.{}]: it holds a TOML date or time value".format(ROOT, name))
+    _verify(before, out, name, expected)
     return out
 
 
@@ -505,6 +518,13 @@ def remove_server(text: str, name: str) -> str:
     for h in doomed:
         later = [x.start for x in entries if x.kind in ("header", "aheader") and x.start > h.start]
         end = min(later) if later else len(text)
+        if later:  # comment lines directly above the next table describe that table: keep them
+            floor = max([x.end for x in entries if h.start <= x.start < end], default=h.end)
+            while end > floor:
+                prev = text.rfind("\n", 0, end - 1) + 1
+                if prev < floor or not text[prev:end].lstrip().startswith("#"):
+                    break
+                end = prev
         spans.append([h.start, end])
     spans.sort()
     merged = []  # type: List[List[int]]

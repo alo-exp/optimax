@@ -39,7 +39,7 @@ The tradeoff is real and belongs in the user's yes: with the language allowed, c
 
 ## Host facts
 
-- On Codex, hooks live in `~/.codex/hooks.json`; after `stack.py` changes that file, open `/hooks` and trust the updated hooks. Never run `rtk init --codex`, and never edit `AGENTS.md` except to remove lean-ctx's marked rules block under `repair_tool_config`.
+- On Codex, hooks live in `~/.codex/hooks.json`; after `stack.py` changes that file, start a new Codex session and trust all three Optimax hooks and the updated hooks at the startup "Hooks need review" prompt (`/hooks` lists them). Never run `rtk init --codex`, and never edit `AGENTS.md` except to remove lean-ctx's marked rules block under `repair_tool_config`.
 - `lean-ctx update` may rewrite instruction files and hooks. After `stack.py update`, the instruction files are byte-identical to before and the hooks are re-converged.
 - One canonical MCP key per tool (`graphify`, `agentmemory`, `leanctx`); aliases are folded, never left as a second registration.
 - LeanCTX telemetry is on by default (pseudonymous, no code or prompts). `verify` warns while it is on; `--opt-in telemetry_off` runs `lean-ctx telemetry off`.
