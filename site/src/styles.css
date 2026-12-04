@@ -136,6 +136,9 @@ h3{font-size:var(--t-h3); font-weight:500; line-height:1.25; letter-spacing:-.01
 .brand .mark{width:22px; height:22px; flex:none}
 .brand .house{color:var(--muted)}
 .brand .slash{color:var(--line); font-weight:400}
+/* Release stage, beside the wordmark. A flat tint, so it does not read as a second .ver pill; it has no hover of its own. */
+.badge-alpha{font-family:inherit; font-size:11px; font-weight:600; line-height:1; letter-spacing:.06em; text-transform:uppercase; color:var(--accent); background:var(--accent-soft);
+  border-radius:4px; padding:3px 6px 3px 7px; margin-left:-4px; white-space:nowrap; flex:none; align-self:center}
 .ver{font-family:var(--mono); font-size:13px; color:var(--muted); border:1px solid var(--line); border-radius:99px; padding:2px 9px; text-decoration:none; flex:none;
   transition:border-color .2s, color .2s}
 .ver:hover{color:var(--ink); border-color:var(--ink)}
