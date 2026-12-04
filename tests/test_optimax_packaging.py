@@ -357,7 +357,7 @@ class OptimaxPackagingTests(unittest.TestCase):
                 config = json.loads(plugin.read('hooks/hooks.json'))
                 self.assertEqual(set(config), {'description', 'hooks'})
                 self.assertIn('dispatch guard', config['description'])
-                self.assertEqual(set(config['hooks']), {'SessionStart', 'PreToolUse', 'Stop'})
+                self.assertEqual(set(config['hooks']), {'SessionStart', 'PreToolUse', 'UserPromptSubmit', 'Stop'})
                 groups = config['hooks']['SessionStart']
                 self.assertEqual(len(groups), 1)
                 self.assertEqual(groups[0]['matcher'], 'startup|resume|clear|compact')
@@ -367,10 +367,14 @@ class OptimaxPackagingTests(unittest.TestCase):
                                         'statusMessage': 'Optimax: loading activation context'})
                 guards = config['hooks']['PreToolUse']
                 self.assertEqual(len(guards), 1)
-                self.assertEqual(guards[0]['matcher'],
-                                 '^(Agent|Task|SendMessage)$|spawn_agent$|followup_task$|send_message$')
+                self.assertEqual(guards[0]['matcher'], '^(Agent|Task|SendMessage)$|spawn_agent$|followup_task$|send_message$|^mcp__.*(agentmemory|lean[-_]?ctx)')
                 self.assertEqual(guards[0]['hooks'], [{'type': 'command', 'command': guard_command, 'timeout': 5,
                                                        'statusMessage': 'Optimax: checking helper dispatch'}])
+                prompts = config['hooks']['UserPromptSubmit']
+                self.assertEqual(len(prompts), 1)
+                self.assertNotIn('matcher', prompts[0])  # a prompt has no tool to match
+                self.assertEqual(prompts[0]['hooks'], [{'type': 'command', 'command': guard_command, 'timeout': 5,
+                                                        'statusMessage': 'Optimax: checking review prompt'}])
                 # The same script, dispatched on hook_event_name, blocks a Stop once while runs are unassessed.
                 stops = config['hooks']['Stop']
                 self.assertEqual(len(stops), 1)

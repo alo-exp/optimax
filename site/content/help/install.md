@@ -56,10 +56,11 @@ Optimax ships three read-only hooks: `SessionStart`, `PreToolUse` (the dispatch 
 2. Review the hooks and trust each Optimax hook. In `/hooks` they can show as `Unnamed hook`. Tell them apart by their source, `Plugin - optimax@alo-labs-codex`, and by their event and matcher.
 3. Start a new session after you trust them. In-session `/hooks` can show a hook as Trusted while the running session still refuses it.
 
-You do this after installing, and again after every Optimax upgrade. Codex keys the trust to the plugin version as well as the hook's content, so an upgrade resets it even when `hooks/hooks.json` is byte-identical. Editing any file in the plugin does the same. Codex does not run a modified hook and prints no warning, so Optimax does not auto-activate, and helper dispatches are not checked, until you trust the hooks again and start a new session. The three verified trust keys are:
+You do this after installing, and again after every Optimax upgrade. Codex keys the trust to the plugin version as well as the hook's content, so an upgrade resets it even when `hooks/hooks.json` is byte-identical. Editing any file in the plugin does the same. Codex does not run a modified hook and prints no warning, so Optimax does not auto-activate, and helper dispatches are not checked, until you trust the hooks again and start a new session. The verified trust keys are:
 
 - `optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0` for the `SessionStart` hook.
 - `optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0` for the dispatch guard.
+- `optimax@alo-labs-codex:hooks/hooks.json:user_prompt_submit:0:0` for the `UserPromptSubmit` hook, which 0.7.6 added to check review prompts (this key follows the same pattern and is not confirmed live).
 - `optimax@alo-labs-codex:hooks/hooks.json:stop:0:0` for the `Stop` hook, which 0.7.6 added.
 
 If the plugin came from another marketplace, replace `alo-labs-codex` with `<marketplace>` in each key. Claude Code needs no re-trust.

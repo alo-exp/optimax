@@ -5,7 +5,9 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -3457,6 +3459,567 @@ class BatchThreeGuardTests(GuardCase):
                 self.prepare_codex(Engine(self.root, "alice"))
                 self.assertIn("Optimax Stop hook", json.loads(self.run_guard(stop, env=env).stdout)["reason"])
                 self.assertAllowed(spawn)  # no inherited dir and no usable cwd: no base at all
+
+
+STACK_TOOLS = {"graphify": "graphify-mcp", "agentmemory": "agentmemory", "leanctx": "lean-ctx"}
+REVIEW = "optimax-run: unscored (review)"
+
+
+class StackCase(GuardCase):
+    """S7 helpers: a context-stack manifest in a temp OPTIMAX_STACK_HOME and a Graphify graph file in a temp copy."""
+
+    def setUp(self):
+        super().setUp()
+        self.base = Path(self.temp.name).resolve()
+        self.stack_home = self.base / "stack-home"
+        self.copy = self.base / "frozen-copy"
+        self.graph_path = self.copy / "graphify-out" / "graph.json"
+
+    def manifest(self, tools=("graphify", "agentmemory", "leanctx"), text=None):
+        """Write a manifest the way activation.py reads one; `text` writes raw bytes instead."""
+        self.stack_home.mkdir(exist_ok=True)
+        entries = {name: dict(command=STACK_TOOLS[name], transport="stdio", args=[], env={}, capabilities=[],
+                              identity=dict(name=name, package=name)) for name in tools}
+        data = dict(schema="optimax-context-stack/v1", scope="user-global", tools=entries,
+                    hosts={host: {} for host in ("claude", "codex", "opencode", "pi")},
+                    coordination=dict(one_global_instance_per_tool=True))
+        (self.stack_home / "manifest.json").write_text(text if text is not None else json.dumps(data), encoding="utf-8")
+        self.env["OPTIMAX_STACK_HOME"] = str(self.stack_home)
+
+    def graph(self):
+        self.graph_path.parent.mkdir(parents=True, exist_ok=True)
+        self.graph_path.write_text("{}", encoding="utf-8")
+        return str(self.graph_path)
+
+    def line(self, graphify=None, leanctx="exact", agentmemory="off"):
+        parts = []
+        for key, value in (("graphify", graphify), ("leanctx", leanctx), ("agentmemory", agentmemory)):
+            if value is not None:
+                parts.append("%s=%s" % (key, value))
+        return "optimax-stack: " + "; ".join(parts)
+
+    def review(self, *lines, **kwargs):
+        return self.claude_payload("Review the module.\n" + REVIEW + "\n" + "\n".join(lines), **kwargs)
+
+
+class ReviewStackDispatchTests(StackCase):
+    """S7 (a): a report-only Claude review brief carries one valid optimax-stack line when a manifest lists the tools."""
+
+    def setUp(self):
+        super().setUp()
+        self.enable()
+
+    def test_missing_line_is_denied_and_the_text_prints_the_line_and_the_graph_command(self):
+        self.manifest()
+        reason = self.denial(self.review())
+        self.assertIn("optimax-stack: graphify=<absolute path to graph.json>; leanctx=exact; agentmemory=off", reason)
+        self.assertIn("graphify update <copy> --no-cluster", reason)
+        self.assertIn("frozen copy", reason)
+        self.assertNotIn("prepare", reason)
+
+    def test_valid_line_is_allowed_when_the_manifest_lists_all_three(self):
+        self.manifest()
+        self.assertAllowed(self.review(self.line(self.graph())))
+
+    def test_the_line_is_accepted_in_any_order_with_wrapping_backticks_and_spaces(self):
+        self.manifest()
+        graph = self.graph()
+        for line in ("optimax-stack: agentmemory=off; leanctx=exact; graphify=%s" % graph,
+                     "`%s`" % self.line(graph), "  " + self.line(graph) + "   ",
+                     "optimax-stack:graphify=%s;leanctx=exact;agentmemory=off" % graph):
+            with self.subTest(line=line):
+                self.assertAllowed(self.review(line))
+
+    def test_a_manifest_that_lists_only_graphify_needs_the_graph_and_not_leanctx(self):
+        self.manifest(("graphify",))
+        graph = self.graph()
+        self.assertAllowed(self.review("optimax-stack: graphify=%s; agentmemory=off" % graph))
+        reason = self.denial(self.review("optimax-stack: leanctx=exact; agentmemory=off"))
+        self.assertIn("graphify=<absolute path to graph.json>", reason)
+        self.assertNotIn("leanctx=exact;", reason.split("optimax-stack:")[-1].split("\n")[0])
+
+    def test_a_manifest_that_lists_only_leanctx_needs_exact_and_not_a_graph(self):
+        self.manifest(("leanctx",))
+        self.assertAllowed(self.review("optimax-stack: leanctx=exact; agentmemory=off"))
+        self.denial(self.review("optimax-stack: leanctx=unavailable; agentmemory=off"))
+        self.denial(self.review("optimax-stack: agentmemory=off"))
+        self.denial(self.review())
+
+    def test_a_missing_manifest_allows_no_line_and_the_unavailable_forms(self):
+        self.assertFalse((self.stack_home / "manifest.json").exists())
+        self.assertAllowed(self.review())
+        self.assertAllowed(self.review("optimax-stack: graphify=unavailable; leanctx=unavailable; agentmemory=off"))
+        self.assertAllowed(self.review("optimax-stack: agentmemory=off"))
+        self.env["OPTIMAX_STACK_HOME"] = str(self.stack_home)  # a state directory with no manifest in it
+        self.assertAllowed(self.review())
+
+    def test_an_unusable_manifest_counts_as_missing(self):
+        for text in ("{not json", "[]", json.dumps({"schema": "other"}), "", json.dumps({"schema": "optimax-context-stack/v1",
+                                                                                          "scope": "user-global",
+                                                                                          "tools": {"graphify": {}}})):
+            with self.subTest(text=text[:30]):
+                self.manifest(text=text)
+                self.assertAllowed(self.review())
+
+    def test_agentmemory_must_be_off_whenever_the_line_is_present(self):
+        for manifest in (None, ("graphify", "agentmemory", "leanctx")):
+            if manifest:
+                self.manifest(manifest)
+            graph = self.graph()
+            for value in ("on", "ON", "", "yes", "off extra"):
+                with self.subTest(manifest=bool(manifest), value=value):
+                    reason = self.denial(self.review(self.line(graph, agentmemory=value)))
+                    self.assertIn("agentmemory=off", reason)
+            with self.subTest(manifest=bool(manifest), value="absent"):
+                self.denial(self.review(self.line(graph, agentmemory=None)))
+
+    def test_the_graph_path_must_be_an_existing_regular_file_named_graph_json(self):
+        self.manifest()
+        good = self.graph()
+        link = self.copy / "graphify-out" / "link" / "graph.json"
+        link.parent.mkdir()
+        os.symlink(good, link)
+        other = self.copy / "graphify-out" / "other.json"
+        other.write_text("{}", encoding="utf-8")
+        folder = self.copy / "folder" / "graph.json"
+        folder.mkdir(parents=True)
+        for graph in (str(self.copy / "nowhere" / "graph.json"), str(link), str(other), str(folder),
+                      "graphify-out/graph.json", "unavailable", "", good + ";x"):
+            with self.subTest(graph=graph):
+                self.denial(self.review(self.line(graph)))
+
+    def test_a_given_graph_path_is_checked_even_when_the_manifest_is_missing(self):
+        self.denial(self.review(self.line(str(self.copy / "nowhere" / "graph.json"))))
+        self.assertAllowed(self.review(self.line(self.graph())))
+
+    def test_the_reason_names_the_bad_graph_path_and_why(self):
+        self.manifest()
+        reason = self.denial(self.review(self.line(str(self.copy / "nowhere" / "graph.json"))))
+        self.assertIn(str(self.copy / "nowhere" / "graph.json"), reason)
+        self.assertIn("graph.json", reason)
+
+    def test_leanctx_must_say_exact_when_listed(self):
+        self.manifest()
+        graph = self.graph()
+        for value in ("map", "unavailable", "", "EXACT"):
+            with self.subTest(value=value):
+                self.denial(self.review(self.line(graph, leanctx=value)))
+        self.denial(self.review(self.line(graph, leanctx=None)))
+
+    def test_unknown_keys_and_repeated_keys_are_a_bad_line(self):
+        self.manifest()
+        graph = self.graph()
+        self.denial(self.review(self.line(graph) + "; rtk=on"))
+        self.denial(self.review(self.line(graph) + "; leanctx=exact"))
+        self.denial(self.review("optimax-stack: graphify; leanctx=exact; agentmemory=off"))
+
+    def test_two_different_stack_lines_deny_and_a_repeated_identical_one_counts_once(self):
+        self.manifest()
+        graph = self.graph()
+        self.denial(self.review(self.line(graph), self.line(graph, agentmemory="on")))
+        self.assertAllowed(self.review(self.line(graph), self.line(graph)))
+
+    def test_a_line_inside_a_code_fence_or_the_description_does_not_count(self):
+        self.manifest()
+        graph = self.graph()
+        self.denial(self.review("```", self.line(graph), "```"))
+        data = self.review()
+        data["tool_input"]["description"] = self.line(graph)
+        self.denial(data)
+
+    def test_a_line_must_stand_alone(self):
+        self.manifest()
+        graph = self.graph()
+        for text in ("- " + self.line(graph), "> " + self.line(graph), "note: " + self.line(graph),
+                     "    " + self.line(graph)):
+            with self.subTest(text=text):
+                self.denial(self.review(text))
+
+    def test_the_spelling_variants_of_the_review_marker_are_checked_too(self):
+        self.manifest()
+        for marker in ("optimax-run: unscored(review)", "optimax-run: unscored  (review)", "`optimax-run: unscored (review)`"):
+            with self.subTest(marker=marker):
+                self.denial(self.claude_payload("Review it.\n" + marker))
+                self.assertAllowed(self.claude_payload("Review it.\n" + marker + "\n" + self.line(self.graph())))
+
+    def test_executor_dispatch_and_other_escapes_are_unaffected(self):
+        self.manifest()
+        run = self.prepare(self.enable())
+        self.assertAllowed(self.claude_payload("optimax-run: " + run["run_id"]))
+        for category in ("research", "native"):
+            self.assertAllowed(self.claude_payload("x\noptimax-run: unscored (%s)" % category, "Explore"))
+
+    def test_codex_review_dispatch_is_unchanged_because_the_brief_is_encrypted(self):
+        self.manifest()
+        self.enable_codex()
+        for name in ("ox_unscored_review", "ox_unscored_review_pass2", "/root/ox_unscored_review_x"):
+            with self.subTest(name=name):
+                self.assertAllowed(self.codex_payload(task_name=name))
+
+    def test_the_check_applies_whatever_the_session_state(self):
+        # Orchestrator decision: the review marker is the scope, not the ledger. Only OPTIMAX_GUARD=0 turns it off.
+        self.manifest()
+        self.engine().set_enabled(SESSION, False)
+        self.denial(self.review())  # explicitly off
+        self.denial(self.review(session="sess-never-seen"))  # never activated, no standing default
+        shutil.rmtree(self.root / "model-perf")
+        self.denial(self.review())  # no ledger at all
+        self.assertAllowed(self.review(self.line(self.graph())))
+        self.assertAllowed(self.review(), env=dict(self.env, OPTIMAX_GUARD="0"))
+
+    def test_an_off_session_still_follows_the_manifest_rules(self):
+        self.engine().set_enabled(SESSION, False)
+        self.assertAllowed(self.review())  # no manifest: the line may be left out
+        self.assertAllowed(self.review("optimax-stack: graphify=unavailable; leanctx=unavailable; agentmemory=off"))
+        self.denial(self.review(self.line(None, None, agentmemory="on")))
+
+    def test_a_nested_review_dispatch_is_checked_too(self):
+        self.manifest()
+        data = self.review(agent_id="agent-9")
+        reason = self.denial(data)
+        self.assertIn("optimax-stack:", reason)
+        self.assertNotIn(" off\n", reason + "\n")  # a helper is never offered `off`
+
+    def test_the_guard_writes_nothing_and_never_touches_the_frozen_copy(self):
+        self.manifest()
+        graph = self.graph()
+        before = self.tree()
+        self.denial(self.review())
+        self.assertAllowed(self.review(self.line(graph)))
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(self.graph_path.read_text(encoding="utf-8"), "{}")
+
+    def test_the_deny_text_stays_short(self):
+        self.manifest()
+        reason = self.denial(self.review(self.line(str(self.copy / "nowhere" / "graph.json"), agentmemory="on")))
+        self.assertLessEqual(len(reason.splitlines()), 10, reason)
+
+
+class ReviewPromptTests(StackCase):
+    """S7 (a), session path: a UserPromptSubmit that carries the review marker needs the same stack line."""
+
+    PROMPT_FIRST = "Optimax review guard: expected policy stop, not a crash. Do this, then resend the prompt:"
+
+    def setUp(self):
+        super().setUp()
+        self.enable()
+
+    def prompt_payload(self, prompt, host="claude", session=SESSION, **extra):
+        data = {"session_id": session, "cwd": str(self.root), "hook_event_name": "UserPromptSubmit",
+                "permission_mode": "default", "prompt": prompt}
+        if host == "claude":
+            data.update(transcript_path="/home/x/.claude/projects/p/s.jsonl", prompt_id="p-1")
+        else:
+            data.update(transcript_path="/home/x/.codex/sessions/r.jsonl", turn_id="t-1", model="m")
+        data.update(extra)
+        return data
+
+    def blocked(self, payload, **kwargs):
+        result = self.run_guard(payload, **kwargs)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertTrue(result.stdout.strip(), "expected a block, but the guard allowed the prompt")
+        output = json.loads(result.stdout)
+        self.assertEqual(set(output), {"decision", "reason"})
+        self.assertEqual(output["decision"], "block")
+        self.assertEqual(output["reason"].splitlines()[0], self.PROMPT_FIRST)
+        self.assertLessEqual(len(output["reason"].splitlines()), 10, output["reason"])
+        return output["reason"]
+
+    def test_a_review_prompt_without_the_stack_line_is_blocked_with_the_fix_text(self):
+        self.manifest()
+        reason = self.blocked(self.prompt_payload("You are a reviewer.\n" + REVIEW + "\nReview src/."))
+        self.assertIn("optimax-stack: graphify=<absolute path to graph.json>; leanctx=exact; agentmemory=off", reason)
+        self.assertIn("graphify update <copy> --no-cluster", reason)
+
+    def test_a_review_prompt_with_a_valid_line_goes_through(self):
+        self.manifest()
+        self.assertAllowed(self.prompt_payload("x\n%s\n%s\n" % (REVIEW, self.line(self.graph()))))
+
+    def test_the_codex_task_name_line_marks_a_review_prompt(self):
+        self.manifest()
+        for text in ("ox_unscored_review", "ox_unscored_review_pass2", "task name: ox_unscored_review_pass2",
+                     "Task_name = `ox_unscored_review`", "/root/ox_unscored_review_x", "`ox_unscored_review`"):
+            with self.subTest(text=text):
+                self.blocked(self.prompt_payload("Hello.\n" + text + "\nGo.", host="codex"))
+        self.assertAllowed(self.prompt_payload("Hello.\nox_unscored_review\n" + self.line(self.graph()), host="codex"))
+
+    def test_a_prompt_that_only_mentions_the_name_or_marker_is_not_a_review_prompt(self):
+        self.manifest()
+        for text in ("Name the task ox_unscored_review and go.", "the line optimax-run: unscored (review) is the marker",
+                     "- optimax-run: unscored (review)", "ox_unscored_reviewer", "ox_unscored_research",
+                     "```\n%s\n```" % REVIEW, "    " + REVIEW, "ox_unscored_review_" + "a" * 49):
+            with self.subTest(text=text):
+                self.assertAllowed(self.prompt_payload(text))
+
+    def test_prompts_with_other_markers_or_none_are_unaffected(self):
+        self.manifest()
+        run = self.prepare(self.engine())
+        for text in ("fix the bug", "optimax-run: " + run["run_id"], "optimax-run: unscored (research)", ""):
+            with self.subTest(text=text):
+                self.assertAllowed(self.prompt_payload(text))
+
+    def test_no_manifest_means_no_line_is_needed_but_agentmemory_must_be_off(self):
+        self.assertAllowed(self.prompt_payload(REVIEW))
+        self.assertAllowed(self.prompt_payload(REVIEW + "\n" + self.line(None, None)))
+        self.blocked(self.prompt_payload(REVIEW + "\n" + self.line(None, None, agentmemory="on")))
+
+    def test_the_check_applies_whatever_the_session_state(self):
+        self.manifest()
+        text = "x\n" + REVIEW
+        self.engine().set_enabled(SESSION, False)
+        self.blocked(self.prompt_payload(text))  # explicitly off
+        self.blocked(self.prompt_payload(text, session="sess-never-seen"))  # never activated, no standing default
+        shutil.rmtree(self.root / "model-perf")
+        self.blocked(self.prompt_payload(text, session="sess-never-seen"))  # no ledger at all
+        self.assertAllowed(self.prompt_payload(text, session="sess-never-seen"), env=dict(self.env, OPTIMAX_GUARD="0"))
+        self.assertAllowed(self.prompt_payload(text + "\n" + self.line(self.graph())))
+
+    def test_unreadable_or_odd_payloads_allow(self):
+        self.manifest()
+        text = "x\n" + REVIEW
+        for data in (self.prompt_payload(5), self.prompt_payload(None),
+                     self.prompt_payload(["x"]), self.prompt_payload(text, hook_event_name="Other")):
+            with self.subTest(data=str(data)[:60]):
+                self.assertAllowed(data)
+        # The review marker is the scope, so a missing session id or project directory does not excuse the prompt.
+        for data in (self.prompt_payload(text, session=None), self.prompt_payload(text, session=".."),
+                     self.prompt_payload(text, cwd=str(self.root / "no-such"))):
+            with self.subTest(data=str(data)[:60]):
+                self.blocked(data)
+        self.assertAllowed(None, raw="[1, 2]")
+        self.assertAllowed(None, raw="{not json")
+
+    def test_the_hook_writes_nothing(self):
+        self.manifest()
+        before = self.tree()
+        self.blocked(self.prompt_payload("x\n" + REVIEW))
+        self.assertEqual(self.tree(), before)
+
+
+class ReviewToolTests(StackCase):
+    """S7 (b): inside a review session or review subagent (the marker is in its first prompt), agentmemory tool calls and
+    LeanCTX compressed views are denied. The transcript named in the payload is read, bounded; any doubt allows."""
+
+    AGENTMEMORY = ("mcp__agentmemory__memory_save", "mcp__agentmemory__memory_recall", "mcp__agentmemory__anything",
+                   "mcp__plugin_agentmemory_agentmemory__memory_save")
+
+    def setUp(self):
+        super().setUp()
+        self.enable()
+        self.claude_dir = self.base / ".claude" / "projects" / "p"
+        self.codex_dir = self.base / ".codex" / "sessions"
+        self.claude_dir.mkdir(parents=True)
+        self.codex_dir.mkdir(parents=True)
+
+    # -------------------------------------------------------------------- transcripts
+    def user_line(self, text, shape="claude", meta=False):
+        if shape == "claude":
+            content = text if isinstance(text, str) else [{"type": "text", "text": item} for item in text]
+            data = {"type": "user", "message": {"role": "user", "content": content}}
+            if meta:
+                data["isMeta"] = True
+            return json.dumps(data)
+        return json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user",
+                           "content": [{"type": "input_text", "text": text}]}})
+
+    def write(self, path, lines):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return path
+
+    def claude_main(self, first, *later, before=()):
+        path = self.claude_dir / (SESSION + ".jsonl")
+        return self.write(path, list(before) + [self.user_line(first)] + [self.user_line(text) for text in later])
+
+    def claude_child(self, agent, first):
+        return self.write(self.claude_dir / SESSION / "subagents" / ("agent-%s.jsonl" % agent), [self.user_line(first)])
+
+    def codex_rollout(self, *texts, name="rollout.jsonl"):
+        lines = [json.dumps({"type": "session_meta", "payload": {"id": SESSION}})]
+        lines += [self.user_line(text, "codex") for text in texts]
+        return self.write(self.codex_dir / name, lines)
+
+    def tool_payload(self, tool, path, host="claude", agent_id=None, tool_input=None, **extra):
+        data = {"session_id": SESSION, "cwd": str(self.root), "hook_event_name": "PreToolUse", "tool_name": tool,
+                "tool_input": {"query": "x"} if tool_input is None else tool_input, "transcript_path": str(path)}
+        data.update(prompt_id="p-1") if host == "claude" else data.update(turn_id="t-1", model="m")
+        if agent_id:
+            data.update(agent_id=agent_id, agent_type="reviewer")
+        data.update(extra)
+        return data
+
+    # -------------------------------------------------------------------- agentmemory
+    def test_agentmemory_is_denied_in_a_review_session(self):
+        path = self.claude_main("You review.\n" + REVIEW + "\n" + self.line(None, None))
+        for tool in self.AGENTMEMORY:
+            with self.subTest(tool=tool):
+                reason = self.denial(self.tool_payload(tool, path))
+                self.assertIn("agentmemory", reason)
+                self.assertIn("review", reason)
+                self.assertLessEqual(len(reason.splitlines()), 6, reason)
+
+    def test_agentmemory_is_allowed_outside_a_review(self):
+        for first in ("fix the bug", "optimax-run: unscored (research)", "```\n%s\n```" % REVIEW, "mention %s inline" % REVIEW):
+            with self.subTest(first=first):
+                self.assertAllowed(self.tool_payload("mcp__agentmemory__memory_save", self.claude_main(first)))
+
+    def test_only_the_first_prompt_counts(self):
+        path = self.claude_main("fix the bug", REVIEW)
+        self.assertAllowed(self.tool_payload("mcp__agentmemory__memory_save", path))
+        queue = json.dumps({"type": "queue-operation", "operation": "enqueue", "content": "x"})
+        meta = self.user_line("context text\n" + REVIEW, meta=True)
+        path = self.claude_main(REVIEW, before=(queue, meta))
+        self.denial(self.tool_payload("mcp__agentmemory__memory_save", path))
+        self.assertAllowed(self.tool_payload("mcp__agentmemory__memory_save", self.claude_main("fix", before=(meta,))))
+
+    def test_the_first_prompt_may_be_a_list_of_text_blocks(self):
+        path = self.claude_main(["Review.", REVIEW])
+        self.denial(self.tool_payload("mcp__agentmemory__memory_save", path))
+
+    def test_a_subagent_is_judged_by_its_own_first_prompt(self):
+        parent = self.claude_main("root work")
+        self.claude_child("a1", "Review it.\n" + REVIEW)
+        self.claude_child("a2", "Build it.\noptimax-run: abc")
+        data = self.tool_payload("mcp__agentmemory__memory_save", parent, agent_id="a1")
+        self.denial(data)
+        self.assertAllowed(self.tool_payload("mcp__agentmemory__memory_save", parent, agent_id="a2"))
+        self.assertAllowed(self.tool_payload("mcp__agentmemory__memory_save", parent, agent_id="a3"))  # no child file
+        self.assertAllowed(self.tool_payload("mcp__agentmemory__memory_save", parent, agent_id="../x"))
+        review_root = self.claude_main(REVIEW)
+        self.claude_child("a4", "plain work")
+        self.assertAllowed(self.tool_payload("mcp__agentmemory__memory_save", review_root, agent_id="a4"))
+
+    def test_an_unreadable_transcript_allows(self):
+        good = self.claude_main(REVIEW)
+        link = self.claude_dir / "link.jsonl"
+        os.symlink(good, link)
+        folder = self.claude_dir / "folder.jsonl"
+        folder.mkdir()
+        empty = self.write(self.claude_dir / "empty.jsonl", [])
+        garbage = self.claude_dir / "garbage.jsonl"
+        garbage.write_bytes(b"\xff\xfe not json \x00\n{\n")
+        huge = self.claude_dir / "huge.jsonl"
+        huge.write_text(self.user_line(REVIEW + "\n" + "x" * (300 * 1024)) + "\n", encoding="utf-8")
+        for path in (link, folder, empty, garbage, huge, self.claude_dir / "missing.jsonl", "relative.jsonl", "a\x00b", 5, None):
+            with self.subTest(path=str(path)[:40]):
+                data = self.tool_payload("mcp__agentmemory__memory_save", path)
+                if path is None or isinstance(path, int):
+                    data["transcript_path"] = path
+                self.assertAllowed(data)
+        data = self.tool_payload("mcp__agentmemory__memory_save", good)
+        del data["transcript_path"]
+        self.assertAllowed(data)
+
+    def test_the_transcript_read_is_bounded(self):
+        path = self.claude_dir / "big.jsonl"
+        with path.open("w", encoding="utf-8") as stream:
+            stream.write(self.user_line("fix the bug") + "\n")
+            for _ in range(200):
+                stream.write(self.user_line("x" * 100000) + "\n")
+            stream.write(self.user_line(REVIEW) + "\n")
+        started = time.monotonic()
+        self.assertAllowed(self.tool_payload("mcp__agentmemory__memory_save", path))
+        self.assertLess(time.monotonic() - started, 3)
+
+    # -------------------------------------------------------------------- LeanCTX
+    def test_leanctx_compressed_views_are_denied_in_a_review(self):
+        path = self.claude_main(REVIEW)
+        for tool in ("mcp__leanctx__ctx_read", "mcp__lean-ctx__ctx_read", "mcp__plugin_lean-ctx_lean-ctx__ctx_read",
+                     "mcp__leanctx__ctx_smart_read"):
+            for mode in ("map", "signatures", "MAP", " signatures "):
+                with self.subTest(tool=tool, mode=mode):
+                    reason = self.denial(self.tool_payload(tool, path, tool_input={"path": "a.py", "mode": mode}))
+                    self.assertIn("full", reason)
+                    self.assertIn("exact", reason)
+
+    def test_leanctx_exact_reads_and_other_modes_or_tools_are_allowed(self):
+        path = self.claude_main(REVIEW)
+        for tool_input in ({"path": "a.py", "mode": "full"}, {"path": "a.py", "mode": "lines:1-40"}, {"path": "a.py"},
+                           {"path": "a.py", "mode": 5}, {"path": "a.py", "mode": None}, "text", None):
+            with self.subTest(tool_input=tool_input):
+                self.assertAllowed(self.tool_payload("mcp__leanctx__ctx_read", path, tool_input=tool_input))
+        for tool in ("mcp__graphify__query", "mcp__github__get_file", "Bash", "Read", "mcp__other__ctx_read"):
+            with self.subTest(tool=tool):
+                self.assertAllowed(self.tool_payload(tool, path, tool_input={"mode": "map"}))
+
+    def test_leanctx_compressed_views_are_allowed_outside_a_review(self):
+        path = self.claude_main("fix the bug")
+        self.assertAllowed(self.tool_payload("mcp__leanctx__ctx_read", path, tool_input={"mode": "map"}))
+
+    # -------------------------------------------------------------------- scope and hosts
+    def test_the_rule_applies_whatever_the_session_state(self):
+        path = self.claude_main(REVIEW)
+        data = self.tool_payload("mcp__agentmemory__memory_save", path)
+        self.denial(data)
+        self.assertAllowed(data, env=dict(self.env, OPTIMAX_GUARD="0"))
+        self.denial(dict(data, session_id="sess-never-seen"))
+        self.engine().set_enabled(SESSION, False)
+        self.denial(data)
+        shutil.rmtree(self.root / "model-perf")
+        self.denial(data)
+
+    def test_codex_tool_calls_follow_the_same_rule_with_the_rollout_shape(self):
+        path = self.codex_rollout("<environment_context>cwd /x</environment_context>", "Review.\n" + REVIEW)
+        self.enable_codex()
+        for tool in ("mcp__agentmemory__memory_save", "mcp__agentmemory__memory_recall"):
+            with self.subTest(tool=tool):
+                self.denial(self.tool_payload(tool, path, host="codex"))
+        self.denial(self.tool_payload("mcp__leanctx__ctx_read", path, host="codex", tool_input={"mode": "map"}))
+        self.assertAllowed(self.tool_payload("mcp__leanctx__ctx_read", path, host="codex", tool_input={"mode": "full"}))
+        plain = self.codex_rollout("fix the bug", REVIEW, name="plain.jsonl")
+        self.assertAllowed(self.tool_payload("mcp__agentmemory__memory_save", plain, host="codex"))
+
+    def test_a_codex_review_prompt_can_name_its_task_on_a_line(self):
+        path = self.codex_rollout("Review.\ntask name: ox_unscored_review_pass1")
+        self.denial(self.tool_payload("mcp__agentmemory__memory_save", path, host="codex"))
+
+    def test_a_codex_subagent_uses_its_own_transcript_path(self):
+        child = self.codex_rollout("Review.\n" + REVIEW, name="child.jsonl")
+        self.denial(self.tool_payload("mcp__agentmemory__memory_save", child, host="codex", agent_id="thread-2"))
+        plain = self.codex_rollout("work", name="plain.jsonl")
+        self.assertAllowed(self.tool_payload("mcp__agentmemory__memory_save", plain, host="codex", agent_id="thread-2"))
+
+    def test_the_hook_writes_nothing(self):
+        path = self.claude_main(REVIEW)
+        before = self.tree()
+        before.update({str(p): (p.stat().st_size, p.stat().st_mtime_ns) for p in self.base.rglob("*") if p.is_file()})
+        self.denial(self.tool_payload("mcp__agentmemory__memory_save", path))
+        after = self.tree()
+        after.update({str(p): (p.stat().st_size, p.stat().st_mtime_ns) for p in self.base.rglob("*") if p.is_file()})
+        self.assertEqual(after, before)
+
+
+class ReviewHooksRegistrationTests(unittest.TestCase):
+    """S7: the new events are registered in hooks/hooks.json and run the same script."""
+
+    def setUp(self):
+        self.config = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+        self.command = self.config["PreToolUse"][0]["hooks"][0]["command"]
+
+    def test_user_prompt_submit_runs_the_guard_script_with_the_same_budget(self):
+        groups = self.config["UserPromptSubmit"]
+        self.assertEqual(len(groups), 1)
+        self.assertNotIn("matcher", groups[0])  # a prompt has no tool to match
+        (hook,) = groups[0]["hooks"]
+        self.assertEqual((hook["type"], hook["command"], hook["timeout"]), ("command", self.command, 5))
+        self.assertTrue(hook["statusMessage"].startswith("Optimax: "))
+
+    def test_the_tool_matcher_reaches_agentmemory_and_leanctx_mcp_tools_and_nothing_wider(self):
+        matcher = re.compile(self.config["PreToolUse"][0]["matcher"])
+        for name in ("mcp__agentmemory__memory_save", "mcp__plugin_agentmemory_agentmemory__memory_recall",
+                     "mcp__leanctx__ctx_read", "mcp__lean-ctx__ctx_read", "mcp__plugin_lean-ctx_lean-ctx__ctx_read",
+                     "mcp__lean_ctx__ctx_read", "Agent", "spawn_agent", "followup_task"):
+            with self.subTest(name=name):
+                self.assertIsNotNone(matcher.search(name))
+        for name in ("mcp__graphify__query", "mcp__github__get_file", "Bash", "Read", "agentmemory", "ctx_read",
+                     "mcp__other__server_tool"):
+            with self.subTest(name=name):
+                self.assertIsNone(matcher.search(name))
+
+    def test_one_script_serves_every_event(self):
+        for event in ("PreToolUse", "UserPromptSubmit", "Stop"):
+            with self.subTest(event=event):
+                self.assertEqual(self.config[event][0]["hooks"][0]["command"], self.command)
 
 
 def argv_index(line, flag):

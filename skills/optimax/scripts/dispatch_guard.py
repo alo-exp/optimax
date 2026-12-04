@@ -78,6 +78,25 @@ lead to wait for it, then get its receipt and assess). It never blocks
 when `stop_hook_active` is set, for a nested sender, or while `background_tasks` lists a subagent that is still
 running; a damaged ledger allows. Every ledger problem allows.
 
+Review stack line (0.7.6): a Claude brief with the escape `optimax-run: unscored (review)` must also carry exactly one line
+`optimax-stack: graphify=<absolute path to graph.json>; leanctx=exact; agentmemory=off` (same line rules as the marker).
+The context-stack manifest ($OPTIMAX_STACK_HOME or ~/.optimax/stack, read as activation.py reads it) decides what is
+required: a listed Graphify needs a path to an existing regular file named graph.json that is not a link, a listed
+LeanCTX needs `exact`, and `agentmemory=off` is required whenever the line is present. A missing or unusable manifest
+requires nothing but `agentmemory=off` when a line is given, and `unavailable` is allowed. A bad line is denied with the
+line to add and `graphify update <copy> --no-cluster`; the guard builds and writes nothing. Codex hides the brief, so
+nothing is checked at a Codex spawn. The guard checks the brief, not each tool call.
+
+Review sessions: a `UserPromptSubmit` event (block shape `{"decision":"block","reason":...}`) whose prompt carries the
+review marker (the line `optimax-run: unscored (review)`, or the Codex task name `ox_unscored_review[_label]` alone on a
+line) needs the same stack line. The review marker is the scope for all of these checks: the session's ledger state and the
+project's standing default do not matter (OPTIMAX_GUARD=0 switches them off). A
+`PreToolUse` of an `mcp__` tool of agentmemory, or of LeanCTX with a `mode` of map or signatures, is denied inside a
+review session or review subagent, which is found by the marker in the first prompt of its transcript (a bounded read of
+the first 256 KiB of the file the payload names; a Claude subagent's own file is
+`<transcript minus .jsonl>/subagents/agent-<agent_id>.jsonl`). Any doubt allows. The Claude payload shapes are
+confirmed live; the Codex ones follow the documented hook schema and are not confirmed live.
+
 Standing default: a session that no ledger holds, in a project whose standing default is ON with a recorded user id
 and no kill switch, was never activated. A ledger the guard could not read (unreadable, linked, oversize, a header that
 is not the controller's, a scan that ran out of files or time) counts as having seen the session, so that case allows.
@@ -124,6 +143,18 @@ _WINDOWS_UNSAFE = re.compile(r'["%$`]')  # still expanded inside double quotes b
 _PATH_TEXT = re.compile(r"[^\x00-\x1f\x7f]{1,300}")  # control characters and very long paths get a placeholder
 _RUN_ID = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _MARKER_LINE = re.compile(r"optimax-run:[ \t]*(.*)")
+_STACK_LINE = re.compile(r"optimax-stack:[ \t]*(.*)")
+_STACK_KEYS = ("graphify", "leanctx", "agentmemory")
+# A Codex review is marked by its task name; in a prompt it stands alone on a line, optionally after `task name:`.
+_REVIEW_NAME_LINE = re.compile(r"(?:(?i:task[ _-]?name)[ \t]*[:=][ \t]*)?`?(?:/root/)?ox_unscored_review"
+                               r"(?:_[a-z0-9_]{1,48})?`?")
+_AGENT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+_HEAD_BYTES = 256 * 1024  # how much of a transcript is read to find its first prompt
+_HEAD_LINES = 200
+_CONTEXT_BLOCK = re.compile(r"\s*(?:<(?:environment_context|user_instructions|permissions|collaboration_mode|app-context|"
+                            r"skills_instructions|INSTRUCTIONS)\b|# AGENTS\.md)")
+_COMPRESSED_MODES = frozenset(("map", "signatures"))
+_PROMPT_FIRST_LINE = "Optimax review guard: expected policy stop, not a crash. Do this, then resend the prompt:"
 _NEAR_MISS = re.compile(r"optimax[-_ ]?run", re.IGNORECASE)
 _FENCE_OPEN = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 _UNSCORED = re.compile(r"unscored[ \t]*\((review|research|native|controller-error)\)")
@@ -302,29 +333,44 @@ def _brief_texts(tool_input):
     return texts
 
 
+def _bare_line(line):
+    """The line without at most three leading spaces, trailing whitespace and one pair of wrapping backticks; None
+    for an indented code line."""
+    if line[:4] == "    " or line[:1] == "\t":
+        return None
+    text = line.strip(" ").rstrip()
+    if len(text) > 1 and text[0] == "`" and text[-1] == "`":
+        text = text[1:-1]
+    return text
+
+
 def _marker_value(line):
     """The value after `optimax-run:` when `line` is a marker line, else None.
 
     After stripping at most three leading spaces, trailing whitespace and one optional pair of wrapping
     backticks, the line must be exactly `optimax-run: <value>`: no list, quote, bold, number or heading.
     """
-    if line[:4] == "    " or line[:1] == "\t":
-        return None
-    text = line.strip(" ").rstrip()
-    if len(text) > 1 and text[0] == "`" and text[-1] == "`":
-        text = text[1:-1]
-    match = _MARKER_LINE.fullmatch(text)
+    text = _bare_line(line)
+    match = _MARKER_LINE.fullmatch(text) if text is not None else None
     return match.group(1).strip() if match else None
 
 
-def _markers(tool_input):
-    """Return the marker values (text after `optimax-run:`) of the brief's marker lines, in order.
+def _stack_value(line):
+    """The value after `optimax-stack:` when `line` is a stack line (same line rules as a marker line), else None."""
+    text = _bare_line(line)
+    match = _STACK_LINE.fullmatch(text) if text is not None else None
+    return match.group(1).strip() if match else None
 
-    Lines inside ``` or ~~~ fences are ignored (an unclosed fence runs to the end of its text).
+
+def _scan_lines(tool_input, needle, probe):
+    """The values `probe` returns for the lines of the brief's strings, in order; lines inside code fences are ignored.
+
+    `needle` is a cheap substring test on a whole text before it is split (an unclosed fence runs to the end of its
+    text).
     """
     found = []
     for text in _brief_texts(tool_input):
-        if "optimax-run:" not in text:
+        if needle not in text:
             continue
         fence = None
         for line in re.split(r"\r\n|\r|\n", text):
@@ -338,10 +384,15 @@ def _markers(tool_input):
             if opening and not (opening.group(1)[0] == "`" and "`" in opening.group(2)):
                 fence = opening.group(1)
                 continue
-            value = _marker_value(line)
+            value = probe(line)
             if value is not None:
                 found.append(value)
     return found
+
+
+def _markers(tool_input):
+    """Return the marker values (text after `optimax-run:`) of the brief's marker lines, in order."""
+    return _scan_lines(tool_input, "optimax-run:", _marker_value)
 
 
 def _mentions_marker(tool_input):
@@ -349,6 +400,162 @@ def _mentions_marker(tool_input):
     texts = []
     _strings(tool_input, texts, [_TEXT_LIMIT])
     return any(_NEAR_MISS.search(text) for text in texts)
+
+
+# ---------------------------------------------------------------- review stack line (S7)
+
+def _stack_listed(env, activation):
+    """The review tools (`graphify`, `leanctx`) the context-stack manifest lists, read as activation.py reads it.
+
+    The manifest is $OPTIMAX_STACK_HOME/manifest.json (default ~/.optimax/stack), schema optimax-context-stack/v1; the
+    0.5 to 0.7.2 manifest is the read-only fallback while the current file is absent. A manifest is checked tool by
+    tool: a tool counts when its own entry is well formed, so a manifest that lists only one of them still names that
+    one. A missing, unreadable or malformed manifest lists nothing (the same as no manifest).
+    """
+    try:
+        base = activation._home(None)
+        if base is None:
+            return frozenset()
+        status, payload = activation._read_json(str(activation._stack_manifest_path(env, base)),
+                                                activation._STACK_MANIFEST_LIMIT)
+        if status == "missing":
+            status, payload = activation._read_json(str(activation._legacy_stack_manifest_path(env, base)),
+                                                    activation._STACK_MANIFEST_LIMIT)
+            if status == "ok" and activation._legacy_stack_manifest_ok(payload):
+                return frozenset(("graphify", "leanctx"))
+            return frozenset()
+        if (status != "ok" or not isinstance(payload, dict) or payload.get("schema") != activation._STACK_SCHEMA
+                or payload.get("scope") != "user-global" or not activation._stack_hosts_ok(payload)
+                or not isinstance(payload.get("coordination"), dict)
+                or payload["coordination"].get("one_global_instance_per_tool") is not True
+                or not isinstance(payload.get("tools"), dict)):
+            return frozenset()
+        listed = set()
+        for tool in ("graphify", "leanctx"):
+            if tool in payload["tools"] and activation._stack_tools_ok(
+                    {tool: payload["tools"][tool]}, {tool: activation._STACK_TOOLS[tool]}, activation._STACK_ALIASES):
+                listed.add(tool)
+        return frozenset(listed)
+    except Exception:
+        return frozenset()
+
+
+def _review_name(line):
+    """True (else None) when `line` is a Codex review task name standing alone, as in a prompt that names its task."""
+    text = line.strip()
+    return True if text and _REVIEW_NAME_LINE.fullmatch(text) else None
+
+
+def _is_review_prompt(prompt):
+    """True when a prompt carries the review marker line, or the Codex review task name alone on a line."""
+    texts = {"prompt": prompt}
+    return (any(_is_review_value(value) for value in _scan_lines(texts, "optimax-run:", _marker_value))
+            or bool(_scan_lines(texts, "ox_unscored_review", _review_name)))
+
+
+def _is_review_value(value):
+    """True for the marker value `unscored (review)` (the grammar of _UNSCORED)."""
+    match = _UNSCORED.fullmatch(value)
+    return bool(match) and match.group(1) == "review"
+
+
+def _parse_stack(value):
+    """The key/value fields of a stack line value, or None when it is not `key=value; key=value` of the known keys."""
+    fields = {}
+    parts = [part.strip() for part in value.split(";")]
+    if parts and parts[-1] == "":
+        parts.pop()  # one trailing `;` is harmless
+    for part in parts:
+        key, sep, text = part.partition("=")
+        key, text = key.strip(), text.strip()
+        if not sep or key not in _STACK_KEYS or key in fields:
+            return None
+        fields[key] = text
+    return fields or None
+
+
+def _graph_problem(path):
+    """Why `path` is not the graph of a frozen copy (an absolute path to an existing regular file named graph.json
+    that is not a symbolic link), else None."""
+    if not path or "\x00" in path or not os.path.isabs(path):
+        return "is not an absolute path"
+    if os.path.basename(path) != "graph.json":
+        return "is not named graph.json"
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return "does not exist"
+    except (OSError, ValueError):
+        return "cannot be read"
+    if stat.S_ISLNK(info.st_mode):
+        return "is a symbolic link"
+    if not stat.S_ISREG(info.st_mode):
+        return "is not a regular file"
+    return None
+
+
+def _stack_problems(values, listed):
+    """The problems of a review brief's stack lines against the tools the manifest lists (empty: the brief is fine)."""
+    values = list(dict.fromkeys(values))
+    if len(values) > 1:
+        return ["the brief has more than one optimax-stack line; keep exactly one"]
+    if not values:
+        return ["the brief has no optimax-stack line"] if listed else []
+    fields = _parse_stack(values[0])
+    if fields is None:
+        return ["the optimax-stack line is not `key=value` pairs of graphify, leanctx and agentmemory, each once, "
+                "separated by `;`"]
+    problems = []
+    if fields.get("agentmemory") != "off":
+        problems.append("agentmemory must be off in a review (it is never used, so passes stay independent)")
+    graph = fields.get("graphify")
+    if graph is None or graph == "unavailable":
+        if "graphify" in listed:
+            problems.append("graphify must name the graph.json of the frozen copy")
+    else:
+        why = _graph_problem(graph)
+        if why:
+            shown = _shown(graph) if _PATH_TEXT.fullmatch(graph) else "<path>"
+            problems.append("graphify=%s %s" % (shown, why))
+    exact = fields.get("leanctx")
+    if exact is None:
+        if "leanctx" in listed:
+            problems.append("leanctx must be exact")
+    elif exact != "exact" and (exact != "unavailable" or "leanctx" in listed):
+        problems.append("leanctx must be exact" if "leanctx" in listed else
+                        "leanctx must be exact or unavailable")
+    return problems
+
+
+def _stack_reason(problems, listed, first=None):
+    """The deny text for a review brief or prompt with a bad stack line: the problems, the graph command, the line."""
+    parts = []
+    if "graphify" in listed:
+        parts.append("graphify=<absolute path to graph.json>")
+    elif "leanctx" not in listed:
+        parts.append("graphify=unavailable")
+    if "leanctx" in listed:
+        parts.append("leanctx=exact")
+    elif "graphify" not in listed:
+        parts.append("leanctx=unavailable")
+    parts.append("agentmemory=off")
+    lines = [first or _FIRST_LINE, "A review brief needs one context stack line: " + "; ".join(problems) + "."]
+    if "graphify" in listed:
+        lines += ["Build the graph on a frozen copy of the candidate, never on the candidate itself (no API key; code "
+                  "only):", "graphify update <copy> --no-cluster",
+                  "The graph is <copy>/graphify-out/graph.json. Put this line alone in the brief, above any code "
+                  "fence:"]
+    else:
+        lines.append("Put this line alone in the brief, above any code fence:")
+    lines.append("optimax-stack: " + "; ".join(parts))
+    return "\n".join(lines)
+
+
+def _review_stack_denial(tool_input, env, activation, first=None):
+    """The deny text when a review brief's stack line is missing or wrong, else None."""
+    listed = _stack_listed(env, activation)
+    problems = _stack_problems(_scan_lines(tool_input, "optimax-stack:", _stack_value), listed)
+    return _stack_reason(problems, listed, first) if problems else None
 
 
 def _read_ledger(path):
@@ -695,6 +902,15 @@ def _request(payload, env):
     return request
 
 
+def _activation():
+    """The activation module (standard library only), imported after the cheap checks."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import activation
+    return activation
+
+
 def _survey(request, env, wanted=frozenset(), targets=(), prefixes=()):
     """Look in each project root for the ledgers that hold the session.
 
@@ -744,8 +960,17 @@ def _decide(payload, env):
     name = payload.get("tool_name")
     if _is_followup(name):
         return _decide_followup(payload, env, name)
+    kind = _stack_tool(payload)
+    if kind:
+        return _decide_stack_tool(payload, env, kind)
     if not _is_dispatch(name):
         raise _Allow
+    if not _is_codex(name):
+        # A report-only review needs its context stack line when the stack manifest lists tools, whatever the session's
+        # ledger state: the review marker is the scope. Codex hides the brief, so nothing can be checked there.
+        denial = _review_dispatch_check(payload.get("tool_input"), env)
+        if denial:
+            return denial
     request = _request(payload, env)
     session = request.session
     tool_input = payload.get("tool_input")
@@ -773,6 +998,16 @@ def _decide(payload, env):
     # Each holder judges against its own session; _judge raises _Allow when any holder accepts the dispatch.
     judged = [_judge(holder, holder.session, markers, near_miss, host, fields) for holder in on]
     return _deny_reason(root, session, request.here, host, on, judged, nested=request.nested)
+
+
+def _review_dispatch_check(tool_input, env):
+    """The deny text when a Claude brief with the review marker (alone) has a missing or wrong stack line, else None."""
+    if tool_input is None:
+        return None
+    markers = list(dict.fromkeys(_markers(tool_input)))
+    if len(markers) == 1 and _is_review_value(markers[0]):
+        return _review_stack_denial(tool_input, env, _activation())
+    return None
 
 
 def _task_prefixes(host, tool_input):
@@ -1258,6 +1493,148 @@ def _stop_reason(root, session, here, holder, pending, host, windows=None):
     return "\n".join(lines)
 
 
+def _read_head(path, limit):
+    """The first `limit` bytes of a regular file that is not a symbolic link; _Allow on any doubt."""
+    if not isinstance(path, str) or not path or "\x00" in path or not os.path.isabs(path):
+        raise _Allow
+    flags = (os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0) | getattr(os, "O_CLOEXEC", 0)
+             | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        if stat.S_ISLNK(os.lstat(path).st_mode):
+            raise _Allow
+        descriptor = os.open(path, flags)
+    except (OSError, ValueError):
+        raise _Allow from None
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise _Allow
+        chunks, total = [], 0
+        while total < limit:
+            chunk = os.read(descriptor, min(65536, limit - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+    except OSError:
+        raise _Allow from None
+    finally:
+        os.close(descriptor)
+    return b"".join(chunks)
+
+
+def _content_text(content):
+    """The text of a message `content`: a string, or the text blocks of a list joined by newlines; else None."""
+    if isinstance(content, str):
+        return content or None
+    if isinstance(content, list):
+        texts = [item["text"] for item in content
+                 if isinstance(item, dict) and isinstance(item.get("text"), str) and item["text"]]
+        return "\n".join(texts) or None
+    return None
+
+
+def _entry_prompt(entry):
+    """The user text of one transcript line, or None. Claude: a `user` line (not a meta one). Codex rollout: a user
+    `message` item or a `user_message` event, never the environment and instruction blocks it starts with."""
+    if not isinstance(entry, dict):
+        return None
+    kind, payload = entry.get("type"), entry.get("payload")
+    if kind == "user" and entry.get("isMeta") is not True:
+        message = entry.get("message")
+        if isinstance(message, dict) and message.get("role", "user") == "user":
+            return _content_text(message.get("content"))
+    elif kind == "response_item" and isinstance(payload, dict):
+        if payload.get("type") == "message" and payload.get("role") == "user":
+            text = _content_text(payload.get("content"))
+            return None if text is None or _CONTEXT_BLOCK.match(text) else text
+    elif kind == "event_msg" and isinstance(payload, dict) and payload.get("type") == "user_message":
+        return payload["message"] if isinstance(payload.get("message"), str) and payload["message"] else None
+    return None
+
+
+def _first_prompt(path):
+    """The first user prompt in the first bytes of a transcript (JSON lines); _Allow when there is none to be read."""
+    head = _read_head(path, _HEAD_BYTES)
+    lines = head.split(b"\n")
+    if len(head) >= _HEAD_BYTES:
+        lines.pop()  # the last line is probably cut
+    for raw in lines[:_HEAD_LINES]:
+        try:
+            text = _entry_prompt(json.loads(raw))
+        except (ValueError, RecursionError):
+            continue
+        if text is not None:
+            return text
+    raise _Allow
+
+
+def _prompt_transcript(payload):
+    """The transcript that holds the first prompt of whoever is calling the tool.
+
+    Claude: a subagent's PreToolUse names its parent's transcript, so its own is `<transcript minus .jsonl>/subagents/
+    agent-<agent_id>.jsonl`. Codex: the payload's own transcript path. _Allow when it cannot be named."""
+    path, agent = payload.get("transcript_path"), payload.get("agent_id")
+    if _stop_host(payload) != "codex" and isinstance(agent, str) and agent.strip():
+        if not _AGENT_ID.fullmatch(agent) or not isinstance(path, str) or not path.endswith(".jsonl"):
+            raise _Allow
+        return os.path.join(path[:-len(".jsonl")], "subagents", "agent-%s.jsonl" % agent)
+    return path
+
+
+def _stack_tool(payload):
+    """`agentmemory` for any tool of that MCP server, `leanctx` for a LeanCTX call whose `mode` is a compressed view
+    (map or signatures), else None. MCP tools are named mcp__<server>__<tool> on both hosts."""
+    name = payload.get("tool_name")
+    if not isinstance(name, str) or not name.startswith("mcp__"):
+        return None
+    server = re.sub(r"[^a-z0-9]", "", name[len("mcp__"):].partition("__")[0].lower())
+    if "agentmemory" in server:
+        return "agentmemory"
+    if "leanctx" in server:
+        fields = payload.get("tool_input")
+        mode = fields.get("mode") if isinstance(fields, dict) else None
+        if isinstance(mode, str) and mode.strip().casefold() in _COMPRESSED_MODES:
+            return "leanctx"
+    return None
+
+
+_STACK_TOOL_TEXT = {
+    "agentmemory": "agentmemory is off in a review, so every pass stays independent of remembered state. Do not call it: "
+                   "use Graphify (the graph in your optimax-stack line) for callers and seams, and LeanCTX exact reads "
+                   "for source.",
+    "leanctx": "A compressed LeanCTX view (mode map or signatures) is not source for a review. Read the exact lines "
+               "instead: mode full, or an anchored line range.",
+}
+
+
+def _decide_stack_tool(payload, env, kind):
+    """The deny reason for an agentmemory call, or a LeanCTX compressed view, made inside a review; raises _Allow.
+
+    The review is recognised by its marker in the first prompt of the session (or of the subagent): the transcript the
+    payload names is read, bounded, and any doubt allows."""
+    if not _is_review_prompt(_first_prompt(_prompt_transcript(payload))):
+        raise _Allow
+    return "\n".join((_FIRST_LINE, _STACK_TOOL_TEXT[kind]))
+
+
+def _decide_prompt(payload, env):
+    """The block reason for a UserPromptSubmit that carries the review marker without a valid stack line.
+
+    A reviewer that is a separate session (a headless run, a project thread) gets no Agent dispatch to check, so its own
+    first prompt is checked. The review marker is the scope: the session's ledger state and the project's standing
+    default do not matter. Raises _Allow."""
+    _switched_off(env)
+    if not isinstance(payload, dict) or payload.get("hook_event_name") != "UserPromptSubmit":
+        raise _Allow
+    prompt = payload.get("prompt")
+    if not isinstance(prompt, str) or not _is_review_prompt(prompt):
+        raise _Allow
+    denial = _review_stack_denial({"prompt": prompt}, env, _activation(), _PROMPT_FIRST_LINE)
+    if not denial:
+        raise _Allow
+    return denial
+
+
 def _decide_stop(payload, env):
     """The Stop reason for a payload that should be blocked once; raises _Allow to let the stop happen."""
     _switched_off(env)
@@ -1285,8 +1662,11 @@ def _decide_stop(payload, env):
 
 def _output(payload, env):
     """The hook's JSON output, or raises _Allow: a Stop block, or a PreToolUse deny."""
-    if isinstance(payload, dict) and payload.get("hook_event_name") == "Stop":
+    event = payload.get("hook_event_name") if isinstance(payload, dict) else None
+    if event == "Stop":
         return {"decision": "block", "reason": _decide_stop(payload, env)}
+    if event == "UserPromptSubmit":
+        return {"decision": "block", "reason": _decide_prompt(payload, env)}
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                    "permissionDecisionReason": _decide(payload, env)}}
 

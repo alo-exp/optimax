@@ -25,7 +25,7 @@ Optimax ships three read-only hooks in `hooks/hooks.json`: `SessionStart`, `PreT
 2. In `/hooks`, the Optimax hooks can show as `Unnamed hook`. Tell them apart by their source (`Plugin - optimax@alo-labs-codex`) and their event and matcher.
 3. Start a new session after you trust them. In-session `/hooks` can show a hook as Trusted while the running session still refuses it.
 
-The three trust keys are `optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0`, `optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0` and `optimax@alo-labs-codex:hooks/hooks.json:stop:0:0`. If the plugin came from another marketplace, replace `alo-labs-codex` with `<marketplace>`.
+The trust keys are `optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0`, `optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0`, `optimax@alo-labs-codex:hooks/hooks.json:user_prompt_submit:0:0` (the review prompt check, new in 0.7.6; its key follows the same pattern and is not confirmed live) and `optimax@alo-labs-codex:hooks/hooks.json:stop:0:0`. If the plugin came from another marketplace, replace `alo-labs-codex` with `<marketplace>`.
 
 An untrusted hook is silent: a standing default does not apply, the dispatch guard checks nothing and the `Stop` hook does nothing, and `codex exec` prints no warning. `stack.py verify` cannot read Codex trust state.
 

@@ -1271,7 +1271,7 @@ class StackReminderTests(Sandbox):
     def test_hook_json_matches_shipped_command_unchanged(self):
         config = json.loads((SCRIPTS.parents[2] / "hooks" / "hooks.json").read_text(encoding="utf-8"))
         # The read-only PreToolUse dispatch guard and its Stop hook ship beside it (tests/test_dispatch_guard.py).
-        self.assertEqual(set(config["hooks"]), {"SessionStart", "PreToolUse", "Stop"})
+        self.assertEqual(set(config["hooks"]), {"SessionStart", "PreToolUse", "UserPromptSubmit", "Stop"})
         self.assertEqual(len(config["hooks"]["SessionStart"][0]["hooks"]), 1)
 
 
@@ -2073,7 +2073,7 @@ class ReleaseFixTests(Sandbox):
         self.assertEqual(session["matcher"], "startup|resume|clear|compact")
         self.assertEqual(session["hooks"][0].get("statusMessage"), "Optimax: loading activation context")
         stop = config["hooks"]["Stop"][0]
-        self.assertEqual(guard["matcher"], "^(Agent|Task|SendMessage)$|spawn_agent$|followup_task$|send_message$")
+        self.assertEqual(guard["matcher"], "^(Agent|Task|SendMessage)$|spawn_agent$|followup_task$|send_message$|^mcp__.*(agentmemory|lean[-_]?ctx)")
         self.assertEqual(guard["hooks"][0].get("statusMessage"), "Optimax: checking helper dispatch")
         self.assertNotIn("matcher", stop)  # a Stop hook has no tool to match
         self.assertEqual(stop["hooks"][0].get("statusMessage"), "Optimax: checking pending helper runs")

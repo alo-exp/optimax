@@ -16,13 +16,25 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "^(Agent|Task|SendMessage)$|spawn_agent$|followup_task$|send_message$",
+        "matcher": "^(Agent|Task|SendMessage)$|spawn_agent$|followup_task$|send_message$|^mcp__.*(agentmemory|lean[-_]?ctx)",
         "hooks": [
           {
             "type": "command",
             "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/dispatch_guard.py\"",
             "timeout": 5,
             "statusMessage": "Optimax: checking helper dispatch"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/dispatch_guard.py\"",
+            "timeout": 5,
+            "statusMessage": "Optimax: checking review prompt"
           }
         ]
       }

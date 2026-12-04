@@ -6,9 +6,13 @@ State the authorized scope, requirement sources, accepted decisions, goals/non-g
 
 ## Rung coverage
 
-| Rung: requested / verified effective model and effort | Reviewed candidate | Covered scope and coverage basis | Clean streak | Observations / unique confirmed IDs / closed IDs | Blocker |
+Record per pass the stack line used (`optimax-stack: graphify=<absolute path to graph.json>; leanctx=exact; agentmemory=off`, or the `unavailable` form), the graph build command on the frozen copy and the candidate revision it indexed. The guard checks the brief, not each tool call, so a reviewer's actual tool use is reported only as far as the report can show it.
+
+| Rung: requested / verified effective model and effort | Reviewed candidate | Covered scope and coverage basis | Clean streak | Observations / unique confirmed IDs (blocking / S4) / closed / deferred | Blocker |
 | --- | --- | --- | --- | --- | --- |
 | Actual assignment ID; requested pair; effective pair or unavailable | Exact revision | Fresh full pass, scoped revisit, or carried-forward evidence; requested-only or verified-effective coverage; cite source revision and validity reason | 0/2, 1/2, or 2/2 for stated scope and attribution contract | Counts with stated per-row denominator | None or exact gap |
+
+Clean streak column: a blocking finding (a confirmed S1, S2 or S3) resets the clean streak to 0/2 and blocks a clean pass; only S4 does not. Confirmed S4 IDs are counted in the observation totals and marked closed by the S4 batch or deferred by the user. For each finding, record the finder's severity and the triage severity, and the downgrade reason when triage lowers it.
 
 Use separate rows where candidate or scope differs. Include the pass, actual host assignment ID (or explicitly no returned assignment ID), requested settings and dispatch outcome: confirmed dispatch, failure, uncertainty, or cancellation as actually observed. Separate controller reservation from host dispatch. Report-only rows have no controller run ID and no invented epoch; include genuine reservation/run/epoch only for the matching adaptive branch. Unsupported fixed rungs remain blocked, without upward substitution. An affected-scope revisit does not imply a fresh full-scope review, and retained evidence is not a new run. Give requested settings separately from observed settings; missing effective receipts alone do not block permitted requested-rung dispatch or establish verified-effective coverage. If the contract explicitly requires verified-effective rungs, mark that obligation pending until actual receipts establish it. Exclude requested-only results from model-specific learning. Include the visible execution checkpoint, actual host-returned owner/assignment ID or concrete blocker/permitted exception, and any late-correction deviation with preserved work and remaining delegated scope. Identify the extra fresh highest-rung final review and its exact unchanged candidate.
 

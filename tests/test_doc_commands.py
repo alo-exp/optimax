@@ -26,6 +26,7 @@ SCRIPT_CALL = re.compile(r'python3((?:\s+-\w+)*)\s+"?[^\s"]*/scripts/[\w.-]+\.py
 CODEX_KEYS = (
     "optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0",
     "optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0",
+    "optimax@alo-labs-codex:hooks/hooks.json:user_prompt_submit:0:0",
     "optimax@alo-labs-codex:hooks/hooks.json:stop:0:0",
 )
 
