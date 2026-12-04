@@ -160,7 +160,7 @@ import sys
 import time
 sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
-_VERSION = "0.7.6"
+_VERSION = "0.7.7"
 _STDIN_LIMIT = 4 * 1024 * 1024
 _STDIN_DEADLINE = 2.0  # stdin wait + scan budget stay well under the 5 s hook timeout (a timeout is a fail-open too)
 _LEDGER_LIMIT = 16 * 1024 * 1024

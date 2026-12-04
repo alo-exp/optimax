@@ -39,7 +39,7 @@ What the builder guarantees:
 
 ## Manifests and versions
 
-Both manifests carry the product version, currently 0.7.6, and the tests require it to match the newest `## x.y.z` heading in `CHANGELOG.md`:
+Both manifests carry the product version, currently 0.7.7, and the tests require it to match the newest `## x.y.z` heading in `CHANGELOG.md`:
 
 | File | Notable fields |
 | --- | --- |
@@ -53,12 +53,12 @@ The packaging tests also require that both manifests credit Ālo Labs as author,
 This is the sequence the repository's own checks imply. Maintainers publish the release and the catalog entry outside this repository.
 
 1. Make the change test first and run the full suite. See [contributing](contributing.md).
-2. Bump `version` in both manifests, the `_VERSION` constant in `skills/optimax/scripts/dispatch_guard.py`, the `VERSION` constant in `skills/context-stack/scripts/stack.py` and the `CLIENT_INFO` version in `skills/context-stack/scripts/stack_probe.py`, and add a new top `## x.y.z` section to `CHANGELOG.md`. The file must start with `# Changelog`. Describe migration steps, behavior changes and known limits, as the 0.7.6 entry does. The packaging tests fail until every one of these carries the same version as the new heading.
+2. Bump `version` in both manifests, the `_VERSION` constant in `skills/optimax/scripts/dispatch_guard.py`, the `VERSION` constant in `skills/context-stack/scripts/stack.py` and the `CLIENT_INFO` version in `skills/context-stack/scripts/stack_probe.py`, and add a new top `## x.y.z` section to `CHANGELOG.md`. The file must start with `# Changelog`. Describe migration steps, behavior changes and known limits, as the 0.7.7 entry does. The packaging tests fail until every one of these carries the same version as the new heading.
 3. Update the README, `INSTALL.md` and the skill text that describe the behavior. Record dated live evidence in `docs/VERIFICATION.md` or the host acceptance files, and keep claims scoped to what was run.
 4. Build into a fresh directory and compare the archive with the source. The packaging tests already assert that every archive member equals its source file and that the runtime reports `enabled: false` for a fresh ledger.
 5. Create the GitHub release for the tag with the archive attached.
 6. Update the marketplace catalog. The Codex acceptance record shows the shape of the result: `codex plugin add optimax@alo-labs-codex` installed 0.4.0 from git ref `v0.4.0`, commit `4349fae`, through the `alo-labs/agent-plugins` catalog at catalog commit `287fbc6`, and the installed files were byte-identical to the release zip. The catalog entry therefore pins a ref and a commit, and it also carries the version. The catalog's file format and its own tests are in that repository, not this one.
-7. Check the installed version on each host. After a Codex update, the user must trust all four hooks again at the "Hooks need review" prompt and start a new session, even when the hook file is unchanged.
+7. Check the installed version on each host. After a Codex update, the user must trust all five hooks again at the "Hooks need review" prompt and start a new session, even when the hook file is unchanged.
 
 ## Install commands
 

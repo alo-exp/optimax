@@ -64,8 +64,9 @@ Testing is dated and narrow. The [verification report](https://github.com/alo-ex
 | 0.7.4 | Policy v6: the `business_doc` tier merges into `design`, so final PDF, Word, PowerPoint, Google Docs and Slides generation runs on the Design Ladder. Codex business-document work starts at Sol High. Business-document tracks move with reason `policy_migrated` |
 | 0.7.5 | A read-only dispatch guard denies helper dispatches that have no prepared run marker, in a session that is on. Codex users trust it under `/hooks`. `prepare` returns the marker and refuses a model revert unless the request allows it. Codex model guidance uses the dated IDs `gpt-6.1-terra`, `gpt-6.2-sol` and `gpt-6-astra`. The startup hook no longer writes `__pycache__`. The ledger binding error names the bound root and the `relocate` command |
 | 0.7.6 | The guard reads an exact marker line, guards helpers that start helpers and denies follow-ups to an assessed helper. Codex has no model and effort fallback, neither host has a `controller_error` escape (Claude Code dropped the `controller-error` escape), and the self-test task `ox_guard_selftest` shows whether the hooks run. A new `Stop` hook blocks a stop while prepared runs are open (Codex users trust one more hook). The controller takes requests on stdin, adds `abandon`, `doctor` and `doctor --repair`, reports the primary checkout, tolerates a damaged ledger, and needs only Python 3.9. No ledger migration |
+| 0.7.7 | Prepared Claude helpers run on Optimax role agents with turn and compaction limits, each brief states a turn budget, and `assess` records what each run used in a local sidecar. The context stack can be wired CLI-first and installed with consent. A fifth hook, `SubagentStart`, gives helpers the context-stack routing line, and the hooks point out costly Claude Code settings and a large context |
 
-Expect changes between versions. The current version is 0.7.6.
+Expect changes between versions. The current version is 0.7.7.
 
 ## Next steps
 

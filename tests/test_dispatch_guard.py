@@ -1629,7 +1629,7 @@ class PlatformAndSelfTestTests(GuardCase):
         for name in ("ox_guard_selftest", "/root/ox_guard_selftest"):
             with self.subTest(name=name):
                 reason = self.selftest(self.codex_payload(task_name=name))
-                self.assertIn("Optimax guard active (0.7.6)", reason)
+                self.assertIn("Optimax guard active (0.7.7)", reason)
                 self.assertIn("expected", reason)
                 self.assertIn("self-test", reason)
                 self.assertNotIn("prepare", reason)

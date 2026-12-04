@@ -372,7 +372,7 @@ class OptimaxPackagingTests(unittest.TestCase):
                     with self.subTest(manifest=name):
                         self.assertEqual(json.loads(plugin.read(name))['homepage'], 'https://alo-exp.github.io/optimax/')
 
-    def test_candidate_release_archive_identifies_0_7_6(self):
+    def test_candidate_release_archive_identifies_0_7_7(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
             build = subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
@@ -380,8 +380,8 @@ class OptimaxPackagingTests(unittest.TestCase):
             with zipfile.ZipFile(output / 'optimax-plugin.zip') as plugin:
                 for name in ('.codex-plugin/plugin.json', '.claude-plugin/plugin.json'):
                     with self.subTest(manifest=name):
-                        self.assertEqual(json.loads(plugin.read(name))['version'], '0.7.6')
-            self.assertRegex((ROOT / 'CHANGELOG.md').read_text(encoding='utf-8'), r'\A# Changelog\n\n## 0\.7\.6')
+                        self.assertEqual(json.loads(plugin.read(name))['version'], '0.7.7')
+            self.assertRegex((ROOT / 'CHANGELOG.md').read_text(encoding='utf-8'), r'\A# Changelog\n\n## 0\.7\.7')
 
     def test_release_archive_ships_read_only_session_start_hook_and_dispatch_guard(self):
         # -B keeps the hooks from writing __pycache__ into the installed plugin cache.

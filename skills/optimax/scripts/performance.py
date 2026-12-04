@@ -780,11 +780,11 @@ def codex_guard_trust(env=None, script=None):
     """Output-only probe of whether Codex has entries for the Optimax hooks of this install.
 
     Reads at most 2 MiB of `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) with one regex for
-    `[hooks.state."optimax@<marketplace>:hooks/hooks.json:<event>:..."]` keys of the four hooks (session_start,
-    pre_tool_use, stop, user_prompt_submit). Never writes, never recomputes Codex's hash. `guard_trust` is about the dispatch guard
+    `[hooks.state."optimax@<marketplace>:hooks/hooks.json:<event>:..."]` keys of the five hooks (session_start,
+    pre_tool_use, stop, user_prompt_submit, subagent_start). Never writes, never recomputes Codex's hash. `guard_trust` is about the dispatch guard
     (the pre_tool_use hook): "untrusted" (no entry for this install, also when the config file does not exist),
     "unverified" (an entry exists; only the self-test can prove the hook runs) or "unknown" (the file cannot be
-    read). `hooks_trust` gives the same for each of the four hooks and the text names the ones without an entry.
+    read). `hooks_trust` gives the same for each of the five hooks and the text names the ones without an entry.
     Never reports a hook as trusted. When the plugin path names its marketplace (`script`, default this file), only
     entries of that marketplace count; otherwise any marketplace's entry counts as unverified and the text says it
     cannot tell which install it belongs to.
@@ -2077,7 +2077,7 @@ class Engine:
                          ("effective_model_id", '"<model id from the receipt>"'),
                          ("effective_effort", '"<effort from the receipt>"'),
                          ("execution_id", '"<agent or thread id>"'), ("verified", "<true|false>"),
-                         ("usage", '"<the receipt\'s source_path; optional, leave out with no receipt>"')]
+                         ("usage", '"<the receipt\'s source_path, optional, leave out with no receipt>"')]
         platforms = [platform] if platform in ("claude", "codex") else ["claude", "codex"]
         receipt = " or ".join(_receipt_commands(platforms, session, None, windows))
         return dict(

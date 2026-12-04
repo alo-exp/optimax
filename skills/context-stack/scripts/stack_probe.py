@@ -23,7 +23,7 @@ except ImportError:  # pragma: no cover - exercised when scripts/ is on sys.path
     import stack_runtime
 
 PROTOCOL_VERSION = "2025-06-18"
-CLIENT_INFO = {"name": "optimax", "version": "0.7.6"}
+CLIENT_INFO = {"name": "optimax", "version": "0.7.7"}
 MAX_PAGES = 50
 TOOL_KEYS = ("graphify", "agentmemory", "context_mode", "leanctx", "rtk")
 VERSION_RE = re.compile(r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.\-+]+)?")

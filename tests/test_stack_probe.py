@@ -617,12 +617,12 @@ class ReleaseVersionTests(unittest.TestCase):
     """The stack controller and its MCP handshake identify as the release they ship in."""
 
     def test_handshake_client_version_is_the_release(self):
-        self.assertEqual(stack_probe.CLIENT_INFO, {"name": "optimax", "version": "0.7.6"})
+        self.assertEqual(stack_probe.CLIENT_INFO, {"name": "optimax", "version": "0.7.7"})
 
     def test_stack_cli_version_is_the_release(self):
         sys.path.insert(0, str(SCRIPTS))
         import stack
-        self.assertEqual(stack.VERSION, "0.7.6")
+        self.assertEqual(stack.VERSION, "0.7.7")
 
 
 class BatchThreeProbeTests(unittest.TestCase):

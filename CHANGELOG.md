@@ -1,5 +1,100 @@
 # Changelog
 
+## 0.7.7
+
+Cuts what a delegated session costs. Prepared Claude helpers run on Optimax role agents with a turn limit and a compaction window, the context stack can be wired CLI-first so no MCP schema is loaded, each brief states a turn budget, `assess` records what each run used in a local sidecar, and the hooks point out costly Claude Code settings and a context that has grown large. A fifth hook, `SubagentStart`, gives every helper the context-stack routing line. A review ladder (rung 1, Haiku High) and two final Fable High reviews of the candidate drove the repairs listed below. Both plugin manifests, the guard's version string and the context-stack version string are 0.7.7.
+
+0.7.7 adds no stored ledger key and changes no stored meaning: budgets and the settings section are output only, and run usage goes to a separate local sidecar, never the ledger. 0.7.7 writes the same ledger rows as 0.7.6, so a 0.7.6 controller reads a ledger that 0.7.7 wrote. Python 3.9 is still enough for the kernel scripts.
+
+Why.
+
+- A generic Claude helper loaded every tool and a long system prompt, compacted late and had no turn limit, so one helper could cost far more than its task needed.
+- Three MCP servers sent their tool schemas with every request of a long session, even when the agent reached the tools through Bash.
+- Briefs stated a work limit in tool calls that nobody measured, and nothing recorded what a run used.
+- Several Claude Code defaults (a 1-hour subagent cache, a late auto-compact window, large Bash output and skill listings) raise the cost of every turn, and nothing said so.
+- A context of several hundred thousand tokens multiplied the cost of each turn without any warning.
+- Installing the context-stack tools needed a manual step on each machine.
+
+Upgrading from 0.7.6 (steps, in order):
+
+1. Update to 0.7.7. On Claude Code run `claude plugin marketplace update alo-labs`, then `claude plugin update optimax@alo-labs`, and check `claude plugin list`. On Codex run `codex plugin add optimax@alo-labs-codex`: a marketplace upgrade can say up to date while the installed plugin is old. No ledger migration is needed, and the policy stays `optimal-ultra-ladder-v6`.
+2. On Codex, start a new session. Codex shows a "Hooks need review" prompt at startup. Trust all five Optimax hooks: `optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0`, `optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0`, `optimax@alo-labs-codex:hooks/hooks.json:user_prompt_submit:0:0`, `optimax@alo-labs-codex:hooks/hooks.json:stop:0:0` and `optimax@alo-labs-codex:hooks/hooks.json:subagent_start:0:0` (new in this release, for the `SubagentStart` hook). Codex resets the trust of every hook on an upgrade, even when its content is unchanged. In-session `/hooks` can show a hook as Trusted while the running session still refuses it, so a new session is the check.
+3. On Codex, run the guard self-test after `on`: spawn one helper named `ox_guard_selftest`. The guard must deny it with a message that starts `Optimax guard active (0.7.7)`. If the helper starts, the hooks are not trusted: start a new session and trust them.
+4. If you recorded a context-stack auto-install consent (`stack_ensure.py consent --record <source>`), the auto-install consent must be given again: the pins table now lists `graphify-mcp`, so the pins hash changed and the old record lapsed. The `on --auto-install` preference and `OPTIMAX_STACK_AUTO_INSTALL=1` are not affected.
+5. On Claude Code, dispatch each prepared helper on its role agent with the `model` and `effort` from `prepare`: `optimax:optimax-executor` (or `optimax:optimax-executor-haiku` for a Haiku launch) and `optimax:optimax-advisor`. A role agent must match the run's role. Paste the `brief_budget_line` from `prepare` into each brief. Dispatch a report-only reviewer with `optimax-run: unscored (review)` on `optimax:optimax-reviewer` (or `optimax:optimax-reviewer-haiku`), with `model` and `effort` on the call.
+6. To use the CLI surface, upgrade Optimax on every host first, then run `stack.py wire --tools all --yes --surface cli` (add `--remove-mcp` to drop the MCP entries Optimax wrote). A 0.7.6 plugin still prints the MCP routing line, and a 0.7.6 `wire` reverts the surface to `mcp`.
+
+Changes.
+
+Role agents (`agents/*.md`):
+
+- Prepared Claude helpers must use the `optimax:optimax-*` role agents, with the launch row's model and effort: `optimax-executor`, `optimax-executor-haiku`, `optimax-reviewer`, `optimax-reviewer-haiku` and `optimax-advisor`. The role agents now ship in the release archive.
+- The role agents get turn and compaction limits (`maxTurns: 200`, and an `autoCompactWindow` that needs Claude Code 2.1.296 or later; older versions ignore it), and Haiku variants, because Haiku costs 5x above 100k prompt tokens.
+- The role agents' tools now include the stack's MCP servers (Graphify and LeanCTX for every role; agentmemory for the Executors), and nothing else from MCP or other plugins. The Executors have Read, Edit, Write, Grep, Glob, Bash, Skill, WebFetch, WebSearch and Agent, so nested helpers are allowed. The reviewers have Read, Grep, Glob, Bash, WebFetch and WebSearch, and the advisor Read, Grep, Glob, WebFetch and WebSearch.
+- `native_dispatch.py` sets `subagent_type` to the matching role agent for the `claude-agent` route when the schema allows it and the agent file exists.
+
+Dispatch guard (`dispatch_guard.py`):
+
+- The PreToolUse matcher is now `^(Agent|Task|SendMessage)$|spawn_agent$|followup_task$|send_message$|^mcp__.*(agentmemory|lean[-_]?ctx)|^Bash$`. The last alternative, `^Bash$`, is new: Bash calls now run the guard. A `Bash` command outside a review is allowed before the guard reads any ledger or other file. Only a command that names `lean-ctx`, `agentmemory`, its loopback port or `stack.py` reads the transcript's first prompt to see whether this is a review.
+- The review ban on agentmemory and LeanCTX map views now extends to Bash: inside a review, a command that runs the agentmemory CLI, asks its loopback API or `stack.py recall`, or runs `lean-ctx` with a map or signatures mode is denied, the same as the MCP tools.
+- On a plugin install that ships the role agents, a prepared Claude dispatch must name the matching role agent in `subagent_type` and carry the launch row's `model` and `effort`. A `general-purpose`, `claude` or untyped call is denied with the agent to use. A role agent must match the run's role: an Executor run on a reviewer or advisor agent, or an Advisor run on an executor agent, is denied, and the message names the right agent. A Haiku launch on a standard role agent, and a non-Haiku launch on a `-haiku` agent, are denied. These deny texts end `, or prepare a new run only if the role or tier is wrong.`, and the role-agent line is printed first, above the `prepare` block. A skill-only install without the agent files keeps the 0.7.6 behaviour.
+- `unscored (research)` and `unscored (native)` are also accepted on the read-only role agents (`optimax:optimax-reviewer`, `optimax:optimax-reviewer-haiku` and `optimax:optimax-advisor`, bare or prefixed); before, they were denied as agents that can edit files. Any unscored call on an Optimax role agent must carry `model` and `effort`, or it is denied: `This unscored Agent call to optimax:optimax-reviewer-haiku omits model and effort, so it would inherit the parent's settings. Pass model: haiku and effort: <level>.` A Haiku model must use the `-haiku` variant and a non-Haiku model must not; the advisor is exempt.
+- The prompt-time context-size line: in a session that is on, the `UserPromptSubmit` hook adds one line (never a block) when the context crosses 200000 tokens since the turn before, or when a prompt comes more than an hour after the last assistant record with over 100000 tokens of context. `OPTIMAX_CONTEXT_NUDGE` moves the threshold, and `0` turns the line off. It reads at most the last 256 KiB of the transcript and reads the ledgers only when the line would fire. Codex transcripts carry no Claude usage records, so it stays quiet there.
+
+Hooks and activation:
+
+- `hooks/hooks.json` declares five hooks. The new read-only `SubagentStart` hook (no matcher, `activation.py subagent-hook`, statusMessage "Optimax: loading helper context", 5 second timeout) gives each helper the context stack line the main thread got at SessionStart: the manifest's `cli_routing` on the cli surface, else the MCP line, and only when a usable manifest and recorded wire consent exist. It reads no ledger and writes nothing. Codex fires it too, so it is a fifth Codex hook to trust (`subagent_start:0:0`).
+- The SessionStart hook adds one settings-check line when a standing default is on, or on resume or compact when a ledger exists. It names the Claude Code cost settings that differ from the recommended values and the command that prints the fixes (`settings_check.py --root <project>`). The line is Claude Code only: a Codex session never gets it. It is the first line dropped when the context is too long. Optimax never runs a fix.
+- `settings_check.py` checks `subagentPromptCacheTtl`, `autoCompactWindow`, `bashOutputMaxChars`, `skillListingBudgetFraction`, `skillListingMaxDescChars` and a missing user `~/.claude/agents/general-purpose.md`. The settings fixes write user settings only, and keep the first `.bak` copy. Each fix is a `python3 -I -c` command. A value that comes from the project or local settings file, or from an `env` block, gets a note that names the file and the key instead of a command. A non-finite `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (inf or nan) is reported as `invalid (inf)` (or `invalid (nan)`), never as JSON `Infinity`.
+- `on --auto-install` adds an opt-in for the context-stack auto-install: a local preference, never `team.json`. When that consent is effective and a context tool is missing, the SessionStart hook adds one line to run `stack_ensure.py ensure --background`. The hook itself starts nothing. No line is printed on Windows for the auto-install: `ensure` does nothing there.
+- `status` adds `settings` (Claude Code only): `keys`, `summary` and `command`, read-only, never stored, and failing open to no keys. So `status` adds `settings` beside `usage` and `stack_auto_install`.
+
+Controller (`performance.py`) and usage:
+
+- The 50th-run checkpoint: `prepare` refuses the launch that would reach each multiple of 50 runs in a session generation, with an estimate of the session's token budgets, until the request carries `wave_ok` (`"wave_ok": true`). Nothing is recorded by a refused call.
+- The turn-budget line in briefs: `prepare` returns `turn_budget`, `token_budget`, `budget_source` and `brief_budget_line` (`Turn budget: N turns (~X tokens). At about 80% of it, stop and write a handoff report (done, not done, next step).`) for the helper's brief. The budget is a tier default until the sidecar holds five measured runs of the same platform, role and tier, then their p75, clamped to 0.5x to 2x the default. A turn budget is capped at 200, the role agents' `maxTurns`, and it is computed at assess from observations recorded before the run's launch, so it matches the budget the brief carried. A run whose requests (or tokens) reached 80% of its own recorded budget handed off under the 80% rule and counts at that budget, so on-time handoffs no longer ratchet the budget down to the floor.
+- The usage sidecar: `assess` takes the receipt's `source_path` as `usage` and appends one observation per run to `.git/optimax/usage.local.jsonl` (or in `.optimax/` outside git, where the file is git-ignored; if it cannot be ignored nothing is written and the output says `not_recorded`). The sidecar is created with mode 0600, and its append and tail read refuse a symlink. It is never committed or synced. The `assess_template`, the `assess_json_template` and `assess_instruction` carry the optional `usage` field. `status` gains a usage section (the `status` usage section) with today's and the last 7 days' totals for the session and the project. A run over its budget is flagged `over_budget` and is still scored.
+- `usage_cost.py` adds a per-run list-price cost estimate for Claude transcripts and Pi sessions. A missing, resumed or unreadable transcript is `unknown`, never 0. A token budget of 999999 prints as `1M`, not `1000k`.
+
+Context stack (`stack.py` and its modules):
+
+- The context stack can be wired CLI-first with `wire --surface cli`, `--remove-mcp`, `ensure` and `recall`. A bare `wire` keeps the surface the manifest already records, and only `--surface mcp` switches back to MCP. The routing line is at most 400 characters.
+- `wire`, `verify` and `status` find the tools that `ensure` installed in `~/.optimax/stack/bin` (or `$OPTIMAX_STACK_HOME/bin`) and its `node_modules/.bin` even off PATH, and `ensure` also links graphify-mcp, which the mcp surface launches. Before, `wire --surface cli` skipped every tool that only `ensure` had installed. When `wire` returns early it reports the surface that was asked for.
+- `--remove-mcp` keeps entries that the user edited, entries whose tool CLI does not resolve, and entries of tools that the 400-character routing line leaves out, and says so: it removes only the MCP entries of tools the recorded routing line names.
+- The routing line records the path of `stack.py`, which a plugin update changes. `verify` and `status` warn when the recorded line is stale; `stack.py wire --yes` (a bare wire keeps the cli surface) or `stack.py repair` rewrites it.
+- A CLI is refused when the PATH directory it is found in lies inside the project or the working directory, even as a symlink to a binary outside them. A home folder is never treated as the project root, so the user's own bin folders stay usable.
+- The context-stack auto-installer (`stack.py ensure`, `stack_ensure.py`) installs pinned versions only with consent. It has a per-host back-off, and keeps a 24-hour per-tool failure back-off that a new pin table resets. `install-log.jsonl` and `ensure.out` rotate to `.1` at 256 KiB. Registry, mirror and CA variables reach the installers, and so does `XDG_CONFIG_HOME`, where uv, pipx and npm read their user config. A foreground `ensure` clears only the host back-offs of the hosts that the tools it tried reach. In `stack.py`, `ensure --tools ""` is a usage error: an empty list is not `all`. A relative `OPTIMAX_STACK_HOME` is ignored by `ensure`, as by activation. A lock file with an overflowing time no longer crashes the lock check, and an npm line such as `added 407 packages` is no longer read as a proxy refusal.
+
+Review ladder (`skills/review-ladder`):
+
+- The review ladder keeps two full-scope clean passes per rung, but verifies a fix batch only against the diff and its blast radius, sizes partitions by tokens (about 60k for Haiku reviewers and 120k for other models), batches read-only calls, and runs long test or build commands in the background with output to a file.
+- The Orchestrator states `Turn budget: N turns` in each reviewer brief. On a plugin install a report-only reviewer runs on `optimax:optimax-reviewer` (or `optimax:optimax-reviewer-haiku` for a Haiku model) with `model` and `effort` on the call.
+
+Docs.
+
+- The skill, the references, the README, `INSTALL.md` and the website describe the role agents, the five hooks and their Codex trust keys, the CLI surface, the auto-install, the settings check, the context-size line, budgets and the usage sidecar. The data page lists the new stores (`usage.local.jsonl`, `activation-stack.local.json`, `~/.optimax/activation-stack.json`, `install-log.jsonl`, `ensure.out`, `ensure-state.json`) and the new reads (the Claude settings files, the guard on every Bash call, the transcript tail on prompts and the `SubagentStart` hook reading the manifest). The published plan pages carry no currency amounts, and a test now also catches worded amounts across the site. The testing page lists every test file with its count.
+
+Behaviour changes.
+
+- Every Bash call now runs the guard (one short Python start per call, with no file read for an ordinary command). The guard's status message shows on each Bash call.
+- A prepared Claude helper on `general-purpose`, `claude` or no agent type is denied on a plugin install. Use the role agent the deny names.
+- Role agents do not see your other MCP servers or plugin tools. To give one another server, copy its file to `~/.claude/agents/` with the same name and add the server's `mcp__<server>__*` entry; dispatch that copy by its bare name (`optimax-executor`).
+- On Claude Code, helpers get the context-stack routing line from the `SubagentStart` hook, so briefs need not repeat it.
+- SessionStart can add a settings-check line and an auto-install line, and a prompt can get a context-size line. Each is one line, and none blocks.
+- `prepare` stops at each multiple of 50 runs in a session generation until the request carries `"wave_ok": true`.
+
+Known limits.
+
+- The guard checks dispatches and messages, not who does the work. It cannot stop the Orchestrator from doing a helper's work itself (root self-implementation).
+- Reaching a user-level copy of a role agent by its bare name is not yet verified in a live session. The guard accepts the bare name, with the same rules.
+- The `SubagentStart` hook and its Codex key `optimax@alo-labs-codex:hooks/hooks.json:subagent_start:0:0` follow the documented hook shapes; whether Codex fires the hook for a spawned helper is not yet verified in a live session.
+- The guard binds a prepared helper's role through its role agent, but it cannot bind the tier at dispatch. The receipt at `assess` is the backstop: a mismatch is excluded, never credited.
+- `autoCompactWindow` in the role agents needs Claude Code 2.1.296 or later; older versions ignore it.
+- The usage cost is a list-price estimate from the price table, not a bill, and a run with no readable transcript has no cost.
+- The settings check reads only the settings files and the environment; a value set another way (a managed policy, a command-line flag) is not seen.
+- A 0.7.6 plugin on another host reads a cli-surface manifest and prints the MCP routing line, and a 0.7.6 `wire` reverts the surface to `mcp`. Upgrade every host first.
+- `ensure` pins exact versions but no integrity hashes: npm lifecycle scripts run and transitive dependencies resolve at install time.
+
 ## 0.7.6
 
 Fixes what a live test of 0.7.5 on Claude Code and Codex found, and closes two gaps that 0.7.5 listed as known limits: messages sent to a finished helper, and helpers started by other helpers. The dispatch guard has a strict marker grammar, guards nested helpers and follow-up messages, and has a new `Stop` hook. The controller works on the primary checkout, finds your user id by itself, explains a damaged ledger, and takes requests on stdin. A live re-test of the 0.7.6 candidate on Claude Code and Codex in December 2026, and two full review sweeps after it, drove a second round of repairs to the guard, the controller, the receipt finder, the hooks and the context stack, all listed below. Both plugin manifests and the context-stack version string are 0.7.6.

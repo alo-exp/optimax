@@ -19,7 +19,7 @@ The overlap between LeanCTX and the other tools is resolved by `disabled_tools` 
 
 ## CLI routing (surface `cli`)
 
-When the manifest records `"surface": "cli"` (`stack.py wire --surface cli`, optionally with `--remove-mcp`), the three tools are used through their CLIs with Bash and no MCP tool exists. The owners above do not change; only the way in does. SessionStart announces one line, `Optimax context CLIs: ...`, naming the resolved paths. Use those absolute paths.
+When the manifest records `"surface": "cli"` (`stack.py wire --surface cli`, optionally with `--remove-mcp`), the three tools are used through their CLIs with Bash. No MCP tool is registered for them once `--remove-mcp` has removed the entries; without it the old entries stay registered. `--remove-mcp` removes only the MCP entries of tools the recorded routing line names, so a tool the 400-character line leaves out keeps its entry. The CLIs are found on PATH and in `~/.optimax/stack/bin` (or `$OPTIMAX_STACK_HOME/bin`) and its `node_modules/.bin`, even off PATH; a CLI is refused when the PATH directory it is found in lies inside the project or the working directory, even as a symlink. The line records the `stack.py` path, which a plugin update changes: `verify` and `status` warn when it is stale, and `stack.py wire --yes` or `stack.py repair` rewrites it. The owners above do not change; only the way in does. SessionStart announces one line, `Optimax context CLIs: ...`, naming the resolved paths. Use those absolute paths.
 
 | Job | CLI route | Notes |
 |---|---|---|

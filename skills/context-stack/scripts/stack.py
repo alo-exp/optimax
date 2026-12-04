@@ -45,7 +45,7 @@ import stack_runtime as rt  # noqa: E402
 import stack_toml  # noqa: E402
 from stack_redact import REDACTED, mask_args  # noqa: E402,F401
 
-VERSION = "0.7.6"
+VERSION = "0.7.7"
 EXIT_OK, EXIT_FAIL, EXIT_REFUSED = 0, 1, 2
 COMMANDS = ("status", "plan", "install", "update", "wire", "verify", "doctor", "repair", "retire", "migrate",
             "ensure", "recall")
@@ -2181,9 +2181,10 @@ def run_verify(c):
         add("codex-leanctx-hooks", "fail" if bad else "pass",
             "lean-ctx Codex hooks present: " + "; ".join(bad) if bad else "no lean-ctx Codex hooks")
         notes.append("Codex trusts hooks by content hash and this check cannot see trust state. At Codex's startup "
-                     "\"Hooks need review\" prompt, trust all four Optimax hooks (the SessionStart hook, the PreToolUse "
-                     "dispatch guard, the UserPromptSubmit hook and the Stop hook; keys "
+                     "\"Hooks need review\" prompt, trust all five Optimax hooks (the SessionStart hook, the SubagentStart "
+                     "hook, the PreToolUse dispatch guard, the UserPromptSubmit hook and the Stop hook; keys "
                      "optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0, "
+                     "optimax@alo-labs-codex:hooks/hooks.json:subagent_start:0:0, "
                      "optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0, "
                      "optimax@alo-labs-codex:hooks/hooks.json:user_prompt_submit:0:0 and "
                      "optimax@alo-labs-codex:hooks/hooks.json:stop:0:0, or optimax@<marketplace>:... for another "
