@@ -533,6 +533,25 @@ class CodexReceiptTests(ReceiptTestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(out["execution_id"], CHILD_A)
 
+    def test_child_whose_first_line_is_still_being_written_is_incomplete_not_missing(self):
+        # P1-R1-04: the host has created the child's rollout but its first record (session_meta) is cut mid-line, so the
+        # parent cannot be read from it yet. That is a run still being written (5 incomplete), never "no child" (2).
+        path = self.sessions / CHILD_A_REL
+        whole = path.read_text(encoding="utf-8")
+        first = whole.splitlines()[0]
+        for name, partial in (("cut line", first[:len(first) // 2]), ("empty file", "")):
+            with self.subTest(case=name):
+                path.write_text(partial, encoding="utf-8")
+                self.assertError(self.codex(PARENT_A, "--since", "2026-12-02T00:00:00Z"), 5, "incomplete")
+        path.write_text(whole, encoding="utf-8")  # the finished file is found again
+        self.assertEqual(self.codex(PARENT_A, "--since", "2026-12-02T00:00:00Z")[0], 0)
+
+    def test_complete_foreign_first_lines_still_mean_not_found(self):
+        # A first line that ends its line but is not a rollout record is another file: it never makes a run incomplete.
+        path = self.sessions / CHILD_A_REL
+        path.write_text("not json\n", encoding="utf-8")
+        self.assertError(self.codex(PARENT_A, "--since", "2026-12-02T00:00:00Z"), 2, "not_found")
+
     def test_candidate_with_unrecognised_body_is_refused(self):
         path = self.sessions / CHILD_A_REL
         lines = path.read_text().splitlines()

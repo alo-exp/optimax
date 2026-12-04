@@ -336,12 +336,19 @@ def _scan_dates(now, since):
     return [start + datetime.timedelta(days=n) for n in range((end - start).days + 1)]
 
 
+_PARTIAL = object()  # a first line the host has not finished writing yet (no line end, not whole JSON)
+
+
 def _first_record(path):
+    """The session_meta payload, None for a file that is not a readable rollout, _PARTIAL for a first line still in progress."""
     try:
         with open(path, encoding="utf-8") as stream:
-            record = json.loads(stream.readline())
-    except (OSError, UnicodeError, ValueError, RecursionError):
+            line = stream.readline()
+        record = json.loads(line)
+    except (OSError, UnicodeError, RecursionError):
         return None  # not a rollout we can read: another file in the folder, so it is skipped
+    except ValueError:
+        return None if line.endswith("\n") else _PARTIAL  # a finished line that is not JSON is another file
     if isinstance(record, dict) and record.get("type") == "session_meta" and isinstance(record.get("payload"), dict):
         return record["payload"]
     return None
@@ -417,7 +424,7 @@ def find_codex(parent_thread, task_name=None, since=None, sessions_dir=None, now
         _fail("not_found", f"sessions directory does not exist: {root}")
 
     folders = [root / f"{d.year:04d}" / f"{d.month:02d}" / f"{d.day:02d}" for d in _scan_dates(now_time, since_time)]
-    children = []
+    children, partial = [], []
     for folder in folders:
         if not folder.is_dir():
             continue
@@ -425,6 +432,9 @@ def find_codex(parent_thread, task_name=None, since=None, sessions_dir=None, now
             if not path.is_file():
                 continue
             meta = _first_record(path)
+            if meta is _PARTIAL:
+                partial.append(path)
+                continue
             if meta is None:
                 continue
             parents, paths = _codex_spawn(meta)
@@ -438,6 +448,10 @@ def find_codex(parent_thread, task_name=None, since=None, sessions_dir=None, now
         # The lead may name a helper by the path it expects (/root/<child>) while the child's
         # real path is nested under the lead (/root/<lead>/<child>): accept one leaf match.
         candidates = _codex_candidates(children, task_name, since_time, _leaf_matches)
+    if not candidates and partial:
+        # A rollout whose first record is cut cannot name its parent yet: it may be the child still being created.
+        _fail("incomplete", "a rollout in the scanned folders has no complete first record yet; the child is still "
+                            "being written, try again", source_path=str(partial[0]))
     if not candidates:
         _fail("not_found", "no child rollout of that parent thread in the scanned folders",
               scanned=[str(f) for f in folders], candidates=_codex_listing(children))
