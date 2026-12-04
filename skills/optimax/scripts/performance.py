@@ -52,6 +52,13 @@ OPTIMAX_LOCK_TIMEOUT seconds (default 15, 1-120). Model ids and efforts are matc
 and reason and a read-only `doctor` command; `doctor --repair` keeps the longest valid prefix after saving a
 copy, and `off` always works (one appended, well-formed row). A session another user's ledger already holds is
 not recorded under a second user without --allow-second-user.
+`abandon <run_id> [--reason TEXT]` closes a run that will never be assessed with an ordinary assessment row (score 0,
+verified false, the run's own model and effort, execution id `abandoned-<run_id>`), so replay excludes it as
+`unverified`. prepare/assess/import-history/relocate read their JSON from a file, from stdin (`-`) or from
+`--json`; a file inside model-perf/ is refused. status/on report `pending_runs` (this session and generation, no
+assessment yet) and, for an on session, ready-to-fill `prepare_template`, `prepare_advisor_template` and
+`assess_template` commands in the stdin form. `--user auto` takes the id from a valid project or user activation
+record (never from the ledgers in model-perf/). prepare on Codex adds `guard_trust_notice` unless the hook entry exists.
 
 A ledger tracked by git in this repository is bound to its repository, not its
 path. The `sync` command, enabled per project by a committed `.optimax/team.json` with
@@ -332,6 +339,8 @@ _CODEX_HOOK_KEY = re.compile(
 _CODEX_CONFIG_LIMIT = 2 << 20
 GUARD_SELF_TEST_TASK = "ox_guard_selftest"
 GUARD_SELF_TEST_EXPECT = "Optimax guard active"
+GUARD_TRUST_NOTICE = ("Tell the user now. In-session /hooks may show Trusted while the runtime refuses; start a new "
+                      "Codex session and approve in the startup review.")
 _SELF_TEST_STEP = (
     "Required next step, the Codex guard self-test: spawn one helper named `%s` and expect it to be denied "
     "with a message containing `%s`. If the spawn goes through instead, the Optimax hooks are not trusted "
@@ -1419,6 +1428,69 @@ class Engine:
                 if run["session"] == session and run_id not in state["assessments"]
                 and latest is not None and run["session_generation"] != latest["generation"]]
 
+    @staticmethod
+    def _pending_runs(session, state, latest):
+        """This session's runs of the current generation that no assessment covers yet (output only)."""
+        if latest is None or not latest["enabled"]:
+            return []
+        pending = []
+        for run_id, run in state["runs"].items():
+            if (run["session"] != session or run_id in state["assessments"]
+                    or run["session_generation"] != latest["generation"]):
+                continue
+            item = dict(run_id=run_id, role=run["role"], tier=run["tier"], model_id=run["model_id"],
+                        effort=run["effort"])
+            if run["platform"] == "codex":
+                item["task_name_marker"] = "ox_" + run_id[:12]
+            pending.append(item)
+        return pending
+
+    def _templates(self, session, state, platform=None, windows=None):
+        """Ready-to-fill prepare and assess commands (output only): the request goes on stdin, so no file is
+        written and nothing shared is read. Known models and rungs of the latest run on `platform` are filled
+        in; every other value is a `<placeholder>`."""
+        windows = sys.platform == "win32" if windows is None else windows
+        runs = list(state["runs"].values())
+        if platform is None:
+            platform = next((run["platform"] for run in reversed(runs) if run["session"] == session), None)
+
+        def quote(text, placeholder):
+            if windows:
+                return '"%s"' % text if not re.search(r'["%]', text) else placeholder
+            return shlex.quote(text)
+
+        def known(role):
+            for run in reversed(runs):
+                if run["platform"] == platform and run["role"] == role:
+                    return _json(run["models"]), _json(run["available_steps"])
+            return '{"<family>":"<model id>"}', "[<supported rung indices>]"
+
+        def command(name, fields):
+            body = "{" + ",".join('"%s":%s' % pair for pair in fields) + "}"
+            base = "python3 -I -B %s --root %s --user %s --session %s %s -" % (
+                quote(str(Path(__file__).resolve()), "<path>"), quote(str(self.root), "<project-root>"),
+                quote(self.user, "<user>"), quote(session, "<session>"), name)
+            if windows:
+                return "@'\n%s\n'@ | %s" % (body, base)
+            return "%s <<'EOF'\n%s\nEOF" % (base, body)
+
+        label = json.dumps(platform) if platform else '"<claude|codex>"'
+        models, steps = known("executor")
+        executor = command("prepare", [("platform", label), ("role", '"executor"'),
+                                       ("tier", '"<low|medium|high|design>"'), ("models", models),
+                                       ("available_steps", steps)])
+        models, steps = known("advisor")
+        advisor = command("prepare", [("platform", label), ("role", '"advisor"'),
+                                      ("advice_level", '"<medium|high|super_high>"'),
+                                      ("purpose", '"<planning|design|execution>"'),
+                                      ("complexity", '"<low|medium|high|super_high>"'),
+                                      ("needed", "<true|false>"), ("models", models), ("available_steps", steps)])
+        assess = command("assess", [("run_id", '"<run_id>"'), ("score", "<integer 0-5>"),
+                                    ("effective_model_id", '"<model id from the receipt>"'),
+                                    ("effective_effort", '"<effort from the receipt>"'),
+                                    ("execution_id", '"<agent or thread id>"'), ("verified", "<true|false>")])
+        return dict(prepare_template=executor, prepare_advisor_template=advisor, assess_template=assess)
+
     def _status(self, session, state, platform=None):
         tracks = []
         for _, track in sorted(state["tracks"].items()):
@@ -1440,7 +1512,11 @@ class Engine:
                 "records them as ineligible (session_disabled_or_changed).")
         if platform == "codex":
             notices.update(codex_guard_trust())
-        return dict(notices, enabled=state["sessions"].get(session, {}).get("enabled", False),
+        enabled = state["sessions"].get(session, {}).get("enabled", False)
+        if enabled:
+            notices.update(self._templates(session, state, platform))
+        notices["pending_runs"] = self._pending_runs(session, state, latest)
+        return dict(notices, enabled=enabled,
                     session_state="unset" if latest is None else ("on" if latest["enabled"] else "off"),
                     source=self._reported_source(latest),
                     activation=activation.resolve(self.root, team_check=team_committed),
@@ -2108,6 +2184,42 @@ class Engine:
             self._commit(rows, root_fd)
             return dict(result, **notes)
 
+    def abandon(self, run_id, reason=None, session=None):
+        """Close a prepared run that will never be assessed (the helper never started, was skipped or died).
+
+        Appends the ordinary assessment row: score 0, verified false, the run's own model and effort and the
+        execution id `abandoned-<run_id>`. Replay therefore excludes it as `unverified`: it never enters a
+        window, and every earlier controller reads it as an assessment. `reason` is echoed in the output only.
+        """
+        _string(run_id, "run_id")
+        if reason is not None:
+            _string(reason, "reason")
+        with self._locked() as root_fd:
+            rows = self._load(root_fd)
+            state = self._state(rows)
+            run = state["runs"].get(run_id)
+            if run is None:
+                raise ValueError("run %s is not in this ledger (model-perf/%s, user %s): it belongs to another user "
+                                 "or project, or the id is mistyped. Copy the run_id from its prepare output, with "
+                                 "that run's --user and --root." % (run_id, self.path.name, self.user))
+            if run.get("user_id") not in (None, self.user):
+                raise ValueError("run %s was prepared by user %s, not %s: abandon it with --user %s"
+                                 % (run_id, run["user_id"], self.user, run["user_id"]))
+            if run_id in state["assessments"]:
+                raise ValueError("run %s is already assessed; abandon only closes a run with no assessment"
+                                 % run_id)
+            request = dict(run_id=run_id, score=0, effective_model_id=run["model_id"],
+                           effective_effort=run["effort"], execution_id="abandoned-" + run_id, verified=False)
+            _validate_assessment_request(request)
+            result = self._append_assessment(rows, state, request)
+            self._commit(rows, root_fd)
+        notes = {}
+        if session is not None and run["session"] != session:
+            notes["assessed_from_other_session"] = True
+        if reason is not None:
+            notes["reason"] = " ".join(reason.split())
+        return dict(result, abandoned=True, score=0, verified=False, execution_id=request["execution_id"], **notes)
+
     def _append_assessment(self, rows, state, request, replayed=None):
         """Record one assessment and any resulting transition (shared by assess and replay).
 
@@ -2738,10 +2850,75 @@ def _command_root(argument, command, exact):
     return primary, given
 
 
+_REQUEST_COMMANDS = ("prepare", "assess", "import-history", "relocate")
+_REQUEST_LIMIT = 4 << 20
+_AUTO_USER = "auto"
+
+
+def _resolve_user(value, root):
+    """`--user auto`: the user id of a valid project activation record, else of the user preferences record,
+    whatever their on/off value. Never inferred from the ledgers in model-perf/ (that is another user's data)."""
+    if value != _AUTO_USER:
+        return value
+    environment = {key: item for key, item in os.environ.items()
+                   if key not in ("OPTIMAX_DEFAULT", "OPTIMAX_AUTOACTIVATE")}
+    user = activation.resolve(root, env=environment).get("user_id")
+    if not isinstance(user, str) or not user:
+        raise ValueError("--user auto found no user id: there is no valid project activation record or user "
+                         "preferences record. Ask the user for their Optimax user id and pass it as --user; do "
+                         "not take it from the ledger files in model-perf/")
+    return user
+
+
+def _read_stdin_text():
+    stream = getattr(sys.stdin, "buffer", None)
+    raw = stream.read(_REQUEST_LIMIT + 1) if stream is not None else sys.stdin.read(_REQUEST_LIMIT + 1)
+    if len(raw) > _REQUEST_LIMIT:
+        raise ValueError("request on stdin is larger than %d bytes" % _REQUEST_LIMIT)
+    return raw.decode("utf-8") if isinstance(raw, bytes) else raw
+
+
+def _inside_model_perf(path):
+    for candidate in (os.path.abspath(path), os.path.realpath(path)):
+        if "model-perf" in Path(candidate).parent.parts:
+            return True
+    return False
+
+
+def _request_object(arguments):
+    """The JSON request of prepare, assess, import-history or relocate: stdin (`-`), --json or a file."""
+    given = [item for item in (arguments.request, arguments.inline_json) if item is not None]
+    if not given:
+        raise ValueError("this command requires a JSON request: pass it on stdin (`%s -` with a heredoc), as "
+                         "--json '<json>' or as a request file path" % arguments.command)
+    if len(given) > 1:
+        raise ValueError("pass the request in exactly one of: a file path, - (stdin) or --json")
+    if arguments.inline_json is not None:
+        text = arguments.inline_json
+    elif arguments.request == "-":
+        text = _read_stdin_text()
+        if not text.strip():
+            raise ValueError("the request on stdin is empty: send the JSON object with a heredoc "
+                             "(`%s - <<'EOF'` ... `EOF`)" % arguments.command)
+    else:
+        if _inside_model_perf(arguments.request):
+            raise ValueError("a request file must not be inside model-perf/ (that directory holds the ledgers): "
+                             "send the JSON on stdin instead (`%s - <<'EOF'` ... `EOF`)" % arguments.command)
+        text = Path(arguments.request).read_text(encoding="utf-8")
+    try:
+        request = json.loads(text)
+    except RecursionError:
+        raise ValueError("request is nested too deeply")
+    if not isinstance(request, dict):
+        raise ValueError("request must be an object")
+    return request
+
+
 def main(argv=None):
     parser = _Parser(description=__doc__)
     parser.add_argument("--root", required=True)
-    parser.add_argument("--user", required=True)
+    parser.add_argument("--user", required=True,
+                        help="the ledger's user id; `auto` takes it from a valid project or user activation record")
     parser.add_argument("--session")  # required by every command except doctor (checked below)
     parser.add_argument("--platform", choices=("claude", "codex"))
     parser.add_argument("--complexity", choices=("low", "medium", "high", "super_high"))
@@ -2762,16 +2939,21 @@ def main(argv=None):
                              "here already holds it")
     parser.add_argument("--repair", action="store_true",
                         help="with doctor: keep the longest valid prefix of a damaged ledger after saving a copy")
-    parser.add_argument("command", choices=("status", "on", "off", "prepare", "assess", "import-history", "adopt-policy",
-                                            "relocate", "sync", "reconcile", "doctor"))
-    parser.add_argument("request", nargs="?")
+    parser.add_argument("--json", dest="inline_json", metavar="JSON",
+                        help="the request of prepare/assess as inline JSON instead of a file path or `-` (stdin)")
+    parser.add_argument("--reason", help="with abandon: why the run was abandoned (echoed, never stored)")
+    parser.add_argument("command", choices=("status", "on", "off", "prepare", "assess", "abandon", "import-history",
+                                            "adopt-policy", "relocate", "sync", "reconcile", "doctor"))
+    parser.add_argument("request", nargs="?",
+                        help="prepare/assess: a request file path or `-` for stdin; abandon: the run_id")
     try:
         arguments = parser.parse_args(argv)
         command = arguments.command
         if arguments.session is None and command != "doctor":
             raise ValueError("the following arguments are required: --session")
         root, given = _command_root(arguments.root, command, arguments.exact_root)
-        engine = Engine(root, arguments.user)
+        user = _resolve_user(arguments.user, root)
+        engine = Engine(root, user)
         if arguments.native_context is not None and command != "on":
             raise ValueError("--native-context is only valid for on")
         if arguments.scope is not None and command not in ("on", "off"):
@@ -2782,6 +2964,10 @@ def main(argv=None):
             raise ValueError("--allow-second-user is only valid for on and off")
         if arguments.repair and command != "doctor":
             raise ValueError("--repair is only valid for doctor")
+        if arguments.reason is not None and command != "abandon":
+            raise ValueError("--reason is only valid for abandon")
+        if arguments.inline_json is not None and command not in _REQUEST_COMMANDS:
+            raise ValueError("this command does not accept --json")
         if arguments.sync:
             raise ValueError(SYNC_FLAG_RETIRED)
         if arguments.push and command != "sync":
@@ -2814,16 +3000,20 @@ def main(argv=None):
                                               native_context=native_context, instruction_context=instruction_context,
                                               source=arguments.source or "explicit", scope=arguments.scope,
                                               sync=arguments.sync, allow_second_user=arguments.allow_second_user))
-        else:
+        elif command == "abandon":
             if arguments.request is None:
-                raise ValueError("this command requires a JSON request file")
-            request = json.loads(Path(arguments.request).read_text(encoding="utf-8"))
-            if not isinstance(request, dict):
-                raise ValueError("request must be an object")
+                raise ValueError("abandon requires a run_id: abandon <run_id> [--reason TEXT]")
+            result = engine.abandon(arguments.request, reason=arguments.reason, session=arguments.session)
+        else:
+            request = _request_object(arguments)
             if command == "relocate":
                 result = engine.relocate(**request)
             elif command == "prepare":
                 result = engine.prepare(session=arguments.session, **request)
+                if result.get("platform") == "codex":
+                    trust = codex_guard_trust()["guard_trust"]
+                    if trust != "unverified":
+                        result = dict(result, guard_trust=trust, guard_trust_notice=GUARD_TRUST_NOTICE)
             elif command == "assess":
                 result = engine.assess(session=arguments.session, **request)
             else:
@@ -2831,7 +3021,7 @@ def main(argv=None):
         result = dict(result, root=str(root))
         if root != given:
             result["root_normalized_from"] = str(given)
-            stray = _stray_ledger(given, arguments.user)
+            stray = _stray_ledger(given, user)
             if stray is not None:
                 result["stray_ledger"] = stray
     except (OSError, UnicodeError, ValueError, TypeError, NotImplementedError, csv.Error) as error:

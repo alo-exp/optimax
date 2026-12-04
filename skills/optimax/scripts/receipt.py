@@ -109,6 +109,42 @@ def _claude_real_assistant(record):
     return (record.get("message") or {}).get("model") != SYNTHETIC_MODEL
 
 
+def _claude_is_coordinator(record):
+    """A user record the coordinator wrote into a run: a steer, or a follow-up to a finished one."""
+    origin = record.get("origin")
+    return record.get("type") == "user" and isinstance(origin, dict) and origin.get("kind") == "coordinator"
+
+
+def _claude_opens_segment(records, index, prompts):
+    """Whether records[index] starts a prompt segment: a new run, or a resumed one.
+
+    A coordinator message is a steer while the run is live, so it counts only when it
+    arrives after the transcript finished. Before the first prompt it is judged like any
+    other record.
+    """
+    record = records[index]
+    if not prompts or not _claude_is_coordinator(record):
+        return _claude_is_prompt(record)
+    return _claude_transcript_finished(records[:index])
+
+
+def _claude_content_items(record):
+    message = record.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    return [item for item in content if isinstance(item, dict)] if isinstance(content, list) else []
+
+
+def _claude_handback_results(records):
+    """Results of SubagentHandback calls whose tool result ended the turn (toolEndsTurn)."""
+    calls = {item.get("id") for record in records if record.get("type") == "assistant"
+             for item in _claude_content_items(record)
+             if item.get("type") == "tool_use" and item.get("id") and item.get("name") in HANDBACK_TOOLS}
+    return [item.get("tool_use_id") for record in records
+            if record.get("type") == "user" and record.get("toolEndsTurn") is True
+            for item in _claude_content_items(record)
+            if item.get("type") == "tool_result" and item.get("tool_use_id") in calls]
+
+
 def _claude_transcript_finished(records):
     conversation = [r for r in records if (r.get("type") == "user" and not r.get("isMeta"))
                     or _claude_real_assistant(r)]
@@ -172,12 +208,12 @@ def find_claude(agent_id, session_id=None, projects_dir=None):
     records, truncated = _read_jsonl(path)
 
     prompts, assistants = [], []
-    for record in records:
+    for index, record in enumerate(records):
         if record.get("agentId") not in (None, agent_id):
             _fail("unrecognised_format", f"{path} contains records of another agent")
         # Record sessionId can name an earlier session (resumed or forked parent); the
         # session directory that holds the transcript is authoritative.
-        if _claude_is_prompt(record):
+        if _claude_opens_segment(records, index, prompts):
             prompts.append(record)
         if _claude_real_assistant(record):
             message = record.get("message")
@@ -199,6 +235,10 @@ def find_claude(agent_id, session_id=None, projects_dir=None):
     if len(prompts) > 1:
         _fail("resumed", "the transcript holds more than one prompt segment (resumed or re-prompted run)",
               segments=len(prompts), source_path=str(path))
+    handbacks = _claude_handback_results(records)
+    if len(handbacks) > 1:
+        _fail("resumed", "the run handed back its report more than once (resumed after a finished report)",
+              handbacks=len(handbacks), source_path=str(path))
     incomplete = _claude_completion(path, records, truncated)
     if incomplete:
         _fail("incomplete", incomplete, source_path=str(path))
@@ -260,6 +300,40 @@ def _task_matches(task_name, paths):
     return False
 
 
+def _leaf_matches(task_name, paths):
+    """A nested name that no child path equals: match the child's own leaf instead."""
+    leaf = task_name.rsplit("/", 1)[-1]
+    return bool(leaf) and any(path.rsplit("/", 1)[-1] == leaf for path in paths)
+
+
+def _codex_candidates(children, task_name, since_time, matches):
+    candidates = {}
+    for path, meta, paths in children:
+        if task_name is not None and not matches(task_name, paths):
+            continue
+        if since_time is not None and _codex_started_before(path, meta, since_time):
+            continue
+        if not isinstance(meta.get("id"), str) or not meta["id"]:
+            _fail("unrecognised_format", f"{path} session_meta has no id")
+        candidates.setdefault(meta["id"], (path, paths))
+    return candidates
+
+
+def _codex_started_before(path, meta, since_time):
+    if not isinstance(meta.get("timestamp"), str):
+        return False
+    try:
+        started = _parse_time(meta["timestamp"], "session_meta.timestamp")
+    except ReceiptError:
+        _fail("unrecognised_format", f"{path} has an unparseable session_meta.timestamp")
+    return started < since_time
+
+
+def _codex_listing(children):
+    return [dict(execution_id=meta.get("id"), agent_path=(paths[0] if paths else None), source_path=str(path))
+            for path, meta, paths in children]
+
+
 def find_codex(parent_thread, task_name=None, since=None, sessions_dir=None, now=None):
     _check_id(parent_thread, "--parent-thread")
     if task_name is not None and (not TASK_PATTERN.fullmatch(task_name) or len(task_name) > 256):
@@ -274,7 +348,7 @@ def find_codex(parent_thread, task_name=None, since=None, sessions_dir=None, now
         _fail("not_found", f"sessions directory does not exist: {root}")
 
     folders = [root / f"{d.year:04d}" / f"{d.month:02d}" / f"{d.day:02d}" for d in _scan_dates(now_time, since_time)]
-    candidates = {}
+    children = []
     for folder in folders:
         if not folder.is_dir():
             continue
@@ -289,23 +363,19 @@ def find_codex(parent_thread, task_name=None, since=None, sessions_dir=None, now
                 continue
             if len(parents) > 1:
                 _fail("unrecognised_format", f"{path} names two different parent threads")
-            if task_name is not None and not _task_matches(task_name, paths):
-                continue
-            if since_time is not None and isinstance(meta.get("timestamp"), str):
-                try:
-                    started = _parse_time(meta["timestamp"], "session_meta.timestamp")
-                except ReceiptError:
-                    _fail("unrecognised_format", f"{path} has an unparseable session_meta.timestamp")
-                if started < since_time:
-                    continue
-            if not isinstance(meta.get("id"), str) or not meta["id"]:
-                _fail("unrecognised_format", f"{path} session_meta has no id")
-            candidates.setdefault(meta["id"], (path, sorted(paths)))
+            children.append((path, meta, sorted(paths)))
+    candidates = _codex_candidates(children, task_name, since_time, _task_matches)
+    if not candidates and task_name is not None and "/" in task_name:
+        # The lead may name a helper by the path it expects (/root/<child>) while the child's
+        # real path is nested under the lead (/root/<lead>/<child>): accept one leaf match.
+        candidates = _codex_candidates(children, task_name, since_time, _leaf_matches)
     if not candidates:
         _fail("not_found", "no child rollout of that parent thread in the scanned folders",
-              scanned=[str(f) for f in folders])
+              scanned=[str(f) for f in folders], candidates=_codex_listing(children))
     if len(candidates) > 1:
-        _fail("ambiguous", "more than one child of that parent thread; pass --task-name",
+        message = ("more than one child of that parent thread; pass --task-name" if task_name is None
+                   else "more than one child of that parent thread matches --task-name; pass its agent_path")
+        _fail("ambiguous", message,
               candidates=[dict(execution_id=k, agent_path=(v[1][0] if v[1] else None), source_path=str(v[0]))
                           for k, v in sorted(candidates.items())])
     execution_id, (path, _) = next(iter(candidates.items()))

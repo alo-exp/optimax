@@ -1,4 +1,4 @@
-"""Optimax read-only PreToolUse dispatch guard (Claude Code and Codex).
+"""Optimax read-only PreToolUse dispatch guard and Stop hook (Claude Code and Codex).
 
 In a session that is `on` in the project's ledger, a helper dispatch (Claude `Agent`/`Task`, Codex
 `spawn_agent`) is denied unless it names a reservation from `performance.py prepare` for this session, this
@@ -30,15 +30,37 @@ then the payload `cwd` (primary checkout of each). The session is guarded if the
 holder says on, a marker is valid if ANY such holder validates it, and `OPTIMAX_USER` naming a ledger that holds
 the session selects it alone. A bad row never hides the session: it is skipped, the last parseable state
 stands (a session known only from bad rows counts as on), and the deny text switches to a recovery variant
-that names `doctor` and `off`. A nested helper (a non-empty string `agent_id`, `subagent_id`,
-`parent_session_id`, `parent_thread_id` or `agent_path` at the top level) is allowed: it cannot run prepare.
+that names `doctor` and `off`.
+
+Nested helpers are guarded like the root. A nested helper (a non-empty string `agent_id`, `subagent_id`,
+`parent_session_id`, `parent_thread_id` or `agent_path` at the top level) carries the root's `session_id`; a Codex
+lead also ran `on` and `prepare` under its own thread id, which is the payload `agent_id`. The dispatch is guarded
+when either session is on, and a reservation of either session is accepted. The deny text is addressed to a helper
+(it never offers `off`).
+
+Follow-ups (Claude `SendMessage`; Codex `followup_task` and `send_message`, also host-prefixed): from the root only,
+a message to an already assessed helper is denied, because new or fix work is a new prepared dispatch (a continued
+helper cannot be scored). Claude: `to` or `recipient` equals the `request.execution_id` of an assessment row (a row
+is parsed only when the target occurs in it). Codex: the last `/`-segment of `target` fully matches `ox_<12 hex>`
+(plus an optional `_label`) and that prefix names an assessed run of this session. Anything else (a running or
+unknown helper, a teammate, `/root`, a message from a nested helper to its parent) is allowed. There is no escape.
+
+Stop hook: the same script, dispatched on `hook_event_name` "Stop". In an `on` session it blocks once with
+`{"decision": "block", "reason": ...}` while this session and generation still hold prepared runs that are neither
+assessed nor abandoned (up to four are listed with the exact receipt, assess and abandon commands). It never blocks
+when `stop_hook_active` is set, for a nested sender, or while `background_tasks` lists a subagent that is still
+running; a damaged ledger allows. Every ledger problem allows.
+
+Standing default: a session that no ledger holds, in a project whose standing default is ON with a recorded user id
+and no kill switch, was never activated. A spawn is denied, and the Stop hook blocks once, with the `on --source
+... --platform ...` and `off` commands. A session that is explicitly off, and a nested helper, are never affected.
 
 The guard is stateless, read-only and fails open: it takes no lock, writes nothing (not even `__pycache__`;
 run it with `-B`), runs no subprocess and never validates the ledger. It reads each ledger once, without
-following symlinks. Any doubt (unreadable or oversize file, no valid header, unexpected exception, nested
-helper, unknown session, scan budget spent) allows the dispatch. Limits: it cannot see whether one run id is
-reused by two spawns, and it does nothing on a host that has not trusted the hook. Opt out with
-OPTIMAX_GUARD=0 or OPTIMAX_AUTOACTIVATE=0. Standard library only; Python 3.9 or newer.
+following symlinks. Any doubt (unreadable or oversize file, no valid header, unexpected exception, unknown
+session, scan budget spent) allows the dispatch. Limits: it cannot see whether one run id is reused by two
+spawns, and it does nothing on a host that has not trusted the hook. Opt out with OPTIMAX_GUARD=0 or
+OPTIMAX_AUTOACTIVATE=0. Standard library only; Python 3.9 or newer.
 """
 import csv
 import io
@@ -72,10 +94,16 @@ _SELFTEST_NAME = "ox_guard_selftest"
 _OFF_VALUES = ("0", "false", "no", "off")
 _SUBAGENT_KEYS = ("agent_id", "subagent_id", "parent_session_id", "parent_thread_id", "agent_path")
 _TEXT_LIMIT = 2 * 1024 * 1024
-_REQUEST_PATH = "/tmp/optimax-request.json"
+_TERMINAL_STATUS = frozenset(("completed", "complete", "done", "failed", "error", "killed", "cancelled", "canceled",
+                              "stopped", "finished", "exited"))
+_ASSESS_TEMPLATE = {"score": "<0-5>", "effective_model_id": "<from the receipt>",
+                    "effective_effort": "<from the receipt>", "execution_id": "<from the receipt>", "verified": True}
 _FIRST_LINE = "Optimax dispatch guard: expected policy stop, not a crash. Do this, then retry:"
 _PLACEHOLDER_STEPS = "<ladder step indices available>"
 _PENDING_SHOWN = 4
+_STOP_FIRST_LINE = "Optimax Stop hook: expected policy stop, not a crash."
+_UNSET_LINE = ("A standing default is ON but this session was never activated. Run this (then prepare the helper), or "
+               "opt this session out:")
 
 
 class _Allow(Exception):
@@ -117,6 +145,16 @@ def _read_stdin(limit=_STDIN_LIMIT, deadline=_STDIN_DEADLINE):
 
 def _is_dispatch(name):
     return isinstance(name, str) and (name in ("Agent", "Task") or name.endswith("spawn_agent"))
+
+
+def _is_followup(name):
+    """Claude `SendMessage`, or a Codex `followup_task` / `send_message` (host-prefixed too), never an MCP tool."""
+    return isinstance(name, str) and (name == "SendMessage" or (
+        not name.startswith("mcp__") and name.endswith(("followup_task", "send_message"))))
+
+
+def _is_nested(payload):
+    return any(isinstance(payload.get(key), str) and payload[key].strip() for key in _SUBAGENT_KEYS)
 
 
 def _is_codex(name):
@@ -233,7 +271,7 @@ def _read_ledger(path):
 class _Scan(object):
     """What one pass over a ledger found."""
 
-    __slots__ = ("current", "launches", "assessed", "damaged", "bad_line", "mentioned", "bound")
+    __slots__ = ("current", "launches", "assessed", "damaged", "bad_line", "mentioned", "bound", "executions")
 
     def __init__(self):
         self.current = None       # the last parseable session row of this session
@@ -243,6 +281,7 @@ class _Scan(object):
         self.bad_line = None      # line number of the first such row, when known
         self.mentioned = False    # a bad row mentions this session
         self.bound = None         # the project root the ledger's metadata row is bound to
+        self.executions = {}      # execution id -> run id, for the assessment rows that name a follow-up target
 
     def flag(self, line, mentions):
         self.damaged = True
@@ -252,8 +291,11 @@ class _Scan(object):
             self.mentioned = True
 
 
-def _scan(text, session, wanted):
-    """One pass over a ledger. A bad row is skipped and flagged, never fatal; a bad header raises _Allow."""
+def _scan(text, session, wanted, targets=()):
+    """One pass over a ledger. A bad row is skipped and flagged, never fatal; a bad header raises _Allow.
+
+    `targets` are follow-up target strings: an assessment row is parsed only when one occurs in it.
+    """
     csv.field_size_limit(_LEDGER_LIMIT)
     reader = csv.reader(io.StringIO(text, newline=""))
     try:
@@ -316,6 +358,13 @@ def _scan(text, session, wanted):
                 result.launches[row[ident]] = data
         elif event == "assessment":
             result.assessed.add(row[ident])
+            if targets and any(target in raw for target in targets):
+                try:
+                    execution = json.loads(raw)["request"]["execution_id"]
+                except (ValueError, KeyError, TypeError):
+                    continue
+                if isinstance(execution, str) and execution in targets:
+                    result.executions.setdefault(execution, row[ident])
         elif event == "metadata" and result.bound is None:
             try:
                 bound = json.loads(raw).get("root")
@@ -328,10 +377,10 @@ def _scan(text, session, wanted):
 class _Holder(object):
     """A ledger that holds the session, with the state its latest row gives."""
 
-    __slots__ = ("path", "scan", "on", "generation")
+    __slots__ = ("path", "scan", "on", "generation", "session")
 
-    def __init__(self, path, scan):
-        self.path, self.scan = path, scan
+    def __init__(self, path, scan, session=None):
+        self.path, self.scan, self.session = path, scan, session
         current = scan.current
         if current is not None:
             self.on = current.get("enabled") is True and isinstance(current.get("generation"), str)
@@ -372,8 +421,8 @@ def _user_of(path):
     return os.path.basename(path)[:-len("-model-perf.csv")]
 
 
-def _holders(root, env, session, wanted, activation, deadline):
-    """Every ledger of `root` that holds the session; OPTIMAX_USER naming one that does selects it alone."""
+def _holders(root, env, sessions, wanted, targets, activation, deadline):
+    """Every ledger of `root` that holds one of `sessions`; OPTIMAX_USER naming one that does selects it alone."""
     directory = os.path.join(root, "model-perf")
     try:
         if stat.S_ISLNK(os.lstat(directory).st_mode) or not os.path.isdir(directory):
@@ -395,16 +444,22 @@ def _holders(root, env, session, wanted, activation, deadline):
             break  # scan budget spent: fail open on whatever was not reached
         try:
             text = _read_ledger(path)
-            if session not in text:
-                continue
-            scan = _scan(text, session, wanted)
         except (_Allow, ValueError, UnicodeError, csv.Error):
             continue  # an unreadable, oversize, linked or corrupt candidate never blocks a dispatch
-        if scan.current is None and not scan.mentioned:
-            continue
-        found.append(_Holder(path, scan))
-        if named and env_user and _user_of(path) == env_user:
-            return found[-1:]
+        here = []
+        for session in sessions:
+            if session not in text:
+                continue
+            try:
+                scan = _scan(text, session, wanted, targets)
+            except (_Allow, ValueError, UnicodeError, csv.Error):
+                continue
+            if scan.current is None and not scan.mentioned:
+                continue
+            here.append(_Holder(path, scan, session))
+        found.extend(here)
+        if here and named and env_user and _user_of(path) == env_user:
+            return here
     return found
 
 
@@ -418,55 +473,153 @@ def _quote(text, placeholder, windows=None):
     return placeholder if '"' in text or "%" in text else '"%s"' % text
 
 
-def _decide(payload, env):
-    if str(env.get("OPTIMAX_GUARD", "")).strip().lower() in _OFF_VALUES:
-        raise _Allow
-    if str(env.get("OPTIMAX_AUTOACTIVATE", "")).strip().lower() in _OFF_VALUES:
-        raise _Allow
-    if not isinstance(payload, dict) or not _is_dispatch(payload.get("tool_name")):
-        raise _Allow
-    if any(isinstance(payload.get(key), str) and payload[key].strip() for key in _SUBAGENT_KEYS):
-        raise _Allow  # a nested helper (a non-empty id string on both hosts) cannot run prepare
+class _Request(object):
+    """What every event needs: the sessions to look for, the project roots to look in and the controller scripts."""
+
+    __slots__ = ("session", "sessions", "nested", "bases", "activation", "here")
+
+
+def _switched_off(env):
+    for name in ("OPTIMAX_GUARD", "OPTIMAX_AUTOACTIVATE"):
+        if str(env.get(name, "")).strip().lower() in _OFF_VALUES:
+            raise _Allow
+
+
+def _request(payload, env):
+    """Validate the payload's session and project; import `activation` (after the cheap checks). Raises _Allow."""
     session = payload.get("session_id")
     if not isinstance(session, str) or not _SESSION_ID.fullmatch(session):
         raise _Allow
-    bases = []
+    request = _Request()
+    request.session, request.sessions = session, [session]
+    request.nested = _is_nested(payload)
+    agent = payload.get("agent_id")  # a Codex lead ran `on` and `prepare` under its own thread id
+    if isinstance(agent, str) and agent != session and _SESSION_ID.fullmatch(agent):
+        request.sessions.append(agent)
+    request.bases = []
     for candidate in (env.get("CLAUDE_PROJECT_DIR"), payload.get("cwd")):
         if isinstance(candidate, str) and candidate and "\x00" not in candidate and os.path.isdir(candidate):
-            bases.append(candidate)
-    if not bases:
+            request.bases.append(candidate)
+    if not request.bases:
         raise _Allow
-    here = os.path.dirname(os.path.abspath(__file__))
-    sys.path.insert(0, here)
-    import activation  # standard library only; imported after the cheap checks above
+    request.here = os.path.dirname(os.path.abspath(__file__))
+    sys.path.insert(0, request.here)
+    import activation  # standard library only
+    request.activation = activation
+    return request
+
+
+def _survey(request, env, wanted=frozenset(), targets=()):
+    """Look in each project root for the ledgers that hold the session.
+
+    Returns (root, on, roots, seen): the first root with an `on` holder and its on holders, every root looked at, and
+    whether any ledger held the session at all (a session that is off is known; an unset one is not).
+    """
+    deadline = time.monotonic() + _SCAN_SECONDS
+    roots, seen = [], False
+    for base in request.bases:
+        candidate = str(request.activation.primary_root(base))
+        if candidate in roots:
+            continue
+        roots.append(candidate)
+        holders = _holders(candidate, env, request.sessions, wanted, targets, request.activation, deadline)
+        seen = seen or bool(holders)
+        on = [holder for holder in holders if holder.on]
+        if on:
+            return candidate, on, roots, True
+    return None, [], roots, seen
+
+
+def _unset_default(roots, env, activation):
+    """(root, state) when the first project with a standing default has it ON with a user id and no kill switch."""
+    for root in roots:
+        try:
+            state = activation.resolve(root, env=env)
+        except Exception:
+            raise _Allow from None
+        if state.get("default") in ("on", "off"):
+            user = state.get("user_id")
+            if (state["default"] == "on" and isinstance(user, str) and _SAFE_ID.fullmatch(user)
+                    and "kill_switch" not in state.get("reasons", ()) and state.get("source") in
+                    ("auto:project", "auto:env", "auto:user")):
+                return root, state
+            raise _Allow
+    raise _Allow
+
+
+def _decide(payload, env):
+    """The deny reason for a PreToolUse payload; raises _Allow to allow."""
+    _switched_off(env)
+    if not isinstance(payload, dict):
+        raise _Allow
+    name = payload.get("tool_name")
+    if _is_followup(name):
+        return _decide_followup(payload, env, name)
+    if not _is_dispatch(name):
+        raise _Allow
+    request = _request(payload, env)
+    session = request.session
     tool_input = payload.get("tool_input")
-    host = "codex" if _is_codex(payload["tool_name"]) else "claude"
+    host = "codex" if _is_codex(name) else "claude"
     markers = _markers(tool_input) if tool_input is not None else []
     near_miss = not markers and tool_input is not None and _mentions_marker(tool_input)
     markers = list(dict.fromkeys(markers))
     wanted = {value for value in markers if _RUN_ID.fullmatch(value) and not value.startswith("unscored")}
-    deadline = time.monotonic() + _SCAN_SECONDS
-    seen, root, on = set(), None, []
-    for base in bases:
-        candidate = str(activation.primary_root(base))
-        if candidate in seen:
-            continue
-        seen.add(candidate)
-        on = [holder for holder in _holders(candidate, env, session, wanted, activation, deadline) if holder.on]
-        if on:
-            root = candidate
-            break
+    root, on, roots, seen = _survey(request, env, wanted)
     if not on:
-        raise _Allow
+        if seen or request.nested:
+            raise _Allow
+        root, state = _unset_default(roots, env, request.activation)
+        return _unset_reason(root, state, session, request.here, host)
     fields = tool_input if isinstance(tool_input, dict) else {}
-    name = fields.get("task_name")
-    name = name if isinstance(name, str) else ""
-    if name.rsplit("/", 1)[-1] == _SELFTEST_NAME:
+    task = fields.get("task_name")
+    task = task if isinstance(task, str) else ""
+    if task.rsplit("/", 1)[-1] == _SELFTEST_NAME:
         return ("Optimax guard active ({}): this denial is the expected result of the guard self-test, not an "
                 "error. No helper was started and nothing needs fixing; tell the user the guard works, then "
                 "carry on.".format(_VERSION))
-    judged = [_judge(holder, session, markers, near_miss, host, fields) for holder in on]  # raises _Allow if any allows
-    return _deny_reason(root, session, here, host, on, judged)
+    # Each holder judges against its own session; _judge raises _Allow when any holder accepts the dispatch.
+    judged = [_judge(holder, holder.session, markers, near_miss, host, fields) for holder in on]
+    return _deny_reason(root, session, request.here, host, on, judged, nested=request.nested)
+
+
+def _decide_followup(payload, env, name):
+    """Deny a message to a helper whose run is already assessed (root senders only); raises _Allow otherwise."""
+    if _is_nested(payload):
+        raise _Allow  # a helper talking to its parent or lead
+    fields = payload.get("tool_input")
+    if not isinstance(fields, dict):
+        raise _Allow
+    host = "claude" if name == "SendMessage" else "codex"
+    if host == "claude":
+        targets = tuple(dict.fromkeys(value for value in (fields.get("to"), fields.get("recipient"))
+                                      if isinstance(value, str) and _SESSION_ID.fullmatch(value)))
+        prefix = None
+    else:
+        target = fields.get("target")
+        token = _TASK_TOKEN.fullmatch(target.rsplit("/", 1)[-1]) if isinstance(target, str) else None
+        targets, prefix = (), (token.group(1) if token else None)
+        if prefix is None:
+            raise _Allow
+    if host == "claude" and not targets:
+        raise _Allow
+    request = _request(payload, env)
+    root, on, _, _ = _survey(request, env, frozenset(), targets)
+    for holder in on:
+        if holder.scan.damaged:
+            continue  # the controller commands would fail: never block on a damaged ledger
+        scan = holder.scan
+        if host == "claude":
+            hit = next(((target, scan.executions[target]) for target in targets if target in scan.executions), None)
+        else:
+            matches = [run_id for run_id, data in scan.launches.items()
+                       if data.get("session") == holder.session and run_id.startswith(prefix)]
+            hit = ((target.rsplit("/", 1)[-1], matches[0])
+                   if len(matches) == 1 and matches[0] in scan.assessed else None)
+        if hit:
+            mine = [(run_id, data) for run_id, data in scan.launches.items() if data.get("session") == holder.session]
+            return _followup_reason(root, request.session, request.here, host, holder, mine, hit)
+    raise _Allow
 
 
 def _judge(holder, session, markers, near_miss, host, fields):
@@ -601,19 +754,33 @@ def _problem_line(problem, host, ledger):
     return _STATE_TEXT[problem[0]].format(run=problem[1], ledger=ledger, prepared=prepared, host=host)
 
 
-def _deny_reason(root, session, here, host, on, judged, windows=None):
+def _base_command(root, session, here, user, windows):
+    return "python3 -I -B {} --root {} --user {} --session {}".format(
+        _quote(os.path.join(here, "performance.py"), "<skill scripts dir>/performance.py", windows),
+        _quote(root, "<project-root>", windows), _quote(user, "<user>", windows), _quote(session, "<session>", windows))
+
+
+def _shown_root(holder, root):
+    bound = holder.scan.bound
+    try:
+        return bound if bound and os.path.samefile(bound, root) else root  # e.g. a case-variant spelling
+    except OSError:
+        return root
+
+
+def _stdin_lines(base, verb, request, windows):
+    """The command lines that hand `request` (one JSON line) to `verb` on stdin: no shared /tmp file."""
+    if windows:
+        return ["Save this request as request.json:", request, "{} {} request.json".format(base, verb)]
+    return ["{} {} - <<'EOF'".format(base, verb), request, "EOF"]
+
+
+def _deny_reason(root, session, here, host, on, judged, windows=None, nested=False):
     windows = os.name == "nt" if windows is None else windows
     primary, (problem, mine, pending) = on[0], judged[0]
+    session = primary.session or session
     ledger = os.path.basename(primary.path)
-    bound = primary.scan.bound
-    try:
-        shown = bound if bound and os.path.samefile(bound, root) else root  # e.g. a case-variant spelling
-    except OSError:
-        shown = root
-    base = "python3 -I -B {} --root {} --user {} --session {}".format(
-        _quote(os.path.join(here, "performance.py"), "<skill scripts dir>/performance.py", windows),
-        _quote(shown, "<project-root>", windows), _quote(_user_of(primary.path), "<user>", windows),
-        _quote(session, "<session>", windows))
+    base = _base_command(_shown_root(primary, root), session, here, _user_of(primary.path), windows)
     off = "Stop the guard for this session: {} off".format(base)
     lines = [_FIRST_LINE]
     if primary.scan.damaged:
@@ -629,6 +796,20 @@ def _deny_reason(root, session, here, host, on, judged, windows=None):
               "`ox_unscored_controller_error`." if host == "codex" else
               "Only for a non-implementation helper (reviewer, or read-only research with Explore, Plan, "
               "claude-code-guide or web-fetch), use instead: optimax-run: unscored (review|research|controller-error)")
+    if nested:
+        lines.append("You are a helper inside an Optimax session. Use the `optimax-run:` line (Codex: task name) your "
+                     "lead gave you for this sub-helper, or prepare one:")
+        lines += _stdin_lines(base, "prepare", _example(host, mine), windows)
+        if host == "codex":
+            lines.append("Then name the task `ox_<first 12 of run_id>_<label>` (task_name_marker in the prepare output).")
+        lines.append("If you cannot run it, stop and report that to your lead.")
+        if problem_line:
+            lines.append(problem_line)
+        lines.append("Read-only research: name the task `ox_unscored_review`, `ox_unscored_research` or "
+                     "`ox_unscored_controller_error`." if host == "codex" else
+                     "Read-only research: use optimax-run: unscored (review|research|controller-error) with a "
+                     "read-only agent type.")
+        return "\n".join(lines + _other_ledgers(on))
     if host == "codex" and pending:
         for index, (run_id, data) in enumerate(pending[:_PENDING_SHOWN]):
             lines.append("{} ox_{}_<label> (pending: {}){}".format(
@@ -636,13 +817,12 @@ def _deny_reason(root, session, here, host, on, judged, windows=None):
                 "; Codex hides the brief from hooks, so the task name is the marker." if index == 0 else ""))
         if problem_line:
             lines.append(problem_line)
-        lines += [escape, "For another run, prepare it first: {} prepare <request.json>".format(base)]
+        lines.append(escape)
+        if not windows:
+            lines.append("For another run, prepare it first (the request JSON goes on stdin):")
+        lines += _stdin_lines(base, "prepare", _example(host, mine), windows)
         return "\n".join(lines + _other_ledgers(on) + [off])
-    if windows:
-        lines += ["Save this request as request.json:", _example(host, mine), "{} prepare request.json".format(base)]
-    else:
-        lines += ["cat > {} <<'EOF'".format(_REQUEST_PATH), _example(host, mine), "EOF",
-                  "{} prepare {}".format(base, _REQUEST_PATH)]
+    lines += _stdin_lines(base, "prepare", _example(host, mine), windows)
     if host == "codex":
         lines.append("Then name the task `ox_<first 12 of run_id>_<label>` (task_name_marker in the prepare output); "
                      "Codex hides the brief from hooks.")
@@ -655,6 +835,30 @@ def _deny_reason(root, session, here, host, on, judged, windows=None):
     return "\n".join(lines + _other_ledgers(on) + [off])
 
 
+def _followup_reason(root, session, here, host, holder, mine, hit, windows=None):
+    """Deny text for a message to a finished helper: start a new prepared dispatch instead."""
+    windows = os.name == "nt" if windows is None else windows
+    helper, run_id = hit
+    base = _base_command(_shown_root(holder, root), holder.session or session, here, _user_of(holder.path), windows)
+    lines = [_FIRST_LINE,
+             "Helper {} finished run {} and it is assessed. New or fix work is a new prepared dispatch:".format(
+                 helper, run_id)]
+    lines += _stdin_lines(base, "prepare", _example(host, mine), windows)
+    lines += ["Give the new helper the files and the previous report. If the user asked for the same helper, tell them "
+              "Optimax scores each piece of work separately, or stop the guard for this session:",
+              "{} off".format(base)]
+    return "\n".join(lines)
+
+
+def _unset_reason(root, state, session, here, host, windows=None):
+    """Deny text (and Stop reason body) for a session that was never activated under a standing default that is ON."""
+    windows = os.name == "nt" if windows is None else windows
+    base = _base_command(root, session, here, state["user_id"], windows)
+    return "\n".join([_FIRST_LINE, _UNSET_LINE,
+                       "{} on --source {} --platform {}".format(base, state["source"], host),
+                       "{} off".format(base)])
+
+
 def _other_ledgers(on):
     if len(on) < 2:
         return []
@@ -662,16 +866,115 @@ def _other_ledgers(on):
     return ["Session also recorded in {}; this stop is from {}.".format(others, os.path.basename(on[0].path))]
 
 
+def _background_running(tasks):
+    """True when the Stop payload lists a background subagent that has not finished (unknown states count as running)."""
+    if not isinstance(tasks, list):
+        return False
+    for task in tasks:
+        if (isinstance(task, dict) and isinstance(task.get("type"), str) and task["type"].strip().casefold() == "subagent"):
+            status = task.get("status")
+            if not isinstance(status, str) or status.strip().casefold() not in _TERMINAL_STATUS:
+                return True
+    return False
+
+
+def _stop_host(payload):
+    """claude or codex, from the transcript path or a host-specific key; a placeholder when it cannot be told."""
+    path = payload.get("transcript_path")
+    if isinstance(path, str):
+        if "/.codex/" in path or "\\.codex\\" in path:
+            return "codex"
+        if "/.claude/" in path or "\\.claude\\" in path:
+            return "claude"
+    if "turn_id" in payload:
+        return "codex"
+    if "prompt_id" in payload or "scratchpad_dir" in payload:
+        return "claude"
+    return "<claude|codex>"
+
+
+def _pending(holder):
+    """This session's prepared runs of the current generation that are not assessed (and have a safe id)."""
+    scan, generation = holder.scan, holder.generation
+    return [(run_id, data) for run_id, data in scan.launches.items()
+            if data.get("session") == holder.session and run_id not in scan.assessed and _RUN_ID.fullmatch(run_id)
+            and (generation is None or data.get("session_generation") == generation)]
+
+
+def _stop_reason(root, session, here, holder, pending, host, windows=None):
+    windows = os.name == "nt" if windows is None else windows
+    base = _base_command(_shown_root(holder, root), holder.session or session, here, _user_of(holder.path), windows)
+    receipt_script = _quote(os.path.join(here, "receipt.py"), "<skill scripts dir>/receipt.py", windows)
+    shown = pending[:_PENDING_SHOWN]
+    count = len(pending)
+    lines = [_STOP_FIRST_LINE, "{} helper run{} of this session {} prepared but not assessed:".format(
+        count, "" if count == 1 else "s", "is" if count == 1 else "are")]
+    for run_id, data in shown:
+        lines.append("run {} ({})".format(run_id, _describe(data)))
+    if count > len(shown):
+        lines.append("({} more not shown.)".format(count - len(shown)))
+    platforms = list(dict.fromkeys(data.get("platform") if data.get("platform") in ("claude", "codex") else host
+                                   for _, data in shown))
+    lines.append("For a helper that finished, find its receipt:" if len(platforms) == 1 else
+                 "For helpers that finished, find the receipts:")
+    for platform in platforms:
+        if platform == "codex":
+            first = next(run_id for run_id, data in shown if data.get("platform") == "codex")
+            lines.append("python3 -I -B {} codex --parent-thread {} --task-name /root/ox_{}_<label>".format(
+                receipt_script, _quote(holder.session or session, "<session>", windows), first[:12]))
+        else:
+            lines.append("python3 -I -B {} claude --agent-id <agentId> --session-id {}".format(
+                receipt_script, _quote(holder.session or session, "<session>", windows)))
+    lines.append("Then assess it with the receipt's model, effort and execution id and your 0-5 score of its work:")
+    request = dict(run_id=shown[0][0])
+    request.update(_ASSESS_TEMPLATE)
+    lines += _stdin_lines(base, "assess", json.dumps(request, separators=(",", ":")), windows)
+    lines.append("For a helper that never ran or failed, abandon its run instead:")
+    lines += ["{} abandon {}".format(base, run_id) for run_id, _ in shown]
+    lines.append("If a helper is still running, say so and stop again.")
+    return "\n".join(lines)
+
+
+def _decide_stop(payload, env):
+    """The Stop reason for a payload that should be blocked once; raises _Allow to let the stop happen."""
+    _switched_off(env)
+    if not isinstance(payload, dict) or payload.get("hook_event_name") != "Stop":
+        raise _Allow
+    if payload.get("stop_hook_active") or _is_nested(payload) or _background_running(payload.get("background_tasks")):
+        raise _Allow
+    request = _request(payload, env)
+    root, on, roots, seen = _survey(request, env)
+    host = _stop_host(payload)
+    if not on:
+        if seen:
+            raise _Allow
+        root, state = _unset_default(roots, env, request.activation)
+        body = _unset_reason(root, state, request.session, request.here, host).split("\n")
+        return "\n".join([_STOP_FIRST_LINE] + body[1:])
+    for holder in on:
+        if holder.scan.damaged:
+            continue
+        pending = _pending(holder)
+        if pending:
+            return _stop_reason(root, request.session, request.here, holder, pending, host)
+    raise _Allow
+
+
+def _output(payload, env):
+    """The hook's JSON output, or raises _Allow: a Stop block, or a PreToolUse deny."""
+    if isinstance(payload, dict) and payload.get("hook_event_name") == "Stop":
+        return {"decision": "block", "reason": _decide_stop(payload, env)}
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                   "permissionDecisionReason": _decide(payload, env)}}
+
+
 def main():
     try:
-        payload = _read_stdin()
-        reason = _decide(payload, os.environ)
+        output = _output(_read_stdin(), os.environ)
     except BaseException:  # fail open on every doubt, including _Allow
         return 0
     try:
-        sys.stdout.write(json.dumps({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse", "permissionDecision": "deny",
-            "permissionDecisionReason": reason}}) + "\n")
+        sys.stdout.write(json.dumps(output) + "\n")
         sys.stdout.flush()
     except Exception:
         pass

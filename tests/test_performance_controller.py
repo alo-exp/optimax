@@ -57,14 +57,14 @@ class ControllerCase(unittest.TestCase):
         git(path, "commit", "-q", "--allow-empty", "-m", "init")
         return path
 
-    def cli(self, root, user, session, *arguments, request=None, env=None, timeout=60, python=None):
+    def cli(self, root, user, session, *arguments, request=None, env=None, timeout=60, python=None, stdin=None):
         command = [python or sys.executable, "-I", "-B", str(SCRIPT), "--root", str(root), "--user", user,
                    "--session", session, *arguments]
         if request is not None:
             path = self.base / ("request-%d.json" % time.monotonic_ns())
             path.write_text(json.dumps(request), encoding="utf-8")
             command.append(str(path))
-        return subprocess.run(command, capture_output=True, text=True, timeout=timeout,
+        return subprocess.run(command, capture_output=True, text=True, timeout=timeout, input=stdin,
                               env=dict(self.env, **(env or {})))
 
     def ok(self, *arguments, **keywords):
@@ -913,6 +913,450 @@ class CodexGuardTrustTests(ControllerCase):
         os.remove(self.config)
         self.run_on("status")
         self.assertFalse(self.config.exists(), "a missing config.toml is not created")
+
+
+def assessment_rows(path):
+    """(request, result) of every assessment row in a ledger file."""
+    with open(path, newline="", encoding="utf-8") as stream:
+        rows = [row for row in csv.DictReader(stream) if row["event_type"] == "assessment"]
+    return [json.loads(row["data"]) for row in rows]
+
+
+class AbandonTests(ControllerCase):
+    """`abandon <run_id>`: a normal, excluded assessment so a skipped run stops showing as pending."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.base / "proj"
+        self.root.mkdir()
+        self.ok(self.root, "u1", "s1", "on")
+        self.run = self.ok(self.root, "u1", "s1", "prepare", request=self.prepare_request())
+
+    def test_abandon_appends_a_zero_score_unverified_assessment_with_the_runs_own_model_and_effort(self):
+        result = self.ok(self.root, "u1", "s1", "abandon", self.run["run_id"])
+        self.assertIs(result["abandoned"], True)
+        self.assertEqual(result["run_id"], self.run["run_id"])
+        self.assertIs(result["eligible"], False)
+        self.assertIn("unverified", result["exclusions"])
+        (data,) = assessment_rows(self.ledger(self.root, "u1"))
+        self.assertEqual(data["request"], dict(
+            run_id=self.run["run_id"], score=0, effective_model_id=self.run["model_id"],
+            effective_effort=self.run["effort"], execution_id="abandoned-" + self.run["run_id"], verified=False))
+        self.assertIs(data["attribution"]["verified"], False)
+        self.assertEqual(data["attribution"]["score"], 0)
+
+    def test_an_abandoned_run_is_no_longer_pending_and_never_enters_a_window(self):
+        self.ok(self.root, "u1", "s1", "abandon", self.run["run_id"])
+        status = self.ok(self.root, "u1", "s1", "status")
+        self.assertEqual(status["pending_runs"], [])
+        for track in status["tracks"]:
+            self.assertEqual(track["window_run_ids"], [])
+            self.assertEqual(track["eligible_count"], 0)
+
+    def test_reason_is_echoed_in_the_output_and_never_stored(self):
+        result = self.ok(self.root, "u1", "s1", "abandon", self.run["run_id"], "--reason", "helper never started")
+        self.assertEqual(result["reason"], "helper never started")
+        self.assertNotIn(b"helper never started", self.ledger(self.root, "u1").read_bytes())
+        self.assertNotIn(b'"reason":"helper', self.ledger(self.root, "u1").read_bytes())
+
+    def test_an_assessed_run_is_refused_and_nothing_is_written(self):
+        self.ok(self.root, "u1", "s1", "assess", request=dict(
+            run_id=self.run["run_id"], score=4, effective_model_id=self.run["model_id"],
+            effective_effort=self.run["effort"], execution_id="e1", verified=True))
+        before = self.ledger(self.root, "u1").read_bytes()
+        done = self.cli(self.root, "u1", "s1", "abandon", self.run["run_id"])
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("already assessed", done.stderr)
+        self.assertEqual(self.ledger(self.root, "u1").read_bytes(), before)
+
+    def test_abandoning_twice_is_refused_the_second_time(self):
+        self.ok(self.root, "u1", "s1", "abandon", self.run["run_id"])
+        before = self.ledger(self.root, "u1").read_bytes()
+        done = self.cli(self.root, "u1", "s1", "abandon", self.run["run_id"])
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("already assessed", done.stderr)
+        self.assertEqual(self.ledger(self.root, "u1").read_bytes(), before)
+
+    def test_a_run_of_another_user_is_refused_with_a_message_naming_the_ledgers(self):
+        self.ok(self.root, "u2", "t1", "on")
+        other = self.ok(self.root, "u2", "t1", "prepare", request=self.prepare_request())
+        before = self.ledger(self.root, "u2").read_bytes()
+        done = self.cli(self.root, "u1", "s1", "abandon", other["run_id"])
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("not in this ledger", done.stderr)
+        self.assertIn("u1-model-perf.csv", done.stderr)
+        self.assertIn("another user", done.stderr)
+        self.assertEqual(self.ledger(self.root, "u2").read_bytes(), before)
+        self.assertEqual(assessment_rows(self.ledger(self.root, "u1")), [])
+
+    def test_an_unknown_run_is_refused_the_same_way(self):
+        done = self.cli(self.root, "u1", "s1", "abandon", "0" * 32)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("not in this ledger", done.stderr)
+
+    def test_a_run_id_is_required_and_reason_is_abandon_only(self):
+        done = self.cli(self.root, "u1", "s1", "abandon")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("run_id", done.stderr)
+        done = self.cli(self.root, "u1", "s1", "status", "--reason", "x")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("--reason is only valid for abandon", done.stderr)
+
+    def test_abandon_works_from_any_session_and_after_the_session_was_turned_off(self):
+        self.ok(self.root, "u1", "s1", "off")
+        result = self.ok(self.root, "u1", "other", "abandon", self.run["run_id"])
+        self.assertIs(result["abandoned"], True)
+        self.assertIn("session_disabled_or_changed", result["exclusions"])
+        self.assertEqual(self.ok(self.root, "u1", "s1", "status").get("pending_runs_now_ineligible"), None)
+
+    def test_abandon_on_a_damaged_ledger_gives_the_precise_message(self):
+        path = self.ledger(self.root, "u1")
+        path.write_bytes(path.read_bytes() + b"garbage,row\r\n")
+        done = self.cli(self.root, "u1", "s1", "abandon", self.run["run_id"])
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("doctor", done.stderr)
+
+
+class PendingRunsTests(ControllerCase):
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.base / "proj"
+        self.root.mkdir()
+
+    def entry(self, run, **extra):
+        return dict(run_id=run["run_id"], role=run["role"], tier=run["tier"], model_id=run["model_id"],
+                    effort=run["effort"], **extra)
+
+    def test_status_lists_this_sessions_unassessed_runs_with_the_codex_task_marker(self):
+        self.ok(self.root, "u1", "s1", "on")
+        self.assertEqual(self.ok(self.root, "u1", "s1", "status")["pending_runs"], [])
+        run = self.ok(self.root, "u1", "s1", "prepare", request=self.prepare_request())
+        self.assertEqual(self.ok(self.root, "u1", "s1", "status")["pending_runs"],
+                         [self.entry(run, task_name_marker="ox_" + run["run_id"][:12])])
+        self.assertEqual(self.ok(self.root, "u1", "s1", "on")["pending_runs"],
+                         [self.entry(run, task_name_marker=run["task_name_marker"])])
+
+    def test_claude_runs_have_no_task_name_marker(self):
+        self.ok(self.root, "u1", "s1", "on")
+        run = self.ok(self.root, "u1", "s1", "prepare", request=dict(
+            platform="claude", role="executor", tier="low", models=CLAUDE_MODELS, available_steps=list(range(7))))
+        (item,) = self.ok(self.root, "u1", "s1", "status")["pending_runs"]
+        self.assertEqual(item, self.entry(run))
+        self.assertNotIn("task_name_marker", item)
+
+    def test_advisor_runs_are_listed_with_a_null_tier(self):
+        self.ok(self.root, "u1", "s1", "on")
+        run = self.ok(self.root, "u1", "s1", "prepare", request=dict(
+            platform="codex", role="advisor", models={"sol": "sol-v1", "astra": "astra-v1"},
+            available_steps=[0, 1, 2]))
+        (item,) = self.ok(self.root, "u1", "s1", "status")["pending_runs"]
+        self.assertEqual((item["run_id"], item["role"], item["tier"]), (run["run_id"], "advisor", None))
+
+    def test_assessed_other_session_and_stale_runs_are_not_pending(self):
+        self.ok(self.root, "u1", "s1", "on")
+        assessed = self.ok(self.root, "u1", "s1", "prepare", request=self.prepare_request())
+        self.ok(self.root, "u1", "s1", "assess", request=dict(
+            run_id=assessed["run_id"], score=4, effective_model_id=assessed["model_id"],
+            effective_effort=assessed["effort"], execution_id="e1", verified=True))
+        self.ok(self.root, "u1", "s2", "on")
+        self.ok(self.root, "u1", "s2", "prepare", request=self.prepare_request())
+        self.assertEqual(self.ok(self.root, "u1", "s1", "status")["pending_runs"], [])
+        stale = self.ok(self.root, "u1", "s1", "prepare", request=self.prepare_request())
+        self.ok(self.root, "u1", "s1", "off")
+        self.ok(self.root, "u1", "s1", "on")
+        status = self.ok(self.root, "u1", "s1", "status")
+        self.assertEqual(status["pending_runs"], [])  # a re-enabled session is a new generation
+        self.assertEqual([item["run"] for item in status["stale_runs"]], [stale["run_id"]])
+
+    def test_nothing_is_stored_for_pending_runs(self):
+        self.ok(self.root, "u1", "s1", "on")
+        self.ok(self.root, "u1", "s1", "prepare", request=self.prepare_request())
+        before = self.ledger(self.root, "u1").read_bytes()
+        self.ok(self.root, "u1", "s1", "status")
+        self.assertEqual(self.ledger(self.root, "u1").read_bytes(), before)
+
+
+class RequestInputTests(ControllerCase):
+    """prepare/assess read the request from stdin (`-`) or --json; a path inside model-perf/ is refused."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.base / "proj"
+        self.root.mkdir()
+        self.ok(self.root, "u1", "s1", "on")
+
+    def test_prepare_and_assess_read_json_from_stdin(self):
+        done = self.cli(self.root, "u1", "s1", "prepare", "-", stdin=json.dumps(self.prepare_request()))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        run = json.loads(done.stdout)
+        done = self.cli(self.root, "u1", "s1", "assess", "-", stdin=json.dumps(dict(
+            run_id=run["run_id"], score=5, effective_model_id=run["model_id"], effective_effort=run["effort"],
+            execution_id="e1", verified=True)))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(json.loads(done.stdout)["eligible"])
+
+    def test_prepare_and_assess_accept_inline_json(self):
+        done = self.cli(self.root, "u1", "s1", "prepare", "--json", json.dumps(self.prepare_request()))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        run = json.loads(done.stdout)
+        done = self.cli(self.root, "u1", "s1", "assess", "--json", json.dumps(dict(
+            run_id=run["run_id"], score=5, effective_model_id=run["model_id"], effective_effort=run["effort"],
+            execution_id="e1", verified=True)))
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_stdin_input_is_the_same_as_a_file_for_errors(self):
+        for stdin, needle in (("", "empty"), ("[1]", "request must be an object"), ("{not json", "")):
+            with self.subTest(stdin=stdin):
+                done = self.cli(self.root, "u1", "s1", "prepare", "-", stdin=stdin)
+                self.assertEqual(done.returncode, 1)
+                self.assertTrue(done.stderr.startswith("error: "))
+                self.assertIn(needle, done.stderr)
+        done = self.cli(self.root, "u1", "s1", "prepare", "--json", "[1]")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("request must be an object", done.stderr)
+
+    def test_conflicting_or_misplaced_inputs_are_refused(self):
+        done = self.cli(self.root, "u1", "s1", "prepare", "-", "--json", "{}", stdin="{}")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("one of", done.stderr)
+        done = self.cli(self.root, "u1", "s1", "status", "--json", "{}")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("does not accept", done.stderr)
+        done = self.cli(self.root, "u1", "s1", "status", "-")
+        self.assertEqual(done.returncode, 1)
+
+    def test_a_request_file_inside_model_perf_is_refused_naming_stdin_in_one_line(self):
+        inside = self.root / "model-perf" / "request.json"
+        inside.write_text(json.dumps(self.prepare_request()), encoding="utf-8")
+        before = self.ledger(self.root, "u1").read_bytes()
+        done = self.cli(self.root, "u1", "s1", "prepare", str(inside))
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(len(done.stderr.strip().splitlines()), 1)
+        self.assertIn("model-perf", done.stderr)
+        self.assertIn("stdin", done.stderr)
+        self.assertEqual(self.ledger(self.root, "u1").read_bytes(), before)
+        nested = self.root / "model-perf" / "deeper"
+        nested.mkdir()
+        (nested / "r.json").write_text("{}", encoding="utf-8")
+        self.assertEqual(self.cli(self.root, "u1", "s1", "assess", str(nested / "r.json")).returncode, 1)
+
+    def test_a_symlink_into_model_perf_is_refused_too_and_an_outside_file_still_works(self):
+        inside = self.root / "model-perf" / "request.json"
+        inside.write_text(json.dumps(self.prepare_request()), encoding="utf-8")
+        link = self.base / "link.json"
+        try:
+            link.symlink_to(inside)
+        except OSError:
+            self.skipTest("symlinks unavailable")
+        done = self.cli(self.root, "u1", "s1", "prepare", str(link))
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("stdin", done.stderr)
+        self.assertEqual(self.cli(self.root, "u1", "s1", "prepare", request=self.prepare_request()).returncode, 0)
+
+
+class UserAutoTests(ControllerCase):
+    """`--user auto` resolves the id from an activation record; it never scans model-perf/."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.repo("proj")
+
+    def test_a_project_activation_record_supplies_the_user_whatever_its_value(self):
+        self.ok(self.root, "alice", "s1", "on", "--scope", "project")
+        self.assertEqual(self.ok(self.root, "auto", "s1", "status")["user_id"], "alice")
+        self.ok(self.root, "alice", "s1", "off", "--scope", "project")
+        result = self.ok(self.root, "auto", "s2", "on")
+        self.assertEqual(result["user_id"], "alice")
+        self.assertTrue(self.ledger(self.root, "alice").is_file())
+        self.assertFalse(self.ledger(self.root, "auto").exists())
+
+    def test_a_user_preference_record_is_used_when_the_project_has_none(self):
+        elsewhere = self.repo("elsewhere")
+        self.ok(elsewhere, "bob", "s1", "on", "--scope", "user")
+        self.assertEqual(self.ok(self.root, "auto", "s1", "status")["user_id"], "bob")
+
+    def test_the_environment_user_wins_when_no_record_names_one(self):
+        self.assertEqual(self.ok(self.root, "auto", "s1", "status", env={"OPTIMAX_USER": "carol"})["user_id"],
+                         "carol")
+
+    def test_without_any_record_it_is_refused_and_never_guessed_from_model_perf(self):
+        self.ok(self.root, "dave", "s1", "on")  # a ledger but no activation record
+        before = sorted(os.listdir(self.root / "model-perf"))
+        done = self.cli(self.root, "auto", "s1", "status")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("Ask the user", done.stderr)
+        self.assertIn("--user", done.stderr)
+        self.assertEqual(sorted(os.listdir(self.root / "model-perf")), before)
+
+    def test_a_plain_user_value_is_unchanged(self):
+        self.assertEqual(self.ok(self.root, "erin", "s1", "status")["user_id"], "erin")
+
+
+class TemplateTests(ControllerCase):
+    """on/status carry ready-to-fill prepare and assess commands in the stdin form."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.base / "proj"
+        self.root.mkdir()
+
+    @staticmethod
+    def body(template):
+        """(command line, JSON line) of a `<command> - <<'EOF'` template."""
+        lines = template.split("\n")
+        assert lines[-1] == "EOF" and lines[0].endswith("<<'EOF'"), template
+        return lines[0], "\n".join(lines[1:-1])
+
+    def test_templates_appear_for_an_on_session_only(self):
+        self.assertNotIn("prepare_template", self.ok(self.root, "u1", "s1", "status"))
+        on = self.ok(self.root, "u1", "s1", "on")
+        for key in ("prepare_template", "prepare_advisor_template", "assess_template"):
+            self.assertIsInstance(on[key], str)
+            self.assertEqual(self.ok(self.root, "u1", "s1", "status")[key], on[key])
+        off = self.ok(self.root, "u1", "s1", "off")
+        for key in ("prepare_template", "prepare_advisor_template", "assess_template"):
+            self.assertNotIn(key, off)
+            self.assertNotIn(key, self.ok(self.root, "u1", "s1", "status"))
+
+    def test_the_prepare_template_is_one_stdin_command_with_the_executor_fields(self):
+        template = self.ok(self.root, "u1", "s1", "on", "--platform", "codex")["prepare_template"]
+        command, text = self.body(template)
+        self.assertTrue(command.startswith("python3 -I -B "))
+        for needle in (str(SCRIPT), "--root " + str(self.root), "--user u1", "--session s1", " prepare - <<'EOF'"):
+            self.assertIn(needle, command)
+        self.assertEqual(len(text.splitlines()), 1)
+        for needle in ('"platform":"codex"', '"role":"executor"', '"tier":"<low|medium|high|design>"',
+                       '"models":', '"available_steps":'):
+            self.assertIn(needle, text)
+
+    def test_the_advisor_template_carries_the_advisor_fields_and_no_tier(self):
+        template = self.ok(self.root, "u1", "s1", "on", "--platform", "codex")["prepare_advisor_template"]
+        command, text = self.body(template)
+        self.assertIn(" prepare - <<'EOF'", command)
+        for needle in ('"role":"advisor"', '"advice_level":', '"purpose":', '"complexity":', '"needed":'):
+            self.assertIn(needle, text)
+        self.assertNotIn('"tier"', text)
+
+    def test_the_assess_template_asks_for_the_actual_receipt(self):
+        command, text = self.body(self.ok(self.root, "u1", "s1", "on")["assess_template"])
+        self.assertIn(" assess - <<'EOF'", command)
+        for field in ("run_id", "score", "effective_model_id", "effective_effort", "execution_id", "verified"):
+            self.assertIn('"%s":' % field, text)
+        self.assertIn("receipt", text)
+
+    def test_known_models_and_steps_of_this_session_are_prefilled_so_only_the_tier_is_left(self):
+        self.ok(self.root, "u1", "s1", "on")
+        self.ok(self.root, "u1", "s1", "prepare", request=self.prepare_request(), )
+        template = self.ok(self.root, "u1", "s1", "status", "--platform", "codex")["prepare_template"]
+        _, text = self.body(template)
+        self.assertIn(json.dumps(CODEX_MODELS, sort_keys=True, separators=(",", ":")), text)
+        self.assertIn('"available_steps":[0,1,2,3,4,5,6]', text)
+
+    def test_a_filled_template_runs_as_written_in_a_shell(self):
+        self.ok(self.root, "u1", "s1", "on")
+        self.ok(self.root, "u1", "s1", "prepare", request=self.prepare_request())
+        template = self.ok(self.root, "u1", "s1", "status", "--platform", "codex")["prepare_template"]
+        filled = template.replace("<low|medium|high|design>", "medium")
+        done = subprocess.run(["bash", "-c", filled], capture_output=True, text=True, env=self.env, timeout=60,
+                              cwd=str(self.base))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["tier"], "medium")
+        status = self.ok(self.root, "u1", "s1", "status")
+        assess = status["assess_template"]
+        run = status["pending_runs"][-1]
+        for old, new in (("<run_id>", run["run_id"]), ("<model id from the receipt>", run["model_id"]),
+                         ("<effort from the receipt>", run["effort"]), ("<agent or thread id>", "e-1"),
+                         ("<integer 0-5>", "4"), ("<true|false>", "true")):
+            self.assertIn(old, assess)
+            assess = assess.replace(old, new)
+        done = subprocess.run(["bash", "-c", assess], capture_output=True, text=True, env=self.env, timeout=60,
+                              cwd=str(self.base))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(json.loads(done.stdout)["eligible"])
+
+    def test_placeholders_for_an_unknown_platform_and_unknown_models(self):
+        _, text = self.body(self.ok(self.root, "u1", "s1", "on")["prepare_template"])
+        self.assertIn('"platform":"<claude|codex>"', text)
+        self.assertIn("<model id>", text)
+
+    def test_the_windows_form_pipes_a_here_string(self):
+        engine = Engine(self.root, "u1")
+        engine.set_enabled("s1", True)
+        state = engine._state(engine._load())
+        templates = engine._templates("s1", state, "claude", windows=True)
+        lines = templates["prepare_template"].split("\n")
+        self.assertEqual(lines[0], "@'")
+        self.assertEqual(lines[2].split(" | ")[0], "'@")
+        self.assertIn("prepare -", lines[2])
+        self.assertIn('--session "s1"', lines[2])
+        self.assertNotIn("<<'EOF'", templates["prepare_template"])
+
+
+class CodexPrepareNoticeTests(ControllerCase):
+    NOTICE = ("Tell the user now. In-session /hooks may show Trusted while the runtime refuses; start a new "
+              "Codex session and approve in the startup review.")
+    KEY = 'optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0'
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.base / "proj"
+        self.root.mkdir()
+        self.codex_home = self.base / "codex-home"
+        self.codex_home.mkdir()
+        self.env_extra = {"CODEX_HOME": str(self.codex_home)}
+        self.ok(self.root, "u1", "s1", "on", env=self.env_extra)
+
+    def prepare(self, platform="codex"):
+        request = self.prepare_request() if platform == "codex" else dict(
+            platform="claude", role="executor", tier="low", models=CLAUDE_MODELS, available_steps=list(range(7)))
+        return self.ok(self.root, "u1", "s1", "prepare", request=request, env=self.env_extra)
+
+    def test_prepare_on_codex_carries_the_notice_when_trust_is_not_unverified(self):
+        for config, state in ((None, "unknown"), ('[hooks.state."other:x:pre_tool_use:0:0"]\n', "untrusted")):
+            with self.subTest(state=state):
+                if config is not None:
+                    (self.codex_home / "config.toml").write_text(config, encoding="utf-8")
+                result = self.prepare()
+                self.assertEqual(result["guard_trust"], state)
+                self.assertEqual(result["guard_trust_notice"], self.NOTICE)
+
+    def test_no_notice_when_an_entry_exists_or_on_claude(self):
+        (self.codex_home / "config.toml").write_text('[hooks.state."%s"]\n' % self.KEY, encoding="utf-8")
+        result = self.prepare()
+        self.assertNotIn("guard_trust", result)
+        self.assertNotIn("guard_trust_notice", result)
+        (self.codex_home / "config.toml").unlink()
+        result = self.prepare("claude")
+        self.assertNotIn("guard_trust", result)
+        self.assertNotIn("guard_trust_notice", result)
+
+    def test_the_notice_is_never_stored(self):
+        self.prepare()
+        self.assertNotIn(b"guard_trust", self.ledger(self.root, "u1").read_bytes())
+
+
+@unittest.skipUnless(os.path.exists("/usr/bin/python3"), "no /usr/bin/python3")
+class SystemPythonTests(ControllerCase):
+    """The new commands also run on the interpreter macOS ships (Python 3.9)."""
+
+    def test_abandon_pending_runs_templates_and_stdin_work_under_usr_bin_python3(self):
+        python = "/usr/bin/python3"
+        root = self.base / "proj"
+        root.mkdir()
+        on = json.loads(self.cli(root, "u1", "s1", "on", python=python).stdout)
+        self.assertIn("prepare_template", on)
+        done = self.cli(root, "u1", "s1", "prepare", "-", python=python, stdin=json.dumps(self.prepare_request()))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        run = json.loads(done.stdout)
+        status = json.loads(self.cli(root, "u1", "s1", "status", python=python).stdout)
+        self.assertEqual([item["run_id"] for item in status["pending_runs"]], [run["run_id"]])
+        self.assertIn("assess_template", status)
+        done = self.cli(root, "u1", "s1", "abandon", run["run_id"], "--reason", "x", python=python)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIs(json.loads(done.stdout)["abandoned"], True)
+        status = json.loads(self.cli(root, "u1", "s1", "status", python=python).stdout)
+        self.assertEqual(status["pending_runs"], [])
 
 
 if __name__ == "__main__":

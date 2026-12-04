@@ -92,6 +92,12 @@ _TEAM_SYNC_LINE = (
     "publication_notice: show it to the user. A user can opt out with OPTIMAX_SYNC=0; `status` shows "
     "activation.sync and sync_reasons.")
 
+# SessionStart wording shared by the startup and resume or compact texts (addendum 0.7.6 items 1 and 5).
+_CASUAL_LINE = "Casual wording (quick, no setup, just do it) does not waive this; only off does."
+_CONTRACT_LINE = (
+    "If session_state is on, re-apply the enabled-session execution contract: substantive work goes to bounded "
+    "Executors, Advisor consultation is not execution, and give a visible checkpoint before each substantive phase. ")
+
 # ---------------------------------------------------------------- small helpers
 
 def _safe_id(value):
@@ -910,6 +916,35 @@ def _hook_project(data, env, home):
     return fallback
 
 
+def _record_user_id(root, env, home):
+    """User id for printed commands when resolve() has none: OPTIMAX_USER, else a valid project record, else a valid
+    user record, whatever its on/off value. Reads the two preference files only, never model-perf/."""
+    env_user = env.get("OPTIMAX_USER")
+    if _safe_id(env_user):
+        return env_user
+    pref_dir, binding = _project_layout(root)
+    scratch = []
+    project = _load_layer(pref_dir / PROJECT_PREFS, "project", None, scratch, binding)
+    if project["user_id"]:
+        return project["user_id"]
+    user_path, _reason = _user_path(env, home)
+    return _load_layer(user_path, "user", None, scratch)["user_id"]
+
+
+def _default_origin(state):
+    """Where the standing default comes from (only meaningful when it is on)."""
+    return state["source"] + (", set " + state["set_at"][:10] if state["set_at"] else "")
+
+
+def _activation_flow(source):
+    """Explicit activation steps for a standing default, shared by the startup and resume or compact texts."""
+    return ("If session_state is unset, run the explicit activation flow: do the fresh instruction audit and "
+            "Orchestrator recommendation, tell the user this activation comes from the {0} default, then run that "
+            "same command with `status` replaced by `on --source {0} --platform <claude|codex>` (your actual host). "
+            "Optional flags: --complexity (optional: low|medium|high|super_high); --instruction-context (optional, a "
+            "JSON object of host facts, normally omitted). ").format(source)
+
+
 def _hook_text(data, env, home):
     matcher = data.get("source")
     startup = matcher in ("startup", "clear")
@@ -918,7 +953,7 @@ def _hook_text(data, env, home):
     if chosen is None:
         return stack
     root, state, ledger = chosen
-    user = state["user_id"]
+    user = state["user_id"] or _record_user_id(root, env, home)
     session = data.get("session_id")
     session = session if isinstance(session, str) and _SESSION_ID.fullmatch(session) else "<session>"
     scripts = _shell_path(Path(__file__).resolve().parent / "performance.py", "<path-to-optimax>/performance.py")
@@ -930,7 +965,7 @@ def _hook_text(data, env, home):
     parts = []
     if startup:
         if default_on:
-            origin = state["source"] + (", set " + state["set_at"][:10] if state["set_at"] else "")
+            origin = _default_origin(state)
             if state["source"] == _SOURCES["env"]:
                 stop = ("The user can stop the default by unsetting OPTIMAX_DEFAULT, setting OPTIMAX_AUTOACTIVATE=0, "
                         "or running `off --scope project` (a project off overrides the env default).")
@@ -939,14 +974,10 @@ def _hook_text(data, env, home):
             parts.append(
                 "Optimax: a standing default is ON ({}). It is saved user consent, not an active session. {}"
                 "Load the Optimax skill instructions first (Claude: the `optimax:optimax` skill; Codex: `$optimax`). "
-                "Check the session with `{}`. If session_state is unset, run the explicit activation flow: do the fresh "
-                "instruction audit and Orchestrator recommendation, tell the user this activation comes from the {} "
-                "default, then run that same command with `status` replaced by `on --source {} --platform "
-                "<claude|codex>` (your actual host). Optional flags: --complexity (optional: low|medium|high|"
-                "super_high); --instruction-context (optional, a JSON object of host facts, normally omitted). "
+                "Check the session with `{}`. {}"
                 "Do this check before answering the user's first request; if it is skipped the session stays off. "
-                "If session_state is off, do nothing. {}"
-                .format(origin, lead, status, state["source"], state["source"], stop))
+                "{} If session_state is off, do nothing. {}"
+                .format(origin, lead, status, _activation_flow(state["source"]), _CASUAL_LINE, stop))
         elif (state["reconfirm_scopes"] and state["default"] == "unset"
               and "kill_switch" not in state["reasons"]):
             parts.append(
@@ -967,17 +998,23 @@ def _hook_text(data, env, home):
         if (state["team_sync"] == "on" and (default_on or ledger) and "kill_switch" not in state["reasons"]
                 and str(env.get("OPTIMAX_SYNC", "")).strip().lower() not in _SYNC_OFF_VALUES):
             parts.append(_TEAM_SYNC_LINE)
+    elif default_on and matcher in ("resume", "compact"):
+        # Addendum 0.7.6 item 5: after resume or compact, an unset session with a standing default is activated.
+        parts.append(
+            "Optimax context check after {}: a standing default is ON ({}). {}Load the Optimax skill instructions "
+            "first (Claude: the `optimax:optimax` skill; Codex: `$optimax`). Then run `{}`. {}"
+            "Do this before answering the user's next request; if it is skipped the session stays off. {} {}"
+            "If session_state is off, do nothing. This is a reminder, not enforcement."
+            .format(matcher, _default_origin(state), lead, status, _activation_flow(state["source"]),
+                    _CASUAL_LINE, _CONTRACT_LINE))
     elif default_on or ledger:
         if matcher in ("resume", "compact"):
-            check = "Optimax context check after {}: {}run `{}`.".format(matcher, lead, status)
+            check = "Optimax context check after {}: {}Run `{}`.".format(matcher, lead, status)
         else:  # a missing or unknown source is never called a resume: the status check is conditional
             check = ("Optimax context check (the hook did not report how this session started). {}If this session "
                      "was resumed or compacted, run `{}` first.").format(lead, status)
-        parts.append(
-            "{} If session_state is on, re-apply the enabled-session execution contract: substantive work goes to "
-            "bounded Executors, Advisor consultation is not execution, and give a visible checkpoint before each "
-            "substantive phase. If session_state is off or unset, do nothing and do not activate. This is a "
-            "reminder, not enforcement.".format(check))
+        parts.append("{} {}If session_state is off or unset, do nothing and do not activate. This is a reminder, "
+                     "not enforcement.".format(check, _CONTRACT_LINE))
     if stack:
         parts.append(stack)
     return "\n".join(parts) or None

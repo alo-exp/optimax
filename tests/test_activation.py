@@ -4,6 +4,7 @@ import itertools
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
@@ -20,6 +21,7 @@ import activation
 SCRIPT = SCRIPTS / "activation.py"
 NOW = datetime(2026, 11, 29, 12, 30, 45, tzinfo=timezone.utc)
 POLICY = activation.ACTIVATION_POLICY_VERSION
+CASUAL = "Casual wording (quick, no setup, just do it) does not waive this; only off does."
 
 
 CURRENT_ROOT = []  # canonical project root of the running Sandbox test (project records bind to it)
@@ -611,6 +613,7 @@ class HookOutputTests(Sandbox):
                 self.assertIn("unset", text)
                 self.assertIn("on --source auto:project", text)
                 self.assertIn("instruction audit", text)
+                self.assertIn(CASUAL, text)
                 self.assertIn("Orchestrator recommendation", text)
                 self.assertIn("off", text)
                 # The policy text lives in the skill, so it must be loaded before the on flow.
@@ -632,6 +635,77 @@ class HookOutputTests(Sandbox):
         self.assertIn("stable user id", text)
         self.assertIn("--user <user>", text)
 
+    def test_user_hint_uses_valid_project_record_when_kill_switch_blocks_default(self):
+        self.put(self.project_file(), record("on", user="bob"))
+        (self.root / "model-perf").mkdir()
+        text = self.context(self.payload("resume"), dict(self.env, OPTIMAX_AUTOACTIVATE="0"))
+        self.assertIn("--user bob", text)
+        self.assertNotIn("stable user id", text)
+        self.assertNotIn("<user>", text)
+
+    def test_user_hint_prefers_project_record_over_user_record_whatever_the_value(self):
+        self.put(self.project_file(), record("off", user="bob"))
+        self.put(self.user_file(), record("on", "user", user="carol"))
+        (self.root / "model-perf").mkdir()
+        text = self.context(self.payload("resume"), dict(self.env, OPTIMAX_AUTOACTIVATE="0"))
+        self.assertIn("--user bob", text)
+        self.assertNotIn("carol", text)
+
+    def test_user_hint_takes_user_record_when_env_default_wins(self):
+        self.put(self.user_file(), record("off", "user", user="carol"))
+        text = self.context(self.payload(), dict(self.env, OPTIMAX_DEFAULT="on"))
+        self.assertIn("on --source auto:env", text)
+        self.assertIn("--user carol", text)
+        self.assertNotIn("stable user id", text)
+
+    def test_user_hint_skips_an_invalid_project_record(self):
+        (self.root / "model-perf").mkdir()
+        self.put(self.project_file(), "{not json")
+        self.put(self.user_file(), record("on", "user", user="dave"))
+        text = self.context(self.payload("resume"), self.env)
+        self.assertIn("--user dave", text)
+        self.assertNotIn("stable user id", text)
+
+    def test_user_hint_never_guesses_from_the_model_perf_listing(self):
+        ledger = self.root / "model-perf" / "quokka-model-perf.csv"
+        ledger.parent.mkdir()
+        ledger.write_text("x")
+        text = self.context(self.payload("resume"), dict(self.env, OPTIMAX_DEFAULT="on"))
+        self.assertIn("--user <user>", text)
+        self.assertNotIn("quokka", text)
+
+    def test_startup_and_clear_with_ledger_only_say_nothing(self):
+        (self.root / "model-perf").mkdir()
+        for source in ("startup", "clear"):
+            with self.subTest(source=source):
+                self.assertIsNone(self.hook(self.payload(source), dict(self.env, OPTIMAX_USER="alice")))
+
+    def test_ledger_only_resume_never_offers_activation(self):
+        (self.root / "model-perf").mkdir()
+        text = self.context(self.payload("resume"), dict(self.env, OPTIMAX_USER="alice"))
+        self.assertIn("do nothing and do not activate", text)
+        self.assertNotIn("on --source", text)
+        self.assertNotIn(CASUAL, text)
+
+    def test_ledger_only_lead_is_followed_by_a_capitalised_instruction(self):
+        (self.root / "model-perf").mkdir()
+        text = self.context(self.payload("resume"), self.env)
+        self.assertIn("<user>. Run `", text)
+        self.assertNotIn(". run `", text)
+
+    def test_printed_commands_are_standalone(self):
+        self.put(self.project_file(), record("on", user="alice"))
+        for source in ("startup", "resume", "compact"):
+            with self.subTest(source=source):
+                text = self.context(self.payload(source))
+                commands = [span for span in re.findall(r"`([^`]+)`", text)
+                            if span.startswith(("python3 ", "on ", "off ", "/optimax:optimax", "activation.py"))]
+                self.assertTrue(commands)
+                for span in commands:
+                    command = re.sub(r"<[^>]*>", "", span)  # placeholders such as <claude|codex> are not pipes
+                    self.assertNotRegex(command, r"&&|\|\||[;|&$\n]")
+                    self.assertNotRegex(command, r"^[A-Za-z_][A-Za-z0-9_]*=")
+
     def test_default_off_or_unset_startup_emits_nothing(self):
         self.put(self.project_file(), record("off"))
         self.assertIsNone(self.hook(self.payload(), self.env))
@@ -642,6 +716,7 @@ class HookOutputTests(Sandbox):
         self.assertIsNone(self.hook(self.payload("resume"), dict(self.env, OPTIMAX_AUTOACTIVATE="0")))
 
     def test_resume_compact_default_on(self):
+        # Addendum 0.7.6 item 5: an unset session with a standing default is activated after resume or compact.
         self.put(self.project_file(), record("on", user="alice"))
         for source in ("resume", "compact"):
             with self.subTest(source=source):
@@ -651,7 +726,13 @@ class HookOutputTests(Sandbox):
                 self.assertIn("bounded Executors", text)
                 self.assertIn("Advisor consultation is not execution", text)
                 self.assertIn("checkpoint", text)
-                self.assertNotIn("on --source", text)
+                self.assertIn("on --source auto:project --platform <claude|codex>", text)
+                self.assertIn(CASUAL, text)
+                self.assertIn("optimax:optimax", text)
+                self.assertLess(text.index("optimax:optimax"), text.index("run the explicit activation flow"))
+                self.assertIn("If session_state is off, do nothing.", text)
+                self.assertNotIn("do nothing and do not activate", text)
+                self.assertIn("--user alice", text)
 
     def test_resume_with_ledger_only(self):
         ledger = self.root / "model-perf" / "alice-model-perf.csv"
@@ -1484,6 +1565,7 @@ class CommandLineTests(Sandbox):
         return subprocess.run([sys.executable, *flags, str(SCRIPT), *args], input=stdin, capture_output=True,
                               env=environment, timeout=timeout)
 
+    @unittest.skipUnless(sys.version_info >= (3, 11), "the -P flag needs Python 3.11+")
     def test_help_under_isolated_and_safe_path(self):
         for flags in (("-I",), ("-P",), ("-I", "-P"), ()):
             for args in (("--help",), ("hook", "--help"), ("resolve", "--help"), ("clear-default", "--help")):
@@ -1519,6 +1601,7 @@ class CommandLineTests(Sandbox):
         result = self.run_script("set-default", "--root", str(self.root))
         self.assertNotEqual(result.returncode, 0)
 
+    @unittest.skipUnless(sys.version_info >= (3, 11), "the -P flag needs Python 3.11+")
     def test_hook_end_to_end_under_isolated_mode(self):
         activation.write_default(self.root, "project", "alice", True, env={}, home=self.home, now=NOW)
         payload = json.dumps({"hook_event_name": "SessionStart", "source": "startup",

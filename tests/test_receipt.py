@@ -4,7 +4,9 @@ Fixtures under tests/fixtures/receipt were produced by sanitize.py from real
 Claude Code subagent transcripts and Codex child rollouts (prompts, tool payloads,
 paths and account ids stripped). Variants that no real record exhibits (mixed
 model, missing effort, a fresh resume prompt, truncation) are derived from those
-copies inside the tests and say so.
+copies inside the tests and say so. The S10 coordinator copy keeps toolEndsTurn, which
+sanitize.py does not list. The nested Codex child is synthetic: a real child's record shapes
+with its ids and agent paths replaced.
 """
 import hashlib
 import json
@@ -27,6 +29,15 @@ LIVE_AGENT_REL = f"-fixture-live-r2/{LIVE_SESSION}/subagents/agent-{LIVE_AGENT}"
 SYNTHETIC_AGENT = "a4f0eaab09b362dea"
 COMPACT_AGENT = "a3428971fc68cf888"
 INTERRUPTED_AGENT = "a041151de01155b3f"
+S10_SESSION = "5362ac50-85a3-44da-802a-4e12b36ea45a"  # Real: a helper that was followed up after its report.
+S10_AGENT = "a30ba568381656734"
+STEER_SESSION = "6f1d2c3b-4a5e-4b6c-8d7e-9f0a1b2c3d4e"  # Derived: a finished live-r2 run with a steer mid-run.
+STEER_AGENT = "a6e21c9f4b7d3e801"
+NESTED_ROOT = "01a2a200-1111-7000-8000-000000000001"  # Synthetic nested Codex tree.
+NESTED_LEAD = "01a2a201-2222-7000-8000-000000000002"
+NESTED_CHILD = "01a2a202-3333-7000-8000-000000000003"
+NESTED_PATH = "/root/ox_00801b2a8cc1/ox_46fae34dbc00"
+NESTED_REL = "2026/12/03/rollout-2026-12-03T04-10-00-" + NESTED_CHILD + ".jsonl"
 
 PARENT_A = "01a237ab-ed87-7600-967b-f80e06644860"
 CHILD_A = "01a237ac-986c-7a03-a1db-7372d35d4840"
@@ -101,6 +112,12 @@ class ReceiptTestCase(unittest.TestCase):
 class ClaudeReceiptTests(ReceiptTestCase):
     def live_path(self, suffix=".jsonl"):
         return self.projects / (LIVE_AGENT_REL + suffix)
+
+    def s10_path(self, suffix=".jsonl"):
+        return self.projects / f"-fixture-s10-coordinator/{S10_SESSION}/subagents/agent-{S10_AGENT}{suffix}"
+
+    def steer_path(self, suffix=".jsonl"):
+        return self.projects / f"-fixture-midrun-steer/{STEER_SESSION}/subagents/agent-{STEER_AGENT}{suffix}"
 
     def test_live_subagent_yields_exact_receipt(self):
         code, out, err = self.claude(LIVE_AGENT)
@@ -193,6 +210,37 @@ class ClaudeReceiptTests(ReceiptTestCase):
         reply = dict(last, uuid="resume-reply", parentUuid="resume-prompt")
         write_records(self.live_path(), records + [prompt, reply])
         self.assertError(self.claude(LIVE_AGENT), 3, "resumed")
+
+    def test_coordinator_follow_up_after_a_finished_report_is_resumed(self):
+        # Real (sanitised): the helper handed back, the coordinator sent a follow-up
+        # (isMeta, origin.kind "coordinator") and the helper handed back again.
+        self.assertError(self.claude(S10_AGENT, "--session-id", S10_SESSION), 3, "resumed")
+
+    def test_two_handbacks_are_resumed_without_the_coordinator_record(self):
+        # Derived: the same real transcript with its coordinator record removed.
+        records = read_records(self.s10_path())
+        write_records(self.s10_path(), [r for r in records if (r.get("origin") or {}).get("kind") != "coordinator"])
+        self.assertError(self.claude(S10_AGENT), 3, "resumed")
+
+    def test_mid_run_steer_is_not_a_new_segment(self):
+        # Derived from a finished real run: a coordinator message after its first tool result.
+        steers = [r for r in read_records(self.steer_path()) if (r.get("origin") or {}).get("kind") == "coordinator"]
+        self.assertEqual(len(steers), 1)
+        code, out, err = self.claude(STEER_AGENT)
+        self.assertEqual(code, 0, err)
+        self.assertEqual((out["effective_model_id"], out["effective_effort"]), ("claude-haiku-5-5", "high"))
+        self.assertEqual(out["record_count"], 9)
+
+    def test_prompt_shaped_mid_run_coordinator_message_is_not_a_new_segment(self):
+        # Derived: the same steer without isMeta, which the prompt rule alone would count.
+        records = read_records(self.steer_path())
+        steers = [r for r in records if (r.get("origin") or {}).get("kind") == "coordinator"]
+        self.assertEqual(len(steers), 1)
+        for record in steers:
+            record.pop("isMeta", None)
+        write_records(self.steer_path(), records)
+        code, out, err = self.claude(STEER_AGENT)
+        self.assertEqual(code, 0, err)
 
     def test_unfinished_run_is_incomplete(self):
         meta = json.loads(self.live_path(".meta.json").read_text())
@@ -341,6 +389,39 @@ class CodexReceiptTests(ReceiptTestCase):
             with self.subTest(case=name):
                 path.write_text("\n".join(body) + "\n")
                 self.assertError(self.codex(PARENT_A, "--since", "2026-12-02T00:00:00Z"), 6, "unrecognised_format")
+
+    def nested_child(self, child, agent_path, stamp):
+        """Another child of NESTED_LEAD, written from the nested fixture with a new id and path."""
+        text = (self.sessions / NESTED_REL).read_text(encoding="utf-8")
+        text = text.replace(NESTED_CHILD, child).replace(NESTED_PATH, agent_path)
+        path = self.sessions / "2026/12/03" / f"rollout-{stamp}-{child}.jsonl"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_nested_task_name_matches_the_child_by_its_leaf_under_the_parent(self):
+        # Synthetic: the lead's helper runs at /root/<lead>/<child>, but the lead asked for
+        # /root/<child>, which no child's path equals. Its leaf names exactly one child.
+        code, out, err = self.codex(NESTED_LEAD, "--task-name", "/root/ox_46fae34dbc00")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((out["execution_id"], Path(out["source_path"])), (NESTED_CHILD, self.sessions / NESTED_REL))
+        code, out, err = self.codex(NESTED_LEAD, "--task-name", "ox_46fae34dbc00")
+        self.assertEqual((code, out["execution_id"]), (0, NESTED_CHILD), err)
+
+    def test_nested_leaf_match_is_ambiguous_when_two_children_share_it(self):
+        twin = "01a2a203-4444-7000-8000-000000000004"
+        self.nested_child(twin, "/root/ox_dba1ac15d80a/ox_46fae34dbc00", "2026-12-03T04-21-00")
+        err = self.assertError(self.codex(NESTED_LEAD, "--task-name", "/root/ox_46fae34dbc00"), 3, "ambiguous")
+        self.assertEqual({c["execution_id"] for c in err["candidates"]}, {NESTED_CHILD, twin})
+
+    def test_nested_name_without_a_leaf_match_lists_the_real_agent_paths(self):
+        err = self.assertError(self.codex(NESTED_LEAD, "--task-name", "/root/ox_000000000000"), 2, "not_found")
+        self.assertEqual([c["agent_path"] for c in err["candidates"]], [NESTED_PATH])
+
+    def test_exact_agent_path_is_preferred_over_a_leaf_match(self):
+        top = "01a2a204-5555-7000-8000-000000000005"
+        self.nested_child(top, "/root/ox_46fae34dbc00", "2026-12-03T04-22-00")
+        code, out, err = self.codex(NESTED_LEAD, "--task-name", "/root/ox_46fae34dbc00")
+        self.assertEqual((code, out["execution_id"]), (0, top), err)
 
     def test_invalid_arguments_are_rejected(self):
         self.assertError(self.codex("../../etc"), 1, "invalid_argument")

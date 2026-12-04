@@ -336,7 +336,7 @@ class OptimaxPackagingTests(unittest.TestCase):
                 config = json.loads(plugin.read('hooks/hooks.json'))
                 self.assertEqual(set(config), {'description', 'hooks'})
                 self.assertIn('dispatch guard', config['description'])
-                self.assertEqual(set(config['hooks']), {'SessionStart', 'PreToolUse'})
+                self.assertEqual(set(config['hooks']), {'SessionStart', 'PreToolUse', 'Stop'})
                 groups = config['hooks']['SessionStart']
                 self.assertEqual(len(groups), 1)
                 self.assertEqual(groups[0]['matcher'], 'startup|resume|clear|compact')
@@ -346,11 +346,18 @@ class OptimaxPackagingTests(unittest.TestCase):
                                         'statusMessage': 'Optimax: loading activation context'})
                 guards = config['hooks']['PreToolUse']
                 self.assertEqual(len(guards), 1)
-                self.assertEqual(guards[0]['matcher'], '^(Agent|Task)$|spawn_agent$')
+                self.assertEqual(guards[0]['matcher'],
+                                 '^(Agent|Task|SendMessage)$|spawn_agent$|followup_task$|send_message$')
                 self.assertEqual(guards[0]['hooks'], [{'type': 'command', 'command': guard_command, 'timeout': 5,
                                                        'statusMessage': 'Optimax: checking helper dispatch'}])
+                # The same script, dispatched on hook_event_name, blocks a Stop once while runs are unassessed.
+                stops = config['hooks']['Stop']
+                self.assertEqual(len(stops), 1)
+                self.assertNotIn('matcher', stops[0])  # Stop has no matcher
+                self.assertEqual(stops[0]['hooks'], [{'type': 'command', 'command': guard_command, 'timeout': 5,
+                                                      'statusMessage': 'Optimax: checking pending helper runs'}])
                 # Each command's script path must resolve to an archived member.
-                for command in (hook['command'], guards[0]['hooks'][0]['command']):
+                for command in (hook['command'], guards[0]['hooks'][0]['command'], stops[0]['hooks'][0]['command']):
                     match = re.search(r'\$\{CLAUDE_PLUGIN_ROOT\}/([^"]+)"', command)
                     self.assertIsNotNone(match)
                     self.assertIn(match.group(1), names)
@@ -361,10 +368,12 @@ class OptimaxPackagingTests(unittest.TestCase):
 
     def test_dispatch_guard_matcher_matches_host_tool_names(self):
         matcher = re.compile(json.loads((ROOT / 'hooks/hooks.json').read_text(encoding='utf-8'))['hooks']['PreToolUse'][0]['matcher'])
-        for name in ('Agent', 'Task', 'spawn_agent', 'collaborationspawn_agent', 'mcp__codex__spawn_agent'):
+        for name in ('Agent', 'Task', 'SendMessage', 'spawn_agent', 'collaborationspawn_agent', 'mcp__codex__spawn_agent',
+                     'followup_task', 'collaborationfollowup_task', 'send_message', 'collaborationsend_message'):
             with self.subTest(name=name):
                 self.assertIsNotNone(matcher.search(name))
-        for name in ('TaskCreate', 'TaskUpdate', 'AgentTool', 'Bash', 'wait_agent'):
+        for name in ('TaskCreate', 'TaskUpdate', 'AgentTool', 'Bash', 'wait_agent', 'SendMessageTool', 'send_input',
+                     'collaborationwait_agent', 'collaborationinterrupt_agent', 'collaborationlist_agents'):
             with self.subTest(name=name):
                 self.assertIsNone(matcher.search(name))
 

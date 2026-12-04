@@ -16,13 +16,25 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "^(Agent|Task)$|spawn_agent$",
+        "matcher": "^(Agent|Task|SendMessage)$|spawn_agent$|followup_task$|send_message$",
         "hooks": [
           {
             "type": "command",
             "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/dispatch_guard.py\"",
             "timeout": 5,
             "statusMessage": "Optimax: checking helper dispatch"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/dispatch_guard.py\"",
+            "timeout": 5,
+            "statusMessage": "Optimax: checking pending helper runs"
           }
         ]
       }

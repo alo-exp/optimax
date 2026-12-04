@@ -30,7 +30,8 @@ OLD_SHA256 = {
 # Output-only keys 0.7.6 adds to status/on/off; nothing below is stored in a ledger.
 OUTPUT_ONLY = {"root", "root_normalized_from", "stray_ledger", "pending_runs_now_ineligible", "pending_runs_hint",
                "stale_runs", "stale_runs_hint", "guard_trust", "guard_trust_instruction", "guard_self_test",
-               "assessed_from_other_session", "reported_model_id", "reported_effort", "reported_model_ids"}
+               "assessed_from_other_session", "reported_model_id", "reported_effort", "reported_model_ids",
+               "pending_runs", "prepare_template", "prepare_advisor_template", "assess_template"}
 MODELS = {"terra": "terra-v1", "sol": "sol-v1"}
 ALIAS_MODELS = {"terra": "OpenAI/Terra-V1-20261101", "sol": " SOL-V1 "}
 GIT_ENV = dict(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.test", GIT_COMMITTER_NAME="t",
@@ -56,7 +57,7 @@ class CrossVersionBase(unittest.TestCase):
         (self.repo / "pkg").mkdir()
         self.count = 0
 
-    def run_cli(self, script, root, user, session, *arguments, request=None, platform_args=()):
+    def run_cli(self, script, root, user, session, *arguments, request=None, platform_args=(), stdin=None):
         command = [sys.executable, "-I", "-B", str(script), "--root", str(root), "--user", user,
                    "--session", session, *platform_args, *arguments]
         if request is not None:
@@ -64,7 +65,7 @@ class CrossVersionBase(unittest.TestCase):
             path = self.base / ("request-%d.json" % self.count)
             path.write_text(json.dumps(request), encoding="utf-8")
             command.append(str(path))
-        return subprocess.run(command, capture_output=True, text=True, env=self.env, timeout=120)
+        return subprocess.run(command, capture_output=True, text=True, env=self.env, timeout=120, input=stdin)
 
     def ok(self, script, *arguments, **keywords):
         done = self.run_cli(script, *arguments, **keywords)
@@ -135,6 +136,16 @@ class CrossVersionTests(CrossVersionBase):
         self.ok(NEW, sub, "alice", "s2", "off")
         again = self.ok(NEW, sub, "alice", "s2", "on")
         self.assertEqual([item["run"] for item in again["stale_runs"]], [stale["run_id"]])
+        # a run that never started is abandoned (an ordinary excluded assessment), another goes in through stdin
+        self.ok(NEW, sub, "alice", "s3", "on")
+        gone = self.ok(NEW, sub, "alice", "s3", "prepare", "-", stdin=json.dumps(self.prepare_request()))
+        kept = self.ok(NEW, sub, "alice", "s3", "prepare", "--json", json.dumps(self.prepare_request()))
+        listed = self.ok(NEW, sub, "alice", "s3", "status")["pending_runs"]
+        self.assertEqual([item["run_id"] for item in listed], [gone["run_id"], kept["run_id"]])
+        abandoned = self.ok(NEW, sub, "alice", "s3", "abandon", gone["run_id"], "--reason", "helper never started")
+        self.assertIs(abandoned["abandoned"], True)
+        self.assertIn("unverified", abandoned["exclusions"])
+        self.abandoned = gone
         # a refused second user writes nothing; the override writes that user's own ledger
         refused = self.run_cli(NEW, self.repo, "bob", "s1", "off")
         self.assertEqual(refused.returncode, 1)
@@ -150,7 +161,7 @@ class CrossVersionTests(CrossVersionBase):
 
     def test_a_076_ledger_replays_under_075_with_identical_state(self):
         ledger = self.build_with_new_controller()
-        for session in ("s1", "s2", "other-session"):
+        for session in ("s1", "s2", "s3", "other-session"):
             with self.subTest(session=session):
                 self.assertSameState(self.repo, "alice", session)
         bob = self.assertSameState(self.repo, "bob", "s1")
@@ -158,11 +169,48 @@ class CrossVersionTests(CrossVersionBase):
         # No new stored keys: every JSON key in the 0.7.6 ledger is one 0.7.5 already writes.
         stored = ledger.read_text(encoding="utf-8")
         for key in ("reported_", "assessed_from_other_session", "root_normalized_from", "stale_runs",
-                    "pending_runs", "guard_trust", "ledger_damaged"):
+                    "pending_runs", "guard_trust", "ledger_damaged", '"abandoned":', "helper never started",
+                    "prepare_template", "assess_template", "task_name_marker"):
             self.assertNotIn(key, stored)
         # The alias spellings the host reported were never stored.
         self.assertNotIn("Terra-V1-2026", stored)
         self.assertNotIn("TERRA-V1", stored)
+
+    def test_075_replays_an_abandoned_run_as_an_ordinary_excluded_assessment(self):
+        self.build_with_new_controller()
+        run = self.abandoned
+        old = self.assertSameState(self.repo, "alice", "s3")
+        for track in old["tracks"]:
+            self.assertNotIn(run["run_id"], track["window_run_ids"])
+        # The frozen 0.7.5 controller sees an assessed run: the identical request is idempotent and shows the
+        # exclusion; any other outcome is refused as a different assessment.
+        same = dict(run_id=run["run_id"], score=0, effective_model_id=run["model_id"],
+                    effective_effort=run["effort"], execution_id="abandoned-" + run["run_id"], verified=False)
+        replay = self.ok(OLD, self.repo, "alice", "s3", "assess", request=same)
+        self.assertIs(replay["eligible"], False)
+        self.assertIn("unverified", replay["exclusions"])
+        other = self.run_cli(OLD, self.repo, "alice", "s3", "assess", request=dict(same, score=4, verified=True))
+        self.assertEqual(other.returncode, 1)
+        self.assertIn("already assessed", other.stderr)
+        # an unassessed run is still pending for 0.7.5 and 0.7.6 alike
+        status = self.ok(NEW, self.repo, "alice", "s3", "status")
+        self.assertEqual(len(status["pending_runs"]), 1)
+        self.assertNotEqual(status["pending_runs"][0]["run_id"], run["run_id"])
+
+    def test_076_abandons_a_run_a_075_controller_prepared_and_075_reads_the_result(self):
+        root = self.repo
+        self.ok(OLD, root, "fred", "s1", "on")
+        run = self.ok(OLD, root, "fred", "s1", "prepare", request=self.prepare_request())
+        self.assertEqual([item["run_id"] for item in self.ok(NEW, root, "fred", "s1", "status")["pending_runs"]],
+                         [run["run_id"]])
+        written = (root / "model-perf" / "fred-model-perf.csv").read_bytes()
+        self.ok(NEW, root, "fred", "s1", "abandon", run["run_id"])
+        self.assertTrue((root / "model-perf" / "fred-model-perf.csv").read_bytes().startswith(written))
+        self.assertSameState(root, "fred", "s1", "0.7.5 reads a 0.7.6 abandon row")
+        again = self.run_cli(OLD, root, "fred", "s1", "assess", request=self.assess_request(run, execution="x"))
+        self.assertEqual(again.returncode, 1)
+        self.assertIn("already assessed", again.stderr)
+        self.assertEqual(self.ok(NEW, root, "fred", "s1", "status")["pending_runs"], [])
 
     def test_the_076_ledger_stays_usable_for_075_writers_and_both_agree_afterwards(self):
         self.build_with_new_controller()
