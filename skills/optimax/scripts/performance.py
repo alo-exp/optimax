@@ -2834,7 +2834,7 @@ class Engine:
         while prefix < limit and self._row_key(base[prefix]) == self._row_key(ours[prefix]):
             prefix += 1
         report = dict(common_prefix=prefix, base_rows=len(base), our_rows=len(ours), replayed=0, excluded=0,
-                      newly_excluded=0, reanchored=0, dropped=0, kept_pending=0, dropped_rows={})
+                      newly_excluded=0, reanchored=0, dropped=0, kept_pending=0, replaced=0, dropped_rows={})
         if prefix == len(base):
             return None, report
 
@@ -2926,9 +2926,10 @@ class Engine:
                     report["dropped"] += 1
                     continue
                 merged.state = trial
-                if stored is not None and (result["transition"] is None
-                                           or result["transition"].get("epoch") != stored.get("epoch")):
+                if stored is not None and result["transition"] is None:
                     drop("transition")  # our recorded move does not follow from the merged window
+                elif stored is not None and result["transition"].get("epoch") != stored.get("epoch"):
+                    report["replaced"] += 1  # the move still follows, now appended under the merged epoch
                 if result["eligible"]:
                     report["replayed"] += 1
                 else:

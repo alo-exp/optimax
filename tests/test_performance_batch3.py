@@ -250,5 +250,40 @@ class DoctorLines(DamagedLedgerCase):
         self.assertNotIn("Traceback", done.stderr)
 
 
+class ReconcileReplacedTransition(ControllerCase):
+    """P2b-R1-07: a transition the replay re-derives under another epoch is `replaced`, not `dropped`."""
+
+    MODELS = {"haiku": "h1", "sonnet": "s1", "opus": "o1", "fable": "f1"}
+
+    def test_a_rederived_transition_is_counted_as_replaced_and_still_appended(self):
+        root = self.base / "proj"
+        root.mkdir()
+        engine = Engine(root, "u1")
+        engine.set_enabled("sa", True)
+        engine.set_enabled("sb", True)
+        path = engine.path
+        common = path.read_bytes()
+        steps = list(range(6))
+        engine.prepare("sa", "claude", "executor", "medium", self.MODELS, steps)  # main's own first epoch
+        main_bytes = path.read_bytes()
+        path.write_bytes(common)
+        for index in range(5):  # ours: the same track started elsewhere, then five low scores
+            run = engine.prepare("sb", "claude", "executor", "medium", self.MODELS, steps)
+            done = engine.assess(run["run_id"], 1, run["model_id"], run["effort"], "ex-%d" % index, True)
+        self.assertEqual(done["transition"]["reason"], "low_performance")
+        our_bytes = path.read_bytes()
+
+        def load(payload):
+            path.write_bytes(payload)
+            with engine._locked() as access:
+                return engine._load(access)
+        base, ours = load(main_bytes), load(our_bytes)
+        merged, report = engine._replay_onto(base, ours, "sb")
+        appended = [row["data"]["reason"] for row in merged[len(base):] if row["event_type"] == "transition"]
+        self.assertEqual(appended, ["low_performance"])
+        self.assertEqual(report["dropped_rows"], {"transition": 1}, "only our superseded `initial` transition")
+        self.assertEqual(report["replaced"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
