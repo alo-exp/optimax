@@ -188,8 +188,8 @@ Then, in a Codex conversation, run `$optimax on`. Codex trusts plugin hooks per 
 | `on --scope project` | On for every new session in this project |
 | `on --scope user` | On for every project you open |
 | `off --scope project\|user` | Remove that default or override a broader one |
-| `OPTIMAX_AUTOACTIVATE=0` | Kill switch: no default applies, and the dispatch guard is off, while it is set |
-| `OPTIMAX_GUARD=0` | Turns off the dispatch guard only. The session stays on |
+| `OPTIMAX_AUTOACTIVATE=0` | Kill switch: no default applies, and the dispatch guard and the `stop` hook are off, while it is set |
+| `OPTIMAX_GUARD=0` | Turns off the dispatch guard and the `stop` hook. The session stays on |
 
 A session is enabled only by an explicit `on` or by a standing default you set yourself with `on --scope`. Each new session then applies the default through the same explicit `on` path, with an instruction audit, a recommendation and a disclosed source. A read-only `SessionStart` plugin hook only injects context and cannot enable a session or enforce anything. A read-only `PreToolUse` dispatch guard can deny a helper dispatch in an enabled session, and a read-only `Stop` hook can block a stop once while prepared runs are unassessed, but neither can enable a session. Casual wording such as "quick" or "no setup" does not turn Optimax off. Only `off` does. A committed `.optimax/team.json` can only suggest activation. Preferences hold consent metadata only. In cloud sessions use `OPTIMAX_DEFAULT`, `OPTIMAX_USER` or `OPTIMAX_PREFS_PATH`; see [INSTALL.md](INSTALL.md#cloud-and-claude-projects).
 
@@ -199,7 +199,7 @@ Standing defaults live outside the ledger. A project default is at `PROJECTROOT/
 
 ## Limits and verification
 
-Optimax provides instructions and a deterministic controller. It cannot guarantee model availability, verify hidden native workers, or change the user's orchestrator. It cannot force a host to follow instructions either, except that a trusted dispatch guard denies helper dispatches that have no prepared run marker or task name. On Claude Code the guard cannot bind a run's role, tier or model at dispatch, because the payload carries no model, so the receipt check at `assess` is the backstop. Native orchestration is only partially optimizable when worker model, effort, or attribution is opaque. Independent review remains the Orchestrator's responsibility. See the [skill](skills/optimax/SKILL.md) and its references for policy, safety, and recovery. The Help page [What Optimax cannot do](https://optimax.alolabs.dev/help/limits/) explains each limit for people using Optimax, with what it means and what to do about it.
+Optimax provides instructions and a deterministic controller. It cannot guarantee model availability, verify hidden native workers, or change the user's orchestrator. It cannot force a host to follow instructions either, except that a trusted dispatch guard denies helper dispatches that have no prepared run marker or task name. On Claude Code the guard cannot bind a helper's role or tier at dispatch. It checks the call's `model` and `effort` only when the call carries them, and the receipt check at `assess` is the backstop. Native orchestration is only partially optimizable when worker model, effort, or attribution is opaque. Independent review remains the Orchestrator's responsibility. See the [skill](skills/optimax/SKILL.md) and its references for policy, safety, and recovery. The Help page [What Optimax cannot do](https://optimax.alolabs.dev/help/limits/) explains each limit for people using Optimax, with what it means and what to do about it.
 
 Verification is dated and narrow. On 15 November 2026, installed Codex v0.2.0 passed discovery, session controls and one bounded native Advisor/Executor TDD fixture on CLI `0.167.0-alpha.4.1`, and Claude Code `2.1.283` passed isolated exact-archive discovery, controls/resume and a separate direct Agent TDD fixture. Claude used session-only plugin loading, which does not qualify a persistent main-profile marketplace installation. The released v0.4.0 package was later live-tested in Codex CLI 0.172.0. Full Ultra/Ultracode, parallel Executor scheduling, authenticated helper effort, adaptive learning, native Windows and complete ladder execution remain outside the live coverage. A realistic live test of 0.7.5 on both Claude Code and Codex drove the changes in 0.7.5 and 0.7.6. The 0.7.6 guard, `Stop` hook and controller changes have unit tests that replay real payloads, and their live re-check is not yet recorded. See the [verification report](docs/VERIFICATION.md), the [Claude acceptance record](docs/CLAUDE-ACCEPTANCE.md) and the [Codex acceptance record](docs/CODEX-ACCEPTANCE.md) for exact evidence and limits.
 
@@ -210,8 +210,8 @@ Windows controllers sharing a project must use the same resolved user profile wi
 Run the local test suite from the repository root:
 
 ```sh
-python3 -m unittest discover -s tests
-python3 build_release.py --output dist
+python3 -B -m unittest discover -s tests
+python3 -I -B build_release.py --output dist
 ```
 
 The second command builds the allowlisted, deterministic plugin archive. If the output directory contains the older `optimax-skill.zip`, the builder rejects it, so choose a fresh directory. Use an output directory under your exclusive control: a concurrent uncooperative replacement may be overwritten, and a normal rebuild intentionally replaces the archive. The archive excludes project ledgers, caches, tests and session reports. Live host discovery, control behavior and published catalog resolution are separate acceptance gates.

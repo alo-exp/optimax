@@ -19,7 +19,7 @@ Optimax is MIT licensed and developed in the open at [alo-exp/optimax](https://g
 | `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json` | Plugin manifests, both at 0.7.6 |
 | `build_release.py`, `release_validation.py` | The deterministic, allowlisted release builder and its validators |
 | `tests/` | The Python suite, with fixtures under `tests/fixtures/` |
-| `docs/` | Verification and acceptance records, the website deployment note, the Review Ladder comparison, `docs/dev/` development logs and `docs/next/` plans |
+| `docs/` | Verification and acceptance records, the website deployment note, `docs/dev/` development logs and `docs/next/` plans |
 | `site/` | The website: build script, source, content, design system, tests |
 | `.github/workflows/pages.yml` | The only workflow: website build, test and deploy |
 | `README.md`, `INSTALL.md`, `CHANGELOG.md` | Public documentation. `CHANGELOG.md` starts with `# Changelog` followed by the newest release heading. |
@@ -32,8 +32,8 @@ The Python code needs Python 3 and nothing else: the scripts and the tests use o
 ```sh
 git clone https://github.com/alo-exp/optimax.git
 cd optimax
-python3 -m unittest discover -s tests          # the Python suite
-python3 build_release.py --output /tmp/optimax-dist   # build the plugin archive into a fresh directory
+python3 -B -m unittest discover -s tests          # the Python suite
+python3 -I -B build_release.py --output /tmp/optimax-dist   # build the plugin archive into a fresh directory
 ```
 
 The helper scripts are designed to run in isolated mode (`python3 -I`, `-P` and `PYTHONSAFEPATH=1`) from any working directory, and `tests/test_isolated_mode.py` checks that. Do not make a script depend on its own directory being on `sys.path`.
@@ -54,12 +54,12 @@ For a pure behavior-preserving refactor, establish and run a passing characteriz
 
 | Change | Run |
 | --- | --- |
-| Anything under `skills/`, `hooks/`, manifests or the builder | `python3 -m unittest discover -s tests` |
-| One area | `python3 -m unittest discover -s tests -p "test_ledger_sync.py"` |
-| Release packaging | `python3 build_release.py --output <fresh directory>` |
+| Anything under `skills/`, `hooks/`, manifests or the builder | `python3 -B -m unittest discover -s tests` |
+| One area | `python3 -B -m unittest discover -s tests -p "test_ledger_sync.py"` |
+| Release packaging | `python3 -I -B build_release.py --output <fresh directory>` |
 | Anything under `site/` | From `site/`: `npm ci`, `npm test`, `npm run build`, `npm run test:browser` |
 
-The full Python suite is long. On 4 December 2026, a run on macOS with Python 3.15.0 reported 1,624 tests passing, with 1 skipped. No workflow runs the Python suite, because the only workflow in the repository is the website one, so run it yourself before opening a pull request. The suites are described in [testing and verification](testing-and-verification.md).
+The full Python suite is long. The dated total and the per-file counts are on the testing page. No workflow runs the Python suite, because the only workflow in the repository is the website one, so run it yourself before opening a pull request. The suites are described in [testing and verification](testing-and-verification.md).
 
 ## Rules the tests enforce
 

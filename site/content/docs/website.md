@@ -68,7 +68,7 @@ group: Getting started
 
 ## Search and navigation
 
-Each section gets its own search index, built at build time from page titles, keywords, headings, summaries and the first part of the body prose, with code blocks left out. The page script scores matches in the browser, with no network access, and ranks title matches first, then keywords, then headings and summary, then body text. It matches prefixes, tolerates a single typo or a swap of neighbouring letters in words of four or more letters, and ignores diacritics, so "alo" finds Ālo. The sidebar lists the section by group and order, and each page has previous and next links, an on-this-page list and an edit link to the page's source on GitHub. A generated sitemap lists every page. Because `keywords` feed the index, list the words a reader would actually type, including synonyms.
+Each section gets its own search index, built at build time from page titles, keywords, headings, summaries and the first part of the body prose, with code blocks left out. The page script scores matches in the browser, with no network access, and ranks title matches first, then keywords, then headings and summary, then body text. It matches prefixes, tolerates a single typo or a swap of neighbouring letters in words of four or more letters, allows two typos in a search term of eight or more letters, and ignores diacritics, so "alo" finds Ālo. The sidebar lists the section by group and order, and each page has previous and next links, an on-this-page list and an edit link to the page's source on GitHub. A generated sitemap lists every page. Because `keywords` feed the index, list the words a reader would actually type, including synonyms.
 
 ## Deployment
 

@@ -1,12 +1,12 @@
 ---
 title: Roadmap
-summary: The planned work after 0.7.0, taken from the product vision and architecture documents, clearly marked as plans and not shipped features.
+summary: The planned work after v0.7.5, taken from the product vision and architecture documents, clearly marked as plans and not shipped features.
 order: 44
 group: Contributing
-keywords: [roadmap, planned, future, 0.8, enforcement, meter, plan card, agent plugins, team sync, cross-host, benchmark]
+keywords: [roadmap, planned, future, 0.8, enforcement, plan card, agent plugins, team sync, cross-host, benchmark, usage attribution]
 ---
 
-**Everything on this page is planned. None of it is in Optimax 0.7.0.** It summarizes two design documents written on 2 December 2026, the [product vision](vision.md) and the [architecture and design](architecture-and-design.md), both published here in full. They describe the version after 0.7.0, record decisions D1 to D14 as confirmed by the owner on that date, and are written for contributors implementing releases 0.8, 0.9, 0.10 and 1.0. Plans change as they meet evidence, and the documents themselves list open questions and items to verify against primary sources before building. Where this page and the shipped behaviour on the other pages differ, the other pages describe what exists.
+**Everything on this page is planned. None of it is in Optimax 0.7.6.** It summarizes two design documents written on 2 December 2026 and revised on 4 December 2026, the [product vision](vision.md) and the [architecture and design](architecture-and-design.md), both published here in full. They describe the version after v0.7.5 and record decisions D1 to D31 as the owner confirmed or revised them. They are written for contributors implementing releases 0.8, 0.9, 0.10 and 1.0. Plans change as they meet evidence, and the documents themselves list open questions and items to verify against primary sources before building. Where this page and the shipped behaviour on the other pages differ, the other pages describe what exists.
 
 The Fable rungs and the Design Ladder (decision D17) shipped early, in 0.7.1; see [routing policy](routing-policy.md).
 
@@ -16,24 +16,27 @@ The headline of the next version is learned routing plus parallel planning: the 
 
 ## Planned releases
 
-| Release | Theme | Planned content |
-| --- | --- | --- |
-| 0.8, "Routing you can't skip" | Learned routing that cannot be skipped, with a meter alongside | Per-role compiled routing with a dry-run diff, apply and revert; a delegation brief; reading back which model actually ran; yielding to Claude Code's native advisor when configured; a read-only settings audit; a meter for both hosts reporting list-price cost and quota-weighted cost; ledger v2 fields and an accepted-outcome definition; enforcement hooks; an Agent Plugins 1.0 manifest; one-step activation in cloud sessions; a much shorter main skill file |
-| 0.9, "Learn and plan" | Routing that proves itself, parallelism with limits | The five-run learner running on the richer ledger; test results wired to the ledger; a plan card (task graph with verdict, width, ownership check and rung per node) with a contract file; an advisory budget guard; a public benchmark; optional extras for CI and team gates, whose placement is proposed |
-| 0.10, "Team and cross-host" | Shared learning, use of two plans | Git aggregation and pooled priors for reporting only; team decision rules written into native files; a cross-host headroom view with opt-in dispatch; learned width per task type; an opt-in, off-by-default export schema for community priors |
-| 1.0 | Prove it | Published benchmark and A/B results reported as measured, ledger schema frozen, supported host-version matrix pinned |
+| Version | Theme | Kernel outcomes | Packs |
+| --- | --- | --- | --- |
+| **0.8, "Routing that is never skipped silently"** | Route by evidence, and make skipping never silent | Per-role compiled routing (dry run, apply, revert), spawn router at PreToolUse and `agent.spawn`, read-back, one dispatcher per event with a shared loop guard, the pack manifest and conformance suite, admission, per-run usage attribution and the opt-in status snippet, ledger shards, `/optimax:audit` with the compliance rate, memory scopes, word caps in CI, own-workload A/B with a cache-hit arm, marketplace submission. Entry gate: plugin delivery of the rewrite and the stop hold. Codex partial/audit | Advisor, completion, delegation discipline (opt-in) |
+| **0.9, "Learn and prove"** | Routing that proves itself | Learner conformance on the richer ledger, compaction and quarantine, Codex enforcement after a live-test gate, public benchmark v1 | Plan card, width benchmark |
+| **0.10, "Team and cross-host"** | Share learning, use both plans | Git fold for team reports, rules published to native files, opt-in dispatch with confirmation | Team rules, cross-host suggestion |
+| **Later** | Budget-aware scheduling | Per-run usage and host rate-limit fields as scheduler inputs; no meter | Best-of-N, team modes |
+| **1.0** | Prove it | Published benchmark and A/B results, schema 3 frozen, supported host-version matrix pinned, a red-team bypass suite | Per the backlog |
 
-If 0.8 has to give scope, the plans move the own-workload A/B and the marketplace submission, not enforcement.
+If 0.8 scope has to give, move the own-workload A/B and the marketplace submission, not the dispatcher.
+
+**Deferred or cut:** a user-facing meter, automatic cross-provider dispatch as a default, a local-model rung, an admin report, a self-hosted sync server, blocking model-switch hooks, plugin mods beyond `agent.spawn`, and Cowork control features until per-subagent model control there is verified.
 
 ## Enforcement (planned for 0.8)
 
-Today the package ships a read-only `SessionStart` hook. Version 0.7.5 added a read-only `PreToolUse` dispatch guard, which denies a helper dispatch in an enabled session unless the helper carries a run marker from `prepare` (a brief line on Claude Code, a task name on Codex) or an unscored escape. Version 0.7.6 extends it to follow-ups and nested helpers and adds a read-only `Stop` hook that blocks a stop once while prepared runs are open. Those are the only enforcement hooks shipped so far. The plan adds hooks as the one place a host runs code regardless of what the model decides. They would apply the learned rung on every delegation, record a receipt of which model actually ran, inject the shared contract, and block only a few choke points: a delegation with no identifiable role or tier, a large edit by the orchestrating model itself, a high-tier spawn with no Advisor consultation recorded, ending a session with unassessed runs or unpushed ledger rows when sync is on, writes to Optimax or host control files, and the model turning Optimax off. Turning off stays the user's switch.
+Today the package ships three read-only hooks. The `SessionStart` hook injects context. Version 0.7.5 added the `PreToolUse` dispatch guard, which denies a helper dispatch in an enabled session unless the helper carries a run marker from `prepare` (a brief line on Claude Code, a task name on Codex) or an unscored escape. Version 0.7.6 extends it to follow-ups and nested helpers and adds a read-only `Stop` hook that blocks a stop once while prepared runs are open. Those are the only enforcement hooks shipped so far. The plan adds hooks as the one place a host runs code regardless of what the model decides. They would apply the learned rung on every delegation, record a receipt of which model actually ran, inject the shared contract, and block only a few choke points: a delegation with no identifiable role or tier, a large edit by the orchestrating model itself, a high-tier spawn with no Advisor consultation recorded, ending a session with unassessed runs or unpushed ledger rows when sync is on, writes to Optimax or host control files, and the model turning Optimax off. Turning off stays the user's switch.
 
 The plan states its limits. Enforcement can make compliance automatic and skipping visible, and it cannot make skipping impossible: a model can still change files through scripts, MCP write tools or host paths that never use the spawn tool, and users can disable hooks. The compliance rate that a planned audit command would report is meant to be the honest product claim. On Codex the plan ships a partial, audit-level version with a parity table, because Codex hooks need user trust and do not run in cloud orchestration. Only a managed or organisation setup, where an admin force-enables the plugin, is a true cannot-skip tier. The release is gated on a corpus of real sessions replayed through the gates showing near-zero false blocks, and the numbers for the small-edit allowance are proposals that corpus must set.
 
-## Meter and ledger v2 (planned)
+## Usage attribution (planned, no meter)
 
-A read-only meter would read host telemetry and transcripts and report list-price dollars, cache-miss cost, quota-weighted cost (an estimate until calibrated per user), attribution by subagent, skill and plugin, and Optimax's own overhead, with a net-savings line. Ledger v2 would be CSV schema 3 with task class, role, host, the exact model observed, effort, cost fields, wall-clock time, width and the accept or reject result. These feed reports and not rung moves: the plans keep the five-run rule unchanged, and pooled priors from teammates seed visibility only.
+For every delegated run, the kernel records the tokens and the cost it used, read from the host's own numbers and joined to the run. The plan has no user-facing meter: there is no report command, no dollar or quota view and no quota-weighted cost, because the hosts already show usage (D22). The five-run rule for rung moves stays unchanged.
 
 ## Parallel planning (planned)
 

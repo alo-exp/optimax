@@ -49,6 +49,7 @@ A report with a rung-by-rung coverage matrix, each finding and how it was resolv
 
 - It follows the model and effort sequence you authorized, through the contracted rungs, whether or not the adaptive policy is on. Invoking it does not turn the policy on or change your Orchestrator.
 - If the policy is on and a valid matching reservation exists before the review is dispatched, that review follows the normal adaptive eligibility rules. Otherwise it is a report-only review: it is recorded in the review report with the actual assignment, requested settings and result, and it adds nothing to your learned scores.
+- A report-only review is marked for the dispatch guard, so a session where Optimax is on allows it. On Claude Code its brief has the line `optimax-run: unscored (review)`. On Codex its task name is `ox_unscored_review`, optionally with a `_label` suffix. The marker is not a controller run ID: a report-only review has no controller run ID or epoch, and it records no assessment.
 - You can authorize extra rungs for one review, such as a stronger model at Max. They do not change the permanent ladders.
 
 ## Limits
