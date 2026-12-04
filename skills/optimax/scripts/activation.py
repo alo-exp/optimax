@@ -32,6 +32,7 @@ import shlex
 import stat
 import sys
 import time
+sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
 ACTIVATION_POLICY_VERSION = "activation-v1"
 
@@ -987,8 +988,15 @@ def _hook_text(data, env, home):
     status = "python3 -I -B {} --root {} --user {} --session {} status".format(
         scripts, _shell_path(root, "<project-root>"), user or "<user>", session)
     default_on = state["default"] == "on"
-    lead = "" if user else ("First establish the actual stable user id per Optimax policy (do not guess it or "
-                            "scan model-perf/) and use it for --user in place of <user>. ")
+    lead = ""
+    if not user:
+        host = _hook_host(data) or "<claude|codex>"
+        ready = "python3 -I -B {} --root {} --session {} on --user <your-id>{} --platform {}".format(
+            scripts, _shell_path(root, "<project-root>"), session,
+            " --source " + state["source"] if default_on and state["source"] else "", host)
+        lead = ("No user id is on record here. Ask the user for their actual stable user id: it is the name used for "
+                "their ledger file (model-perf/<your-id>-model-perf.csv); do not guess it or take it from "
+                "model-perf/. Then run `{}` and use that id for --user in place of <user>. ").format(ready)
     parts = []
     if startup:
         if default_on:

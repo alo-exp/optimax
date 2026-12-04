@@ -24,9 +24,13 @@ for `agent_type` worker; there is no `controller_error` name, because `off` is t
 controller); or `ox_guard_selftest`, which is always denied in an `on` session with a recognisable message (the
 guard self-test). There is no model or effort fallback: every live Codex spawn payload carries a `task_name` key,
 so a spawn without a usable name is denied and the text names the task name to use for each pending run. The deny
-text never names the escape on Codex. A reservation of the other platform never satisfies a spawn. A `tool_input`
-that is not an object is unreadable and allowed. Role, tier and model are not in a Claude payload and cannot be
-bound at dispatch; the receipt check at `assess` is the backstop.
+text never names the escape on Codex. A reservation of the other platform never satisfies a spawn, and a copied
+token says whose run it names: `prepared for claude, not codex`, or `belongs to another session` for a Codex run of
+another session (`unknown` is only for a token in no ledger). A `tool_input`
+that is not an object is unreadable and allowed. Role and tier are not in a Claude payload and cannot be bound at
+dispatch. A Claude call that carries its own `model` (an alias or a full id) naming another family than the marker run's
+model, or an `effort` that differs from the run's, is denied with the model and effort to pass instead; an absent or
+unrecognised value allows. The receipt check at `assess` is the backstop.
 
 Ledgers: the guard looks at every ledger under `model-perf/` that holds the session (named users first, then
 the newest files, at most 256 files and 2.5 seconds), and at the project root named by `CLAUDE_PROJECT_DIR`
@@ -76,6 +80,7 @@ import shlex
 import stat
 import sys
 import time
+sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
 _VERSION = "0.7.6"
 _STDIN_LIMIT = 4 * 1024 * 1024
@@ -92,6 +97,8 @@ _NEAR_MISS = re.compile(r"optimax[-_ ]?run", re.IGNORECASE)
 _FENCE_OPEN = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 _UNSCORED = re.compile(r"unscored[ \t]*\((review|research|native|controller-error)\)")
 _READ_ONLY_TYPES = frozenset(("explore", "plan", "claude-code-guide", "web-fetch"))
+_CLAUDE_FAMILIES = ("haiku", "sonnet", "opus", "fable")
+_SHOWN_CHARS = 80
 _READ_ONLY_TEXT = "Explore, Plan, claude-code-guide, web-fetch"
 _TASK_TOKEN = re.compile(r"ox_([0-9a-f]{12})(?:_[A-Za-z0-9_-]{0,64})?")
 _TASK_UNSCORED = re.compile(r"ox_unscored_(review|research)(?:_[a-z0-9_]{1,48})?")
@@ -297,10 +304,12 @@ class _Scan(object):
             self.mentioned = True
 
 
-def _scan(text, session, wanted, targets=()):
+def _scan(text, session, wanted, targets=(), prefixes=()):
     """One pass over a ledger. A bad row is skipped and flagged, never fatal; a bad header raises _Allow.
 
-    `targets` are follow-up target strings: an assessment row is parsed only when one occurs in it.
+    `targets` are follow-up target strings: an assessment row is parsed only when one occurs in it. `prefixes` are
+    the 12-character run id prefixes of a Codex task name: a launch row of any session starting with one is kept, so a
+    copied name of another session's run can be told from one that is in no ledger.
     """
     csv.field_size_limit(_LEDGER_LIMIT)
     reader = csv.reader(io.StringIO(text, newline=""))
@@ -352,7 +361,7 @@ def _scan(text, session, wanted, targets=()):
             if data.get("session") == session:
                 result.current = data
         elif event == "launch":
-            if row[ident] in wanted or mine.search(raw):
+            if row[ident] in wanted or (prefixes and row[ident].startswith(prefixes)) or mine.search(raw):
                 try:
                     data = json.loads(raw)
                 except ValueError:
@@ -427,7 +436,7 @@ def _user_of(path):
     return os.path.basename(path)[:-len("-model-perf.csv")]
 
 
-def _holders(root, env, sessions, wanted, targets, activation, deadline):
+def _holders(root, env, sessions, wanted, targets, activation, deadline, prefixes=()):
     """Every ledger of `root` that holds one of `sessions`; OPTIMAX_USER naming one that does selects it alone."""
     directory = os.path.join(root, "model-perf")
     try:
@@ -457,7 +466,7 @@ def _holders(root, env, sessions, wanted, targets, activation, deadline):
             if session not in text:
                 continue
             try:
-                scan = _scan(text, session, wanted, targets)
+                scan = _scan(text, session, wanted, targets, prefixes)
             except (_Allow, ValueError, UnicodeError, csv.Error):
                 continue
             if scan.current is None and not scan.mentioned:
@@ -521,7 +530,7 @@ def _request(payload, env):
     return request
 
 
-def _survey(request, env, wanted=frozenset(), targets=()):
+def _survey(request, env, wanted=frozenset(), targets=(), prefixes=()):
     """Look in each project root for the ledgers that hold the session.
 
     Returns (root, on, roots, seen): the first root with an `on` holder and its on holders, every root looked at, and
@@ -534,7 +543,7 @@ def _survey(request, env, wanted=frozenset(), targets=()):
         if candidate in roots:
             continue
         roots.append(candidate)
-        holders = _holders(candidate, env, request.sessions, wanted, targets, request.activation, deadline)
+        holders = _holders(candidate, env, request.sessions, wanted, targets, request.activation, deadline, prefixes)
         seen = seen or bool(holders)
         on = [holder for holder in holders if holder.on]
         if on:
@@ -580,7 +589,7 @@ def _decide(payload, env):
     near_miss = host == "claude" and not markers and tool_input is not None and _mentions_marker(tool_input)
     markers = list(dict.fromkeys(markers))
     wanted = {value for value in markers if _RUN_ID.fullmatch(value) and not value.startswith("unscored")}
-    root, on, roots, seen = _survey(request, env, wanted)
+    root, on, roots, seen = _survey(request, env, wanted, prefixes=_task_prefixes(host, tool_input))
     if not on:
         if seen or request.nested:
             raise _Allow
@@ -596,6 +605,14 @@ def _decide(payload, env):
     # Each holder judges against its own session; _judge raises _Allow when any holder accepts the dispatch.
     judged = [_judge(holder, holder.session, markers, near_miss, host, fields) for holder in on]
     return _deny_reason(root, session, request.here, host, on, judged, nested=request.nested)
+
+
+def _task_prefixes(host, tool_input):
+    """The run id prefix a Codex spawn's task name carries (a one-item tuple), else ()."""
+    if host != "codex" or not isinstance(tool_input, dict) or not isinstance(tool_input.get("task_name"), str):
+        return ()
+    token = _TASK_TOKEN.fullmatch(tool_input["task_name"].rsplit("/", 1)[-1])
+    return (token.group(1),) if token else ()
 
 
 def _decide_followup(payload, env, name):
@@ -653,7 +670,7 @@ def _judge(holder, session, markers, near_miss, host, fields):
     elif markers:
         problem = _marker_problem(markers[0], launches, assessed, generation, session, host, fields)
     if host == "codex":
-        named = _codex_problem(fields, mine, assessed, generation)  # raises _Allow for a valid task name
+        named = _codex_problem(fields, mine, assessed, generation, launches)  # raises _Allow for a valid task name
         problem = problem or named
     return problem, mine, pending
 
@@ -683,10 +700,59 @@ def _marker_problem(value, launches, assessed, generation, session, host, fields
         return ("stale", value)
     if value in assessed:
         return ("assessed", value)
+    if host == "claude":
+        asked = _asked_mismatch(value, launch, fields)
+        if asked:
+            return ("asked", asked)
     raise _Allow
 
 
-def _codex_problem(fields, mine, assessed, generation):
+def _claude_family(text):
+    """The Claude family an alias or a full model id names (`sonnet`, `claude-sonnet-5-5`), else None."""
+    folded = text.casefold()
+    for family in _CLAUDE_FAMILIES:
+        if re.search(r"(?<![a-z])%s(?![a-z])" % family, folded):
+            return family
+    return None
+
+
+def _effort_key(value):
+    """Case and punctuation ignored, extrahigh is xhigh, med is medium (the spelling rules of performance.py)."""
+    text = re.sub(r"[^a-z0-9]", "", value.casefold())
+    return {"extrahigh": "xhigh", "med": "medium"}.get(text, text)
+
+
+def _shown(text):
+    return text if len(text) <= _SHOWN_CHARS else text[:_SHOWN_CHARS - 3] + "..."
+
+
+def _asked_mismatch(run_id, launch, fields):
+    """The deny line when a Claude call's own `model` or `effort` differs from its marker's reservation, else None.
+
+    Only a readable `model` that names a known family other than the run's, and only a readable `effort` that
+    differs after spelling is normalised, count: an absent, unreadable or unknown value is no evidence (any doubt
+    allows, and the receipt check at assess is the backstop)."""
+    model_id, effort = launch.get("model_id"), launch.get("effort")
+    family = launch.get("family") if isinstance(launch.get("family"), str) else None
+    family = (family or (_claude_family(model_id) if isinstance(model_id, str) else None) or "").casefold()
+    model, level = fields.get("model"), fields.get("effort")
+    wrong_model = (isinstance(model, str) and bool(family) and _claude_family(model) not in (None, family))
+    wrong_effort = (isinstance(level, str) and bool(level.strip()) and isinstance(effort, str) and bool(effort)
+                    and _effort_key(level) != _effort_key(effort))
+    if not (wrong_model or wrong_effort):
+        return None
+    asks = _shown(model.strip()) if wrong_model else "effort " + _shown(level.strip())
+    fix = "model: %s" % family if wrong_model else "effort: %s" % effort
+    if wrong_model and isinstance(effort, str) and effort:
+        fix += " (and effort: %s)" % effort
+    elif wrong_effort and family:
+        fix += " (and model: %s)" % family
+    prepared = " ".join(str(item) for item in (model_id, effort) if isinstance(item, str) and item)
+    return "Marker run %s was prepared for %s, but this Agent call asks for %s. Pass %s or prepare a new run." % (
+        run_id, prepared or "another model", asks, fix)
+
+
+def _codex_problem(fields, mine, assessed, generation, launches=None):
     """Apply the task-name rules of a Codex spawn: raise _Allow, or return a problem (None: no usable name)."""
     name = fields.get("task_name")
     last = name.rsplit("/", 1)[-1] if isinstance(name, str) else ""
@@ -705,6 +771,12 @@ def _codex_problem(fields, mine, assessed, generation):
     if len(matches) > 1:
         return ("ambiguous", prefix)
     if not matches:
+        foreign = [data for run_id, data in (launches or {}).items() if run_id.startswith(prefix)]
+        if len(foreign) == 1:  # a copied name of a run of another session (or platform) says why it does not count
+            prepared = foreign[0].get("platform")
+            if prepared in ("claude", "codex") and prepared != "codex":
+                return ("platform", prefix, prepared, "codex")
+            return ("other", prefix)
         return ("unknown", prefix)
     data = dict(mine)[matches[0]]
     prepared = data.get("platform")
@@ -761,6 +833,8 @@ def _problem_line(problem, host, ledger):
         return None
     if problem[0] == "edit":
         return "This agent type can edit files: prepare it, or use a read-only agent type (%s)." % _READ_ONLY_TEXT
+    if problem[0] == "asked":
+        return problem[1]
     if problem[0] in _PROBLEMS:
         return _PROBLEMS[problem[0]]
     prepared = problem[2] if problem[0] == "platform" else ""

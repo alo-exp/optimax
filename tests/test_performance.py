@@ -296,6 +296,9 @@ import tempfile
 import threading
 from unittest.mock import patch
 import performance
+# A runner started from a background shell inherits SIGINT as ignored, and so does this child: restore Python's own
+# handler so the interrupt this program sends itself raises KeyboardInterrupt whatever the parent set.
+signal.signal(signal.SIGINT, signal.default_int_handler)
 with tempfile.TemporaryDirectory() as root:
     engine = performance.Engine(root, "actual-user")
     engine.import_history([{"notes": "x" * 140000}])
@@ -1480,7 +1483,7 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
         request = dict(run_id=run["run_id"], score=4, effective_model_id=run["model_id"],
                        effective_effort=run["effort"], execution_id="reviewed-execution")
         before = self.engine.path.read_bytes()
-        with self.assertRaisesRegex(TypeError, "verified"):
+        with self.assertRaisesRegex(ValueError, "assess needs verified"):  # 0.7.6: a clean ValueError, not a TypeError
             self.engine.assess(**request)
         self.assertEqual(self.engine.path.read_bytes(), before)
         self.assertEqual(self.engine.status(self.session)["tracks"][0]["eligible_count"], 0)

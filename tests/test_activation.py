@@ -635,6 +635,31 @@ class HookOutputTests(Sandbox):
         self.assertIn("stable user id", text)
         self.assertIn("--user <user>", text)
 
+    def test_unknown_user_gets_one_ready_on_command_and_is_told_what_the_id_is(self):
+        env = dict(self.env, OPTIMAX_DEFAULT="on")
+        for host, transcript in (("codex", "/home/u/.codex/sessions/2026/12/04/rollout-1.jsonl"),
+                                 ("claude", "/home/u/.claude/projects/p/sess-123.jsonl"),
+                                 ("<claude|codex>", None)):
+            with self.subTest(host=host):
+                payload = self.payload() if transcript is None else self.payload(transcript_path=transcript)
+                text = self.context(payload, env)
+                self.assertIn("the name used for their ledger file (model-perf/<your-id>-model-perf.csv)", text)
+                self.assertRegex(text, r"python3 -I -B \S*performance\.py --root \S+ --session sess-123 on "
+                                       r"--user <your-id> --source auto:env --platform %s" % re.escape(host))
+                self.assertIn("do not guess it or take it from model-perf/", text)
+
+    def test_unknown_user_with_a_ledger_only_gives_the_plain_ready_command(self):
+        (self.root / "model-perf").mkdir()
+        text = self.context(self.payload("resume", transcript_path="/h/.codex/sessions/r.jsonl"))
+        self.assertIn("sess-123 on --user <your-id> --platform codex", text)
+        self.assertNotIn("--source", text[text.index("--user <your-id>"):])
+
+    def test_a_known_user_gets_no_placeholder_id_command(self):
+        self.put(self.user_file(), record("off", "user", user="carol"))
+        text = self.context(self.payload(), dict(self.env, OPTIMAX_DEFAULT="on"))
+        self.assertIn("--user carol", text)
+        self.assertNotIn("<your-id>", text)
+
     def test_user_hint_uses_valid_project_record_when_kill_switch_blocks_default(self):
         self.put(self.project_file(), record("on", user="bob"))
         (self.root / "model-perf").mkdir()

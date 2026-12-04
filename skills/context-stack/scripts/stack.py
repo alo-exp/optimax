@@ -25,6 +25,7 @@ import re
 import shutil
 import sys
 from pathlib import Path
+sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:  # `python3 -I` does not put the script directory on sys.path
@@ -36,7 +37,7 @@ import stack_probe  # noqa: E402
 import stack_runtime as rt  # noqa: E402
 import stack_toml  # noqa: E402
 
-VERSION = "0.7.5"
+VERSION = "0.7.6"
 EXIT_OK, EXIT_FAIL, EXIT_REFUSED = 0, 1, 2
 COMMANDS = ("status", "plan", "install", "update", "wire", "verify", "doctor", "repair", "retire", "migrate")
 RETIRE_TOOLS_ARG = "rtk,context_mode"

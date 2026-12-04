@@ -30,6 +30,7 @@ import os
 from pathlib import Path
 import re
 import sys
+sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
 ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 TASK_PATTERN = re.compile(r"^[A-Za-z0-9_./-]+$")

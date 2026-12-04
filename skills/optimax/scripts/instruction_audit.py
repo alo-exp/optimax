@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import stat
 import sys
+sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
 MAX_FILE = 65536
 MAX_TOTAL = 524288

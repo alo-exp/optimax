@@ -5,6 +5,7 @@ import posixpath
 import sys
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
+sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
 try:
     from .session_policy import ROOT_ACTIVITIES, SUBSTANTIVE_ACTIVITIES, WORK_KINDS, execution_contract

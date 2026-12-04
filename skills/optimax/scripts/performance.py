@@ -78,6 +78,7 @@ except ImportError:  # Windows: lock a per-project file in the profile cache
     import msvcrt
 import fnmatch
 import hashlib
+import inspect
 import io
 import json
 import os
@@ -91,6 +92,7 @@ import tempfile
 import time
 from time import monotonic as _monotonic
 import uuid
+sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
 # Match a ceiling supported by both older C-long and newer Py_ssize_t codecs.
 _CSV_FIELD_LIMIT = min(sys.maxsize, (1 << (ctypes.sizeof(ctypes.c_long) * 8 - 1)) - 1)
@@ -170,6 +172,49 @@ def _validate_assessment_request(request):
         raise ValueError("score must be an integer from 0 to 5")
     if type(request["verified"]) is not bool:
         raise ValueError("verified must be a boolean")
+
+
+_MISSING = object()
+_ASSESS_FIELDS = ("run_id", "score", "effective_model_id", "effective_effort", "execution_id", "verified")
+_RECEIPT_FIELDS = ("effective_model_id", "effective_effort", "execution_id")
+
+
+def _names(items):
+    items = list(items)
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def _assessment_gaps(request):
+    """The assess fields that are missing, or that are not usable strings, in declaration order."""
+    gaps = []
+    for field in _ASSESS_FIELDS:
+        value = request[field]
+        if value is _MISSING:
+            gaps.append(field)
+        elif field in ("run_id", *_RECEIPT_FIELDS):
+            try:
+                _string(value, field)
+            except ValueError:
+                gaps.append(field)
+    return gaps
+
+
+def _receipt_commands(platforms, session, run_id, windows=None):
+    """The receipt.py command of each platform, as the Stop and prepare notices spell it."""
+    windows = sys.platform == "win32" if windows is None else windows
+
+    def quote(text, placeholder):
+        if windows:
+            return '"%s"' % text if not re.search(r'["%]', text) else placeholder
+        return shlex.quote(text)
+
+    script = quote(str(Path(__file__).resolve().with_name("receipt.py")), "<skill scripts dir>/receipt.py")
+    session = quote(session, "<session>") if isinstance(session, str) and session else "<session>"
+    marker = run_id[:12] if isinstance(run_id, str) and re.fullmatch(r"[0-9a-f]{12,}", run_id) else "<run_id first 12>"
+    commands = {"claude": "python3 -I -B %s claude --agent-id <agentId> --session-id %s" % (script, session),
+                "codex": "python3 -I -B %s codex --parent-thread %s --task-name /root/ox_%s_<label>"
+                         % (script, session, marker)}
+    return [commands[platform] for platform in platforms]
 
 
 def _json(value):
@@ -2185,7 +2230,8 @@ class Engine:
             exclusions.append("session_disabled_or_changed")
         return exclusions
 
-    def assess(self, run_id, score, effective_model_id, effective_effort, execution_id, verified, session=None):
+    def assess(self, run_id=_MISSING, score=_MISSING, effective_model_id=_MISSING, effective_effort=_MISSING,
+               execution_id=_MISSING, verified=_MISSING, session=None, platform_hint=None):
         """Record the trusted host's review and actual execution receipt.
 
         verified=True attests independent review provenance, which this engine
@@ -2197,30 +2243,79 @@ class Engine:
         echoed in the output only (`reported_model_id`, `reported_effort`). `session` is optional and
         only labels the output (`run_session`, `cross_session`, and `assessed_from_other_session` when it differs):
         a run may be assessed from any session, for example after /clear.
+
+        A run that is already assessed is reported first, whatever else is wrong with the request (an identical
+        request is idempotent). Missing or unusable fields are one ValueError naming each of them and the
+        receipt.py command of the run's platform (`platform_hint` when the run is unknown); nothing is recorded.
         """
         request = dict(run_id=run_id, score=score, effective_model_id=effective_model_id,
                        effective_effort=effective_effort, execution_id=execution_id, verified=verified)
-        _validate_assessment_request(request)
+        gaps = _assessment_gaps(request)
+        invalid = None
+        if not gaps:
+            try:
+                _validate_assessment_request(request)
+            except ValueError as error:
+                invalid = error
         with self._locked() as root_fd:
-            rows = self._load(root_fd)
-            state = self._state(rows)
-            if run_id not in state["runs"]:
+            try:
+                rows = self._load(root_fd)
+                state = self._state(rows)
+            except ValueError:
+                if not (gaps or invalid):
+                    raise
+                # a damaged ledger is not this request's problem to report first: the fields are fixable now
+                raise self._assessment_refusal(run_id, gaps, invalid, None, None, session, platform_hint) from None
+            run = state["runs"].get(run_id) if isinstance(run_id, str) else None
+            previous = state["assessments"].get(run_id) if isinstance(run_id, str) else None
+            if gaps or invalid:
+                raise self._assessment_refusal(run_id, gaps, invalid, run, previous, session, platform_hint, state)
+            if run is None:
                 raise ValueError("unknown run_id")
-            run = state["runs"][run_id]
             request, notes = self._known_receipt(run, request)
             if session is not None:
                 notes.update(run_session=run["session"], cross_session=run["session"] != session)
                 if run["session"] != session:
                     notes["assessed_from_other_session"] = True
-            previous = state["assessments"].get(run_id)
             if previous:
                 if previous["request"] != request:
-                    raise ValueError("run is already assessed with a different outcome")
+                    raise ValueError("run is already assessed with a different outcome: %s; nothing recorded"
+                                     % self._assessed_summary(run_id, previous))
                 self._confirm_mutation_namespace(root_fd)
                 return dict(previous["result"], **notes)
             result = self._append_assessment(rows, state, request)
             self._commit(rows, root_fd)
             return dict(result, **notes)
+
+    @staticmethod
+    def _assessed_summary(run_id, previous):
+        return "run %s has score %s, verified %s, assessed %s" % (
+            run_id, previous["request"]["score"], "true" if previous["request"]["verified"] else "false",
+            previous["attribution"]["timestamp"])
+
+    def _assessment_refusal(self, run_id, gaps, invalid, run, previous, session, platform_hint, state=None):
+        """The one-line ValueError of an assess request that cannot be recorded; never a Python TypeError text."""
+        if previous:
+            return ValueError("run %s is already assessed (score %s, verified %s, %s); nothing recorded" % (
+                run_id, previous["request"]["score"], "true" if previous["request"]["verified"] else "false",
+                previous["attribution"]["timestamp"]))
+        if invalid:
+            return invalid
+        needed = gaps
+        receipt = [field for field in needed if field in _RECEIPT_FIELDS]
+        platform = run["platform"] if run else platform_hint
+        if platform is None and state is not None and isinstance(session, str):
+            platform = next((item["platform"] for item in reversed(list(state["runs"].values()))
+                             if item["session"] == session), None)
+        platforms = [platform] if platform in ("claude", "codex") else ["claude", "codex"]
+        if not receipt:
+            return ValueError("assess needs %s in its JSON request (see assess_template in `status`)"
+                              % _names(needed))
+        commands = " or ".join(_receipt_commands(platforms, session, run_id if run else None))
+        if len(receipt) == len(needed):
+            return ValueError("assess needs %s from the helper's receipt: %s" % (_names(needed), commands))
+        return ValueError("assess needs %s; %s come%s from the helper's receipt: %s" % (
+            _names(needed), _names(receipt), "s" if len(receipt) == 1 else "", commands))
 
     def abandon(self, run_id, reason=None, session=None):
         """Close a prepared run that will never be assessed (the helper never started, was skipped or died).
@@ -2905,7 +3000,7 @@ _REQUEST_LIMIT = 4 << 20
 _AUTO_USER = "auto"
 
 
-def _resolve_user(value, root):
+def _resolve_user(value, root, session=None, platform=None):
     """`--user auto`: the user id of a valid project activation record, else of the user preferences record,
     whatever their on/off value. Never inferred from the ledgers in model-perf/ (that is another user's data)."""
     if value != _AUTO_USER:
@@ -2914,9 +3009,15 @@ def _resolve_user(value, root):
                    if key not in ("OPTIMAX_DEFAULT", "OPTIMAX_AUTOACTIVATE")}
     user = activation.resolve(root, env=environment).get("user_id")
     if not isinstance(user, str) or not user:
+        windows = sys.platform == "win32"
+        script = Path(__file__).resolve()
+        text = (lambda item: '"%s"' % item if not re.search(r'["%]', item) else "<path>") if windows else shlex.quote
+        ready = "python3 -I -B %s --root %s --session %s on --user <your-id> --platform %s" % (
+            text(str(script)), text(str(root)), text(session) if session else "<session>", platform or "<claude|codex>")
         raise ValueError("--user auto found no user id: there is no valid project activation record or user "
-                         "preferences record. Ask the user for their Optimax user id and pass it as --user; do "
-                         "not take it from the ledger files in model-perf/")
+                         "preferences record. Ask the user for their Optimax user id: it is the name used for their "
+                         "ledger file (model-perf/<your-id>-model-perf.csv); do not take it from the ledger files "
+                         "in model-perf/. Then run: %s" % ready)
     return user
 
 
@@ -2933,6 +3034,22 @@ def _inside_model_perf(path):
         if "model-perf" in Path(candidate).parent.parts:
             return True
     return False
+
+
+def _call_with_request(name, function, request, reserved=(), **given):
+    """function(**request, **given), but a wrong field set is a one-line ValueError, never Python's TypeError text.
+
+    `reserved` are the parameters the controller supplies itself (the session): a request may not set them."""
+    parameters = inspect.signature(function).parameters
+    fields = [field for field in parameters if field not in reserved and field not in given]
+    unknown = sorted(key for key in request if key not in fields)
+    if unknown:
+        raise ValueError("%s does not accept %s; its fields are %s" % (name, _names(unknown), ", ".join(fields)))
+    missing = [field for field in fields
+               if parameters[field].default is inspect.Parameter.empty and field not in request]
+    if missing:
+        raise ValueError("%s needs %s in its JSON request" % (name, _names(missing)))
+    return function(**request, **given)
 
 
 def _request_object(arguments):
@@ -2996,13 +3113,14 @@ def main(argv=None):
                                             "adopt-policy", "relocate", "sync", "reconcile", "doctor"))
     parser.add_argument("request", nargs="?",
                         help="prepare/assess: a request file path or `-` for stdin; abandon: the run_id")
+    arguments = None
     try:
         arguments = parser.parse_args(argv)
         command = arguments.command
         if arguments.session is None and command != "doctor":
             raise ValueError("the following arguments are required: --session")
         root, given = _command_root(arguments.root, command, arguments.exact_root)
-        user = _resolve_user(arguments.user, root)
+        user = _resolve_user(arguments.user, root, arguments.session, arguments.platform)
         engine = Engine(root, user)
         if arguments.native_context is not None and command != "on":
             raise ValueError("--native-context is only valid for on")
@@ -3058,25 +3176,31 @@ def main(argv=None):
         else:
             request = _request_object(arguments)
             if command == "relocate":
-                result = engine.relocate(**request)
+                result = _call_with_request(command, engine.relocate, request)
             elif command == "prepare":
-                result = engine.prepare(session=arguments.session, **request)
+                result = _call_with_request(command, engine.prepare, request, session=arguments.session)
                 if result.get("platform") == "codex":
                     trust = codex_guard_trust()["guard_trust"]
                     if trust != "unverified":
                         result = dict(result, guard_trust=trust, guard_trust_notice=GUARD_TRUST_NOTICE)
             elif command == "assess":
-                result = engine.assess(session=arguments.session, **request)
+                result = _call_with_request(command, engine.assess, request, session=arguments.session,
+                                            platform_hint=arguments.platform)
             else:
-                result = engine.import_history(**request)
+                result = _call_with_request(command, engine.import_history, request)
         result = dict(result, root=str(root))
         if root != given:
             result["root_normalized_from"] = str(given)
             stray = _stray_ledger(given, user)
             if stray is not None:
                 result["stray_ledger"] = stray
-    except (OSError, UnicodeError, ValueError, TypeError, NotImplementedError, csv.Error) as error:
+    except (OSError, UnicodeError, ValueError, NotImplementedError, csv.Error) as error:
         print("error: " + " ".join(str(error).splitlines()), file=sys.stderr)
+        return 1
+    except TypeError:
+        # Python's own text ("... missing 3 required positional arguments ...") means nothing to the user.
+        print("error: the request of %s has a value of the wrong JSON type or shape; fix the request and retry"
+              % (arguments.command if arguments is not None else "this command"), file=sys.stderr)
         return 1
     print(_json(result))
     return code

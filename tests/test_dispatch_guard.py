@@ -443,6 +443,117 @@ class MarkerAllowTests(GuardCase):
         self.assertAllowed(self.payload(brief="optimax-run: " + output["run_id"]))
 
 
+class ClaudeModelAndEffortTests(GuardCase):
+    """0.7.6 N5: a Claude Agent call that carries `model` or `effort` must ask for what the marker's run reserved."""
+
+    def setUp(self):
+        super().setUp()
+        self.engine_ = self.enable()
+
+    def call(self, run, **fields):
+        data = self.payload(brief="Role: executor\noptimax-run: %s\nScope: x" % run["run_id"])
+        data["tool_input"].pop("model", None)
+        data["tool_input"].update(fields)
+        return data
+
+    def real_call(self, run, **fields):
+        """The live general-purpose payload of WP7 (`model: haiku`, no effort), pointed at `run`."""
+        data = self.fixture("claude-root-general-purpose-model-haiku", session_id=SESSION)
+        data["tool_input"]["prompt"] = data["tool_input"]["prompt"].replace(
+            "3f2496094ab241e5885ed3836073f398", run["run_id"])
+        data["tool_input"].update(fields)
+        return data
+
+    def message(self, run, asked, alias, effort):
+        return ("Marker run %s was prepared for %s %s, but this Agent call asks for %s. Pass model: %s (and effort: "
+                "%s) or prepare a new run." % (run["run_id"], run["model_id"], run["effort"], asked, alias, effort))
+
+    def test_the_live_payload_asking_haiku_is_allowed_for_a_haiku_run_and_denied_for_an_opus_run(self):
+        haiku = self.prepare(self.engine_)
+        self.assertEqual(haiku["family"], "haiku")
+        self.assertAllowed(self.real_call(haiku))
+        opus = self.engine_.prepare(SESSION, "claude", "executor", tier="design", models=MODELS, available_steps=STEPS)
+        self.assertEqual((opus["family"], opus["effort"]), ("opus", "medium"))
+        reason = self.denial(self.real_call(opus))
+        self.assertIn(self.message(opus, "haiku", "opus", "medium"), reason.splitlines())
+
+    def test_an_alias_or_a_full_id_naming_another_family_is_denied_the_same_family_is_allowed(self):
+        run = self.engine_.prepare(SESSION, "claude", "executor", tier="high", models=MODELS, available_steps=STEPS)
+        self.assertEqual(run["family"], "sonnet")
+        for asked in ("sonnet", "Sonnet", " sonnet ", "claude-sonnet-5-5", "anthropic/claude-sonnet-5-5",
+                      "claude-sonnet-5-5-20261201", "sonnet-test"):
+            with self.subTest(allowed=asked):
+                self.assertAllowed(self.call(run, model=asked))
+        for asked in ("haiku", "opus", "fable", "claude-haiku-5-5", "claude-opus-5-5", "OPUS"):
+            with self.subTest(denied=asked):
+                reason = self.denial(self.call(run, model=asked))
+                self.assertIn(self.message(run, asked, "sonnet", "high"), reason.splitlines())
+
+    def test_every_claude_dispatch_tool_is_checked(self):
+        run = self.prepare(self.engine_)
+        for tool in CLAUDE_TOOLS:
+            with self.subTest(tool=tool):
+                data = self.call(run, model="sonnet")
+                data["tool_name"] = tool
+                self.assertIn("asks for sonnet", self.denial(data))
+
+    def test_a_different_effort_is_denied_and_the_same_effort_in_any_spelling_is_allowed(self):
+        run = self.prepare(self.engine_)
+        self.assertEqual(run["effort"], "high")
+        for asked in ("high", "High", " HIGH "):
+            with self.subTest(allowed=asked):
+                self.assertAllowed(self.call(run, model="haiku", effort=asked))
+        self.assertAllowed(self.call(run, effort="high"))
+        for asked in ("low", "medium", "max", "xhigh"):
+            with self.subTest(denied=asked):
+                reason = self.denial(self.call(run, model="haiku", effort=asked))
+                self.assertIn("Marker run %s was prepared for haiku-test high, but this Agent call asks for effort %s. "
+                              "Pass effort: high (and model: haiku) or prepare a new run." % (run["run_id"], asked),
+                              reason.splitlines())
+        reason = self.denial(self.call(run, effort="low"))  # an effort alone, without a model, is checked too
+        self.assertIn("asks for effort low", reason)
+
+    def test_the_effort_spellings_of_the_ladder_are_matched(self):
+        run = self.engine_.prepare(SESSION, "claude", "executor", tier="medium", models=MODELS, available_steps=STEPS)
+        self.assertEqual(run["effort"], "max")
+        for asked in ("max", "MAX"):
+            self.assertAllowed(self.call(run, effort=asked))
+        self.denial(self.call(run, effort="xhigh"))
+
+    def test_both_wrong_names_the_model_and_still_gives_the_right_effort(self):
+        run = self.prepare(self.engine_)
+        reason = self.denial(self.call(run, model="opus", effort="low"))
+        self.assertIn(self.message(run, "opus", "haiku", "high"), reason.splitlines())
+
+    def test_absent_unknown_or_unreadable_fields_change_nothing(self):
+        run = self.engine_.prepare(SESSION, "claude", "executor", tier="design", models=MODELS, available_steps=STEPS)
+        self.assertAllowed(self.call(run))
+        self.assertAllowed(self.call(run, model=None, effort=None))
+        for asked in ("inherit", "default", "", 5, ["haiku"], {"name": "haiku"}):
+            with self.subTest(model=asked):
+                self.assertAllowed(self.call(run, model=asked))
+        for asked in ("", 3, ["low"]):
+            with self.subTest(effort=asked):
+                self.assertAllowed(self.call(run, effort=asked))
+
+    def test_other_markers_and_other_hosts_are_unaffected(self):
+        data = self.claude_payload("x\noptimax-run: unscored (review)\ny", "general-purpose")
+        data["tool_input"].update(model="opus", effort="low")
+        self.assertAllowed(data)
+        codex = self.enable_codex()
+        run = self.prepare_codex(codex)
+        data = self.codex_payload(task_name="ox_%s_work" % run["run_id"][:12], model="gpt-6.1-terra", effort="low")
+        data["tool_input"]["model"] = "haiku"  # not a Claude family check on Codex: the task name is the marker
+        self.assertAllowed(data)
+
+    def test_an_already_assessed_or_foreign_marker_keeps_its_own_message(self):
+        run = self.prepare(self.engine_)
+        self.assess(run, self.engine_)
+        reason = self.denial(self.call(run, model="opus"))
+        self.assertIn("is already assessed; prepare a new run.", reason)
+        self.assertNotIn("asks for", reason)
+
+
 class MarkerGrammarTests(GuardCase):
     """B9: a marker is a line that is exactly `optimax-run: <value>` (see the module docstring)."""
 
@@ -744,7 +855,8 @@ class CodexAllowDenyTests(GuardCase):
     def test_token_of_other_session_denied(self):
         other = self.enable_codex("sess-other")
         run = self.prepare_codex(other, "sess-other")
-        self.assertIn("unknown", self.denial(self.codex_payload(task_name=self.name_for(run))))
+        # 0.7.6 N3: the run is in this ledger, so the text says whose it is rather than "unknown"
+        self.assertIn("belongs to another session", self.denial(self.codex_payload(task_name=self.name_for(run))))
 
     def test_stale_generation_token_denied(self):
         run = self.prepare_codex(self.engine_)
@@ -1094,6 +1206,60 @@ class PlatformAndSelfTestTests(GuardCase):
         # 0.7.6: a nested helper is guarded, so the self-test name is denied for it too.
         nested = self.run_guard(self.codex_payload(task_name="ox_guard_selftest", agent_id="helper-1"))
         self.assertIn("guard self-test", json.loads(nested.stdout)["hookSpecificOutput"]["permissionDecisionReason"])
+
+
+class CodexForeignMarkerTests(GuardCase):
+    """0.7.6 N3: a copied `ox_` name of another session's run says why it is refused, not "unknown in this ledger"."""
+
+    OTHER_CLAUDE, OTHER_CODEX = "sess-claude-b", "sess-codex-b"
+
+    def setUp(self):
+        super().setUp()
+        self.engine_ = self.enable_codex()  # SESSION is `on`, on Codex
+        self.claude = self.engine_.__class__(self.root, "alice")
+        self.claude.set_enabled(self.OTHER_CLAUDE, True, platform="claude")
+        self.claude_run = self.prepare(self.claude, self.OTHER_CLAUDE)
+        self.claude.set_enabled(self.OTHER_CODEX, True, platform="codex")
+        self.codex_run = self.prepare_codex(self.claude, self.OTHER_CODEX)
+        self.own = self.prepare_codex(self.engine_)
+
+    def spawn(self, run, label="usage"):
+        return self.codex_payload(task_name="ox_%s_%s" % (run["run_id"][:12], label), model=self.own["model_id"],
+                                  effort=self.own["effort"])
+
+    def test_a_claude_run_of_another_session_is_prepared_for_claude_not_codex(self):
+        reason = self.denial(self.spawn(self.claude_run))
+        prefix = self.claude_run["run_id"][:12]
+        self.assertIn("Marker run %s was prepared for claude, not codex." % prefix, reason.splitlines())
+        self.assertNotIn("is unknown", reason)
+
+    def test_a_codex_run_of_another_session_belongs_to_another_session(self):
+        reason = self.denial(self.spawn(self.codex_run))
+        self.assertIn("Marker run %s belongs to another session." % self.codex_run["run_id"][:12], reason.splitlines())
+        self.assertNotIn("is unknown", reason)
+
+    def test_the_host_prefixed_and_pathed_names_are_read_the_same_way(self):
+        for name in ("/root/ox_%s_x", "ox_%s", "a/b/ox_%s_x"):
+            with self.subTest(name=name):
+                data = self.codex_payload(task_name=name % self.claude_run["run_id"][:12])
+                self.assertIn("was prepared for claude, not codex", self.denial(data))
+
+    def test_a_token_that_is_in_no_ledger_is_still_unknown(self):
+        reason = self.denial(self.codex_payload(task_name="ox_%s_x" % ("0" * 12)))
+        self.assertIn("Marker run %s is unknown in model-perf/alice-model-perf.csv" % ("0" * 12), reason)
+
+    def test_the_sessions_own_run_is_still_allowed_and_a_foreign_one_never_satisfies_it(self):
+        self.assertAllowed(self.spawn(self.own))
+        self.engine_.set_enabled(SESSION, False)
+        self.engine_.set_enabled(SESSION, True, platform="codex")
+        self.denial(self.spawn(self.own))  # a reservation of the previous generation is stale, not foreign
+        self.denial(self.spawn(self.codex_run))
+
+    def test_the_foreign_run_is_not_named_in_full_and_nothing_is_written(self):
+        before = self.tree()
+        reason = self.denial(self.spawn(self.claude_run))
+        self.assertNotIn(self.claude_run["run_id"], reason)
+        self.assertEqual(self.tree(), before)
 
 
 class LedgerSelectionTests(GuardCase):

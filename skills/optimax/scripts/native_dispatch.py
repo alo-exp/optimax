@@ -21,6 +21,7 @@ import copy
 import json
 from pathlib import Path
 import sys
+sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
 
 def _error(message):

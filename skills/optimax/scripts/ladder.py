@@ -72,6 +72,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sys
+sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
 
 LEGACY_POLICY_VERSION = "optimal-ultra-ladder-v1"

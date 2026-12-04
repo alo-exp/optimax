@@ -1017,6 +1017,178 @@ class AbandonTests(ControllerCase):
         self.assertIn("doctor", done.stderr)
 
 
+class AssessErrorTests(ControllerCase):
+    """0.7.6 N4: `assess` says first that a run is already assessed, then names every missing receipt field with the
+    command that yields it; no raw Python TypeError text reaches the user from any request command."""
+
+    RAW = ("Engine.", "positional argument", "keyword argument", "TypeError", "Traceback", "NoneType")
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.base / "proj"
+        self.root.mkdir()
+        self.ok(self.root, "u1", "s1", "on")
+        self.run = self.ok(self.root, "u1", "s1", "prepare", request=self.prepare_request())
+
+    def request(self, run=None, **changes):
+        run = run or self.run
+        request = dict(run_id=run["run_id"], score=4, effective_model_id=run["model_id"],
+                       effective_effort=run["effort"], execution_id="e1", verified=True)
+        request.update(changes)
+        return {key: value for key, value in request.items() if value is not None}
+
+    def assert_one_clean_line(self, done):
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertEqual(done.stdout, "")
+        self.assertEqual(len(done.stderr.strip().splitlines()), 1, done.stderr)
+        for raw in self.RAW:
+            self.assertNotIn(raw, done.stderr)
+
+    def assess_without(self, *names, run=None):
+        return self.cli(self.root, "u1", "s1", "assess", request=self.request(run, **{name: None for name in names}))
+
+    def test_missing_receipt_fields_are_named_with_the_codex_receipt_command(self):
+        before = self.ledger(self.root, "u1").read_bytes()
+        done = self.assess_without("effective_model_id", "effective_effort", "execution_id")
+        self.assert_one_clean_line(done)
+        self.assertIn("error: assess needs effective_model_id, effective_effort and execution_id from the helper's "
+                      "receipt: python3 -I -B ", done.stderr)
+        self.assertIn("receipt.py codex --parent-thread s1 --task-name /root/ox_%s_" % self.run["run_id"][:12],
+                      done.stderr)
+        self.assertEqual(self.ledger(self.root, "u1").read_bytes(), before)
+
+    def test_only_the_missing_field_is_named(self):
+        done = self.assess_without("execution_id")
+        self.assert_one_clean_line(done)
+        self.assertIn("assess needs execution_id from the helper's receipt: ", done.stderr)
+        self.assertNotIn("effective_model_id", done.stderr)
+
+    def test_the_command_is_the_claude_one_for_a_claude_run(self):
+        claude = self.ok(self.root, "u1", "s1", "prepare", request=dict(
+            platform="claude", role="executor", tier="low", models=CLAUDE_MODELS, available_steps=list(range(7))))
+        done = self.assess_without("effective_model_id", "execution_id", run=claude)
+        self.assert_one_clean_line(done)
+        self.assertIn("assess needs effective_model_id and execution_id from the helper's receipt: ", done.stderr)
+        self.assertIn("receipt.py claude --agent-id <agentId> --session-id s1", done.stderr)
+        self.assertNotIn("codex", done.stderr)
+
+    def test_an_invalid_receipt_field_is_reported_like_a_missing_one(self):
+        for value in ("", "   ", 5, ["x"], {"a": 1}, True):
+            with self.subTest(value=value):
+                done = self.cli(self.root, "u1", "s1", "assess", request=self.request(execution_id=value))
+                self.assert_one_clean_line(done)
+                self.assertIn("assess needs execution_id from the helper's receipt: ", done.stderr)
+
+    def test_an_unknown_run_with_missing_fields_still_gets_the_receipt_line(self):
+        done = self.cli(self.root, "u1", "s1", "assess", request=dict(run_id="0" * 32, score=3, verified=False))
+        self.assert_one_clean_line(done)
+        self.assertIn("assess needs effective_model_id, effective_effort and execution_id from the helper's "
+                      "receipt: ", done.stderr)
+        self.assertIn("receipt.py", done.stderr)
+
+    def test_an_empty_request_names_every_field_and_still_no_python_text(self):
+        done = self.cli(self.root, "u1", "s1", "assess", request={})
+        self.assert_one_clean_line(done)
+        for name in ("run_id", "score", "verified", "effective_model_id", "effective_effort", "execution_id"):
+            self.assertIn(name, done.stderr)
+
+    def test_an_unknown_or_reserved_field_is_refused_cleanly(self):
+        for extra in ({"foo": 1}, {"session": "other"}, {"platform_hint": "codex"}):
+            with self.subTest(extra=extra):
+                done = self.cli(self.root, "u1", "s1", "assess", request=dict(self.request(), **extra))
+                self.assert_one_clean_line(done)
+                self.assertIn("assess does not accept %s" % list(extra)[0], done.stderr)
+
+    def test_an_assessed_run_is_reported_before_the_fields_are_checked(self):
+        first = self.ok(self.root, "u1", "s1", "assess", request=self.request(score=4, verified=True))
+        (data,) = assessment_rows(self.ledger(self.root, "u1"))
+        stamp = data["attribution"]["timestamp"]
+        before = self.ledger(self.root, "u1").read_bytes()
+        expected = "run %s is already assessed (score 4, verified true, %s); nothing recorded" % (
+            self.run["run_id"], stamp)
+        for case, request in (
+                ("missing receipt", self.request(effective_model_id=None, effective_effort=None, execution_id=None)),
+                ("only run_id", dict(run_id=self.run["run_id"])),
+                ("bad receipt value", self.request(execution_id="")),
+                ("bad score", self.request(score=9))):
+            with self.subTest(case=case):
+                done = self.cli(self.root, "u1", "s1", "assess", request=request)
+                self.assert_one_clean_line(done)
+                self.assertEqual(done.stderr.strip(), "error: " + expected)
+                self.assertEqual(self.ledger(self.root, "u1").read_bytes(), before)
+        self.assertTrue(first["eligible"])
+
+    def test_an_identical_resubmission_is_still_idempotent_and_a_conflicting_one_still_refused(self):
+        first = self.ok(self.root, "u1", "s1", "assess", request=self.request())
+        before = self.ledger(self.root, "u1").read_bytes()
+        self.assertEqual(self.ok(self.root, "u1", "s1", "assess", request=self.request()), first)
+        self.assertEqual(self.ledger(self.root, "u1").read_bytes(), before)
+        for changes in (dict(score=3), dict(verified=False), dict(execution_id="e2")):
+            with self.subTest(changes=changes):
+                done = self.cli(self.root, "u1", "s1", "assess", request=self.request(**changes))
+                self.assert_one_clean_line(done)
+                self.assertIn("run is already assessed with a different outcome", done.stderr)
+                self.assertIn("nothing recorded", done.stderr)
+                self.assertEqual(self.ledger(self.root, "u1").read_bytes(), before)
+
+    def test_other_request_commands_refuse_a_wrong_field_set_cleanly(self):
+        for command, request, expected in (
+                ("prepare", {}, "prepare needs platform and role"),
+                ("prepare", dict(self.prepare_request(), bogus=1), "prepare does not accept bogus"),
+                ("prepare", dict(self.prepare_request(), session="x"), "prepare does not accept session"),
+                ("relocate", {}, "relocate needs from_root"),
+                ("relocate", {"from_root": "/x", "extra": 1}, "relocate does not accept extra"),
+                ("import-history", {}, "import-history needs rows"),
+                ("import-history", {"rows": [], "extra": 1}, "import-history does not accept extra")):
+            with self.subTest(command=command, request=sorted(request)):
+                done = self.cli(self.root, "u1", "s1", command, request=request)
+                self.assert_one_clean_line(done)
+                self.assertIn(expected, done.stderr)
+
+    def test_a_value_of_the_wrong_type_never_leaks_python_text(self):
+        for request in (dict(self.prepare_request(), models=[1]), dict(self.prepare_request(), available_steps="x"),
+                        dict(self.prepare_request(), tier={"a": 1}), dict(self.prepare_request(), mode=[])):
+            with self.subTest(request=request):
+                done = self.cli(self.root, "u1", "s1", "prepare", request=request)
+                self.assertEqual(done.returncode, 1)
+                for raw in self.RAW:
+                    self.assertNotIn(raw, done.stderr)
+
+    def test_a_type_error_from_inside_a_command_is_reported_without_its_python_text(self):
+        stderr = io.StringIO()
+        with patch.object(Engine, "status", side_effect=TypeError("unsupported operand type(s) for +: 'int' and 'str'")), \
+                patch("sys.stderr", stderr), patch("sys.stdout", io.StringIO()):
+            code = performance.main(["--root", str(self.root), "--user", "u1", "--session", "s1", "status"])
+        self.assertEqual(code, 1)
+        self.assertEqual(len(stderr.getvalue().strip().splitlines()), 1)
+        self.assertTrue(stderr.getvalue().startswith("error: "))
+        for raw in ("operand", "TypeError", "'int'"):
+            self.assertNotIn(raw, stderr.getvalue())
+
+    def test_the_engine_raises_value_error_not_type_error(self):
+        engine = Engine(self.root, "u1")
+        with self.assertRaisesRegex(ValueError, "assess needs execution_id from the helper's receipt"):
+            engine.assess(run_id=self.run["run_id"], score=4, effective_model_id="m", effective_effort="e",
+                          verified=True, session="s1")
+        engine.assess(**dict(self.request(), session="s1"))
+        with self.assertRaisesRegex(ValueError, "is already assessed \\(score 4, verified true, .*; nothing recorded"):
+            engine.assess(run_id=self.run["run_id"], session="s1")
+
+    def test_a_missing_field_touches_neither_a_fresh_root_nor_a_damaged_ledger(self):
+        fresh = self.base / "fresh"
+        fresh.mkdir()
+        done = self.cli(fresh, "u9", "s1", "assess", request=dict(run_id="a" * 32, score=4, verified=True))
+        self.assert_one_clean_line(done)
+        self.assertEqual(sorted(path.name for path in fresh.iterdir()), [])
+        path = self.ledger(self.root, "u1")
+        path.write_bytes(path.read_bytes() + b"garbage,row\r\n")
+        damaged = path.read_bytes()
+        done = self.assess_without("execution_id")
+        self.assert_one_clean_line(done)
+        self.assertIn("assess needs execution_id", done.stderr)
+        self.assertEqual(path.read_bytes(), damaged)
+
+
 class PendingRunsTests(ControllerCase):
 
     def setUp(self):
@@ -1197,6 +1369,52 @@ class UserAutoTests(ControllerCase):
 
     def test_a_plain_user_value_is_unchanged(self):
         self.assertEqual(self.ok(self.root, "erin", "s1", "status")["user_id"], "erin")
+
+    # 0.7.6 item 11 on Codex: on, status and prepare all resolve the id the same way, with no OPTIMAX_USER.
+    def test_codex_on_status_and_prepare_resolve_the_id_from_a_project_record_then_a_user_record(self):
+        elsewhere = self.repo("elsewhere")
+        self.ok(elsewhere, "bob", "s0", "on", "--scope", "user")  # user preferences record: bob (on)
+        self.ok(self.root, "alice", "s0", "off", "--scope", "project")  # project record: alice (off)
+        on = self.ok(self.root, "auto", "s1", "--platform", "codex", "on")
+        self.assertEqual(on["user_id"], "alice")  # the project record wins, whatever its value
+        self.assertEqual(self.ok(self.root, "auto", "s1", "--platform", "codex", "status")["user_id"], "alice")
+        self.ok(self.root, "auto", "s1", "--platform", "codex", "prepare", request=self.prepare_request())
+        self.assertEqual(sorted(os.listdir(self.root / "model-perf")), ["alice-model-perf.csv"])
+        self.assertIn(b",launch,alice,codex,executor,low,", self.ledger(self.root, "alice").read_bytes())
+        fresh = self.repo("fresh")  # no project record here: the user record (bob) is used
+        self.assertEqual(self.ok(fresh, "auto", "s1", "--platform", "codex", "on")["user_id"], "bob")
+        self.ok(fresh, "auto", "s1", "--platform", "codex", "prepare", request=self.prepare_request())
+        self.assertEqual(sorted(os.listdir(fresh / "model-perf")), ["bob-model-perf.csv"])
+
+    def test_codex_never_takes_the_id_from_the_only_ledger_in_model_perf(self):
+        self.ok(self.root, "dave", "s1", "--platform", "codex", "on")  # the only ledger, but no activation record
+        before = sorted(os.listdir(self.root / "model-perf"))
+        for command, extra in (("on", []), ("status", []), ("prepare", [])):
+            with self.subTest(command=command):
+                done = self.cli(self.root, "auto", "s2", "--platform", "codex", command, *extra,
+                                request=self.prepare_request() if command == "prepare" else None)
+                self.assertEqual(done.returncode, 1)
+                self.assertNotIn("dave", done.stderr)
+                self.assertEqual(sorted(os.listdir(self.root / "model-perf")), before)
+
+    def test_no_id_gives_one_ready_command_and_says_what_the_id_is(self):
+        for command, platform in (("on", "codex"), ("status", "codex"), ("on", "claude")):
+            with self.subTest(command=command, platform=platform):
+                done = self.cli(self.root, "auto", "s9", "--platform", platform, command)
+                self.assertEqual(done.returncode, 1)
+                lines = done.stderr.strip().splitlines()
+                self.assertEqual(len(lines), 1, done.stderr)
+                self.assertTrue(lines[0].startswith("error: --user auto found no user id"))
+                self.assertIn("python3 -I -B ", lines[0])
+                self.assertIn("performance.py --root %s --session s9 on --user <your-id> --platform %s"
+                              % (shlex.quote(str(self.root)), platform), lines[0])
+                self.assertIn("the name used for their ledger file (model-perf/<your-id>-model-perf.csv)", lines[0])
+                self.assertIn("Ask the user", lines[0])
+                self.assertFalse((self.root / "model-perf").exists())
+
+    def test_no_id_and_no_platform_leaves_the_platform_a_placeholder(self):
+        done = self.cli(self.root, "auto", "s9", "status")
+        self.assertIn("on --user <your-id> --platform <claude|codex>", done.stderr)
 
 
 class TemplateTests(ControllerCase):
