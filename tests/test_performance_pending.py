@@ -1,0 +1,128 @@
+"""Pending reservations: status, prepare and off report this session's unassessed launches.
+
+The list is derived from existing launch and assessment rows only. No event type is added, so
+an 0.7.5 controller that replays the same ledger reads it unchanged.
+"""
+import csv
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills/optimax/scripts"
+sys.path.insert(0, str(SCRIPTS))
+import performance  # noqa: E402
+from performance import Engine  # noqa: E402
+
+SCRIPT = SCRIPTS / "performance.py"
+MODELS = {"terra": "terra-v1", "sol": "sol-v1"}
+# The event vocabulary an 0.7.5 controller replays. Pending reservations must not extend it.
+EVENT_TYPES_0_7_5 = {"metadata", "session", "transition", "launch", "assessment", "legacy_import",
+                     "policy_adoption", "advisor_context", "relocation"}
+PENDING_FIELDS = {"run_id", "role", "tier", "family", "model_id", "effort", "age_seconds"}
+
+
+class PendingRunTests(unittest.TestCase):
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        base = Path(self.temp.name).resolve()
+        self.root = base / "project"
+        self.root.mkdir()
+        self.env = {key: value for key, value in os.environ.items() if not key.startswith("OPTIMAX_")}
+        self.env.update(HOME=str(base / "home"), OPTIMAX_PREFS_PATH=str(base / "prefs.json"))
+        patcher = patch.dict(os.environ, self.env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.engine = Engine(self.root, "actual-user")
+        self.session = "session-a"
+        self.engine.set_enabled(self.session, True)
+
+    def prepare(self, at, session=None):
+        """Prepare one low-tier Codex Executor reservation with a fixed timestamp."""
+        with patch("performance._now", return_value=at):
+            return self.engine.prepare(session or self.session, "codex", "executor", "low", MODELS,
+                                       list(range(7)))
+
+    def summary(self, run, age_seconds):
+        return {"run_id": run["run_id"], "role": "executor", "tier": "low", "family": run["family"],
+                "model_id": run["model_id"], "effort": run["effort"], "age_seconds": age_seconds}
+
+    def test_status_lists_unassessed_reservations_of_the_current_generation_with_age(self):
+        first = self.prepare("2026-12-04T10:00:00+00:00")
+        second = self.prepare("2026-12-04T10:01:00+00:00")
+        self.engine.assess(first["run_id"], 4, first["model_id"], first["effort"], "exec-1", True)
+        before = self.engine.path.read_bytes()
+        with patch("performance._now", return_value="2026-12-04T10:02:30+00:00"):
+            status = self.engine.status(self.session)
+        self.assertEqual(self.engine.path.read_bytes(), before, "status must stay read-only")
+        self.assertEqual(status["pending_runs"], [self.summary(second, 90)])
+        self.assertEqual(set(status["pending_runs"][0]), PENDING_FIELDS)
+
+    def test_prepare_reports_every_pending_reservation_including_the_new_one(self):
+        first = self.prepare("2026-12-04T10:00:00+00:00")
+        second = self.prepare("2026-12-04T10:00:30+00:00")
+        self.engine.assess(first["run_id"], 4, first["model_id"], first["effort"], "exec-1", True)
+        third = self.prepare("2026-12-04T10:01:00+00:00")
+        self.assertEqual(third["pending_runs"], [self.summary(second, 30), self.summary(third, 0)])
+
+    def test_off_reports_pending_runs_that_its_generation_change_excludes(self):
+        pending = self.prepare("2026-12-04T10:00:00+00:00")
+        with patch("performance._now", return_value="2026-12-04T10:00:45+00:00"):
+            off = self.engine.set_enabled(self.session, False)
+        self.assertEqual(off["pending_runs"], [])
+        self.assertEqual(off["pending_runs_excluded_by_off"], [self.summary(pending, 45)])
+        self.assertEqual(self.engine.status(self.session)["pending_runs"], [])
+        again = self.engine.set_enabled(self.session, False)
+        self.assertEqual(again["pending_runs_excluded_by_off"], [], "a repeated off ends no generation")
+        late = self.engine.assess(pending["run_id"], 5, pending["model_id"], pending["effort"], "exec-late", True)
+        self.assertFalse(late["eligible"], "the run excluded by off is recorded but never eligible")
+
+    def test_reenabled_session_does_not_list_runs_from_the_ended_generation(self):
+        self.prepare("2026-12-04T10:00:00+00:00")
+        self.engine.set_enabled(self.session, False)
+        self.engine.set_enabled(self.session, True)
+        self.assertEqual(self.engine.status(self.session)["pending_runs"], [])
+        fresh = self.prepare("2026-12-04T10:05:00+00:00")
+        with patch("performance._now", return_value="2026-12-04T10:05:10+00:00"):
+            status = self.engine.status(self.session)
+        self.assertEqual(status["pending_runs"], [self.summary(fresh, 10)])
+
+    def test_pending_runs_belong_to_the_requesting_session_only(self):
+        self.engine.set_enabled("session-b", True)
+        self.prepare("2026-12-04T10:00:00+00:00", session="session-b")
+        self.assertEqual(self.engine.status(self.session)["pending_runs"], [])
+
+    def test_cli_outputs_carry_pending_runs_and_the_ledger_stays_within_the_0_7_5_vocabulary(self):
+        self.assertEqual(performance.EVENT_TYPES, EVENT_TYPES_0_7_5)
+        request = self.root.parent / "prepare.json"
+        request.write_text(json.dumps({"platform": "codex", "role": "executor", "tier": "low",
+                                       "models": MODELS, "available_steps": list(range(7))}), encoding="utf-8")
+        common = [sys.executable, str(SCRIPT), "--root", str(self.root), "--user", "actual-user",
+                  "--session", self.session]
+
+        def run(*arguments):
+            result = subprocess.run(common + list(arguments), capture_output=True, text=True,
+                                    env=self.env, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        prepared = run("prepare", str(request))
+        self.assertEqual([item["run_id"] for item in prepared["pending_runs"]], [prepared["run_id"]])
+        status = run("status")
+        self.assertEqual([item["run_id"] for item in status["pending_runs"]], [prepared["run_id"]])
+        off = run("off")
+        self.assertEqual(off["pending_runs"], [])
+        self.assertEqual([item["run_id"] for item in off["pending_runs_excluded_by_off"]], [prepared["run_id"]])
+        with self.engine.path.open(newline="", encoding="utf-8") as stream:
+            types = {row["event_type"] for row in csv.DictReader(stream)}
+        self.assertLessEqual(types, EVENT_TYPES_0_7_5)
+
+
+if __name__ == "__main__":
+    unittest.main()

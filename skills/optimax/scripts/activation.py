@@ -869,11 +869,55 @@ def _display(value, placeholder):
     return text if _SAFE_PATH.fullmatch(text) else placeholder
 
 
+_HOST_DIRS = {".claude": "claude", ".codex": "codex"}
+
+
+def _hook_host(data):
+    """The host named by the payload's transcript_path, which lives under ~/.claude or ~/.codex; else None.
+
+    The payload is the only per-session signal: CLAUDE_PROJECT_DIR can be inherited from another host's terminal.
+    """
+    path = data.get("transcript_path")
+    if not isinstance(path, str) or not os.path.isabs(path) or "\x00" in path:
+        return None
+    hosts = {_HOST_DIRS[part.lower()] for part in Path(path).parts if part.lower() in _HOST_DIRS}
+    return hosts.pop() if len(hosts) == 1 else None
+
+
+def _within(child, parent):
+    try:
+        child.resolve().relative_to(parent.resolve())
+        return True
+    except (ValueError, OSError, RuntimeError):
+        return False
+
+
+def _hook_base(data, env):
+    """The project directory for this hook run.
+
+    Claude keeps CLAUDE_PROJECT_DIR first. Codex uses only the payload cwd, because a Codex started from a Claude
+    terminal inherits CLAUDE_PROJECT_DIR for another project. With no known host, cwd is used only when
+    CLAUDE_PROJECT_DIR is not the same as or an ancestor of cwd; otherwise CLAUDE_PROJECT_DIR wins as before.
+    """
+    env_dir = _usable_dir(env.get("CLAUDE_PROJECT_DIR"))
+    cwd_dir = _usable_dir(data.get("cwd"))
+    host = _hook_host(data)
+    if host == "codex":
+        return cwd_dir
+    if host == "claude":
+        return env_dir or cwd_dir
+    if env_dir is None:
+        return cwd_dir
+    if cwd_dir is not None and not _within(cwd_dir, env_dir):
+        return cwd_dir
+    return env_dir
+
+
 def _hook_text(data, env, home):
     matcher = data.get("source")
     startup = matcher in ("startup", "clear")
     stack = _stack_line(env, home)
-    base = _usable_dir(env.get("CLAUDE_PROJECT_DIR")) or _usable_dir(data.get("cwd"))
+    base = _hook_base(data, env)
     if base is None:
         return stack
     root = primary_root(base)

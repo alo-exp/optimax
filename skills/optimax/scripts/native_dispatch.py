@@ -1,7 +1,7 @@
 """Prepare calls; never invoke tools or change orchestrator configuration.
 
 Python API: prepare_dispatch(reservation, brief, route, capabilities).
-CLI: python3 scripts/native_dispatch.py request.json, where request contains those
+CLI: python3 -I -B scripts/native_dispatch.py request.json, where request contains those
 four named values. Prints one dispatch object; invalid input exits 2.
 
 Capabilities must be copied from the actual installed tool schema and contain
@@ -182,7 +182,7 @@ def validate_receipt(reservation, receipt):
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if "-h" in argv or "--help" in argv:
-        print("usage: python3 scripts/native_dispatch.py request.json")
+        print("usage: python3 -I -B scripts/native_dispatch.py request.json")
         return 0
     try:
         if len(argv) != 1:
