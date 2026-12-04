@@ -431,8 +431,11 @@ def _lines_outside_strings(text):
                 i += 2
                 continue
             if not at_end and text.startswith(open_quote, i):
+                run = 3
+                while run < 5 and text.startswith(open_quote[0], i + run):
+                    run += 1  # up to two more quotes before the closing three belong to the string
                 open_quote = None
-                i += 3
+                i += run
                 continue
         elif ch == "#":
             while i < n and text[i] != "\n":
@@ -443,10 +446,10 @@ def _lines_outside_strings(text):
                 open_quote = ch * 3
                 i += 3
                 continue
-            j = i + 1  # a one-line string: skip to its closing quote
+            j = i + 1  # a one-line string: skip to its closing quote, or stop at the newline (which ends the line)
             while j < n and text[j] != "\n" and text[j] != ch:
-                j += 2 if (ch == '"' and text[j] == "\\") else 1
-            i = min(j + 1, n)
+                j += 2 if (ch == '"' and text[j] == "\\" and text[j + 1:j + 2] != "\n") else 1
+            i = j + 1 if j < n and text[j] == ch else min(j, n)
             continue
         if at_end or ch == "\n":
             if begins_outside and (not at_end or start < n):
