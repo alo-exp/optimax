@@ -223,6 +223,74 @@ class ReviewContractTests(unittest.TestCase):
             with self.subTest(path="help", contract=contract):
                 self.assertIn(contract, help_page)
 
+    # ---- S7: the context stack for review reviewers (the guard checks the brief and the session's first prompt)
+    STACK_LINE = "optimax-stack: graphify=<absolute path to graph.json>; leanctx=exact; agentmemory=off"
+    REVIEW_PAGES = ("skills/review-ladder/SKILL.md", "site/content/docs/review-ladder.md",
+                    "site/content/help/review-ladder.md")
+
+    def test_review_ladder_skill_requires_the_graph_and_the_stack_line_in_every_reviewer_brief(self):
+        text = self.document("skills/review-ladder/SKILL.md")
+        for contract in (
+            self.STACK_LINE,
+            "before each pass, build a local-ast graphify graph of the frozen candidate copy",
+            "graphify update <copy> --no-cluster",
+            "no api key",
+            "never inside the candidate tree",
+            "every reviewer brief carries the stack line",
+            "callers, dependents and seams",
+            "full or anchored exact-line reads",
+            "never compressed map or signature views",
+            "never copy compression markers",
+            "never call agentmemory",
+            "pass independence",
+        ):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, text)
+
+    def test_review_ladder_skill_states_what_the_guard_checks_and_its_limits(self):
+        text = self.document("skills/review-ladder/SKILL.md")
+        for contract in (
+            "the guard checks the brief, not each tool call",
+            "a reviewer that runs as a separate session",
+            "first prompt",
+            "agentmemory tool calls and leanctx map or signatures views are denied",
+            "codex hides the brief from hooks",
+            "the stack line is not checked at dispatch on codex",
+            "a missing or unusable stack manifest",
+            "graphify=unavailable",
+            "on codex, also put the marker line and the stack line in the brief",
+        ):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, text)
+
+    def test_site_review_pages_state_the_stack_rule_and_the_honest_limit(self):
+        for path in self.REVIEW_PAGES[1:]:
+            text = self.document(path)
+            for contract in ("optimax-stack:", "agentmemory=off", "graphify update", "leanctx=exact",
+                             "checks the brief, not each tool call", "codex"):
+                with self.subTest(path=path, contract=contract):
+                    self.assertIn(contract, text)
+
+    def test_report_template_records_the_stack_line_of_each_pass(self):
+        text = self.document("skills/review-ladder/references/report-template.md")
+        for contract in ("stack line used", "per pass", "graph.json", "agentmemory=off"):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, text)
+
+    def test_marker_sections_of_the_optimax_pages_name_the_stack_line(self):
+        for path in ("skills/optimax/SKILL.md", "skills/optimax/references/calculator.md",
+                     "skills/optimax/references/platforms.md"):
+            text = self.document(path)
+            for contract in ("optimax-stack:", "agentmemory=off", "userpromptsubmit"):
+                with self.subTest(path=path, contract=contract):
+                    self.assertIn(contract, text)
+        calculator = self.document("skills/optimax/references/calculator.md")
+        for contract in ("graphify update <copy>", "codex hides the brief from hooks",
+                         "a missing or unusable manifest", "bounded read of the transcript",
+                         "fails open"):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, calculator)
+
 
 if __name__ == "__main__":
     unittest.main()

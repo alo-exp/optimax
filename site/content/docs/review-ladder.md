@@ -22,6 +22,18 @@ Review Ladder follows its own fixed, user-authorized sequence of models and effo
 
 A report-only reviewer still needs a marker so the dispatch guard allows it in a session where Optimax is on. On Claude Code, the brief carries the single line `optimax-run: unscored (review)`. On Codex, the task name is `ox_unscored_review`, optionally with a `_label` suffix. The marker is an escape for a helper outside adaptive scoring: it is not a controller run ID, it has no epoch, and it records no assessment.
 
+## Context stack for reviewers
+
+Before each pass, Review Ladder builds a local-AST Graphify graph of the frozen candidate copy (`graphify update <copy> --no-cluster`, no API key), never inside the candidate tree. Every reviewer brief then carries one stack line:
+
+```text
+optimax-stack: graphify=<absolute path to graph.json>; leanctx=exact; agentmemory=off
+```
+
+Reviewers use Graphify for callers, dependents and seams, and LeanCTX only for full or anchored exact-line reads, never compressed map or signature views. They never call agentmemory, so passes stay independent. A tool that is not wired says `unavailable`, and `agentmemory=off` is always there. The report records the stack line used for each pass.
+
+What the guard does: it checks the brief, not each tool call. While Optimax is on, a Claude review dispatch without a valid line is denied, with the line to add and the graph command. A reviewer that is a separate session (a headless run or a project thread) gets the same check on its first prompt, through a `UserPromptSubmit` hook. Where the host lets the hook read the session transcript, agentmemory calls and LeanCTX map or signatures views are denied in a review session or subagent, and an unreadable transcript allows the call. Codex hides the brief from hooks, so the stack line is not checked at dispatch on Codex. The Codex prompt and tool checks follow the documented hook schema and are not confirmed live. A missing or unusable stack manifest means the line may be left out.
+
 The controller's legacy `launch` row is only a reservation. Host confirmation, failure and cancellation are reported separately and are never invented as ledger events. See the [fixed-review contract](https://github.com/alo-exp/optimax/blob/main/skills/optimax/references/calculator.md#fixed-review-and-dispatch-limits).
 
 ## The contract

@@ -6,6 +6,8 @@ State the authorized scope, requirement sources, accepted decisions, goals/non-g
 
 ## Rung coverage
 
+Record per pass the stack line used (`optimax-stack: graphify=<absolute path to graph.json>; leanctx=exact; agentmemory=off`, or the `unavailable` form), the graph build command on the frozen copy and the candidate revision it indexed. The guard checks the brief, not each tool call, so a reviewer's actual tool use is reported only as far as the report can show it.
+
 | Rung: requested / verified effective model and effort | Reviewed candidate | Covered scope and coverage basis | Clean streak | Observations / unique confirmed IDs (blocking / S4) / closed / deferred | Blocker |
 | --- | --- | --- | --- | --- | --- |
 | Actual assignment ID; requested pair; effective pair or unavailable | Exact revision | Fresh full pass, scoped revisit, or carried-forward evidence; requested-only or verified-effective coverage; cite source revision and validity reason | 0/2, 1/2, or 2/2 for stated scope and attribution contract | Counts with stated per-row denominator | None or exact gap |
