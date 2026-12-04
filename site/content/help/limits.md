@@ -10,22 +10,25 @@ Optimax is a set of instructions plus a deterministic controller. That is a deli
 
 | Limit | In short |
 | --- | --- |
-| It cannot force a host to follow instructions | One narrow check is enforced where the host trusts the dispatch guard. Otherwise the host model still has to act on the instructions |
+| It cannot force a host to follow instructions | Two narrow checks are enforced where the host trusts the hooks: the dispatch guard and the `Stop` hook. Otherwise the host model still has to act on the instructions |
 | It cannot guarantee model availability | The ladders name models and efforts. Whether your host and plan offer them is outside its control |
 | It cannot verify hidden native workers | Where a host does not reveal a worker's model or effort, Optimax cannot confirm what actually ran |
-| It is a prerelease | Version 0.7.5 is published for early use. Expect changes between versions |
+| It is a prerelease | Version 0.7.6 is published for early use. Expect changes between versions |
 
 Optimax also does not change the model you chose. Your session model stays the Orchestrator, and reviewing each delegated result independently remains its job.
 
 ## It cannot force a host to follow instructions
 
-The controller computes the right rung. The host model still has to act on it. Optimax reaches your session as a skill and two read-only hooks. The startup hook only gives the model context: it cannot enable a session or enforce anything. The dispatch guard checks one thing. In a session that is on, it denies a helper dispatch that has no run marker from `prepare` or an explicit unscored escape. On Claude Code it reads the brief. On Codex it reads the task name, because the brief is encrypted to hooks. It runs only where the host has trusted it, and it does not check `SendMessage` or any other tool call. The controller records what it is told. It does not launch helpers or authenticate providers, and a reservation in the ledger is not proof that a helper ran.
+The controller computes the right rung. The host model still has to act on it. Optimax reaches your session as a skill and three read-only hooks. The startup hook only gives the model context: it cannot enable a session or enforce anything. The dispatch guard checks helper dispatch. In a session that is on, it denies a helper dispatch that has no run marker from `prepare` or an explicit unscored escape. On Claude Code it reads the brief. On Codex it reads the task name, because the brief is encrypted to hooks. Since 0.7.6 it also denies a follow-up message from the root to a helper whose run is already assessed, and it guards helpers that start other helpers. The `Stop` hook, also new in 0.7.6, blocks a stop once while prepared runs are neither assessed nor abandoned. The hooks run only where the host has trusted them, and they check no other tool call. The controller records what it is told. It does not launch helpers or authenticate providers, and a reservation in the ledger is not proof that a helper ran.
 
 What this means for you:
 
 - A model can skip a step. For example, it can ignore the startup context, and the session then stays off.
-- A helper can still run without a prepared run. This happens when the helper uses an unscored escape, when the host has not trusted the guard, when `OPTIMAX_GUARD=0` is set, when the session is not on, when the helper is nested inside another helper, or when a Codex spawn passes on the model and effort fallback. Several Codex spawns can pass on one reservation, and only one of them can be assessed.
-- A helper continued with `SendMessage` is not checked, and its run cannot be scored. Rework needs a new prepared dispatch.
+- A helper can still run without a prepared run. This happens when the helper uses an unscored escape, when the host has not trusted the guard, when `OPTIMAX_GUARD=0` is set, when the session is not on, or when the guard cannot judge (a damaged or very large ledger, or more than 256 ledgers or 2.5 seconds of scanning). The orchestrator can also do helper work itself without dispatching anyone, and the guard cannot stop that.
+- On Claude Code the dispatch payload carries no model, so the guard cannot bind the role, tier or model of a helper. The receipt you submit at `assess` is the backstop: a receipt that differs from the reservation is excluded, never credited.
+- A helper continued after its run was assessed cannot be scored. The guard denies the follow-up from the root, and rework needs a new prepared dispatch.
+- On Codex, every upgrade resets hook trust, so you must trust each changed hook again and start a new session. The `Stop` hook is one more hook to trust (`...:stop:0:0`).
+- The Codex agent shell inherits the environment of the Codex app-server daemon, so an `OPTIMAX_USER` set in your terminal may not arrive. Pass `--user` or save a standing default.
 - The instruction audit that runs when you turn Optimax on reports possible conflicts in your instruction files. It cannot prove which files your host loaded or that nothing else conflicts.
 
 What to do:
@@ -69,7 +72,7 @@ What to do:
 
 ## It is a prerelease
 
-Version 0.7.5 is published for early use. Expect changes between versions.
+Version 0.7.6 is published for early use. Expect changes between versions.
 
 What this means for you:
 
@@ -93,7 +96,8 @@ Verification is dated and narrow. The [verification report](https://github.com/a
 
 ## Not covered by live testing
 
-- The changed 0.7.5 dispatch guard on a live host. A realistic live test on Claude Code and Codex drove the changes, and the changed guard's tests run the script with fake hook input. Its live re-check on both hosts is not recorded yet.
+- The 0.7.6 dispatch guard, `Stop` hook and follow-up guard on a live host. A realistic live test of 0.7.5 on Claude Code and Codex drove the changes, and the tests run the scripts with fake hook input. Their live re-check on both hosts is not recorded yet. Whether Codex honours a `Stop` block, and whether the `statusMessage` names show in Codex `/hooks`, are not confirmed.
+- The permission rule for `claude -p` and auto mode.
 - Full Ultra or Ultracode modes.
 - Parallel Executor scheduling.
 - Authenticated helper effort.

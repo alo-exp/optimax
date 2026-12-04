@@ -71,6 +71,32 @@ class ReceiptDocContractTests(unittest.TestCase):
             with self.subTest(contract=contract):
                 self.assertIn(contract, passage)
 
+    def test_platforms_documents_how_a_continued_helper_is_detected(self):
+        text = self.document("skills/optimax/references/platforms.md")
+        for contract in (
+            "origin kind `coordinator`", "arrives after the transcript already finished",
+            "a steering message while the run is live is not a continuation",
+            "second report handback", "exit 3",
+        ):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, text)
+
+    def test_platforms_documents_the_nested_codex_task_name_match(self):
+        text = self.document("skills/optimax/references/platforms.md")
+        for contract in (
+            "/root/<lead>/<child>", "last segment of the task name", "children of `--parent-thread`",
+            "exactly one match is accepted", "more than one is ambiguous", "not-found error lists",
+        ):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, text)
+
+    def test_skill_runs_the_receipt_before_assess_and_never_credits_a_mismatch(self):
+        text = self.document("skills/optimax/SKILL.md")
+        loop = text.split("## performance loop", 1)[1].split("## ", 1)[0]
+        for contract in ("always assess with the actual receipt", "excluded, never credited", "abandon"):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, loop)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,6 @@
 ---
 title: Testing and verification
-summary: The automated test suites, the dated live acceptance records, and an honest account of what is and is not verified for Optimax 0.7.5.
+summary: The automated test suites, the dated live acceptance records, and an honest account of what is and is not verified for Optimax 0.7.6.
 order: 41
 group: Contributing
 keywords: [testing, verification, acceptance, unittest, live acceptance, claude code, codex, coverage, limits, tests]
@@ -40,7 +40,7 @@ Run it from the repository root with `python3 -m unittest discover -s tests`. A 
 | `test_stack_runtime.py` | 51 | The manifest runtime |
 | `test_stack_toml.py` | 39 | The structural, text-preserving Codex `config.toml` editor |
 
-The counts are the tests that passed in one per-file run for 0.7.5 (`python3 -B -m pytest -q -p no:cacheprovider tests/<file>`) on Linux with Python 3.13. Subtests are not counted. Together the files give 1178 passing tests.
+The counts are the tests that passed in one per-file run for 0.7.5, and were not refreshed for 0.7.6, which adds tests to several files and a few new ones (the guard, the Stop hook, the controller refusals, `abandon`, `doctor`, the Python 3.9 floor, the cross-version replay and the doc contracts) (`python3 -B -m pytest -q -p no:cacheprovider tests/<file>`) on Linux with Python 3.13. Subtests are not counted. Together the files give 1178 passing tests.
 
 The module docstrings of the stack tests still use the older "five-tool" wording. The suites also cover the current three-tool behaviour and the retirement of the other two. A compatibility fixture, `tests/fixtures/manifest-v0.6.1.json`, pins the manifest's bytes.
 
@@ -68,14 +68,14 @@ Live host runs are recorded, dated and scoped to one build and host in [`docs/VE
 | 30 Nov 2026 | Released v0.4.0; Codex CLI 0.172.0, macOS | Hook discovery, trust, standing-default activation, and a sync smoke test, installed from the catalog. |
 | 30 Nov 2026 | v0.6.0 candidate; Claude Code 2.1.332, Linux | The team gate and its refusals, `team.json` alone not activating, and a fresh clone loading the ledger. |
 
-There is no dated live acceptance record in this repository for 0.7.1 to 0.7.5, including the v5 and v6 ladders, the Design Ladder, the receipt finder, the `ctx_execute` opt-in, the 0.7.3 manifest migration and the 0.7.5 dispatch guard. Live runs on Claude Code and Codex motivated the 0.7.2 fixes, but their results are described in the changelog, not recorded here as acceptance. For the 0.7.0 context-stack retirement flow, which has no dated live record either, the evidence is the automated suite and the red and green development log at [`docs/dev/three-tool-tdd-log.md`](https://github.com/alo-exp/optimax/blob/main/docs/dev/three-tool-tdd-log.md).
+There is no dated live acceptance record in this repository for 0.7.1 to 0.7.6, including the v5 and v6 ladders, the Design Ladder, the receipt finder, the `ctx_execute` opt-in, the 0.7.3 manifest migration, the 0.7.5 dispatch guard and the 0.7.6 hooks. Live runs on Claude Code and Codex motivated the 0.7.2 fixes, but their results are described in the changelog, not recorded here as acceptance. For the 0.7.0 context-stack retirement flow, which has no dated live record either, the evidence is the automated suite and the red and green development log at [`docs/dev/three-tool-tdd-log.md`](https://github.com/alo-exp/optimax/blob/main/docs/dev/three-tool-tdd-log.md).
 
 ## What is not verified
 
-The README and the records state these limits, and they apply to 0.7.5:
+The README and the records state these limits, and they apply to 0.7.6:
 
 - Full Ultra and Ultracode orchestration, parallel Executor scheduling, authenticated helper effort, adaptive learning and complete ladder execution are outside live coverage.
-- A realistic live test on Claude Code and Codex drove the 0.7.5 guard changes. The changed guard has unit tests that run it with fake hook input, and its live re-check on both hosts is not recorded yet.
+- A realistic live test of 0.7.5 on Claude Code and Codex drove the 0.7.6 guard changes. The changed guard and the `Stop` hook have unit tests that run the script with fake hook input, and their live re-check on both hosts is not recorded yet. Whether Codex honours a `Stop` block, the `statusMessage` display in Codex `/hooks`, and the headless permission rule were not confirmed.
 - The Claude runs used session-only plugin loading, which does not qualify a persistent main-profile marketplace installation.
 - Native Windows execution is untested.
 - Whether account-synced plugin hooks fire in cloud sessions is unverified.

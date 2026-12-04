@@ -1,5 +1,95 @@
 # Changelog
 
+## 0.7.6
+
+Fixes what a live test of 0.7.5 on Claude Code and Codex found, and closes two gaps that 0.7.5 listed as known limits: messages sent to a finished helper, and helpers started by other helpers. The dispatch guard has a strict marker grammar, guards nested helpers and follow-up messages, and has a new `Stop` hook. The controller works on the primary checkout, explains a damaged ledger, and takes requests on stdin. Both plugin manifests and the context-stack version string are 0.7.6, with no behavior change in the context stack.
+
+0.7.6 adds no stored ledger key and changes no stored meaning. Controllers 0.7.4 and 0.7.5 replay a ledger that 0.7.6 wrote and reach the same state, and the reverse holds too. Python 3.9 is now enough for the kernel scripts.
+
+Why.
+
+- The 0.7.5 guard accepted a marker anywhere in a line, so a list item or a sentence that mentioned `optimax-run:` could pass or fail by accident.
+- On Codex, a name that merely contained `ox_unscored_review` passed, and a spawn with the right model and effort passed under any name.
+- A helper could start helpers with no marker, and a finished helper could be given more work with `SendMessage`, `followup_task` or `send_message`. Neither was checked.
+- `performance.py` used the directory it was given as the project root. Run from a subdirectory or a linked worktree, it wrote a second ledger that the guard never saw.
+- A damaged ledger, a user mismatch, a held lock and a request file in `/tmp` each cost an agent several tool calls to diagnose.
+- On the macOS system Python 3.9, `performance.py` crashed.
+- A helper that was prepared but never assessed left no trace, and a stop could end the session silently.
+
+Upgrading from 0.7.5 (steps, in order):
+
+1. Update to 0.7.6. On Claude Code run `claude plugin marketplace update alo-labs`, then `claude plugin update optimax@alo-labs`, and check `claude plugin list`. On Codex run `codex plugin add optimax@alo-labs-codex`: a marketplace upgrade can say up to date while the installed plugin is old. No ledger migration is needed, and the policy stays `optimal-ultra-ladder-v6`.
+2. On Codex, start a new session. Codex shows a "Hooks need review" prompt at startup. Trust all three Optimax hooks: `optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0`, `optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0` and, new in this release, `optimax@alo-labs-codex:hooks/hooks.json:stop:0:0`. In-session `/hooks` can show a hook as Trusted while the running session still refuses it, so a new session is the check. An untrusted guard does nothing, and Codex prints no warning.
+3. On Codex, run the guard self-test after `on`: spawn one helper named `ox_guard_selftest`. The guard must deny it with a message that starts `Optimax guard active (0.7.6)`. If the helper starts, the hooks are not trusted: start a new session and trust them.
+4. In each session that is on, run `prepare` for a helper before you dispatch it, as in 0.7.5. Pass the request on stdin (`prepare - <<'EOF'`) or with `--json`, not as a file in `/tmp`. On Claude Code the brief needs one line that is exactly `optimax-run: <run_id>`. On Codex name the task `ox_<12hex>_<label>`. Do not send new or fix work to a finished helper: prepare a new dispatch.
+5. In `claude -p` and auto mode, allow the controller scripts with the permission rule `Bash(python3 -I -B <plugin>/skills/optimax/scripts/*)`. Without it the host may deny the `on` command and Optimax stays off.
+
+Changes.
+
+Dispatch guard (`dispatch_guard.py`):
+
+- A marker is a line that is exactly `optimax-run: <run_id>`. After at most three leading spaces, trailing space and one pair of wrapping backticks, nothing else may be on the line: no list mark, quote, bold, number, heading or trailing text. Only top-level string fields of the tool input are read, `description` excluded, plus `items[].text`. Lines inside a code fence are ignored. More than one distinct marker line denies with `keep exactly one optimax-run line`. A near miss gets a hint that names the exact form.
+- Follow-up messages are guarded. The matcher is now `^(Agent|Task|SendMessage)$|spawn_agent$|followup_task$|send_message$`. In an on session, a message from the root to a helper whose run is already assessed is denied: Claude `SendMessage` by the helper's agent id, Codex `followup_task` and `send_message` by the `ox_<12hex>` task name. New or fix work is a new prepared dispatch. A running helper, an unknown target, a teammate, `/root` and a message from a helper to its parent are allowed.
+- Nested helpers are guarded like the root. A helper that starts helpers needs a marker for each. A Codex lead that ran `on` and `prepare` under its own thread id has its reservations accepted. The deny text speaks to a helper and never offers `off`.
+- Codex escapes are anchored. The last `/`-segment of the task name must fully match `ox_unscored_review` or `ox_unscored_research`, each with an optional `_label`, or the run's `ox_<12hex>` with an optional `_label`. `myox_unscored_review` no longer passes. `ox_unscored_research` is refused when `agent_type` is `worker`. The plaintext `unscored (...)` line is ignored on Codex.
+- There is no Rule 2. A Codex spawn no longer passes on a matching model and effort. The deny text lists the pending runs and the exact name to use, for example `Name this task ox_f88eea374ffd_<label> (pending: executor low, gpt-6.1-terra low)`.
+- There is no `controller_error` escape on Codex. `off` is the way out of a broken controller. Claude Code keeps `optimax-run: unscored (controller-error)`.
+- Codex spawn tools are `spawn_agent` and `collaborationspawn_agent` exactly. An `mcp__` tool that ends in `spawn_agent` is not a dispatch.
+- A marker prepared for the other platform is denied: `Marker run X was prepared for codex, not claude`.
+- The guard reads every ledger under `model-perf/` that holds the session, so it copes when more than one ledger holds it. The session is guarded if the latest row of any of them says on, and a marker is valid if any such ledger validates it. `OPTIMAX_USER` naming a ledger that holds the session selects it alone. The deny text names the ledger used and the others.
+- A damaged ledger no longer hides the session or crashes the guard. The bad row is skipped, and the deny text switches to a recovery text that names `doctor` and `off`.
+- Deny texts are shell-safe: paths and ids are quoted, and Windows gets double quotes and no heredoc. The `prepare` request goes on stdin in a ready heredoc, built from the session's own earlier launch when there is one. The text says `advisor: omit tier`, names the ledger file when a run is unknown, and ends with the exact `off` command.
+- The hook payload reader returns as soon as the input is one complete JSON object, and gives up after 3.5 seconds. Partial JSON fails open.
+- The base directory is tried in a fixed order. Claude Code and unknown hosts try `CLAUDE_PROJECT_DIR`, then the payload `cwd`. Codex tries `cwd` first, because a Codex started from a Claude terminal inherits another project's `CLAUDE_PROJECT_DIR`. The first project whose ledger says the session is on wins. A nested repository stays its own project.
+- A ledger scan reads named users first, then the newest files, at most 256 files and 2.5 seconds. Beyond that the guard allows the dispatch.
+- Guard self-test: the task name `ox_guard_selftest` is always denied in an on session, with a message that starts `Optimax guard active (0.7.6)`.
+- Standing default bypass: in a session that no ledger holds, in a project whose standing default is on with a recorded user id, a spawn is denied with the `on --source ... --platform ...` and `off` commands. A session that is explicitly off is never affected.
+- New Stop hook, in the same script. In an on session, the Stop hook blocks a stop once while this session holds prepared runs that are neither assessed nor abandoned. The reason lists up to four runs with the exact `receipt.py`, `assess` and `abandon` commands, and ends with `If a helper is still running, say so and stop again.` It never blocks when `stop_hook_active` is set, for a helper, while the payload lists a running background subagent, or for a damaged ledger. The same hook blocks once for the standing default bypass above.
+
+Controller (`performance.py`):
+
+- The controller works on the primary checkout, as the guard does. `--root` at a subdirectory or a linked worktree is normalized, and the output carries `root` and, when it changed, `root_normalized_from`. If a ledger was already left at the given directory, the output carries `stray_ledger` with its path and `pending_runs`. It is not migrated. `--exact-root` uses `--root` verbatim so those runs can still be assessed, and is refused for `on` and `prepare` away from the primary checkout. `sync` and `reconcile` still follow the checkout they are given, and refuse a plain subdirectory with `root_not_primary_checkout`.
+- `on` and `off` refuse to record a session under a second user when another user's ledger here already holds it: `session S is recorded under user X here; rerun with --user X (or --allow-second-user)`.
+- New `doctor` command. It is read-only: it names the first bad row, the rows after it and whether the committed git copy is valid, and prints the restore or repair command. `doctor --repair` copies the ledger to `<ledger>.corrupt-<time>` and keeps the longest valid prefix. It refuses for a git-tracked ledger whose committed copy is valid. A controller error about a damaged ledger names the file, row, line and reason, and ends with the `doctor` command.
+- `off` always works. On a ledger that no longer validates it appends one well-formed `off` row, leaves every other byte alone, and reports `ledger_damaged`.
+- The project lock waits instead of failing at once. After 2 seconds it prints `waiting for the project lock...` to stderr. It gives up after 15 seconds with `project lock busy for 15s`. Set `OPTIMAX_LOCK_TIMEOUT` to change the wait (1 to 120 seconds).
+- Model ids and efforts are matched to the stored spelling before storage: case, a `vendor/` prefix and a trailing snapshot date such as `-20261201` are ignored. `prepare` reuses the stored id, so a respelled id starts no epoch and trips no revert refusal. `assess` does the same for the receipt, and echoes what the host said as `reported_model_id` and `reported_effort`.
+- `assess` accepts a run from another session, for example after `/clear`, and says so in its output: `assessed_from_other_session: true`. Nothing new is stored.
+- `off` reports `pending_runs_now_ineligible`, and a later `on` reports `stale_runs`, for runs that the change made ineligible, with a hint to assess before turning a session off.
+- New `abandon <run_id> [--reason TEXT]`. It closes a run that will never be assessed with an ordinary assessment row (score 0, `verified` false, the run's own model and effort, execution id `abandoned-<run_id>`). Replay excludes it as `unverified`, so it never enters a window.
+- `prepare`, `assess`, `import-history` and `relocate` read their JSON request from stdin (`-`) or from `--json '<json>'` as well as from a file. A request file inside `model-perf/` is refused.
+- `status`, `on` and `prepare` return `pending_runs`: this session's prepared runs of the current generation with no assessment, with their age and, on Codex, their `task_name_marker`. `status` and `on` of an on session also return `prepare_template`, `prepare_advisor_template` and `assess_template`: ready-to-fill commands in the stdin form.
+- On Codex, `on`, `status` and `prepare` report `guard_trust` (`untrusted`, `unverified` or `unknown`), with `guard_trust_instruction` and `guard_self_test`. The controller reads `$CODEX_HOME/config.toml` for the hook entry and never recomputes Codex's trust hash, so it never reports a hook as trusted. `prepare` adds the notice unless an entry exists.
+- `--user auto` takes the user id from a valid project or user activation record. It never takes it from the ledgers in `model-perf/`.
+- Python 3.9 works. Two calls that need 3.10 are replaced, and a new test parses every shipped script as 3.9 and runs the main commands under a real 3.9 interpreter.
+
+Receipt (`receipt.py`):
+
+- A helper continued with `SendMessage` after its report is now detected on Claude Code. A coordinator message that arrives after the transcript has finished counts as a new prompt segment, and so does a second handback of the report. A steering message during the run does not. Both give exit 3 (`resumed`), and the run cannot be scored.
+- A nested Codex helper is found by its task name. When no child's `agent_path` equals `/root/<child>`, the last segment is matched among the children of `--parent-thread`. Exactly one match is accepted, more than one is ambiguous, and a not-found error lists each child's `agent_path`.
+
+Hooks and activation:
+
+- `hooks/hooks.json` declares three hooks: `SessionStart`, `PreToolUse` and the new `Stop`. Each has a `statusMessage` ("Optimax: loading activation context", "Optimax: checking helper dispatch" and "Optimax: checking pending helper runs"). Whether Codex shows the names in `/hooks` is not verified.
+- The `SessionStart` text quotes every path, names the session in its `status` command, and says that casual wording ("quick", "no setup") does not waive Optimax and only `off` does. On resume or compaction with a standing default on and an unset session, it directs the activation flow instead of doing nothing. On startup or clear in a project with a ledger but no default, it says nothing. It takes the user id from a project or user activation record when `OPTIMAX_USER` is absent. Its payload reader has the same 3.5 second limit as the guard.
+- On Codex the hook looks in the payload `cwd` only.
+
+Docs.
+
+- `INSTALL.md` drops the 0.2.0, 0.4.0 and Claude Code 2.1.283 notes. It gives the Python floor (3.9, and 3.11 only for context-stack TOML edits), the Claude and Codex upgrade commands, the Codex trust steps for three hooks, the guard self-test, `OPTIMAX_USER` and the `claude -p` permission rule.
+- The skill and its references describe the marker rule, the escapes as the code has them, the stdin form, `abandon`, the `Stop` hook, the Advisor stall policy and the Codex tool names. The README and the site match.
+
+Known limits.
+
+- The guard checks dispatches and messages, not who does the work. It cannot stop the Orchestrator from doing a helper's work itself (root self-implementation).
+- A Claude Code `Agent` payload carries no model, so the guard cannot bind a run's role, tier or model at dispatch. The receipt that `assess` compares with the reservation is the backstop: a mismatch is excluded, never credited. On Claude Code the `general-purpose` agent type without an effort setting cannot match a reservation. Use an agent type pinned to the model and effort.
+- The ledger scan is capped. Beyond 256 ledgers or 2.5 seconds the guard allows the dispatch.
+- Codex needs a new session and a trust of every changed hook after each upgrade. The new `Stop` hook is one more trust (`optimax@alo-labs-codex:hooks/hooks.json:stop:0:0`). Trust from `/hooks` inside a running session can show Trusted while the runtime still refuses the hook.
+- The Codex agent shell inherits the environment of the Codex app-server daemon, not of your terminal, so `OPTIMAX_USER` set in a terminal may not arrive. Pass `--user`, or set a default so that the user id comes from a saved record.
+- On Codex, `ox_unscored_review` and `ox_unscored_research` are not tied to read-only work, except that `research` is refused for `agent_type` `worker`. On Claude Code, `unscored (review)` and `unscored (controller-error)` pass for agent types that can edit files.
+- The guard cannot tell when one run id is used for two dispatches.
+- The new `Stop` hook, the follow-up guard and the changed hook texts have unit tests that replay real payloads. Their live re-check on Claude Code and Codex is not recorded yet.
+
 ## 0.7.5
 
 Adds a read-only dispatch guard on Claude Code and Codex. In a session that is on, the guard denies a helper dispatch unless the helper carries a run marker from `prepare`: a brief line on Claude Code, or a task name on Codex, because Codex encrypts the brief for hooks. A realistic live test on both hosts drove the guard design in this release. This release also stops the startup hook from writing cache files, gives Codex the current dated model IDs with a guard against model reverts, and makes the ledger binding error name the bound project root. Both plugin manifests, the context-stack version string and its MCP client identity are 0.7.5, with no behavior change in the context stack.

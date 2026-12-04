@@ -2,8 +2,11 @@
 
 These tests read documents only. They show what the docs say, not that a host follows it.
 """
+import json
 from pathlib import Path
 import re
+import subprocess
+import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,6 +22,7 @@ SCRIPT_CALL = re.compile(r'python3((?:\s+-\w+)*)\s+"?[^\s"]*/scripts/[\w.-]+\.py
 CODEX_KEYS = (
     "optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0",
     "optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0",
+    "optimax@alo-labs-codex:hooks/hooks.json:stop:0:0",
 )
 
 
@@ -34,6 +38,13 @@ class DocTestCase(unittest.TestCase):
     def assertDocHas(self, text, needle, label):
         # A short message: the default assertIn message would print the whole document.
         self.assertTrue(needle in text, f"{label} lacks {needle!r}")
+
+    def assertDocLacks(self, text, needle, label):
+        self.assertTrue(needle not in text, f"{label} still has {needle!r}")
+
+    def assertDocHasAll(self, text, needles, label):
+        missing = [needle for needle in needles if needle not in text]
+        self.assertEqual(missing, [], f"{label} lacks: {missing}")
 
 
 class ControllerCommandTests(DocTestCase):
@@ -90,13 +101,15 @@ class UsageStringTests(DocTestCase):
 
 
 class DispatchGuardDocTests(DocTestCase):
-    def test_skill_states_the_sendmessage_rework_rule(self):
-        self.assertDocHas(
-            normal(read("skills/optimax/SKILL.md")),
-            "do not continue a finished helper with `sendmessage` for new or fix work; "
-            "rework is a new prepared dispatch. `sendmessage` is for clarifying questions only.",
-            "SKILL.md",
-        )
+    def test_skill_states_the_followup_rule(self):
+        text = normal(read("skills/optimax/SKILL.md"))
+        for contract in ("a finished helper whose run is assessed gets no follow-up work",
+                         "`sendmessage`", "`followup_task`", "`send_message`",
+                         "new or fix work is a new prepared dispatch",
+                         "the guard denies it"):
+            self.assertDocHas(text, contract, "SKILL.md")
+        # The 0.7.5 text said the guard does not check SendMessage; 0.7.6 does.
+        self.assertDocLacks(text, "the guard does not check `sendmessage`", "SKILL.md")
 
     def test_codex_trust_keys_are_the_verified_ones_and_never_likely(self):
         for name in ("INSTALL.md", "skills/optimax/references/platforms.md",
@@ -116,7 +129,9 @@ class DispatchGuardDocTests(DocTestCase):
             for contract in ("task_name_marker", "ox_unscored_review", "ox_unscored_research"):
                 self.assertDocHas(text, contract, name)
             # 0.7.6: Codex has no controller_error escape (`off` is the way out of a broken controller).
-            self.assertNotIn("ox_unscored_controller_error", text, name)
+            self.assertDocLacks(text, "ox_unscored_controller_error", name)
+            # 0.7.6: no model-and-effort fallback on Codex either.
+            self.assertDocLacks(text, "match a pending prepared codex reservation", name)
         self.assertDocHas(normal(read("skills/optimax/references/platforms.md")), "encrypt", "platforms.md")
 
     def test_research_and_native_escapes_are_limited_to_read_only_agent_types(self):
@@ -129,6 +144,215 @@ class DispatchGuardDocTests(DocTestCase):
     def test_deny_message_is_documented(self):
         for name in ("skills/optimax/references/calculator.md", "site/content/help/troubleshooting.md"):
             self.assertDocHas(normal(read(name)), "optimax dispatch guard: expected policy stop, not a crash.", name)
+
+
+def manifest_version():
+    versions = {json.loads(read(name))["version"] for name in (".claude-plugin/plugin.json", ".codex-plugin/plugin.json")}
+    assert len(versions) == 1, versions
+    return versions.pop()
+
+
+def hook_key(event):
+    snake = re.sub(r"(?<!^)(?=[A-Z])", "_", event).lower()
+    return f"optimax@alo-labs-codex:hooks/hooks.json:{snake}:0:0"
+
+
+class VersionDocTests(DocTestCase):
+    def test_every_current_version_statement_matches_the_manifests(self):
+        version = manifest_version()
+        found = 0
+        for path in OWNED_DOCS:
+            for stated in re.findall(r"current version is (\d+\.\d+\.\d+)", normal(path.read_text(encoding="utf-8"))):
+                found += 1
+                self.assertEqual(stated, version, f"{path.relative_to(ROOT)} states the current version {stated}")
+        self.assertTrue(found >= 2, "README.md and CONTRACT.md should each state the current version")
+
+    def test_every_codex_hook_in_hooks_json_has_a_documented_trust_key(self):
+        events = json.loads(read("hooks/hooks.json"))["hooks"]
+        self.assertEqual(sorted(hook_key(event) for event in events), sorted(CODEX_KEYS),
+                         "hooks.json changed: update CODEX_KEYS and the install and troubleshooting docs")
+
+
+class ChangelogDocTests(DocTestCase):
+    def section(self):
+        text = read("CHANGELOG.md")
+        head = text.index("\n## ") + 1
+        return text[head:text.index("\n## ", head)]
+
+    def test_newest_section_is_the_manifest_version(self):
+        self.assertTrue(self.section().startswith("## " + manifest_version()))
+
+    def test_newest_section_names_every_user_visible_change(self):
+        text = normal(self.section())
+        self.assertDocHasAll(text, (
+            # guard
+            "marker", "exactly one", "`sendmessage`", "`followup_task`", "nested", "anchored", "rule 2",
+            "controller_error", "platform", "more than one ledger", "damaged", "shell-safe", "stdin", "base directory",
+            "256", "2.5", "ox_guard_selftest", "python 3.9",
+            # controller
+            "primary checkout", "stray_ledger", "--exact-root", "--allow-second-user", "doctor", "--repair",
+            "`off` always", "optimax_lock_timeout", "waiting for the project lock", "snapshot date",
+            "assessed_from_other_session", "pending_runs", "stale_runs", "pending_runs_now_ineligible", "abandon",
+            "--json", "prepare_template", "assess_template", "guard_trust",
+            # receipt
+            "coordinator", "second handback", "/root/",
+            # hooks
+            "statusmessage", "stop hook", "stop:0:0",
+        ), "the newest CHANGELOG section")
+
+    def test_newest_section_has_a_known_limits_list_with_every_required_limit(self):
+        text = normal(self.section())
+        self.assertDocHas(text, "known limits.", "the newest CHANGELOG section")
+        limits = text.split("known limits.", 1)[1]
+        self.assertDocHasAll(limits, (
+            "self-implementation", "no model", "256 ledgers", "2.5 seconds", "new session", "stop:0:0", "daemon",
+            "optimax_user",
+        ), "the Known limits list")
+
+    def test_newest_section_has_upgrade_steps(self):
+        text = normal(self.section())
+        self.assertDocHasAll(text, ("upgrading from 0.7.5", "claude plugin update optimax@alo-labs",
+                                    "codex plugin add optimax@alo-labs-codex", "hooks need review"),
+                             "the newest CHANGELOG section")
+
+
+class InstallDocTests(DocTestCase):
+    def test_install_has_no_stale_release_preamble(self):
+        text = read("INSTALL.md")
+        for stale in ("v0.2.0", "v0.4.0", "2.1.283", "4a39c1e", "published prerelease"):
+            self.assertDocLacks(text, stale, "INSTALL.md")
+
+    def test_install_states_the_python_floor_and_upgrade_commands(self):
+        text = normal(read("INSTALL.md"))
+        self.assertDocHasAll(text, (
+            "python 3.9 or newer", "3.11", "toml",
+            "claude plugin marketplace update alo-labs", "claude plugin update optimax@alo-labs",
+            "codex plugin add optimax@alo-labs-codex", "can say up to date", "claude plugin list",
+        ), "INSTALL.md")
+
+    def test_install_explains_codex_trust_the_self_test_and_the_user_id(self):
+        text = normal(read("INSTALL.md"))
+        self.assertDocHasAll(text, (
+            "hooks need review", "`sessionstart`", "`pretooluse`", "`stop`", "/hooks", "start a new",
+            "ox_guard_selftest", "optimax guard active",
+            "optimax_user", "stable id", "daemon", "--user",
+        ), "INSTALL.md")
+
+    def test_install_documents_the_permission_rule_for_noninteractive_claude(self):
+        text = read("INSTALL.md")
+        self.assertDocHas(text, "Bash(python3 -I -B ", "INSTALL.md")
+        self.assertDocHas(normal(text), "claude -p", "INSTALL.md")
+
+
+class SkillDocTests(DocTestCase):
+    def setUp(self):
+        self.text = normal(read("skills/optimax/SKILL.md"))
+
+    def test_marker_rule(self):
+        self.assertDocHasAll(self.text, (
+            "a line that is exactly `optimax-run: <run_id>`", "one marker line per brief",
+            "ox_<12hex>_<label>", "`ox_unscored_review`", "`ox_unscored_research`",
+        ), "SKILL.md")
+        self.assertDocLacks(self.text, "ox_unscored_controller_error", "SKILL.md")
+        self.assertDocLacks(self.text, "match a pending prepared reservation", "SKILL.md")
+        self.assertDocHas(self.text, "no fallback on model and effort", "SKILL.md")
+
+    def test_codex_self_test_step(self):
+        self.assertDocHasAll(self.text, ("ox_guard_selftest", "optimax guard active", "start a new codex session"),
+                             "SKILL.md")
+
+    def test_helpers_can_start_helpers(self):
+        self.assertDocHas(self.text, "helpers can start helpers on both hosts", "SKILL.md")
+        self.assertDocHas(self.text, "reserve their runs", "SKILL.md")
+
+    def test_controller_requests_go_on_stdin(self):
+        self.assertDocHasAll(self.text, (
+            "prepare - <<'eof'", "--json", "no /tmp files", "`p=`", "prepare_template", "assess_template",
+            "pending_runs",
+        ), "SKILL.md")
+
+    def test_assess_abandon_and_stop_hook(self):
+        self.assertDocHasAll(self.text, (
+            "always assess with the actual receipt", "excluded, never credited",
+            "abandon <run_id> --reason", "the stop hook", "a helper is still running",
+        ), "SKILL.md")
+
+    def test_claude_dispatch_matches_the_reservation(self):
+        self.assertDocHasAll(self.text, ("agent tool", "`model` and `effort`", "general-purpose"), "SKILL.md")
+
+    def test_advisor_stall_policy(self):
+        self.assertDocHasAll(self.text, (
+            "advisor stall", "3 minutes", "6 minutes at xhigh", "interrupt", "abandon",
+            "one replacement at the next lower effort", "never two advisors for one consultation",
+            "proceed and disclose", "do not ask the user",
+        ), "SKILL.md")
+        self.assertDocHas(self.text, "a low task with no plan needs no advisor", "SKILL.md")
+
+    def test_behaviour_rules(self):
+        self.assertDocHasAll(self.text, (
+            "do not read the references unless a controller command fails",
+            "never state a host capability limit you have not tried in this session",
+            "quote the first line of a stop and name its source", "never report a block you did not trigger",
+            "interrupt a wait before asking the user",
+            "casual wording", "only `off` does",
+            "run every script as `python3 -i -b`",
+        ), "SKILL.md")
+
+
+class ReferenceDocTests(DocTestCase):
+    def test_calculator_documents_the_076_controller_surface(self):
+        text = normal(read("skills/optimax/references/calculator.md"))
+        self.assertDocHasAll(text, (
+            "abandon <run_id>", "doctor", "doctor --repair", "--exact-root", "--allow-second-user", "--json",
+            "prepare -", "assess -", "prepare_template", "prepare_advisor_template", "assess_template",
+            "pending_runs", "guard_trust", "guard_self_test", "optimax_lock_timeout",
+            "waiting for the project lock", "root_normalized_from", "stray_ledger",
+            "assessed_from_other_session", "reported_model_id", "stale_runs", "pending_runs_now_ineligible",
+            "ledger_damaged", "--user auto", "snapshot date",
+        ), "calculator.md")
+
+    def test_calculator_documents_the_guard_contract(self):
+        text = normal(read("skills/optimax/references/calculator.md"))
+        self.assertDocHasAll(text, (
+            "exactly `optimax-run: <run_id>`", "code fence", "more than one", "ox_guard_selftest",
+            "no model or effort fallback", "agent_type", "`worker`", "followup_task", "send_message",
+            "the stop hook", "stop_hook_active", "nested", "base directory", "claude_project_dir",
+            "256", "2.5 seconds", "fails open",
+        ), "calculator.md")
+
+    def test_platforms_documents_the_076_host_contract(self):
+        text = normal(read("skills/optimax/references/platforms.md"))
+        self.assertDocHasAll(text, (
+            "collaborationspawn_agent", "agent_type", "ox_guard_selftest", "optimax guard active",
+            "hooks need review", "stop:0:0", "claude_project_dir", "followup_task", "send_message", "sendmessage",
+            "no model", "optimax_user", "daemon", "claude -p", "bash(python3 -i -b",
+        ), "platforms.md")
+
+    def test_references_describe_all_three_hooks(self):
+        for name in ("skills/optimax/references/policy.md", "skills/optimax/references/native-modes.md",
+                     "skills/optimax/references/parallel-execution.md"):
+            text = normal(read(name))
+            self.assertDocHas(text, "`stop` hook", name)
+            self.assertDocLacks(text, "does not check `sendmessage`", name)
+
+    def test_every_documented_controller_flag_exists_in_the_cli(self):
+        result = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "skills/optimax/scripts/performance.py"),
+                                 "--help"], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        documented = ("abandon", "doctor", "--exact-root", "--allow-second-user", "--repair", "--json", "--reason")
+        self.assertDocHasAll(result.stdout, documented, "performance.py --help")
+        text = normal(read("skills/optimax/references/calculator.md"))
+        self.assertDocHasAll(text, documented, "calculator.md")
+
+
+class NoOtherProductDocTests(DocTestCase):
+    def test_no_doc_names_another_product(self):
+        forbidden = re.compile(r"silver[\s_-]?bullet", re.IGNORECASE)
+        section = read("CHANGELOG.md")
+        section = section[:section.index("\n## ", section.index("\n## ") + 1)]
+        for label, text in [(str(path.relative_to(ROOT)), path.read_text(encoding="utf-8")) for path in OWNED_DOCS] + [
+                ("CHANGELOG.md newest section", section)]:
+            self.assertIsNone(forbidden.search(text), f"{label} names another product")
 
 
 class StyleTests(DocTestCase):

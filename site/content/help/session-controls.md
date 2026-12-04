@@ -90,18 +90,34 @@ A project default that exists but is invalid (corrupt, copied from another check
 
 | Variable | Use |
 | --- | --- |
-| `OPTIMAX_AUTOACTIVATE=0` | Kill switch for all defaults, for sync and for the dispatch guard |
-| `OPTIMAX_GUARD=0` | Turns off the dispatch guard, which checks helper dispatches. The session stays on |
+| `OPTIMAX_AUTOACTIVATE=0` | Kill switch for all defaults, for sync and for the dispatch guard and the `Stop` hook |
+| `OPTIMAX_GUARD=0` | Turns off the dispatch guard and the `Stop` hook. The session stays on |
 | `OPTIMAX_DEFAULT=on` or `off` | A default for this environment, for example a cloud container |
-| `OPTIMAX_USER` | Your stable user ID for the environment layer |
+| `OPTIMAX_USER` | Your stable user ID for the environment layer. A Codex agent shell may not inherit it from your terminal: pass `--user` instead |
+| `OPTIMAX_LOCK_TIMEOUT` | Seconds a controller command waits for the project lock before it gives up. Default 15, from 1 to 120 |
 | `OPTIMAX_PREFS_PATH` | Where the user default file lives |
 | `OPTIMAX_SYNC=0` | Personal opt-out from [team sync](team-sync.md) |
 
+## Commands for helper runs
+
+The controller commands below are normally run by the model. They are listed so you can read what it does. The `status` and `on` output prints ready-to-fill `prepare_template`, `prepare_advisor_template` and `assess_template` commands and a `pending_runs` list.
+
+| Command | Effect |
+| --- | --- |
+| `prepare -` | Reserve a run for one helper. The JSON request goes on stdin (`prepare - <<'EOF'`) or in `--json`, so no temporary file is needed |
+| `assess -` | Record the score of a finished helper, with the model and effort from its receipt. A receipt that differs from the reservation is recorded as excluded, never credited |
+| `abandon <run_id> --reason "..."` | Close a run that will never be assessed (the helper never started, was skipped or died). It scores 0 and never enters a window |
+| `doctor` and `doctor --repair` | Check a ledger without changing it, or keep its longest valid prefix after saving a copy |
+
+`off` always works, even on a damaged ledger. Assess or abandon pending runs before you turn a session off: runs prepared before `off` are recorded as ineligible.
+
 ## What the hooks do
 
-The plugin ships two read-only hooks. The first is a `SessionStart` hook. When a default applies it tells the model to run `status` and, if the session state is unset and the default is on, to run the explicit `on` flow with the default's source. On resume and after compaction it reminds the model to re-apply the enabled-session rules when a default is on or the project has a `model-perf/` folder. The hook only checks that the folder exists. It cannot enable anything, writes nothing, never reads your ledger and does not enforce anything. If the model ignores its context, the session stays off.
+The plugin ships three read-only hooks. The first is a `SessionStart` hook. When a default applies it tells the model to run `status` and, if the session state is unset and the default is on, to run the explicit `on` flow with the default's source. On resume and after compaction it reminds the model to re-apply the enabled-session rules when a default is on or the project has a `model-perf/` folder. The hook only checks that the folder exists. It cannot enable anything, writes nothing, never reads your ledger and does not enforce anything. If the model ignores its context, the session stays off.
 
-The second is the dispatch guard, added in 0.7.5. It runs before each helper dispatch. In a session that is on, it denies the dispatch unless the helper has a run marker from `prepare` or an explicit unscored escape. On Claude Code that marker is a line in the brief. On Codex the brief is encrypted to hooks, so the marker is the task name. It reads your ledger without a lock, only to learn whether the session is on and whether the marker is valid. It writes nothing, and it allows any dispatch it cannot judge. It does not check `SendMessage`. Like the other hook, it cannot enable a session. For the message and the fix, see [a helper dispatch was denied by Optimax](troubleshooting.md#a-helper-dispatch-was-denied-by-optimax).
+The second is the dispatch guard, added in 0.7.5. It runs before each helper dispatch, and, since 0.7.6, before each follow-up message to a helper. In a session that is on, it denies the dispatch unless the helper has a run marker from `prepare` or an explicit unscored escape. On Claude Code that marker is a line in the brief that reads exactly `optimax-run: <run_id>`. On Codex the brief is encrypted to hooks, so the marker is the task name. A helper that starts other helpers is guarded the same way. The guard also denies a message from the root to a helper whose run is already assessed, because a continued helper cannot be scored. It reads your ledger without a lock, only to learn whether the session is on and whether the marker is valid. It writes nothing, and it allows any dispatch it cannot judge. Like the other hooks, it cannot enable a session. For the message and the fix, see [a helper dispatch was denied by Optimax](troubleshooting.md#a-helper-dispatch-was-denied-by-optimax).
+
+The third is the `Stop` hook, added in 0.7.6. It runs the same script when the host is about to stop. While the session is on and prepared runs are neither assessed nor abandoned, it blocks the stop once and lists them. It never blocks twice, and it does not block while a background subagent runs. See [a stop was blocked](troubleshooting.md#claude-code-or-codex-will-not-stop).
 
 ## If something goes wrong
 

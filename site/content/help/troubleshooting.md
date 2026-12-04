@@ -1,6 +1,6 @@
 ---
 title: Troubleshooting
-summary: Fixes for the hooks not loading in Codex, a helper dispatch denied by the dispatch guard, a policy that will not turn on, a status of off, refused sync, failed verify checks and version mismatches.
+summary: Fixes for the hooks not loading in Codex, a helper dispatch or a stop blocked by an Optimax hook, a policy that will not turn on, a status of off, refused sync, failed verify checks and version mismatches.
 order: 40
 group: Troubleshooting
 keywords: [troubleshooting, dispatch guard, not working, hook, codex hooks, status off, auto-activation, sync refused, reason codes, verify, version mismatch, blocked]
@@ -22,13 +22,15 @@ The fields to read are `session_state` (`unset`, `on` or `off`), `source`, and `
 
 Symptom: you set a standing default but new Codex sessions do not start with Optimax on, or `status` shows `unset`.
 
-1. **Trust the hooks.** Open `/hooks` in Codex and trust both Optimax hooks: the `SessionStart` hook (`optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0`) and the `PreToolUse` dispatch guard (`optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0`). Codex trusts plugin hooks by content hash and plugin version and silently skips ones you have not trusted, so there is no error message.
-2. **Re-trust after every upgrade and after any edit.** An Optimax upgrade resets the trust, even when the hook file is unchanged. Editing any plugin file also marks both hooks modified, and Codex then stops running them in an open session. `/hooks` shows the hooks as modified. Trust them again and restart Codex.
-3. **Check the version.** Optimax 0.3.0 shipped a root `plugin.json` that made Codex ignore the hook. 0.3.1 and later removed it. Make sure you run 0.3.1 or later, ideally 0.7.5. See [version mismatch](#version-mismatch).
-4. **Check `python3`.** The hook runs `python3`. If your system has none on its path, the hook cannot run.
-5. **Check the sandbox.** In a read-only sandbox the ledger write fails and the session stays off.
-6. **Start a new session** after changing any of these.
-7. **See whether context was injected.** Codex logs do not show hook exit codes, but session files under `~/.codex/sessions` record the context that was injected.
+1. **Trust the hooks.** Start a new Codex session. At startup Codex shows a "Hooks need review" prompt. Review the hooks and trust all three Optimax hooks: the `SessionStart` hook (`optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0`), the `PreToolUse` dispatch guard (`optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0`) and the `Stop` hook, added in 0.7.6 (`optimax@alo-labs-codex:hooks/hooks.json:stop:0:0`). Codex trusts plugin hooks by content hash and plugin version and silently skips ones you have not trusted, so there is no error message. In `/hooks` the Optimax hooks can show as `Unnamed hook`.
+2. **Start a new session after you trust them.** In-session `/hooks` can show a hook as Trusted while the running session still refuses it.
+3. **Re-trust after every upgrade and after any edit.** An Optimax upgrade resets the trust, even when the hook file is unchanged. Editing any plugin file also marks the hooks modified, and Codex then stops running them in an open session. Trust them again and start a new session.
+4. **Run the guard self-test.** After `on`, spawn one helper named `ox_guard_selftest`. The guard denies it with a message that starts `Optimax guard active (0.7.6)`. If the helper starts instead, the hooks are not running.
+5. **Check the version.** Optimax 0.3.0 shipped a root `plugin.json` that made Codex ignore the hook. 0.3.1 and later removed it. Make sure you run 0.3.1 or later, ideally 0.7.6. See [version mismatch](#version-mismatch).
+6. **Check `python3`.** The hook runs `python3`, and it needs Python 3.9 or newer. If your system has none on its path, the hook cannot run.
+7. **Check the sandbox.** In a read-only sandbox the ledger write fails and the session stays off.
+8. **Start a new session** after changing any of these.
+9. **See whether context was injected.** Codex logs do not show hook exit codes, but session files under `~/.codex/sessions` record the context that was injected.
 
 If it still does not load, add this line to your own `AGENTS.md`. Optimax never writes it for you, and it acts only when `status` shows the session state is unset:
 
@@ -40,39 +42,72 @@ Replace the path and project root with your own. You can always turn it on by ha
 
 ## A helper dispatch was denied by Optimax
 
-Symptom: in a session that is on, Claude Code or Codex refuses to start a helper, and the message says the helper needs a run marker from Optimax.
+Symptom: in a session that is on, Claude Code or Codex refuses to start a helper, or to send a message to one, and the message says the helper needs a run marker from Optimax.
 
-The dispatch guard is a read-only hook added in 0.7.5. It denies a helper dispatch (Claude Code `Agent` or `Task`, Codex `spawn_agent`) in a session that is on, unless the helper has a prepared run marker. Its message starts with `Optimax dispatch guard: expected policy stop, not a crash.` Claude Code shows that text after its own `PreToolUse:Agent hook error:` prefix. It is a policy stop, not a fault.
+The dispatch guard is a read-only hook, added in 0.7.5. It denies a helper dispatch (Claude Code `Agent` or `Task`, Codex `spawn_agent`) in a session that is on, unless the helper has a prepared run marker. Its message starts with `Optimax dispatch guard: expected policy stop, not a crash.` Claude Code shows that text after its own `PreToolUse:Agent hook error:` prefix. It is a policy stop, not a fault.
 
-On Claude Code, the brief needs one of these lines:
+On Claude Code, the brief needs one of these lines. The line must be exactly the text shown, on a line of its own, with no list mark, quote, bold or other text, and not inside a code fence. Use one marker per brief:
 
 - `optimax-run: <run_id>`, for a run that `prepare` reserved for this helper in this session. `prepare` returns the line as `brief_marker`.
 - `optimax-run: unscored (review|research|native|controller-error)`, for a helper outside adaptive scoring. Pick the category that fits. `research` and `native` are accepted only for read-only agent types (Explore, Plan, claude-code-guide and web-fetch). An edit-capable agent type must be prepared.
 
-On Codex, the brief is encrypted to hooks, so the guard reads the task name instead:
+On Codex, the brief is encrypted to hooks, so the guard reads the task name instead. The last `/`-segment of the task name must be one of these:
 
-- A task name with the `task_name_marker` that `prepare` returns, which is `ox_` plus the first 12 hex characters of the run ID, for example `ox_1a2b3c4d5e6f_tests`.
-- A task name `ox_unscored_review` or `ox_unscored_research`, for a helper outside adaptive scoring. Codex has no `native` escape.
-- A spawn with no marker passes only when its `model` and `reasoning_effort` match a pending prepared reservation of this session. Any number of spawns can pass that way, but only one of them can be assessed.
+- The `task_name_marker` that `prepare` returns, which is `ox_` plus the first 12 hex characters of the run ID, with an optional `_label`, for example `ox_1a2b3c4d5e6f_tests`.
+- `ox_unscored_review` or `ox_unscored_research`, with an optional `_label`, for a helper outside adaptive scoring. `ox_unscored_research` is refused for an `agent_type` of `worker`. Codex has no `native` escape and no `controller_error` escape. If the controller is broken, run `off`.
+
+There is no fallback on model and effort: a Codex spawn with no usable task name is denied.
 
 To fix it:
 
-1. Run `prepare` for the helper in an earlier step, not in the same batch of tool calls as the dispatch. The denial names the `prepare` command and gives a one-line `request.json` example.
+1. Run `prepare` for the helper in an earlier step, not in the same batch of tool calls as the dispatch. The denial names the `prepare` command and shows it with a stdin heredoc (`prepare - <<'EOF'`), so no temporary file is needed.
 2. Copy the `brief_marker` line from its output into the brief, or name the Codex task with its `task_name_marker`.
 3. Dispatch the helper again.
 
-Rework is a new prepared dispatch. Do not continue a finished helper with `SendMessage` for new or fix work. `SendMessage` is for clarifying questions only, and the guard does not check it.
+A helper that starts other helpers is guarded the same way. It must run `prepare` itself and pass the markers on. Its denial text is addressed to a helper and never suggests `off`.
 
-The message can also say that the run ID is unknown in this ledger, that it belongs to another session, or that it is stale because the session was turned on again after `prepare`. For a stale run, or one that is already assessed, prepare a new run. For a bare marker, add the category. A marker that is not a run ID is refused too.
+Rework is a new prepared dispatch. A finished helper whose run is assessed gets no follow-up work: from the root, the guard denies a `SendMessage` (Claude Code) or a `followup_task` or `send_message` (Codex) to it, because a continued helper cannot be scored. A message to a helper that is still running is allowed.
+
+The message can also say that the run ID is unknown in this ledger, that it belongs to another session, or that it is stale because the session was turned on again after `prepare`. For a stale run, or one that is already assessed, prepare a new run. For a bare marker, add the category. A marker that is not a run ID is refused too. A message that mentions a damaged ledger names `doctor` and `off`: see [a damaged ledger](#a-damaged-ledger).
 
 The guard has limits:
 
-- It allows the dispatch whenever it is unsure. That includes a missing, unreadable or very large ledger, a session that is not on, and a helper started by another helper.
+- It allows the dispatch whenever it is unsure. That includes a missing, unreadable or very large ledger, a session that is not on, and a scan of more than 256 ledgers or more than 2.5 seconds.
 - It does nothing until the host has trusted the hook. See [the hook does not load in Codex](#the-hook-does-not-load-in-codex).
-- It cannot tell when one run ID is used for two dispatches. On Codex, the model and effort fallback lets any number of spawns pass one pending reservation, and only one of them can be assessed.
-- A continued helper is not checked, and it cannot be scored, because `receipt.py` refuses resumed transcripts.
+- It cannot tell when one run ID is used for two dispatches, and it cannot stop the orchestrator from doing helper work itself.
+- On Claude Code the dispatch payload carries no model, so the guard cannot check the role, tier or model of a helper. The receipt you submit at `assess` is the backstop.
 
 To turn the guard off, set `OPTIMAX_GUARD=0` in your environment. `false`, `no` and `off` also work. The kill switch `OPTIMAX_AUTOACTIVATE=0` turns it off too. Either way the session stays on. Only the dispatch check goes away.
+
+## Claude Code or Codex will not stop
+
+Symptom: the host tries to end the turn and Optimax blocks the stop once, listing runs that `prepare` reserved.
+
+This is the `Stop` hook, added in 0.7.6. While the session is on, it blocks a stop once if prepared runs are neither assessed nor abandoned. Its message lists up to four runs with the exact commands. For each run, do one of these:
+
+- Find the receipt and run `assess` with what it shows. See [session controls](session-controls.md).
+- Run `abandon <run_id> --reason "..."` if the helper never started, was skipped or died. It records the run as unscored.
+- Say that a helper is still running.
+
+The hook does not block a second time. It does not block while a background subagent is running, when the sender is a nested helper, or when the ledger is damaged. Whether Codex honours a `Stop` block was not confirmed live.
+
+## A damaged ledger
+
+Symptom: a controller command stops with an error that names a ledger file, a row, a line and a reason.
+
+1. Run `doctor`. It reads the ledger without a lock, writes nothing, and says whether the ledger is healthy and where the first bad row is.
+2. Run `doctor --repair` to keep the longest valid prefix. It saves a copy of the ledger first, as `<ledger>.corrupt-<time>`. A ledger written by a newer Optimax can look damaged: upgrade instead of repairing.
+3. If you only need the session off, run `off`. It works on a damaged ledger and appends one well-formed row.
+
+## Other controller messages
+
+- **`waiting for the project lock...`** Another controller command holds the project lock. The command retries and gives up after 15 seconds. Set `OPTIMAX_LOCK_TIMEOUT` (1 to 120 seconds) to change that.
+- **`root_normalized_from` and `stray_ledger`.** The controller works on the primary checkout, so a subdirectory or a linked worktree is normalised. If `stray_ledger` appears, an earlier run left a ledger at the other path. Rerun `assess` or `abandon` with `--exact-root --root <that path>` to close its runs.
+- **A second user is refused.** Another user's ledger in this project already holds this session. Use that user's id, or pass `--allow-second-user` if you mean it.
+- **`--user auto` finds no id.** There is no project or user activation record. Pass `--user <id>`. Optimax never takes the id from a ledger file name.
+- **Pending run notices.** `pending_runs` lists runs that are not assessed. `pending_runs_now_ineligible` and `stale_runs` list runs prepared before the session was turned off, which `assess` now records as ineligible.
+- **No `OPTIMAX_USER` in a Codex session.** The Codex agent shell inherits the environment of the Codex app-server daemon, not of your terminal. Pass `--user <id>` or save a standing default.
+- **The controller command is denied in `claude -p` or auto mode.** Allow the scripts with a permission rule: see [install](install.md#headless-runs-and-auto-mode).
 
 ## The policy does not activate
 

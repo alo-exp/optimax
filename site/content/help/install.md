@@ -11,7 +11,7 @@ Optimax installs as a plugin from the Ālo Labs marketplace, the [agent-plugins 
 ## Before you start
 
 - Your client must support plugin marketplaces. Catalog resolution and host installation are separate steps, so always check the installed version afterwards.
-- Python 3 must be available as `python3`. The startup hook and the controller scripts run with it. The context stack tool needs Python 3.9 or newer, and 3.11 or newer to read Codex and LeanCTX TOML files.
+- Python 3.9 or newer must be available as `python3`. The hooks and the controller scripts run with it. Only the context stack tool needs Python 3.11 or newer, and only to edit Codex and LeanCTX TOML files.
 - Load only one copy of Optimax. Do not keep a second standalone copy next to the plugin.
 - A sandbox that cannot write your host configuration or skill directory cannot complete a global installation. Run the install commands in a host session that is allowed to.
 - Routing relies on per-helper model and effort controls. The Claude Code documentation states that per-invocation effort needs version 2.1.292 or later, and Haiku 5.5 needs 2.1.293 or later. Optimax does not update your client for you.
@@ -32,7 +32,7 @@ Expected result: the marketplace is added, the plugin installs, and `status` ans
 /optimax:optimax on
 ```
 
-Claude Code auto-discovers the plugin's hooks, so there is nothing to trust. If a skill or command is missing after install, start a new session: a skill added while a session is running is not registered in that session.
+Claude Code auto-discovers the plugin's three hooks, so there is nothing to trust. If a skill or command is missing after install, start a new session: a skill added while a session is running is not registered in that session.
 
 Limit: the verification runs on Claude Code loaded the plugin archive for a single session only. They do not establish a persistent marketplace installation through the commands above. See [what has been tested](what-is-optimax.md#what-has-been-tested).
 
@@ -46,17 +46,31 @@ codex plugin add optimax@alo-labs-codex
 codex plugin list --json
 ```
 
-Expected result: the plugin list includes Optimax. Confirm that it reports version 0.7.5 (see [check the installed version](#check-the-installed-version)).
+Expected result: the plugin list includes Optimax. Confirm that it reports version 0.7.6 (see [check the installed version](#check-the-installed-version)).
 
 ### Trust the hooks in Codex
 
-Codex trusts plugin hooks by content hash and silently skips any hook you have not trusted. Without this step a standing default never loads, and the dispatch guard checks nothing.
+Optimax ships three read-only hooks: `SessionStart`, `PreToolUse` (the dispatch guard) and `Stop`. Codex trusts plugin hooks by content hash and silently skips any hook you have not trusted. Without this step a standing default never loads, the dispatch guard checks nothing and the `Stop` hook does nothing.
 
-1. Open a Codex conversation.
-2. Run `/hooks`.
-3. Find the two Optimax hooks, the `SessionStart` hook and the `PreToolUse` dispatch guard, and trust both.
+1. Start a new Codex session after you install or upgrade. Codex shows a "Hooks need review" prompt at startup. In a live test on Codex CLI 0.173.0 it offered to review the hooks, to trust all and continue, or to continue without trusting.
+2. Review the hooks and trust each Optimax hook. In `/hooks` they can show as `Unnamed hook`. Tell them apart by their source, `Plugin - optimax@alo-labs-codex`, and by their event and matcher.
+3. Start a new session after you trust them. In-session `/hooks` can show a hook as Trusted while the running session still refuses it.
 
-You do this after installing, and again after every Optimax upgrade. Codex keys the trust to the plugin version as well as the hook's content, so an upgrade resets it even when `hooks/hooks.json` is byte-identical, and `/hooks` then shows the hooks as modified. Editing any file in the plugin does the same. Codex does not run a modified hook and prints no warning, so Optimax does not auto-activate, and helper dispatches are not checked, until you trust them again and restart Codex. The two verified keys are `optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0` for the `SessionStart` hook and `optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0` for the dispatch guard. If the plugin came from another marketplace, replace `alo-labs-codex` with `<marketplace>` in both keys. Claude Code needs no re-trust.
+You do this after installing, and again after every Optimax upgrade. Codex keys the trust to the plugin version as well as the hook's content, so an upgrade resets it even when `hooks/hooks.json` is byte-identical. Editing any file in the plugin does the same. Codex does not run a modified hook and prints no warning, so Optimax does not auto-activate, and helper dispatches are not checked, until you trust the hooks again and start a new session. The three verified trust keys are:
+
+- `optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0` for the `SessionStart` hook.
+- `optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0` for the dispatch guard.
+- `optimax@alo-labs-codex:hooks/hooks.json:stop:0:0` for the `Stop` hook, which 0.7.6 added.
+
+If the plugin came from another marketplace, replace `alo-labs-codex` with `<marketplace>` in each key. Claude Code needs no re-trust.
+
+### Check that the guard runs
+
+After `on`, the controller prints `guard_trust` and a required self-test step. Spawn one helper named `ox_guard_selftest`. The guard denies that name in every session that is on, with a message that starts `Optimax guard active (0.7.6)`. That denial is the expected result and starts no helper. If the helper starts instead, the hooks are not trusted: start a new Codex session and trust them. `guard_trust` is `untrusted` when Codex's `config.toml` has no entry for the hook, `unverified` when an entry exists (only the self-test proves it runs) and `unknown` when the file cannot be read. It is never `trusted`.
+
+### Your user id
+
+Optimax names your ledger after a stable user id: `model-perf/<user>-model-perf.csv`. Pick one id once and keep it, for example your login name, and set it as `OPTIMAX_USER`. On Codex, the agent shell inherits the environment of the Codex app-server daemon, not of your terminal, so an `OPTIMAX_USER` set in a terminal may not arrive. Pass `--user <id>` to the controller, or save a standing default with `on --scope project`, which records the id so later sessions take it from the record.
 
 Then use Optimax in the conversation:
 
@@ -71,19 +85,25 @@ Use `$review-ladder` and `$context-stack` for the bundled skills once Codex has 
 
 The version you installed can differ from what the catalog advertises, so check it:
 
-- Codex: run `codex plugin list --json` and look for `optimax` at 0.7.5.
-- Claude Code: check the installed version in the plugin manager of your client. Optimax does not document a dedicated version command.
+- Codex: run `codex plugin list --json` and look for `optimax` at 0.7.6.
+- Claude Code: run `claude plugin list`, or check the plugin manager of your client.
 
-If the version is older than 0.7.5, [update](#update) before following these pages. The hook trust steps and the dispatch guard arrived in 0.7.5. The context stack and team sync behavior described here arrived in 0.7.0, and the routing policy in [how routing works](how-routing-works.md) is policy v6, which arrived in 0.7.4.
+If the version is older than 0.7.6, [update](#update) before following these pages. The `Stop` hook, the guard on follow-ups and the guard self-test arrived in 0.7.6, and the dispatch guard itself in 0.7.5. The context stack and team sync behavior described here arrived in 0.7.0, and the routing policy in [how routing works](how-routing-works.md) is policy v6, which arrived in 0.7.4.
 
 ## Update
 
-1. Update or reinstall the plugin through your host's plugin commands, using the same catalog commands shown above.
+1. Upgrade the plugin:
+   - Claude Code: run `claude plugin marketplace update alo-labs`, then `claude plugin update optimax@alo-labs`.
+   - Codex: run `codex plugin add optimax@alo-labs-codex`. Do not rely on `codex plugin marketplace upgrade`: it can say up to date while the installed plugin is old.
 2. Check the version as described above.
-3. In Codex, open `/hooks` and trust both Optimax hooks again, every time you upgrade. Codex resets the trust on each upgrade even when the hook file is unchanged, and the hooks then show as modified. Editing any plugin file has the same effect. Until you do, Optimax does not auto-activate, the dispatch guard does not run, and Codex prints no warning.
-4. Start a new session. A running session does not register newly added skills.
+3. Start a new session. A running session does not register skills or hooks that arrived with the upgrade.
+4. In Codex, trust the hooks again at the "Hooks need review" prompt. Trust all three, including the `Stop` hook that 0.7.6 added, then run the guard self-test. Codex resets the trust on each upgrade even when the hook file is unchanged, and prints no warning. Until you trust them, Optimax does not auto-activate and the dispatch guard does not run.
 5. If you used Optimax 0.5 or 0.6, follow [upgrading from 0.6](upgrading-from-0-6.md).
-6. If you share a synced ledger, update every machine and thread that shares it to 0.7.4 before any of them adopts policy v6. Optimax versions before 0.7.4 cannot read a ledger that contains the v5 to v6 adoption.
+6. If you share a synced ledger, update every machine and thread that shares it to 0.7.4 before any of them adopts policy v6. Optimax versions before 0.7.4 cannot read a ledger that contains the v5 to v6 adoption. Upgrading from 0.7.5 to 0.7.6 needs no ledger migration, and controllers 0.7.4 and 0.7.5 read a ledger that 0.7.6 wrote.
+
+## Headless runs and auto mode
+
+In `claude -p` and in auto mode, the host can deny the controller command, and Optimax then stays off without a prompt. Allow the controller scripts with a permission rule such as `Bash(python3 -I -B <plugin>/skills/optimax/scripts/*)`. Replace `<plugin>` with the installed plugin directory. Optimax prints each command on its own, never joined with `;` or `&&`, so one rule matches them. This rule has not been run in a live headless session.
 
 ## If something goes wrong
 
