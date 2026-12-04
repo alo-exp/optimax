@@ -117,17 +117,26 @@ def write_policy_two_fixture(engine, session):
 class PerformanceTests(unittest.TestCase):
 
     def assert_damaged_ledger_handling(self, operation, corrupted):
-        """Replay rejects a damaged ledger and writes nothing; since 0.7.6 `off` is the one exception: it
-        always works, only appending a single well-formed row (or nothing when already off)."""
+        """Replay rejects a damaged ledger and writes nothing; `off` is the one exception: it always works. It saves the
+        damaged file, cuts it before the first row that does not validate and appends one well-formed row, so the
+        ledger loads again and says off (a damaged first row has nothing to cut back to: the row is appended)."""
         if operation == "status":
             with self.assertRaises(ValueError):
                 self.engine.status(self.session)
             self.assertEqual(self.engine.path.read_bytes(), corrupted)
             return
+        earlier = set(self.engine.directory.glob("*.corrupt-*"))
         result = self.engine.set_enabled(self.session, False)
-        self.assertIs(result["ledger_damaged"], True)
         after = self.engine.path.read_bytes()
-        self.assertTrue(after.startswith(corrupted), "off only appends")
+        backups = sorted(set(self.engine.directory.glob("*.corrupt-*")) - earlier)
+        if backups:
+            self.assertEqual([item.read_bytes() for item in backups], [corrupted], "the longer original is saved")
+            self.assertIs(result["ledger_damaged"], False)
+            self.assertLess(len(after), len(corrupted) + 400)
+            self.assertFalse(self.engine.status(self.session)["enabled"])  # the ledger loads again
+            return
+        self.assertIs(result["ledger_damaged"], True)
+        self.assertTrue(after.startswith(corrupted), "a damaged first row: off only appends")
         self.assertLessEqual(after.count(b"\r\n") - corrupted.count(b"\r\n"), 1)
         with self.assertRaises(ValueError):
             self.engine.status(self.session)  # the ledger itself is still damaged
@@ -3188,8 +3197,14 @@ class RootLockAndLedgerErrorTests(unittest.TestCase):
                 # works on a damaged ledger (it appends one well-formed session-off row) and says so.
                 result = self.cli(self.root, "off")
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertTrue(json.loads(result.stdout)["ledger_damaged"])
+                report = json.loads(result.stdout)
+                self.assertEqual(report["session_state"], "off")
+                # off cut the file before the damaged row (the original is saved), so the ledger loads again
+                self.assertIs(report["ledger_damaged"], False)
+                self.assertIn(".corrupt-", report["ledger_backup"])
+                self.assertEqual(self.cli(self.root, "status").returncode, 0)
         # relocate replays only after its origin matches the bound root, so exercise it on a moved project.
+        damage(bad_rung)  # the `off` calls above cut the damage away
         moved = self.base / "moved"
         self.root.rename(moved)
         relocation = self.write_json("relocate.json", {"from_root": str(self.root)})
