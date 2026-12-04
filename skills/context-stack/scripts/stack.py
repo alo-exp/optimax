@@ -20,6 +20,7 @@ import argparse
 import concurrent.futures
 import difflib
 import json
+import math
 import os
 import re
 import shlex
@@ -170,12 +171,28 @@ def parse_tools(value, command=None):
     names = split_csv([value])
     if not names:
         raise UsageError("--tools needs at least one tool name (%s) or 'all'; an empty list is not 'all'" % ", ".join(ALL_TOOLS))
-    if "all" in names:
-        return list(rt.RETIRED_TOOLS if command == "retire" else rt.ACTIVE_TOOLS)
     for name in names:
-        if name not in ALL_TOOLS:
-            raise UsageError("unknown tool %r (expected one of %s or 'all')" % (name, ", ".join(ALL_TOOLS)))
+        if name != "all" and name not in ALL_TOOLS:
+            raise UsageError("--tools: unknown tool %r (expected one of %s or 'all')" % (name, ", ".join(ALL_TOOLS)))
+    if "all" in names:
+        if len(names) > 1:
+            raise UsageError("--tools 'all' stands alone; do not combine it with other names (got %s)" % ", ".join(names))
+        return list(rt.RETIRED_TOOLS if command == "retire" else rt.ACTIVE_TOOLS)
     return [t for t in ALL_TOOLS if t in names]
+
+
+def parse_handshake_timeout(value, default=20.0):
+    """Seconds to wait for an MCP handshake: ``default`` when unset or empty, else a finite number above zero."""
+    if value is None or not str(value).strip():
+        return default
+    try:
+        seconds = float(str(value).strip())
+    except ValueError:
+        seconds = None
+    if seconds is None or not math.isfinite(seconds) or seconds <= 0:
+        raise UsageError("OPTIMAX_STACK_HANDSHAKE_TIMEOUT must be a number of seconds above zero (got %r); unset it "
+                         "to use %d" % (value, default))
+    return seconds
 
 
 def parse_opt_ins(values):
@@ -251,7 +268,7 @@ class Controller:
         passthrough = {k: v for k, v in self.overrides.items()
                        if k in ("fetch", "opener", "spawn", "sleep", "clock", "uid", "pid_alive", "platform", "machine")}
         self.ctx = si.Context(home=self.home, env=self.env, runner=self._runner, **passthrough)
-        self.handshake_timeout = float(self.env.get("OPTIMAX_STACK_HANDSHAKE_TIMEOUT", "20") or 20)
+        self.handshake_timeout = parse_handshake_timeout(self.env.get("OPTIMAX_STACK_HANDSHAKE_TIMEOUT"))
 
     # -- environment -------------------------------------------------------------
     def _runner(self, argv, env=None, timeout=None, cwd=None):
@@ -2023,6 +2040,9 @@ def cmd_retire(c):
     source = "stack.py retire %s" % ("--yes" if c.args.yes else "(interactive)")
     if applied.skipped:  # nothing was unwired, so nothing is withdrawn either
         result["notes"].append("consent was not revoked because no host file was changed")
+    elif result["errors"]:  # a retire that did not finish revokes nothing: running it again completes the job
+        result["notes"].append("consent was not revoked and no opt-in was recorded because a change failed; fix the "
+                               "cause and run retire again")
     else:
         for tool in tools:
             for cap in si.CAPABILITIES:
@@ -2361,6 +2381,8 @@ def main(argv=None, env=None, stdout=None, stderr=None, stdin_isatty=None, input
                         "internal_error": True}, EXIT_FAIL
         if c is None:
             err.write("error: %s\n" % result["error"])
+            if args.json:
+                out.write(json.dumps(result) + "\n")
             return code
     try:
         render(c, result, code)

@@ -2127,6 +2127,33 @@ class RetireCliTests(StackCase):
         self.assertIs(self.jread(self.settings)["enabledPlugins"]["context-mode@context-mode"], False)
 
     @needs_toml
+    def test_a_failed_host_write_keeps_consent_and_does_not_record_the_plugin_opt_in(self):
+        """P4a-R1-06: a retire that did not finish revokes nothing and stores no opt-in; running it again completes it."""
+        self.legacy_stack()
+        settings = self.jread(self.settings)
+        settings["enabledPlugins"]["context-mode@context-mode"] = True
+        self.put(self.settings, settings)
+        real = stack.hosts_mod._validate_written
+
+        def fail_for_hooks(path, text):
+            if Path(path).name == "hooks.json":
+                raise ValueError("simulated post-write validation failure")
+            return real(path, text)
+
+        with mock.patch.object(stack.hosts_mod, "_validate_written", side_effect=fail_for_hooks):
+            code, result = self.retire("--opt-in", "disable_cm_plugin")
+        self.assertEqual(code, 1, result)
+        self.assertEqual(result["consent_revoked"], [])
+        self.assertTrue(stack.si.granted("context_mode", "wire", self.home, self.env))
+        self.assertFalse(stack.si.opted_in("disable_cm_plugin", self.home, self.env))
+        self.assertFalse(any("no host file was changed" in n for n in result["notes"]), result["notes"])
+        self.assertTrue(any("not revoked" in n for n in result["notes"]), result["notes"])
+        code, result = self.retire("--opt-in", "disable_cm_plugin")  # the failure is gone: the retry finishes the job
+        self.assertEqual(code, 0, result)
+        self.assertFalse(stack.si.granted("context_mode", "wire", self.home, self.env))
+        self.assertTrue(stack.si.opted_in("disable_cm_plugin", self.home, self.env))
+
+    @needs_toml
     def test_a_disabled_plugin_is_reported_as_staying_disabled(self):
         self.legacy_stack()
         code, result = self.retire()
@@ -2447,7 +2474,7 @@ class TomlRefusalBeforeSideEffectsTests(NoTomlCase):
         self.codex_stack()
         code, out, err = self.cli("wire", "--tools", "all", "--yes", "--platform", "both")
         text = out + err
-        self.assertEqual(text.count("Python 3.11"), 1, text)
+        self.assertEqual(text.count("needs Python 3.11+"), 1, text)
         self.assertEqual(text.count("error:"), 1, text)
         self.assertNotIn("error: error", text.lower())
         self.assertIn("-I", text)
@@ -2539,7 +2566,7 @@ class TomlRefusalBeforeSideEffectsTests(NoTomlCase):
         before = self.snapshot()
         code, out, err = self.cli("retire", "--tools", "rtk,context_mode", "--yes", "--platform", "both")
         self.assertEqual(code, 2, out + err)
-        self.assertEqual(out.count("Python 3.11") + err.count("Python 3.11"), 1)
+        self.assertEqual(out.count("needs Python 3.11+") + err.count("needs Python 3.11+"), 1)
         self.assertEqual(self.snapshot(), before)  # hooks.json not stripped, consent not revoked
         self.assertTrue(stack.si.granted("context_mode", "wire", self.home, self.env))
 
@@ -2734,6 +2761,67 @@ class EmptyToolsListTests(StackCase):
     def test_all_and_named_tools_still_work(self):
         self.assertEqual(self.js("status", "--tools", "all")[0], 0)
         self.assertEqual(self.js("status", "--tools", "graphify")[0], 0)
+
+
+class ToolNameValidationTests(StackCase):
+    """P4a-R1-03: --tools checks every name; `all` is not mixed with names."""
+
+    def test_all_mixed_with_names_is_a_usage_error_and_changes_nothing(self):
+        self.fake_tools()
+        self.hosts(codex=False)
+        for value in ("all,rtk", "rtk,all", "all,bogus", "all,all"):
+            before = self.snapshot()
+            code, result = self.js("wire", "--tools", value, "--yes", "--platform", "claude")
+            self.assertEqual(code, 2, (value, result))
+            self.assertIn("--tools", result["error"])
+            self.assertEqual(self.snapshot(), before)
+            self.assertFalse(self.consent.exists())
+
+    def test_retire_with_graphify_and_all_is_refused_not_narrowed(self):
+        self.legacy_stack()
+        code, result = self.js("retire", "--tools", "graphify,all", "--yes", "--platform", "both")
+        self.assertEqual(code, 2, result)
+        self.assertIn("all", result["error"])
+
+    def test_an_unknown_name_after_all_is_named_in_the_error(self):
+        code, result = self.js("status", "--tools", "all,bogus")
+        self.assertEqual(code, 2, result)
+        self.assertIn("bogus", result["error"])
+
+    def test_plain_all_and_plain_lists_still_work(self):
+        self.assertEqual(self.js("status", "--tools", "all")[0], 0)
+        self.assertEqual(self.js("status", "--tools", "rtk,graphify")[0], 0)
+
+
+class HandshakeTimeoutSettingTests(StackCase):
+    """P4a-R1-04: a bad OPTIMAX_STACK_HANDSHAKE_TIMEOUT is a usage error with a body, not a crash without one."""
+
+    def test_a_bad_value_is_a_usage_error_with_a_json_body_for_every_command(self):
+        for value in ("abc", "0", "-5", "nan", "inf", "1e999"):
+            for command in ("status", "verify", "doctor"):
+                code, out, err = self.cli(command, "--json", env={"OPTIMAX_STACK_HANDSHAKE_TIMEOUT": value})
+                self.assertEqual(code, 2, (value, command, out, err))
+                body = json.loads(out)
+                self.assertFalse(body["ok"])
+                self.assertIn("OPTIMAX_STACK_HANDSHAKE_TIMEOUT", body["error"])
+                self.assertNotIn("Traceback", out + err)
+
+    def test_a_bad_value_is_reported_in_one_line_in_human_mode(self):
+        code, out, err = self.cli("status", env={"OPTIMAX_STACK_HANDSHAKE_TIMEOUT": "abc"})
+        self.assertEqual(code, 2)
+        self.assertIn("OPTIMAX_STACK_HANDSHAKE_TIMEOUT", err)
+
+    def test_a_good_value_and_an_empty_value_still_work(self):
+        self.assertEqual(self.cli("status", env={"OPTIMAX_STACK_HANDSHAKE_TIMEOUT": "7.5"})[0], 0)
+        self.assertEqual(self.cli("status", env={"OPTIMAX_STACK_HANDSHAKE_TIMEOUT": ""})[0], 0)
+
+    def test_a_failure_before_the_controller_exists_still_gets_a_json_body(self):
+        with mock.patch.object(stack, "Controller", side_effect=RuntimeError("boom")):
+            code, out, err = self.cli("status", "--json")
+        self.assertEqual(code, 1)
+        body = json.loads(out)
+        self.assertFalse(body["ok"])
+        self.assertIn("boom", body["error"])
 
 
 class HumanErrorRenderTests(StackCase):
