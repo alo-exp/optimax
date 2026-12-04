@@ -52,7 +52,7 @@ On Claude Code, the brief needs one of these lines:
 On Codex, the brief is encrypted to hooks, so the guard reads the task name instead:
 
 - A task name with the `task_name_marker` that `prepare` returns, which is `ox_` plus the first 12 hex characters of the run ID, for example `ox_1a2b3c4d5e6f_tests`.
-- A task name `ox_unscored_review`, `ox_unscored_research` or `ox_unscored_controller_error`, for a helper outside adaptive scoring. Codex has no `native` escape.
+- A task name `ox_unscored_review` or `ox_unscored_research`, for a helper outside adaptive scoring. Codex has no `native` escape.
 - A spawn with no marker passes only when its `model` and `reasoning_effort` match a pending prepared reservation of this session. Any number of spawns can pass that way, but only one of them can be assessed.
 
 To fix it:

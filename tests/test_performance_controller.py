@@ -1025,23 +1025,29 @@ class PendingRunsTests(ControllerCase):
         self.root.mkdir()
 
     def entry(self, run, **extra):
-        return dict(run_id=run["run_id"], role=run["role"], tier=run["tier"], model_id=run["model_id"],
-                    effort=run["effort"], **extra)
+        return dict(run_id=run["run_id"], role=run["role"], tier=run["tier"], family=run["family"],
+                    model_id=run["model_id"], effort=run["effort"], **extra)
+
+    def listed(self, items):
+        """The pending items without `age_seconds` (merged from the cloud branch: seconds since the launch row)."""
+        for item in items:
+            self.assertIsInstance(item.pop("age_seconds"), int)
+        return items
 
     def test_status_lists_this_sessions_unassessed_runs_with_the_codex_task_marker(self):
         self.ok(self.root, "u1", "s1", "on")
         self.assertEqual(self.ok(self.root, "u1", "s1", "status")["pending_runs"], [])
         run = self.ok(self.root, "u1", "s1", "prepare", request=self.prepare_request())
-        self.assertEqual(self.ok(self.root, "u1", "s1", "status")["pending_runs"],
+        self.assertEqual(self.listed(self.ok(self.root, "u1", "s1", "status")["pending_runs"]),
                          [self.entry(run, task_name_marker="ox_" + run["run_id"][:12])])
-        self.assertEqual(self.ok(self.root, "u1", "s1", "on")["pending_runs"],
+        self.assertEqual(self.listed(self.ok(self.root, "u1", "s1", "on")["pending_runs"]),
                          [self.entry(run, task_name_marker=run["task_name_marker"])])
 
     def test_claude_runs_have_no_task_name_marker(self):
         self.ok(self.root, "u1", "s1", "on")
         run = self.ok(self.root, "u1", "s1", "prepare", request=dict(
             platform="claude", role="executor", tier="low", models=CLAUDE_MODELS, available_steps=list(range(7))))
-        (item,) = self.ok(self.root, "u1", "s1", "status")["pending_runs"]
+        (item,) = self.listed(self.ok(self.root, "u1", "s1", "status")["pending_runs"])
         self.assertEqual(item, self.entry(run))
         self.assertNotIn("task_name_marker", item)
 

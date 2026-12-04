@@ -11,22 +11,27 @@ tool input are read (not `description`), plus `items[].text`, and lines inside `
 More than one distinct marker line denies. The escape is `optimax-run: unscored (review|controller-error)`;
 `unscored (research)` and `unscored (native)` are allowed only when `subagent_type` is a read-only type
 (Explore, Plan, claude-code-guide, web-fetch), so an edit-capable helper cannot be labeled as research.
+`review` is allowed for any type on purpose: a reviewer must run the tests and is dispatched as a model-pinned
+custom agent type, which is never read-only (Codex has no agent type to check at all).
 
-Codex (`spawn_agent`, also `collaborationspawn_agent`; never an `mcp__` tool, which gets the Claude rules): the
-host encrypts `tool_input.message`, so the brief is invisible; only `task_name` and a few small fields are
-readable. The last `/`-segment of `task_name` must be a full match of `ox_<12 lowercase hex>` plus an optional
-`_label` (prepare's `task_name_marker`), the unique prefix of a pending Codex run of this session and
-generation; or `ox_unscored_(review|research|controller_error)` plus an optional `_label` for a
-non-implementation helper (`research` is refused for `agent_type` worker); or `ox_guard_selftest`, which is
-always denied in an `on` session with a recognisable message (the guard self-test). A readable `optimax-run:`
-run marker in a top-level field still counts; a plaintext `unscored (...)` marker is ignored on Codex. There is
-no model or effort fallback: a spawn without such a name is denied and the text names the task name to use for
-each pending run. A reservation of the other platform never satisfies a spawn. Role, tier and model are not in
-a Claude payload and cannot be bound at dispatch; the receipt check at `assess` is the backstop.
+Codex (exactly the tool names `spawn_agent` and `collaborationspawn_agent`; any other name, such as an `mcp__`
+tool, is not a Codex spawn): the host encrypts `tool_input.message`, so the brief is invisible and every
+`optimax-run:` line in any readable field is ignored. Only `task_name` and a few small fields are readable. The
+last `/`-segment of `task_name` must be a full match of `ox_<12 lowercase hex>` plus an optional `_label`
+(prepare's `task_name_marker`), the unique prefix of a pending Codex run of this session and generation; or
+`ox_unscored_(review|research)` plus an optional `_label` for a non-implementation helper (`research` is refused
+for `agent_type` worker; there is no `controller_error` name, because `off` is the way out of a broken
+controller); or `ox_guard_selftest`, which is always denied in an `on` session with a recognisable message (the
+guard self-test). There is no model or effort fallback: every live Codex spawn payload carries a `task_name` key,
+so a spawn without a usable name is denied and the text names the task name to use for each pending run. The deny
+text never names the escape on Codex. A reservation of the other platform never satisfies a spawn. A `tool_input`
+that is not an object is unreadable and allowed. Role, tier and model are not in a Claude payload and cannot be
+bound at dispatch; the receipt check at `assess` is the backstop.
 
 Ledgers: the guard looks at every ledger under `model-perf/` that holds the session (named users first, then
 the newest files, at most 256 files and 2.5 seconds), and at the project root named by `CLAUDE_PROJECT_DIR`
-then the payload `cwd` (primary checkout of each). The session is guarded if the latest session row of ANY
+then the payload `cwd` (primary checkout of each); on Codex the payload `cwd` comes first, because a Codex
+started from a Claude terminal inherits another project's `CLAUDE_PROJECT_DIR`. The session is guarded if the latest session row of ANY
 holder says on, a marker is valid if ANY such holder validates it, and `OPTIMAX_USER` naming a ledger that holds
 the session selects it alone. A bad row never hides the session: it is skipped, the last parseable state
 stands (a session known only from bad rows counts as on), and the deny text switches to a recovery variant
@@ -89,7 +94,8 @@ _UNSCORED = re.compile(r"unscored[ \t]*\((review|research|native|controller-erro
 _READ_ONLY_TYPES = frozenset(("explore", "plan", "claude-code-guide", "web-fetch"))
 _READ_ONLY_TEXT = "Explore, Plan, claude-code-guide, web-fetch"
 _TASK_TOKEN = re.compile(r"ox_([0-9a-f]{12})(?:_[A-Za-z0-9_-]{0,64})?")
-_TASK_UNSCORED = re.compile(r"ox_unscored_(review|research|controller_error)(?:_[a-z0-9_]{1,48})?")
+_TASK_UNSCORED = re.compile(r"ox_unscored_(review|research)(?:_[a-z0-9_]{1,48})?")
+_CODEX_TOOLS = frozenset(("spawn_agent", "collaborationspawn_agent"))
 _SELFTEST_NAME = "ox_guard_selftest"
 _OFF_VALUES = ("0", "false", "no", "off")
 _SUBAGENT_KEYS = ("agent_id", "subagent_id", "parent_session_id", "parent_thread_id", "agent_path")
@@ -144,7 +150,7 @@ def _read_stdin(limit=_STDIN_LIMIT, deadline=_STDIN_DEADLINE):
 
 
 def _is_dispatch(name):
-    return isinstance(name, str) and (name in ("Agent", "Task") or name.endswith("spawn_agent"))
+    return isinstance(name, str) and (name in ("Agent", "Task") or name in _CODEX_TOOLS)
 
 
 def _is_followup(name):
@@ -158,8 +164,8 @@ def _is_nested(payload):
 
 
 def _is_codex(name):
-    """A Codex spawn tool: `spawn_agent`, or a host-prefixed one such as `collaborationspawn_agent`, never an MCP tool."""
-    return name.endswith("spawn_agent") and not name.startswith("mcp__")
+    """A Codex spawn tool: exactly `spawn_agent` or `collaborationspawn_agent` (any other name is not a Codex spawn)."""
+    return name in _CODEX_TOOLS
 
 
 def _strings(value, out, budget):
@@ -497,7 +503,13 @@ def _request(payload, env):
     if isinstance(agent, str) and agent != session and _SESSION_ID.fullmatch(agent):
         request.sessions.append(agent)
     request.bases = []
-    for candidate in (env.get("CLAUDE_PROJECT_DIR"), payload.get("cwd")):
+    name = payload.get("tool_name")
+    codex = (_is_codex(name) if _is_dispatch(name) else
+             name != "SendMessage" if _is_followup(name) else _stop_host(payload) == "codex")
+    # A Codex started from a Claude terminal inherits CLAUDE_PROJECT_DIR for another project: its own cwd comes first.
+    candidates = (payload.get("cwd"), env.get("CLAUDE_PROJECT_DIR")) if codex else (env.get("CLAUDE_PROJECT_DIR"),
+                                                                                    payload.get("cwd"))
+    for candidate in candidates:
         if isinstance(candidate, str) and candidate and "\x00" not in candidate and os.path.isdir(candidate):
             request.bases.append(candidate)
     if not request.bases:
@@ -561,8 +573,11 @@ def _decide(payload, env):
     session = request.session
     tool_input = payload.get("tool_input")
     host = "codex" if _is_codex(name) else "claude"
-    markers = _markers(tool_input) if tool_input is not None else []
-    near_miss = not markers and tool_input is not None and _mentions_marker(tool_input)
+    if host == "codex" and not isinstance(tool_input, dict):
+        raise _Allow  # unreadable shape: any doubt allows
+    # Codex encrypts the brief: a plaintext marker there is never evidence of a prepared run.
+    markers = [] if host == "codex" or tool_input is None else _markers(tool_input)
+    near_miss = host == "claude" and not markers and tool_input is not None and _mentions_marker(tool_input)
     markers = list(dict.fromkeys(markers))
     wanted = {value for value in markers if _RUN_ID.fullmatch(value) and not value.startswith("unscored")}
     root, on, roots, seen = _survey(request, env, wanted)
@@ -647,8 +662,6 @@ def _marker_problem(value, launches, assessed, generation, session, host, fields
     """Raise _Allow for a valid marker, else return the problem with it (or None for an ignored one)."""
     match = _UNSCORED.fullmatch(value)
     if match:
-        if host == "codex":
-            return None  # plaintext `unscored (...)` is no escape on Codex
         subagent = fields.get("subagent_type")
         read_only = isinstance(subagent, str) and subagent.strip().casefold() in _READ_ONLY_TYPES
         if match.group(1) in ("review", "controller-error") or read_only:
@@ -775,6 +788,15 @@ def _stdin_lines(base, verb, request, windows):
     return ["{} {} - <<'EOF'".format(base, verb), request, "EOF"]
 
 
+_CODEX_ESCAPE_POINTER = "Read-only review and research helpers are documented in the optimax skill"
+
+
+def _finish(host, lines):
+    """The deny text. On Codex it never ends in a period, which a copied last line would carry into a name."""
+    text = "\n".join(lines)
+    return text.rstrip(".") if host == "codex" else text
+
+
 def _deny_reason(root, session, here, host, on, judged, windows=None, nested=False):
     windows = os.name == "nt" if windows is None else windows
     primary, (problem, mine, pending) = on[0], judged[0]
@@ -790,10 +812,9 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
                   "{} doctor".format(base), "{} off".format(base),
                   "`doctor` is read-only and shows the first bad row and the fix; `off` always works and stops the "
                   "guard for this session. Tell the user the ledger needs repair."]
-        return "\n".join(lines + _other_ledgers(on))
+        return _finish(host, lines + _other_ledgers(on))
     problem_line = _problem_line(problem, host, ledger)
-    escape = ("Only for a non-implementation helper: name it `ox_unscored_review`, `ox_unscored_research` or "
-              "`ox_unscored_controller_error`." if host == "codex" else
+    escape = (_CODEX_ESCAPE_POINTER if host == "codex" else
               "Only for a non-implementation helper (reviewer, or read-only research with Explore, Plan, "
               "claude-code-guide or web-fetch), use instead: optimax-run: unscored (review|research|controller-error)")
     if nested:
@@ -805,11 +826,10 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
         lines.append("If you cannot run it, stop and report that to your lead.")
         if problem_line:
             lines.append(problem_line)
-        lines.append("Read-only research: name the task `ox_unscored_review`, `ox_unscored_research` or "
-                     "`ox_unscored_controller_error`." if host == "codex" else
+        lines.append(_CODEX_ESCAPE_POINTER if host == "codex" else
                      "Read-only research: use optimax-run: unscored (review|research|controller-error) with a "
                      "read-only agent type.")
-        return "\n".join(lines + _other_ledgers(on))
+        return _finish(host, lines + _other_ledgers(on))
     if host == "codex" and pending:
         for index, (run_id, data) in enumerate(pending[:_PENDING_SHOWN]):
             lines.append("{} ox_{}_<label> (pending: {}){}".format(
@@ -821,7 +841,7 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
         if not windows:
             lines.append("For another run, prepare it first (the request JSON goes on stdin):")
         lines += _stdin_lines(base, "prepare", _example(host, mine), windows)
-        return "\n".join(lines + _other_ledgers(on) + [off])
+        return _finish(host, lines + _other_ledgers(on) + [off])
     lines += _stdin_lines(base, "prepare", _example(host, mine), windows)
     if host == "codex":
         lines.append("Then name the task `ox_<first 12 of run_id>_<label>` (task_name_marker in the prepare output); "
@@ -832,7 +852,7 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
     if problem_line:
         lines.append(problem_line)
     lines.append(escape)
-    return "\n".join(lines + _other_ledgers(on) + [off])
+    return _finish(host, lines + _other_ledgers(on) + [off])
 
 
 def _followup_reason(root, session, here, host, holder, mine, hit, windows=None):

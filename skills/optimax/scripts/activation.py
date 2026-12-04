@@ -889,15 +889,14 @@ def _shell_path(value, placeholder):
 
 
 def _hook_project(data, env, home):
-    """The project the SessionStart hook describes: CLAUDE_PROJECT_DIR first, then the payload cwd, deduplicated.
+    """The project the SessionStart hook describes: the candidates of _hook_bases, deduplicated.
 
     The first candidate whose project has a standing default (on or off) or a model-perf ledger wins, the same order
     the dispatch guard uses. When none has one, the first candidate stands, so the notices (suggest, stale preference)
     still come from the primary project. Returns (root, state, ledger), or None without a usable directory.
     """
     roots = []
-    for value in (env.get("CLAUDE_PROJECT_DIR"), data.get("cwd")):
-        base = _usable_dir(value)
+    for base in _hook_bases(data, env):
         if base is None:
             continue
         root = primary_root(base)
@@ -943,6 +942,34 @@ def _activation_flow(source):
             "same command with `status` replaced by `on --source {0} --platform <claude|codex>` (your actual host). "
             "Optional flags: --complexity (optional: low|medium|high|super_high); --instruction-context (optional, a "
             "JSON object of host facts, normally omitted). ").format(source)
+
+
+_HOST_DIRS = {".claude": "claude", ".codex": "codex"}
+
+
+def _hook_host(data):
+    """The host named by the payload's transcript_path, which lives under ~/.claude or ~/.codex; else None.
+
+    The payload is the only per-session signal: CLAUDE_PROJECT_DIR can be inherited from another host's terminal.
+    """
+    path = data.get("transcript_path")
+    if not isinstance(path, str) or not os.path.isabs(path) or "\x00" in path:
+        return None
+    hosts = {_HOST_DIRS[part.lower()] for part in Path(path).parts if part.lower() in _HOST_DIRS}
+    return hosts.pop() if len(hosts) == 1 else None
+
+
+def _hook_bases(data, env):
+    """Candidate project directories for this hook run, in order.
+
+    Codex: only the payload cwd, because a Codex started from a Claude terminal inherits CLAUDE_PROJECT_DIR for
+    another project. Claude, or a host that cannot be told from the payload: CLAUDE_PROJECT_DIR first, then the
+    payload cwd (the dispatch guard looks in the same order), and _hook_project picks the first that has a standing
+    default or a ledger.
+    """
+    if _hook_host(data) == "codex":
+        return [_usable_dir(data.get("cwd"))]
+    return [_usable_dir(env.get("CLAUDE_PROJECT_DIR")), _usable_dir(data.get("cwd"))]
 
 
 def _hook_text(data, env, home):

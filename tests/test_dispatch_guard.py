@@ -24,6 +24,7 @@ MODELS = {"haiku": "haiku-test", "sonnet": "sonnet-test", "opus": "opus-test", "
 STEPS = list(range(8))
 SESSION = "sess-main"
 SPAWN_TOOLS = ("Agent", "Task", "spawn_agent", "collaborationspawn_agent")
+CLAUDE_TOOLS = ("Agent", "Task")
 CATEGORIES = ("review", "research", "native", "controller-error")
 CODEX_MODELS = {"terra": "terra-test", "sol": "sol-test"}
 CODEX_TOOL = "collaborationspawn_agent"
@@ -391,10 +392,12 @@ class MarkerAllowTests(GuardCase):
         self.engine_ = self.enable()
 
     def test_valid_marker_claude_and_codex_shapes(self):
-        for tool in SPAWN_TOOLS:
+        # A brief marker is read for Claude tools in either payload shape; Codex tools never read it (see
+        # CodexAllowDenyTests.test_brief_markers_are_ignored_on_codex).
+        for tool in CLAUDE_TOOLS:
             for shape in ("claude", "codex"):
                 with self.subTest(tool=tool, shape=shape):
-                    run = self.prepare_codex(self.engine_) if tool.endswith("spawn_agent") else self.prepare(self.engine_)
+                    run = self.prepare(self.engine_)
                     brief = "Role: executor\n%s\nScope: x" % run.get("brief_marker", "optimax-run: " + run["run_id"])
                     self.assertAllowed(self.payload(tool=tool, shape=shape, brief=brief))
 
@@ -775,28 +778,42 @@ class CodexAllowDenyTests(GuardCase):
 
     # ------------------------------------------------------------ escape
     def test_unscored_task_names_allowed(self):
-        for name in ("ox_unscored_review", "ox_unscored_research", "ox_unscored_controller_error",
-                     "/root/ox_unscored_review_pass2"):
+        for name in ("ox_unscored_review", "ox_unscored_research", "ox_unscored_review_2", "ox_unscored_research_10",
+                     "ox_unscored_review_x", "ox_unscored_review_2_extra", "/root/ox_unscored_review_pass2"):
             with self.subTest(name=name):
                 self.assertAllowed(self.codex_payload(task_name=name))
 
     def test_unscored_native_and_bare_denied(self):
-        for name in ("ox_unscored_native", "ox_unscored", "ox_unscored_misc", "unscored_review"):
+        # controller_error has no Codex escape: `off` is the way out of a broken controller (0.7.6 decision)
+        for name in ("ox_unscored_native", "ox_unscored", "ox_unscored_misc", "unscored_review",
+                     "ox_unscored_controller_error", "ox_unscored_controller_error_2"):
             with self.subTest(name=name):
                 self.denial(self.codex_payload(task_name=name))
 
-    def test_readable_brief_marker_still_wins_on_codex(self):
+    def test_brief_markers_are_ignored_on_codex(self):
         run = self.prepare_codex(self.engine_)
-        self.assertAllowed(self.codex_payload(message="intro\noptimax-run: %s\n" % run["run_id"]))
+        for marker in ("optimax-run: %s" % run["run_id"], "optimax-run: unscored (review)",
+                       "optimax-run: unscored (research)", "optimax-run: unscored (native)",
+                       "optimax-run: unscored (controller-error)"):
+            with self.subTest(marker=marker):
+                self.denial(self.codex_payload(message="intro\n%s\n" % marker))
+                self.denial(self.codex_payload(message="intro\n%s\n" % marker, model=run["model_id"],
+                                               effort=run["effort"]))
 
     def test_valid_task_name_wins_over_a_bad_readable_marker(self):
         run = self.prepare_codex(self.engine_)
         self.assertAllowed(self.codex_payload(task_name=self.name_for(run), message="optimax-run: " + "0" * 32))
         self.assertAllowed(self.codex_payload(task_name="ox_unscored_review", message="optimax-run: unscored"))
 
-    def test_bad_readable_marker_denied_without_fallback_run(self):
+    def test_bad_readable_marker_is_not_reported_on_codex(self):
         reason = self.denial(self.codex_payload(message="optimax-run: " + "0" * 32))
-        self.assertIn("unknown", reason)
+        self.assertNotIn("optimax-run", reason)
+        self.assertNotIn("unknown", reason)
+
+    def test_non_dict_tool_input_fails_open_on_codex(self):
+        data = self.codex_payload()
+        data["tool_input"] = "spawn"
+        self.assertAllowed(data)
 
     # ------------------------------------------------------------ Rule 2 is gone (0.7.6)
     def test_model_and_effort_match_no_longer_allows(self):
@@ -876,17 +893,18 @@ class CodexAllowDenyTests(GuardCase):
         self.assertEqual(lines[4], "Then name the task `ox_<first 12 of run_id>_<label>` (task_name_marker in the prepare "
                                    "output); Codex hides the brief from hooks.")
         self.assertEqual(lines[5], 'For an advisor run use "role":"advisor" and omit "tier".')
-        self.assertEqual(lines[6], "Only for a non-implementation helper: name it `ox_unscored_review`, "
-                                   "`ox_unscored_research` or `ox_unscored_controller_error`.")
+        self.assertEqual(lines[6], "Read-only review and research helpers are documented in the optimax skill")
         self.assertTrue(lines[7].startswith("Stop the guard for this session: "), lines[7])
         self.assertNotIn("optimax-run:", reason)
+        self.assertNotIn("unscored", reason)  # no escape name is handed out on Codex: the type cannot be checked
+        self.assertNotIn("controller", reason)
 
     def test_codex_deny_with_pending_runs_names_the_task_to_use(self):
         run = self.prepare_codex(self.engine_)
         lines = self.denial(self.codex_payload(task_name="goodbye")).splitlines()
         self.assertEqual(lines[1], "Name this task ox_%s_<label> (pending: executor low, terra-test low); Codex hides the "
                                    "brief from hooks, so the task name is the marker." % run["run_id"][:12])
-        self.assertTrue(lines[2].startswith("Only for a non-implementation helper: name it `ox_unscored_review`"), lines[2])
+        self.assertEqual(lines[2], "Read-only review and research helpers are documented in the optimax skill")
         self.assertEqual(lines[3], "For another run, prepare it first (the request JSON goes on stdin):")
         self.assertTrue(lines[4].startswith("python3 -I -B ") and lines[4].endswith(STDIN_PREPARE), lines[4])
         self.assertEqual(json.loads(lines[5])["platform"], "codex")
@@ -952,12 +970,14 @@ class CodexEscapeTests(GuardCase):
                 self.denial(self.codex_payload(task_name=name))
 
     def test_unscored_escape_is_a_full_match(self):
-        for name in ("ox_unscored_review", "ox_unscored_research", "ox_unscored_controller_error",
+        for name in ("ox_unscored_review", "ox_unscored_research", "ox_unscored_review_2", "ox_unscored_review_x",
                      "ox_unscored_review_pass2", "/root/ox_unscored_review_pass2", "ox_unscored_review_fix_bug",
-                     "ox_unscored_research_" + "a" * 48):
+                     "ox_unscored_review_2_extra", "ox_unscored_research_" + "a" * 48):
             with self.subTest(name=name):
                 self.assertAllowed(self.codex_payload(task_name=name))
         for name in ("ox_unscored_researcher", "my_ox_unscored_review_fix_bug", "ox_unscored_controller_errorXYZ",
+                     "ox_unscored_controller_error", "ox_unscored_controller_error_2", "xox_unscored_review",
+                     "ox_unscored_reviewer", "worker-ox_unscored_review", "ox_unscored_review\nx",
                      "refactor_everything_ox_unscored_research_edit_all_files", "ox_unscored_review_Fix",
                      "ox_unscored_review_" + "a" * 49, "ox_unscored_native", "ox_unscored", "ox_unscored_",
                      "ox_unscored_review-x", "ox_unscored_review/x", "OX_UNSCORED_REVIEW", "ox_unscored_misc"):
@@ -972,9 +992,7 @@ class CodexEscapeTests(GuardCase):
         for agent_type in (None, "default", "explorer", ""):
             with self.subTest(agent_type=agent_type):
                 self.assertAllowed(self.worker_payload("ox_unscored_research", agent_type))
-        for name in ("ox_unscored_review", "ox_unscored_controller_error"):
-            with self.subTest(name=name):
-                self.assertAllowed(self.worker_payload(name, "worker"))
+        self.assertAllowed(self.worker_payload("ox_unscored_review", "worker"))
 
     def worker_payload(self, task_name, agent_type):
         data = self.codex_payload(task_name=task_name)
@@ -1028,9 +1046,10 @@ class PlatformAndSelfTestTests(GuardCase):
         self.assertIn("Marker run %s was prepared for claude, not codex" % prefix, reason)
         self.assertAllowed(self.codex_payload(task_name="ox_%s_x" % self.codex_run["run_id"][:12]))
 
-    def test_codex_readable_marker_naming_a_claude_run_is_denied(self):
+    def test_codex_readable_marker_naming_a_claude_run_is_ignored_and_denied(self):
         reason = self.denial(self.codex_payload(message="optimax-run: " + self.claude_run["run_id"]))
-        self.assertIn("was prepared for claude, not codex", reason)
+        self.assertNotIn("optimax-run", reason)
+        self.assertNotIn(self.claude_run["run_id"], reason)
 
     def test_codex_deny_lists_only_codex_runs(self):
         reason = self.denial(self.codex_payload(task_name="worker"))
@@ -1470,14 +1489,14 @@ class ToolNameTests(GuardCase):
         super().setUp()
         self.engine_ = self.enable_codex()
 
-    def test_mcp_spawn_agent_uses_claude_rules(self):
-        codex_run = self.prepare_codex(self.engine_)
-        claude_run = self.prepare(self.engine_)
-        name = "mcp__srv__spawn_agent"
-        reason = self.denial(self.codex_payload(task_name="ox_%s_x" % codex_run["run_id"][:12], tool=name))
-        self.assertIn("optimax-run: <run_id>", reason)  # the Claude text: a task name is no marker here
-        self.assertNotIn("Then name the task", reason)
-        self.assertAllowed(self.payload(tool=name, shape="claude", brief="optimax-run: " + claude_run["run_id"]))
+    def test_mcp_spawn_agent_is_not_a_dispatch(self):
+        # 0.7.6: only the host's own spawn tools are dispatches (exact names); an MCP namesake is somebody else's tool.
+        self.prepare_codex(self.engine_)
+        for name in ("mcp__srv__spawn_agent", "mcp__foo__spawn_agent", "mcp__codex__spawn_agent", "my_spawn_agent",
+                     "xspawn_agent", "respawn_agent"):
+            with self.subTest(tool=name):
+                self.assertAllowed(self.codex_payload(tool=name))
+                self.assertAllowed(self.payload(tool=name, shape="claude"))
 
     def test_real_codex_names_use_codex_rules(self):
         run = self.prepare_codex(self.engine_)
@@ -2025,6 +2044,306 @@ class StandingDefaultTests(GuardCase):
         self.assertAllowed(stop)  # activated, nothing pending
         engine.set_enabled(SESSION, False)
         self.assertAllowed(stop)  # explicitly off
+
+
+
+class CloudBranchGuardTests(GuardCase):
+    """Tests merged from the cloud branch (PR #44), each kept verbatim or adapted where the merge picked the
+    other side's behaviour on purpose (the adaptation is named in the test)."""
+
+    def setUp(self):
+        super().setUp()
+        self.engine_ = self.enable()
+
+    def name_for(self, run, label="tests"):
+        return "/root/ox_%s_%s" % (run["run_id"][:12], label)
+
+    def anonymous(self, model=None, effort=None, **extra):
+        """A Codex spawn whose payload has no task_name key at all (the only shape the old fallback served)."""
+        return self.codex_payload(task_name=None, model=model, effort=effort, **extra)
+
+    def set_launch_effort(self, run, effort):
+        with self.ledger().open(newline="", encoding="utf-8") as stream:
+            rows = list(csv.reader(stream))
+        for row in rows:
+            if row[3] == "launch" and row[8] == run["run_id"]:
+                row[-1] = json.dumps(dict(json.loads(row[-1]), effort=effort), sort_keys=True)
+        with self.ledger().open("w", newline="", encoding="utf-8") as stream:
+            csv.writer(stream).writerows(rows)
+
+    # ------------------------------------------------------------ tool names (verbatim)
+    def test_mcp_tool_ending_in_spawn_agent_is_not_codex(self):
+        self.enable_codex()
+        self.prepare_codex()
+        for tool in ("mcp__foo__spawn_agent", "mcp__codex__spawn_agent", "my_spawn_agent", "xspawn_agent"):
+            with self.subTest(tool=tool):
+                self.assertAllowed(self.codex_payload(tool=tool))
+                self.assertAllowed(self.payload(tool=tool, shape="claude"))
+
+    # ------------------------------------------------------------ base directory
+    def test_claude_prefers_claude_project_dir_over_payload_cwd(self):
+        # Adapted: the cloud branch allowed when CLAUDE_PROJECT_DIR held no ledger; the merge keeps the stronger rule
+        # (B7): the first root whose ledger says the session is on decides, so a ledger-less env dir falls to cwd.
+        empty = self.root.parent / "empty-project"
+        empty.mkdir()
+        self.denial(self.payload(), env=dict(self.env, CLAUDE_PROJECT_DIR=str(empty)))
+        self.denial(self.payload(), env=dict(self.env, CLAUDE_PROJECT_DIR=str(self.root)))
+        # With both roots holding the session, the env root is looked at first: its own prepared run is valid.
+        other = self.root.parent / "other"
+        other.mkdir()
+        (other / ".git").mkdir()
+        (self.root / ".git").mkdir()
+        other_engine = Engine(other, "alice")
+        other_engine.set_enabled(SESSION, True, platform="claude")
+        run = self.prepare(other_engine)
+        self.assertAllowed(self.payload(brief="optimax-run: " + run["run_id"]), env=dict(self.env, CLAUDE_PROJECT_DIR=str(other)))
+        self.denial(self.payload(brief="optimax-run: " + run["run_id"]))  # the cwd project does not know that run
+
+    def test_codex_prefers_payload_cwd_over_inherited_claude_project_dir(self):
+        self.enable_codex()
+        elsewhere = self.root.parent / "elsewhere"
+        elsewhere.mkdir()
+        self.denial(self.codex_payload(), env=dict(self.env, CLAUDE_PROJECT_DIR=str(elsewhere)))
+
+    def test_codex_cwd_comes_before_the_inherited_project_dir(self):
+        # Both roots hold the session: on Codex the cwd project's run counts, the env project's does not.
+        self.enable_codex()
+        other = self.root.parent / "other"
+        other.mkdir()
+        (other / ".git").mkdir()
+        (self.root / ".git").mkdir()
+        other_engine = Engine(other, "alice")
+        other_engine.set_enabled(SESSION, True, platform="codex")
+        env_run = self.prepare_codex(other_engine)
+        env = dict(self.env, CLAUDE_PROJECT_DIR=str(other))
+        reason = self.denial(self.codex_payload(task_name="ox_%s_x" % env_run["run_id"][:12]), env=env)
+        self.assertIn(shlex.quote(str(self.root)), reason)  # the command names the cwd project
+        cwd_run = self.prepare_codex(Engine(self.root, "alice"))
+        self.assertAllowed(self.codex_payload(task_name="ox_%s_x" % cwd_run["run_id"][:12]), env=env)
+
+    def test_codex_falls_back_to_claude_project_dir_without_a_usable_cwd(self):
+        self.enable_codex()
+        data = self.codex_payload()
+        data["cwd"] = str(self.root.parent / "missing")
+        self.denial(data, env=dict(self.env, CLAUDE_PROJECT_DIR=str(self.root)))
+
+    # ------------------------------------------------------------ stdin (verbatim)
+    def test_partial_stdin_after_an_idle_gap_is_not_parsed_early(self):
+        raw = json.dumps(self.payload())
+        cut = len(raw) // 2
+        child = subprocess.Popen([sys.executable, "-I", "-B", str(GUARD)], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env, text=True)
+        child.stdin.write(raw[:cut])
+        child.stdin.flush()
+        time.sleep(1.6)  # longer than the old 1 s idle cutoff
+        out, err = child.communicate(input=raw[cut:], timeout=30)  # (Python 3.9 cannot communicate() after close())
+        self.assertEqual((child.returncode, err), (0, ""))
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_incomplete_json_that_never_completes_allows(self):
+        raw = json.dumps(self.payload())
+        child = subprocess.Popen([sys.executable, "-I", "-B", str(GUARD)], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env, text=True)
+        out, err = child.communicate(input=raw[:len(raw) // 2], timeout=30)
+        self.assertEqual((child.returncode, out, err), (0, "", ""))
+
+    # ------------------------------------------------------------ Claude marker lines
+    def test_command_quotes_user_session_and_root(self):
+        # Adapted: the command takes the request on stdin (`prepare - <<'EOF'`), so the line is not `... <request.json>`.
+        odd = self.root.parent / "my proj's $dir"
+        odd.mkdir()
+        engine = Engine(odd, "alice")
+        engine.set_enabled(SESSION, True, platform="claude")
+        data = self.payload()
+        data["cwd"] = str(odd)
+        reason = self.denial(data)
+        self.assertIn("--root %s" % shlex.quote(str(odd)), reason)
+        self.assertIn("--user alice --session %s prepare" % SESSION, reason)
+        line = next(line for line in reason.splitlines() if line.endswith(STDIN_PREPARE))
+        self.assertEqual(shlex.split(line)[4:8], ["--root", str(odd), "--user", "alice"])
+
+    def test_marker_inside_list_item_or_quote_does_not_count(self):
+        run = self.prepare(self.engine_)
+        for prefix in ("- ", "* ", "+ ", "> ", ">", "  - ", "1. ", "`", "# "):
+            with self.subTest(prefix=prefix):
+                self.denial(self.payload(brief="intro\n%soptimax-run: %s\n" % (prefix, run["run_id"])))
+        self.denial(self.payload(brief="intro\n- optimax-run: unscored (controller-error)\n"))
+
+    def test_marker_line_tolerates_only_whitespace(self):
+        # Adapted: up to three leading spaces and trailing whitespace pass; a leading tab or four spaces is an indented
+        # code block in Markdown and does not (design item g), where the cloud branch accepted the tab.
+        run = self.prepare(self.engine_)
+        for line in ("optimax-run: %s", "  optimax-run: %s  ", "optimax-run:   %s\t", "optimax-run:%s",
+                     "   optimax-run: %s"):
+            with self.subTest(line=line):
+                self.assertAllowed(self.payload(brief="intro\n" + line % run["run_id"] + "\nmore"))
+        for line in ("\toptimax-run:   %s\t", "    optimax-run: %s"):
+            with self.subTest(line=line):
+                self.denial(self.payload(brief="intro\n" + line % run["run_id"] + "\nmore"))
+
+    def test_second_valid_marker_after_invalid(self):
+        # Adapted: the cloud branch let a valid marker after a bad one win; the merge keeps the stronger rule, more
+        # than one distinct marker line denies (design item g), so a stray first line cannot hide a second one.
+        run = self.prepare(self.engine_)
+        reason = self.denial(self.payload(brief="optimax-run: unscored\noptimax-run: " + run["run_id"]))
+        self.assertIn("keep exactly one optimax-run line", reason)
+        self.assertAllowed(self.payload(brief="optimax-run: %s\noptimax-run: %s" % (run["run_id"], run["run_id"])))
+
+    def test_codex_reservation_does_not_satisfy_a_claude_dispatch(self):
+        self.engine_.set_enabled(SESSION, False)
+        self.engine_.set_enabled(SESSION, True, platform="codex")
+        run = self.prepare_codex(self.engine_)
+        reason = self.denial(self.payload(brief="optimax-run: " + run["run_id"]))
+        self.assertIn("was prepared for codex, not claude", reason)  # adapted: the ours-side wording of the same state
+
+    def test_review_research_and_native_agent_types(self):
+        # Merged from the cloud branch's "review, research and native need a read-only type": research and native do;
+        # review does not, on purpose (a reviewer must run tests and is a model-pinned custom agent type).
+        for category in ("research", "native"):
+            for subagent_type in ("general-purpose", "Bash", "", "worker", None):
+                with self.subTest(category=category, subagent_type=subagent_type):
+                    reason = self.denial(self.claude_payload("x\noptimax-run: unscored (%s)" % category, subagent_type))
+                    self.assertIn("This agent type can edit files: prepare it, or use a read-only agent type", reason)
+        for category in ("review", "research", "native"):
+            for subagent_type in READ_ONLY_TYPES + ("explore", "PLAN", "Web-Fetch"):
+                with self.subTest(category=category, subagent_type=subagent_type):
+                    self.assertAllowed(self.claude_payload("x\noptimax-run: unscored (%s)" % category, subagent_type))
+        for subagent_type in ("general-purpose", None, "Explore", "worker", "opus55-high"):
+            with self.subTest(review=subagent_type):
+                self.assertAllowed(self.claude_payload("x\noptimax-run: unscored (review)", subagent_type))
+                self.assertAllowed(self.claude_payload("x\noptimax-run: unscored (controller-error)", subagent_type))
+
+    def test_bare_or_invalid_unscored_names_the_categories(self):
+        # Adapted: the Claude deny text lists review|research|controller-error (native is accepted but not advertised).
+        for text in ("optimax-run: unscored", "optimax-run: unscored ()", "optimax-run: unscored (misc)",
+                     "optimax-run: unscored review", "optimax-run:", "optimax-run: unscored (review) extra"):
+            with self.subTest(text=text):
+                reason = self.denial(self.payload(brief="brief\n" + text))
+                self.assertIn("unscored (review|research|controller-error)", reason)
+
+    def test_first_dispatch_example_is_concrete_about_role_and_honest_about_models(self):
+        # Adapted: the cloud branch printed hard-coded model ids and all ladder steps for a first dispatch. Those go
+        # stale and can name rungs the host does not have, so the merge keeps placeholders for models and steps and
+        # a concrete role; the on/status output carries the verified prepare_template.
+        for tool_data, platform in ((self.claude_payload(), "claude"), (None, "codex")):
+            if tool_data is None:
+                self.enable_codex()
+                tool_data = self.codex_payload()
+            example = json.loads(next(line for line in self.denial(tool_data).splitlines() if line.startswith("{")))
+            self.assertEqual((example["platform"], example["role"]), (platform, "executor"))
+            self.assertEqual(example["models"], {"<family>": "<model id>"})
+            self.assertEqual(example["available_steps"], "<ladder step indices available>")
+
+    # ------------------------------------------------------------ Codex task names
+    def test_non_string_task_name_present_is_denied_even_with_matching_model(self):
+        self.enable_codex()
+        run = self.prepare_codex()
+        for value in (["ox_x"], 5, "", None):
+            with self.subTest(value=value):
+                data = self.codex_payload(model=run["model_id"], effort=run["effort"])
+                data["tool_input"]["task_name"] = value
+                self.denial(data)
+
+    def test_token_of_a_claude_reservation_is_denied_on_codex(self):
+        self.engine_.set_enabled(SESSION, True, platform="claude")
+        run = self.prepare(self.engine_)
+        reason = self.denial(self.codex_payload(task_name=self.name_for(run), model=run["model_id"], effort=run["effort"]))
+        self.assertIn("was prepared for claude, not codex", reason)
+
+    def test_unscored_lookalikes_denied(self):
+        # Adapted: the cloud branch allowed only `_<digits>` after the escape; the merge allows a lowercase label
+        # (`_[a-z0-9_]{1,48}`) so parallel reviewers can be told apart, and anchors on the last `/`-segment, which is
+        # how Codex reports a child path. Everything that is not the escape plus a label stays denied.
+        self.enable_codex()
+        for name in ("ox_unscored_native", "ox_unscored", "ox_unscored_misc", "unscored_review",
+                     "ox_unscored_researcher", "ox_unscored_controller_error", "xox_unscored_review",
+                     "ox_unscored_review_", "ox_unscored_reviewer", "worker-ox_unscored_review",
+                     "ox_unscored_review\nx", "OX_UNSCORED_REVIEW"):
+            with self.subTest(name=name):
+                self.denial(self.codex_payload(task_name=name))
+        for name in ("ox_unscored_review_x", "ox_unscored_review_2_extra", "/root/ox_unscored_review"):
+            with self.subTest(allowed=name):
+                self.assertAllowed(self.codex_payload(task_name=name))
+
+    def test_model_and_effort_never_stand_in_for_a_task_name(self):
+        # Adapted from the cloud branch's narrow fallback (spawns with no task_name key): every live Codex payload
+        # (110+ captured under live-test-076) carries task_name, so the fallback is dead weight that can only allow
+        # more. A spawn with no usable name is denied whatever its model and effort spelling.
+        self.enable_codex()
+        run = self.prepare_codex()
+        self.set_launch_effort(run, "xhigh")
+        for spelling in ("x-high", "xhigh", "Extra High", "XHigh", "extra_high", "X High", "EXTRA-HIGH", "high", "max"):
+            with self.subTest(spelling=spelling):
+                self.denial(self.anonymous(model=run["model_id"], effort=spelling))
+        self.denial(self.anonymous(model="  " + run["model_id"].upper() + " ", effort="xhigh"))
+        for model, effort in ((None, None), (run["model_id"], None), (None, "xhigh"), (5, "low"), ("x", ["low"]),
+                              ("", "xhigh"), ("  ", "  ")):
+            with self.subTest(model=model, effort=effort):
+                self.denial(self.anonymous(model=model, effort=effort))
+
+    def test_med_means_medium_but_still_needs_a_task_name(self):
+        self.enable_codex()
+        run = self.prepare_codex(tier="medium")
+        self.assertEqual(run["effort"], "medium")
+        for spelling in ("med", "Medium", "MED"):
+            with self.subTest(spelling=spelling):
+                self.denial(self.anonymous(model=run["model_id"], effort=spelling))
+        self.assertAllowed(self.codex_payload(task_name=self.name_for(run), model=run["model_id"], effort="med"))
+
+    def test_task_name_key_present_never_uses_the_model_effort_fallback(self):
+        self.enable_codex()
+        run = self.prepare_codex()
+        for name in ("worker", "", "ox_short", "label"):
+            with self.subTest(name=name):
+                self.denial(self.codex_payload(task_name=name, model=run["model_id"], effort=run["effort"]))
+
+    def test_pending_among_assessed_is_named_in_the_deny(self):
+        # Adapted from the fallback test: the pending run is offered by name, not matched by model and effort.
+        self.enable_codex()
+        first = self.prepare_codex()
+        second = self.prepare_codex()
+        self.assess(first, self.engine_, "exec-a")
+        reason = self.denial(self.anonymous(model=second["model_id"], effort=second["effort"]))
+        self.assertIn("ox_%s_<label>" % second["run_id"][:12], reason)
+        self.assertNotIn("ox_%s_<label>" % first["run_id"][:12], reason)
+        self.assertAllowed(self.codex_payload(task_name=self.name_for(second)))
+
+    def test_claude_reservation_never_satisfies_codex_spawn(self):
+        self.engine_.set_enabled(SESSION, True, platform="claude")
+        run = self.prepare(self.engine_)
+        self.denial(self.anonymous())
+        self.denial(self.anonymous(model=run["model_id"], effort=run["effort"]))
+        self.denial(self.anonymous(model="haiku-test", effort="xhigh"))
+        self.denial(self.codex_payload(task_name="worker", model="haiku-test", effort="xhigh"))
+
+    def test_codex_deny_text_never_ends_with_a_period(self):
+        self.enable_codex()
+        run = self.prepare_codex()
+        self.assess(run, self.engine_)
+        cases = [self.codex_payload(), self.codex_payload(task_name=self.name_for(run)),
+                 self.codex_payload(task_name="ox_0123456789ab_x"), self.anonymous(),
+                 self.anonymous(model="sol-test", effort="max"), self.codex_payload(task_name="ox_unscored_researcher")]
+        for data in cases:
+            with self.subTest(task_name=data["tool_input"].get("task_name")):
+                self.assertFalse(self.denial(data).endswith("."))
+        nested = self.codex_payload()
+        nested["agent_id"] = "helper-1"
+        self.assertFalse(self.denial(nested).endswith("."))
+
+    def test_codex_command_quotes_root(self):
+        odd = self.root.parent / "it's here"
+        odd.mkdir()
+        Engine(odd, "alice").set_enabled(SESSION, True, platform="codex")
+        data = self.codex_payload()
+        data["cwd"] = str(odd)
+        self.assertIn("--root %s" % shlex.quote(str(odd)), self.denial(data))
+
+    def test_first_codex_deny_hands_out_no_escape_name(self):
+        self.enable_codex()
+        for data in (self.codex_payload(), self.anonymous()):
+            reason = self.denial(data)
+            for word in ("unscored", "controller", "ox_unscored"):
+                self.assertNotIn(word, reason)
 
 
 if __name__ == "__main__":

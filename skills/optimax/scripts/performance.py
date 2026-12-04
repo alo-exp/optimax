@@ -403,6 +403,8 @@ SYNC_FLAG_RETIRED = (
     ".optimax/team.json with \"sync\": \"on\" (for example {\"schema\":1,\"sync\":\"on\"}); "
     "OPTIMAX_SYNC=0 opts you out")
 SYNC_COMMIT_MESSAGE = "optimax: update model-perf ledger"
+ROOT_NOT_PRIMARY = ("sync and reconcile act on one git checkout, and the --root given is a subdirectory, not a "
+                    "checkout; run them with --root set to %s")
 SYNC_PROTECTED = ("main", "master", "trunk", "release/*")
 PUBLICATION_NOTICE = (
     "Optimax sync commits this model-perf ledger to git. Its user id, session ids, run ids, model ids, "
@@ -866,14 +868,11 @@ class Engine:
                 try:
                     header, rows = _read_ledger_csv(stream)
                 except UnicodeDecodeError as error:
-                    # Keep the exception type; only the message gains the file and the doctor command.
-                    error.reason += " (ledger %s). Diagnose it, read-only: %s" % (
-                        self._relative_ledger(), self.doctor_command())
-                    raise
+                    # Keep the exception type; the message gains the file, the line and the remedy.
+                    raise self._undecodable(descriptor, error) from None
                 except ValueError as error:
                     # Plain ValueError: an unparseable CSV is diagnosed by doctor, never repaired in place.
-                    raise ValueError("%s (ledger %s). Diagnose it, read-only: %s"
-                                     % (error, self._relative_ledger(), self.doctor_command())) from None
+                    raise ValueError("%s (ledger %s). %s" % (error, self.path, self._remedy())) from None
         rows.origin = "working"
         rows, bound = self._validate_rows(header, rows)
         if bound != (str(self.root) if expected_root is None else expected_root):
@@ -974,15 +973,37 @@ class Engine:
         (sequence and the CSV reader's line) and the reason, and ends with the read-only doctor command."""
         if getattr(rows, "origin", None) != "working":
             return error
-        place = ["ledger " + self._relative_ledger()]
+        place = ["ledger " + str(self.path)]
         lines = getattr(rows, "lines", None)
         if error.sequence is not None:
             place.append("sequence %d" % error.sequence)
             if lines and 0 < error.sequence <= len(lines):
                 place.append("line %d" % lines[error.sequence - 1])
-        return LedgerError("%s (%s). Diagnose it, read-only: %s" % (error.reason, ", ".join(place),
-                                                                   self.doctor_command()),
+        return LedgerError("%s (%s). %s" % (error.reason, ", ".join(place), self._remedy()),
                            error.sequence, error.reason)
+
+    def _remedy(self):
+        """What to do about a damaged ledger; it ends with the read-only doctor command."""
+        return ("Restore the file from git history or a backup, or diagnose it, read-only: %s"
+                % self.doctor_command())
+
+    def _undecodable(self, descriptor, error):
+        """UnicodeDecodeError for a ledger that is not UTF-8: same type, now naming the file, line and remedy.
+
+        The line of the first bad byte comes from re-reading the already opened descriptor (never the path).
+        """
+        line = None
+        try:
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            payload = os.read(descriptor, _DAMAGED_LEDGER_LIMIT)
+            payload.decode("utf-8")
+        except UnicodeDecodeError as found:
+            line = payload.count(b"\n", 0, found.start) + 1
+        except OSError:
+            pass
+        place = "ledger %s" % self.path + ("" if line is None else ", line %d" % line)
+        return UnicodeDecodeError(error.encoding, error.object, error.start, error.end,
+                                  "%s (%s). %s" % (error.reason, place, self._remedy()))
 
     def _relative_ledger(self):
         return "model-perf/" + self.path.name
@@ -1136,7 +1157,7 @@ class Engine:
         position = None
         state = dict(sessions={}, tracks={}, runs={}, assessments={}, executions=set(),
                      imports=set(), policy_version=active, windows={}, lineage_totals={}, epochs={},
-                     session_generations={}, retired={})
+                     session_generations={}, retired={}, launched={})
         try:
             for index, row in enumerate(rows[1:], 1):
                 position = index + 1
@@ -1223,6 +1244,7 @@ class Engine:
                             raise ValueError("launch Advisor context differs from prepared context")
                     self._validate_launch(data, state, run_policy)
                     state["runs"][run_id] = dict(data, policy_version=run_policy)
+                    state["launched"][run_id] = row["timestamp"]
                     track.update(models=data["models"], available_steps=data["available_steps"])
                 elif event == "assessment":
                     request = data["request"]
@@ -1430,16 +1452,23 @@ class Engine:
 
     @staticmethod
     def _pending_runs(session, state, latest):
-        """This session's runs of the current generation that no assessment covers yet (output only)."""
+        """This session's runs of the current generation that no assessment covers yet (output only).
+
+        Derived from launch and assessment rows only, so no event type or key is added. `age_seconds` is the time since
+        the launch row's timestamp.
+        """
         if latest is None or not latest["enabled"]:
             return []
+        now = datetime.fromisoformat(_now())
         pending = []
         for run_id, run in state["runs"].items():
             if (run["session"] != session or run_id in state["assessments"]
                     or run["session_generation"] != latest["generation"]):
                 continue
-            item = dict(run_id=run_id, role=run["role"], tier=run["tier"], model_id=run["model_id"],
-                        effort=run["effort"])
+            launched = datetime.fromisoformat(state["launched"][run_id])
+            item = dict(run_id=run_id, role=run["role"], tier=run["tier"], family=run["family"],
+                        model_id=run["model_id"], effort=run["effort"],
+                        age_seconds=max(0, int((now - launched).total_seconds())))
             if run["platform"] == "codex":
                 item["task_name_marker"] = "ox_" + run_id[:12]
             pending.append(item)
@@ -1901,13 +1930,18 @@ class Engine:
                                          "(or --allow-second-user)"
                                          % (session, "user" if len(holders) == 1 else "users",
                                             ", ".join(holders), holders[0]))
+                ending = []
                 if state["sessions"].get(session, {}).get("enabled") != enabled:
+                    # Off ends the generation, so its unassessed reservations become ineligible (output only).
+                    ending = [] if enabled else self._pending_runs(session, state, state["sessions"].get(session))
                     self._initialize(rows)
                     self._append(rows, "session", dict(session=session, enabled=enabled,
                                                        generation=uuid.uuid4().hex, source=source))
                     self._commit(rows, root_fd)
                     state = self._state(rows)
                 result = self._status(session, state, platform)
+                if not enabled:
+                    result["pending_runs_excluded_by_off"] = ending
                 if suggestions is not None:
                     result["orchestrator_suggestion"] = suggestions
                     result["instruction_audit"] = instruction_audit
@@ -2098,7 +2132,8 @@ class Engine:
             extra = {"task_name_marker": "ox_" + run["run_id"][:12]} if platform == "codex" else {}
             if reported:
                 extra["reported_model_ids"] = reported  # output only: what the host said, not what is stored
-            return dict(run, brief_marker="optimax-run: " + run["run_id"], **extra)
+            pending = self._pending_runs(session, self._state(rows), session_state)
+            return dict(run, brief_marker="optimax-run: " + run["run_id"], pending_runs=pending, **extra)
 
     @staticmethod
     def _known_model_ids(models, track):
@@ -2160,7 +2195,8 @@ class Engine:
         The receipt's model id and effort are matched to the run's stored spelling (case, vendor
         prefix, snapshot date, effort wording) before anything is stored; the host's own wording is
         echoed in the output only (`reported_model_id`, `reported_effort`). `session` is optional and
-        only labels the output (`assessed_from_other_session`): a run may be assessed from any session.
+        only labels the output (`run_session`, `cross_session`, and `assessed_from_other_session` when it differs):
+        a run may be assessed from any session, for example after /clear.
         """
         request = dict(run_id=run_id, score=score, effective_model_id=effective_model_id,
                        effective_effort=effective_effort, execution_id=execution_id, verified=verified)
@@ -2172,8 +2208,10 @@ class Engine:
                 raise ValueError("unknown run_id")
             run = state["runs"][run_id]
             request, notes = self._known_receipt(run, request)
-            if session is not None and run["session"] != session:
-                notes["assessed_from_other_session"] = True
+            if session is not None:
+                notes.update(run_session=run["session"], cross_session=run["session"] != session)
+                if run["session"] != session:
+                    notes["assessed_from_other_session"] = True
             previous = state["assessments"].get(run_id)
             if previous:
                 if previous["request"] != request:
@@ -2558,12 +2596,14 @@ class Engine:
         """True when `session`'s latest on/off event in `rows` is on (sync only runs for an on session)."""
         return self._state(rows)["sessions"].get(session, {}).get("enabled") is True
 
-    def reconcile(self, session, env=None):
+    def reconcile(self, session, env=None, requested_root=None):
         """Main wins, replay ours: rebuild the working ledger on the fetched default branch's ledger.
 
         Uses `refs/remotes/origin/<default>` from the local origin/HEAD, as already fetched
         (no network). Only the ledger file changes; git's index and history are untouched.
-        Refused with `session_not_on` unless `session` is on in the ledger.
+        Refused with `session_not_on` unless `session` is on in the ledger. `requested_root` is set when the CLI
+        moved a plain subdirectory to its primary checkout: the subdirectory is then refused
+        (`root_not_primary_checkout`).
         """
         _string(session, "session")
         env = os.environ if env is None else env
@@ -2576,6 +2616,8 @@ class Engine:
         if details:
             result["sync_notes"] = details
         result["status"] = "refused"
+        if requested_root is not None:
+            return dict(result, reasons=["root_not_primary_checkout"], detail=ROOT_NOT_PRIMARY % self.root)
         repo, why, detail = self._repository()
         if repo is None:
             return dict(result, reasons=[why], detail=detail)
@@ -2607,7 +2649,7 @@ class Engine:
         return dict(result, status="reconciled" if report["changed"] else "up_to_date",
                     changed=report["changed"], reconcile=report)
 
-    def sync(self, session, push=False, env=None, sleep=None):
+    def sync(self, session, push=False, env=None, sleep=None, requested_root=None):
         """Commit the exact ledger path to the current branch; with push, reconcile and push it.
 
         Enabled per project by a committed team.json (see `sync_gate`). Never force-pushes, never bypasses hooks, never stages
@@ -2615,7 +2657,9 @@ class Engine:
         origin/HEAD and, with push, the remote's own answer), main, master, trunk,
         release/* and OPTIMAX_SYNC_PROTECTED globs, and with `session_not_on` unless `session`
         is on in the ledger (during a merge, in our side of the conflicted ledger). On any
-        failure after it changed the ledger or its index entry, both are restored.
+        failure after it changed the ledger or its index entry, both are restored. `requested_root` is set when
+        the CLI moved a plain subdirectory to its primary checkout: sync commits the checkout it runs in, so it
+        refuses (`root_not_primary_checkout`) rather than act on the primary's branch.
         """
         _string(session, "session")
         if type(push) is not bool:
@@ -2639,6 +2683,8 @@ class Engine:
                 result["detail"] = _detail(detail)
             return result
 
+        if requested_root is not None:
+            return refuse("root_not_primary_checkout", ROOT_NOT_PRIMARY % self.root)
         repo, why, detail = self._repository(network=push, sleep=sleep)
         if repo is None:
             return refuse(why, detail)
@@ -2841,7 +2887,11 @@ def _command_root(argument, command, exact):
         raise ValueError("root must be an existing project directory")
     primary = activation.primary_root(given)
     if command in ("sync", "reconcile"):
-        return given, given  # sync follows the checkout it is given (see references/calculator.md)
+        # sync follows the checkout it is given (a linked worktree has its own branch and its own copy of the
+        # ledger), but a plain subdirectory is no checkout: it is refused with the primary named.
+        if given != primary and not exact and not (given / ".git").exists():
+            return primary, given
+        return given, given
     if exact:
         if command in ("on", "prepare") and given != primary:
             raise ValueError("--exact-root cannot be used with %s here: the project root is the primary "
@@ -2988,8 +3038,9 @@ def main(argv=None):
         elif command in ("sync", "reconcile"):
             if arguments.request is not None:
                 raise ValueError("this command does not accept a request file")
-            result = (engine.sync(arguments.session, push=arguments.push) if command == "sync"
-                      else engine.reconcile(arguments.session))
+            requested = str(given) if root != given else None
+            result = (engine.sync(arguments.session, push=arguments.push, requested_root=requested)
+                      if command == "sync" else engine.reconcile(arguments.session, requested_root=requested))
             code = 1 if result["status"] in ("refused", "commit_failed", "push_failed") else 0
         elif command in ("status", "on", "off"):
             if arguments.request is not None:

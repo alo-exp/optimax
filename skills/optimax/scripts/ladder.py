@@ -1,7 +1,7 @@
 """Recommend a supported logical model/effort rung without changing files.
 
 API: recommend(request: dict) -> dict. CLI:
-    python3 scripts/ladder.py REQUEST.json
+    python3 -I -B scripts/ladder.py REQUEST.json
 
 Request schema:
     {"track": {"platform": "claude"|"codex", "role": "executor"|"advisor",
@@ -337,11 +337,11 @@ def main(argv=None):
     """Read one JSON request and print one JSON recommendation."""
     arguments = sys.argv[1:] if argv is None else argv
     if "-h" in arguments or "--help" in arguments:
-        print("usage: python3 scripts/ladder.py REQUEST.json")
+        print("usage: python3 -I -B scripts/ladder.py REQUEST.json")
         return 0
     try:
         if len(arguments) != 1:
-            raise ValueError("usage: python3 scripts/ladder.py REQUEST.json")
+            raise ValueError("usage: python3 -I -B scripts/ladder.py REQUEST.json")
         request = json.loads(Path(arguments[0]).read_text(encoding="utf-8"))
         result = recommend(request)
     except (OSError, UnicodeError, ValueError) as error:

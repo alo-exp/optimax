@@ -48,7 +48,7 @@ python3 -I -B /path/to/optimax/scripts/activation.py hook   # reads SessionStart
 What the guard accepts, by host:
 
 - **Claude Code** (`Agent` or `Task`): the brief has a line `optimax-run: <run_id>` naming an unassessed reservation from this session and its current generation. `prepare` returns that line as `brief_marker`. The escape `optimax-run: unscored (review|research|native|controller-error)` is also accepted. `research` and `native` are accepted only for read-only agent types (Explore, Plan, claude-code-guide and web-fetch), so an edit-capable agent type must be prepared.
-- **Codex** (`spawn_agent`): Codex encrypts the helper brief for hooks, so the guard cannot read a marker in it. Name the task with `task_name_marker` from `prepare`, which is `ox_` plus the first 12 hex characters of the run ID, for example `ox_1a2b3c4d5e6f_tests`. As a fallback, the guard allows a spawn whose `model` and `reasoning_effort` match a pending prepared Codex reservation of this session. Any number of spawns can use that fallback, but only one of them can be assessed. The Codex escapes are the task names `ox_unscored_review`, `ox_unscored_research` and `ox_unscored_controller_error`. There is no `native` escape on Codex.
+- **Codex** (`spawn_agent`): Codex encrypts the helper brief for hooks, so the guard cannot read a marker in it. Name the task with `task_name_marker` from `prepare`, which is `ox_` plus the first 12 hex characters of the run ID, for example `ox_1a2b3c4d5e6f_tests`. As a fallback, the guard allows a spawn whose `model` and `reasoning_effort` match a pending prepared Codex reservation of this session. Any number of spawns can use that fallback, but only one of them can be assessed. The Codex escapes are the task names `ox_unscored_review` and `ox_unscored_research`. There is no `native` escape on Codex.
 
 A denial starts with `Optimax dispatch guard: expected policy stop, not a crash.` and names the `prepare` command and a one-line `request.json` example. Claude Code shows the text after its own `PreToolUse:Agent hook error:` prefix. Run `prepare` for the helper, then dispatch it again.
 
@@ -310,5 +310,5 @@ Invalid input produces a compact error on stderr and a nonzero exit. No availabl
 Run the observable-behavior tests with:
 
 ```sh
-python3 -m unittest discover -s tests -v
+python3 -B -m unittest discover -s tests -v
 ```

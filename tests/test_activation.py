@@ -825,12 +825,61 @@ class HookOutputTests(Sandbox):
                 self.assertNotIn("weird", text)
                 self.assertIn("bounded Executors", text)
 
+    def claude_transcript(self):
+        return str(self.home / ".claude" / "projects" / "p" / "sess.jsonl")
+
+    def codex_transcript(self):
+        return str(self.home / ".codex" / "sessions" / "2026" / "12" / "04" / "rollout-1.jsonl")
+
+    def test_codex_hook_uses_payload_cwd_not_inherited_claude_project_dir(self):
+        other = self.base / "other"
+        other.mkdir()
+        activation.write_default(other, "project", "bob", True, env={}, home=self.home, now=NOW)
+        payload = self.payload(cwd=str(other), transcript_path=self.codex_transcript())
+        text = self.context(payload, {"CLAUDE_PROJECT_DIR": str(self.root)})
+        self.assertIn("--root " + shlex.quote(str(other)), text)
+        self.assertNotIn(str(self.root), text)
+        # Codex never falls back to the inherited variable when cwd is unusable.
+        self.assertIsNone(self.hook(self.payload(cwd="relative", transcript_path=self.codex_transcript()),
+                                    {"CLAUDE_PROJECT_DIR": str(self.root)}))
+
+    def test_claude_hook_keeps_claude_project_dir_first(self):
+        other = self.base / "other"
+        other.mkdir()
+        self.put(self.project_file(), record("on", user="alice"))
+        payload = self.payload(cwd=str(other), transcript_path=self.claude_transcript())
+        text = self.context(payload, {"CLAUDE_PROJECT_DIR": str(self.root)})
+        self.assertIn("--root " + shlex.quote(str(self.root)), text)
+
+    def test_unknown_host_keeps_project_dir_first_and_falls_back_to_cwd(self):
+        # Adapted: the cloud branch preferred cwd for an unknown host whenever CLAUDE_PROJECT_DIR was not an ancestor
+        # of it. The merge keeps the Claude order for a host the payload cannot name (the dispatch guard looks in the
+        # same order): the project directory wins when it has a default or a ledger, the cwd when it has neither.
+        other = self.base / "other"
+        other.mkdir()
+        sub = self.root / "sub"
+        sub.mkdir()
+        activation.write_default(other, "project", "bob", True, env={}, home=self.home, now=NOW)
+        self.put(self.project_file(), record("on", user="alice"))
+        text = self.context(self.payload(cwd=str(other)), {"CLAUDE_PROJECT_DIR": str(self.root)})
+        self.assertIn("--root " + shlex.quote(str(self.root)), text)
+        self.assertNotIn(str(other), text)
+        text = self.context(self.payload(cwd=str(sub)), {"CLAUDE_PROJECT_DIR": str(self.root)})
+        self.assertIn("--root " + shlex.quote(str(self.root)), text)
+        empty = self.base / "empty"
+        empty.mkdir()
+        text = self.context(self.payload(cwd=str(other)), {"CLAUDE_PROJECT_DIR": str(empty)})
+        self.assertIn("--root " + shlex.quote(str(other)), text)
+
     def test_root_resolution_env_then_cwd(self):
         other = self.base / "other"
         other.mkdir()
         self.put(self.project_file(), record("on", user="alice"))
-        self.assertIsNotNone(self.hook(self.payload(cwd=str(other)), {"CLAUDE_PROJECT_DIR": str(self.root)}))
-        self.assertIsNone(self.hook(self.payload(cwd=str(other)), {"CLAUDE_PROJECT_DIR": str(other)}))
+        claude = self.claude_transcript()
+        self.assertIsNotNone(self.hook(self.payload(cwd=str(other), transcript_path=claude),
+                                       {"CLAUDE_PROJECT_DIR": str(self.root)}))
+        self.assertIsNone(self.hook(self.payload(cwd=str(other), transcript_path=claude),
+                                    {"CLAUDE_PROJECT_DIR": str(other)}))
         self.assertIsNotNone(self.hook(self.payload(cwd=str(self.root)), {}))
         self.assertIsNone(self.hook(self.payload(cwd=str(self.base / "missing")), {}))
         self.assertIsNone(self.hook(self.payload(cwd="relative"), {}))
@@ -1189,8 +1238,8 @@ class StackReminderTests(Sandbox):
 
     def test_hook_json_matches_shipped_command_unchanged(self):
         config = json.loads((SCRIPTS.parents[2] / "hooks" / "hooks.json").read_text(encoding="utf-8"))
-        # The read-only PreToolUse dispatch guard ships beside it (tests/test_dispatch_guard.py).
-        self.assertEqual(set(config["hooks"]), {"SessionStart", "PreToolUse"})
+        # The read-only PreToolUse dispatch guard and its Stop hook ship beside it (tests/test_dispatch_guard.py).
+        self.assertEqual(set(config["hooks"]), {"SessionStart", "PreToolUse", "Stop"})
         self.assertEqual(len(config["hooks"]["SessionStart"][0]["hooks"]), 1)
 
 
@@ -1989,8 +2038,12 @@ class ReleaseFixTests(Sandbox):
         guard = config["hooks"]["PreToolUse"][0]
         self.assertEqual(session["matcher"], "startup|resume|clear|compact")
         self.assertEqual(session["hooks"][0].get("statusMessage"), "Optimax: loading activation context")
-        self.assertEqual(guard["matcher"], "^(Agent|Task)$|spawn_agent$")
+        stop = config["hooks"]["Stop"][0]
+        self.assertEqual(guard["matcher"], "^(Agent|Task|SendMessage)$|spawn_agent$|followup_task$|send_message$")
         self.assertEqual(guard["hooks"][0].get("statusMessage"), "Optimax: checking helper dispatch")
+        self.assertNotIn("matcher", stop)  # a Stop hook has no tool to match
+        self.assertEqual(stop["hooks"][0].get("statusMessage"), "Optimax: checking pending helper runs")
+        self.assertEqual(stop["hooks"][0]["command"], guard["hooks"][0]["command"])  # one script, dispatched on the event
 
 
 if __name__ == "__main__":
