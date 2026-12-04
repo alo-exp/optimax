@@ -207,6 +207,22 @@ class ClaudeReceiptTests(ReceiptTestCase):
                 write_records(self.live_path(), records)
                 self.assertError(self.claude(LIVE_AGENT), 4, "mixed_or_unknown_settings")
 
+    def test_non_text_effort_or_model_is_mixed_or_unknown_settings_not_a_format_error(self):
+        # Derived: one real assistant record gets an effort, perTurnEffort or model that is not text. A setting the
+        # receipt cannot read as text is an unknown setting (exit 4), never a shape error (6) or a traceback.
+        for field, value in (("effort", 5), ("effort", ["high"]), ("effort", {"level": "high"}), ("effort", True),
+                             ("perTurnEffort", ["low"]), ("perTurnEffort", 3), ("model", 5), ("model", ["x"]),
+                             ("model", {"id": "x"})):
+            with self.subTest(field=field, value=value):
+                records = read_records(FIXTURES / "claude/projects" / (LIVE_AGENT_REL + ".jsonl"))
+                target = [r for r in records if r["type"] == "assistant"][-1]
+                if field == "model":
+                    target["message"]["model"] = value
+                else:
+                    target[field] = value
+                write_records(self.live_path(), records)
+                self.assertError(self.claude(LIVE_AGENT), 4, "mixed_or_unknown_settings")
+
     def test_missing_effort_is_unknown_and_refused(self):
         # Derived: strip effort from the real records.
         records = read_records(self.live_path())
@@ -440,6 +456,33 @@ class CodexReceiptTests(ReceiptTestCase):
                 record["payload"].pop("effort")
         write_records(path, records)
         self.assertError(self.codex(PARENT_A, "--since", "2026-12-02T00:00:00Z"), 4, "mixed_or_unknown_settings")
+
+    def test_non_text_model_or_effort_is_mixed_or_unknown_settings(self):
+        # Derived: a turn context whose model or effort is not text (a number, a list or an object) is an unknown
+        # setting (exit 4), never a shape error (6) or a traceback; so is a thread settings record that is not text.
+        for field, value in (("effort", 5), ("effort", ["high"]), ("effort", {"level": "high"}), ("effort", True),
+                             ("model", 5), ("model", ["gpt"]), ("model", {"id": "gpt"})):
+            with self.subTest(field=field, value=value):
+                shutil.copytree(FIXTURES / "codex/sessions", self.sessions, dirs_exist_ok=True)
+                path = self.sessions / CHILD_A_REL
+                records = read_records(path)
+                for record in records:
+                    if record["type"] == "turn_context":
+                        record["payload"][field] = value
+                write_records(path, records)
+                self.assertError(self.codex(PARENT_A, "--since", "2026-12-02T00:00:00Z"), 4,
+                                 "mixed_or_unknown_settings")
+        for key, value in (("reasoning_effort", ["high"]), ("model", {"id": "m"}), ("reasoning_effort", 7)):
+            with self.subTest(settings=key, value=value):
+                shutil.copytree(FIXTURES / "codex/sessions", self.sessions, dirs_exist_ok=True)
+                path = self.sessions / CHILD_A_REL
+                records = read_records(path)
+                for record in records:
+                    if record.get("payload", {}).get("type") == "thread_settings_applied":
+                        record["payload"]["thread_settings"][key] = value
+                write_records(path, records)
+                self.assertError(self.codex(PARENT_A, "--since", "2026-12-02T00:00:00Z"), 4,
+                                 "mixed_or_unknown_settings")
 
     def test_running_child_is_incomplete(self):
         # Derived: the real child before its task_complete event was written.
@@ -745,6 +788,18 @@ class PiReceiptTests(ReceiptTestCase):
         self.assertEqual(Path(out["source_path"]), self.session_path())
         self.assertEqual([Path(p) for p in out["gateway_paths"]], [self.log_path()])
         self.assertIn("not an effective receipt", out["note"])
+
+    def test_non_text_provider_model_or_level_is_mixed_or_unknown_settings(self):
+        # Derived: an assistant record whose provider, model or thinkingLevel is not text (a list would be unhashable).
+        for key, value in (("provider", ["claude"]), ("model", {"id": "x"}), ("thinkingLevel", 5), ("thinkingLevel", ["high"])):
+            with self.subTest(key=key, value=value):
+                shutil.copy(FIXTURES / "pi" / PI_OPUS_REL, self.session_path())
+                records = read_records(self.session_path())
+                for record in records:
+                    if record.get("type") == "message" and record["message"].get("role") == "assistant":
+                        record["message"][key] = value
+                write_records(self.session_path(), records)
+                self.assertError(self.receipt(), 4, "mixed_or_unknown_settings")
 
     def test_requests_without_effort_are_refused(self):
         # The issue's failure: Pi recorded thinkingLevel high on an effort-suffixed alias, and the
