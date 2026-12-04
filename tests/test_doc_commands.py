@@ -61,6 +61,31 @@ class ControllerCommandTests(DocTestCase):
         self.assertEqual(offenders, [], "script calls must start with `python3 -I -B`:\n" + "\n".join(offenders))
 
 
+class ReceiptGatewayCommandTests(DocTestCase):
+    def test_gateway_commands_are_documented_with_isolated_flags_and_real_options(self):
+        text = read("skills/optimax/references/platforms.md")
+        for command in ("receipt.py pi-preflight --provider PROVIDER --model MODEL_ID --thinking LEVEL",
+                        "receipt.py pi --session-file SESSION.jsonl", "receipt.py pi --session-id SESSION_ID"):
+            self.assertDocHas(text, command, "platforms.md")
+        calls = [line for line in text.splitlines() if "scripts/receipt.py pi" in line]
+        self.assertTrue(len(calls) >= 3, "platforms.md should show pi-preflight and both pi forms")
+        for line in calls:
+            self.assertTrue(line.lstrip().startswith("python3 -I -B "), line)
+        script = read("skills/optimax/scripts/receipt.py")
+        for option in ("pi-preflight", "--session-file", "--session-id", "--sessions-dir", "--gateway-log",
+                       "--models-json", "--provider", "--thinking"):
+            self.assertDocHas(script, option, "receipt.py")
+
+    def test_changelog_names_the_gateway_receipts_and_their_known_limits(self):
+        section = ChangelogDocTests().section()
+        text = normal(section)
+        self.assertDocHasAll(text, ("`pi-preflight`", "`gateway-attested-request`", "`verified: false`",
+                                    "issue #49", "`effort_not_sendable`", "`auth.json`"), "the newest CHANGELOG section")
+        limits = text.split("known limits.", 1)[1]
+        self.assertDocHasAll(limits, ("gateway-attested request at best", "never learning-eligible",
+                                      "`storage.sqlite`", "litellm", "pi 1.7.0"), "the Known limits list")
+
+
 PY_COMMAND = re.compile(r'python3((?:\s+-[A-Za-z]+)*)\s+(?P<target>-m\s|"?(?:[^\s"`]*/)?scripts/[\w.-]+\.py\b)')
 OPTIMAX_SCRIPTS = sorted((ROOT / "skills/optimax/scripts").glob("*.py"))
 

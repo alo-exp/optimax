@@ -215,6 +215,21 @@ class CrossVersionTests(CrossVersionBase):
         self.assertIn("already assessed", again.stderr)
         self.assertEqual(self.ok(NEW, root, "fred", "s1", "status")["pending_runs"], [])
 
+    def test_a_gateway_attested_assessment_replays_identically_under_075(self):
+        # Uses only existing stored keys: verified false, effective_* and a pi-<id> execution id.
+        self.ok(NEW, self.repo, "alice", "s1", "on")
+        run = self.ok(NEW, self.repo, "alice", "s1", "prepare", request=self.prepare_request())
+        request = dict(self.assess_request(run, execution="pi-0b1c2d3e"), verified=False)
+        done = self.ok(NEW, self.repo, "alice", "s1", "assess", request=request)
+        self.assertEqual(done["exclusions"], ["unverified"])
+        status = self.assertSameState(self.repo, "alice", "s1", "a gateway-attested row replays the same")
+        self.assertEqual(status["tracks"][0]["eligible_count"], 0)
+        stored = (self.repo / "model-perf" / "alice-model-perf.csv").read_text(encoding="utf-8")
+        self.assertNotIn("gateway", stored)
+        # 0.7.5 reads the identical request back as the same excluded assessment.
+        replay = self.ok(OLD, self.repo, "alice", "s1", "assess", request=request)
+        self.assertEqual((replay["eligible"], replay["exclusions"]), (False, ["unverified"]))
+
     def test_the_076_ledger_stays_usable_for_075_writers_and_both_agree_afterwards(self):
         self.build_with_new_controller()
         run = self.ok(OLD, self.repo, "alice", "s1", "prepare", request=self.prepare_request())

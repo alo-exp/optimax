@@ -1477,6 +1477,24 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
         track = self.engine.status(self.session)["tracks"][0]
         self.assertEqual((track["step"], track["eligible_count"]), (0, 0))
 
+    def test_gateway_attested_assessment_is_excluded_unverified(self):
+        # The `receipt.py pi` output mapped onto assess as the platforms.md Gateways section says:
+        # verified false, effective_* copied from attested_*, the real score. Never learning-eligible.
+        self.enable()
+        pi_output = dict(attested_model_id=MODELS["terra"], attested_effort="low")
+        for number in range(5):
+            run = self.prepare()
+            result = self.assess(run, score=4, effective_model_id=pi_output["attested_model_id"],
+                                 effective_effort=pi_output["attested_effort"],
+                                 execution_id="pi-0b1c2d3e-%d" % number, verified=False)
+            self.assertFalse(result["eligible"])
+            self.assertEqual(result["exclusions"], ["unverified"])
+        track = self.engine.status(self.session)["tracks"][0]
+        self.assertEqual((track["step"], track["eligible_count"]), (0, 0))
+        # A gateway lane whose attested effort differs from the reservation is also a receipt mismatch.
+        mismatch = self.assess(self.prepare(), effective_effort="high", execution_id="pi-0b1c2d3e-m", verified=False)
+        self.assertEqual(sorted(mismatch["exclusions"]), ["receipt_mismatch", "unverified"])
+
     def test_assess_requires_explicit_verified_attestation_before_mutation(self):
         self.enable()
         run = self.prepare()

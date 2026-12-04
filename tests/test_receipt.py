@@ -7,8 +7,16 @@ model, missing effort, a fresh resume prompt, truncation) are derived from those
 copies inside the tests and say so. The S10 coordinator copy keeps toolEndsTurn, which
 sanitize.py does not list. The nested Codex child is synthetic: a real child's record shapes
 with its ids and agent paths replaced.
+
+Fixtures under tests/fixtures/receipt/pi (a Pi models.json, two saved Pi sessions and an
+OmniRoute app log) are synthetic: the record shapes follow Pi 1.7.0 and OmniRoute as observed
+on 2026-12-04, with invented ids, prompts and fixture-only key strings. The Pi variants are
+derived from them inside the tests.
 """
+import contextlib
 import hashlib
+import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -47,6 +55,13 @@ CHILD_B3 = "01a237b1-2023-7141-9b9e-c5c50380448c"
 MIXED_PARENT = "01a22ec8-2cf9-7481-b10c-f67178579d51"
 CHILD_A_REL = "2026/12/03/rollout-2026-12-03T03-53-07-" + CHILD_A + ".jsonl"
 FIXTURE_NOW = "2026-12-03T12:00:00Z"  # Midday on the fixture's date folder, so "today" is fixed.
+PI_OPUS_ID = "0b1c2d3e-0000-4000-8000-0000000000a1"  # Synthetic Pi session: claude/claude-opus-5-5, --thinking xhigh.
+PI_ALIAS_ID = "0b1c2d3e-0000-4000-8000-0000000000a2"  # Synthetic Pi session: the effort-suffixed alias, three turns.
+PI_OPUS_REL = f"sessions/--fixture-cwd--/2026-12-04T08-04-00-000Z_{PI_OPUS_ID}.jsonl"
+PI_ALIAS_REL = f"sessions/--fixture-cwd--/2026-12-04T08-02-00-000Z_{PI_ALIAS_ID}.jsonl"
+PI_RECEIPT_KEYS = {"level", "verified", "host", "gateway", "attested_model_id", "attested_effort",
+                   "client_thinking_level", "upstream_model_id", "execution_id", "record_count",
+                   "gateway_request_count", "source_path", "gateway_paths", "note"}
 RECEIPT_KEYS = {"effective_model_id", "effective_effort", "execution_id", "source_path", "host", "record_count"}
 
 
@@ -75,18 +90,22 @@ class ReceiptTestCase(unittest.TestCase):
         self.sessions = self.tmp / "sessions"
         shutil.copytree(FIXTURES / "claude/projects", self.projects)
         shutil.copytree(FIXTURES / "codex/sessions", self.sessions)
+        self.pi = self.tmp / "pi"
+        shutil.copytree(FIXTURES / "pi", self.pi)
         self.work = self.tmp / "cwd"
         self.work.mkdir()
 
     def tearDown(self):
         self._tmp.cleanup()
 
-    def run_script(self, *args, tz=None):
+    def run_script(self, *args, tz=None, extra_env=None):
         env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.tmp / "home")}
         if tz:
             env["TZ"] = tz
+        env.update(extra_env or {})
         result = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), *args], cwd=self.work,
                                 capture_output=True, text=True, env=env, timeout=60)
+        self.raw_output = result.stdout + result.stderr
         out = json.loads(result.stdout) if result.stdout.strip() else None
         err = json.loads(result.stderr) if result.stderr.strip() else None
         return result.returncode, out, err
@@ -98,6 +117,12 @@ class ReceiptTestCase(unittest.TestCase):
         # Pin "today" to the fixture day so the scan never depends on the machine clock.
         now = () if "--now" in extra else ("--now", FIXTURE_NOW)
         return self.run_script("codex", "--parent-thread", parent, "--sessions-dir", str(self.sessions), *now, *extra, tz=tz)
+
+    def preflight(self, *args, **kwargs):
+        return self.run_script("pi-preflight", *args, **kwargs)
+
+    def pi_receipt(self, *args, **kwargs):
+        return self.run_script("pi", *args, **kwargs)
 
     def assertError(self, result, code, error):
         returncode, out, err = result
@@ -429,6 +454,608 @@ class CodexReceiptTests(ReceiptTestCase):
         self.assertError(self.run_script("gemini"), 1, "invalid_argument")
 
 
+class PiPreflightTests(ReceiptTestCase):
+    """pi-preflight: can Pi send the requested effort for this models.json entry?"""
+
+    def models_json(self):
+        return self.pi / "models.json"
+
+    def check(self, model, thinking, *extra, provider="omniroute"):
+        args = ["--models-json", str(self.models_json()), "--model", model, *extra]
+        if thinking is not None:
+            args += ["--thinking", thinking]
+        if provider:
+            args = ["--provider", provider, *args]
+        return self.preflight(*args)
+
+    def test_model_override_true_with_mapped_level_is_ok(self):
+        code, out, err = self.check("claude/claude-opus-5-5", "xhigh")
+        self.assertEqual((code, err), (0, None))
+        self.assertEqual(out["check"], "pi-preflight")
+        self.assertEqual(out["status"], "ok")
+        self.assertEqual((out["provider"], out["model_id"]), ("omniroute", "claude/claude-opus-5-5"))
+        self.assertEqual((out["thinking"], out["sent_effort"]), ("xhigh", "xhigh"))
+        self.assertEqual((out["supports_reasoning_effort"], out["supports_source"]), (True, "model"))
+        self.assertEqual(out["warnings"], [])
+        self.assertEqual(Path(out["models_json"]), self.models_json())
+
+    def assertRefused(self, result, reason):
+        err = self.assertError(result, 7, "effort_not_sendable")
+        self.assertEqual(err["reason"], reason, err)
+        return err
+
+    def test_provider_false_without_override_is_refused(self):
+        err = self.assertRefused(self.check("claude/claude-opus-5-xhigh", "xhigh"), "effort_not_sent")
+        self.assertEqual((err["provider"], err["model_id"], err["thinking"]),
+                         ("omniroute", "claude/claude-opus-5-xhigh", "xhigh"))
+        self.assertIn("supportsReasoningEffort", err["message"])
+        self.assertIn("claude/claude-opus-5-xhigh", err["message"])
+        self.assertIn("claude/claude-opus-5-5", err["alternatives"])
+        self.assertNotIn("claude/claude-opus-5-xhigh", err["alternatives"])
+        self.assertLessEqual(len(err["alternatives"]), 10)
+
+    def test_null_mapped_level_is_refused(self):
+        err = self.assertRefused(self.check("codex/gpt-6.2-sol", "max"), "level_hidden")
+        self.assertIn("thinkingLevelMap.max is null", err["message"])
+        self.assertIn("codex/gpt-6.2-sol", err["message"])
+        self.assertNotIn("codex/gpt-6.2-sol", err["alternatives"])
+        self.assertIn("claude/claude-opus-5-5", err["alternatives"])
+
+    def test_xhigh_without_map_string_is_refused(self):
+        # Pi offers xhigh and max only when thinkingLevelMap gives a string for them.
+        for model, level in (("claude/claude-sonnet-5-5", "xhigh"), ("claude/claude-sonnet-5-5", "max"),
+                             ("opencode-go/kimi-k3-max", "xhigh")):
+            with self.subTest(model=model, level=level):
+                err = self.assertRefused(self.check(model, level), "level_not_opted_in")
+                self.assertIn(f"thinkingLevelMap.{level} is a string", err["message"])
+                self.assertIn(model, err["message"])
+        # A string for the level opts in: opus-5-5 maps xhigh and max.
+        self.assertEqual(self.check("claude/claude-opus-5-5", "max")[0], 0)
+
+    def test_non_reasoning_model_is_refused(self):
+        err = self.assertRefused(self.check("opencode-go/plain-chat", "high"), "model_not_reasoning")
+        self.assertIn("opencode-go/plain-chat", err["message"])
+        self.assertIn("reasoning", err["message"])
+        self.assertNotIn("opencode-go/plain-chat", err["alternatives"])
+        self.assertIn("claude/claude-opus-5-5", err["alternatives"])
+
+    def test_thinking_off_is_ok_even_when_effort_unsupported(self):
+        for model in ("claude/claude-opus-5-xhigh", "opencode-go/plain-chat", "claude/claude-opus-5-5"):
+            with self.subTest(model=model):
+                code, out, err = self.check(model, "off")
+                self.assertEqual((code, err), (0, None))
+                self.assertEqual((out["status"], out["thinking"]), ("ok", "off"))
+                self.assertIsNone(out["sent_effort"])
+                self.assertEqual(out["warnings"], [])
+
+    def test_effort_suffix_is_a_warning_not_a_refusal(self):
+        # kimi-k3-max is a real model name that merely ends in an effort word.
+        code, out, err = self.check("opencode-go/kimi-k3-max", "high")
+        self.assertEqual((code, err), (0, None))
+        self.assertEqual(out["status"], "warn")
+        self.assertEqual([w["code"] for w in out["warnings"]], ["effort_suffix_alias"])
+        self.assertIn('ends in "-max"', out["warnings"][0]["message"])
+        self.assertIn("only --thinking does", out["warnings"][0]["message"])
+        # No suffix, no warning.
+        self.assertEqual(self.check("claude/claude-opus-5-5", "high")[1]["warnings"], [])
+
+    def test_unset_support_is_a_warning(self):
+        code, out, err = self.check("plain-reasoner", "high", provider="bare")
+        self.assertEqual((code, err), (0, None))
+        self.assertEqual(out["status"], "warn")
+        self.assertEqual([w["code"] for w in out["warnings"]], ["effort_support_unknown"])
+        self.assertIn("supportsReasoningEffort", out["warnings"][0]["message"])
+        self.assertEqual((out["supports_reasoning_effort"], out["supports_source"]), (None, "unset"))
+
+    def test_remapped_level_is_a_warning(self):
+        code, out, err = self.check("claude/claude-remap-5", "xhigh")
+        self.assertEqual((code, err), (0, None))
+        self.assertEqual((out["status"], out["sent_effort"]), ("warn", "max"))
+        self.assertEqual([w["code"] for w in out["warnings"]], ["level_remapped"])
+        self.assertIn("xhigh", out["warnings"][0]["message"])
+        self.assertIn("max", out["warnings"][0]["message"])
+        # A map string that differs only in case or padding is the same level.
+        code, out, err = self.check("claude/claude-remap-5", "high")
+        self.assertEqual((code, err), (0, None))
+        self.assertEqual((out["status"], out["warnings"]), ("ok", []))
+
+    def test_model_thinking_suffix_and_conflict(self):
+        code, out, err = self.check("claude/claude-opus-5-5:xhigh", None)
+        self.assertEqual((code, err), (0, None))
+        self.assertEqual((out["model_id"], out["thinking"], out["sent_effort"]), ("claude/claude-opus-5-5", "xhigh", "xhigh"))
+        # Both given and equal is fine; both given and different is an argument error.
+        self.assertEqual(self.check("claude/claude-opus-5-5:xhigh", "xhigh")[0], 0)
+        self.assertError(self.check("claude/claude-opus-5-5:xhigh", "high"), 1, "invalid_argument")
+        # Neither is an argument error. A colon suffix that is not a level stays part of the id (ids may
+        # contain colons), so it is simply an unknown id.
+        self.assertError(self.check("claude/claude-opus-5-5", None), 1, "invalid_argument")
+        self.assertError(self.check("claude/claude-opus-5-5:turbo", None), 1, "invalid_argument")
+        self.assertError(self.check("claude/claude-opus-5-5:turbo", "high"), 2, "not_found")
+
+    def test_unknown_model_is_not_found_and_lists_ids(self):
+        err = self.assertError(self.check("claude/claude-opus-9", "high"), 2, "not_found")
+        self.assertIn("claude/claude-opus-5-5", err["model_ids"])
+        self.assertEqual(err["provider"], "omniroute")
+        self.assertIn("exact", err["message"])
+        # Unknown provider, and no --provider with an unknown id, are not found as well.
+        self.assertError(self.check("claude/claude-opus-5-5", "high", provider="nope"), 2, "not_found")
+        self.assertError(self.check("claude/claude-opus-9", "high", provider=None), 2, "not_found")
+        # A missing models.json is not found, not a crash.
+        self.assertError(self.preflight("--models-json", str(self.pi / "absent.json"), "--model", "x", "--thinking", "high"),
+                         2, "not_found")
+
+    def test_same_id_in_two_providers_is_ambiguous(self):
+        err = self.assertError(self.check("claude/claude-opus-5-5", "xhigh", provider=None), 3, "ambiguous")
+        self.assertEqual(sorted(err["providers"]), ["bare", "omniroute"])
+        # --provider narrows it, and a provider prefix on the id resolves it too.
+        self.assertEqual(self.check("claude/claude-opus-5-5", "xhigh", provider="bare")[1]["provider"], "bare")
+        code, out, err = self.check("omniroute/claude/claude-opus-5-5", "xhigh", provider=None)
+        self.assertEqual((code, err), (0, None))
+        self.assertEqual((out["provider"], out["model_id"]), ("omniroute", "claude/claude-opus-5-5"))
+        # A unique id needs no --provider.
+        self.assertEqual(self.check("plain-reasoner", "high", provider=None)[1]["provider"], "bare")
+
+    def test_invalid_level_and_malformed_file(self):
+        for level in ("turbo", "HIGH", "", "x high"):
+            with self.subTest(level=level):
+                self.assertError(self.check("claude/claude-opus-5-5", level), 1, "invalid_argument")
+        broken = {"not json": "{oops", "no providers": "{}", "providers not an object": '{"providers": []}',
+                  "top level list": "[]"}
+        for name, text in broken.items():
+            with self.subTest(file=name):
+                self.models_json().write_text(text, encoding="utf-8")
+                self.assertError(self.check("claude/claude-opus-5-5", "high"), 6, "unrecognised_format")
+
+    SECRETS = ("FIXTURE-NOT-A-KEY", "FIXTURE-HEADER-SECRET", "apiKey", "headers")
+
+    def test_output_never_contains_the_api_key(self):
+        cases = [("claude/claude-opus-5-5", "xhigh"), ("claude/claude-opus-5-xhigh", "xhigh"),
+                 ("codex/gpt-6.2-sol", "max"), ("claude/claude-sonnet-5-5", "xhigh"),
+                 ("opencode-go/plain-chat", "high"), ("claude/claude-opus-5-xhigh", "off"),
+                 ("opencode-go/kimi-k3-max", "high"), ("claude/claude-remap-5", "xhigh"),
+                 ("claude/claude-opus-9", "high"), ("claude/claude-opus-5-5", "turbo")]
+        for model, level in cases:
+            with self.subTest(model=model, level=level):
+                self.check(model, level)
+                for secret in self.SECRETS:
+                    self.assertNotIn(secret, self.raw_output)
+        for kwargs in ({"provider": "bare"}, {"provider": None}):
+            with self.subTest(kwargs=kwargs):
+                self.check("claude/claude-opus-5-5", "xhigh", **kwargs)
+                self.check("plain-reasoner", "high", **kwargs)
+                for secret in self.SECRETS:
+                    self.assertNotIn(secret, self.raw_output)
+        # A broken file must not be echoed back either.
+        self.models_json().write_text('{"providers": {"omniroute": {"apiKey": "FIXTURE-NOT-A-KEY", ', encoding="utf-8")
+        self.check("claude/claude-opus-5-5", "high")
+        self.assertNotIn("FIXTURE-NOT-A-KEY", self.raw_output)
+
+
+class PiReceiptTests(ReceiptTestCase):
+    """pi: a gateway-attested request report from a saved Pi session and the gateway's request log."""
+
+    def session_path(self, rel=PI_OPUS_REL):
+        return self.pi / rel
+
+    def log_path(self):
+        return self.pi / "app.log"
+
+    def receipt(self, rel=PI_OPUS_REL, *extra):
+        return self.pi_receipt("--session-file", str(self.session_path(rel)), "--gateway-log", str(self.log_path()), *extra)
+
+    def test_matching_effort_yields_gateway_attested_request(self):
+        code, out, err = self.receipt()
+        self.assertEqual((code, err), (0, None))
+        self.assertEqual(set(out), PI_RECEIPT_KEYS)
+        self.assertFalse(any(key.startswith("effective_") for key in out), "never an effective receipt")
+        self.assertEqual((out["level"], out["verified"], out["host"], out["gateway"]),
+                         ("gateway-attested-request", False, "pi", "omniroute"))
+        self.assertEqual((out["attested_model_id"], out["attested_effort"], out["client_thinking_level"]),
+                         ("claude/claude-opus-5-5", "xhigh", "xhigh"))
+        self.assertIsNone(out["upstream_model_id"])
+        self.assertEqual((out["execution_id"], out["record_count"], out["gateway_request_count"]),
+                         (f"pi-{PI_OPUS_ID}", 1, 1))
+        self.assertEqual(Path(out["source_path"]), self.session_path())
+        self.assertEqual([Path(p) for p in out["gateway_paths"]], [self.log_path()])
+        self.assertIn("not an effective receipt", out["note"])
+
+    def test_requests_without_effort_are_refused(self):
+        # The issue's failure: Pi recorded thinkingLevel high on an effort-suffixed alias, and the
+        # gateway's request lines for it carry no effort= at all.
+        err = self.assertError(self.receipt(PI_ALIAS_REL), 4, "mixed_or_unknown_settings")
+        self.assertEqual((err["gateway_request_count"], err["requests_without_effort"]), (3, 3))
+        self.assertEqual(err["model_id"], "claude/claude-opus-5-xhigh")
+        self.assertIn("3 of 3 gateway requests for claude/claude-opus-5-xhigh in the window carried no effort", err["message"])
+        self.assertIn("not sent or cannot be attributed", err["message"])
+        # One request with an effort among lines without one is refused too.
+        text = self.log_path().read_text(encoding="utf-8")
+        marker = "claude/claude-opus-5-xhigh | 5 msgs | 4 tools"
+        self.assertIn(marker, text)
+        self.log_path().write_text(text.replace(marker, marker + " | effort=xhigh"), encoding="utf-8")
+        err = self.assertError(self.receipt(PI_ALIAS_REL), 4, "mixed_or_unknown_settings")
+        self.assertEqual((err["gateway_request_count"], err["requests_without_effort"]), (3, 2))
+
+    def test_mixed_efforts_in_window_are_refused(self):
+        # Another request for the same model inside the window with a different effort: the claim
+        # "this session ran at xhigh" can no longer be made without a join key.
+        text = self.log_path().read_text(encoding="utf-8")
+        extra = ('{"level":30,"time":"2026-12-04T08:04:02.000Z","service":"omniroute","module":"sse","tag":"HTTP",'
+                 '"msg":"\\ud83d\\udce5 POST /v1/chat/completions | claude/claude-opus-5-5 | 2 msgs | effort=high"}\n')
+        self.log_path().write_text(text + extra, encoding="utf-8")
+        err = self.assertError(self.receipt(), 4, "mixed_or_unknown_settings")
+        self.assertEqual(sorted(err["efforts"]), ["high", "xhigh"])
+        self.assertEqual(err["gateway_request_count"], 2)
+        self.assertIn("more than one effort", err["message"])
+
+    def test_no_gateway_lines_in_window_is_not_found(self):
+        # A log that holds nothing for this model in the session's window (here: only the other session's lines).
+        other = self.tmp / "other.log"
+        other.write_text("".join(line + "\n" for line in self.log_path().read_text(encoding="utf-8").splitlines()
+                                 if "claude-opus-5-5" not in line), encoding="utf-8")
+        err = self.assertError(self.pi_receipt("--session-file", str(self.session_path()), "--gateway-log", str(other)),
+                               2, "not_found")
+        self.assertEqual(err["reason"], "gateway_requests_missing")
+        self.assertEqual((err["gateway_request_count"], err["record_count"]), (0, 1))
+        # Fewer gateway requests than assistant turns is not found as well: the alias session has three turns.
+        lines = self.log_path().read_text(encoding="utf-8").splitlines()
+        short = self.tmp / "short.log"
+        short.write_text("\n".join(l for l in lines if "5 msgs" not in l) + "\n", encoding="utf-8")
+        err = self.assertError(self.pi_receipt("--session-file", str(self.session_path(PI_ALIAS_REL)),
+                                               "--gateway-log", str(short)), 2, "not_found")
+        self.assertEqual((err["gateway_request_count"], err["record_count"]), (2, 3))
+        # A gateway log that does not exist is not found too.
+        err = self.assertError(self.pi_receipt("--session-file", str(self.session_path()),
+                                               "--gateway-log", str(self.tmp / "absent.log")), 2, "not_found")
+        self.assertIn("absent.log", err["message"])
+
+    def http_line(self, when, model, tail):
+        return json.dumps({"level": 30, "time": when, "service": "omniroute", "module": "sse", "tag": "HTTP",
+                           "msg": f"\U0001f4e5 POST /v1/chat/completions | {model} | {tail}"}) + "\n"
+
+    def test_other_models_in_window_are_ignored(self):
+        # The fixture log already holds a claude-sonnet-5-5 request (effort=low) in the window. Add
+        # near-miss ids that contain the session's model id as a prefix, and a ROUTING-only mention.
+        extra = (self.http_line("2026-12-04T08:04:01.000Z", "claude/claude-opus-5-5-max", "2 msgs | effort=max")
+                 + self.http_line("2026-12-04T08:04:01.500Z", "x/claude/claude-opus-5-5", "2 msgs | effort=low"))
+        self.log_path().write_text(self.log_path().read_text(encoding="utf-8") + extra, encoding="utf-8")
+        code, out, err = self.receipt()
+        self.assertEqual((code, err), (0, None))
+        self.assertEqual((out["attested_effort"], out["gateway_request_count"]), ("xhigh", 1))
+
+    def routing_line(self, when, text):
+        return json.dumps({"level": 30, "time": when, "service": "omniroute", "module": "sse", "tag": "ROUTING",
+                           "msg": text}, ensure_ascii=False) + "\n"
+
+    def test_routing_line_gives_upstream_model(self):
+        log = self.log_path()
+        base = log.read_text(encoding="utf-8")
+        log.write_text(base + self.routing_line("2026-12-04T08:04:00.350Z", "claude/claude-opus-5-5 → claude/claude-opus-5-5")
+                       + self.routing_line("2026-12-04T08:04:00.360Z", "claude/claude-sonnet-5-5 → claude/claude-sonnet-5"),
+                       encoding="utf-8")
+        code, out, err = self.receipt()
+        self.assertEqual((code, err), (0, None))
+        self.assertEqual(out["upstream_model_id"], "claude/claude-opus-5-5")
+        # Two different upstreams for the model in the window: not attributable, so null.
+        log.write_text(base + self.routing_line("2026-12-04T08:04:00.350Z", "claude/claude-opus-5-5 → claude/claude-opus-5-5")
+                       + self.routing_line("2026-12-04T08:04:02.350Z", "claude/claude-opus-5-5 → claude/claude-opus-5"),
+                       encoding="utf-8")
+        self.assertIsNone(self.receipt()[1]["upstream_model_id"])
+        # A routing line outside the window is ignored.
+        log.write_text(base + self.routing_line("2026-12-04T09:00:00.000Z", "claude/claude-opus-5-5 → claude/claude-opus-5"),
+                       encoding="utf-8")
+        self.assertIsNone(self.receipt()[1]["upstream_model_id"])
+
+    def test_response_model_keepalive_is_never_used(self):
+        before = self.receipt()
+        self.assertEqual(before[0], 0, before)
+        records = read_records(self.session_path())
+        for record in records:
+            message = record.get("message")
+            if isinstance(message, dict) and message.get("role") == "assistant":
+                self.assertEqual(message["responseModel"], "keepalive")
+                message["responseModel"] = "some-other-upstream-model"
+                message["responseId"] = "chatcmpl-123"
+        write_records(self.session_path(), records)
+        self.assertEqual(self.receipt(), before)
+        # Dropping both fields changes nothing either.
+        for record in records:
+            message = record.get("message")
+            if isinstance(message, dict):
+                message.pop("responseModel", None)
+                message.pop("responseId", None)
+        write_records(self.session_path(), records)
+        self.assertEqual(self.receipt(), before)
+
+    def assertSettingsRefused(self, mutate, label):
+        records = read_records(self.session_path())
+        mutate(records)
+        write_records(self.session_path(), records)
+        err = self.assertError(self.receipt(), 4, "mixed_or_unknown_settings")
+        self.assertTrue(err["message"].startswith("the session"), (label, err))
+        shutil.copy(FIXTURES / "pi" / PI_OPUS_REL, self.session_path())
+
+    def test_mixed_thinking_levels_in_session_are_refused(self):
+        def second_turn(**changes):
+            def mutate(records):
+                last = [r for r in records if (r.get("message") or {}).get("role") == "assistant"][-1]
+                copy = json.loads(json.dumps(last))
+                copy["id"] = "a0000002"
+                copy["message"].update(changes)
+                records.append(copy)
+            return mutate
+
+        def edit(kind, **changes):
+            def mutate(records):
+                for record in records:
+                    if record["type"] == kind:
+                        record.update(changes)
+            return mutate
+
+        def drop_level(records):
+            for record in records:
+                (record.get("message") or {}).pop("thinkingLevel", None)
+
+        cases = {
+            "second turn at another level": second_turn(thinkingLevel="high"),
+            "second turn on another model": second_turn(model="claude/claude-sonnet-5-5"),
+            "second turn on another provider": second_turn(provider="other"),
+            "level change record disagrees": edit("thinking_level_change", thinkingLevel="high"),
+            "model change record disagrees": edit("model_change", modelId="claude/claude-sonnet-5-5"),
+            "provider change record disagrees": edit("model_change", provider="other"),
+            "no thinking level recorded": drop_level,
+        }
+        for label, mutate in cases.items():
+            with self.subTest(case=label):
+                self.assertSettingsRefused(mutate, label)
+
+    def test_second_user_prompt_is_resumed(self):
+        # Derived: a fresh prompt and reply appended to the finished run, as resuming the session writes.
+        records = read_records(self.session_path())
+        prompt = json.loads(json.dumps([r for r in records if (r.get("message") or {}).get("role") == "user"][-1]))
+        reply = json.loads(json.dumps([r for r in records if (r.get("message") or {}).get("role") == "assistant"][-1]))
+        prompt["id"], reply["id"] = "u0000002", "a0000002"
+        write_records(self.session_path(), records + [prompt, reply])
+        err = self.assertError(self.receipt(), 3, "resumed")
+        self.assertEqual(err["prompts"], 2)
+        self.assertEqual(Path(err["source_path"]), self.session_path())
+
+    def test_unfinished_session_is_incomplete(self):
+        def last_assistant(records):
+            return [r for r in records if (r.get("message") or {}).get("role") == "assistant"][-1]
+
+        # The last assistant turn stopped for a tool call: the run was still going.
+        records = read_records(self.session_path())
+        last_assistant(records)["message"]["stopReason"] = "toolUse"
+        write_records(self.session_path(), records)
+        err = self.assertError(self.receipt(), 5, "incomplete")
+        self.assertEqual(Path(err["source_path"]), self.session_path())
+        # Other stop reasons (error, aborted, length) are not a finished answer either.
+        for reason in ("error", "aborted", "length", None):
+            with self.subTest(stop=reason):
+                records = read_records(self.session_path())
+                message = last_assistant(records)["message"]
+                message.pop("stopReason", None)
+                if reason:
+                    message["stopReason"] = reason
+                write_records(self.session_path(), records)
+                self.assertError(self.receipt(), 5, "incomplete")
+        # A session with a prompt but no assistant turn yet is incomplete.
+        records = [r for r in read_records(FIXTURES / "pi" / PI_OPUS_REL) if (r.get("message") or {}).get("role") != "assistant"]
+        write_records(self.session_path(), records)
+        self.assertError(self.receipt(), 5, "incomplete")
+        # A transcript cut mid-record is still being written.
+        text = (FIXTURES / "pi" / PI_OPUS_REL).read_text(encoding="utf-8")
+        self.session_path().write_text(text[:-40], encoding="utf-8")
+        self.assertError(self.receipt(), 5, "incomplete")
+
+    def test_unrecognised_session_is_refused(self):
+        original = read_records(FIXTURES / "pi" / PI_OPUS_REL)
+
+        def assistant(records):
+            return [r for r in records if (r.get("message") or {}).get("role") == "assistant"][0]
+
+        def drop_first(records):
+            del records[0]
+
+        def no_id(records):
+            records[0].pop("id")
+
+        def odd_id(records):
+            records[0]["id"] = "../escape"
+
+        def no_prompt(records):
+            records[:] = [r for r in records if (r.get("message") or {}).get("role") != "user"]
+
+        def bad_time(records):
+            assistant(records)["timestamp"] = "yesterday"
+
+        def no_duration(records):
+            assistant(records)["message"].pop("durationMs")
+
+        cases = {"no session record first": drop_first, "session without id": no_id, "session id not an id": odd_id,
+                 "no user prompt": no_prompt, "assistant timestamp not ISO": bad_time, "no durationMs": no_duration}
+        for label, mutate in cases.items():
+            with self.subTest(case=label):
+                records = json.loads(json.dumps(original))
+                mutate(records)
+                write_records(self.session_path(), records)
+                self.assertError(self.receipt(), 6, "unrecognised_format")
+        # A record that is not JSON in the middle of the file, and a file that is not a transcript.
+        lines = (FIXTURES / "pi" / PI_OPUS_REL).read_text(encoding="utf-8").splitlines()
+        self.session_path().write_text("\n".join(lines[:3] + ["{oops"] + lines[3:]) + "\n", encoding="utf-8")
+        self.assertError(self.receipt(), 6, "unrecognised_format")
+        self.session_path().write_text('{"hello": "world"}\n', encoding="utf-8")
+        self.assertError(self.receipt(), 6, "unrecognised_format")
+        # A session file that does not exist is not found.
+        self.assertError(self.pi_receipt("--session-file", str(self.pi / "nope.jsonl"),
+                                         "--gateway-log", str(self.log_path())), 2, "not_found")
+
+    def lookup(self, session_id, *extra, **kwargs):
+        return self.pi_receipt("--session-id", session_id, "--gateway-log", str(self.log_path()), *extra, **kwargs)
+
+    def test_session_id_lookup_and_ambiguity(self):
+        sessions = self.pi / "sessions"  # its directories start with "--", as Pi names them
+        code, out, err = self.lookup(PI_OPUS_ID, "--sessions-dir", str(sessions))
+        self.assertEqual((code, err), (0, None))
+        self.assertEqual(Path(out["source_path"]), self.session_path())
+        self.assertEqual(out["execution_id"], f"pi-{PI_OPUS_ID}")
+        self.assertError(self.lookup("0b1c2d3e-0000-4000-8000-0000000000ff", "--sessions-dir", str(sessions)), 2, "not_found")
+        self.assertError(self.lookup(PI_OPUS_ID, "--sessions-dir", str(self.tmp / "no-such-dir")), 2, "not_found")
+        # The same id saved under a second working directory is ambiguous, and names both files.
+        other = sessions / "--other-cwd--"
+        other.mkdir()
+        shutil.copy(self.session_path(), other / self.session_path().name)
+        err = self.assertError(self.lookup(PI_OPUS_ID, "--sessions-dir", str(sessions)), 3, "ambiguous")
+        self.assertEqual(len(err["candidates"]), 2)
+        # An explicit --session-file still picks one.
+        self.assertEqual(self.receipt()[0], 0)
+        # Unsafe ids never reach the glob, and exactly one of --session-file / --session-id is required.
+        for bad in ("../x", "*", "a b", ""):
+            with self.subTest(session_id=bad):
+                self.assertError(self.lookup(bad, "--sessions-dir", str(sessions)), 1, "invalid_argument")
+        self.assertError(self.pi_receipt("--gateway-log", str(self.log_path())), 1, "invalid_argument")
+        self.assertError(self.pi_receipt("--session-id", PI_OPUS_ID, "--session-file", str(self.session_path())),
+                         1, "invalid_argument")
+
+    def test_default_locations_follow_the_environment(self):
+        home = self.tmp / "home"
+        log = home / ".omniroute/logs/application/app.log"
+        log.parent.mkdir(parents=True)
+        shutil.copy(self.log_path(), log)
+        agent = home / ".pi/agent"
+        (agent / "sessions").mkdir(parents=True)
+        shutil.copytree(self.pi / "sessions/--fixture-cwd--", agent / "sessions/--fixture-cwd--")
+        # No flags beyond the id: sessions under ~/.pi/agent/sessions, log under ~/.omniroute.
+        code, out, err = self.pi_receipt("--session-id", PI_OPUS_ID)
+        self.assertEqual((code, err), (0, None))
+        self.assertEqual(Path(out["source_path"]).parent.parent, agent / "sessions")
+        self.assertEqual([Path(p) for p in out["gateway_paths"]], [log])
+        # PI_CODING_AGENT_DIR moves the agent directory; PI_CODING_AGENT_SESSION_DIR moves only the sessions.
+        moved = self.tmp / "moved-agent"
+        shutil.move(str(agent), str(moved))
+        self.assertError(self.pi_receipt("--session-id", PI_OPUS_ID), 2, "not_found")
+        code, out, err = self.pi_receipt("--session-id", PI_OPUS_ID, extra_env={"PI_CODING_AGENT_DIR": str(moved)})
+        self.assertEqual((code, err), (0, None))
+        only = self.tmp / "only-sessions"
+        shutil.copytree(moved / "sessions", only)
+        code, out, err = self.pi_receipt("--session-id", PI_OPUS_ID, extra_env={"PI_CODING_AGENT_SESSION_DIR": str(only)})
+        self.assertEqual((code, err), (0, None))
+        self.assertEqual(Path(out["source_path"]).parent.parent, only)
+        # models.json for pi-preflight follows PI_CODING_AGENT_DIR the same way.
+        shutil.copy(self.pi / "models.json", moved / "models.json")
+        code, out, err = self.preflight("--provider", "omniroute", "--model", "claude/claude-opus-5-5", "--thinking", "xhigh",
+                                        extra_env={"PI_CODING_AGENT_DIR": str(moved)})
+        self.assertEqual((code, err), (0, None))
+        self.assertEqual(Path(out["models_json"]), moved / "models.json")
+        self.assertError(self.preflight("--provider", "omniroute", "--model", "claude/claude-opus-5-5", "--thinking", "xhigh"),
+                         2, "not_found")
+
+    def test_gateway_log_is_streamed_never_read_whole(self):
+        # The real log is tens of MB: the scan must iterate it line by line. Run main() in-process with
+        # the log opened through a proxy that refuses read()/readlines() and with Path reads blocked.
+        spec = importlib.util.spec_from_file_location("receipt_under_test", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        log = str(self.log_path())
+        real_open = open
+        opened = []
+
+        class Streamed:
+            def __init__(self, stream):
+                self._stream = stream
+
+            def __enter__(self):
+                self._stream.__enter__()
+                return self
+
+            def __exit__(self, *exc):
+                return self._stream.__exit__(*exc)
+
+            def __iter__(self):
+                return iter(self._stream)
+
+            def read(self, *args):
+                raise AssertionError("the gateway log must not be read whole")
+
+            readlines = readline = read
+
+        def guarded_open(path, *args, **kwargs):
+            stream = real_open(path, *args, **kwargs)
+            if str(path) != log:
+                return stream
+            opened.append(str(path))
+            return Streamed(stream)
+
+        def refuse(self, *args, **kwargs):
+            if str(self) == log:
+                raise AssertionError("the gateway log must not be read whole")
+            return real_read(self, *args, **kwargs)
+
+        real_read = module.Path.read_text
+        module.open = guarded_open
+        out = io.StringIO()
+        try:
+            module.Path.read_text = refuse
+            with contextlib.redirect_stdout(out):
+                code = module.main(["pi", "--session-file", str(self.session_path()), "--gateway-log", log])
+        finally:
+            module.Path.read_text = real_read
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertEqual(json.loads(out.getvalue())["attested_effort"], "xhigh")
+        self.assertEqual(opened, [log])
+
+    def test_window_is_the_session_span_with_five_seconds_of_slack(self):
+        # The fixture turn ends at 08:04:03.4 after 3.0 s of work: the window is 08:03:55.4 to 08:04:08.4.
+        base = self.log_path().read_text(encoding="utf-8")
+        inside = self.http_line("2026-12-04T08:03:56.000Z", "claude/claude-opus-5-5", "2 msgs | effort=high")
+        outside = self.http_line("2026-12-04T08:03:55.000Z", "claude/claude-opus-5-5", "2 msgs | effort=high")
+        self.log_path().write_text(base + outside, encoding="utf-8")
+        self.assertEqual(self.receipt()[0], 0)
+        self.log_path().write_text(base + inside, encoding="utf-8")
+        err = self.assertError(self.receipt(), 4, "mixed_or_unknown_settings")
+        self.assertEqual(sorted(err["efforts"]), ["high", "xhigh"])
+        late = self.http_line("2026-12-04T08:04:08.000Z", "claude/claude-opus-5-5", "2 msgs | effort=high")
+        self.log_path().write_text(base + late, encoding="utf-8")
+        self.assertError(self.receipt(), 4, "mixed_or_unknown_settings")
+        too_late = self.http_line("2026-12-04T08:04:09.000Z", "claude/claude-opus-5-5", "2 msgs | effort=high")
+        self.log_path().write_text(base + too_late, encoding="utf-8")
+        self.assertEqual(self.receipt()[0], 0)
+
+    def test_timestamps_with_offsets_and_short_fractions_are_read_as_instants(self):
+        records = read_records(self.session_path())
+        for record in records:
+            if (record.get("message") or {}).get("role") == "assistant":
+                record["timestamp"] = "2026-12-04T18:04:03.4+10:00"  # the same instant as 08:04:03.400Z
+        write_records(self.session_path(), records)
+        code, out, err = self.receipt()
+        self.assertEqual((code, err), (0, None))
+        self.assertEqual(out["gateway_request_count"], 1)
+
+    def test_attested_effort_may_differ_from_the_client_level_and_is_reported_as_the_gateways(self):
+        records = read_records(self.session_path())
+        for record in records:
+            if record["type"] == "thinking_level_change":
+                record["thinkingLevel"] = "high"
+            if (record.get("message") or {}).get("role") == "assistant":
+                record["message"]["thinkingLevel"] = "high"
+        write_records(self.session_path(), records)
+        code, out, err = self.receipt()
+        self.assertEqual((code, err), (0, None))
+        self.assertEqual((out["client_thinking_level"], out["attested_effort"]), ("high", "xhigh"))
+
+    def test_efforts_compare_case_insensitively_and_rotated_logs_are_all_read(self):
+        lines = self.log_path().read_text(encoding="utf-8").splitlines()
+        first, second = self.tmp / "app.log.1", self.tmp / "app.log"
+        first.write_text("\n".join(l for l in lines if "08:04:00.300Z" not in l) + "\n", encoding="utf-8")
+        second.write_text("\n".join(l for l in lines if "08:04:00.300Z" in l).replace("effort=xhigh", "effort=XHIGH") + "\n",
+                          encoding="utf-8")
+        code, out, err = self.pi_receipt("--session-file", str(self.session_path()), "--gateway-log", str(first),
+                                         "--gateway-log", str(second))
+        self.assertEqual((code, err), (0, None))
+        self.assertEqual((out["attested_effort"], out["gateway_request_count"]), ("xhigh", 1))
+        self.assertEqual([Path(p) for p in out["gateway_paths"]], [first, second])
+
+
 class ReadOnlyTests(ReceiptTestCase):
     def test_script_never_writes(self):
         scripts_before = tree_state(SCRIPT.parent)
@@ -440,6 +1067,16 @@ class ReadOnlyTests(ReceiptTestCase):
         self.codex(PARENT_A, "--since", "2026-12-02T00:00:00Z")
         self.codex(PARENT_B, "--since", "2026-12-02T00:00:00Z")
         self.codex(MIXED_PARENT, "--since", "2026-11-30T00:00:00Z")
+        # The Pi subcommands read models.json, saved sessions and the gateway log, and write nothing.
+        for model, level in (("claude/claude-opus-5-5", "xhigh"), ("claude/claude-opus-5-xhigh", "xhigh"),
+                             ("claude/claude-opus-9", "high"), ("opencode-go/kimi-k3-max", "high")):
+            self.preflight("--provider", "omniroute", "--models-json", str(self.pi / "models.json"),
+                           "--model", model, "--thinking", level)
+        log = str(self.pi / "app.log")
+        self.pi_receipt("--session-file", str(self.pi / PI_OPUS_REL), "--gateway-log", log)
+        self.pi_receipt("--session-file", str(self.pi / PI_ALIAS_REL), "--gateway-log", log)
+        self.pi_receipt("--session-id", PI_OPUS_ID, "--sessions-dir", str(self.pi / "sessions"), "--gateway-log", log)
+        self.pi_receipt("--session-id", "missing", "--sessions-dir", str(self.pi / "sessions"), "--gateway-log", log)
         self.assertEqual(tree_state(self.tmp), before)
         self.assertEqual(tree_state(SCRIPT.parent), scripts_before)
 
@@ -450,6 +1087,8 @@ class ReadOnlyTests(ReceiptTestCase):
         for forbidden in ("write_text", "write_bytes", "mkdir", "unlink", "rename", "replace(", "remove(",
                           "rmtree", "'w'", '"w"', "'a'", '"a"', "subprocess"):
             self.assertNotIn(forbidden, source)
+
+
 
 
 if __name__ == "__main__":

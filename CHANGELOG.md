@@ -70,6 +70,8 @@ Receipt (`receipt.py`):
 
 - A helper continued with `SendMessage` after its report is now detected on Claude Code. A coordinator message that arrives after the transcript has finished counts as a new prompt segment, and so does a second handback of the report. A steering message during the run does not. Both give exit 3 (`resumed`), and the run cannot be scored.
 - A nested Codex helper is found by its task name. When no child's `agent_path` equals `/root/<child>`, the last segment is matched among the children of `--parent-thread`. Exactly one match is accepted, more than one is ambiguous, and a not-found error lists each child's `agent_path`.
+- Fixes issue #49: a helper run through the Pi coding agent and an OmniRoute gateway could silently run without the requested reasoning effort. New `pi-preflight` (exit 7, `effort_not_sendable`) reads Pi's `models.json` and refuses when Pi cannot send the requested effort: the model is not a reasoning model, `compat.supportsReasoningEffort` resolves to false (the model entry wins over its provider), the level's `thinkingLevelMap` value is `null`, or `xhigh` or `max` has no map string. It lists up to ten alternatives in the same provider and warns on a remapped level, an unset `supportsReasoningEffort` and an effort-suffixed id. It never prints `apiKey` or `headers` and never opens `auth.json`.
+- New `pi`: a read-only report of what a saved Pi session asked an OmniRoute gateway for. Exit 0 returns a `gateway-attested-request` with `verified: false` and no `effective_*` keys. Exit 4 means the gateway requests for the model in the session's time window carried no effort or more than one (the effort-suffixed-alias case). The gateway log is streamed, never read whole. Pi's `keepalive` `responseModel` is never read.
 
 Hooks and activation:
 
@@ -83,6 +85,7 @@ Docs.
 
 - `INSTALL.md` drops the 0.2.0, 0.4.0 and Claude Code 2.1.283 notes. It gives the Python floor (3.9, and 3.11 only for context-stack TOML edits), the Claude and Codex upgrade commands, the Codex trust steps for three hooks, the guard self-test, `OPTIMAX_USER` and the `claude -p` permission rule.
 - The skill and its references describe the marker rule, the escapes as the code has them, the stdin form, `abandon`, the `Stop` hook, the Advisor stall policy and the Codex tool names. The README and the site match.
+- `platforms.md` has a new Gateways (Pi, OmniRoute) section: select the effort with `--thinking` on an exact model id, not an effort-suffixed alias; run the preflight before dispatch; a gateway lane is report-only and never learning-eligible; the three receipt levels; Pi's `responseModel` reads `keepalive` behind OmniRoute streaming. `SKILL.md` names the preflight before a Pi or gateway dispatch. The help pages `limits` and `troubleshooting` have an entry each.
 
 Known limits.
 
@@ -97,6 +100,10 @@ Known limits.
 - On Codex, `ox_unscored_review` and `ox_unscored_research` are not tied to read-only work, except that `research` is refused for `agent_type` `worker`. On Claude Code, `unscored (review)` passes for agent types that can edit files.
 - The guard cannot tell when one run id is used for two dispatches.
 - The new `Stop` hook, the follow-up guard and the changed hook texts have unit tests that replay real payloads. Their live re-check on Claude Code and Codex is not recorded yet.
+- A gateway lane is a gateway-attested request at best: it shows what Pi sent and the gateway received, not what the provider applied, and it has no join key (the gateway stores no client session id and Pi's response id is a constant), so the claim is "every request for this model in this time window carried this effort". It is never learning-eligible, and it is not an effective receipt.
+- Not done for gateways: reading OmniRoute's `storage.sqlite` `call_logs`; any ledger, `assess`, `status` or policy change for gateway lanes; guard or hook coverage of `pi -p` commands (the guard matches the Agent and Task tools only); other gateways (LiteLLM and similar), Pi built-in providers and `modelOverrides`, and fuzzy Pi model patterns; a level field on the existing `claude` and `codex` outputs.
+- The Pi session and OmniRoute log formats and the model-over-provider `compat` precedence were observed on Pi 1.7.0 and OmniRoute on 2026-12-04, not taken from Pi's source. The 5 s window slack is a judgement, not measured.
+
 
 ## 0.7.5
 

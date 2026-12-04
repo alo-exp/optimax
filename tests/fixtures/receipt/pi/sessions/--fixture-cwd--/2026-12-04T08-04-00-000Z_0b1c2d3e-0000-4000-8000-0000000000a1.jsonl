@@ -1,0 +1,6 @@
+{"type": "session", "version": 3, "id": "0b1c2d3e-0000-4000-8000-0000000000a1", "timestamp": "2026-12-04T08:04:00.000Z", "cwd": "/fixture/cwd"}
+{"type": "model_change", "id": "m0000001", "parentId": null, "timestamp": "2026-12-04T08:04:00.100Z", "provider": "omniroute", "modelId": "claude/claude-opus-5-5"}
+{"type": "thinking_level_change", "id": "t0000001", "parentId": "m0000001", "timestamp": "2026-12-04T08:04:00.100Z", "thinkingLevel": "xhigh"}
+{"type": "message", "id": "s0000001", "parentId": "t0000001", "timestamp": "2026-12-04T08:04:00.100Z", "message": {"role": "system", "content": "", "sections": {"preamble": "[fixture]"}}}
+{"type": "message", "id": "u0000001", "parentId": "s0000001", "timestamp": "2026-12-04T08:04:00.200Z", "message": {"role": "user", "content": [{"type": "text", "text": "[fixture prompt]"}]}}
+{"type": "message", "id": "a0000001", "parentId": "u0000001", "timestamp": "2026-12-04T08:04:03.400Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "[fixture reply]"}], "api": "openai-completions", "provider": "omniroute", "model": "claude/claude-opus-5-5", "usage": {"input": 10, "output": 5}, "stopReason": "stop", "responseId": "chatcmpl-keepalive", "responseModel": "keepalive", "durationMs": 3000, "thinkingLevel": "xhigh"}}

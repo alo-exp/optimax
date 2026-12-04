@@ -118,6 +118,8 @@ Each feature page ends with the limits that apply to it:
 - [Team sync](team-sync.md#limits)
 - [Context stack](context-stack.md#limits)
 
+- **Pi and gateway helpers.** Optimax can check that Pi will send the effort you asked for (`receipt.py pi-preflight`) and can report what a saved Pi session asked an OmniRoute gateway for (`receipt.py pi`). That is a gateway-attested request: it does not show what the provider applied, so these lanes never count toward learning.
+
 ## Report a problem
 
 If Optimax did something this page says it should not, or a limit is missing here, open an issue on the [Optimax repository](https://github.com/alo-exp/optimax/issues) with the `status` output, your host and its version, and the plugin version.

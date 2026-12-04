@@ -1,0 +1,154 @@
+{
+  "providers": {
+    "omniroute": {
+      "baseUrl": "http://127.0.0.1:20128/v1",
+      "api": "openai-completions",
+      "apiKey": "FIXTURE-NOT-A-KEY",
+      "headers": {
+        "x-fixture-token": "FIXTURE-HEADER-SECRET"
+      },
+      "compat": {
+        "supportsDeveloperRole": false,
+        "supportsReasoningEffort": false,
+        "maxTokensField": "max_tokens"
+      },
+      "models": [
+        {
+          "id": "claude/claude-opus-5-high",
+          "name": "Claude Opus 5 High",
+          "reasoning": true,
+          "input": [
+            "text"
+          ]
+        },
+        {
+          "id": "claude/claude-opus-5-xhigh",
+          "name": "Claude Opus 5 XHigh",
+          "reasoning": true,
+          "input": [
+            "text"
+          ]
+        },
+        {
+          "id": "claude/claude-opus-5-5",
+          "name": "Claude Opus 5.5",
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "minimal": null,
+            "low": "low",
+            "medium": "medium",
+            "high": "high",
+            "xhigh": "xhigh",
+            "max": "max"
+          },
+          "input": [
+            "text"
+          ],
+          "compat": {
+            "supportsReasoningEffort": true
+          }
+        },
+        {
+          "id": "claude/claude-sonnet-5-5",
+          "name": "Claude Sonnet 5.5",
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "low": "low",
+            "medium": "medium",
+            "high": "high"
+          },
+          "input": [
+            "text"
+          ],
+          "compat": {
+            "supportsReasoningEffort": true
+          }
+        },
+        {
+          "id": "codex/gpt-6.2-sol",
+          "name": "GPT 6.2 Sol",
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "low": "low",
+            "medium": "medium",
+            "high": "high",
+            "xhigh": "xhigh",
+            "max": null
+          },
+          "input": [
+            "text"
+          ],
+          "compat": {
+            "supportsReasoningEffort": true
+          }
+        },
+        {
+          "id": "claude/claude-remap-5",
+          "name": "Remapped levels",
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "high": "HIGH",
+            "xhigh": "max"
+          },
+          "input": [
+            "text"
+          ],
+          "compat": {
+            "supportsReasoningEffort": true
+          }
+        },
+        {
+          "id": "opencode-go/kimi-k3-max",
+          "name": "Kimi K3 Max",
+          "reasoning": true,
+          "input": [
+            "text"
+          ],
+          "compat": {
+            "supportsReasoningEffort": true
+          }
+        },
+        {
+          "id": "opencode-go/plain-chat",
+          "name": "Plain chat",
+          "reasoning": false,
+          "input": [
+            "text"
+          ],
+          "compat": {
+            "supportsReasoningEffort": true
+          }
+        }
+      ]
+    },
+    "bare": {
+      "baseUrl": "http://127.0.0.1:9/v1",
+      "api": "openai-completions",
+      "apiKey": "FIXTURE-NOT-A-KEY-2",
+      "models": [
+        {
+          "id": "plain-reasoner",
+          "name": "Plain reasoner",
+          "reasoning": true,
+          "input": [
+            "text"
+          ]
+        },
+        {
+          "id": "claude/claude-opus-5-5",
+          "name": "Claude Opus 5.5 mirror",
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "xhigh": "xhigh"
+          },
+          "input": [
+            "text"
+          ],
+          "compat": {
+            "supportsReasoningEffort": true
+          }
+        }
+      ]
+    }
+  }
+}

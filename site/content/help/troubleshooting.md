@@ -3,7 +3,7 @@ title: Troubleshooting
 summary: Fixes for the hooks not loading in Codex, a helper dispatch or a stop blocked by an Optimax hook, a policy that will not turn on, a status of off, refused sync, failed verify checks and version mismatches.
 order: 40
 group: Troubleshooting
-keywords: [troubleshooting, dispatch guard, not working, hook, codex hooks, status off, auto-activation, sync refused, reason codes, verify, version mismatch, blocked]
+keywords: [troubleshooting, dispatch guard, pi gateway, hook, codex hooks, status off, auto-activation, sync refused, omniroute, verify, version mismatch, blocked]
 ---
 
 Start with `status`. It tells you what applies in this session and why, and most problems below show up there.
@@ -100,6 +100,14 @@ Symptom: a controller command stops with an error that names a ledger file, a ro
 1. Run `doctor`. It reads the ledger without a lock, writes nothing, and says whether the ledger is healthy and where the first bad row is.
 2. Run `doctor --repair` to keep the longest valid prefix. It saves a copy of the ledger first, as `<ledger>.corrupt-<time>`. A ledger written by a newer Optimax can look damaged: upgrade instead of repairing.
 3. If you only need the session off, run `off`. It works on a damaged ledger and appends one well-formed row.
+
+## The effort was silently dropped through Pi or OmniRoute
+
+Symptom: a helper run with `pi -p --thinking xhigh` shows `thinkingLevel: "high"` in Pi's log, or the gateway's request log has no `effort=` for it.
+
+Cause: Pi sends a reasoning effort only when the model entry in `~/.pi/agent/models.json` has `compat.supportsReasoningEffort: true` (the model entry overrides its provider) and a `thinkingLevelMap` string for the level. An alias whose name ends in `-xhigh` does not set the effort.
+
+Fix: run `python3 -I -B <plugin>/skills/optimax/scripts/receipt.py pi-preflight --provider PROVIDER --model MODEL_ID --thinking LEVEL`. Exit 7 names the reason and lists models that can send the effort. Dispatch with the exact model id and `--thinking`, and keep the Pi session so `receipt.py pi` can report it afterwards. Exit 4 from `receipt.py pi` means the effort was not sent or cannot be attributed to this session.
 
 ## Other controller messages
 

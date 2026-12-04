@@ -13,11 +13,35 @@ Read-only and stdlib only. Run as ``python3 -I -B receipt.py HOST ...``:
       the parent). Without --since it scans today and yesterday in both UTC and
       local time; --now fixes "today" for reproducible scans.
 
+  pi-preflight --model ID --thinking LEVEL [--provider NAME] [--models-json PATH]
+      Reads Pi's models.json ($PI_CODING_AGENT_DIR/models.json, else ~/.pi/agent/models.json)
+      and checks that Pi can send LEVEL (off minimal low medium high xhigh max) for the exact
+      model id. ID:LEVEL is accepted in place of --thinking. Prints {check, status ok|warn,
+      provider, model_id, thinking, sent_effort, supports_reasoning_effort, supports_source,
+      warnings, models_json}; it never prints apiKey, headers or any other provider field.
+      When the effort cannot be sent (the model is not a reasoning model, compat
+      supportsReasoningEffort resolves to false, the level is hidden or not opted in) it exits 7
+      with a JSON refusal and the ids in the same provider that can send it. Do not dispatch
+      that lane.
+  pi (--session-file PATH | --session-id ID [--sessions-dir DIR]) [--gateway-log FILE]...
+      Reports what a saved Pi session asked a gateway for. Reads the session (DIR defaults to
+      $PI_CODING_AGENT_SESSION_DIR, else $PI_CODING_AGENT_DIR/sessions, else
+      ~/.pi/agent/sessions; DIR/*/*_ID.jsonl) and streams the OmniRoute app log
+      (--gateway-log, repeatable; default ~/.omniroute/logs/application/app.log). Every inbound
+      gateway request for the session's model in the session's time window (plus 5 s either
+      side) must carry the same effort= value. Prints {level "gateway-attested-request",
+      verified false, host, gateway, attested_model_id, attested_effort, client_thinking_level,
+      upstream_model_id, execution_id "pi-<id>", record_count, gateway_request_count,
+      source_path, gateway_paths, note}. It has no effective_* keys: it shows what Pi sent and
+      the gateway received, not what the provider applied, and is never an effective receipt.
+      Pi's responseModel and responseId (keepalive behind OmniRoute) are never read.
+
 On success prints one JSON object on stdout and exits 0:
   {effective_model_id, effective_effort, execution_id, source_path, host, record_count}
-Otherwise prints one JSON object {error, message, ...} on stderr and exits:
+(claude and codex), or the objects above (pi-preflight, pi). Otherwise prints one JSON object
+{error, message, ...} on stderr and exits:
   1 invalid_argument, 2 not_found, 3 ambiguous (or resumed), 4 mixed_or_unknown_settings,
-  5 incomplete, 6 unrecognised_format.
+  5 incomplete, 6 unrecognised_format, 7 effort_not_sendable (pi-preflight only).
 
 This reports what the local host recorded. It is local host evidence, not provider
 authentication, and it does not check the result against a reservation: a receipt
@@ -39,6 +63,7 @@ HANDBACK_TOOLS = {"SubagentHandback"}
 EXIT_CODES = {
     "invalid_argument": 1, "not_found": 2, "ambiguous": 3, "resumed": 3,
     "mixed_or_unknown_settings": 4, "incomplete": 5, "unrecognised_format": 6,
+    "effort_not_sendable": 7,
 }
 
 
@@ -417,6 +442,314 @@ def find_codex(parent_thread, task_name=None, since=None, sessions_dir=None, now
                 source_path=str(path), host="codex", record_count=contexts)
 
 
+# --- Pi (preflight and gateway-attested request) -----------------------------------
+
+THINKING_LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+EFFORT_WORDS = THINKING_LEVELS[1:]
+
+
+def _models_json_path(models_json):
+    if models_json is not None:
+        return Path(models_json)
+    base = os.environ.get("PI_CODING_AGENT_DIR")
+    return (Path(base) if base else Path.home() / ".pi" / "agent") / "models.json"
+
+
+def _load_models(path):
+    if not Path(path).is_file():
+        _fail("not_found", f"Pi models file does not exist: {path}")
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        _fail("unrecognised_format", f"cannot read {path} as JSON")
+    providers = data.get("providers") if isinstance(data, dict) else None
+    if not isinstance(providers, dict):
+        _fail("unrecognised_format", f"{path} has no providers object")
+    return providers
+
+
+def _model_entries(provider_cfg):
+    models = provider_cfg.get("models") if isinstance(provider_cfg, dict) else None
+    return [m for m in models if isinstance(m, dict) and isinstance(m.get("id"), str)] if isinstance(models, list) else []
+
+
+def _resolve_pi_model(providers, model, provider):
+    """(provider name, provider config, model entry) for an exact id; an id may be prefixed by its provider."""
+    ids = sorted({m["id"] for cfg in providers.values() for m in _model_entries(cfg)})
+    note = "only exact model ids from models.json are checked"
+    if provider is not None:
+        if provider not in providers:
+            _fail("not_found", f"provider {provider} is not in models.json", providers=sorted(providers))
+        ids = [m["id"] for m in _model_entries(providers[provider])]
+        found = [m for m in _model_entries(providers[provider]) if m["id"] == model]
+        if not found:
+            _fail("not_found", f"{model} is not a model id of provider {provider}; {note}",
+                  provider=provider, model_ids=ids[:50])
+        return provider, providers[provider], found[0]
+    found = [(name, m) for name, cfg in providers.items() for m in _model_entries(cfg) if m["id"] == model]
+    if not found and "/" in model:
+        name, rest = model.split("/", 1)
+        found = [(name, m) for m in _model_entries(providers.get(name)) if m["id"] == rest]
+    if not found:
+        _fail("not_found", f"{model} is not a model id in models.json; {note}", model_ids=ids[:50])
+    if len(found) > 1:
+        _fail("ambiguous", f"{model} is a model id of more than one provider; pass --provider",
+              providers=sorted(name for name, _ in found))
+    name, entry = found[0]
+    return name, providers[name], entry
+
+
+def _compat_support(provider_cfg, entry):
+    """(value, source) of compat.supportsReasoningEffort: the model entry wins over its provider."""
+    for source, holder in (("model", entry), ("provider", provider_cfg)):
+        compat = holder.get("compat")
+        if isinstance(compat, dict) and isinstance(compat.get("supportsReasoningEffort"), bool):
+            return compat["supportsReasoningEffort"], source
+    return None, "unset"
+
+
+def _pi_blocker(provider_cfg, entry, level):
+    """The first reason Pi cannot send `level` for this entry, else None. Level off sends nothing."""
+    if level == "off":
+        return None
+    if entry.get("reasoning") is not True:
+        return "model_not_reasoning", ("%s is not a reasoning model in models.json (reasoning is not true), so Pi "
+                                       "sends no thinking level for it." % entry["id"])
+    support, source = _compat_support(provider_cfg, entry)
+    if support is False:
+        where = "no model override" if source == "provider" else "the model entry sets it"
+        return "effort_not_sent", ("Pi will not send a reasoning effort for %s: compat.supportsReasoningEffort is false "
+                                   "(%s). The lane would run at the gateway's default effort. Use a model entry that "
+                                   "supports it and pass --thinking." % (entry["id"], where))
+    levels = entry.get("thinkingLevelMap")
+    levels = levels if isinstance(levels, dict) else {}
+    if level in levels and levels[level] is None:
+        return "level_hidden", ("Pi hides thinking level %s for %s (thinkingLevelMap.%s is null); it cannot be sent."
+                                % (level, entry["id"], level))
+    if level in ("xhigh", "max") and not isinstance(levels.get(level), str):
+        return "level_not_opted_in", ("Pi sends %s only when thinkingLevelMap.%s is a string; %s has none, so Pi falls "
+                                      "back to a lower level." % (level, level, entry["id"]))
+    return None
+
+
+def _sent_effort(entry, level):
+    """What Pi puts on the wire for `level`: the thinkingLevelMap string, else the level itself."""
+    if level == "off":
+        return None
+    levels = entry.get("thinkingLevelMap")
+    mapped = levels.get(level) if isinstance(levels, dict) else None
+    return mapped if isinstance(mapped, str) else level
+
+
+def _pi_warnings(provider_cfg, entry, level):
+    warnings = []
+    if level == "off":
+        return warnings
+    sent = _sent_effort(entry, level)
+    if sent.strip().lower() != level:
+        warnings.append(dict(code="level_remapped", message=(
+            "Pi sends %s instead of %s for %s (thinkingLevelMap.%s); the gateway receives the mapped value."
+            % (sent, level, entry["id"], level))))
+    support, _ = _compat_support(provider_cfg, entry)
+    if support is None:
+        warnings.append(dict(code="effort_support_unknown", message=(
+            "compat.supportsReasoningEffort is not set for %s or its provider, so it is unknown whether Pi sends "
+            "the effort; check the gateway's request log." % entry["id"])))
+    suffix = entry["id"].rsplit("-", 1)[-1] if "-" in entry["id"] else ""
+    if suffix in EFFORT_WORDS:
+        warnings.append(dict(code="effort_suffix_alias", message=(
+            '%s ends in "-%s". A suffix does not set the effort; only --thinking does, and a gateway may route the '
+            "alias to a generic model." % (entry["id"], suffix))))
+    return warnings
+
+
+def _split_thinking(model, thinking):
+    """Apply a ``:<level>`` suffix of --model; a suffix that is not a level stays part of the id."""
+    head, _, tail = model.rpartition(":")
+    if head and tail in THINKING_LEVELS:
+        if thinking is not None and thinking != tail:
+            _fail("invalid_argument", f"--model ends in :{tail} but --thinking is {thinking}; give one level")
+        model, thinking = head, tail
+    if thinking is None:
+        _fail("invalid_argument", "give --thinking (or a :<level> suffix on --model)")
+    if thinking not in THINKING_LEVELS:
+        _fail("invalid_argument", "--thinking must be one of " + " ".join(THINKING_LEVELS))
+    return model, thinking
+
+
+def preflight_pi(model, thinking, provider=None, models_json=None):
+    model, thinking = _split_thinking(model, thinking)
+    path = _models_json_path(models_json)
+    providers = _load_models(path)
+    provider, provider_cfg, entry = _resolve_pi_model(providers, model, provider)
+    blocked = _pi_blocker(provider_cfg, entry, thinking)
+    if blocked:
+        alternatives = [m["id"] for m in _model_entries(provider_cfg)
+                        if m is not entry and _pi_blocker(provider_cfg, m, thinking) is None][:10]
+        _fail("effort_not_sendable", blocked[1], reason=blocked[0], provider=provider, model_id=entry["id"],
+              thinking=thinking, alternatives=alternatives)
+    support, source = _compat_support(provider_cfg, entry)
+    warnings = _pi_warnings(provider_cfg, entry, thinking)
+    return dict(check="pi-preflight", status="warn" if warnings else "ok", provider=provider,
+                model_id=entry["id"], thinking=thinking, sent_effort=_sent_effort(entry, thinking),
+                supports_reasoning_effort=support, supports_source=source, warnings=warnings,
+                models_json=str(path))
+
+
+INSTANT_PATTERN = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})?$")
+GATEWAY_WINDOW_SLACK = datetime.timedelta(seconds=5)
+GATEWAY_REQUEST = re.compile(r"^\W*POST /v1/chat/completions \| ([^|]+?) \|(.*)$")
+GATEWAY_ROUTE = " \u2192 "
+GATEWAY_EFFORT = re.compile(r"\| effort=(\S+)")
+
+
+def _parse_instant(value):
+    """A UTC datetime from an ISO timestamp with any fraction length; None when it is not one."""
+    match = INSTANT_PATTERN.match(value) if isinstance(value, str) else None
+    if not match:
+        return None
+    stamp, fraction, zone = match.groups()
+    text = f"{stamp}.{(fraction or '0')[:6].ljust(6, '0')}" + ("+00:00" if zone in (None, "Z") else zone)
+    try:
+        return datetime.datetime.fromisoformat(text).astimezone(datetime.timezone.utc)
+    except ValueError:
+        return None
+
+
+def _pi_session(path):
+    records, truncated = _read_jsonl(path)
+    session = records[0] if records else {}
+    if session.get("type") != "session" or not isinstance(session.get("id"), str) \
+            or not ID_PATTERN.fullmatch(session["id"]) or len(session["id"]) > 128:
+        _fail("unrecognised_format", f"{path} does not start with a Pi session record that has an id")
+    messages = [r["message"] for r in records if r.get("type") == "message" and isinstance(r.get("message"), dict)]
+    assistants = [r for r in records if r.get("type") == "message"
+                  and isinstance(r.get("message"), dict) and r["message"].get("role") == "assistant"]
+    triples = {(r["message"].get("provider"), r["message"].get("model"), r["message"].get("thinkingLevel"))
+               for r in assistants}
+    if any(not isinstance(v, str) or not v for triple in triples for v in triple):
+        _fail("mixed_or_unknown_settings", "the session has an assistant record with an unknown provider, model or "
+              "thinking level", source_path=str(path))
+    changes = {(r.get("provider"), r.get("modelId")) for r in records if r.get("type") == "model_change"}
+    levels = {r.get("thinkingLevel") for r in records if r.get("type") == "thinking_level_change"}
+    provider, model, level = next(iter(triples)) if len(triples) == 1 else (None, None, None)
+    if assistants and (len(triples) != 1 or not changes <= {(provider, model)} or not levels <= {level}):
+        _fail("mixed_or_unknown_settings", "the session ran with more than one provider, model or thinking level",
+              source_path=str(path), triples=sorted([list(t) for t in triples]))
+    prompts = sum(1 for m in messages if m.get("role") == "user")
+    if not prompts:
+        _fail("unrecognised_format", f"{path} has no user prompt record")
+    if prompts > 1:
+        _fail("resumed", "the session holds more than one user prompt (resumed or re-prompted run)",
+              prompts=prompts, source_path=str(path))
+    if truncated or not assistants or assistants[-1]["message"].get("stopReason") != "stop":
+        _fail("incomplete", "the session has not finished: no final assistant reply with stopReason stop yet",
+              source_path=str(path))
+    return dict(id=session["id"], model=model, level=level, assistants=assistants)
+
+
+def _gateway_scan(paths, model, start, end):
+    """Requests for `model` between start and end, and the upstream ids routed for it. Streams each log."""
+    requests, upstreams = [], set()
+    for path in paths:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as stream:
+                for line in stream:
+                    if model not in line:
+                        continue
+                    try:
+                        record = json.loads(line)
+                    except ValueError:
+                        continue
+                    when = _parse_instant(record.get("time")) if isinstance(record, dict) else None
+                    if when is None or not start <= when <= end:
+                        continue
+                    if record.get("tag") == "ROUTING":
+                        left, arrow, right = (record.get("msg") or "").partition(GATEWAY_ROUTE)
+                        if arrow and left.strip() == model and right.strip():
+                            upstreams.add(right.strip())
+                        continue
+                    if record.get("tag") != "HTTP":
+                        continue
+                    match = GATEWAY_REQUEST.match(record.get("msg") or "")
+                    if match and match.group(1) == model:
+                        effort = GATEWAY_EFFORT.search(match.group(2))
+                        requests.append(effort.group(1) if effort else None)
+        except OSError as exc:
+            _fail("not_found", f"cannot read gateway log {path}: {exc.strerror or exc}")
+    return requests, upstreams
+
+
+def _pi_window(path, assistants):
+    """From the first turn's start (its record time less its duration) to the last turn's end, with slack."""
+    first, last = assistants[0], assistants[-1]
+    began, ended = _parse_instant(first.get("timestamp")), _parse_instant(last.get("timestamp"))
+    duration = first["message"].get("durationMs")
+    if began is None or ended is None or isinstance(duration, bool) or not isinstance(duration, (int, float)) \
+            or duration < 0:
+        _fail("unrecognised_format", f"{path} has assistant turns without a usable timestamp and durationMs")
+    return began - datetime.timedelta(milliseconds=duration) - GATEWAY_WINDOW_SLACK, ended + GATEWAY_WINDOW_SLACK
+
+
+def _pi_session_path(session_file, session_id, sessions_dir):
+    if session_file is not None:
+        return Path(session_file)
+    _check_id(session_id, "--session-id")
+    if sessions_dir is None:
+        sessions_dir = os.environ.get("PI_CODING_AGENT_SESSION_DIR")
+    if sessions_dir is None:
+        base = os.environ.get("PI_CODING_AGENT_DIR")
+        sessions_dir = Path(base) / "sessions" if base else Path.home() / ".pi" / "agent" / "sessions"
+    root = Path(sessions_dir)
+    if not root.is_dir():
+        _fail("not_found", f"Pi sessions directory does not exist: {root}")
+    matches = sorted(p for p in root.glob(f"*/*_{session_id}.jsonl") if p.is_file())
+    if not matches:
+        _fail("not_found", f"no saved Pi session matches {root / '*' / ('*_' + session_id + '.jsonl')}")
+    if len(matches) > 1:
+        _fail("ambiguous", "that session id is saved more than once; pass --session-file",
+              candidates=[str(p) for p in matches])
+    return matches[0]
+
+
+def find_pi(session_file=None, session_id=None, sessions_dir=None, gateway_logs=None):
+    path = _pi_session_path(session_file, session_id, sessions_dir)
+    if not gateway_logs:
+        gateway_logs = [Path.home() / ".omniroute" / "logs" / "application" / "app.log"]
+    if not path.is_file():
+        _fail("not_found", f"Pi session file does not exist: {path}")
+    session = _pi_session(path)
+    start, end = _pi_window(path, session["assistants"])
+    requests, upstreams = _gateway_scan([Path(p) for p in gateway_logs], session["model"], start, end)
+    if len(requests) < len(session["assistants"]):
+        _fail("not_found", f"{len(requests)} gateway requests for {session['model']} in the window, fewer than the "
+              f"{len(session['assistants'])} assistant turns of the session",
+              reason="gateway_requests_missing", model_id=session["model"], gateway_request_count=len(requests),
+              record_count=len(session["assistants"]), source_path=str(path))
+    missing = sum(1 for effort in requests if effort is None)
+    if missing:
+        _fail("mixed_or_unknown_settings",
+              f"{missing} of {len(requests)} gateway requests for {session['model']} in the window carried no effort; "
+              "the requested effort was not sent or cannot be attributed to this session.",
+              model_id=session["model"], gateway_request_count=len(requests), requests_without_effort=missing,
+              source_path=str(path))
+    efforts = sorted({effort.lower() for effort in requests})
+    if len(efforts) > 1:
+        _fail("mixed_or_unknown_settings",
+              f"the gateway requests for {session['model']} in the window carried more than one effort: "
+              + ", ".join(efforts), model_id=session["model"], efforts=efforts,
+              gateway_request_count=len(requests), source_path=str(path))
+    return dict(level="gateway-attested-request", verified=False, host="pi", gateway="omniroute",
+                attested_model_id=session["model"], attested_effort=efforts[0],
+                client_thinking_level=session["level"],
+                upstream_model_id=next(iter(upstreams)) if len(upstreams) == 1 else None,
+                execution_id=f"pi-{session['id']}", record_count=len(session["assistants"]),
+                gateway_request_count=len(requests), source_path=str(path),
+                gateway_paths=[str(p) for p in gateway_logs],
+                note="Shows what Pi sent and the gateway received, not what the provider applied. "
+                     "This is not an effective receipt.")
+
+
 # --- CLI ---------------------------------------------------------------------------
 
 class _Parser(argparse.ArgumentParser):
@@ -437,6 +770,17 @@ def _parser():
     codex.add_argument("--since")
     codex.add_argument("--sessions-dir")
     codex.add_argument("--now")
+    pi = hosts.add_parser("pi", help="Gateway-attested request report for a saved Pi session")
+    which = pi.add_mutually_exclusive_group(required=True)
+    which.add_argument("--session-file")
+    which.add_argument("--session-id")
+    pi.add_argument("--sessions-dir")
+    pi.add_argument("--gateway-log", action="append")
+    preflight = hosts.add_parser("pi-preflight", help="Can Pi send the requested effort for a models.json entry?")
+    preflight.add_argument("--model", required=True)
+    preflight.add_argument("--thinking")
+    preflight.add_argument("--provider")
+    preflight.add_argument("--models-json")
     return parser
 
 
@@ -448,8 +792,12 @@ def main(argv=None):
             receipt = find_claude(args.agent_id, args.session_id, args.projects_dir)
         elif args.host == "codex":
             receipt = find_codex(args.parent_thread, args.task_name, args.since, args.sessions_dir, args.now)
+        elif args.host == "pi":
+            receipt = find_pi(args.session_file, args.session_id, args.sessions_dir, args.gateway_log)
+        elif args.host == "pi-preflight":
+            receipt = preflight_pi(args.model, args.thinking, args.provider, args.models_json)
         else:
-            _fail("invalid_argument", "host must be claude or codex")
+            _fail("invalid_argument", "host must be claude, codex, pi or pi-preflight")
     except ReceiptError as exc:
         print(json.dumps(exc.details, sort_keys=True), file=sys.stderr)
         return EXIT_CODES[exc.error]
