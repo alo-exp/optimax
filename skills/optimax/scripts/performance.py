@@ -255,10 +255,25 @@ def _assessment_gaps(request):
     return gaps
 
 
-def _receipt_commands(platforms, session, run_id, windows=None):
+_SINCE_PLACEHOLDER = "<launch timestamp minus one day, ISO 8601 UTC with Z>"
+
+
+def _since_text(launched):
+    """`--since` value for a Codex receipt: one day before the launch row's timestamp, ISO 8601 UTC with Z. The
+    receipt looks only at today and yesterday unless told where to start. A launch time that cannot be read, or
+    none, gives the placeholder naming the form."""
+    try:
+        start = _parse_timestamp(launched) - timedelta(days=1)
+    except (TypeError, ValueError, OverflowError):
+        return _SINCE_PLACEHOLDER
+    return start.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _receipt_commands(platforms, session, run_id, windows=None, launched=None):
     """The receipt.py command of each platform, as the Stop, prepare and template texts spell it (the dispatch
     guard prints the same forms). An id that starts with a dash goes in the `--flag=value` form, so it is never
-    read as another option."""
+    read as another option. The Codex command ends with `--since` one day before `launched` (the run's launch
+    row timestamp), or with the placeholder naming that form when the launch is not known."""
     windows = sys.platform == "win32" if windows is None else windows
     script = activation._shell_path(Path(__file__).resolve().with_name("receipt.py"),
                                     "<skill scripts dir>/receipt.py", windows=windows)
@@ -267,8 +282,8 @@ def _receipt_commands(platforms, session, run_id, windows=None):
     marker = run_id[:12] if isinstance(run_id, str) and re.fullmatch(r"[0-9a-f]{12,}", run_id) else "<run_id first 12>"
     joint = "=" if session.startswith("-") or session.startswith('"-') else " "
     commands = {"claude": "python3 -I -B %s claude --agent-id <agentId> --session-id%s%s" % (script, joint, session),
-                "codex": "python3 -I -B %s codex --parent-thread%s%s --task-name /root/ox_%s[_<label>]"
-                         % (script, joint, session, marker)}
+                "codex": "python3 -I -B %s codex --parent-thread%s%s --task-name /root/ox_%s[_<label>] --since %s"
+                         % (script, joint, session, marker, _since_text(launched))}
     return [commands[platform] for platform in platforms]
 
 
@@ -2561,8 +2576,10 @@ class Engine:
             extra = {"task_name_marker": "ox_" + run["run_id"][:12]} if platform == "codex" else {}
             if reported:
                 extra["reported_model_ids"] = reported  # output only: what the host said, not what is stored
-            pending = self._pending_runs(session, self._state(rows), session_state)
-            extra["receipt_command"] = _receipt_commands([platform], session, run["run_id"])[0]
+            written = self._state(rows)
+            pending = self._pending_runs(session, written, session_state)
+            extra["receipt_command"] = _receipt_commands([platform], session, run["run_id"],
+                                                         launched=written["launched"][run["run_id"]])[0]
             return dict(run, brief_marker="optimax-run: " + run["run_id"], pending_runs=pending, **extra)
 
     @staticmethod
@@ -2723,7 +2740,8 @@ class Engine:
         if not receipt:
             return ValueError("assess needs %s in its JSON request (see assess_template in `status`)"
                               % _names(needed))
-        commands = " or ".join(_receipt_commands(platforms, session, run_id if run else None))
+        launched = state["launched"].get(run_id) if run and state is not None else None
+        commands = " or ".join(_receipt_commands(platforms, session, run_id if run else None, launched=launched))
         if len(receipt) == len(needed):
             return ValueError("assess needs %s from the helper's receipt: %s" % (_names(needed), commands))
         return ValueError("assess needs %s; %s come%s from the helper's receipt: %s" % (

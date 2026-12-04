@@ -2877,3 +2877,64 @@ class LaunchRowRevertHistory(ControllerCase):
         forward = self.medium("o3", [4])
         self.assertEqual((forward["reason"], forward["family"]), ("capability_fallback", "opus"))
         self.assertEqual(forward["models"]["opus"], "o3")
+
+
+def datetime_from(text):
+    from datetime import datetime
+    return datetime.fromisoformat(text)
+
+
+class ReceiptCommandCarriesSince(ControllerCase):
+    """P1-C2R1-02 (template part): a Codex receipt looks only at today and yesterday unless told where to start, so the
+    printed command carries `--since` one day before the run's launch (the dispatch guard prints the same form)."""
+
+    LAUNCHED = "2026-12-04T10:20:30.123456+00:00"
+    SINCE = "--since 2026-12-03T10:20:30Z"
+    PLACEHOLDER = "--since <launch timestamp minus one day, ISO 8601 UTC with Z>"
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.base / "proj"
+        self.root.mkdir()
+        self.engine = Engine(self.root, "u1")
+        self.engine.set_enabled("s1", True)
+
+    def prepare(self, platform="codex"):
+        models = CODEX_MODELS if platform == "codex" else CLAUDE_MODELS
+        with patch.object(performance, "_now", return_value=self.LAUNCHED):
+            return self.engine.prepare("s1", platform, "executor", "low", models, list(range(7)))
+
+    def test_prepare_prints_the_since_one_day_before_the_launch_row(self):
+        run = self.prepare()
+        self.assertTrue(run["receipt_command"].endswith("[_<label>] " + self.SINCE), run["receipt_command"])
+
+    def test_the_assess_refusal_for_a_known_run_prints_it_too(self):
+        run = self.prepare()
+        with self.assertRaises(ValueError) as caught:
+            self.engine.assess(run["run_id"], 4, "m", "e", verified=True, session="s1")
+        self.assertIn("[_<label>] " + self.SINCE, str(caught.exception))
+
+    def test_a_command_without_a_known_launch_names_the_form_to_fill_in(self):
+        on = self.ok(self.root, "u1", "s9", "on", "--platform", "codex")
+        self.assertTrue(on["receipt_command"].endswith("[_<label>] " + self.PLACEHOLDER), on["receipt_command"])
+        done = self.cli(self.root, "u1", "s9", "assess", request=dict(run_id="0" * 32, score=3, verified=False))
+        self.assertIn("[_<label>] " + self.PLACEHOLDER, done.stderr)
+
+    def test_the_claude_command_has_no_since(self):
+        run = self.prepare("claude")
+        self.assertNotIn("--since", run["receipt_command"])
+
+    def test_the_printed_command_finds_a_rollout_older_than_the_default_window(self):
+        run = self.prepare()
+        launched = datetime_from(self.LAUNCHED)
+        sessions = self.base / "sessions"
+        day = sessions / launched.strftime("%Y/%m/%d")
+        day.mkdir(parents=True)
+        meta = {"type": "session_meta", "payload": {"id": "child-1", "forked_from_id": None, "source": {
+            "subagent": {"thread_spawn": {"parent_thread_id": "s1", "agent_path": "/root/ox_" + run["run_id"][:12]}}},
+            "timestamp": self.LAUNCHED}}
+        (day / "rollout-x.jsonl").write_text(json.dumps(meta) + "\n", encoding="utf-8")
+        words = shlex.split(run["receipt_command"].replace("[_<label>]", ""))
+        done = subprocess.run(words + ["--sessions-dir", str(sessions), "--now", "2026-12-07T12:00:00Z"],
+                              capture_output=True, text=True)
+        self.assertNotEqual(done.returncode, 2, done.stderr)  # 2 is not_found
