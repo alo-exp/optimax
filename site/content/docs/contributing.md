@@ -15,7 +15,7 @@ Optimax is MIT licensed and developed in the open at [alo-exp/optimax](https://g
 | `skills/optimax/` | The routing skill: `SKILL.md`, `references/` (policy, calculator, platforms, native-modes, parallel-execution), `scripts/` (`performance.py`, `ladder.py`, `activation.py`, `instruction_audit.py`, `session_policy.py`, `work_breakdown.py`, `native_dispatch.py`, `identity.py`, `dispatch_guard.py`, `receipt.py`) and `agents/openai.yaml` |
 | `skills/review-ladder/` | The Review Ladder skill and its report template |
 | `skills/context-stack/` | The context-stack skill, `references/routing.md` and the `stack*.py` modules |
-| `hooks/hooks.json` | The three read-only hooks: the `SessionStart` activation hook, the `PreToolUse` dispatch guard and the `Stop` hook |
+| `hooks/hooks.json` | The four read-only hooks: the `SessionStart` activation hook, the `PreToolUse` dispatch guard, the `UserPromptSubmit` review prompt check and the `Stop` hook |
 | `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json` | Plugin manifests, both at 0.7.6 |
 | `build_release.py`, `release_validation.py` | The deterministic, allowlisted release builder and its validators |
 | `tests/` | The Python suite, with fixtures under `tests/fixtures/` |

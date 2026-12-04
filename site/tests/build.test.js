@@ -532,6 +532,15 @@ describe('routing simulator copy', () => {
     assert.equal(shown, start, 'the simulator prompt differs with and without JavaScript');
   });
 
+  test('the window rolls: a sixth score drops the oldest run, and a move starts a new window', async () => {
+    // 0.7.6 MAC-C1 CL-019: the site says the newest five decide the next rung, so a full window must roll.
+    const script = await readFile(path.join(siteDir, 'src/app.js'), 'utf8');
+    const handler = script.slice(script.indexOf("getElementById('sim-scores')"), script.indexOf('sim.addEventListener'));
+    assert.match(handler, /state\.runs\.shift\(\)/, 'a full window should drop its oldest run');
+    assert.doesNotMatch(handler, /state\.runs\.length >= 5\) state\.runs = \[\]/, 'a full window must not be cleared');
+    assert.equal((handler.match(/state\.runs = \[\];/g) ?? []).length, 2, 'each move (up and down) must start a new window');
+  });
+
   test('every verdict names the next task and avoids a cost claim', async () => {
     const script = await readFile(path.join(siteDir, 'src/app.js'), 'utf8');
     const rule = script.slice(script.indexOf("getElementById('sim-scores')"), script.indexOf('sim.addEventListener'));
