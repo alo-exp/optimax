@@ -3684,6 +3684,107 @@ class ReviewStackDispatchTests(StackCase):
         self.assertLessEqual(len(reason.splitlines()), 10, reason)
 
 
+class ReviewPromptTests(StackCase):
+    """S7 (a), session path: a UserPromptSubmit that carries the review marker needs the same stack line."""
+
+    PROMPT_FIRST = "Optimax review guard: expected policy stop, not a crash. Do this, then resend the prompt:"
+
+    def setUp(self):
+        super().setUp()
+        self.enable()
+
+    def prompt_payload(self, prompt, host="claude", session=SESSION, **extra):
+        data = {"session_id": session, "cwd": str(self.root), "hook_event_name": "UserPromptSubmit",
+                "permission_mode": "default", "prompt": prompt}
+        if host == "claude":
+            data.update(transcript_path="/home/x/.claude/projects/p/s.jsonl", prompt_id="p-1")
+        else:
+            data.update(transcript_path="/home/x/.codex/sessions/r.jsonl", turn_id="t-1", model="m")
+        data.update(extra)
+        return data
+
+    def blocked(self, payload, **kwargs):
+        result = self.run_guard(payload, **kwargs)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertTrue(result.stdout.strip(), "expected a block, but the guard allowed the prompt")
+        output = json.loads(result.stdout)
+        self.assertEqual(set(output), {"decision", "reason"})
+        self.assertEqual(output["decision"], "block")
+        self.assertEqual(output["reason"].splitlines()[0], self.PROMPT_FIRST)
+        self.assertLessEqual(len(output["reason"].splitlines()), 10, output["reason"])
+        return output["reason"]
+
+    def test_a_review_prompt_without_the_stack_line_is_blocked_with_the_fix_text(self):
+        self.manifest()
+        reason = self.blocked(self.prompt_payload("You are a reviewer.\n" + REVIEW + "\nReview src/."))
+        self.assertIn("optimax-stack: graphify=<absolute path to graph.json>; leanctx=exact; agentmemory=off", reason)
+        self.assertIn("graphify update <copy> --no-cluster", reason)
+
+    def test_a_review_prompt_with_a_valid_line_goes_through(self):
+        self.manifest()
+        self.assertAllowed(self.prompt_payload("x\n%s\n%s\n" % (REVIEW, self.line(self.graph()))))
+
+    def test_the_codex_task_name_line_marks_a_review_prompt(self):
+        self.manifest()
+        for text in ("ox_unscored_review", "ox_unscored_review_pass2", "task name: ox_unscored_review_pass2",
+                     "Task_name = `ox_unscored_review`", "/root/ox_unscored_review_x", "`ox_unscored_review`"):
+            with self.subTest(text=text):
+                self.blocked(self.prompt_payload("Hello.\n" + text + "\nGo.", host="codex"))
+        self.assertAllowed(self.prompt_payload("Hello.\nox_unscored_review\n" + self.line(self.graph()), host="codex"))
+
+    def test_a_prompt_that_only_mentions_the_name_or_marker_is_not_a_review_prompt(self):
+        self.manifest()
+        for text in ("Name the task ox_unscored_review and go.", "the line optimax-run: unscored (review) is the marker",
+                     "- optimax-run: unscored (review)", "ox_unscored_reviewer", "ox_unscored_research",
+                     "```\n%s\n```" % REVIEW, "    " + REVIEW, "ox_unscored_review_" + "a" * 49):
+            with self.subTest(text=text):
+                self.assertAllowed(self.prompt_payload(text))
+
+    def test_prompts_with_other_markers_or_none_are_unaffected(self):
+        self.manifest()
+        run = self.prepare(self.engine())
+        for text in ("fix the bug", "optimax-run: " + run["run_id"], "optimax-run: unscored (research)", ""):
+            with self.subTest(text=text):
+                self.assertAllowed(self.prompt_payload(text))
+
+    def test_no_manifest_means_no_line_is_needed_but_agentmemory_must_be_off(self):
+        self.assertAllowed(self.prompt_payload(REVIEW))
+        self.assertAllowed(self.prompt_payload(REVIEW + "\n" + self.line(None, None)))
+        self.blocked(self.prompt_payload(REVIEW + "\n" + self.line(None, None, agentmemory="on")))
+
+    def test_the_session_must_be_on_or_the_standing_default_on(self):
+        self.manifest()
+        text = "x\n" + REVIEW
+        self.engine().set_enabled(SESSION, False)
+        self.assertAllowed(self.prompt_payload(text))  # explicitly off
+        self.assertAllowed(self.prompt_payload(text, session="sess-never-seen"))  # no ledger, no default
+        (self.root / ".git").mkdir()
+        sys.path.insert(0, str(SCRIPTS))
+        import activation
+        activation.write_default(self.root, "project", "alice", True, env=self.env, home=self.home)
+        reason = self.blocked(self.prompt_payload(text, session="sess-never-seen"))  # a separate session, default ON
+        self.assertIn("optimax-stack:", reason)
+        self.assertAllowed(self.prompt_payload(text), env=dict(self.env))  # explicitly off stays off
+        self.assertAllowed(self.prompt_payload(text, session="sess-never-seen"), env=dict(self.env, OPTIMAX_GUARD="0"))
+
+    def test_unreadable_or_odd_payloads_allow(self):
+        self.manifest()
+        text = "x\n" + REVIEW
+        for data in (self.prompt_payload(5), self.prompt_payload(None), self.prompt_payload(text, session=None),
+                     self.prompt_payload(text, session=".."), self.prompt_payload(text, cwd=str(self.root / "no-such")),
+                     self.prompt_payload(["x"]), self.prompt_payload(text, hook_event_name="Other")):
+            with self.subTest(data=str(data)[:60]):
+                self.assertAllowed(data)
+        self.assertAllowed(None, raw="[1, 2]")
+        self.assertAllowed(None, raw="{not json")
+
+    def test_the_hook_writes_nothing(self):
+        self.manifest()
+        before = self.tree()
+        self.blocked(self.prompt_payload("x\n" + REVIEW))
+        self.assertEqual(self.tree(), before)
+
+
 def argv_index(line, flag):
     return shlex.split(line).index(flag)
 

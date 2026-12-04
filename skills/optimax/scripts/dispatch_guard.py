@@ -126,6 +126,10 @@ _RUN_ID = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _MARKER_LINE = re.compile(r"optimax-run:[ \t]*(.*)")
 _STACK_LINE = re.compile(r"optimax-stack:[ \t]*(.*)")
 _STACK_KEYS = ("graphify", "leanctx", "agentmemory")
+# A Codex review is marked by its task name; in a prompt it stands alone on a line, optionally after `task name:`.
+_REVIEW_NAME_LINE = re.compile(r"(?:(?i:task[ _-]?name)[ \t]*[:=][ \t]*)?`?(?:/root/)?ox_unscored_review"
+                               r"(?:_[a-z0-9_]{1,48})?`?")
+_PROMPT_FIRST_LINE = "Optimax review guard: expected policy stop, not a crash. Do this, then resend the prompt:"
 _NEAR_MISS = re.compile(r"optimax[-_ ]?run", re.IGNORECASE)
 _FENCE_OPEN = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 _UNSCORED = re.compile(r"unscored[ \t]*\((review|research|native|controller-error)\)")
@@ -409,6 +413,19 @@ def _stack_listed(env, activation):
         return frozenset(listed)
     except Exception:
         return frozenset()
+
+
+def _review_name(line):
+    """True (else None) when `line` is a Codex review task name standing alone, as in a prompt that names its task."""
+    text = line.strip()
+    return True if text and _REVIEW_NAME_LINE.fullmatch(text) else None
+
+
+def _is_review_prompt(prompt):
+    """True when a prompt carries the review marker line, or the Codex review task name alone on a line."""
+    texts = {"prompt": prompt}
+    return (any(_is_review_value(value) for value in _scan_lines(texts, "optimax-run:", _marker_value))
+            or bool(_scan_lines(texts, "ox_unscored_review", _review_name)))
 
 
 def _is_review_value(value):
@@ -1428,6 +1445,30 @@ def _stop_reason(root, session, here, holder, pending, host, windows=None):
     return "\n".join(lines)
 
 
+def _decide_prompt(payload, env):
+    """The block reason for a UserPromptSubmit that carries the review marker without a valid stack line.
+
+    A reviewer that is a separate session (a headless run, a project thread) gets no Agent dispatch to check, so its own
+    first prompt is checked. Same scope as the other checks: this session is on, or it was never activated in a project
+    whose standing default is ON (a separate reviewer session is new, so it is never in the ledger). Raises _Allow."""
+    _switched_off(env)
+    if not isinstance(payload, dict) or payload.get("hook_event_name") != "UserPromptSubmit":
+        raise _Allow
+    prompt = payload.get("prompt")
+    if not isinstance(prompt, str) or not _is_review_prompt(prompt):
+        raise _Allow
+    request = _request(payload, env)
+    root, on, roots, seen = _survey(request, env)
+    if not on:
+        if seen or request.inherited:
+            raise _Allow
+        _unset_default(roots, env, request.activation)
+    denial = _review_stack_denial({"prompt": prompt}, env, request.activation, _PROMPT_FIRST_LINE)
+    if not denial:
+        raise _Allow
+    return denial
+
+
 def _decide_stop(payload, env):
     """The Stop reason for a payload that should be blocked once; raises _Allow to let the stop happen."""
     _switched_off(env)
@@ -1455,8 +1496,11 @@ def _decide_stop(payload, env):
 
 def _output(payload, env):
     """The hook's JSON output, or raises _Allow: a Stop block, or a PreToolUse deny."""
-    if isinstance(payload, dict) and payload.get("hook_event_name") == "Stop":
+    event = payload.get("hook_event_name") if isinstance(payload, dict) else None
+    if event == "Stop":
         return {"decision": "block", "reason": _decide_stop(payload, env)}
+    if event == "UserPromptSubmit":
+        return {"decision": "block", "reason": _decide_prompt(payload, env)}
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                    "permissionDecisionReason": _decide(payload, env)}}
 
