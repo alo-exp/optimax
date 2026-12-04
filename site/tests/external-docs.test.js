@@ -14,7 +14,7 @@ import { elementsText, fixtureContent, listFiles, read, repoDir, siteDir, tags, 
 const run = promisify(execFile);
 const fixture = (name) => path.join(siteDir, 'tests', 'fixtures', 'external', name);
 const BLOB = 'https://github.com/alo-exp/optimax/blob/main/';
-const NOTICE = 'Plan for the version after 0.7.0. Not yet shipped; details may change.';
+const NOTICE = 'Plan for the next version (0.8 to 1.0). Not yet shipped; details may change.';
 const PAGES = [
   { url: 'docs/vision/', title: 'Product vision', source: 'docs/next/product-vision.md' },
   { url: 'docs/architecture-and-design/', title: 'Architecture and design (next version)', source: 'docs/next/architecture-and-design.md' },
@@ -54,7 +54,7 @@ for (const target of [
         assert.match(html, new RegExp(`<title>${page.title.replace(/[()]/g, '\\$&')}: Optimax Docs</title>`));
         assert.doesNotMatch(textOf(html), /Optimax product vision|Optimax architecture and design/);
         const lead = elementsText(html, 'class', 'lead')[0];
-        assert.match(lead, /after 0\.7\.0/);
+        assert.match(lead, /next version \(0\.8 to 1\.0\)/);
         assert.match(lead, /not .*shipped/i);
       }
     });
@@ -135,7 +135,7 @@ for (const target of [
       assert.ok(entry, 'vision/ is not in the search index');
       assert.equal(entry.title, 'Product vision');
       assert.equal(entry.group, 'Plans');
-      assert.match(entry.summary, /after 0\.7\.0/);
+      assert.match(entry.summary, /next version \(0\.8 to 1\.0\)/);
       for (const keyword of ['vision', 'roadmap', 'plan', 'next version']) assert.ok(entry.keywords.includes(keyword), keyword);
       assert.ok(entry.headings.some(([text, id]) => text === '1. The problem' && id === '1-the-problem'));
       assert.ok(!entry.headings.some(([, id]) => id === 'a-deep-note'), 'h4 headings stay out of the index');
