@@ -50,9 +50,12 @@ root_normalized_from (sync and reconcile keep following the checkout they are gi
 OPTIMAX_LOCK_TIMEOUT seconds (default 15, 1-120). Model ids and efforts are matched to the stored spelling
 (case, vendor prefix, snapshot date) before storage. A damaged ledger is reported with its file, row, line
 and reason and a read-only `doctor` command; `doctor --repair` keeps the longest valid prefix after saving a
-copy. `off` works whenever the ledger's header line is intact: it appends one well-formed row (a torn tail
-that CSV cannot parse is first cut after the last parseable row, the longer file saved as <ledger>.corrupt-<time>; a
-header-only ledger also gets its metadata row; the row takes the user spelling the ledger already holds). With a damaged
+copy. `off` works whenever the ledger's header line is intact: on a healthy ledger it only appends one well-formed
+row; on a damaged one the file is first cut before the first row that does not validate (or after the last parseable
+row when CSV cannot parse the tail), the longer file saved as <ledger>.corrupt-<time>, so `doctor --repair` cannot
+drop the off row again (a damaged first row has nothing to cut back to: the row is appended); a header-only ledger
+also gets its metadata row; the row takes the user spelling the ledger already holds; a byte order mark is dropped
+even when the session is already off. With a damaged
 header it says to run `doctor --repair` and then `off` again. A ledger recorded at a Windows or POSIX root of the other
 system is read as a moved project (`relocate`), not as damage. A session another user's ledger already holds is
 not recorded under a second user without --allow-second-user.
@@ -282,7 +285,7 @@ def _receipt_commands(platforms, session, run_id, windows=None, launched=None):
     marker = run_id[:12] if isinstance(run_id, str) and re.fullmatch(r"[0-9a-f]{12,}", run_id) else "<run_id first 12>"
     joint = "=" if session.startswith("-") or session.startswith('"-') else " "
     commands = {"claude": "python3 -I -B %s claude --agent-id <agentId> --session-id%s%s" % (script, joint, session),
-                "codex": "python3 -I -B %s codex --parent-thread%s%s --task-name /root/ox_%s[_<label>] --since %s"
+                "codex": "python3 -I -B %s codex --parent-thread%s%s --task-name /root/ox_%s --since %s"
                          % (script, joint, session, marker, _since_text(launched))}
     return [commands[platform] for platform in platforms]
 
@@ -1194,7 +1197,9 @@ class Engine:
         projections = tuple(field for field in PROJECTIONS if field in header)
         if not rows:
             raise LedgerError("ledger metadata is missing", 1)
-        for index, row in enumerate(rows, 1):  # before any row is normalized below
+        # Only row 1 names the ledger's owner. A later row in another spelling is plain damage (and the twin below,
+        # which holds row 1's own spelling, never expands again: a mixed-spelling ledger used to recurse).
+        for index, row in enumerate(rows[:1], 1):  # before any row is normalized below
             owner = row.get("user_id")
             if (isinstance(owner, str) and owner != self.user and owner.casefold() == self.user.casefold()
                     and set(row) == set(header)):
@@ -2236,10 +2241,11 @@ class Engine:
     def _lenient_off(self, access, session, error):
         """Turn `session` off in a ledger that no longer validates, so the guard can always be stopped.
 
-        Needs the exact current header line. The unchanged bytes are kept and exactly one well-formed
-        session-off row is appended (a missing final newline is added first). When the CSV itself stops
-        parsing (a torn tail, a stray quote) the file is first cut after its last parseable row, the longer file
-        being saved as <ledger>.corrupt-<time>; a ledger with a header and no rows gets its metadata row too.
+        Needs the exact current header line. Exactly one well-formed session-off row is appended (a missing final
+        newline is added first). When a row does not validate (or the CSV itself stops parsing: a torn tail, a stray
+        quote) and the session was not already off in the rows before it, the file is first cut before that row, the
+        longer file being saved as <ledger>.corrupt-<time>, so `doctor --repair` cannot drop the off row; only a
+        damaged first row is kept as it is. A ledger with a header and no rows gets its metadata row too.
         The row carries the user spelling the ledger already holds when that differs only in case (a
         case-insensitive volume); another user's ledger is refused. Nothing else is read as state or rewritten, and
         an already-off session appends nothing.
@@ -2263,11 +2269,10 @@ class Engine:
             damage = self._first_damage(parsed["header"], rows)
             if damage is not None and damage[0] and damage[0] <= len(rows):
                 bad = damage[0] - 1
-        # A last row that has no line end and does not validate is a torn write that still parses as CSV: it is cut
-        # like an unparseable tail, or the off row after it would be lost by `doctor --repair`. A damaged row that
-        # ends in a line end is never cut: `off` only appends to those bytes.
-        torn = (bad is not None and bad == len(rows) - 1 and parsed["failure"] is None
-                and not payload.endswith((b"\n", b"\r")))
+        # A row that does not validate is cut together with everything after it (the longer file is saved first): an off
+        # row appended after the damage would be dropped again by `doctor --repair`. Only a damaged first row has no
+        # valid prefix to cut back to; there the off row is appended to the unchanged bytes.
+        cut_bad = bad is not None and bad >= 1
         owner = self.user
         if rows and isinstance(rows[0].get("user_id"), str) and rows[0]["user_id"] != self.user:
             owner = rows[0]["user_id"]
@@ -2276,8 +2281,8 @@ class Engine:
                                   "with --user %s" % (self.path, owner, self.user, owner))
         latest = None
         for index, row in enumerate(rows):
-            if index == bad or row.get("event_type") != "session":
-                continue
+            if (cut_bad and index >= bad) or index == bad or row.get("event_type") != "session":
+                continue  # only rows that validate, before the first bad one, tell the state
             try:
                 data = json.loads(row["data"])
             except (TypeError, ValueError, RecursionError):
@@ -2290,14 +2295,13 @@ class Engine:
         written = original
         if changed:
             kept = payload
-            if torn:
-                rows = rows[:-1]
-                kept = "".join(parsed["lines"][:parsed["ends"][-2] if len(parsed["ends"]) > 1 else 1]
-                               ).encode("utf-8", "surrogateescape")
+            if cut_bad:
+                rows = rows[:bad]
+                kept = "".join(parsed["lines"][:parsed["ends"][bad - 1]]).encode("utf-8", "surrogateescape")
             elif parsed["failure"] is not None:
                 ends = parsed["ends"]
                 kept = "".join(parsed["lines"][:ends[-1] if ends else 1]).encode("utf-8", "surrogateescape")
-            if (parsed["failure"] is not None or torn or bom or fresh) and original.strip():
+            if (parsed["failure"] is not None or cut_bad or bom or fresh) and original.strip():
                 backup = self._write_backup(access, original)
             separator = b"" if kept.endswith((b"\n", b"\r")) else b"\r\n"
             # a sequence too long to be a row number (an int() of thousands of digits is refused) is not comparable
@@ -2314,14 +2318,28 @@ class Engine:
             cut = len(kept) < len(payload)
             written = kept + separator + added
             self._replace_ledger_bytes(access, written)
+        elif bom:
+            # The session is already off, but the byte order mark is the fault `off` is said to drop: rewrite the
+            # file without it (the original is saved) and keep every row.
+            backup = self._write_backup(access, original)
+            written = payload
+            self._replace_ledger_bytes(access, written)
         # Only a byte order mark or an empty file was the fault, and it is gone: nothing was cut and the written bytes
-        # validate, so the ledger is not reported as damaged. Anything else stays "damaged" (a cut, or damage that stays).
-        mended = (bom or fresh) and not cut and self._inspect(written)["first_bad"] is None
+        # validate, so the ledger is not reported as damaged. A cut at the first row that did not validate leaves a
+        # ledger that loads: it says so and names the saved copy. Anything else stays "damaged" (a CSV tail that could
+        # not be read, or damage that stays).
+        cut_rows = changed and cut_bad
+        mended = ((bom or fresh) and not cut or cut_rows) and self._inspect(written)["first_bad"] is None
         result = dict(enabled=False, session_state="off", session=session, user_id=self.user, root=str(self.root),
                       ledger=str(self.path), changed=changed, ledger_damaged=not mended, ledger_error=str(error),
                       hint="the session is off, but this ledger is damaged and other commands still fail: see "
                            "the doctor command at the end of ledger_error")
-        if mended:
+        if mended and cut_rows:
+            result.update(ledger_backup=str(backup), hint=(
+                "the session is off. Row %d of the ledger did not validate, so the file now ends before it plus the "
+                "off row; the longer original is saved as %s. Run status to see that the ledger loads"
+                % (bad + 1, backup.name)))
+        elif mended:
             what = ("a byte order mark in front of the header was dropped" if bom else
                     "the ledger file was empty or held only part of its header, so it was started over")
             result["hint"] = "the session is off. %s%s. Run status to see that the ledger loads" % (
@@ -3520,6 +3538,18 @@ def _stray_ledger(directory, user, primary=None):
                 hint="not migrated; to assess runs recorded there rerun with --exact-root --root %s" % directory)
 
 
+def _unknown_run_text(root, given, user):
+    """`unknown run_id` for an assess given a subdirectory root: it looked in the primary checkout's ledger, where an
+    older version's run (recorded under the subdirectory) is not. Names the stray ledger and --exact-root."""
+    stray = _stray_ledger(given, user, root)
+    text = "unknown run_id in the ledger at the project root %s (--root %s was normalized to it)" % (root, given)
+    if stray is not None:
+        pending = "?" if stray["pending_runs"] is None else stray["pending_runs"]
+        return ("%s; a ledger left at %s holds %s pending run(s): to assess runs recorded there rerun with "
+                "--exact-root --root %s" % (text, stray["path"], pending, given))
+    return "%s; if the run was recorded under %s, rerun with --exact-root --root %s" % (text, given, given)
+
+
 def _command_root(argument, command, exact):
     """(root the engine uses, root as given). The controller works on the primary checkout, like the guard."""
     given = Path(argument).resolve(strict=True)
@@ -3606,6 +3636,15 @@ def _read_stdin_text():
     return raw.decode("utf-8") if isinstance(raw, bytes) else raw
 
 
+def _read_request_file(path):
+    """A request file, bounded like stdin: at most _REQUEST_LIMIT bytes."""
+    with open(path, "rb") as stream:
+        raw = stream.read(_REQUEST_LIMIT + 1)
+    if len(raw) > _REQUEST_LIMIT:
+        raise ValueError("request file is larger than %d bytes" % _REQUEST_LIMIT)
+    return raw.decode("utf-8")
+
+
 def _inside_model_perf(path):
     for candidate in (os.path.abspath(path), os.path.realpath(path)):
         if "model-perf" in Path(candidate).parent.parts:
@@ -3648,7 +3687,7 @@ def _request_object(arguments):
         if _inside_model_perf(arguments.request):
             raise ValueError("a request file must not be inside model-perf/ (that directory holds the ledgers): "
                              "send the JSON on stdin instead (`%s - <<'EOF'` ... `EOF`)" % arguments.command)
-        text = Path(arguments.request).read_text(encoding="utf-8")
+        text = _read_request_file(arguments.request)
     try:
         request = json.loads(text)
     except RecursionError:
@@ -3770,8 +3809,13 @@ def main(argv=None):
                     if trust != "unverified":
                         result = dict(result, guard_trust=trust, guard_trust_notice=GUARD_TRUST_NOTICE)
             elif command == "assess":
-                result = _call_with_request(command, engine.assess, request, session=arguments.session,
-                                            platform_hint=arguments.platform)
+                try:
+                    result = _call_with_request(command, engine.assess, request, session=arguments.session,
+                                                platform_hint=arguments.platform)
+                except ValueError as error:
+                    if str(error) != "unknown run_id" or root == given:
+                        raise
+                    raise ValueError(_unknown_run_text(root, given, user)) from None
             else:
                 result = _call_with_request(command, engine.import_history, request)
         result = dict(result, root=str(root))

@@ -167,6 +167,37 @@ class RootNormalisationTests(ControllerCase):
         self.assertEqual(other.returncode, 1)
         self.assertIn("unknown run_id", other.stderr)
 
+    def test_unknown_run_from_a_subdirectory_names_the_stray_ledger_and_exact_root(self):
+        repo = self.repo()
+        sub = repo / "pkg"
+        sub.mkdir()
+        run = self.make_stray(sub)
+        self.ok(repo, "u1", "s1", "on")
+        request = dict(run_id=run["run_id"], score=5, effective_model_id=run["model_id"],
+                       effective_effort=run["effort"], execution_id="e2", verified=True)
+        done = self.cli(sub, "u1", "s1", "assess", request=request)
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(len(done.stderr.strip().splitlines()), 1)
+        self.assertIn("unknown run_id", done.stderr)
+        self.assertIn(str(self.ledger(sub, "u1")), done.stderr)
+        self.assertIn("--exact-root --root %s" % sub, done.stderr)
+        self.assertIn(str(repo), done.stderr)
+
+    def test_unknown_run_from_a_subdirectory_without_a_stray_ledger_still_names_exact_root(self):
+        repo = self.repo()
+        sub = repo / "pkg"
+        sub.mkdir()
+        self.ok(repo, "u1", "s1", "on")
+        done = self.cli(sub, "u1", "s1", "assess", request=dict(
+            run_id="r" * 32, score=5, effective_model_id="m", effective_effort="low", execution_id="e", verified=True))
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("unknown run_id", done.stderr)
+        self.assertIn("--exact-root", done.stderr)
+        self.assertIn(str(repo), done.stderr)
+        done = self.cli(repo, "u1", "s1", "assess", request=dict(
+            run_id="r" * 32, score=5, effective_model_id="m", effective_effort="low", execution_id="e", verified=True))
+        self.assertEqual(done.stderr.strip(), "error: unknown run_id", "at the primary root the text is unchanged")
+
     def test_exact_root_is_refused_for_on_and_prepare_away_from_the_primary(self):
         repo = self.repo()
         sub = repo / "pkg"
@@ -595,36 +626,54 @@ class LenientOffTests(DamagedLedgerCase):
     def last_record(self):
         return read_records(self.path)[-1]
 
-    def test_off_works_on_a_damaged_ledger_by_appending_one_well_formed_row(self):
+    def break_first_row(self):
+        """The metadata row (sequence 1) no longer validates: there is no valid prefix to cut back to."""
+        records = read_records(self.path)
+        records[1][2] = "not-a-time"
+        write_records(self.path, records)
+
+    def test_off_on_a_damaged_ledger_cuts_at_the_first_bad_row_and_appends_one_well_formed_row(self):
         self.break_session_row(sequence=3)  # sB's row: damage unrelated to sA's
         damaged = self.path.read_bytes()
         result = self.ok(self.root, "u1", "sA", "off")
-        self.assertTrue(result["ledger_damaged"])
+        self.assertFalse(result["ledger_damaged"], "the file loads again: the cut removed the damage")
         self.assertEqual(result["session_state"], "off")
         self.assertFalse(result["enabled"])
         self.assertIn("sequence 3", result["ledger_error"])
         self.assertTrue(result["ledger_error"].endswith(self.doctor_command()), result["ledger_error"])
+        backups = list((self.root / "model-perf").glob("*.corrupt-*"))
+        self.assertEqual([item.read_bytes() for item in backups], [damaged], "the longer original is saved")
+        self.assertEqual(result["ledger_backup"], str(backups[0]))
         written = self.path.read_bytes()
-        self.assertTrue(written.startswith(damaged), "append-only: earlier bytes are untouched")
-        extra = read_records_good(written[len(damaged):])
+        kept = b"".join(damaged.splitlines(keepends=True)[:3])  # header, metadata and sA's on row
+        self.assertTrue(written.startswith(kept))
+        extra = read_records_good(written[len(kept):])
         self.assertEqual(len(extra), 1)
         sequence, event_type, user = extra[0][1], extra[0][3], extra[0][4]
-        self.assertEqual((sequence, event_type, user), (str(len(read_records(self.path))-1), "session", "u1"))
+        self.assertEqual((sequence, event_type, user), ("3", "session", "u1"))
         data = json.loads(extra[0][-1])
         self.assertEqual((data["session"], data["enabled"], data["source"]), ("sA", False, "explicit"))
         self.assertTrue(data["generation"])
-        self.assertEqual(os.listdir(self.root / "model-perf"), [self.path.name], "no temporary leftovers")
+        self.assertEqual(sorted(os.listdir(self.root / "model-perf")), sorted([self.path.name, backups[0].name]))
+        self.assertEqual(self.ok(self.root, "u1", "sA", "status")["session_state"], "off")
 
     def test_off_is_idempotent_on_a_damaged_ledger(self):
         self.break_session_row(sequence=3)
         self.ok(self.root, "u1", "sA", "off")
         after_first = self.path.read_bytes()
         again = self.ok(self.root, "u1", "sA", "off")
-        self.assertTrue(again["ledger_damaged"])
+        self.assertEqual(again["session_state"], "off")
         self.assertEqual(self.path.read_bytes(), after_first)
+        self.break_first_row()
+        damaged = self.path.read_bytes()
+        self.ok(self.root, "u1", "sA", "off")
+        after_second = self.path.read_bytes()
+        self.assertTrue(after_second.startswith(damaged), "a damaged first row: off only appends")
+        self.assertTrue(self.ok(self.root, "u1", "sA", "off")["ledger_damaged"])
+        self.assertEqual(self.path.read_bytes(), after_second)
 
     def test_a_missing_final_newline_is_added_before_the_new_row(self):
-        self.break_session_row(sequence=3)
+        self.break_first_row()
         stripped = self.path.read_bytes().rstrip(b"\r\n")
         self.path.write_bytes(stripped)
         self.ok(self.root, "u1", "sA", "off")
@@ -636,13 +685,19 @@ class LenientOffTests(DamagedLedgerCase):
         self.break_session_row(sequence=2)  # sA's own on row
         self.assertEqual(self.ok(self.root, "u1", "sA", "off")["session_state"], "off")
 
-    def test_other_commands_stay_refused_with_the_precise_message(self):
-        self.break_session_row(sequence=3)
+    def test_other_commands_stay_refused_when_the_first_row_is_the_damage(self):
+        self.break_first_row()
         self.ok(self.root, "u1", "sA", "off")
         self.assertEqual(self.cli(self.root, "u1", "sA", "status").returncode, 1)
         on = self.cli(self.root, "u1", "sA", "on")
         self.assertEqual(on.returncode, 1)
-        self.assertIn("sequence 3", on.stderr)
+        self.assertIn("sequence 1", on.stderr)
+
+    def test_other_commands_work_after_off_cut_the_damage_away(self):
+        self.break_session_row(sequence=3)
+        self.ok(self.root, "u1", "sA", "off")
+        self.assertEqual(self.ok(self.root, "u1", "sA", "status")["session_state"], "off")
+        self.assertEqual(self.ok(self.root, "u1", "sA", "on")["session_state"], "on")
 
     def test_a_damaged_header_is_not_extended(self):
         records = read_records(self.path)
@@ -667,6 +722,59 @@ class LenientOffTests(DamagedLedgerCase):
         done = self.cli(self.root, "u1", "sA", "off")
         self.assertEqual(done.returncode, 1)
         self.assertIn("binding mismatch", done.stderr)
+
+
+class OffAfterAValidatedPrefix(DamagedLedgerCase):
+    """P2b-C3R1-01: a newline-terminated invalid row (enabled:false, unreadable time) after a valid `on` row. `off` cuts
+    the file at the first bad row (the longer original is saved), appends the off row, and the ledger then loads."""
+
+    def setUp(self):
+        super().setUp()
+        engine = Engine(self.root, "u1")
+        engine.set_enabled("sC", True)
+        records = read_records(self.path)
+        last_on = [row for row in records if row[3] == "session"][-1]
+        bad = list(last_on)
+        bad[1], bad[2] = str(len(records)), "not-a-time"
+        bad[-1] = json.dumps(dict(session="sC", enabled=False, generation="x", source="explicit"), separators=(",", ":"))
+        write_records(self.path, records + [bad])
+        self.before = self.path.read_bytes()
+
+    def test_off_cuts_at_the_bad_row_and_the_ledger_then_says_off(self):
+        done = self.cli(self.root, "u1", "sC", "off")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        result = json.loads(done.stdout)
+        self.assertEqual(result["session_state"], "off")
+        self.assertTrue(result["changed"])
+        backups = list((self.root / "model-perf").glob("*.corrupt-*"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_bytes(), self.before)
+        self.assertEqual(result["ledger_backup"], str(backups[0]))
+        self.assertIn(backups[0].name, result["hint"])
+        self.assertTrue(self.ok(self.root, "u1", "sC", "doctor")["healthy"])
+        self.assertEqual(self.ok(self.root, "u1", "sC", "status")["session_state"], "off")
+
+    def test_doctor_repair_after_off_changes_nothing_and_status_stays_off(self):
+        self.ok(self.root, "u1", "sC", "off")
+        after = self.path.read_bytes()
+        repaired = self.ok(self.root, "u1", "sC", "doctor", "--repair")
+        self.assertTrue(repaired["healthy"])
+        self.assertEqual(self.path.read_bytes(), after)
+        self.assertEqual(self.ok(self.root, "u1", "sC", "status")["session_state"], "off")
+
+    def test_a_second_off_is_idempotent(self):
+        self.ok(self.root, "u1", "sC", "off")
+        after = self.path.read_bytes()
+        again = self.ok(self.root, "u1", "sC", "off")
+        self.assertEqual(again["session_state"], "off")
+        self.assertFalse(again.get("changed", False))
+        self.assertEqual(self.path.read_bytes(), after)
+        self.assertEqual(len(list((self.root / "model-perf").glob("*.corrupt-*"))), 1)
+
+    def test_the_same_with_the_row_ending_without_a_newline_still_works(self):
+        self.path.write_bytes(self.before.rstrip(b"\r\n"))
+        self.assertEqual(self.ok(self.root, "u1", "sC", "off")["session_state"], "off")
+        self.assertEqual(self.ok(self.root, "u1", "sC", "status")["session_state"], "off")
 
 
 class ModelKeyTests(unittest.TestCase):
@@ -1080,7 +1188,7 @@ class AssessErrorTests(ControllerCase):
         self.assert_one_clean_line(done)
         self.assertIn("error: assess needs effective_model_id, effective_effort and execution_id from the helper's "
                       "receipt: python3 -I -B ", done.stderr)
-        self.assertIn("receipt.py codex --parent-thread s1 --task-name /root/ox_%s[_<label>]" % self.run["run_id"][:12],
+        self.assertIn("receipt.py codex --parent-thread s1 --task-name /root/ox_%s --since " % self.run["run_id"][:12],
                       done.stderr)
         self.assertEqual(self.ledger(self.root, "u1").read_bytes(), before)
 
@@ -1334,6 +1442,22 @@ class RequestInputTests(ControllerCase):
         done = self.cli(self.root, "u1", "s1", "prepare", "--json", "[1]")
         self.assertEqual(done.returncode, 1)
         self.assertIn("request must be an object", done.stderr)
+
+    def test_a_request_file_is_capped_like_stdin(self):
+        limit = performance._REQUEST_LIMIT
+        padding = "x" * (limit + 10)
+        path = self.base / "big-request.json"
+        path.write_text(json.dumps(dict(self.prepare_request(), note=padding)), encoding="utf-8")
+        before = self.ledger(self.root, "u1").read_bytes()
+        done = self.cli(self.root, "u1", "s1", "prepare", str(path))
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertEqual(len(done.stderr.strip().splitlines()), 1)
+        self.assertIn("request file is larger than %d bytes" % limit, done.stderr)
+        self.assertEqual(self.ledger(self.root, "u1").read_bytes(), before)
+        stdin = self.cli(self.root, "u1", "s1", "prepare", "-", stdin=json.dumps(dict(self.prepare_request(),
+                                                                                     note=padding)))
+        self.assertEqual(stdin.returncode, 1)
+        self.assertIn("request on stdin is larger than", stdin.stderr)
 
     def test_conflicting_or_misplaced_inputs_are_refused(self):
         done = self.cli(self.root, "u1", "s1", "prepare", "-", "--json", "{}", stdin="{}")
@@ -2906,19 +3030,25 @@ class ReceiptCommandCarriesSince(ControllerCase):
 
     def test_prepare_prints_the_since_one_day_before_the_launch_row(self):
         run = self.prepare()
-        self.assertTrue(run["receipt_command"].endswith("[_<label>] " + self.SINCE), run["receipt_command"])
+        self.assertTrue(run["receipt_command"].endswith("--task-name /root/ox_%s %s" % (run["run_id"][:12], self.SINCE)),
+                        run["receipt_command"])
+        self.assertNotIn("[", run["receipt_command"])
+        self.assertNotIn("_<label>", run["receipt_command"])
 
     def test_the_assess_refusal_for_a_known_run_prints_it_too(self):
         run = self.prepare()
         with self.assertRaises(ValueError) as caught:
             self.engine.assess(run["run_id"], 4, "m", "e", verified=True, session="s1")
-        self.assertIn("[_<label>] " + self.SINCE, str(caught.exception))
+        self.assertIn("/root/ox_%s %s" % (run["run_id"][:12], self.SINCE), str(caught.exception))
+        self.assertNotIn("[_<label>]", str(caught.exception))
 
     def test_a_command_without_a_known_launch_names_the_form_to_fill_in(self):
         on = self.ok(self.root, "u1", "s9", "on", "--platform", "codex")
-        self.assertTrue(on["receipt_command"].endswith("[_<label>] " + self.PLACEHOLDER), on["receipt_command"])
+        self.assertTrue(on["receipt_command"].endswith("--task-name /root/ox_<run_id first 12> " + self.PLACEHOLDER),
+                        on["receipt_command"])
         done = self.cli(self.root, "u1", "s9", "assess", request=dict(run_id="0" * 32, score=3, verified=False))
-        self.assertIn("[_<label>] " + self.PLACEHOLDER, done.stderr)
+        self.assertIn("/root/ox_<run_id first 12> " + self.PLACEHOLDER, done.stderr)
+        self.assertNotIn("[_<label>]", done.stderr)
 
     def test_the_claude_command_has_no_since(self):
         run = self.prepare("claude")
@@ -2934,7 +3064,7 @@ class ReceiptCommandCarriesSince(ControllerCase):
             "subagent": {"thread_spawn": {"parent_thread_id": "s1", "agent_path": "/root/ox_" + run["run_id"][:12]}}},
             "timestamp": self.LAUNCHED}}
         (day / "rollout-x.jsonl").write_text(json.dumps(meta) + "\n", encoding="utf-8")
-        words = shlex.split(run["receipt_command"].replace("[_<label>]", ""))
+        words = shlex.split(run["receipt_command"])
         done = subprocess.run(words + ["--sessions-dir", str(sessions), "--now", "2026-12-07T12:00:00Z"],
                               capture_output=True, text=True)
         self.assertNotEqual(done.returncode, 2, done.stderr)  # 2 is not_found
@@ -2970,17 +3100,21 @@ class LenientOffReadsValidatedRowsOnly(DamagedLedgerCase):
         self.assertEqual(self.ok(self.root, "u1", "sA", "status")["session_state"], "off")
         self.assertEqual(self.ok(self.root, "u1", "sB", "status")["session_state"], "on")
 
-    def test_an_invalid_terminated_last_row_that_says_off_still_gets_the_off_row_appended(self):
+    def test_an_invalid_terminated_last_row_that_says_off_is_cut_and_the_off_survives_repair(self):
         self.invalid_off_row(trailing_newline=True)
         damaged = self.path.read_bytes()
         done = self.cli(self.root, "u1", "sA", "off")
         self.assertEqual(done.returncode, 0, done.stderr)
         result = json.loads(done.stdout)
         self.assertEqual((result["session_state"], result["changed"]), ("off", True))
+        backups = [name for name in os.listdir(self.root / "model-perf") if ".corrupt-" in name]
+        self.assertEqual([(self.root / "model-perf" / name).read_bytes() for name in backups], [damaged])
         after = self.path.read_bytes()
-        self.assertTrue(after.startswith(damaged) and len(after) > len(damaged), "off only appends")
         self.assertEqual(self.cli(self.root, "u1", "sA", "off").returncode, 0)
         self.assertEqual(self.path.read_bytes(), after, "the second off writes nothing")
+        self.assertEqual(self.cli(self.root, "u1", "sA", "doctor", "--repair").returncode, 0)
+        self.assertEqual(self.path.read_bytes(), after)
+        self.assertEqual(self.ok(self.root, "u1", "sA", "status")["session_state"], "off")
 
     def test_a_5000_digit_sequence_does_not_crash_off(self):
         records = read_records(self.path)
@@ -3004,6 +3138,34 @@ class BomDoctorHint(DamagedLedgerCase):
         for text in (report["hint"], report["repair"]["note"]):
             self.assertNotIn("discards the other", text)
             self.assertNotIn("written after the damage", text)
+
+
+class BomWithTheSessionAlreadyOff(DamagedLedgerCase):
+    """P2b-C3R1-03: the hint says `off` drops a byte order mark, so it does so even when the session is already off."""
+
+    def setUp(self):
+        super().setUp()
+        Engine(self.root, "u1").set_enabled("sA", False)
+        self.clean = self.path.read_bytes()
+        self.path.write_bytes(b"\xef\xbb\xbf" + self.clean)
+
+    def test_off_drops_the_mark_keeps_every_row_and_status_then_loads(self):
+        self.assertEqual(self.cli(self.root, "u1", "sA", "status").returncode, 1)
+        result = self.ok(self.root, "u1", "sA", "off")
+        self.assertEqual(result["session_state"], "off")
+        self.assertIs(result["ledger_damaged"], False)
+        self.assertEqual(self.path.read_bytes(), self.clean, "no row is added or lost")
+        backups = list((self.root / "model-perf").glob("*.corrupt-*"))
+        self.assertEqual([item.read_bytes() for item in backups], [b"\xef\xbb\xbf" + self.clean])
+        self.assertEqual(result["ledger_backup"], str(backups[0]))
+        self.assertIn("byte order mark", result["hint"])
+        self.assertEqual(self.ok(self.root, "u1", "sA", "status")["session_state"], "off")
+
+    def test_a_second_off_changes_nothing(self):
+        self.ok(self.root, "u1", "sA", "off")
+        self.ok(self.root, "u1", "sA", "off")
+        self.assertEqual(self.path.read_bytes(), self.clean)
+        self.assertEqual(len(list((self.root / "model-perf").glob("*.corrupt-*"))), 1)
 
 
 class LenientOffWording(DamagedLedgerCase):
@@ -3037,16 +3199,28 @@ class LenientOffWording(DamagedLedgerCase):
         self.assertIn("could not be read past its last parseable row", result["hint"])
 
     def test_damage_that_stays_is_still_reported_as_damaged(self):
-        self.break_session_row(sequence=3)
+        records = read_records(self.path)
+        records[1][2] = "not-a-time"  # the first row: nothing valid to cut back to
+        write_records(self.path, records)
         self.assertIs(self.ok(self.root, "u1", "sA", "off")["ledger_damaged"], True)
 
-    def test_a_byte_order_mark_with_damage_behind_it_stays_damaged_and_claims_no_cut(self):
+    def test_damage_that_off_cuts_away_is_not_reported_as_damaged(self):
+        self.break_session_row(sequence=3)
+        result = self.ok(self.root, "u1", "sA", "off")
+        self.assertIs(result["ledger_damaged"], False)
+        self.assertNotIn("could not be read past", result["hint"])
+        self.assertNotIn("other commands still fail", result["hint"])
+        self.assertIn("Row 3", result["hint"])
+        self.assertIn(Path(result["ledger_backup"]).name, result["hint"])
+
+    def test_a_byte_order_mark_with_damage_behind_it_is_cut_and_claims_no_csv_failure(self):
         self.break_session_row(sequence=3)
         self.path.write_bytes(b"\xef\xbb\xbf" + self.path.read_bytes())
         result = self.ok(self.root, "u1", "sA", "off")
-        self.assertIs(result["ledger_damaged"], True)
+        self.assertIs(result["ledger_damaged"], False)
         self.assertNotIn("could not be read past", result["hint"])
         self.assertIn(Path(result["ledger_backup"]).name, result["hint"])
+        self.assertEqual(self.ok(self.root, "u1", "sA", "status")["session_state"], "off")
 
 
 class UserSpellingWithDamage(DamagedLedgerCase):
@@ -3092,6 +3266,43 @@ class UserSpellingWithDamage(DamagedLedgerCase):
         self.assertIn("Nothing is wrong with the file: rerun with --user U1", done.stderr)
         report = self.ok(self.root, "u1", "sA", "doctor")
         self.assertIn("Nothing is wrong with the file: rerun with --user U1", report["hint"])
+
+
+class MixedUserSpelling(DamagedLedgerCase):
+    """P2b-C3R1-02: the metadata row holds `U1` and a later row holds `u1`, read as `u1`: the owner check does not
+    recurse; the file is reported damaged at row 2 (the first row whose spelling is not the owner's)."""
+
+    def setUp(self):
+        super().setUp()
+        records = read_records(self.path)
+        records[1][4] = "U1"
+        records[1][-1] = records[1][-1].replace('"user_id":"u1"', '"user_id":"U1"')
+        write_records(self.path, records)
+
+    def test_doctor_reports_row_two_instead_of_recursing(self):
+        done = self.cli(self.root, "u1", "sA", "doctor")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        report = json.loads(done.stdout)
+        self.assertFalse(report["healthy"])
+        self.assertEqual(report["first_bad"]["sequence"], 2)
+        self.assertNotIn("recursion", done.stdout)
+
+    def test_status_and_off_name_the_damage_not_a_recursion_error(self):
+        for arguments in (("status",), ("off",)):
+            with self.subTest(command=arguments[0]):
+                done = self.cli(self.root, "u1", "sA", *arguments)
+                self.assertNotIn("recursion", done.stderr + done.stdout)
+                if arguments == ("status",):
+                    self.assertEqual(done.returncode, 1)
+                    self.assertIn("sequence 2", done.stderr)
+
+    def test_doctor_under_the_other_spelling_also_reports_row_two(self):
+        self.path.rename(self.path.with_name("U1-model-perf.csv"))
+        done = self.cli(self.root, "U1", "sA", "doctor")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        report = json.loads(done.stdout)
+        self.assertFalse(report["healthy"])
+        self.assertEqual(report["first_bad"]["sequence"], 2)
 
 
 class MultiLineRowDamageLine(DamagedLedgerCase):

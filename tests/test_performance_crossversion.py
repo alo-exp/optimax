@@ -342,10 +342,11 @@ class CrossVersionTests(CrossVersionBase):
         old_data, new_data = json.loads(old_row[-1]), json.loads(new_row[-1])
         self.assertEqual(set(new_data), set(old_data))
         self.assertEqual((new_data["enabled"], new_data["source"]), (old_data["enabled"], old_data["source"]))
-        # After doctor --repair the ledger is a valid prefix both versions read.
-        repaired = self.ok(NEW, self.repo, "erin", "es2", "doctor", platform_args=("--repair",))
-        self.assertTrue(repaired["repaired"])
+        # `off` cut the file before the damaged row (the original is saved), so the ledger is a valid prefix that both
+        # versions read and `doctor --repair` has nothing left to drop.
+        self.assertTrue(self.ok(NEW, self.repo, "erin", "es2", "doctor")["healthy"])
         self.assertSameState(self.repo, "erin", "es1")
+        self.assertSameState(self.repo, "erin", "es2")
 
 
 if __name__ == "__main__":

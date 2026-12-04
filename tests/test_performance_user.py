@@ -464,7 +464,7 @@ class ReceiptCommandInTheTemplatesTests(cc.ControllerCase):
     def test_codex_carries_the_codex_receipt_command(self):
         on = self.ok(self.root, "u1", "s1", "on", "--platform", "codex")
         self.assertEqual(on["receipt_command"], "python3 -I -B %s codex --parent-thread s1 "
-                         "--task-name /root/ox_<run_id first 12>[_<label>] "
+                         "--task-name /root/ox_<run_id first 12> "
                          "--since <launch timestamp minus one day, ISO 8601 UTC with Z>" % shlex.quote(str(RECEIPT)))
 
     def test_unknown_host_names_both_commands(self):
@@ -492,7 +492,7 @@ class ReceiptCommandInTheTemplatesTests(cc.ControllerCase):
         done = subprocess.run(words + ["--projects-dir=" + str(self.base / "none")], capture_output=True, text=True)
         self.assertEqual(json.loads(done.stderr)["error"], "not_found", done.stderr)  # exit 2, not a usage error
         codex = shlex.split(self.on_with_dash_session("-dash-2", "codex")["receipt_command"]
-                            .replace("<run_id first 12>", "abc").replace("[_<label>]", "")
+                            .replace("<run_id first 12>", "abc")
                             .replace("<launch timestamp minus one day, ISO 8601 UTC with Z>", "2026-12-03T00:00:00Z"))
         self.assertIn("--parent-thread=-dash-2", codex)
         done = subprocess.run(codex + ["--sessions-dir=" + str(self.base / "none")], capture_output=True, text=True)
@@ -509,8 +509,9 @@ class PrepareCarriesTheReceiptCommandTests(cc.ControllerCase):
     def test_codex_prepare_names_the_run_marker_in_the_receipt_command(self):
         run = self.ok(self.root, "u1", "s1", "prepare", request=dict(
             platform="codex", role="executor", tier="low", models=cc.CODEX_MODELS, available_steps=list(range(7))))
-        self.assertIn(" codex --parent-thread s1 --task-name /root/ox_%s[_<label>]" % run["run_id"][:12],
+        self.assertIn(" codex --parent-thread s1 --task-name /root/ox_%s --since " % run["run_id"][:12],
                       run["receipt_command"])
+        self.assertNotIn("[_<label>]", run["receipt_command"])
         self.assertIn("receipt.py", run["receipt_command"])
 
     def test_claude_prepare_names_the_claude_form(self):
