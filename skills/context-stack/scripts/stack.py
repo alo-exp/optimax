@@ -632,6 +632,11 @@ def leanctx_state(c):
         return text, None, ConfigProblem(str(exc).replace("config.toml is not valid TOML: ", ""))
 
 
+def _dict(value):
+    """``value`` when it is a mapping, else an empty one: state files may hold any shape."""
+    return value if isinstance(value, dict) else {}
+
+
 def as_list(value):
     if isinstance(value, str):
         return [p.strip() for p in value.split(",") if p.strip()]
@@ -834,8 +839,6 @@ def rewire_after_tool_change(c):
     try:
         view = c.view(())
         w = build_wire(c, view, post_install=False)
-        if w.blocked:
-            return {"ok": False, "skipped": w.blocked}
         outcome = execute_wire(c, view, w, post_install=False)
     finally:
         c.tools = saved
@@ -907,7 +910,7 @@ class Wire:
     """Everything `plan`, `wire`, `doctor` and `repair` need to know about wiring."""
 
     def __init__(self):
-        self.blocked = None
+        self.failed_gates = set()  # opt-ins whose gated change cannot happen (decided while planning)
         self.wire_tools = []
         self.skipped = {}
         self.env2 = {}
@@ -1152,7 +1155,7 @@ def build_wire(c, view, post_install=True):
                             "(restart the agentmemory server afterwards)", "diff": unified(before, env_plan["text"], env_plan["path"])})
     # service (opt-in)
     if "agentmemory" in w.wire_tools:
-        am_env = ((w.payload["tools"]["agentmemory"].get("env")) or {}).get("AGENTMEMORY_URL", "http://localhost:3111")
+        am_env = _dict(_dict(w.payload["tools"]["agentmemory"]).get("env")).get("AGENTMEMORY_URL") or "http://localhost:3111"
         w.base_url = am_env.rstrip("/")
         plan = si.plan_service(c.ctx, base_url=w.base_url)
         w.service_plan = plan
@@ -1160,6 +1163,7 @@ def build_wire(c, view, post_install=True):
         if plan.blocked:
             if granted:
                 w.errors.append("agentmemory service: %s" % plan.blocked)
+                w.failed_gates.add("service")
         else:
             for step in plan.steps:
                 if step.kind == "command":
@@ -1218,7 +1222,7 @@ def save_post_install(c, done):
 
 
 def wire_view_result(c, w):
-    return {"items": w.items, "blocked": w.blocked, "skipped_tools": w.skipped,
+    return {"items": w.items, "blocked": None, "skipped_tools": w.skipped,
             "handshakes": handshake_summary(w.handshakes), "disabled_tools": w.disabled, "notes": w.notes,
             "pending_opt_ins": sorted(w.pending_gates)}
 
@@ -1276,6 +1280,7 @@ def execute_wire(c, view, w, post_install=True):
             result["applied"].append(result["manifest"]["path"])
         except (rt.ManifestConflict, rt.ForbiddenPath, ValueError, OSError) as exc:
             result["errors"].append("manifest not written: %s" % exc)
+            result["failed_opt_ins"] = sorted(si.OPT_INS)  # nothing after the manifest ran: no opt-in is kept for it
             return result
     # 2. each tool's own host commands (first wiring only)
     if post_install and w.post_plans:
@@ -1328,6 +1333,8 @@ def execute_wire(c, view, w, post_install=True):
         result["backups"].extend(applied.backups)
         result["errors"].extend(applied.errors)
         result["notes"].extend(n for n in applied.notes if n not in result["notes"])
+        if applied.errors or any(ch.kind == "blocked" for ch in changes):
+            failed.update(g for g, on in gate_flags.items() if on)
     # 5. lean-ctx config (opt-in)
     if view.opt("repair_tool_config") and "leanctx" in w.wire_tools:
         errors_before = len(result["errors"])
@@ -1384,6 +1391,7 @@ def execute_wire(c, view, w, post_install=True):
         else:
             res = si.run_plan(w.service_plan, dry_run=False, ctx=c.ctx)
             if not res["ok"]:
+                failed.add("service")
                 result["errors"].append("agentmemory service: %s" % res["error"])
             else:
                 result["notes"].append(w.service_plan.notes[-1] if any("not restarted" in n for n in w.service_plan.notes)
@@ -1403,8 +1411,9 @@ def execute_wire(c, view, w, post_install=True):
             res = si.run_plan(w.index_plan, dry_run=False, ctx=c.ctx)
             result["notes"].extend(w.index_plan.disclosures)
             if not res["ok"]:
+                failed.add("project_files")
                 result["errors"].append("graphify index: %s" % res["error"])
-    result["failed_opt_ins"] = sorted(failed)
+    result["failed_opt_ins"] = sorted(failed | w.failed_gates)
     result["errors"] = list(dict.fromkeys(result["errors"]))  # a problem seen at planning and again at apply is one problem
     return result
 
@@ -1420,9 +1429,6 @@ def cmd_wire(c, repair=False):
     w = build_wire(c, view, post_install=not repair)
     result = {"command": "repair" if repair else "wire", "ok": True, "hosts": c.hosts, "tools": c.tools,
               "consent_needed": view.needed(), "disclosures": disclosures_for(c), **wire_view_result(c, w)}
-    if w.blocked:
-        result.update(ok=False, error=w.blocked, host_writes_skipped=False)
-        return result, EXIT_REFUSED
     if c.args.dry_run:
         result["dry_run"] = True
         result["ok"] = not w.errors
@@ -1566,7 +1572,7 @@ def leanctx_hidden_by_host(c, lean_cfg, lean_cfg_err=None):
     return found, unknown
 
 
-def run_verify(c, include_handshake=True):
+def run_verify(c):
     tools = c.tools
     checks, notes = [], []
 
@@ -1609,7 +1615,7 @@ def run_verify(c, include_handshake=True):
         as_list(c.env.get("LEAN_CTX_DISABLED_TOOLS")))
     cm_version = (versions.get("context_mode") or {}).get("version") if "context_mode" in versions else None
     cm_major = major_of(cm_version or recorded_entry(payload, "context_mode").get("version"))
-    probes = probe_mcp(c, payload, mcp_tools, cm_major) if include_handshake else {}
+    probes = probe_mcp(c, payload, mcp_tools, cm_major)
     exposed = {}
     for tool in mcp_tools:
         got = probes[tool]
@@ -1757,8 +1763,9 @@ def run_verify(c, include_handshake=True):
             findings=[])
     # agentmemory
     if "agentmemory" in tools:
-        base = (((payload.get("tools") or {}).get("agentmemory") or {}).get("env") or {}).get("AGENTMEMORY_URL",
-                                                                                              "http://localhost:3111")
+        base = _dict(_dict(_dict(payload.get("tools")).get("agentmemory")).get("env")).get("AGENTMEMORY_URL")
+        if not isinstance(base, str) or not base.strip():
+            base = "http://localhost:3111"
         health = stack_probe.agentmemory_health(base, timeout=3, opener=c.ctx.opener)
         if health["ok"]:
             add("agentmemory-health", "pass", "agentmemory server healthy at %s (via /agentmemory/%s)" % (
@@ -1863,7 +1870,7 @@ def repair_plan(c):
         plan["notes"].append("no host configuration directory found; pass --platform to plan host repairs")
         return plan, view
     w = build_wire(c, view, post_install=False)
-    plan["blocked"] = w.blocked
+    plan["blocked"] = None
     plan["items"] = w.items
     plan["notes"] = w.notes
     plan["skipped_tools"] = w.skipped

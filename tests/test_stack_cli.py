@@ -57,6 +57,8 @@ elif args[:1] == ["install"]:
     if os.environ.get("FAKE_GRAPHIFY_FAIL"):
         sys.exit(3)
 elif args[:1] == ["update"]:
+    if os.environ.get("FAKE_GRAPHIFY_UPDATE_FAIL"):
+        sys.exit(4)
     open("graphify-index-built", "w").write(" ".join(args))
 else:
     serve("graphify", ["query", "path", "explain"])
@@ -2775,6 +2777,12 @@ class MalformedStateShapeTests(StackCase):
         ("manifest", {"schema": "optimax-context-stack/v1", "scope": "user-global", "tools": [], "hosts": [], "coordination": 5}),
         ("manifest", {"schema": "optimax-context-stack/v1", "scope": "user-global", "tools": {"graphify": {"command": None}},
                       "retired": []}),
+        ("manifest", {"schema": "optimax-context-stack/v1", "scope": "user-global", "tools": ["agentmemory"],
+                      "retired": []}),
+        ("manifest", {"schema": "optimax-context-stack/v1", "scope": "user-global", "retired": [],
+                      "tools": {"agentmemory": {"command": "agentmemory", "args": [], "env": "AGENTMEMORY_URL=x"}}}),
+        ("manifest", {"schema": "optimax-context-stack/v1", "scope": "user-global", "retired": [],
+                      "tools": {"agentmemory": {"command": "agentmemory", "args": [], "env": {"AGENTMEMORY_URL": 5}}}}),
         ("consent", {"schema": 1, "tools": {"graphify": []}}),
         ("consent", {"schema": 1, "tools": {"graphify": "x", "rtk": 5, "leanctx": {"wire": 5, "install": []}}}),
         ("consent", {"schema": 1, "opt_ins": {"service": []}, "licenses": []}),
@@ -2795,7 +2803,7 @@ class MalformedStateShapeTests(StackCase):
     def test_read_only_commands_never_traceback_in_either_output_mode(self):
         self.fake_tools()
         for kind, value in self.SHAPES:
-            for command in (("status",), ("plan", "--tools", "all"), ("doctor",)):
+            for command in (("status",), ("plan", "--tools", "all"), ("doctor",), ("verify",)):
                 for extra in ((), ("--json",)):
                     self.hosts(codex=False)
                     self.place(kind, value)
@@ -3327,6 +3335,68 @@ class BackupBoundTests(StackCase):
         names = self.stamps(backups, "-pre-install")
         self.assertEqual(len(names), rt.BACKUPS_KEEP, names)
         self.assertNotIn("20260101T000000Z-pre-install", names)
+
+
+class FailedGateWithdrawsOptInTests(StackCase):
+    """P4a-R1-01: an opt-in recorded by this command is withdrawn again whenever the change it gates failed."""
+
+    def wire(self, opt_in, *extra, env=None, overrides=None):
+        return self.js("wire", "--tools", "agentmemory,graphify", "--yes", "--platform", "claude",
+                       "--opt-in", opt_in, *extra, env=env, overrides=overrides)
+
+    def service_overrides(self, healthy):
+        ticks = iter(range(0, 10 ** 6, 100))
+        return {"platform": "linux", "sleep": lambda s: None, "clock": lambda: next(ticks),
+                "spawn": lambda argv, env, log: 4242, "pid_alive": lambda pid: False,
+                "opener": (lambda url, timeout: (200, "{}")) if healthy else (lambda url, timeout: (503, "down"))}
+
+    def test_a_blocked_service_does_not_keep_the_service_opt_in(self):
+        self.fake_tools()
+        self.hosts(codex=False)  # no node on PATH: the service is blocked
+        code, result = self.wire("service")
+        self.assertEqual(code, 1, result)
+        self.assertFalse(stack.si.opted_in("service", self.home, self.env))
+        self.assertIn("service", result.get("opt_ins_not_kept", []))
+
+    def test_a_service_that_does_not_come_up_does_not_keep_the_service_opt_in(self):
+        self.full_stack()
+        write_exe(self.bin / "node", NODE)
+        code, result = self.wire("service", overrides=self.service_overrides(healthy=False))
+        self.assertEqual(code, 1, result)
+        self.assertFalse(stack.si.opted_in("service", self.home, self.env))
+
+    def test_a_service_that_comes_up_keeps_the_service_opt_in(self):
+        self.full_stack()
+        write_exe(self.bin / "node", NODE)
+        code, result = self.wire("service", overrides=self.service_overrides(healthy=True))
+        self.assertEqual(code, 0, result)
+        self.assertTrue(stack.si.opted_in("service", self.home, self.env))
+
+    @needs_toml
+    def test_a_failed_host_file_change_does_not_keep_the_host_gate_opt_ins(self):
+        self.full_stack()
+        self.put(self.settings, "{ not json")
+        code, result = self.wire("disable_cm_plugin,remove_conflicting_hooks")
+        self.assertEqual(code, 1, result)
+        self.assertFalse(stack.si.opted_in("disable_cm_plugin", self.home, self.env))
+        self.assertFalse(stack.si.opted_in("remove_conflicting_hooks", self.home, self.env))
+
+    def test_a_failed_project_index_does_not_keep_the_project_files_opt_in(self):
+        self.full_stack()
+        (self.proj / ".git").mkdir()
+        code, result = self.wire("project_files", "--project", str(self.proj), env={"FAKE_GRAPHIFY_UPDATE_FAIL": "1"})
+        self.assertEqual(code, 1, result)
+        self.assertFalse(stack.si.opted_in("project_files", self.home, self.env))
+
+    def test_a_manifest_that_cannot_be_written_does_not_keep_any_new_opt_in(self):
+        self.full_stack()
+        (self.home / ".optimax" / "stack" / "manifest.json").unlink()
+        with mock.patch.object(stack.rt, "write_manifest", side_effect=OSError("disk full")):
+            code, result = self.wire("repair_tool_config,telemetry_off")
+        self.assertEqual(code, 1, result)
+        self.assertTrue(any("manifest not written" in e for e in result["errors"]), result["errors"])
+        self.assertFalse(stack.si.opted_in("repair_tool_config", self.home, self.env))
+        self.assertFalse(stack.si.opted_in("telemetry_off", self.home, self.env))
 
 
 if __name__ == "__main__":
