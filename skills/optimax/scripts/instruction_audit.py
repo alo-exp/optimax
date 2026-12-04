@@ -114,6 +114,13 @@ def _resolved(text):
         return None
 
 
+def _failure_reason(error):
+    """Plain words for why a candidate could not be read: never a Python exception name."""
+    if isinstance(error, UnicodeError):
+        return "the file is not valid UTF-8"
+    return error.strerror or "unknown error"
+
+
 def _codex_ancestors(cwd, gaps):
     for directory in (cwd, *cwd.parents):
         try:
@@ -236,11 +243,13 @@ def audit_instructions(platform=None, context=None):
         except (OSError, UnicodeError) as error:
             if isinstance(error, OSError) and error.errno == errno.ELOOP:
                 record["read_status"] = "unsafe_symlink"
+                gaps.append("symbolic link refused: " + str(path))
             elif isinstance(error, OSError) and error.errno == errno.ENOTDIR:
                 record["read_status"] = "not_directory"
+                gaps.append("Could not read candidate " + str(path) + ": a path part is not a directory")
             else:
                 record["read_status"] = "error"
-            gaps.append("Could not read candidate " + str(path) + ": " + type(error).__name__)
+                gaps.append("Could not read candidate " + str(path) + ": " + _failure_reason(error))
     return dict(candidates=results, findings=findings, host_confirmed_loaded=list(context.get("host_confirmed_loaded", [])),
                 coverage=dict(complete=False, gaps=gaps))
 

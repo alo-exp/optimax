@@ -149,6 +149,47 @@ class InstructionAuditTests(unittest.TestCase):
         self.assertEqual((candidate["path"], candidate["read_status"]), (target, "read"))
         self.assertTrue(any(x["path"] == target for x in audit["findings"]))
 
+    def test_p3_c2r1_02_a_symlinked_candidate_file_is_refused_with_a_plain_gap(self):
+        from instruction_audit import audit_instructions
+        home = self.root / "home"
+        (home / ".claude").mkdir(parents=True)
+        secret = self.root / "secret-claude.md"
+        secret.write_text("All subagents must use Sol model.\n", encoding="utf-8")
+        (home / ".claude" / "CLAUDE.md").symlink_to(secret)
+        with patch("instruction_audit.Path.home", return_value=home), patch("os.getcwd", return_value=str(home)):
+            audit = audit_instructions("claude")
+        refused = str(home.resolve() / ".claude" / "CLAUDE.md")
+        candidate = next(x for x in audit["candidates"] if x["scope"] == "claude_global")
+        self.assertEqual((candidate["path"], candidate["read_status"]), (refused, "unsafe_symlink"))
+        self.assertIn("symbolic link refused: " + refused, audit["coverage"]["gaps"])
+        self.assertFalse(any(x["scope"] == "claude_global" for x in audit["findings"]))
+
+    def test_p3_c2r1_02_an_unreadable_candidate_gap_gives_the_reason_not_a_python_type(self):
+        import instruction_audit as ia
+        from instruction_audit import audit_instructions
+        source = self.root.resolve() / "AGENTS.md"
+        source.write_text("All subagents must use Sol model.\n", encoding="utf-8")
+        real_open_candidate = ia._open_candidate
+
+        def unreadable(path, *args, **kwargs):
+            if path == source:
+                raise PermissionError(errno.EACCES, "Permission denied")
+            return real_open_candidate(path, *args, **kwargs)
+
+        with patch("os.getcwd", return_value=str(self.root)), patch.dict(os.environ, {"CODEX_HOME": str(self.root / "empty")}), \
+             patch("instruction_audit._open_candidate", side_effect=unreadable):
+            audit = audit_instructions("codex")
+        self.assertEqual(next(x for x in audit["candidates"] if x["path"] == str(source))["read_status"], "error")
+        self.assertIn("Could not read candidate " + str(source) + ": Permission denied", audit["coverage"]["gaps"])
+
+    def test_p3_c2r1_02_a_file_that_is_not_utf8_gives_a_plain_gap(self):
+        from instruction_audit import audit_instructions
+        source = self.root.resolve() / "AGENTS.md"
+        source.write_bytes(b"\xff\xfe not utf-8\n")
+        with patch("os.getcwd", return_value=str(self.root)), patch.dict(os.environ, {"CODEX_HOME": str(self.root / "empty")}):
+            audit = audit_instructions("codex")
+        self.assertIn("Could not read candidate " + str(source) + ": the file is not valid UTF-8", audit["coverage"]["gaps"])
+
     def test_no_nofollow_never_reads_replaced_symlink_target(self):
         from instruction_audit import audit_instructions
         project = self.root.resolve() / "project"
