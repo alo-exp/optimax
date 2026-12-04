@@ -29,7 +29,8 @@ Everything below is in the [repository](https://github.com/alo-exp/optimax). The
 | Optimax skill | `skills/optimax/SKILL.md` and `references/` | The policy the Orchestrator follows: ladders, consultation, delegation, acceptance. Loaded by the host. |
 | Controller | `skills/optimax/scripts/performance.py` | Serialized reader and writer of the ledger: session on and off, reservations (`prepare`), assessments (`assess`), policy adoption, relocation, git sync. |
 | Calculator | `skills/optimax/scripts/ladder.py` | Pure, read-only function from track and assessments to a recommended rung. No writes, network or launches. |
-| Activation | `skills/optimax/scripts/activation.py` | Resolves standing defaults and the team file; also the `SessionStart` hook entry point. |
+| Activation | `skills/optimax/scripts/activation.py` | Resolves standing defaults and the team file, and the user id (`resolve_user`, `activation.py user`); also the `SessionStart` hook entry point. |
+| Identity | `skills/optimax/scripts/identity.py` | Pure standard-library detector for the GitHub CLI, global git `github.user` and GitLab CLI logins. It reads local config files and runs at most one `git config --global` call; it never uses the network, a token, git `user.email` or `user.name`. |
 | Instruction audit | `skills/optimax/scripts/instruction_audit.py` | Bounded read of `AGENTS.md` and `CLAUDE.md` candidates on activation. Finds potential conflicts; it does not rule on them. |
 | Session policy | `skills/optimax/scripts/session_policy.py` | Pure helpers: Orchestrator recommendation, Advisor consultation gate, execution contract. |
 | Work breakdown | `skills/optimax/scripts/work_breakdown.py` | Pure readiness and execution-checkpoint validator for a snapshot the host supplies. |
@@ -79,7 +80,7 @@ The package ships three hooks, and all are read-only. The `SessionStart` hook on
 
 ## Trust boundaries
 
-- **Identity and session.** The host supplies a stable user ID and session ID. The controller validates that the user ID is a safe single filename component but does not authenticate the person.
+- **Identity and session.** The host supplies the session ID. The user ID is `OPTIMAX_USER`, the project's saved id or the machine's GitHub or GitLab login, found by `identity.py` and `activation.resolve_user`, or asked of the user once. The controller validates that the user ID is a safe single filename component but does not authenticate the person.
 - **Receipts.** The effective model, effort and a distinct execution ID come from the host's actual runtime metadata. The controller checks consistency with the reservation, not provider authenticity.
 - **Opaque native workers.** Workers created inside a native orchestration mode (Codex Ultra or Claude Ultracode) cannot be selected or verified per worker, so they are not scored. See [hosts and native modes](hosts-and-native-modes.md).
 - **Repository files never grant consent.** A committed `.optimax/team.json` can suggest a default and can enable ledger sync in sessions that are already on, but it never enables Optimax. Stack consent lives in `~/.optimax/stack/consent.json`, outside any repository.

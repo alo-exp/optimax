@@ -28,7 +28,7 @@ What this means for you:
 - On Claude Code the guard cannot bind a helper's role or tier at dispatch. It checks the call's `model` and `effort` only when the call carries them, and denies a mismatch with the model or effort to pass, for example `Marker run <id> was prepared for <model id> <effort>, but this Agent call asks for <model>. Pass model: <family> (and effort: <effort>) or prepare a new run.` A model picked only through a pinned agent type is not read. The receipt you submit at `assess` is the backstop: a receipt that differs from the reservation is excluded, never credited.
 - A helper continued after its run was assessed cannot be scored. The guard denies the follow-up from the root, and rework needs a new prepared dispatch.
 - On Codex, every upgrade resets hook trust, so you must trust each changed hook again and start a new session. The `Stop` hook is one more hook to trust (`...:stop:0:0`).
-- The Codex agent shell inherits the environment of the Codex app-server daemon, so an `OPTIMAX_USER` set in your terminal may not arrive. Pass `--user` or save a standing default.
+- The Codex agent shell inherits the environment of the Codex app-server daemon, so an `OPTIMAX_USER` set in your terminal may not arrive. Use the id the hook context names, pass `--user`, or let `on` save the project's id. The daemon may also run with another home folder, so it may not see your `gh` login. The GitLab CLI login layout is not yet verified against a real `glab` install.
 - The instruction audit that runs when you turn Optimax on reports possible conflicts in your instruction files. It cannot prove which files your host loaded or that nothing else conflicts.
 
 What to do:

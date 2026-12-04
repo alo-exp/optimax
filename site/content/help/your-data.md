@@ -17,7 +17,7 @@ Your scores live in a CSV file inside the project:
 ```
 
 - There is one ledger per user and project. The project root is the canonical primary checkout, even when work is launched from a linked git worktree.
-- The user ID must be a stable identity: a trusted authenticated host identity, or an ID you supply for this repository. A guessed name or a display name is not enough, and two different people are never merged into one file.
+- The user ID is found for you: your GitHub or GitLab login (read from local `gh`, git `github.user` or `glab` settings, never the network or a token), or the ID you give once. It is saved for the project in `identity.json`, in the same private folder as the project default (`.git/optimax/`, or `.optimax/` outside a git checkout), and never committed. Optimax never uses your git `user.email`, `user.name` or OS user name, and never takes an ID from another person's ledger file. Two different people are never merged into one file.
 - It is an append-only event ledger. It records session on and off events, the contract for each delegated run, the host, role and tier, the requested model and effort, the rung and epoch, which rungs were available, each assessment and any effective-settings receipt, and each ladder move. Those are its documented contents.
 - Never edit it by hand, delete failures or keep a second score file. The controller validates and replays it, and a hand edit can make it invalid.
 - It is bound to the project. A ledger copied to a different path fails closed. The exception is a git-tracked ledger, which is bound to its repository, so a fresh clone elsewhere loads fine.

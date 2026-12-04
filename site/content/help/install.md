@@ -70,7 +70,7 @@ After `on`, the controller prints `guard_trust` and a required self-test step. S
 
 ### Your user id
 
-Optimax names your ledger after a stable user id: `model-perf/<user>-model-perf.csv`. Pick one id once and keep it, for example your login name, and set it as `OPTIMAX_USER`. On Codex, the agent shell inherits the environment of the Codex app-server daemon, not of your terminal, so an `OPTIMAX_USER` set in a terminal may not arrive. Pass `--user <id>` to the controller, or save a standing default with `on --scope project`, which records the id so later sessions take it from the record.
+Optimax names your ledger after a stable user id: `model-perf/<user>-model-perf.csv`. You do not need to choose one. Optimax finds it from the GitHub CLI login (`gh auth login`), a global git `github.user`, or the GitLab CLI login (`glab auth login`) already on your machine, lowercases it, and remembers it for the project in `.git/optimax/identity.json`, which is never committed. It reads local files only, with no network, no token, and never your git `user.email`, `user.name` or OS user name. If it finds nothing, the agent asks you once for an id. To choose the id yourself, set `OPTIMAX_USER`, which always wins, or run `on --user <id> --pin-user`. On Codex, the agent shell inherits the environment of the Codex app-server daemon, not of your terminal, so an `OPTIMAX_USER` set in a terminal may not arrive. Use the id the hook context names, pass `--user <id>` to the controller, or let `on` save the project's id.
 
 Then use Optimax in the conversation:
 

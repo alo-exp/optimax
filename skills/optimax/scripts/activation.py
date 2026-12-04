@@ -4,9 +4,17 @@ A preference file holds only consent metadata (who set a default, on or off, at 
 scope, under which activation policy version). It never holds scores, transitions or
 session state and is not a learning store. Defaults are written only by
 `performance.py on|off --scope project|user`; the `hook` command never writes anything,
-never reads the ledger (it only checks that the `model-perf/` directory exists) and never enables a
-session: it only emits fixed-template context that tells the model to run the normal
-explicit `on` flow. Standard library only; this module imports no sibling scripts.
+never reads a ledger (it checks that the `model-perf/` directory exists and, only when it has a detected id to
+match, lists the file names there) and never enables a session: it only emits fixed-template context that tells the
+model to run the normal explicit `on` flow. Standard library only; this module imports one sibling, `identity`
+(the GitHub, GitLab and git configuration reader), lazily inside `resolve_user`.
+
+User id (0.7.6): `resolve_user` answers "which user id?" for the controller, the hook and the guard in one order: the
+`--user` flag, `OPTIMAX_USER`, the ledger already holding the session, the project pin (`identity.json` beside the
+project preference, written only by `performance.py on`), a project or user record, then the id of this machine's
+GitHub CLI login, `git config --global github.user` or GitLab CLI login, else ask. It never uses the operating-system
+user name, `user.email` or `user.name`, never uses the network, and never adopts a ledger merely because it is the
+only one in `model-perf/`. `resolve()` (the standing default) is unchanged.
 
 Precedence of defaults (an explicit session on/off, checked by the model through
 `performance.py status`, outranks all of these): kill switch (`OPTIMAX_AUTOACTIVATE=0`)
@@ -727,6 +735,243 @@ def clear_default(root, scope, env=None, home=None):
     return True
 
 
+# ---------------------------------------------------------------- user id (0.7.6)
+
+PROJECT_PIN = "identity.json"
+_PIN_KEYS = frozenset(("schema", "user_id", "root", "set_at"))  # plus "root_id" outside a real .git directory
+_LEDGER_SUFFIX = "-model-perf.csv"
+_LEDGER_LISTING_LIMIT = 4096
+_OTHERS_SHOWN = 5
+
+
+def _identity():
+    """The sibling `identity` module (package import first; a script directory import otherwise)."""
+    try:
+        from . import identity
+        return identity
+    except ImportError:
+        pass
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import identity
+    return identity
+
+
+def _pin_path(root):
+    """(path of the project pin, binding), or (None, None) when the preference directory cannot be trusted."""
+    pref_dir, binding = _project_layout(root)
+    try:
+        if os.path.islink(pref_dir):
+            return None, None
+    except (OSError, ValueError):
+        return None, None
+    return pref_dir / PROJECT_PIN, binding
+
+
+def read_pin(root):
+    """The user id pinned for this project, or None. Never raises, never writes.
+
+    The pin is `identity.json` beside the project preference (`.git/optimax/` for a real .git directory, else
+    `.optimax/`). It is trusted only when it is a small regular file owned by the current uid (not a symbolic link),
+    holds exactly the expected keys, and is bound to this checkout by `root` (and `root_id` outside git); anything
+    else reads as no pin.
+    """
+    try:
+        path, binding = _pin_path(root)
+        if path is None:
+            return None
+        status, payload = _read_small(str(path), _PREF_LIMIT, owned=True, nofollow=True)
+        if status != "ok":
+            return None
+        data = json.loads(payload.decode("utf-8"))
+        keys = _PIN_KEYS | ({"root_id"} if binding["root_id"] is not None else set())
+        if not isinstance(data, dict) or set(data) != keys:
+            return None
+        if type(data["schema"]) is not int or data["schema"] != 1 or not _safe_id(data["user_id"]):
+            return None
+        if not _valid_set_at(data["set_at"]) or data["root"] != binding["root"]:
+            return None
+        if binding["root_id"] is not None and data["root_id"] != binding["root_id"]:
+            return None
+        return data["user_id"]
+    except Exception:
+        return None
+
+
+def write_pin(root, user_id, now=None):
+    """Atomically write the project pin; True when written. Raises ValueError or OSError when it cannot.
+
+    Written by `performance.py on` only (hooks and the guard never write). Outside a real .git directory the
+    `.optimax/.gitignore` must ignore the file first, or nothing is written, because the pin names this checkout's
+    path and the user's id and is never committed.
+    """
+    if not _safe_id(user_id):
+        raise ValueError("user must be an explicit safe user ID (letters, digits, _, ., -)")
+    if not primary_root(root).is_dir():
+        raise ValueError("root must be an existing project directory")
+    directory, binding = _project_layout(root)
+    if os.path.islink(directory):
+        raise ValueError("%s must not be a symbolic link" % directory.name)
+    if os.path.lexists(directory) and not directory.is_dir():
+        raise ValueError("%s exists and is not a directory" % directory.name)
+    record = {"schema": 1, "user_id": user_id, "root": binding["root"], "set_at": _timestamp(now)}
+    directory.mkdir(parents=True, exist_ok=True)
+    if binding["root_id"] is not None:
+        record["root_id"] = binding["root_id"]
+        warning = _ensure_gitignore(directory, PROJECT_PIN)
+        if warning:
+            raise ValueError(warning)
+    _atomic_write(directory / PROJECT_PIN, json.dumps(record, indent=2, sort_keys=True) + "\n", mode=0o600)
+    return True
+
+
+def _continuity_policy():
+    """THE switch point for owner decision A: an existing un-synced ledger under another id and no saved choice.
+
+    "ask" (0.7.6): ask the user once; the pin written by `on` remembers the answer. "adopt_detected": use the
+    detected id, with a note naming the other ledgers. Nothing else in the module depends on the choice.
+    """
+    return "ask"
+
+
+def _record_user(root, env, home):
+    """The id of a valid project record, else of a valid user record, whatever their on/off value."""
+    pref_dir, binding = _project_layout(root)
+    scratch = []
+    project = _load_layer(pref_dir / PROJECT_PREFS, "project", None, scratch, binding)
+    if project["user_id"]:
+        return project["user_id"], "project_record"
+    user_path, _reason = _user_path(env, home)
+    found = _load_layer(user_path, "user", None, scratch)["user_id"]
+    return (found, "user_record") if found else (None, None)
+
+
+def _ledger_ids(root):
+    """Ids of the `*-model-perf.csv` files in `model-perf/`, as spelled, sorted. Names only: no file is opened."""
+    directory = os.path.join(str(primary_root(root)), "model-perf")
+    try:
+        if os.path.islink(directory) or not os.path.isdir(directory):
+            return []
+        names = os.listdir(directory)
+    except (OSError, ValueError):
+        return []
+    found = [name[:-len(_LEDGER_SUFFIX)] for name in names
+             if name.endswith(_LEDGER_SUFFIX) and len(name) > len(_LEDGER_SUFFIX)]
+    return sorted(item for item in found if _safe_id(item))[:_LEDGER_LISTING_LIMIT]
+
+
+def _sync_expected(root, env, home):
+    try:
+        state = resolve(root, env=env, home=home)
+        return state["team_sync"] == "on" or bool(state["sync"])
+    except Exception:
+        return False
+
+
+def _others_note(others):
+    return ("Other ledgers in model-perf/: %s. They are treated as other people's. If one is yours, run on with "
+            "--user <that-id> --pin-user." % ", ".join(others))
+
+
+def resolve_user(root, env=None, home=None, explicit=None, session_user=None, allow_git=True, git_timeout=1.0):
+    """Who is the user for `root`? Never raises, never writes, never uses the network or the OS user name.
+
+    Order (`source`): the `--user` flag (`flag`), OPTIMAX_USER (`env`), the ledger already holding this session
+    (`session_user`, `session_ledger`), the project pin (`pin`), a valid project record then user record
+    (`project_record`, `user_record`), then an id detected from the GitHub CLI, `git config --global github.user`
+    or the GitLab CLI (`gh`, `git_github_user`, `glab`), else ask (`none`). A ledger is never adopted because it is
+    the only file in model-perf/: a detected id continues an existing ledger only when the names match (case
+    insensitively, the ledger's spelling wins), and with other un-synced ledgers present and no match the result
+    is `ask="continuity"` (see `_continuity_policy`). `allow_git=False` (the guard) never starts a process.
+
+    Returns dict(user_id, source, note, ask, others, reasons, candidate): `ask` is None, "none" or "continuity",
+    `others` the other ledger ids (at most five), `candidate` the detected id behind a continuity question.
+    """
+    env = os.environ if env is None else env
+    reasons = []
+
+    def result(user_id, source, note=None, ask=None, others=None, candidate=None):
+        unique = []
+        for reason in reasons:
+            if reason not in unique:
+                unique.append(reason)
+        return dict(user_id=user_id, source=source, note=note, ask=ask, others=list(others or []),
+                    reasons=unique, candidate=candidate)
+
+    if explicit is not None and explicit != "auto":
+        if _safe_id(explicit):
+            return result(explicit, "flag")
+        reasons.append("unsafe_user_id")
+        return result(None, "flag")
+    raw = env.get("OPTIMAX_USER") if hasattr(env, "get") else None
+    if raw not in (None, ""):
+        if _safe_id(raw):
+            return result(raw, "env")
+        reasons.append("unsafe_user_id")  # set but unusable: never fall through to a guess
+        return result(None, "env")
+    if _safe_id(session_user):
+        return result(session_user, "session_ledger")
+    pinned = read_pin(root)
+    if pinned:
+        return result(pinned, "pin")
+    recorded, source = _record_user(root, env, home)
+    if recorded:
+        return result(recorded, source)
+    found = _identity().detect(env, _home(home), allow_git, git_timeout)
+    reasons.extend(found["reasons"])
+    candidates = found["candidates"]
+    if not candidates:
+        return result(None, "none", ask="none")  # model-perf/ is not even listed: nothing to match against
+    ledgers = _ledger_ids(root)
+    spellings = {}
+    for item in ledgers:
+        spellings.setdefault(item.lower(), []).append(item)
+    matches = [(name, origin) for name, origin in candidates if name in spellings]
+    if matches:
+        name, origin = matches[0]
+        spelled = spellings[name]
+        chosen = name if name in spelled else spelled[0]
+        note = None
+        if len(matches) > 1:
+            note = ("Several of your accounts have a ledger here (%s); using %s, the first listed."
+                    % (", ".join(item for item, _ in matches), chosen))
+        return result(chosen, origin, note=note)
+    name, origin = candidates[0]
+    if not ledgers:
+        return result(name, origin)
+    shown = ledgers[:_OTHERS_SHOWN]
+    if _sync_expected(root, env, home) or _continuity_policy() == "adopt_detected":
+        return result(name, origin, note=_others_note(shown), others=shown)
+    return result(None, origin, ask="continuity", others=shown, candidate=name)
+
+
+def ask_text(result, command):
+    """The one-time question for a `resolve_user` result with `ask` set, else None.
+
+    `command(user)` gives the ready `on` command line for a user argument; it is quoted here in backticks.
+    """
+    kind = result.get("ask")
+    if kind == "none":
+        return ("Optimax could not find a GitHub or GitLab user id on this machine. Ask the user once for the id to "
+                "use (it names their ledger file, model-perf/<id>-model-perf.csv), then run: `{}`. Optimax "
+                "remembers it for this project. To set it everywhere, export OPTIMAX_USER. Do not take it from the "
+                "ledger files in model-perf/.".format(command("<your-id>")))
+    if kind == "continuity":
+        others, new = result.get("others") or [], result.get("candidate")
+        label = "GitLab" if result.get("source") == "glab" else "GitHub"
+        if len(others) == 1:
+            return ("This project has a ledger for {old} and your {label} id is {new}. Ask the user once which to "
+                    "use, then run one of: `{keep}` (continue the existing history) or `{fresh}` (start a new "
+                    "ledger). Optimax remembers the choice for this project.").format(
+                        old=others[0], label=label, new=new, keep=command(others[0]), fresh=command(new))
+        return ("This project has ledgers for {old} and your {label} id is {new}. Ask the user once which ledger "
+                "is theirs, or whether to start a new one, then run one of: `{keep}` (continue that history) or "
+                "`{fresh}` (start a new ledger). Optimax remembers the choice for this project.").format(
+                    old=", ".join(others), label=label, new=new, keep=command("<chosen-id>"), fresh=command(new))
+    return None
+
+
 # ---------------------------------------------------------------- hook
 
 def _env_text(env, name):
@@ -916,19 +1161,20 @@ def _hook_project(data, env, home):
     return fallback
 
 
-def _record_user_id(root, env, home):
-    """User id for printed commands when resolve() has none: OPTIMAX_USER, else a valid project record, else a valid
-    user record, whatever its on/off value. Reads the two preference files only, never model-perf/."""
-    env_user = env.get("OPTIMAX_USER")
-    if _safe_id(env_user):
-        return env_user
-    pref_dir, binding = _project_layout(root)
-    scratch = []
-    project = _load_layer(pref_dir / PROJECT_PREFS, "project", None, scratch, binding)
-    if project["user_id"]:
-        return project["user_id"]
-    user_path, _reason = _user_path(env, home)
-    return _load_layer(user_path, "user", None, scratch)["user_id"]
+_SOURCE_WORDS = {"gh": "the GitHub CLI login", "git_github_user": "git config github.user",
+                 "glab": "the GitLab CLI login", "pin": "this project's saved id",
+                 "project_record": "this project's saved id", "user_record": "your preferences",
+                 "env": "OPTIMAX_USER", "session_ledger": "the ledger that already holds this session",
+                 "flag": "--user"}
+_HOOK_GIT_TIMEOUT = 0.5  # seconds the hook allows `git config` (a slow git then reads as no id)
+
+
+def _hook_user(root, env, home):
+    """resolve_user for the hook; never raises. A failure reads as no id (the ask text)."""
+    try:
+        return resolve_user(root, env=env, home=home, git_timeout=_HOOK_GIT_TIMEOUT)
+    except Exception:
+        return dict(user_id=None, source="none", note=None, ask="none", others=[], reasons=[], candidate=None)
 
 
 def _default_origin(state):
@@ -981,22 +1227,34 @@ def _hook_text(data, env, home):
     if chosen is None:
         return stack
     root, state, ledger = chosen
-    user = state["user_id"] or _record_user_id(root, env, home)
     session = data.get("session_id")
     session = session if isinstance(session, str) and _SESSION_ID.fullmatch(session) else "<session>"
     scripts = _shell_path(Path(__file__).resolve().parent / "performance.py", "<path-to-optimax>/performance.py")
+    default_on = state["default"] == "on"
+    host = _hook_host(data) or "<claude|codex>"
+    # The id is needed only where a status or on command is printed; otherwise nothing is resolved (no git, no listing).
+    resolved = _hook_user(root, env, home) if (default_on or (ledger and not startup)) else None
+    user = resolved["user_id"] if resolved else None
+
+    def ready(user_argument):
+        return "python3 -I -B {} --root {} --session {} on --user {}{} --platform {}".format(
+            scripts, _shell_path(root, "<project-root>"), session, user_argument,
+            " --source " + state["source"] if default_on and state["source"] else "", host)
+
     status = "python3 -I -B {} --root {} --user {} --session {} status".format(
         scripts, _shell_path(root, "<project-root>"), user or "<user>", session)
-    default_on = state["default"] == "on"
     lead = ""
-    if not user:
-        host = _hook_host(data) or "<claude|codex>"
-        ready = "python3 -I -B {} --root {} --session {} on --user <your-id>{} --platform {}".format(
-            scripts, _shell_path(root, "<project-root>"), session,
-            " --source " + state["source"] if default_on and state["source"] else "", host)
-        lead = ("No user id is on record here. Ask the user for their actual stable user id: it is the name used for "
-                "their ledger file (model-perf/<your-id>-model-perf.csv); do not guess it or take it from "
-                "model-perf/. Then run `{}` and use that id for --user in place of <user>. ").format(ready)
+    if user:
+        lead = "Optimax user id: {} (from {}). Use it as --user; do not ask the user for an id. {}".format(
+            user, _SOURCE_WORDS.get(resolved["source"], "this machine"),
+            resolved["note"] + " " if resolved["note"] else "")
+    elif resolved is not None and resolved["ask"]:
+        lead = "{} Use that id for --user in place of <user> in the status command. ".format(
+            ask_text(resolved, ready))
+    elif resolved is not None:
+        lead = ("OPTIMAX_USER is set but is not a valid user id (letters, digits, _, ., -), so Optimax will not "
+                "guess one. Ask the user to fix or unset it, or for the id to use, then run `{}`. ".format(
+                    ready("<your-id>")))
     parts = []
     if startup:
         if default_on:
@@ -1137,6 +1395,8 @@ def _parser():
     commands = parser.add_subparsers(dest="command", required=True)
     resolve_parser = commands.add_parser("resolve", help="print the resolved default for a project root as JSON")
     resolve_parser.add_argument("--root", required=True)
+    user_parser = commands.add_parser("user", help="print how the user id resolves for a project root, as JSON")
+    user_parser.add_argument("--root", required=True)
     clear_parser = commands.add_parser("clear-default", help="remove a saved default")
     clear_parser.add_argument("--root", required=True)
     clear_parser.add_argument("--scope", choices=_SCOPES, required=True)
@@ -1156,6 +1416,8 @@ def main(argv=None):
             raise ValueError("root must be an existing project directory")
         if parsed.command == "resolve":
             result = resolve(parsed.root)
+        elif parsed.command == "user":
+            result = resolve_user(parsed.root)
         else:
             result = {"scope": parsed.scope, "cleared": clear_default(parsed.root, parsed.scope)}
             if clear_sync(parsed.root, parsed.scope):

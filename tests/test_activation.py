@@ -632,7 +632,8 @@ class HookOutputTests(Sandbox):
 
     def test_unknown_user_asks_to_establish_identity(self):
         text = self.context(self.payload(), dict(self.env, OPTIMAX_DEFAULT="on"))
-        self.assertIn("stable user id", text)
+        self.assertIn("could not find a GitHub or GitLab user id", text)
+        self.assertIn("Ask the user once", text)
         self.assertIn("--user <user>", text)
 
     def test_unknown_user_gets_one_ready_on_command_and_is_told_what_the_id_is(self):
@@ -643,10 +644,10 @@ class HookOutputTests(Sandbox):
             with self.subTest(host=host):
                 payload = self.payload() if transcript is None else self.payload(transcript_path=transcript)
                 text = self.context(payload, env)
-                self.assertIn("the name used for their ledger file (model-perf/<your-id>-model-perf.csv)", text)
+                self.assertIn("it names their ledger file, model-perf/<id>-model-perf.csv", text)
                 self.assertRegex(text, r"python3 -I -B \S*performance\.py --root \S+ --session sess-123 on "
                                        r"--user <your-id> --source auto:env --platform %s" % re.escape(host))
-                self.assertIn("do not guess it or take it from model-perf/", text)
+                self.assertIn("Do not take it from the ledger files in model-perf/", text)
 
     def test_unknown_user_with_a_ledger_only_gives_the_plain_ready_command(self):
         (self.root / "model-perf").mkdir()
@@ -665,7 +666,7 @@ class HookOutputTests(Sandbox):
         (self.root / "model-perf").mkdir()
         text = self.context(self.payload("resume"), dict(self.env, OPTIMAX_AUTOACTIVATE="0"))
         self.assertIn("--user bob", text)
-        self.assertNotIn("stable user id", text)
+        self.assertNotIn("could not find a GitHub or GitLab user id", text)
         self.assertNotIn("<user>", text)
 
     def test_user_hint_prefers_project_record_over_user_record_whatever_the_value(self):
@@ -681,7 +682,7 @@ class HookOutputTests(Sandbox):
         text = self.context(self.payload(), dict(self.env, OPTIMAX_DEFAULT="on"))
         self.assertIn("on --source auto:env", text)
         self.assertIn("--user carol", text)
-        self.assertNotIn("stable user id", text)
+        self.assertNotIn("could not find a GitHub or GitLab user id", text)
 
     def test_user_hint_skips_an_invalid_project_record(self):
         (self.root / "model-perf").mkdir()
@@ -689,7 +690,7 @@ class HookOutputTests(Sandbox):
         self.put(self.user_file(), record("on", "user", user="dave"))
         text = self.context(self.payload("resume"), self.env)
         self.assertIn("--user dave", text)
-        self.assertNotIn("stable user id", text)
+        self.assertNotIn("could not find a GitHub or GitLab user id", text)
 
     def test_user_hint_never_guesses_from_the_model_perf_listing(self):
         ledger = self.root / "model-perf" / "quokka-model-perf.csv"
@@ -715,7 +716,7 @@ class HookOutputTests(Sandbox):
     def test_ledger_only_lead_is_followed_by_a_capitalised_instruction(self):
         (self.root / "model-perf").mkdir()
         text = self.context(self.payload("resume"), self.env)
-        self.assertIn("<user>. Run `", text)
+        self.assertIn("in the status command. Run `", text)
         self.assertNotIn(". run `", text)
 
     def test_printed_commands_are_standalone(self):
@@ -949,7 +950,7 @@ class HookOutputTests(Sandbox):
         first = self.context(self.payload())
         self.put(self.project_file(), record("on", user="alice", set_at="2026-11-01T08:00:00Z"))
         self.assertEqual(first, self.context(self.payload()))
-        self.assertEqual(first.count("alice"), 1)
+        self.assertEqual(first.count("alice"), 2)  # the resolved-id line and the status command, nothing else
 
     def test_hook_output_never_raises(self):
         from unittest.mock import patch
@@ -1454,7 +1455,7 @@ class ReviewFixTests(Sandbox):
                         env={"CLAUDE_PROJECT_DIR": str(self.root)})
         text = out["hookSpecificOutput"]["additionalContext"]
         self.assertIn("--user <user>", text)
-        self.assertIn("actual stable user id", text)
+        self.assertIn("could not find a GitHub or GitLab user id", text)
         self.assertIn("bounded Executors", text)
         self.assertIsNone(self.hook({"source": "startup", "session_id": "s", "cwd": str(self.root)},
                                     env={"CLAUDE_PROJECT_DIR": str(self.root)}))

@@ -93,7 +93,7 @@ A project default that exists but is invalid (corrupt, copied from another check
 | `OPTIMAX_AUTOACTIVATE=0` | Kill switch for all defaults, for sync and for the dispatch guard and the `Stop` hook |
 | `OPTIMAX_GUARD=0` | Turns off the dispatch guard and the `Stop` hook. The session stays on |
 | `OPTIMAX_DEFAULT=on` or `off` | A default for this environment, for example a cloud container |
-| `OPTIMAX_USER` | Your stable user ID for the environment layer. A Codex agent shell may not inherit it from your terminal: pass `--user` instead |
+| `OPTIMAX_USER` | Your user ID for the environment layer. It overrides the GitHub or GitLab login Optimax would otherwise find. A Codex agent shell may not inherit it from your terminal: pass `--user` instead |
 | `OPTIMAX_LOCK_TIMEOUT` | Seconds a controller command waits for the project lock before it gives up. Default 15, from 1 to 120 |
 | `OPTIMAX_PREFS_PATH` | Where the user default file lives |
 | `OPTIMAX_SYNC=0` | Personal opt-out from [team sync](team-sync.md) |

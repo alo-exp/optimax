@@ -409,6 +409,28 @@ class OptimaxPackagingTests(unittest.TestCase):
                 with self.subTest(archive=archive), zipfile.ZipFile(output / archive) as z:
                     self.assertEqual(z.read(member), (RUNTIME / 'scripts/instruction_audit.py').read_bytes())
 
+    def test_release_archives_include_the_identity_detector_and_the_shipped_hook_resolves_an_id_with_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / 'out'
+            build = subprocess.run([sys.executable, str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            with zipfile.ZipFile(output / 'optimax-plugin.zip') as z:
+                self.assertEqual(z.read('skills/optimax/scripts/identity.py'), (RUNTIME / 'scripts/identity.py').read_bytes())
+                extracted = Path(tmp) / 'plugin'
+                z.extractall(extracted)
+            project, home, gh = Path(tmp) / 'project', Path(tmp) / 'home', Path(tmp) / 'gh'
+            for directory in (project, home, gh):
+                directory.mkdir()
+            (gh / 'hosts.yml').write_text('github.com:\n    user: Packaged\n', encoding='utf-8')
+            payload = json.dumps({'hook_event_name': 'SessionStart', 'source': 'startup', 'session_id': 's1', 'cwd': str(project)})
+            env = {'PATH': os.environ.get('PATH', ''), 'HOME': str(home), 'GH_CONFIG_DIR': str(gh), 'OPTIMAX_DEFAULT': 'on',
+                   'CLAUDE_PROJECT_DIR': str(project), 'GIT_CONFIG_GLOBAL': os.devnull}
+            done = subprocess.run([sys.executable, '-I', '-B', str(extracted / 'skills/optimax/scripts/activation.py'), 'hook'],
+                                  input=payload, capture_output=True, text=True, env=env, timeout=30)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn('Optimax user id: packaged (from the GitHub CLI login)', done.stdout)
+            self.assertEqual(done.stderr, '')
+
     def test_release_archives_include_receipt_finder(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)

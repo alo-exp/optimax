@@ -16,8 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills" / "optimax" / "scripts"
 # Scripts with a command-line interface must print usage for --help.
 CLI_SCRIPTS = ("performance.py", "work_breakdown.py", "native_dispatch.py", "ladder.py", "instruction_audit.py")
-# session_policy.py has no command-line interface; it must still load and exit cleanly.
-IMPORT_ONLY_SCRIPTS = ("session_policy.py",)
+# session_policy.py and identity.py have no command-line interface; they must still load and exit cleanly.
+IMPORT_ONLY_SCRIPTS = ("session_policy.py", "identity.py")
 # PYTHONPATH still applies under -P, so an inherited value naming the scripts directory would hide the bug.
 BASE_ENV = {key: value for key, value in os.environ.items() if key not in ("PYTHONPATH", "PYTHONSAFEPATH")}
 SAFE_PATH_ENV = dict(BASE_ENV, PYTHONSAFEPATH="1")

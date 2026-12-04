@@ -31,7 +31,8 @@ OLD_SHA256 = {
 OUTPUT_ONLY = {"root", "root_normalized_from", "stray_ledger", "pending_runs_now_ineligible", "pending_runs_hint",
                "stale_runs", "stale_runs_hint", "guard_trust", "guard_trust_instruction", "guard_self_test",
                "assessed_from_other_session", "reported_model_id", "reported_effort", "reported_model_ids",
-               "pending_runs", "prepare_template", "prepare_advisor_template", "assess_template"}
+               "pending_runs", "prepare_template", "prepare_advisor_template", "assess_template",
+               "user", "user_source", "user_note"}
 MODELS = {"terra": "terra-v1", "sol": "sol-v1"}
 ALIAS_MODELS = {"terra": "OpenAI/Terra-V1-20261101", "sol": " SOL-V1 "}
 GIT_ENV = dict(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.test", GIT_COMMITTER_NAME="t",
@@ -47,8 +48,10 @@ class CrossVersionBase(unittest.TestCase):
         self.home = self.base / "home"
         self.home.mkdir()
         self.env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home))
-        for name in ("CODEX_HOME", "OPTIMAX_USER", "OPTIMAX_LOCK_TIMEOUT"):
+        for name in ("CODEX_HOME", "OPTIMAX_USER", "OPTIMAX_LOCK_TIMEOUT", "GH_CONFIG_DIR", "GH_HOST",
+                     "GLAB_CONFIG_DIR", "GITLAB_HOST", "XDG_CONFIG_HOME"):
             self.env.pop(name, None)
+        self.env["GIT_CONFIG_GLOBAL"] = os.devnull  # the automatic user id never reads the developer's git config
         self.repo = self.base / "repo"
         self.repo.mkdir()
         for arguments in (("init", "-q"), ("commit", "-q", "--allow-empty", "-m", "init")):
@@ -246,6 +249,57 @@ class CrossVersionTests(CrossVersionBase):
         self.assertTrue(final.startswith(written), "0.7.6 only appends to a 0.7.5 ledger")
         for session in ("s1", "s2"):
             self.assertSameState(root, "carol", session, "0.7.5 reads what 0.7.6 appended")
+
+    def run_auto(self, script, root, session, *arguments, request=None):
+        """The new controller with no --user at all."""
+        command = [sys.executable, "-I", "-B", str(script), "--root", str(root), "--session", session, *arguments]
+        if request is not None:
+            self.count += 1
+            path = self.base / ("request-%d.json" % self.count)
+            path.write_text(json.dumps(request), encoding="utf-8")
+            command.append(str(path))
+        done = subprocess.run(command, capture_output=True, text=True, env=self.env, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def test_a_ledger_named_by_the_automatic_id_replays_under_075_with_the_project_pin_present(self):
+        gh = self.base / "gh"
+        gh.mkdir()
+        (gh / "hosts.yml").write_text("github.com:\n    users:\n        alice:\n    user: alice\n", encoding="utf-8")
+        self.env["GH_CONFIG_DIR"] = str(gh)
+        on = self.run_auto(NEW, self.repo, "s1", "on")
+        self.assertEqual((on["user"], on["user_source"]), ("alice", "gh"))
+        pin = self.repo / ".git" / "optimax" / "identity.json"
+        self.assertTrue(pin.is_file())
+        run = self.run_auto(NEW, self.repo, "s1", "prepare", request=self.prepare_request())
+        self.run_auto(NEW, self.repo, "s1", "assess", request=self.assess_request(run, execution="auto-1"))
+        ledger = self.repo / "model-perf" / "alice-model-perf.csv"
+        self.assertEqual(sorted(path.name for path in ledger.parent.iterdir()), ["alice-model-perf.csv"])
+        # 0.7.5 replays the 0.7.6 ledger exactly, while identity.json sits next to the project preference
+        status = self.assertSameState(self.repo, "alice", "s1", "0.7.5 reads an automatic-id ledger")
+        self.assertEqual(status["session_state"], "on")
+        # nothing about the automatic id is stored in the ledger
+        stored = ledger.read_text(encoding="utf-8")
+        for word in ("user_source", "user_note", "identity", "pin", "hosts.yml", "github"):
+            self.assertNotIn(word, stored)
+        # 0.7.5 ignores the extra file: it writes its own preference beside it and appends to the ledger
+        self.ok(OLD, self.repo, "alice", "s2", "on", platform_args=("--scope", "project"))
+        self.assertTrue(pin.is_file())
+        self.assertSameState(self.repo, "alice", "s2", "0.7.5 appended next to identity.json")
+        old_resolve = subprocess.run([sys.executable, "-I", "-B", str(OLD_DIRECTORY / "activation.py"), "resolve",
+                                      "--root", str(self.repo)], capture_output=True, text=True, env=self.env)
+        self.assertEqual(old_resolve.returncode, 0, old_resolve.stderr)
+        with_pin = json.loads(old_resolve.stdout)
+        pin.rename(self.base / "identity.json.away")
+        without_pin = json.loads(subprocess.run(
+            [sys.executable, "-I", "-B", str(OLD_DIRECTORY / "activation.py"), "resolve", "--root", str(self.repo)],
+            capture_output=True, text=True, env=self.env).stdout)
+        self.assertEqual(with_pin, without_pin)
+        self.assertEqual(with_pin["default"], "on")
+        # and 0.7.6 keeps working on the mixed ledger
+        pin.parent.joinpath("identity.json").write_bytes((self.base / "identity.json.away").read_bytes())
+        again = self.run_auto(NEW, self.repo, "s3", "status")
+        self.assertEqual((again["user"], again["user_source"]), ("alice", "pin"))
 
     def test_a_lenient_off_row_has_exactly_the_shape_0_7_5_writes(self):
         """The row a damaged ledger gets is structurally the row 0.7.5's own `off` writes."""

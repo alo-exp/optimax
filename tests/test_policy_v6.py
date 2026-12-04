@@ -158,7 +158,8 @@ class PrepareTests(V6Base):
         result = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout),
-                         {"changed": True, "policy_version": V6, "root": str(self.engine.root)})  # 0.7.6: every result echoes root
+                         {"changed": True, "policy_version": V6, "root": str(self.engine.root),
+                          "user": "actual-user", "user_source": "flag"})  # 0.7.6: every result echoes root and user
 
 
 class AdoptionAndMigrationTests(V6Base):

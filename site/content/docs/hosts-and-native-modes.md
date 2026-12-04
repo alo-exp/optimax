@@ -67,7 +67,7 @@ To find the receipt for a direct Claude Agent or Codex `spawn_agent` helper, run
 ### Ownership, receipts and hidden workers
 
 - Each bounded stage has one execution owner, native or direct. Never mirror a native subtree with competing direct workers, and treat an opaque subtree as one work-breakdown stage unlocked by the Orchestrator's acceptance.
-- Trusted ids. The session ID is `$CLAUDE_CODE_SESSION_ID` on Claude Code and `$CODEX_THREAD_ID` on Codex, and the user ID is `$OPTIMAX_USER` when set, otherwise the stable ID already in the project's ledger file name or the hook context. A session never invents an ID and never falls back to an OS user name; it asks instead.
+- Trusted ids. The session ID is `$CLAUDE_CODE_SESSION_ID` on Claude Code and `$CODEX_THREAD_ID` on Codex, and the user ID is `$OPTIMAX_USER` when set, otherwise the ID in the hook context, which Optimax resolves from the project's saved id or the GitHub or GitLab login on the machine. A session never invents an ID, never takes one from a ledger file name and never falls back to an OS user name; when nothing resolves it asks once.
 - Missing effective receipts alone do not block permitted dispatch. Report requested-only attribution and exclude the result from learning.
 - Hidden or opaque native workers cannot be selected or verified, so they are not scored. Optimization of a native mode is only partial.
 - Cached or replayed results are evidence reuse. Never generate a new execution ID to make a cached result count again.

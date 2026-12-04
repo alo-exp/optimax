@@ -49,6 +49,10 @@ class ControllerCase(unittest.TestCase):
         self.env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home))
         for name in ("CODEX_HOME", "OPTIMAX_USER", "OPTIMAX_LOCK_TIMEOUT"):
             self.env.pop(name, None)
+        # The automatic user id reads the gh/glab configuration and `git config --global`: never the developer's.
+        for name in ("GH_CONFIG_DIR", "GH_HOST", "GLAB_CONFIG_DIR", "GITLAB_HOST", "XDG_CONFIG_HOME"):
+            self.env.pop(name, None)
+        self.env["GIT_CONFIG_GLOBAL"] = os.devnull
 
     def repo(self, name="repo"):
         path = self.base / name
@@ -1360,8 +1364,9 @@ class UserAutoTests(ControllerCase):
 
     def test_without_any_record_it_is_refused_and_never_guessed_from_model_perf(self):
         self.ok(self.root, "dave", "s1", "on")  # a ledger but no activation record
+        (self.root / ".git" / "optimax" / "identity.json").unlink()  # ... and no saved project id (e.g. a cloned ledger)
         before = sorted(os.listdir(self.root / "model-perf"))
-        done = self.cli(self.root, "auto", "s1", "status")
+        done = self.cli(self.root, "auto", "s2", "status")  # a session no ledger holds (s1 would prove dave)
         self.assertEqual(done.returncode, 1)
         self.assertIn("Ask the user", done.stderr)
         self.assertIn("--user", done.stderr)
@@ -1388,6 +1393,7 @@ class UserAutoTests(ControllerCase):
 
     def test_codex_never_takes_the_id_from_the_only_ledger_in_model_perf(self):
         self.ok(self.root, "dave", "s1", "--platform", "codex", "on")  # the only ledger, but no activation record
+        (self.root / ".git" / "optimax" / "identity.json").unlink()  # ... and no saved project id
         before = sorted(os.listdir(self.root / "model-perf"))
         for command, extra in (("on", []), ("status", []), ("prepare", [])):
             with self.subTest(command=command):
@@ -1408,8 +1414,8 @@ class UserAutoTests(ControllerCase):
                 self.assertIn("python3 -I -B ", lines[0])
                 self.assertIn("performance.py --root %s --session s9 on --user <your-id> --platform %s"
                               % (shlex.quote(str(self.root)), platform), lines[0])
-                self.assertIn("the name used for their ledger file (model-perf/<your-id>-model-perf.csv)", lines[0])
-                self.assertIn("Ask the user", lines[0])
+                self.assertIn("it names their ledger file, model-perf/<id>-model-perf.csv", lines[0])
+                self.assertIn("Ask the user once", lines[0])
                 self.assertFalse((self.root / "model-perf").exists())
 
     def test_no_id_and_no_platform_leaves_the_platform_a_placeholder(self):

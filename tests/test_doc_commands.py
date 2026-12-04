@@ -432,6 +432,70 @@ class TestingPageCountDocTests(DocTestCase):
         self.assertEqual(rows, int(total.group(2).replace(",", "")))
 
 
+class UserIdDocTests(DocTestCase):
+    """0.7.6 WP-U: the automatic user id is documented where users and agents meet it, and the old source is gone."""
+
+    SOURCES = ("github", "gitlab")
+    NEVER = ("user.email", "user.name")
+
+    def test_calculator_documents_the_resolution_and_its_output_fields(self):
+        text = normal(read("skills/optimax/references/calculator.md"))
+        self.assertDocHasAll(text, (
+            "`--user` is optional", "--pin-user", "activation.py user", "`user_source`", "`user_note`",
+            "identity.json", "session_ledger", "needs a choice", "`optimax_user`", "lowercased",
+            "never uses the network", "output only",
+        ), "calculator.md")
+
+    def test_the_pin_file_location_and_privacy_are_documented(self):
+        text = normal(read("skills/optimax/references/calculator.md"))
+        self.assertDocHasAll(text, (".git/optimax/", ".optimax/", "never committed", "owner-checked"), "calculator.md")
+
+    def test_the_sources_are_github_and_gitlab_and_never_git_email_or_the_os_user(self):
+        for name in ("skills/optimax/references/calculator.md", "skills/optimax/references/platforms.md", "INSTALL.md",
+                     "site/content/help/install.md", "site/content/help/your-data.md",
+                     "site/content/docs/ledger-and-controller.md"):
+            text = normal(read(name))
+            with self.subTest(doc=name):
+                self.assertDocHasAll(text, ("github", "gitlab", "user.email", "user.name"), name)
+                self.assertDocHas(text, "os user name", name)
+
+    def test_no_doc_names_a_ledger_file_name_as_an_id_source(self):
+        for path in OWNED_DOCS:
+            text = normal(path.read_text(encoding="utf-8"))
+            for stale in ("stable id already in the project's ledger file name", "id from an existing ledger file name",
+                          "the `<user>` part of an existing"):
+                with self.subTest(doc=str(path.relative_to(ROOT)), phrase=stale):
+                    self.assertDocLacks(text, stale, str(path.relative_to(ROOT)))
+
+    def test_skill_step_one_names_the_automatic_id_and_still_never_invents_one(self):
+        text = normal(read("skills/optimax/SKILL.md"))
+        step = text.split("1. identify the host", 1)[1].split("2. read", 1)[0]
+        self.assertDocHasAll(step, ("github", "gitlab", "`--user` is optional", "ask the user for their id once",
+                                    "never invent", "user.email"), "SKILL.md step 1")
+
+    def test_the_user_facing_pages_explain_it(self):
+        for name in ("INSTALL.md", "site/content/help/install.md", "site/content/help/faq.md",
+                     "site/content/help/troubleshooting.md"):
+            text = normal(read(name))
+            with self.subTest(doc=name):
+                self.assertDocHasAll(text, ("github", "gitlab", "optimax_user"), name)
+
+    def test_troubleshooting_covers_the_choice_stop_and_the_pin(self):
+        text = normal(read("site/content/help/troubleshooting.md"))
+        self.assertDocHasAll(text, ("needs a choice", "--pin-user", "identity.json", "activation.py user"),
+                             "troubleshooting.md")
+
+    def test_the_changelog_names_the_feature_and_its_known_limits(self):
+        text = read("CHANGELOG.md")
+        text = normal(text[:text.index("\n## ", text.index("\n## ") + 1)])
+        self.assertDocHasAll(text, ("automatic user id", "identity.json", "--pin-user", "activation.py user",
+                                    "identity.py", "glab", "not verified"), "the newest CHANGELOG section")
+
+    def test_the_readme_install_section_says_there_is_no_id_to_set(self):
+        text = normal(read("README.md"))
+        self.assertDocHasAll(text, ("there is no user id to set", "--pin-user"), "README.md")
+
+
 class NoOtherProductDocTests(DocTestCase):
     def test_no_doc_names_another_product(self):
         forbidden = re.compile(r"silver[\s_-]?bullet", re.IGNORECASE)

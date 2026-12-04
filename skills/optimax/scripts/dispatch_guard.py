@@ -38,8 +38,9 @@ Ledgers: the guard looks at every ledger under `model-perf/` that holds the sess
 the newest files, at most 256 files and 2.5 seconds), and at the project root named by `CLAUDE_PROJECT_DIR`
 then the payload `cwd` (primary checkout of each); on Codex the payload `cwd` comes first, because a Codex
 started from a Claude terminal inherits another project's `CLAUDE_PROJECT_DIR`. The session is guarded if the latest session row of ANY
-holder says on, a marker is valid if ANY such holder validates it, and `OPTIMAX_USER` naming a ledger that holds
-the session selects it alone. A bad row never hides the session: it is skipped, the last parseable state
+holder says on, a marker is valid if ANY such holder validates it, and `OPTIMAX_USER` or the project's saved id
+(`identity.json` beside the project preference) naming a ledger that holds the session selects it alone. The named-first
+order also uses an id from the project or user record or from the GitHub or GitLab CLI files (read, never a process). A bad row never hides the session: it is skipped, the last parseable state
 stands (a session known only from bad rows counts as on), and the deny text switches to a recovery variant
 that names `doctor` and `off`.
 
@@ -439,7 +440,8 @@ def _user_of(path):
 
 
 def _holders(root, env, sessions, wanted, targets, activation, deadline, prefixes=()):
-    """Every ledger of `root` that holds one of `sessions`; OPTIMAX_USER naming one that does selects it alone."""
+    """Every ledger of `root` that holds one of `sessions`; OPTIMAX_USER or the project pin naming one that does selects
+    it alone."""
     directory = os.path.join(root, "model-perf")
     try:
         if stat.S_ISLNK(os.lstat(directory).st_mode) or not os.path.isdir(directory):
@@ -448,11 +450,16 @@ def _holders(root, env, sessions, wanted, targets, activation, deadline, prefixe
         return []
     env_user = env.get("OPTIMAX_USER")
     env_user = env_user if isinstance(env_user, str) and _SAFE_ID.fullmatch(env_user) else None
+    selected = env_user  # a user the environment or the project pin names selects its ledger alone when it holds the session
     if env_user:
         users = [env_user]
     else:
+        # Files only (the project pin, the records, the gh and glab configuration): the guard never starts a process.
         try:
-            users = [activation.resolve(root, env=env).get("user_id")]
+            hint = activation.resolve_user(root, env=env, allow_git=False)
+            users = [hint["user_id"]]
+            if hint["source"] == "pin":
+                selected = hint["user_id"]
         except Exception:
             users = []
     found = []
@@ -475,7 +482,7 @@ def _holders(root, env, sessions, wanted, targets, activation, deadline, prefixe
                 continue
             here.append(_Holder(path, scan, session))
         found.extend(here)
-        if here and named and env_user and _user_of(path) == env_user:
+        if here and named and selected and _user_of(path) == selected:
             return here
     return found
 

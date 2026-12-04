@@ -2506,9 +2506,9 @@ else:
                    "actual-user", "--session", self.session, "adopt-policy"]
         first = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(first.returncode, 0, first.stderr)
-        self.assertEqual(json.loads(first.stdout),  # 0.7.6: every result echoes root
+        self.assertEqual(json.loads(first.stdout),  # 0.7.6: every result echoes root, user and where it came from
                          {"changed": True, "policy_version": "optimal-ultra-ladder-v6",
-                          "root": str(self.engine.root)})
+                          "root": str(self.engine.root), "user": "actual-user", "user_source": "flag"})
         before = self.engine.path.read_bytes()
         second = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(second.returncode, 0, second.stderr)

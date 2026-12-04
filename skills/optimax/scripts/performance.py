@@ -57,8 +57,12 @@ verified false, the run's own model and effort, execution id `abandoned-<run_id>
 `unverified`. prepare/assess/import-history/relocate read their JSON from a file, from stdin (`-`) or from
 `--json`; a file inside model-perf/ is refused. status/on report `pending_runs` (this session and generation, no
 assessment yet) and, for an on session, ready-to-fill `prepare_template`, `prepare_advisor_template` and
-`assess_template` commands in the stdin form. `--user auto` takes the id from a valid project or user activation
-record (never from the ledgers in model-perf/). prepare on Codex adds `guard_trust_notice` unless the hook entry exists.
+`assess_template` commands in the stdin form. `--user` is optional (default `auto`): Optimax uses OPTIMAX_USER, the
+ledger already holding the session, the project's saved id (`identity.json`, written by `on`; `on --pin-user` replaces
+it), a project or user activation record, then the user id of the machine's GitHub or GitLab login, and asks the
+user once only when none exists or when an existing un-synced ledger belongs to another id (never from a ledger just
+because it is the only one in model-perf/). Every result carries `user`, `user_source` and, when relevant, `user_note`
+(output only, never stored). prepare on Codex adds `guard_trust_notice` unless the hook entry exists.
 
 A ledger tracked by git in this repository is bound to its repository, not its
 path. The `sync` command, enabled per project by a committed `.optimax/team.json` with
@@ -130,6 +134,7 @@ except ImportError:
     import activation
 
 SCHEMA_VERSION = "2"
+_SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")  # same rule as activation.py and dispatch_guard.py
 PROJECTIONS = ("platform", "role", "tier", "run_id", "epoch")
 FIELDS = ("schema_version", "sequence", "timestamp", "event_type", "user_id", *PROJECTIONS, "data")
 LEGACY_FIELDS = tuple(field for field in FIELDS if field != "tier")
@@ -704,7 +709,7 @@ class Engine:
     """Reserve settings and record independently reviewed execution receipts."""
 
     def __init__(self, root, user):
-        if not isinstance(user, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", user):
+        if not isinstance(user, str) or not _SAFE_ID.fullmatch(user):
             raise ValueError("user must be an explicit safe user ID (letters, digits, _, ., -)")
         self.root = Path(root).resolve(strict=True)
         if not self.root.is_dir():
@@ -1884,30 +1889,8 @@ class Engine:
                          "the doctor command at the end of ledger_error")
 
     def _other_holders(self, session):
-        """Users whose ledger in this project already records `session` (best effort, read-only).
-
-        A bounded text scan of the sibling `*-model-perf.csv` files for the session's JSON
-        key/value pair: at most _HOLDER_FILES files and _HOLDER_BUDGET seconds, damaged or
-        unreadable siblings are skipped, and anything beyond the budget is not reported.
-        """
-        needle = '"session":' + json.dumps(session)
-        needles = (needle.encode("utf-8"), needle.replace('"', '""').encode("utf-8"))
-        suffix = "-model-perf.csv"
-        try:
-            names = sorted(name for name in os.listdir(self.directory)
-                           if name.endswith(suffix) and name != self.path.name and len(name) > len(suffix))
-        except OSError:
-            return []
-        deadline, holders = _monotonic() + _HOLDER_BUDGET, []
-        for name in names[:_HOLDER_FILES]:
-            if _monotonic() > deadline:
-                break
-            try:
-                if _file_contains(self.directory / name, needles):
-                    holders.append(name[:-len(suffix)])
-            except OSError:
-                continue
-        return holders
+        """Users whose ledger in this project already records `session` (best effort, read-only)."""
+        return _ledger_holders(self.directory, session, exclude=self.path.name)
 
     def _require_backed_source(self, source):
         """Refuse an auto:* activation unless a standing default of exactly that source applies."""
@@ -2957,6 +2940,33 @@ def _json_object(text, flag):
     return value
 
 
+def _ledger_holders(directory, session, exclude=None):
+    """Users whose `*-model-perf.csv` in `directory` already records `session` (best effort, read-only).
+
+    A bounded text scan of the sibling ledgers for the session's JSON key/value pair: at most _HOLDER_FILES
+    files and _HOLDER_BUDGET seconds, damaged or unreadable files are skipped, and anything beyond the budget
+    is not reported.
+    """
+    needle = '"session":' + json.dumps(session)
+    needles = (needle.encode("utf-8"), needle.replace('"', '""').encode("utf-8"))
+    suffix = "-model-perf.csv"
+    try:
+        names = sorted(name for name in os.listdir(directory)
+                       if name.endswith(suffix) and name != exclude and len(name) > len(suffix))
+    except OSError:
+        return []
+    deadline, holders = _monotonic() + _HOLDER_BUDGET, []
+    for name in names[:_HOLDER_FILES]:
+        if _monotonic() > deadline:
+            break
+        try:
+            if _file_contains(Path(directory) / name, needles):
+                holders.append(name[:-len(suffix)])
+        except OSError:
+            continue
+    return holders
+
+
 def _stray_ledger(directory, user):
     """Describe a ledger left at a root that main() no longer uses (never migrates or writes)."""
     path = Path(directory) / "model-perf" / (user + "-model-perf.csv")
@@ -3000,25 +3010,56 @@ _REQUEST_LIMIT = 4 << 20
 _AUTO_USER = "auto"
 
 
+def _ready_command(root, session, platform):
+    """`command(user_argument)` -> the ready `on` command line for the ask texts."""
+    windows = sys.platform == "win32"
+    script = Path(__file__).resolve()
+    text = (lambda item: '"%s"' % item if not re.search(r'["%]', item) else "<path>") if windows else shlex.quote
+
+    def command(user_argument):
+        return "python3 -I -B %s --root %s --session %s on --user %s --platform %s" % (
+            text(str(script)), text(str(root)), text(session) if session else "<session>", user_argument,
+            platform or "<claude|codex>")
+    return command
+
+
 def _resolve_user(value, root, session=None, platform=None):
-    """`--user auto`: the user id of a valid project activation record, else of the user preferences record,
-    whatever their on/off value. Never inferred from the ledgers in model-perf/ (that is another user's data)."""
-    if value != _AUTO_USER:
-        return value
-    environment = {key: item for key, item in os.environ.items()
-                   if key not in ("OPTIMAX_DEFAULT", "OPTIMAX_AUTOACTIVATE")}
-    user = activation.resolve(root, env=environment).get("user_id")
-    if not isinstance(user, str) or not user:
-        windows = sys.platform == "win32"
-        script = Path(__file__).resolve()
-        text = (lambda item: '"%s"' % item if not re.search(r'["%]', item) else "<path>") if windows else shlex.quote
-        ready = "python3 -I -B %s --root %s --session %s on --user <your-id> --platform %s" % (
-            text(str(script)), text(str(root)), text(session) if session else "<session>", platform or "<claude|codex>")
-        raise ValueError("--user auto found no user id: there is no valid project activation record or user "
-                         "preferences record. Ask the user for their Optimax user id: it is the name used for their "
-                         "ledger file (model-perf/<your-id>-model-perf.csv); do not take it from the ledger files "
-                         "in model-perf/. Then run: %s" % ready)
-    return user
+    """(user id, {"source", "note"}) for `--user`: a given id is used as is; absent or `auto` resolves with
+    activation.resolve_user (OPTIMAX_USER, the ledger already holding the session, the project pin, a project or user
+    activation record, then the id of the machine's GitHub or GitLab login) and asks, with one ready command, when
+    nothing is known. Never inferred from a ledger just because it is the only one in model-perf/."""
+    if value is not None and value != _AUTO_USER:
+        return value, {"source": "flag", "note": None}
+    holders = _ledger_holders(Path(root) / "model-perf", session) if session else []
+    found = activation.resolve_user(root, env=os.environ, session_user=holders[0] if len(holders) == 1 else None)
+    if found["ask"] == "none":
+        raise ValueError("--user auto found no user id: " + activation.ask_text(found, _ready_command(root, session, platform)))
+    if found["ask"] == "continuity":
+        raise ValueError("--user auto needs a choice: " + activation.ask_text(found, _ready_command(root, session, platform)))
+    if not found["user_id"]:
+        raise ValueError("OPTIMAX_USER is set but is not a valid user id (letters, digits, _, ., -); fix or unset it, "
+                         "or pass --user <id>")
+    return found["user_id"], {"source": found["source"], "note": found["note"]}
+
+
+def _user_fields(result, root, user, info, command, pin_user):
+    """Output-only fields `user`, `user_source` and `user_note`; `on` also saves the project pin (never a ledger key)."""
+    notes = [info["note"]] if info["note"] else []
+    if command == "on":
+        pinned = activation.read_pin(root)
+        if pinned is None or (pin_user and pinned != user):
+            try:
+                activation.write_pin(root, user)
+            except (OSError, ValueError) as error:
+                notes.append("pin_not_written: this project's user id could not be saved (%s); it is resolved again "
+                             "next time." % " ".join(str(error).splitlines())[:200])
+        elif pinned != user:
+            notes.append("this project's saved user id is %s; this command used %s. Add --pin-user to make %s the "
+                         "project's id." % (pinned, user, user))
+    result = dict(result, user=user, user_source=info["source"])
+    if notes:
+        result["user_note"] = " ".join(notes)
+    return result
 
 
 def _read_stdin_text():
@@ -3084,8 +3125,10 @@ def _request_object(arguments):
 def main(argv=None):
     parser = _Parser(description=__doc__)
     parser.add_argument("--root", required=True)
-    parser.add_argument("--user", required=True,
-                        help="the ledger's user id; `auto` takes it from a valid project or user activation record")
+    parser.add_argument("--user", default=None,
+                        help="the ledger's user id; optional: without it (or `auto`) Optimax uses OPTIMAX_USER, the "
+                             "project's saved id, an activation record, or your GitHub or GitLab login, and asks only "
+                             "when none exists")
     parser.add_argument("--session")  # required by every command except doctor (checked below)
     parser.add_argument("--platform", choices=("claude", "codex"))
     parser.add_argument("--complexity", choices=("low", "medium", "high", "super_high"))
@@ -3101,6 +3144,8 @@ def main(argv=None):
     parser.add_argument("--exact-root", action="store_true",
                         help="use --root verbatim instead of its primary checkout (to assess runs left in a "
                              "ledger at a subdirectory or linked worktree; refused for on and prepare there)")
+    parser.add_argument("--pin-user", action="store_true",
+                        help="with on: save the resolved user id as this project's id (replacing a different saved one)")
     parser.add_argument("--allow-second-user", action="store_true",
                         help="with on/off: record the session under --user although another user's ledger "
                              "here already holds it")
@@ -3120,7 +3165,9 @@ def main(argv=None):
         if arguments.session is None and command != "doctor":
             raise ValueError("the following arguments are required: --session")
         root, given = _command_root(arguments.root, command, arguments.exact_root)
-        user = _resolve_user(arguments.user, root, arguments.session, arguments.platform)
+        if arguments.pin_user and command != "on":
+            raise ValueError("--pin-user is only valid for on")
+        user, user_info = _resolve_user(arguments.user, root, arguments.session, arguments.platform)
         engine = Engine(root, user)
         if arguments.native_context is not None and command != "on":
             raise ValueError("--native-context is only valid for on")
@@ -3189,6 +3236,7 @@ def main(argv=None):
             else:
                 result = _call_with_request(command, engine.import_history, request)
         result = dict(result, root=str(root))
+        result = _user_fields(result, root, user, user_info, command, arguments.pin_user)
         if root != given:
             result["root_normalized_from"] = str(given)
             stray = _stray_ledger(given, user)

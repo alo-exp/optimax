@@ -21,7 +21,7 @@ The archive is an allowlist, not a directory copy. It holds 31 files in this che
 | Group | Files |
 | --- | --- |
 | Root | `LICENSE`, `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, `hooks/hooks.json` |
-| `skills/optimax/` | `SKILL.md`, `agents/openai.yaml`, five reference files, and seven scripts (`ladder.py`, `performance.py`, `session_policy.py`, `native_dispatch.py`, `work_breakdown.py`, `instruction_audit.py`, `activation.py`) |
+| `skills/optimax/` | `SKILL.md`, `agents/openai.yaml`, five reference files, and ten scripts (`ladder.py`, `performance.py`, `session_policy.py`, `native_dispatch.py`, `work_breakdown.py`, `instruction_audit.py`, `activation.py`, `identity.py`, `dispatch_guard.py`, `receipt.py`) |
 | `skills/review-ladder/` | `SKILL.md`, `agents/openai.yaml`, `references/report-template.md` |
 | `skills/context-stack/` | `SKILL.md`, `agents/openai.yaml`, `references/routing.md`, and the `scripts/` package (`__init__.py`, `stack.py`, `stack_runtime.py`, `stack_toml.py`, `stack_hosts.py`, `stack_probe.py`, `stack_install.py`) |
 

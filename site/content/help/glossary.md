@@ -73,7 +73,7 @@ keywords: [glossary, terms, definitions, orchestrator, executor, advisor, rung, 
 | --- | --- |
 | Ledger | The append-only CSV of events and scores at `model-perf/<user>-model-perf.csv` |
 | Controller | The script (`performance.py`) that reads, validates and updates the ledger one writer at a time |
-| User ID | The stable identity your ledger is named for |
+| User ID | The identity your ledger is named for, found from your GitHub or GitLab login unless you set one |
 | Project root | The canonical primary checkout of your project |
 | `team.json` | A committed `.optimax/team.json`. It can suggest a default and enable ledger sync. It never turns Optimax on |
 | Ledger git sync | Committing and pushing the ledger to a thread branch so learning survives across containers and teammates |

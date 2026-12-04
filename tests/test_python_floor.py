@@ -244,6 +244,25 @@ class Python39SmokeTests(unittest.TestCase):
         self.assertTrue(self.controller("doctor")["healthy"])
         self.assertEqual(self.controller("off")["session_state"], "off")
 
+    def test_the_automatic_user_id_runs_under_python_39(self):
+        gh = self.base / "gh"
+        gh.mkdir()
+        (gh / "hosts.yml").write_text("github.com:\n    users:\n        floor:\n    user: floor\n", encoding="utf-8")
+        self.env.update(GH_CONFIG_DIR=str(gh), GIT_CONFIG_GLOBAL=os.devnull)
+        done = self.run39("performance.py", "--root", str(self.root), "--session", "s1", "on")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+        result = json.loads(done.stdout)
+        self.assertEqual((result["user"], result["user_source"]), ("floor", "gh"))
+        self.assertTrue((self.root / "model-perf" / "floor-model-perf.csv").is_file())
+        found = self.run39("activation.py", "user", "--root", str(self.root))
+        self.assertEqual(found.returncode, 0, found.stderr)
+        self.assertEqual(json.loads(found.stdout)["source"], "pin")
+        hook = self.run39("activation.py", "hook", stdin=json.dumps(
+            {"session_id": "s2", "cwd": str(self.root), "hook_event_name": "SessionStart", "source": "resume"}))
+        self.assertEqual(hook.returncode, 0, hook.stderr)
+        self.assertIn("Optimax user id: floor (from this project's saved id)", hook.stdout)
+
     def test_the_guard_and_the_hook_run_under_python_39(self):
         self.controller("on")
         payload = json.dumps({"session_id": "s1", "cwd": str(self.root), "hook_event_name": "PreToolUse",

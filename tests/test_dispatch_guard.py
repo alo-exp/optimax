@@ -47,6 +47,8 @@ class GuardCase(unittest.TestCase):
         self.env = {key: value for key, value in os.environ.items()
                     if not key.startswith(("OPTIMAX_", "CLAUDE_", "CODEX_"))}
         self.env.update(HOME=str(self.home), OPTIMAX_USER="alice", OPTIMAX_PREFS_PATH=str(base / "prefs.json"))
+        for name in ("GH_CONFIG_DIR", "GH_HOST", "GLAB_CONFIG_DIR", "GITLAB_HOST", "XDG_CONFIG_HOME"):
+            self.env.pop(name, None)  # the guard reads the gh and glab files for its id hint: never the developer's
 
     # ----------------------------------------------------------------- ledger helpers
     def engine(self, user="alice"):
@@ -1394,6 +1396,87 @@ class BaseDirectoryTests(GuardCase):
         data["cwd"] = str(nested)
         self.assertAllowed(data)  # no env (Codex): the nested repository is its own project, with no ledger
         self.denial(data, env=dict(self.env, CLAUDE_PROJECT_DIR=str(self.root)))
+
+
+class UserIdHintTests(GuardCase):
+    """0.7.6 automatic user id: the guard may read the pin and the gh/glab files, never starts a process and never writes."""
+
+    def setUp(self):
+        super().setUp()
+        self.env.pop("OPTIMAX_USER")
+        self.gh = self.root.parent / "gh"
+        self.gh.mkdir()
+        self.env["GH_CONFIG_DIR"] = str(self.gh)
+        self.env["GLAB_CONFIG_DIR"] = str(self.root.parent / "glab")
+
+    def gh_user(self, name):
+        (self.gh / "hosts.yml").write_text("github.com:\n    user: %s\n" % name, encoding="utf-8")
+
+    def two_holders(self):
+        self.write_ledger("alpha", [self.session_entry()], mtime=1_800_000_000)
+        self.write_ledger("zeta", [self.session_entry()], mtime=1_700_000_000)
+
+    def test_the_guard_never_starts_a_process_to_find_an_id(self):
+        import identity
+        marker = self.root.parent / "git-ran"
+        fake = self.root.parent / "bin"
+        fake.mkdir()
+        (fake / "git").write_text("#!/bin/sh\n/usr/bin/touch %s\nprintf 'someone\\n'\n" % marker, encoding="utf-8")
+        (fake / "git").chmod(0o755)
+        self.env["PATH"] = str(fake)
+        self.enable()
+        self.assertTrue(self.denial(self.payload()))
+        self.assertFalse(marker.exists())
+        identity.detect(self.env, self.home)  # control: the same fake does run when git is allowed
+        self.assertTrue(marker.exists())
+
+    def test_the_guard_writes_nothing_while_resolving_the_hint(self):
+        self.gh_user("alice")
+        self.enable()
+        before = sorted(str(path) for path in self.root.parent.rglob("*"))
+        self.denial(self.payload())
+        self.assertEqual(sorted(str(path) for path in self.root.parent.rglob("*")), before)
+
+    def test_without_a_pin_every_holder_is_judged_and_the_order_is_by_recency(self):
+        self.two_holders()
+        reason = self.denial(self.payload())
+        self.assertIn("--user alpha", reason)
+        self.assertIn("Session also recorded in zeta-model-perf.csv; this stop is from alpha-model-perf.csv.", reason)
+
+    def test_a_detected_gh_id_is_scanned_first_but_does_not_hide_the_other_holder(self):
+        self.two_holders()
+        self.gh_user("zeta")
+        reason = self.denial(self.payload())
+        self.assertIn("--user zeta", reason)
+        self.assertIn("Session also recorded in alpha-model-perf.csv; this stop is from zeta-model-perf.csv.", reason)
+
+    def test_the_pinned_ledger_is_selected_among_several_holders(self):
+        import activation
+        self.two_holders()
+        self.gh_user("alpha")
+        activation.write_pin(self.root, "zeta")
+        reason = self.denial(self.payload())
+        self.assertIn("--user zeta", reason)
+        self.assertNotIn("Session also recorded", reason)
+
+    def test_the_environment_user_still_outranks_the_pin(self):
+        import activation
+        self.two_holders()
+        activation.write_pin(self.root, "zeta")
+        reason = self.denial(self.payload(), env=dict(self.env, OPTIMAX_USER="alpha"))
+        self.assertIn("--user alpha", reason)
+        self.assertNotIn("Session also recorded", reason)
+
+    def test_a_pin_naming_a_ledger_that_does_not_hold_the_session_selects_nothing(self):
+        import activation
+        self.two_holders()
+        activation.write_pin(self.root, "nobody")
+        reason = self.denial(self.payload())
+        self.assertIn("Session also recorded in", reason)
+
+    def test_an_unset_default_without_a_recorded_id_still_fails_open(self):
+        self.gh_user("alice")
+        self.assertAllowed(self.payload(session="sess-never"), env=dict(self.env, OPTIMAX_DEFAULT="on"))
 
 
 class ScanCapTests(GuardCase):

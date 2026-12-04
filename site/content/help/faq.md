@@ -84,6 +84,10 @@ Optimax cannot force a host to follow its instructions, except for the dispatch 
 
 In `model-perf/<your-user-id>-model-perf.csv` inside the project. Keep it private. See [your data](your-data.md).
 
+### Where does my user ID come from?
+
+Optimax finds it for you, from your GitHub CLI login, a global git `github.user` or your GitLab CLI login, and remembers it for the project. It reads local files only (no network, no token) and never your git email, git name or OS user name. If it finds none, the agent asks you once. Set `OPTIMAX_USER` to choose a different one. See [install](install.md#your-user-id).
+
 ### Who can see my settings?
 
 A project default in a git project is stored inside `.git`, which git never transmits. A committed `.optimax/team.json` is visible to everyone who can read the repository, but it cannot turn Optimax on for anyone.

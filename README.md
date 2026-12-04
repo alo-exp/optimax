@@ -78,7 +78,7 @@ A denial starts with `Optimax dispatch guard: expected policy stop, not a crash.
 
 ### Controller commands (0.7.6)
 
-The controller works on the primary checkout of the project, whichever directory you give. Pass `prepare` and `assess` requests on stdin (`prepare - <<'EOF'`) or with `--json`. `on` and `status` print ready-to-fill `prepare_template` and `assess_template` commands and `pending_runs`. Two commands help when something goes wrong: `doctor` explains a damaged ledger (`doctor --repair` keeps its longest valid prefix after saving a copy), and `abandon <run_id>` closes a run that will never be assessed. `off` always works, even on a damaged ledger. A busy project lock waits up to 15 seconds (`OPTIMAX_LOCK_TIMEOUT`). See the [controller reference](skills/optimax/references/calculator.md) and the [changelog](CHANGELOG.md).
+The controller works on the primary checkout of the project, whichever directory you give. Pass `prepare` and `assess` requests on stdin (`prepare - <<'EOF'`) or with `--json`. `on` and `status` print ready-to-fill `prepare_template` and `assess_template` commands and `pending_runs`. Two commands help when something goes wrong: `doctor` explains a damaged ledger (`doctor --repair` keeps its longest valid prefix after saving a copy), and `abandon <run_id>` closes a run that will never be assessed. `off` always works, even on a damaged ledger. A busy project lock waits up to 15 seconds (`OPTIMAX_LOCK_TIMEOUT`). Your user id is automatic: `--user` is optional, and Optimax uses `OPTIMAX_USER`, then the project's saved id, then your GitHub or GitLab login (`gh`, a global git `github.user`, or `glab`), and asks you only when none exists. It reads local files, never the network, git `user.email`, `user.name` or your OS user name. `on --pin-user` replaces the project's saved id, and every result reports `user` and `user_source`. See the [controller reference](skills/optimax/references/calculator.md) and the [changelog](CHANGELOG.md).
 
 ### Policy v6 (0.7.4)
 
@@ -100,7 +100,7 @@ Individual defects still require bounded rework whatever the average. With five 
 
 Scores are kept in a plain CSV ledger, one per user and project, at `model-perf/<user>-model-perf.csv`. Executor tracks are kept per host, tier, exact model, effort and epoch. Advisor tracks use the same key without a tier. The [controller reference](skills/optimax/references/calculator.md) describes the serialized controller that reads and writes the ledger. Keep project ledgers private.
 
-To assess a helper, the Orchestrator needs the model and effort that actually ran. The read-only [`receipt.py`](skills/optimax/scripts/receipt.py) finds them in the host's own records (the subagent transcript on Claude Code, the child rollout on Codex) and exits nonzero when it cannot, in which case the result is reported as requested only and is not assessed. A session also never invents its ids: the session id is `$CLAUDE_CODE_SESSION_ID` on Claude Code and `$CODEX_THREAD_ID` on Codex, and the user id is `$OPTIMAX_USER` or the stable id already in the project's ledger file name.
+To assess a helper, the Orchestrator needs the model and effort that actually ran. The read-only [`receipt.py`](skills/optimax/scripts/receipt.py) finds them in the host's own records (the subagent transcript on Claude Code, the child rollout on Codex) and exits nonzero when it cannot, in which case the result is reported as requested only and is not assessed. A session also never invents its ids: the session id is `$CLAUDE_CODE_SESSION_ID` on Claude Code and `$CODEX_THREAD_ID` on Codex, and the user id is `$OPTIMAX_USER`, the project's saved id, or your GitHub or GitLab login, never a name read from a ledger file.
 
 ### Review Ladder
 
@@ -158,6 +158,8 @@ The [controller reference](skills/optimax/references/calculator.md#ledger-git-sy
 
 Installation alone enables nothing. Optimax applies only after you turn it on, for a session or as a standing default. Install through the unified Ālo Labs [agent-plugins catalog](https://github.com/alo-labs/agent-plugins). These commands require marketplace support in your client, and you should check the installed version afterwards, because catalog resolution and host installation are separate steps. Avoid loading a second standalone copy of Optimax alongside the plugin.
 
+There is no user id to set: Optimax takes it from your GitHub or GitLab login and asks only if none is found (see [your user id](INSTALL.md#your-user-id)).
+
 Claude Code:
 
 ```text
@@ -193,7 +195,7 @@ A session is enabled only by an explicit `on` or by a standing default you set y
 
 Each explicit activation, including repeated `on`, checks conventional host instruction files for potential conflicts. The host must review their applicability and priority; the audit cannot prove which files loaded or that all instructions are compatible. See [instruction audit usage and limits](skills/optimax/references/calculator.md#instruction-audit-on-activation). Status and off do not run the audit.
 
-Standing defaults live outside the ledger. A project default is at `PROJECTROOT/.git/optimax/activation.local.json` in a git checkout, or `PROJECTROOT/.optimax/activation.local.json` otherwise, and is bound to its checkout. A user default is at `~/.optimax/activation.json`. The controller uses `PROJECTROOT/model-perf/<actual-user-id>-model-perf.csv`, where the project root is the canonical primary checkout and the user ID is a stable, verified identity. Policy versions do not rewrite history: the historical `optimal-ultra-ladder-v1` through `v5` identifiers, lineage, events and epochs remain intact. Under v5, Claude tracks started fresh epochs (`policy_migrated`), and Codex tracks continued. Under v6, `business_doc` tracks move to the `design` tier with reason `policy_migrated`, and every other track continues.
+Standing defaults live outside the ledger. A project default is at `PROJECTROOT/.git/optimax/activation.local.json` in a git checkout, or `PROJECTROOT/.optimax/activation.local.json` otherwise, and is bound to its checkout. A user default is at `~/.optimax/activation.json`. The controller uses `PROJECTROOT/model-perf/<actual-user-id>-model-perf.csv`, where the project root is the canonical primary checkout and the user ID is found automatically from your GitHub or GitLab login, or is the id you give once, and is saved for the project in `identity.json` beside the project default (never committed). Policy versions do not rewrite history: the historical `optimal-ultra-ladder-v1` through `v5` identifiers, lineage, events and epochs remain intact. Under v5, Claude tracks started fresh epochs (`policy_migrated`), and Codex tracks continued. Under v6, `business_doc` tracks move to the `design` tier with reason `policy_migrated`, and every other track continues.
 
 ## Limits and verification
 
