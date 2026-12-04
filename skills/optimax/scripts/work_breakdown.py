@@ -287,10 +287,13 @@ def main(argv=None):
         fields = {"plan", "accepted", "running", "capacity", "other_inflight", "enabled"}
         if not isinstance(request, dict) or set(request) - fields:
             raise ValueError("request must be a readiness object with known fields")
-        if not {"plan", "accepted", "running", "capacity"} <= set(request):
-            raise ValueError("request requires plan, accepted, running, and capacity")
+        if not {"plan", "accepted", "running", "capacity", "other_inflight"} <= set(request):
+            raise ValueError("request requires plan, accepted, running, capacity, and other_inflight")
         print(json.dumps(readiness(**request), sort_keys=True))
         return 0
+    except RecursionError:
+        print(json.dumps({"error": "request is nested too deeply"}), file=sys.stderr)
+        return 1
     except (ValueError, TypeError) as exc:
         print(json.dumps({"error": str(exc)}), file=sys.stderr)
         return 1

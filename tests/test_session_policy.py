@@ -1,4 +1,9 @@
 """Observable recommendation contracts; no platform settings are changed."""
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
 import unittest
 from skills.optimax.scripts import ladder, session_policy as policy
 
@@ -133,6 +138,34 @@ class SessionPolicyTests(unittest.TestCase):
             with self.subTest(work_kind=work_kind), self.assertRaises(ValueError):
                 policy.executor_tier("low", work_kind)
         self.assertEqual(policy.WORK_KINDS, ("general", "visual_design", "business_doc"))
+
+
+class ImportBytecodeTests(unittest.TestCase):
+    """A plugin edit untrusts Codex hooks, so importing these modules without -B must not write bytecode beside them.
+
+    Python writes a module's own bytecode before its body runs, so the importer sets the flag for that one file;
+    session_policy sets it before its sibling imports, so the sibling ladder is never written.
+    """
+
+    def run_import(self, temp, code):
+        scripts = Path(__file__).resolve().parents[1] / "skills/optimax/scripts"
+        copy = Path(temp) / "scripts"
+        shutil.copytree(scripts, copy, ignore=shutil.ignore_patterns("__pycache__"))
+        completed = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, %r); %s" % (str(copy), code)],
+                                   cwd=temp, capture_output=True, text=True, timeout=120)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        return sorted(str(path.relative_to(temp)) for path in Path(temp).rglob("*.pyc"))
+
+    def test_the_sibling_ladder_is_not_cached_when_session_policy_is_imported_without_dash_b(self):
+        with tempfile.TemporaryDirectory() as temp:
+            written = self.run_import(temp, "import session_policy")
+        self.assertEqual([name for name in written if "ladder" in name], [], written)
+
+    def test_a_flagged_importer_writes_no_bytecode_for_the_policy_modules(self):
+        with tempfile.TemporaryDirectory() as temp:
+            written = self.run_import(temp, "sys.dont_write_bytecode = True; import session_policy, ladder, work_breakdown")
+            self.assertEqual(written, [])
+            self.assertEqual(sorted(str(path.relative_to(temp)) for path in Path(temp).rglob("__pycache__")), [])
 
 
 if __name__ == "__main__":

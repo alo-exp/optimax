@@ -1,6 +1,7 @@
 """Pure policy suggestions; no native settings or performance ledgers are changed."""
 from pathlib import Path
 import sys
+sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
 try:
     from .ladder import CONTEXTUAL_ADVISOR_POLICIES, POLICY_VERSION, policy as _ladder_policy
