@@ -174,10 +174,11 @@ def _validate_capabilities(validation, models):
     track = validation["track"]
     ladders, _ = policy(validation.get("policy_version", POLICY_VERSION))
     ladder = ladders[(track["platform"], track["role"])]
-    for step in validation["available_steps"]:
-        family = ladder[step][0]
-        if family not in models:
-            raise ValueError("models must resolve every available family")
+    families = list(dict.fromkeys(ladder[step][0] for step in validation["available_steps"]))
+    missing = [family for family in families if family not in models]
+    if missing:
+        raise ValueError("models must resolve every available family; missing: " + ", ".join(missing))
+    for family in families:
         _string(models[family], "exact model ID")
     return selection
 
@@ -428,12 +429,21 @@ def _key(track):
     return (track["platform"], track["role"], track["tier"])
 
 
-def _earlier_model_ids(rows, track):
-    """Exact model IDs this track (platform, role, tier) held in epochs before its current one."""
+def _family_model_ids(rows, track, family):
+    """The ids this track (platform, role, tier) stored for one model family, oldest first, one per transition.
+    A transition stores the whole `models` map, so a family the track no longer runs keeps its history."""
     key = _key(track)
-    return {row["data"]["model_id"] for row in rows
-            if row["event_type"] == "transition" and _key(row["data"]) == key
-            and row["data"]["epoch"] != track["epoch"]}
+    ids = []
+    for row in rows:
+        if row["event_type"] != "transition" or _key(row["data"]) != key:
+            continue
+        stored = row["data"].get("models")
+        value = stored.get(family) if isinstance(stored, dict) else None
+        if value is None and row["data"].get("family") == family:
+            value = row["data"].get("model_id")
+        if isinstance(value, str):
+            ids.append(value)
+    return ids
 
 
 _MODEL_DATE = re.compile(r"-\d{8}$")
@@ -2154,7 +2164,7 @@ class Engine:
         """Users whose ledger in this project already records `session` (best effort, read-only)."""
         return _ledger_holders(self.directory, session, exclude=self.path.name)
 
-    def _require_backed_source(self, source):
+    def _require_backed_source(self, source, session):
         """Refuse an auto:* activation unless a standing default of exactly that source applies."""
         resolved = activation.resolve(self.root)
         if resolved["default"] != "on" or resolved["source"] != source:
@@ -2166,7 +2176,16 @@ class Engine:
                     "auto:project": "no applicable project default is saved for this checkout",
                     "auto:user": "no applicable user default is saved"}.get(source, "no such default applies")))
         if resolved["user_id"] is not None and resolved["user_id"] != self.user:
-            raise ValueError("standing default belongs to a different user than --user")
+            owner, session_argument = resolved["user_id"], _session_argument(session)
+            prefix = "python3 -I -B %s --root %s %s on" % (
+                activation._shell_path(Path(__file__).resolve(), "<path-to-optimax>/performance.py"),
+                activation._shell_path(self.root, "<project-root>"), session_argument)
+            # auto:env is only backed where OPTIMAX_DEFAULT is set, so its command leaves --source out
+            owner_source = "" if source == "auto:env" else " --source " + source
+            raise ValueError(
+                "standing default belongs to a different user than --user: the default belongs to %s, the resolved "
+                "user is %s. To use the default, run: %s --user %s%s. To activate this session for %s instead, "
+                "run: %s --user %s" % (owner, self.user, prefix, owner, owner_source, self.user, prefix, self.user))
 
     def set_enabled(self, session, enabled, platform=None, complexity=None, native_context=None,
                     instruction_context=None, source="explicit", scope=None, sync=False,
@@ -2193,7 +2212,7 @@ class Engine:
         if scope is not None:
             activation.check_target(self.root, scope)  # fail before any ledger write
         if source != "explicit":
-            self._require_backed_source(source)
+            self._require_backed_source(source, session)
         if native_context is not None and (not enabled or platform is None):
             raise ValueError("native_context requires on and an explicit platform")
         if instruction_context is not None and not enabled:
@@ -2441,17 +2460,22 @@ class Engine:
 
     @staticmethod
     def _refuse_model_revert(rows, track, models):
-        """A flip back to an id this track already left is a revert: refuse it, unless the host says so. Checked
-        before any transition (a new model, a raised Advisor floor, a capability fallback), so none of them can
-        write the reverted id as the new current one."""
-        requested = models.get(track["family"])
-        if (isinstance(requested, str) and requested != track["model_id"]
-                and _model_key(requested) in {_model_key(earlier) for earlier in _earlier_model_ids(rows, track)
-                                              if isinstance(earlier, str)}):
-            raise ValueError("model revert refused: this track already moved from %s to %s; pass the current "
-                             "id from `status` (%s), or set \"allow_model_revert\": true in the prepare "
-                             "request if the host really rolled back"
-                             % (requested, track["model_id"], track["model_id"]))
+        """A flip back to an id the track already left is a revert: refuse it, unless the host says so. Judged per
+        model family, for every family the request can write: the requested id differs from the family's latest
+        stored id and equals an earlier one. Checked before any transition (a new model, a raised Advisor floor,
+        a capability fallback), so none of them can write the reverted id."""
+        for family, requested in models.items():
+            if not isinstance(requested, str):
+                continue
+            history = _family_model_ids(rows, track, family)
+            if not history:
+                continue
+            current = track["model_id"] if family == track["family"] else history[-1]
+            if (_model_key(requested) != _model_key(current)
+                    and _model_key(requested) in {_model_key(earlier) for earlier in history}):
+                raise ValueError("model revert refused: this track already moved from %s to %s; pass the current "
+                                 "id from `status` (%s), or set \"allow_model_revert\": true in the prepare "
+                                 "request if the host really rolled back" % (requested, current, current))
 
     @staticmethod
     def _known_model_ids(models, track):
