@@ -59,7 +59,7 @@ For a pure behavior-preserving refactor, establish and run a passing characteriz
 | Release packaging | `python3 build_release.py --output <fresh directory>` |
 | Anything under `site/` | From `site/`: `npm ci`, `npm test`, `npm run build`, `npm run test:browser` |
 
-The full Python suite is long. A run on macOS with Python 3.15.0, made while these pages were written, took about five minutes and reported 982 tests, all passing, with 5 skipped. No workflow runs the Python suite, because the only workflow in the repository is the website one, so run it yourself before opening a pull request. The suites are described in [testing and verification](testing-and-verification.md).
+The full Python suite is long. On 4 December 2026, a run on macOS with Python 3.15.0 reported 1,624 tests passing, with 1 skipped. No workflow runs the Python suite, because the only workflow in the repository is the website one, so run it yourself before opening a pull request. The suites are described in [testing and verification](testing-and-verification.md).
 
 ## Rules the tests enforce
 

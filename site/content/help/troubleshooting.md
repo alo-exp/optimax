@@ -49,7 +49,9 @@ The dispatch guard is a read-only hook, added in 0.7.5. It denies a helper dispa
 On Claude Code, the brief needs one of these lines. The line must be exactly the text shown, on a line of its own, with no list mark, quote, bold or other text, and not inside a code fence. Use one marker per brief:
 
 - `optimax-run: <run_id>`, for a run that `prepare` reserved for this helper in this session. `prepare` returns the line as `brief_marker`.
-- `optimax-run: unscored (review|research|native|controller-error)`, for a helper outside adaptive scoring. Pick the category that fits. `research` and `native` are accepted only for read-only agent types (Explore, Plan, claude-code-guide and web-fetch). An edit-capable agent type must be prepared.
+- `optimax-run: unscored (review|research|native)`, for a helper outside adaptive scoring. `controller-error` is no longer an escape on Claude Code (0.7.6): a brief with it is denied, and the deny prints the `off` and `doctor` commands. Pick the category that fits. `research` and `native` are accepted only for read-only agent types (Explore, Plan, claude-code-guide and web-fetch). An edit-capable agent type must be prepared.
+
+The Agent call's own `model` and `effort` are checked when the call carries them. A `model` of another family is denied with `Marker run <id> was prepared for <model id> <effort>, but this Agent call asks for <model>. Pass model: <family> (and effort: <effort>) or prepare a new run.`, and an `effort` that differs is denied with `Marker run <id> was prepared for <model id> <effort>, but this Agent call asks for effort <effort>. Pass effort: <effort> (and model: <family>) or prepare a new run.` An absent field allows. A call that picks its model only through a pinned agent type is not read, and the receipt at `assess` is the backstop.
 
 On Codex, the brief is encrypted to hooks, so the guard reads the task name instead. The last `/`-segment of the task name must be one of these:
 
@@ -68,7 +70,7 @@ A helper that starts other helpers is guarded the same way. It must run `prepare
 
 Rework is a new prepared dispatch. A finished helper whose run is assessed gets no follow-up work: from the root, the guard denies a `SendMessage` (Claude Code) or a `followup_task` or `send_message` (Codex) to it, because a continued helper cannot be scored. A message to a helper that is still running is allowed.
 
-The message can also say that the run ID is unknown in this ledger, that it belongs to another session, or that it is stale because the session was turned on again after `prepare`. For a stale run, or one that is already assessed, prepare a new run. For a bare marker, add the category. A marker that is not a run ID is refused too. A message that mentions a damaged ledger names `doctor` and `off`: see [a damaged ledger](#a-damaged-ledger).
+The message can also say that the run ID is unknown in this ledger, that it belongs to another session, that it was prepared for claude, not codex (a Codex task name that copies a Claude run), or that it is stale because the session was turned on again after `prepare`. For a stale run, or one that is already assessed, prepare a new run. For a bare marker, add the category. A marker that is not a run ID is refused too. A message that mentions a damaged ledger names `doctor` and `off`: see [a damaged ledger](#a-damaged-ledger).
 
 The guard has limits:
 
@@ -104,7 +106,8 @@ Symptom: a controller command stops with an error that names a ledger file, a ro
 - **`waiting for the project lock...`** Another controller command holds the project lock. The command retries and gives up after 15 seconds. Set `OPTIMAX_LOCK_TIMEOUT` (1 to 120 seconds) to change that.
 - **`root_normalized_from` and `stray_ledger`.** The controller works on the primary checkout, so a subdirectory or a linked worktree is normalised. If `stray_ledger` appears, an earlier run left a ledger at the other path. Rerun `assess` or `abandon` with `--exact-root --root <that path>` to close its runs.
 - **A second user is refused.** Another user's ledger in this project already holds this session. Use that user's id, or pass `--allow-second-user` if you mean it.
-- **`--user auto` finds no id.** There is no project or user activation record. Pass `--user <id>`. Optimax never takes the id from a ledger file name.
+- **`--user auto` found no user id.** There is no valid project or user activation record. The message says to ask the user for their Optimax user id: it is the name used for their ledger file (`model-perf/<your-id>-model-perf.csv`). Do not take it from the ledger files in `model-perf/`. Once you have the id, run the `on --user <your-id> --platform <claude|codex>` command the message prints. Optimax never takes the id from a ledger file name.
+- **`assess` refuses.** A run that is already assessed is reported first: `run <id> is already assessed (score S, verified true or false, <time>); nothing recorded`. Assessing it again with the same result is accepted and changes nothing; a different result is refused with `nothing recorded` too. A missing receipt field is named with the `receipt.py` command to run: the line lists every missing field and says which of them the receipt supplies. When only receipt fields are missing it reads `assess needs ... from the helper's receipt: <command>`.
 - **Pending run notices.** `pending_runs` lists runs that are not assessed. `pending_runs_now_ineligible` and `stale_runs` list runs prepared before the session was turned off, which `assess` now records as ineligible.
 - **No `OPTIMAX_USER` in a Codex session.** The Codex agent shell inherits the environment of the Codex app-server daemon, not of your terminal. Pass `--user <id>` or save a standing default.
 - **The controller command is denied in `claude -p` or auto mode.** Allow the scripts with a permission rule: see [install](install.md#headless-runs-and-auto-mode).

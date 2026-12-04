@@ -141,6 +141,19 @@ class DispatchGuardDocTests(DocTestCase):
             for agent_type in ("explore", "plan", "claude-code-guide", "web-fetch"):
                 self.assertDocHas(text, agent_type, name)
 
+    def test_claude_controller_error_is_no_escape_in_any_owned_doc(self):
+        # 0.7.6: Claude Code denies `unscored (controller-error)`; no owned doc may still list it as an escape.
+        for path in OWNED_DOCS:
+            text = normal(path.read_text(encoding="utf-8"))
+            self.assertIsNone(re.search(r"controller[-_ ]error[)|]", text),
+                              f"{path.relative_to(ROOT)} still lists controller-error as an escape")
+
+    def test_controller_error_removal_is_stated_where_the_escapes_are_listed(self):
+        for name in ("README.md", "skills/optimax/SKILL.md", "skills/optimax/references/calculator.md",
+                     "skills/optimax/references/platforms.md", "site/content/help/troubleshooting.md",
+                     "site/content/docs/ledger-and-controller.md"):
+            self.assertDocHas(normal(read(name)), "`controller-error` is no longer an escape", name)
+
     def test_deny_message_is_documented(self):
         for name in ("skills/optimax/references/calculator.md", "site/content/help/troubleshooting.md"):
             self.assertDocHas(normal(read(name)), "optimax dispatch guard: expected policy stop, not a crash.", name)
@@ -199,6 +212,10 @@ class ChangelogDocTests(DocTestCase):
             # hooks
             "statusmessage", "stop hook", "stop:0:0",
         ), "the newest CHANGELOG section")
+
+    def test_newest_section_states_the_controller_error_removal(self):
+        self.assertDocHas(normal(self.section()), "`controller-error` is no longer an escape",
+                          "the newest CHANGELOG section")
 
     def test_newest_section_has_a_known_limits_list_with_every_required_limit(self):
         text = normal(self.section())
@@ -343,6 +360,76 @@ class ReferenceDocTests(DocTestCase):
         self.assertDocHasAll(result.stdout, documented, "performance.py --help")
         text = normal(read("skills/optimax/references/calculator.md"))
         self.assertDocHasAll(text, documented, "calculator.md")
+
+
+class MirroredMessageDocTests(DocTestCase):
+    """0.7.6 F2: the docs repeat the message wordings users meet (WP-P), and no owned doc keeps the WP-D claim."""
+
+    NO_CHECK_CLAIMS = ("cannot bind the role, tier or model", "no model or effort check at dispatch",
+                       "no model check at dispatch", "cannot be caught at dispatch")
+
+    def test_assess_refusals_are_documented(self):
+        for name in ("site/content/help/troubleshooting.md", "skills/optimax/references/calculator.md"):
+            self.assertDocHasAll(normal(read(name)), ("is already assessed (score", "nothing recorded",
+                                                       "from the helper's receipt"), name)
+
+    def test_user_auto_no_id_message_is_documented(self):
+        for name in ("site/content/help/troubleshooting.md", "skills/optimax/references/calculator.md"):
+            self.assertDocHasAll(normal(read(name)), ("found no user id", "ask the user for their optimax user id",
+                                                       "on --user <your-id> --platform"), name)
+
+    def test_claude_model_and_effort_deny_is_documented(self):
+        for name in ("skills/optimax/SKILL.md", "skills/optimax/references/calculator.md",
+                     "skills/optimax/references/platforms.md", "site/content/help/limits.md"):
+            self.assertDocHasAll(normal(read(name)), ("but this agent call asks for", "pass model: <family>",
+                                                       "backstop"), name)
+
+    def test_codex_foreign_marker_denies_are_documented(self):
+        for name in ("skills/optimax/references/platforms.md", "site/content/help/troubleshooting.md"):
+            self.assertDocHasAll(normal(read(name)), ("prepared for claude, not codex",
+                                                       "belongs to another session"), name)
+
+    def test_no_bytecode_flag_is_documented(self):
+        for name in ("skills/optimax/references/platforms.md", "skills/optimax/references/calculator.md"):
+            self.assertDocHas(read(name), "sys.dont_write_bytecode", name)
+
+    def test_no_owned_doc_or_newest_section_keeps_the_no_check_claim(self):
+        for path in OWNED_DOCS:
+            text = normal(path.read_text(encoding="utf-8"))
+            for claim in self.NO_CHECK_CLAIMS:
+                self.assertDocLacks(text, claim, str(path.relative_to(ROOT)))
+        head = read("CHANGELOG.md")
+        section = normal(head[head.index("\n## ") + 1:head.index("\n## ", head.index("\n## ") + 1)])
+        for claim in self.NO_CHECK_CLAIMS:
+            self.assertDocLacks(section, claim, "the newest CHANGELOG section")
+        self.assertDocHasAll(section, ("is already assessed (score", "found no user id",
+                                       "prepared for claude, not codex", "but this agent call asks for",
+                                       "sys.dont_write_bytecode"), "the newest CHANGELOG section")
+
+
+TESTING_PAGE = "site/content/docs/testing-and-verification.md"
+# One row per test file (the tests that passed in that file's run), and one dated total that the rows sum to.
+TESTING_ROW = re.compile(r"^\| `(test_\w+\.py)` \| (\d+) \|", re.MULTILINE)
+TESTING_TOTAL = re.compile(r"On (\d{1,2} [A-Z][a-z]+ \d{4}),[^\n]*? reported ([\d,]+) tests passing")
+
+
+class TestingPageCountDocTests(DocTestCase):
+    def test_every_test_file_has_a_row_on_the_testing_page(self):
+        listed = {name for name, _ in TESTING_ROW.findall(read(TESTING_PAGE))}
+        on_disk = {path.name for path in (ROOT / "tests").glob("test_*.py")}
+        self.assertEqual(sorted(on_disk - listed), [], "test files with no row on the testing page")
+
+    def test_no_stale_count_wording_remains_on_the_testing_page(self):
+        text = read(TESTING_PAGE)
+        for stale in ("1178", "pytest", "per-file run for 0.7.5", "were not refreshed"):
+            self.assertDocLacks(text, stale, TESTING_PAGE)
+
+    def test_the_rows_sum_to_the_dated_total(self):
+        text = read(TESTING_PAGE)
+        total = TESTING_TOTAL.search(text)
+        self.assertTrue(total, "the page must state 'On <date>, ... reported N tests passing'")
+        rows = sum(int(count) for _, count in TESTING_ROW.findall(text))
+        self.assertEqual(rows, int(total.group(2).replace(",", "")))
 
 
 class NoOtherProductDocTests(DocTestCase):

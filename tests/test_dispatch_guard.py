@@ -317,7 +317,7 @@ class DenyTests(GuardCase):
         self.assertNotIn("/tmp/optimax-request.json", reason)
         self.assertNotIn("cat >", reason)
         self.assertIn("optimax-run: <run_id>", reason)
-        self.assertIn("optimax-run: unscored (review|research|controller-error)", reason)
+        self.assertIn("optimax-run: unscored (review|research)", reason)
         self.assertNotIn("native", reason)
 
     def test_unknown_run_id(self):
@@ -348,7 +348,7 @@ class DenyTests(GuardCase):
                      "optimax-run: unscored review", "optimax-run:", "optimax-run: unscored (review) extra"):
             with self.subTest(text=text):
                 reason = self.denial(self.payload(brief="brief\n" + text))
-                self.assertIn("unscored (review|research|controller-error)", reason)
+                self.assertIn("unscored (review|research)", reason)
 
     def test_marker_must_be_its_own_line(self):
         run = self.prepare(self.engine_)
@@ -412,7 +412,7 @@ class MarkerAllowTests(GuardCase):
         self.assertAllowed(self.payload(brief="intro\r\noptimax-run: %s\r\nmore" % run["run_id"]))
 
     def test_valid_unscored_categories(self):
-        for category in CATEGORIES:
+        for category in ("review", "research", "native"):  # 0.7.6: controller-error is no longer a Claude escape
             with self.subTest(category=category):
                 self.assertAllowed(self.claude_payload("x\noptimax-run: unscored (%s)\ny" % category, "Explore"))
 
@@ -685,11 +685,10 @@ class ClaudeUnscoredTests(GuardCase):
                 with self.subTest(category=category, subagent_type=subagent_type):
                     self.assertAllowed(self.claude_payload("x\noptimax-run: unscored (%s)" % category, subagent_type))
 
-    def test_review_and_controller_error_unaffected_by_agent_type(self):
-        for category in ("review", "controller-error"):
-            for subagent_type in ("general-purpose", None, "Explore"):
-                with self.subTest(category=category, subagent_type=subagent_type):
-                    self.assertAllowed(self.claude_payload("x\noptimax-run: unscored (%s)" % category, subagent_type))
+    def test_review_is_unaffected_by_agent_type(self):
+        for subagent_type in ("general-purpose", None, "Explore"):
+            with self.subTest(subagent_type=subagent_type):
+                self.assertAllowed(self.claude_payload("x\noptimax-run: unscored (review)", subagent_type))
 
     def test_prepared_marker_unaffected_by_agent_type(self):
         run = self.prepare(self.engine_)
@@ -706,7 +705,7 @@ class ClaudeUnscoredTests(GuardCase):
         self.assertEqual(lines[6], 'For an advisor run use "role":"advisor" and omit "tier".')
         self.assertEqual(lines[7], "Only for a non-implementation helper (reviewer, or read-only research with Explore, Plan, "
                                    "claude-code-guide or web-fetch), use instead: "
-                                   "optimax-run: unscored (review|research|controller-error)")
+                                   "optimax-run: unscored (review|research)")
         self.assertTrue(lines[8].startswith("Stop the guard for this session: python3 -I -B "), lines[8])
         self.assertTrue(lines[8].endswith(" --session %s off" % SESSION), lines[8])
         self.assertEqual(len(lines), 9, reason)
@@ -746,7 +745,7 @@ class ClaudeUnscoredTests(GuardCase):
         run = self.prepare(self.engine_)
         self.assess(run, self.engine_)
         for brief, expected in (
-                ("optimax-run: unscored", "`optimax-run: unscored` needs a category: review, research or controller-error."),
+                ("optimax-run: unscored", "`optimax-run: unscored` needs a category: review or research."),
                 ("optimax-run: " + run["run_id"], "Marker run %s is already assessed; prepare a new run." % run["run_id"]),
                 ("see optimax-run: x", "No marker line found; the line must be exactly: optimax-run: <run_id> (alone on "
                                       "its line, outside code fences)."),
@@ -796,6 +795,42 @@ class ClaudeUnscoredTests(GuardCase):
     def test_final_texts_are_short(self):
         self.prepare(self.engine_)
         self.assertLess(len(self.denial(self.claude_payload())), 1700)
+
+
+class ControllerErrorEscapeTests(GuardCase):
+    """0.7.6: `optimax-run: unscored (controller-error)` is no longer a Claude escape; the deny gives one hint line."""
+
+    def setUp(self):
+        super().setUp()
+        self.engine_ = self.enable()
+
+    def test_controller_error_is_denied_for_every_agent_type(self):
+        for subagent_type in ("general-purpose", None, "Explore", "Plan", "claude-code-guide", "worker", "opus55-high"):
+            with self.subTest(subagent_type=subagent_type):
+                self.denial(self.claude_payload("x\noptimax-run: unscored (controller-error)", subagent_type))
+
+    def test_controller_error_deny_is_the_normal_text_plus_one_hint_line(self):
+        lines = self.denial(self.claude_payload("x\noptimax-run: unscored (controller-error)")).splitlines()
+        self.assertEqual(len(lines), 10, lines)
+        self.assertEqual(sum(line.startswith("controller-error is no longer") for line in lines), 1, lines)
+        self.assertTrue(lines[9].startswith("Stop the guard for this session: python3 -I -B "), lines[9])
+        off = lines[9][len("Stop the guard for this session: "):]
+        self.assertTrue(off.endswith(" --session %s off" % SESSION), off)
+        doctor = off[:-len(" off")] + " doctor"
+        self.assertEqual(lines[7], "controller-error is no longer an escape: if the controller fails, run `%s` for this "
+                                   "session or `%s`" % (off, doctor))
+        self.assertTrue(lines[8].endswith("use instead: optimax-run: unscored (review|research)"), lines[8])
+
+    def test_controller_error_hint_for_a_nested_helper_never_offers_off(self):
+        data = self.claude_payload("x\noptimax-run: unscored (controller-error)")
+        data.update(agent_id="agent-lead-1", agent_type="general-purpose")
+        reason = self.denial(data)
+        self.assertNotIn("Stop the guard", reason)  # a helper never switches the session off
+        hint = next(line for line in reason.splitlines() if line.startswith("controller-error is no longer"))
+        self.assertTrue(hint.startswith("controller-error is no longer an escape: if the controller fails, stop and "
+                                        "report it to your lead, who can run `python3 -I -B "), hint)
+        self.assertTrue(hint.endswith(" --session %s doctor`" % SESSION), hint)
+        self.assertNotIn(" off", hint)
 
 
 class CodexAllowDenyTests(GuardCase):
@@ -1870,7 +1905,7 @@ class NestedHelperTests(GuardCase):
         self.assertEqual(lines[4], "EOF")
         self.assertEqual(lines[5], "If you cannot run it, stop and report that to your lead.")
         self.assertTrue(lines[6].startswith("Read-only research:"), lines[6])
-        self.assertIn("optimax-run: unscored (review|research|controller-error)", lines[6])
+        self.assertIn("optimax-run: unscored (review|research)", lines[6])
         self.assertEqual(len(lines), 7, reason)
         self.assertNotIn("Stop the guard", reason)  # a helper never switches the session off
         self.assertNotIn("Then put the run_id", reason)
@@ -2377,15 +2412,15 @@ class CloudBranchGuardTests(GuardCase):
         for subagent_type in ("general-purpose", None, "Explore", "worker", "opus55-high"):
             with self.subTest(review=subagent_type):
                 self.assertAllowed(self.claude_payload("x\noptimax-run: unscored (review)", subagent_type))
-                self.assertAllowed(self.claude_payload("x\noptimax-run: unscored (controller-error)", subagent_type))
+                self.denial(self.claude_payload("x\noptimax-run: unscored (controller-error)", subagent_type))  # 0.7.6: no longer an escape
 
     def test_bare_or_invalid_unscored_names_the_categories(self):
-        # Adapted: the Claude deny text lists review|research|controller-error (native is accepted but not advertised).
+        # Adapted: the Claude deny text lists review|research (native is accepted but not advertised).
         for text in ("optimax-run: unscored", "optimax-run: unscored ()", "optimax-run: unscored (misc)",
                      "optimax-run: unscored review", "optimax-run:", "optimax-run: unscored (review) extra"):
             with self.subTest(text=text):
                 reason = self.denial(self.payload(brief="brief\n" + text))
-                self.assertIn("unscored (review|research|controller-error)", reason)
+                self.assertIn("unscored (review|research)", reason)
 
     def test_first_dispatch_example_is_concrete_about_role_and_honest_about_models(self):
         # Adapted: the cloud branch printed hard-coded model ids and all ladder steps for a first dispatch. Those go

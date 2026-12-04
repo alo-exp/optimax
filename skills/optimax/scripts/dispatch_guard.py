@@ -8,11 +8,13 @@ Claude (`Agent`/`Task`): the brief carries a line that is exactly `optimax-run: 
 most three leading spaces, trailing whitespace and one optional pair of wrapping backticks, nothing else may
 be on the line: no list, quote, bold, numbering, heading or trailing text. Only top-level string fields of the
 tool input are read (not `description`), plus `items[].text`, and lines inside ``` or ~~~ fences are ignored.
-More than one distinct marker line denies. The escape is `optimax-run: unscored (review|controller-error)`;
+More than one distinct marker line denies. The escape is `optimax-run: unscored (review)`;
 `unscored (research)` and `unscored (native)` are allowed only when `subagent_type` is a read-only type
 (Explore, Plan, claude-code-guide, web-fetch), so an edit-capable helper cannot be labeled as research.
 `review` is allowed for any type on purpose: a reviewer must run the tests and is dispatched as a model-pinned
-custom agent type, which is never read-only (Codex has no agent type to check at all).
+custom agent type, which is never read-only (Codex has no agent type to check at all). `unscored (controller-error)`
+is no longer an escape (0.7.6): it is denied with one hint line that names the `off` and `doctor` commands (a helper
+is told to report it to its lead instead, because a helper never offers `off`).
 
 Codex (exactly the tool names `spawn_agent` and `collaborationspawn_agent`; any other name, such as an `mcp__`
 tool, is not a Codex spawn): the host encrypts `tool_input.message`, so the brief is invisible and every
@@ -675,15 +677,22 @@ def _judge(holder, session, markers, near_miss, host, fields):
     return problem, mine, pending
 
 
+def _unscored_problem(category, fields):
+    """Raise _Allow for an escape this agent type may use, else the problem. controller-error is no escape (0.7.6)."""
+    if category == "controller-error":
+        return ("controller",)  # `off` and `doctor` are the way out of a broken controller
+    subagent = fields.get("subagent_type")
+    read_only = isinstance(subagent, str) and subagent.strip().casefold() in _READ_ONLY_TYPES
+    if category == "review" or read_only:
+        raise _Allow
+    return ("edit",)
+
+
 def _marker_problem(value, launches, assessed, generation, session, host, fields):
     """Raise _Allow for a valid marker, else return the problem with it (or None for an ignored one)."""
     match = _UNSCORED.fullmatch(value)
     if match:
-        subagent = fields.get("subagent_type")
-        read_only = isinstance(subagent, str) and subagent.strip().casefold() in _READ_ONLY_TYPES
-        if match.group(1) in ("review", "controller-error") or read_only:
-            raise _Allow
-        return ("edit",)
+        return _unscored_problem(match.group(1), fields)
     if value.startswith("unscored"):
         return ("bare",)
     if not _RUN_ID.fullmatch(value):
@@ -808,8 +817,12 @@ def _describe(data):
     return ", ".join(part for part in (head, tail) if part)
 
 
+_CONTROLLER_LINE = ("controller-error is no longer an escape: if the controller fails, run `{off}` for this session "
+                    "or `{doctor}`")
+_CONTROLLER_HELPER_LINE = ("controller-error is no longer an escape: if the controller fails, stop and report it to "
+                           "your lead, who can run `{doctor}`")
 _PROBLEMS = {
-    "bare": "`optimax-run: unscored` needs a category: review, research or controller-error.",
+    "bare": "`optimax-run: unscored` needs a category: review or research.",
     "invalid": "The optimax-run value is not a run id or `unscored (<category>)`; the line must be exactly: "
                "optimax-run: <run_id>",
     "near": "No marker line found; the line must be exactly: optimax-run: <run_id> (alone on its line, outside code "
@@ -828,9 +841,14 @@ _STATE_TEXT = {
 }
 
 
-def _problem_line(problem, host, ledger):
+def _problem_line(problem, host, ledger, base, nested):
     if problem is None:
         return None
+    if problem[0] == "controller":
+        doctor = base + " doctor"
+        if nested:  # a helper never offers `off`: its lead does
+            return _CONTROLLER_HELPER_LINE.format(doctor=doctor)
+        return _CONTROLLER_LINE.format(off=base + " off", doctor=doctor)
     if problem[0] == "edit":
         return "This agent type can edit files: prepare it, or use a read-only agent type (%s)." % _READ_ONLY_TEXT
     if problem[0] == "asked":
@@ -887,10 +905,10 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
                   "`doctor` is read-only and shows the first bad row and the fix; `off` always works and stops the "
                   "guard for this session. Tell the user the ledger needs repair."]
         return _finish(host, lines + _other_ledgers(on))
-    problem_line = _problem_line(problem, host, ledger)
+    problem_line = _problem_line(problem, host, ledger, base, nested)
     escape = (_CODEX_ESCAPE_POINTER if host == "codex" else
               "Only for a non-implementation helper (reviewer, or read-only research with Explore, Plan, "
-              "claude-code-guide or web-fetch), use instead: optimax-run: unscored (review|research|controller-error)")
+              "claude-code-guide or web-fetch), use instead: optimax-run: unscored (review|research)")
     if nested:
         lines.append("You are a helper inside an Optimax session. Use the `optimax-run:` line (Codex: task name) your "
                      "lead gave you for this sub-helper, or prepare one:")
@@ -901,7 +919,7 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
         if problem_line:
             lines.append(problem_line)
         lines.append(_CODEX_ESCAPE_POINTER if host == "codex" else
-                     "Read-only research: use optimax-run: unscored (review|research|controller-error) with a "
+                     "Read-only research: use optimax-run: unscored (review|research) with a "
                      "read-only agent type.")
         return _finish(host, lines + _other_ledgers(on))
     if host == "codex" and pending:
