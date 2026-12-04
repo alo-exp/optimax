@@ -142,7 +142,7 @@
   document.getElementById('sim-scores').addEventListener('click', (event) => {
     const button = event.target.closest('[data-score]');
     if (!button) return;
-    if (state.runs.length >= 5) state.runs = [];
+    if (state.runs.length >= 5) state.runs.shift();
     state.runs.push(Number(button.dataset.score));
     const left = 5 - state.runs.length;
     const rungs = LADDERS[state.host];
@@ -156,6 +156,7 @@
     if (state.runs.every((value) => value === 5)) {
       if (state.rung > floor()) {
         state.rung -= 1;
+        state.runs = [];
         say('Five straight 5s.', 'A lower rung may do this just as well, so the next task of this class ', element('span', `moves down to ${rungs[state.rung]}`, 'down'), '.');
       } else {
         say('Five straight 5s.', `${rungs[state.rung]} is the floor for this class, so the next task stays on it.`);
@@ -163,6 +164,7 @@
     } else if (sum / 5 <= 4.5) {
       if (state.rung < rungs.length - 1) {
         state.rung += 1;
+        state.runs = [];
         say(average, 'At 4.5 or less this rung is not holding up, so the next task ', element('span', `moves up to ${rungs[state.rung]}`, 'up'), '.');
       } else {
         say(average, `${rungs[state.rung]} is the top rung, so the next task stays on it. Improve the task breakdown, inputs or verification.`);

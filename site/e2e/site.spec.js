@@ -277,13 +277,16 @@ for (const target of targets) {
       await score(5, 1);
       await expect(rung).toHaveText('Haiku Max'); // five 5s, but already on the floor
       await expect(verdict).toContainText('floor');
-      await score(4);
-      await expect(rung).toHaveText('Sonnet High'); // average 4.0 is at most 4.5: up one rung
-      await score(5, 4);
       await score(4, 1);
-      await expect(rung).toHaveText('Sonnet High'); // average 4.8, not five 5s: stay
-      await score(5);
-      await expect(rung).toHaveText('Haiku Max'); // five straight 5s: down one rung
+      await expect(rung).toHaveText('Haiku Max'); // the newest five are 5, 5, 5, 5, 4: average 4.8, stay
+      await score(4, 2);
+      await expect(rung).toHaveText('Sonnet High'); // the newest five are 5, 5, 4, 4, 4: average 4.4, up one rung
+      await score(5, 4);
+      await expect(rung).toHaveText('Sonnet High'); // a move starts a new window: four runs, no change yet
+      await score(4, 1);
+      await expect(rung).toHaveText('Sonnet High'); // the newest five are 5, 5, 5, 5, 4: average 4.8, stay
+      await score(5, 5);
+      await expect(rung).toHaveText('Haiku Max'); // the newest five are 5s: down one rung
       await page.locator('[data-host="codex"]').first().click();
       await expect(rung).toHaveText('Terra Medium');
     });
