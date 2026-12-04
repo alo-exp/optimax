@@ -3017,6 +3017,31 @@ class DiffsShowNoNeighbouringSecretsTests(StackCase):
         self.assertIn("GITHUB_TOKEN", diff)
 
 
+class UnreadableTomlIsKeptNextToOtherFindingsTests(NoTomlCase):
+    """CL-023: a Codex config.toml that cannot be read is still said so when another retired-wiring finding exists."""
+
+    def test_the_unreadable_config_is_named_beside_a_user_finding(self):
+        self.codex_stack()
+        self.put(self.settings, {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+            {"type": "command", "command": "rtk hook claude"}]}]}})
+        code, result = self.js("verify", "--platform", "both")
+        check = self.check(result, "retired-wiring")
+        self.assertEqual(check["status"], "fail")
+        self.assertIn("rtk", check["message"])
+        self.assertIn("config.toml", check["message"])
+        self.assertIn("cannot tell", check["message"])
+        self.assertTrue(check["detail"].get("unreadable"), check["detail"])
+
+    def test_the_unreadable_config_is_named_beside_a_project_finding(self):
+        self.codex_stack()
+        self.put(self.proj / ".mcp.json", {"mcpServers": {"context-mode": {"command": "context-mode", "args": []}}})
+        code, result = self.js("verify", "--platform", "both", "--project", str(self.proj))
+        check = self.check(result, "retired-wiring")
+        self.assertEqual(check["status"], "warn")
+        self.assertIn("project scope", check["message"])
+        self.assertIn("config.toml", check["message"])
+
+
 class HumanErrorRenderTests(StackCase):
     """An exception inside a command is reported on one line in human mode, exactly as in JSON mode: no traceback."""
 

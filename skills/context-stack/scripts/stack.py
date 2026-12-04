@@ -1824,6 +1824,8 @@ def run_verify(c):
     findings = hosts_mod.retired_wiring(c.home, c.hosts, c.project_dir(), unreadable=unreadable, env=c.env) if c.hosts else []
     user_scope = [f for f in findings if f["scope"] == "user"]
     project_scope = [f for f in findings if f["scope"] == "project"]
+    cannot_tell = ("; cannot tell whether Context Mode is also wired where Optimax could not read: " + "; ".join(
+        "%s: %s" % (u["path"], u["reason"]) for u in unreadable)) if unreadable else ""
     if user_scope:
         left = [t for t in ("rtk", "context_mode") if any(f["tool"] == t for f in user_scope)]
         by_file = {}
@@ -1831,11 +1833,12 @@ def run_verify(c):
             by_file.setdefault((f["path"], f["tool"], f["host"]), []).append("%s %s" % (f["kind"], f["detail"]))
         text = "retired tools are still wired: " + "; ".join(
             "%s on %s in %s: %s" % (tool, host, path, ", ".join(details)) for (path, tool, host), details in by_file.items())
-        add("retired-wiring", "fail", "%s; run `stack.py retire --tools %s --yes`" % (text, ",".join(left)),
-            findings=findings)
+        add("retired-wiring", "fail", "%s; run `stack.py retire --tools %s --yes`%s" % (text, ",".join(left), cannot_tell),
+            findings=findings, unreadable=unreadable)
     elif project_scope:
         add("retired-wiring", "warn", "retired tools are registered in project scope (Optimax does not edit these): "
-            + "; ".join("%s (%s: %s)" % (f["tool"], f["path"], f["detail"]) for f in project_scope), findings=findings)
+            + "; ".join("%s (%s: %s)" % (f["tool"], f["path"], f["detail"]) for f in project_scope) + cannot_tell,
+            findings=findings, unreadable=unreadable)
     elif unreadable:
         add("retired-wiring", "warn", "cannot tell whether Context Mode is still wired: " + "; ".join(
             "%s: %s" % (u["path"], u["reason"]) for u in unreadable), findings=findings, unreadable=unreadable)
