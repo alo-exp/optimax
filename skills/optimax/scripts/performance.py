@@ -221,17 +221,19 @@ def _assessment_gaps(request):
 
 
 def _receipt_commands(platforms, session, run_id, windows=None):
-    """The receipt.py command of each platform, as the Stop, prepare and template texts spell it. The ids go in the
-    `--flag=value` form, so an id that starts with a dash is never read as another option."""
+    """The receipt.py command of each platform, as the Stop, prepare and template texts spell it (the dispatch
+    guard prints the same forms). An id that starts with a dash goes in the `--flag=value` form, so it is never
+    read as another option."""
     windows = sys.platform == "win32" if windows is None else windows
     script = activation._shell_path(Path(__file__).resolve().with_name("receipt.py"),
                                     "<skill scripts dir>/receipt.py", windows=windows)
     session = (activation._shell_path(session, "<session>", windows=windows)
                if isinstance(session, str) and session else "<session>")
     marker = run_id[:12] if isinstance(run_id, str) and re.fullmatch(r"[0-9a-f]{12,}", run_id) else "<run_id first 12>"
-    commands = {"claude": "python3 -I -B %s claude --agent-id <agentId> --session-id=%s" % (script, session),
-                "codex": "python3 -I -B %s codex --parent-thread=%s --task-name /root/ox_%s_<label>"
-                         % (script, session, marker)}
+    joint = "=" if session.startswith("-") or session.startswith('"-') else " "
+    commands = {"claude": "python3 -I -B %s claude --agent-id <agentId> --session-id%s%s" % (script, joint, session),
+                "codex": "python3 -I -B %s codex --parent-thread%s%s --task-name /root/ox_%s_<label>"
+                         % (script, joint, session, marker)}
     return [commands[platform] for platform in platforms]
 
 
@@ -2434,6 +2436,7 @@ class Engine:
             if reported:
                 extra["reported_model_ids"] = reported  # output only: what the host said, not what is stored
             pending = self._pending_runs(session, self._state(rows), session_state)
+            extra["receipt_command"] = _receipt_commands([platform], session, run["run_id"])[0]
             return dict(run, brief_marker="optimax-run: " + run["run_id"], pending_runs=pending, **extra)
 
     @staticmethod
