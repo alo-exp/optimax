@@ -89,7 +89,8 @@ nothing is checked at a Codex spawn. The guard checks the brief, not each tool c
 
 Review sessions: a `UserPromptSubmit` event (block shape `{"decision":"block","reason":...}`) whose prompt carries the
 review marker (the line `optimax-run: unscored (review)`, or the Codex task name `ox_unscored_review[_label]` alone on a
-line) needs the same stack line, when this session is on or was never activated under a standing default that is ON. A
+line) needs the same stack line. The review marker is the scope for all of these checks: the session's ledger state and the
+project's standing default do not matter (OPTIMAX_GUARD=0 switches them off). A
 `PreToolUse` of an `mcp__` tool of agentmemory, or of LeanCTX with a `mode` of map or signatures, is denied inside a
 review session or review subagent, which is found by the marker in the first prompt of its transcript (a bounded read of
 the first 256 KiB of the file the payload names; a Claude subagent's own file is
@@ -901,6 +902,15 @@ def _request(payload, env):
     return request
 
 
+def _activation():
+    """The activation module (standard library only), imported after the cheap checks."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import activation
+    return activation
+
+
 def _survey(request, env, wanted=frozenset(), targets=(), prefixes=()):
     """Look in each project root for the ledgers that hold the session.
 
@@ -955,6 +965,12 @@ def _decide(payload, env):
         return _decide_stack_tool(payload, env, kind)
     if not _is_dispatch(name):
         raise _Allow
+    if not _is_codex(name):
+        # A report-only review needs its context stack line when the stack manifest lists tools, whatever the session's
+        # ledger state: the review marker is the scope. Codex hides the brief, so nothing can be checked there.
+        denial = _review_dispatch_check(payload.get("tool_input"), env)
+        if denial:
+            return denial
     request = _request(payload, env)
     session = request.session
     tool_input = payload.get("tool_input")
@@ -979,14 +995,19 @@ def _decide(payload, env):
         return ("Optimax guard active ({}): this denial is the expected result of the guard self-test, not an "
                 "error. No helper was started and nothing needs fixing; tell the user the guard works, then "
                 "carry on.".format(_VERSION))
-    if host == "claude" and len(markers) == 1 and _is_review_value(markers[0]):
-        # A report-only review is allowed, but only with its context stack line when the stack manifest lists tools.
-        denial = _review_stack_denial(tool_input, env, request.activation)
-        if denial:
-            return denial
     # Each holder judges against its own session; _judge raises _Allow when any holder accepts the dispatch.
     judged = [_judge(holder, holder.session, markers, near_miss, host, fields) for holder in on]
     return _deny_reason(root, session, request.here, host, on, judged, nested=request.nested)
+
+
+def _review_dispatch_check(tool_input, env):
+    """The deny text when a Claude brief with the review marker (alone) has a missing or wrong stack line, else None."""
+    if tool_input is None:
+        return None
+    markers = list(dict.fromkeys(_markers(tool_input)))
+    if len(markers) == 1 and _is_review_value(markers[0]):
+        return _review_stack_denial(tool_input, env, _activation())
+    return None
 
 
 def _task_prefixes(host, tool_input):
@@ -1593,8 +1614,6 @@ def _decide_stack_tool(payload, env, kind):
     payload names is read, bounded, and any doubt allows."""
     if not _is_review_prompt(_first_prompt(_prompt_transcript(payload))):
         raise _Allow
-    request = _request(payload, env)
-    _review_scope(request, env)
     return "\n".join((_FIRST_LINE, _STACK_TOOL_TEXT[kind]))
 
 
@@ -1602,30 +1621,18 @@ def _decide_prompt(payload, env):
     """The block reason for a UserPromptSubmit that carries the review marker without a valid stack line.
 
     A reviewer that is a separate session (a headless run, a project thread) gets no Agent dispatch to check, so its own
-    first prompt is checked. Same scope as the other checks: this session is on, or it was never activated in a project
-    whose standing default is ON (a separate reviewer session is new, so it is never in the ledger). Raises _Allow."""
+    first prompt is checked. The review marker is the scope: the session's ledger state and the project's standing
+    default do not matter. Raises _Allow."""
     _switched_off(env)
     if not isinstance(payload, dict) or payload.get("hook_event_name") != "UserPromptSubmit":
         raise _Allow
     prompt = payload.get("prompt")
     if not isinstance(prompt, str) or not _is_review_prompt(prompt):
         raise _Allow
-    request = _request(payload, env)
-    _review_scope(request, env)
-    denial = _review_stack_denial({"prompt": prompt}, env, request.activation, _PROMPT_FIRST_LINE)
+    denial = _review_stack_denial({"prompt": prompt}, env, _activation(), _PROMPT_FIRST_LINE)
     if not denial:
         raise _Allow
     return denial
-
-
-def _review_scope(request, env):
-    """Raise _Allow unless Optimax is on here for a review check: this session is on, or it was never activated in a
-    project whose standing default is ON (a separate reviewer session is new, so no ledger holds it yet)."""
-    _, on, roots, seen = _survey(request, env)
-    if not on:
-        if seen or request.inherited:
-            raise _Allow
-        _unset_default(roots, env, request.activation)
 
 
 def _decide_stop(payload, env):

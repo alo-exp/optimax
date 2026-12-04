@@ -271,6 +271,16 @@ class ReviewContractTests(unittest.TestCase):
                 with self.subTest(path=path, contract=contract):
                     self.assertIn(contract, text)
 
+    def test_the_review_checks_apply_whenever_the_marker_is_present(self):
+        for path in self.REVIEW_PAGES + ("skills/optimax/references/calculator.md",):
+            text = self.document(path)
+            with self.subTest(path=path):
+                self.assertIn("whenever the review marker is present", text)
+                self.assertIn("optimax_guard=0", text)
+                self.assertNotIn("while optimax is on, a claude review dispatch", text)
+                self.assertNotIn("when that session is on", text)
+                self.assertNotIn("standing default is on (a separate", text)
+
     def test_report_template_records_the_stack_line_of_each_pass(self):
         text = self.document("skills/review-ladder/references/report-template.md")
         for contract in ("stack line used", "per pass", "graph.json", "agentmemory=off"):

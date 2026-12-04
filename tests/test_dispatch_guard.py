@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -3655,13 +3656,22 @@ class ReviewStackDispatchTests(StackCase):
             with self.subTest(name=name):
                 self.assertAllowed(self.codex_payload(task_name=name))
 
-    def test_a_session_that_is_off_or_unknown_is_not_checked(self):
+    def test_the_check_applies_whatever_the_session_state(self):
+        # Orchestrator decision: the review marker is the scope, not the ledger. Only OPTIMAX_GUARD=0 turns it off.
         self.manifest()
-        engine = self.engine()
-        engine.set_enabled(SESSION, False)
-        self.assertAllowed(self.review())
-        self.assertAllowed(self.review(session="sess-never-seen"))
+        self.engine().set_enabled(SESSION, False)
+        self.denial(self.review())  # explicitly off
+        self.denial(self.review(session="sess-never-seen"))  # never activated, no standing default
+        shutil.rmtree(self.root / "model-perf")
+        self.denial(self.review())  # no ledger at all
+        self.assertAllowed(self.review(self.line(self.graph())))
         self.assertAllowed(self.review(), env=dict(self.env, OPTIMAX_GUARD="0"))
+
+    def test_an_off_session_still_follows_the_manifest_rules(self):
+        self.engine().set_enabled(SESSION, False)
+        self.assertAllowed(self.review())  # no manifest: the line may be left out
+        self.assertAllowed(self.review("optimax-stack: graphify=unavailable; leanctx=unavailable; agentmemory=off"))
+        self.denial(self.review(self.line(None, None, agentmemory="on")))
 
     def test_a_nested_review_dispatch_is_checked_too(self):
         self.manifest()
@@ -3753,29 +3763,29 @@ class ReviewPromptTests(StackCase):
         self.assertAllowed(self.prompt_payload(REVIEW + "\n" + self.line(None, None)))
         self.blocked(self.prompt_payload(REVIEW + "\n" + self.line(None, None, agentmemory="on")))
 
-    def test_the_session_must_be_on_or_the_standing_default_on(self):
+    def test_the_check_applies_whatever_the_session_state(self):
         self.manifest()
         text = "x\n" + REVIEW
         self.engine().set_enabled(SESSION, False)
-        self.assertAllowed(self.prompt_payload(text))  # explicitly off
-        self.assertAllowed(self.prompt_payload(text, session="sess-never-seen"))  # no ledger, no default
-        (self.root / ".git").mkdir()
-        sys.path.insert(0, str(SCRIPTS))
-        import activation
-        activation.write_default(self.root, "project", "alice", True, env=self.env, home=self.home)
-        reason = self.blocked(self.prompt_payload(text, session="sess-never-seen"))  # a separate session, default ON
-        self.assertIn("optimax-stack:", reason)
-        self.assertAllowed(self.prompt_payload(text), env=dict(self.env))  # explicitly off stays off
+        self.blocked(self.prompt_payload(text))  # explicitly off
+        self.blocked(self.prompt_payload(text, session="sess-never-seen"))  # never activated, no standing default
+        shutil.rmtree(self.root / "model-perf")
+        self.blocked(self.prompt_payload(text, session="sess-never-seen"))  # no ledger at all
         self.assertAllowed(self.prompt_payload(text, session="sess-never-seen"), env=dict(self.env, OPTIMAX_GUARD="0"))
+        self.assertAllowed(self.prompt_payload(text + "\n" + self.line(self.graph())))
 
     def test_unreadable_or_odd_payloads_allow(self):
         self.manifest()
         text = "x\n" + REVIEW
-        for data in (self.prompt_payload(5), self.prompt_payload(None), self.prompt_payload(text, session=None),
-                     self.prompt_payload(text, session=".."), self.prompt_payload(text, cwd=str(self.root / "no-such")),
+        for data in (self.prompt_payload(5), self.prompt_payload(None),
                      self.prompt_payload(["x"]), self.prompt_payload(text, hook_event_name="Other")):
             with self.subTest(data=str(data)[:60]):
                 self.assertAllowed(data)
+        # The review marker is the scope, so a missing session id or project directory does not excuse the prompt.
+        for data in (self.prompt_payload(text, session=None), self.prompt_payload(text, session=".."),
+                     self.prompt_payload(text, cwd=str(self.root / "no-such"))):
+            with self.subTest(data=str(data)[:60]):
+                self.blocked(data)
         self.assertAllowed(None, raw="[1, 2]")
         self.assertAllowed(None, raw="{not json")
 
@@ -3937,14 +3947,16 @@ class ReviewToolTests(StackCase):
         self.assertAllowed(self.tool_payload("mcp__leanctx__ctx_read", path, tool_input={"mode": "map"}))
 
     # -------------------------------------------------------------------- scope and hosts
-    def test_the_session_must_be_on_for_the_rule_to_apply(self):
+    def test_the_rule_applies_whatever_the_session_state(self):
         path = self.claude_main(REVIEW)
         data = self.tool_payload("mcp__agentmemory__memory_save", path)
         self.denial(data)
         self.assertAllowed(data, env=dict(self.env, OPTIMAX_GUARD="0"))
-        self.assertAllowed(dict(data, session_id="sess-never-seen"))
+        self.denial(dict(data, session_id="sess-never-seen"))
         self.engine().set_enabled(SESSION, False)
-        self.assertAllowed(data)
+        self.denial(data)
+        shutil.rmtree(self.root / "model-perf")
+        self.denial(data)
 
     def test_codex_tool_calls_follow_the_same_rule_with_the_rollout_shape(self):
         path = self.codex_rollout("<environment_context>cwd /x</environment_context>", "Review.\n" + REVIEW)
