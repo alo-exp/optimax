@@ -3989,6 +3989,205 @@ class ReviewToolTests(StackCase):
         self.assertEqual(after, before)
 
 
+class CodexLiveLogTests(StackCase):
+    """S11: the Codex 0.173.0 log shapes seen live. A root rollout starts with an AGENTS.md user message that is not the
+    prompt; a spawned child's own log starts with its session_meta (the task is in `agent_path`) and then copies the
+    parent's history, prompt included, flagged `inherited_user_message`."""
+
+    MEMORY = "mcp__agentmemory__memory_sessions"
+
+    def setUp(self):
+        super().setUp()
+        self.enable()
+        self.enable_codex()
+        self.codex_dir = self.base / ".codex" / "sessions"
+        self.codex_dir.mkdir(parents=True)
+
+    # -------------------------------------------------------------------- shapes copied from the live logs
+    def meta_line(self, **payload):
+        data = {"session_id": "parent-1", "id": "parent-1", "originator": "codex_exec", "thread_source": "user"}
+        data.update(payload)
+        return json.dumps({"timestamp": "ts", "type": "session_meta", "payload": data})
+
+    def child_meta_line(self, path="/root/ox_unscored_review_pass1", source_path=None, base="You are a helper. " * 40,
+                        **extra):
+        spawn = {"parent_thread_id": "parent-1", "depth": 1, "agent_path": source_path or path,
+                 "agent_nickname": "Dewey", "agent_role": None}
+        data = {"session_id": "child-1", "id": "child-1", "forked_from_id": "parent-1", "parent_thread_id": "parent-1",
+                "originator": "codex_exec", "source": {"subagent": {"thread_spawn": spawn}},
+                "thread_source": "subagent", "agent_nickname": "Dewey", "base_instructions": base,
+                "history_mode": "paginated", "subagent_history_start_ordinal": 16, "multi_agent_version": "v2"}
+        if path is not None:
+            data["agent_path"] = path
+        data.update(extra)
+        return json.dumps({"timestamp": "ts", "type": "session_meta", "payload": data})
+
+    def agents_md_line(self, text="# AGENTS.md instructions for /x\n<INSTRUCTIONS>\nbe nice\n</INSTRUCTIONS>", inherited=False):
+        message = {"type": "message", "id": "msg_a", "role": "user", "content": [{"type": "input_text", "text": text}],
+                   "internal_chat_message_metadata_passthrough": {
+                       "turn_id": "t1", "create_time": 1.0,
+                       "content_item_kinds": ["agents_md.instructions", "environments.environment_context"],
+                       "content_item_metadata": [{"provenance": {"type": "agents_md"}},
+                                                 {"provenance": {"type": "harness"}}]}}
+        return self.response_line(message, 3, inherited)
+
+    def prompt_line(self, text, inherited=False, kinds=("user.text",), ordinal=11):
+        message = {"type": "message", "id": "msg_p", "role": "user", "content": [{"type": "input_text", "text": text}]}
+        if kinds is not None:
+            message["internal_chat_message_metadata_passthrough"] = {
+                "turn_id": "t1", "create_time": 1.0, "content_item_kinds": list(kinds),
+                "content_item_metadata": [{"provenance": {"type": "user"}}]}
+        return self.response_line(message, ordinal, inherited)
+
+    def response_line(self, message, ordinal, inherited):
+        metadata = {"history_sequence": 7, "sampled_through_sequence": 0, "client_authored": False, "user_input_order": 0}
+        if inherited:
+            metadata["inherited_user_message"] = True
+        return json.dumps({"timestamp": "ts", "ordinal": ordinal, "type": "response_item", "payload": message,
+                           "metadata": metadata})
+
+    def completed_line(self, text):
+        return json.dumps({"type": "event_msg", "payload": {"type": "item_completed", "thread_id": "x", "turn_id": "t1",
+                           "item": {"type": "UserMessage", "id": "i1",
+                                    "content": [{"type": "text", "text": text, "text_elements": []}]}}})
+
+    def task_line(self, text="Do the work."):
+        return json.dumps({"ordinal": 24, "type": "response_item", "payload": {
+            "type": "agent_message", "id": "amsg_1", "author": "/root", "recipient": "/root/ox_x",
+            "content": [{"type": "input_text", "text": text}, {"type": "encrypted_content", "encrypted_content": "gAAA"}]},
+            "metadata": {"history_sequence": 14, "client_authored": False, "user_input_order": 0}})
+
+    def write(self, name, lines):
+        path = self.codex_dir / name
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return path
+
+    def root_log(self, prompt, agents_text=None, name="root.jsonl"):
+        lines = [self.meta_line(), self.agents_md_line(*([agents_text] if agents_text else [])),
+                 json.dumps({"type": "event_msg", "payload": {"type": "thread_settings_applied"}}),
+                 self.prompt_line(prompt), self.completed_line(prompt)]
+        return self.write(name, lines)
+
+    def child_log(self, parent_prompt, path="/root/ox_unscored_review_pass1", name="child.jsonl", **extra):
+        lines = [self.child_meta_line(path, **extra), self.meta_line(),
+                 self.agents_md_line(inherited=True), self.prompt_line(parent_prompt, inherited=True),
+                 self.completed_line(parent_prompt), self.task_line()]
+        return self.write(name, lines)
+
+    def call(self, path, tool=None, agent=False, **extra):
+        data = {"session_id": "parent-1", "turn_id": "t-1", "cwd": str(self.root), "hook_event_name": "PreToolUse",
+                "model": "m", "permission_mode": "default", "tool_name": tool or self.MEMORY,
+                "tool_input": {"query": "x"}, "tool_use_id": "call-1", "transcript_path": str(path)}
+        if agent:
+            data.update(agent_id="child-1", agent_type="default")
+        data.update(extra)
+        return data
+
+    # -------------------------------------------------------------------- item 2: the root's own prompt
+    def test_the_agents_md_message_is_not_the_prompt_and_the_user_text_is(self):
+        path = self.root_log("Review the diff.\n" + REVIEW)
+        reason = self.denial(self.call(path))
+        self.assertIn("agentmemory", reason)
+        self.denial(self.call(path, "mcp__leanctx__ctx_read", tool_input={"mode": "map"}))
+
+    def test_a_marker_only_in_the_agents_md_block_is_not_a_review(self):
+        path = self.root_log("fix the bug", agents_text="# AGENTS.md instructions\n<INSTRUCTIONS>\n%s\n</INSTRUCTIONS>" % REVIEW)
+        self.assertAllowed(self.call(path))
+
+    def test_the_agents_md_block_with_no_prompt_after_it_allows(self):
+        path = self.write("only-agents.jsonl", [self.meta_line(), self.agents_md_line(REVIEW)])
+        self.assertAllowed(self.call(path))
+
+    def test_kinds_without_user_text_are_skipped_even_when_the_text_looks_like_a_prompt(self):
+        lines = [self.meta_line(), self.prompt_line(REVIEW, kinds=("harness.note",)), self.prompt_line("fix it")]
+        self.assertAllowed(self.call(self.write("kinds.jsonl", lines)))
+
+    def test_an_older_log_without_kinds_still_skips_the_context_blocks(self):
+        lines = [self.meta_line(), self.prompt_line("<environment_context>cwd</environment_context>", kinds=None),
+                 self.prompt_line("Review.\n" + REVIEW, kinds=None)]
+        self.denial(self.call(self.write("old.jsonl", lines)))
+
+    def test_an_item_completed_user_message_is_a_prompt_source(self):
+        lines = [self.meta_line(), self.agents_md_line(), self.completed_line("Review.\n" + REVIEW)]
+        self.denial(self.call(self.write("completed.jsonl", lines)))
+        lines = [self.meta_line(), self.agents_md_line(), self.completed_line("fix it")]
+        self.assertAllowed(self.call(self.write("completed2.jsonl", lines)))
+
+    def test_an_older_user_message_event_is_still_accepted(self):
+        lines = [self.meta_line(), json.dumps({"type": "event_msg", "payload": {"type": "user_message",
+                                                                                  "message": "Review.\n" + REVIEW}})]
+        self.denial(self.call(self.write("event.jsonl", lines)))
+
+    def test_inherited_lines_are_never_the_prompt_of_a_log_without_a_subagent_meta(self):
+        lines = [self.meta_line(), self.prompt_line(REVIEW, inherited=True), self.prompt_line("fix it")]
+        self.assertAllowed(self.call(self.write("inh.jsonl", lines)))
+
+    # -------------------------------------------------------------------- item 1: the child's own log
+    def test_a_review_child_of_an_ordinary_parent_is_recognised_by_its_task_name(self):
+        for path in ("/root/ox_unscored_review", "/root/ox_unscored_review_pass1", "ox_unscored_review_a2"):
+            with self.subTest(path=path):
+                log = self.child_log("Plan the release and spawn helpers.", path)
+                reason = self.denial(self.call(log, agent=True))
+                self.assertIn("agentmemory", reason)
+                self.denial(self.call(log, "mcp__leanctx__ctx_read", agent=True, tool_input={"mode": "map"}))
+                self.assertAllowed(self.call(log, "mcp__leanctx__ctx_read", agent=True, tool_input={"mode": "full"}))
+
+    def test_the_task_name_falls_back_to_the_spawn_record(self):
+        log = self.child_log("Plan.", path=None, source_path="/root/ox_unscored_review_pass1")
+        self.denial(self.call(log, agent=True))
+
+    def test_a_source_subagent_without_thread_source_still_counts(self):
+        log = self.child_log("Plan.", thread_source="user")
+        self.denial(self.call(log, agent=True))
+
+    def test_a_non_review_child_of_an_ordinary_parent_is_allowed(self):
+        for path in ("/root/ox_0123456789ab_build", "/root/ox_unscored_research", "/root/ox_unscored_reviewer_x!", "/root/helper"):
+            with self.subTest(path=path):
+                log = self.child_log("Plan the release.", path)
+                self.assertAllowed(self.call(log, agent=True))
+                self.assertAllowed(self.call(log, "mcp__leanctx__ctx_read", agent=True, tool_input={"mode": "map"}))
+
+    def test_any_child_of_a_review_parent_is_denied(self):
+        for path in ("/root/ox_0123456789ab_build", "/root/ox_unscored_research"):
+            with self.subTest(path=path):
+                log = self.child_log("Review.\n" + REVIEW, path)
+                self.denial(self.call(log, agent=True))
+
+    def test_a_marker_only_in_the_childs_copied_agents_md_is_not_a_review(self):
+        lines = [self.child_meta_line("/root/ox_0123456789ab_build"), self.meta_line(),
+                 self.agents_md_line(REVIEW, inherited=True), self.prompt_line("fix it", inherited=True), self.task_line()]
+        self.assertAllowed(self.call(self.write("agentsmd-child.jsonl", lines), agent=True))
+
+    def test_an_oversize_or_broken_first_line_allows(self):
+        review = "/root/ox_unscored_review_pass1"
+        huge = self.child_meta_line(review, base="x" * (1100 * 1024))
+        rest = [self.meta_line(), self.prompt_line("Review.\n" + REVIEW, inherited=True)]
+        self.assertAllowed(self.call(self.write("huge.jsonl", [huge] + rest), agent=True))
+        self.assertAllowed(self.call(self.write("broken.jsonl", [self.child_meta_line(review)[:-30]] + rest), agent=True))
+        self.assertAllowed(self.call(self.write("junk.jsonl", ["not json at all"] + rest), agent=True))
+
+    def test_a_long_first_line_under_the_cap_is_read_whole(self):
+        base = "x" * (600 * 1024)
+        log = self.child_log("Plan.", "/root/ox_unscored_review_pass1", base=base)
+        self.denial(self.call(log, agent=True))
+        plain = self.child_log("Plan.", "/root/ox_0123456789ab_build", name="plain.jsonl", base=base)
+        self.assertAllowed(self.call(plain, agent=True))
+
+    def test_a_missing_or_linked_child_log_allows(self):
+        log = self.child_log("Plan.", "/root/ox_unscored_review_pass1")
+        link = self.codex_dir / "link.jsonl"
+        os.symlink(log, link)
+        self.assertAllowed(self.call(link, agent=True))
+        self.assertAllowed(self.call(self.codex_dir / "nothing.jsonl", agent=True))
+
+    def test_the_guard_still_writes_nothing_while_reading_a_child_log(self):
+        log = self.child_log("Plan.", "/root/ox_unscored_review_pass1")
+        before = {str(p): (p.stat().st_size, p.stat().st_mtime_ns) for p in self.base.rglob("*") if p.is_file()}
+        self.denial(self.call(log, agent=True))
+        after = {str(p): (p.stat().st_size, p.stat().st_mtime_ns) for p in self.base.rglob("*") if p.is_file()}
+        self.assertEqual(after, before)
+
+
 class ReviewHooksRegistrationTests(unittest.TestCase):
     """S7: the new events are registered in hooks/hooks.json and run the same script."""
 

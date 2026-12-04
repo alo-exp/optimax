@@ -94,8 +94,12 @@ project's standing default do not matter (OPTIMAX_GUARD=0 switches them off). A
 `PreToolUse` of an `mcp__` tool of agentmemory, or of LeanCTX with a `mode` of map or signatures, is denied inside a
 review session or review subagent, which is found by the marker in the first prompt of its transcript (a bounded read of
 the first 256 KiB of the file the payload names; a Claude subagent's own file is
-`<transcript minus .jsonl>/subagents/agent-<agent_id>.jsonl`). Any doubt allows. The Claude payload shapes are
-confirmed live; the Codex ones follow the documented hook schema and are not confirmed live.
+`<transcript minus .jsonl>/subagents/agent-<agent_id>.jsonl`). Any doubt allows. Both hosts' payload shapes are
+confirmed live (Claude Code 2.1.336, Codex CLI 0.173.0). On Codex, the root's prompt is the user message tagged
+`user.text` (the AGENTS.md message is not it), and a spawned child's own log starts with its `session_meta`, whose
+`agent_path` names the task: `ox_unscored_review[_label]` makes a review, and any other child follows the review
+status of the parent prompt its log copies (lines flagged `inherited_user_message`). The first line of a child's log
+is read up to 1 MiB; a longer or unreadable one allows.
 
 Standing default: a session that no ledger holds, in a project whose standing default is ON with a recorded user id
 and no kill switch, was never activated. A ledger the guard could not read (unreadable, linked, oversize, a header that
@@ -151,6 +155,7 @@ _REVIEW_NAME_LINE = re.compile(r"(?:(?i:task[ _-]?name)[ \t]*[:=][ \t]*)?`?(?:/r
 _AGENT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _HEAD_BYTES = 256 * 1024  # how much of a transcript is read to find its first prompt
 _HEAD_LINES = 200
+_META_BYTES = 1024 * 1024  # a Codex child's first line (its session_meta) carries the base instructions inline
 _CONTEXT_BLOCK = re.compile(r"\s*(?:<(?:environment_context|user_instructions|permissions|collaboration_mode|app-context|"
                             r"skills_instructions|INSTRUCTIONS)\b|# AGENTS\.md)")
 _COMPRESSED_MODES = frozenset(("map", "signatures"))
@@ -1533,39 +1538,104 @@ def _content_text(content):
     return None
 
 
-def _entry_prompt(entry):
+def _user_text_message(payload):
+    """The text of a Codex user `message` item that holds the user's own prompt, else None. 0.173.0 tags each message
+    with `content_item_kinds`: only `user.text` is the prompt (the AGENTS.md and environment message is not). Older
+    logs have no kinds, so the leading context blocks are skipped by their shape."""
+    text = _content_text(payload.get("content"))
+    if text is None:
+        return None
+    extra = payload.get("internal_chat_message_metadata_passthrough")
+    kinds = extra.get("content_item_kinds") if isinstance(extra, dict) else None
+    if isinstance(kinds, list):
+        return text if "user.text" in kinds else None
+    return None if _CONTEXT_BLOCK.match(text) else text
+
+
+def _entry_prompt(entry, inherited=False):
     """The user text of one transcript line, or None. Claude: a `user` line (not a meta one). Codex rollout: a user
-    `message` item or a `user_message` event, never the environment and instruction blocks it starts with."""
+    `message` item, a completed `UserMessage` item or a `user_message` event, never the environment and instruction
+    blocks it starts with. A line a Codex child copied from its parent (`inherited_user_message`) counts only when
+    `inherited` asks for the parent's prompt."""
     if not isinstance(entry, dict):
         return None
     kind, payload = entry.get("type"), entry.get("payload")
+    if not inherited:
+        metadata = entry.get("metadata")
+        if isinstance(metadata, dict) and metadata.get("inherited_user_message") is True:
+            return None
     if kind == "user" and entry.get("isMeta") is not True:
         message = entry.get("message")
         if isinstance(message, dict) and message.get("role", "user") == "user":
             return _content_text(message.get("content"))
     elif kind == "response_item" and isinstance(payload, dict):
         if payload.get("type") == "message" and payload.get("role") == "user":
-            text = _content_text(payload.get("content"))
+            return _user_text_message(payload)
+    elif kind == "event_msg" and isinstance(payload, dict):
+        if payload.get("type") == "user_message":
+            return payload["message"] if isinstance(payload.get("message"), str) and payload["message"] else None
+        item = payload.get("item")
+        if payload.get("type") == "item_completed" and isinstance(item, dict) and item.get("type") == "UserMessage":
+            text = _content_text(item.get("content"))
             return None if text is None or _CONTEXT_BLOCK.match(text) else text
-    elif kind == "event_msg" and isinstance(payload, dict) and payload.get("type") == "user_message":
-        return payload["message"] if isinstance(payload.get("message"), str) and payload["message"] else None
     return None
 
 
-def _first_prompt(path):
-    """The first user prompt in the first bytes of a transcript (JSON lines); _Allow when there is none to be read."""
-    head = _read_head(path, _HEAD_BYTES)
+def _first_prompt(head, inherited=False):
+    """The first user prompt in the first bytes of a transcript (JSON lines), or None when there is none to be read."""
     lines = head.split(b"\n")
     if len(head) >= _HEAD_BYTES:
         lines.pop()  # the last line is probably cut
     for raw in lines[:_HEAD_LINES]:
         try:
-            text = _entry_prompt(json.loads(raw))
+            text = _entry_prompt(json.loads(raw), inherited)
         except (ValueError, RecursionError):
             continue
         if text is not None:
             return text
-    raise _Allow
+    return None
+
+
+def _subagent_task(line):
+    """For the first line of a Codex child's log (a `session_meta` of a spawned subagent), its task name: the last
+    segment of `agent_path`, or of the spawn record's own copy; "" when the line names none. None when the line is not
+    that of a child (or is not readable JSON)."""
+    try:
+        entry = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    payload = entry.get("payload") if isinstance(entry, dict) else None
+    if not isinstance(entry, dict) or entry.get("type") != "session_meta" or not isinstance(payload, dict):
+        return None
+    source = payload.get("source")
+    subagent = source.get("subagent") if isinstance(source, dict) else None
+    if payload.get("thread_source") != "subagent" and subagent is None:
+        return None
+    spawn = subagent.get("thread_spawn") if isinstance(subagent, dict) else None
+    for holder in (payload, spawn):
+        path = holder.get("agent_path") if isinstance(holder, dict) else None
+        if isinstance(path, str) and path.strip("/"):
+            return path.rstrip("/").rsplit("/", 1)[-1]
+    return ""
+
+
+def _review_transcript(path):
+    """True when the transcript at `path` belongs to a review session or subagent; _Allow when it cannot be read.
+
+    A Codex child's log starts with its own `session_meta`: a task name that is a review one makes a review, and any
+    other child inherits the review (or not) from the parent prompt its log copies. Anything else is judged by its
+    first prompt."""
+    data = _read_head(path, _META_BYTES + _HEAD_BYTES)
+    first, _, rest = data.partition(b"\n")
+    if len(first) > _META_BYTES:
+        raise _Allow
+    task = _subagent_task(first)
+    if task is None:
+        return _is_review_prompt(_first_prompt(data[:_HEAD_BYTES]) or "")
+    unscored = _TASK_UNSCORED.fullmatch(task)
+    if unscored and unscored.group(1) == "review":
+        return True
+    return _is_review_prompt(_first_prompt(rest[:_HEAD_BYTES], inherited=True) or "")
 
 
 def _prompt_transcript(payload):
@@ -1612,7 +1682,7 @@ def _decide_stack_tool(payload, env, kind):
 
     The review is recognised by its marker in the first prompt of the session (or of the subagent): the transcript the
     payload names is read, bounded, and any doubt allows."""
-    if not _is_review_prompt(_first_prompt(_prompt_transcript(payload))):
+    if not _review_transcript(_prompt_transcript(payload)):
         raise _Allow
     return "\n".join((_FIRST_LINE, _STACK_TOOL_TEXT[kind]))
 

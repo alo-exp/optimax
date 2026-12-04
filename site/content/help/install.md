@@ -60,7 +60,7 @@ You do this after installing, and again after every Optimax upgrade. Codex keys 
 
 - `optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0` for the `SessionStart` hook.
 - `optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0` for the dispatch guard.
-- `optimax@alo-labs-codex:hooks/hooks.json:user_prompt_submit:0:0` for the `UserPromptSubmit` hook, which 0.7.6 added to check review prompts (this key follows the same pattern and is not confirmed live).
+- `optimax@alo-labs-codex:hooks/hooks.json:user_prompt_submit:0:0` for the `UserPromptSubmit` hook, which 0.7.6 added to check review prompts (this key is confirmed live on Codex CLI 0.173.0).
 - `optimax@alo-labs-codex:hooks/hooks.json:stop:0:0` for the `Stop` hook, which 0.7.6 added.
 
 If the plugin came from another marketplace, replace `alo-labs-codex` with `<marketplace>` in each key. Claude Code needs no re-trust.
