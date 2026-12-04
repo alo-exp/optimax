@@ -1538,6 +1538,25 @@ class BatchThreeHostTests(HostCase):
         sh.record_receipts([("claude", "agentmemory", {"command": "a"})], self.env, self.home)
         self.assertEqual([p.name for p in path.parent.iterdir() if "corrupt" in p.name], [])
 
+    def test_p4b_c2r1_04_receipts_with_a_wrongly_shaped_projections_value_are_backed_up(self):
+        path = rt.receipts_path(self.env, self.home)
+        for text in ('{"projections": "oops"}', '{"projections": {"claude": ["x"]}}', '{"projections": []}'):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+            sh.record_receipts([("claude", "graphify", {"command": "g"})], self.env, self.home)
+            backups = sorted(p for p in path.parent.iterdir() if p.name.startswith("receipts.json.corrupt-"))
+            self.assertEqual(backups[-1].read_text(), text, text)
+            self.assertEqual(self.jread(path)["projections"]["claude"]["graphify"], {"command": "g"})
+        self.assertEqual(len(backups), 3)
+
+    def test_p4b_c2r1_04_receipts_without_projections_or_with_object_buckets_are_not_backed_up(self):
+        path = rt.receipts_path(self.env, self.home)
+        path.parent.mkdir(parents=True)
+        for text in ('{}', '{"schema": 1}', '{"projections": {}}', '{"projections": {"claude": {}, "codex": {}}}'):
+            path.write_text(text)
+            self.assertIsNone(sh.backup_corrupt_receipts(self.env, self.home), text)
+        self.assertEqual([p.name for p in path.parent.iterdir() if "corrupt" in p.name], [])
+
     def test_p4b_r1_08_a_null_hooks_key_is_treated_as_no_hooks(self):
         self.put(self.settings, {"hooks": None, "theme": "dark"})
         change = self.only(sh.plan_claude_hooks(self.home, self.env))

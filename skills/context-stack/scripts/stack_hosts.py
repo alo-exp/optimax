@@ -267,6 +267,16 @@ def load_receipts(env: Optional[Mapping[str, str]] = None, home: Optional[Any] =
     return data
 
 
+def _receipt_shape_ok(data: Dict[str, Any]) -> bool:
+    """Whether ``projections`` (when present) is an object and so is each host bucket in it (a missing key is fine)."""
+    projections = data.get("projections")
+    if projections is None:
+        return "projections" not in data
+    if not isinstance(projections, dict):
+        return False
+    return all(isinstance(projections[host], dict) for host in ("claude", "codex") if host in projections)
+
+
 def backup_corrupt_receipts(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None) -> Optional[Path]:
     """Move an unreadable or wrongly shaped ``receipts.json`` aside (``receipts.json.corrupt-<time>``) so the next
     write does not destroy it; returns the backup path, or None when the file is absent or fine."""
@@ -276,7 +286,8 @@ def backup_corrupt_receipts(env: Optional[Mapping[str, str]] = None, home: Optio
     except OSError:
         return None
     try:
-        if isinstance(json.loads(raw.decode("utf-8")), dict):
+        loaded = json.loads(raw.decode("utf-8"))
+        if isinstance(loaded, dict) and _receipt_shape_ok(loaded):
             return None
     except (ValueError, UnicodeDecodeError):
         pass
