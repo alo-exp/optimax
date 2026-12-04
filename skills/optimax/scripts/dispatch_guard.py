@@ -120,6 +120,8 @@ _SESSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _DEVICES = frozenset(("con", "prn", "aux", "nul") + tuple("com%d" % n for n in range(10))
                      + tuple("lpt%d" % n for n in range(10)))  # Windows device names (com0 and lpt0 count)
+_WINDOWS_UNSAFE = re.compile(r'["%$`]')  # still expanded inside double quotes by cmd.exe, Git Bash or PowerShell
+_PATH_TEXT = re.compile(r"[^\x00-\x1f\x7f]{1,300}")  # control characters and very long paths get a placeholder
 _RUN_ID = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _MARKER_LINE = re.compile(r"optimax-run:[ \t]*(.*)")
 _NEAR_MISS = re.compile(r"optimax[-_ ]?run", re.IGNORECASE)
@@ -353,6 +355,13 @@ def _read_ledger(path):
     """Return the ledger text. A missing file raises _Allow; a linked, special, unreadable or oversize one _Skipped."""
     flags = (os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0)
              | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        if stat.S_ISLNK(os.lstat(path).st_mode):
+            raise _Skipped  # a host without O_NOFOLLOW (Windows) would follow the link
+    except FileNotFoundError:
+        raise _Allow from None
+    except OSError:
+        raise _Skipped from None
     try:
         descriptor = os.open(path, flags)
     except FileNotFoundError:
@@ -632,7 +641,10 @@ def _quote(text, placeholder, windows=None):
     text = str(text)
     if not windows:
         return shlex.quote(text)
-    return placeholder if '"' in text or "%" in text else '"%s"' % text
+    # Same rule as activation._shell_path: nothing cmd.exe, Git Bash or PowerShell would still expand inside double quotes.
+    if (not _PATH_TEXT.fullmatch(text) or _WINDOWS_UNSAFE.search(text) or "\\\\" in text or text.endswith("\\")):
+        return placeholder
+    return '"%s"' % text
 
 
 class _Request(object):
@@ -1067,6 +1079,13 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
     base = _base_command(_shown_root(primary, root), session, here, _user_of(primary.path), windows)
     off = "Stop the guard for this session: {} off".format(base)
     lines = [_FIRST_LINE]
+    if primary.scan.damaged and nested:
+        where = " (first bad line: %d)" % primary.scan.bad_line if primary.scan.bad_line else ""
+        lines += ["The ledger model-perf/{} has a damaged row{}, so the Optimax controller commands fail.".format(
+                      ledger, where),
+                  "You are a helper: do not repair or stop the guard yourself. Stop and report this to your lead (the "
+                  "root session), who can run `doctor` and fix the ledger."]
+        return _finish(host, lines + _other_ledgers(on))
     if primary.scan.damaged:
         where = " (first bad line: %d)" % primary.scan.bad_line if primary.scan.bad_line else ""
         lines += ["The ledger model-perf/{} has a damaged row{}, so the Optimax controller commands fail.".format(
@@ -1225,6 +1244,8 @@ def _stop_reason(root, session, here, holder, pending, host, windows=None):
     lines += commands
     lines.append("Then assess it with the receipt's model, effort and execution id and your 0-5 score of its work:")
     lines += _stdin_lines(base, "assess", _ASSESS_TEMPLATE.format(run=json.dumps(shown[0][0])), windows)
+    lines.append("If no receipt can be found, still assess it, with verified false, and tell the user that the run "
+                 "could not be verified.")
     lines.append("For a helper that never ran or failed, abandon its run instead:")
     lines += ["{} abandon {}".format(base, run_id) for run_id, _ in shown]
     # Claude lists its running subagents in the Stop payload, so a stop with one running never gets here; Codex does

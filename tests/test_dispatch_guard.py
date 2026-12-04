@@ -3244,6 +3244,62 @@ class BatchThreeGuardTests(GuardCase):
         import dispatch_guard
         self.assertNotIn("None", dispatch_guard._marker_problem.__doc__)
 
+    # ------------------------------------------------------------ CL-008
+    def test_a_symlinked_ledger_is_skipped_even_without_o_nofollow(self):
+        # Windows has no O_NOFOLLOW: the open alone would follow the link, so the guard checks the path itself.
+        import dispatch_guard
+        from unittest import mock
+        target = self.root / "real.csv"
+        target.write_text("x", encoding="utf-8")
+        link = self.root / "linked-model-perf.csv"
+        try:
+            link.symlink_to(target)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks unavailable")
+        with mock.patch.object(dispatch_guard.os, "O_NOFOLLOW", 0, create=True):
+            with self.assertRaises(dispatch_guard._Skipped):
+                dispatch_guard._read_ledger(str(link))
+        self.assertEqual(dispatch_guard._read_ledger(str(target)), "x")
+
+    # ------------------------------------------------------------ CL-011
+    def test_windows_quoting_refuses_what_a_double_quote_still_expands(self):
+        import dispatch_guard
+        for bad in ('C:\\a"b', "C:\\100%\\p", "C:\\a$b", "C:\\a`b", "\\\\server\\share", "C:\\dir\\",
+                    "C:\\a\x01b", "C:\\" + "x" * 300):
+            with self.subTest(path=bad):
+                self.assertEqual(dispatch_guard._quote(bad, "<p>", True), "<p>")
+        self.assertEqual(dispatch_guard._quote("C:\\Users\\a b\\proj", "<p>", True), '"C:\\Users\\a b\\proj"')
+        self.assertEqual(dispatch_guard._quote("/tmp/a$b", "<p>", False), "'/tmp/a$b'")  # POSIX: shlex as before
+
+    # ------------------------------------------------------------ CL-031
+    def test_damaged_ledger_text_for_a_nested_helper_reports_back_instead_of_offering_off(self):
+        self.enable()
+        self.append_csv([("session", DamagedLedgerTests.BAD % ("x" * 32, SESSION), "")])
+        nested = self.payload(agent_id="helper-1", agent_type="general-purpose")
+        reason = self.denial(nested)
+        self.assertIn("damaged row", reason)
+        self.assertNotIn(" off", reason)
+        self.assertNotIn("--repair", reason)
+        self.assertIn("report", reason)
+        root = self.denial(self.payload())
+        self.assertIn(" off", root)  # the root keeps its recovery commands
+        self.assertIn("doctor --repair", root)
+
+    # ------------------------------------------------------------ CL-015
+    def test_stop_text_offers_the_unverified_assess_when_no_receipt_is_found(self):
+        for host, prepare in (("claude", lambda: self.prepare(self.enable())),
+                              ("codex", lambda: self.prepare_codex(self.enable_codex()))):
+            with self.subTest(host=host):
+                self.ledger().unlink() if self.ledger().exists() else None
+                prepare()
+                lines = self.stop_reason(host).splitlines()
+                at = next(i for i, line in enumerate(lines) if "no receipt can be found" in line)
+                self.assertIn("verified false", lines[at])
+                self.assertIn("tell the user", lines[at])
+                assess = next(i for i, line in enumerate(lines) if " assess - <<" in line)
+                abandon = next(i for i, line in enumerate(lines) if line.startswith("For a helper that never ran"))
+                self.assertTrue(assess < at < abandon, lines)
+
     # ------------------------------------------------------------ P1-R1-06
     def test_a_user_id_that_starts_with_a_dash_is_printed_in_the_equals_form(self):
         import dispatch_guard
