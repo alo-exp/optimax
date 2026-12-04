@@ -1,6 +1,6 @@
 # Workflow layer backlog
 
-**Status:** Created 2026-12-04 under the kernel re-scope (D21). It lists the work patterns that moved out of the kernel and the decisions that moved with them. The kernel is described in [architecture-and-design.md](architecture-and-design.md), and the vision is in [product-vision.md](product-vision.md). This is a plan, not a description of shipped behavior.
+**Status:** Created 2026-12-04 under the kernel re-scope (D21); revised the same day for the policy v7 routing packs (D36). It lists the work patterns that moved out of the kernel and the decisions that moved with them. The kernel is described in [architecture-and-design.md](architecture-and-design.md), and the vision is in [product-vision.md](product-vision.md). This is a plan, not a description of shipped behavior.
 
 **What a pack is.** A workflow pack is policy on top of the kernel: it decides whether or how work proceeds, using the kernel's mechanisms (architecture section 4.8). Packs are declared in a manifest (`packs/<name>/pack.json`), compiled into the per-event dispatcher, and inherit the kernel's latency, output, consent and word-cap rules. First-party packs ship inside the same plugin, and a repository file never enables one. Each pack declares a default mode per rule, and managed policy or the user can override it. Solutions (dashboards, usage views, single sign-on, gateways, team reports, managed-policy templates) are built on top of this layer and are not tracked here, except where a moved decision names one.
 
@@ -22,6 +22,9 @@ One line each: what it enforces or adds, the kernel interface it uses, and its s
 | Best-of-N [W] | N candidates at chosen rungs, a reviewer picks one | `spawn(rung=fixed)`, leases or worktrees, `score.record` | Later |
 | Swarm and team modes [W] | Host agent teams with width and receipts | `agent.spawn` coverage, a `TaskCompleted` rule, `ipc` | Later |
 | Workflow benchmark [W] | Width arms: sequential against planned width, by task type | `usage.run` | 0.9 |
+| Rung probe [W] (D36, survey item 12) | Runs a small capped slice of eligible tasks one rung lower and reports paired scores | `step_request(source=probe)`, `status`, `run.get`, pack state | After policy v7, opt-in |
+| Mid-run escalation [W] (D36, item 13) | Re-runs a task one rung higher when an objective gate fails inside the run | `step_request(source=escalation, parent_run_id)`, gate records, a PostToolUse rule, pack state | After policy v7, opt-in |
+| Similar-task step-up [W] (D36, item 15) | Starts a task one rung higher when similar past tasks failed on the current rung | `step_request(source=similar_task)`, `run.list`, pack state | Later, once a cell has hundreds of scored runs |
 
 ## Pack notes
 
@@ -31,7 +34,7 @@ Claude Code's native `advisor` tool (experimental: `/advisor`, `advisorModel`, `
 
 - **Gate.** On Claude Code the Optimax Advisor is mandatory (D23). The first high-tier plan or executor spawn of a phase is denied until an Advisor consultation is recorded, and the same check runs at `ExitPlanMode`. The `ExitPlanMode` half needs verify item 7 (architecture section 11.1), so that is an entry check for 0.8.
 - **Native advisor output satisfies the gate.** When the native advisor has already advised, the gate is met, recorded as `host_advisor`, and there is no second consultation, so advisor tokens are not billed twice. Whether a native `advisor` call is visible to any hook or the transcript is verify item 8. Until it is, satisfaction is detected from `advisorModel` in user, project and managed settings (a mid-session `/advisor` toggle or `--advisor` flag is invisible, so detection is best effort and says so), and the gate records that it relied on the setting.
-- **Ladder.** The Advisor ladder is pack data: Opus Medium > Fable Medium > Opus XHigh > Fable High, with context floors Medium 0, High 1 and Super High 2 (D17). It uses the same five-run learner through `role.register`.
+- **Ladder.** The Advisor ladder is pack data: Opus Medium > Fable Medium > Opus XHigh > Fable High, with context floors Medium 0, High 1 and Super High 2 (D17). It uses the same learner through `role.register`. Under policy v7 the Advisor role is never-down: its cell moves down only after 10 consecutive eligible 5s (D35), and its context floors still bound every move.
 - **Codex.** No native advisor was found (unverified negative), so the Optimax Advisor is a custom agent TOML on a stronger model following the Advisor ladder. The spawn gate applies only if spawn is hookable.
 - **Recommend** setting the native advisor if absent; no settings write without consent.
 - **Open:** attributing an accepted outcome to the preceding advice (question 4 in the old list).
@@ -57,6 +60,7 @@ The Stop gate holds the stop only while an Optimax run is open and unassessed, a
 - **Sampling.** Once a cell is stable, LLM assessments are sampled (for example one run in three). Executable gates never are. An unsampled run is accepted on gate and signals alone, and the gate does not wait on it.
 - **Agreement.** For runs with both a grader and a gate, record whether they agree. Below about 85% the grader is distrusted: its score cannot overturn a gate result, and the cell assesses every run. Cells without a gate are labelled lower confidence.
 - **No second review** on top of a qualifying host review (the T5 clause).
+- **Not assessor calibration.** The agreement check compares a grader with a gate the project already runs. It is not the human-graded calibration of survey item 14, which the owner rejected on 2026-12-04 (below).
 - **Brief field.** An acceptance check, executable where possible.
 
 ### Delegation discipline
@@ -70,6 +74,16 @@ The root orchestrates and does not author large edits itself. This is one patter
 - **Gate for opt-in.** The pack's own false-block corpus (CP-E7: 50 or more real sessions through each gate, content-free fixtures, a pre-registered labelling rule) must show near-zero false blocks before it is offered, and CP-E6 measures the fingerprint's precision and recall on seeded Bash and subagent writes. 0.8 no longer waits on this corpus. What counts as a phase is the kernel's definition (architecture question 7).
 - **Checkpoints.** Visible checkpoints and the substantive-execution boundary (`native-modes.md`, `parallel-execution.md`) belong to this pack, as does the execution-contract text now in `calculator.md`.
 
+### Routing packs (policy v7)
+
+Three packs use the kernel's `step_request` hook (architecture section 4.2). The kernel clamps every request to every floor, records and assesses the run normally, and marks it `off_cell_rung`, so these runs never feed a cell's windows. The kernel never decides when to probe or escalate and never acts on the results. The packs decide, and read the results from `status` and `run.get`. Numbers marked proposed are set when the pack is built.
+
+- **Rung probe (item 12).** On a small slice of eligible runs, chosen by a hash of the run id so the choice is reproducible, the pack asks for the next lower rung (`source: probe`). The slice is small (proposed 1 run in 10) with a per-cell daily cap (proposed 3). It never probes a protected run (risk 3, a risk flag, class `review` or `security`) or the Advisor, never a cell in down-move probation or flagged `not_tier_problem`, and never a cell whose current epoch began with an up move, since that floor was set by a quality failure. The kernel's clamp means a probe never goes below a floor. The pack reports paired scores for the cell's rung and the rung below; in this release the results are evidence for reports and never move a rung.
+- **Mid-run escalation (item 13).** Inside one task, objective gates trigger a step up: a timeout, an empty diff, a failed build or test gate, or a stall (proposed: the same tool call failing 3 times in 6). The host runs the work, so the pack does not stop a run; it asks the orchestrator to re-run the task one rung higher with `source: escalation` and `parent_run_id`. Escalations are capped per task (proposed 1). The parent is scored as an ordinary run on its starting rung, so its failure still counts there, and the discarded attempt's tokens stay attributed to the parent. Gates measure validity, not correctness, so a passing escalated run still needs its normal assessment.
+- **Similar-task step-up (item 15).** If similar past tasks in the same class failed on the cell's rung, the pack asks for one rung higher (`source: similar_task`); it only ever steps up. The proposed trigger is at least 2 similar runs with at least half failed. The ledger holds no prompt text, so any similarity index lives in pack state on the user's machine. It waits until cells have hundreds of scored runs, because embedding-only difficulty prediction has a weak record.
+
+**Considered and rejected (owner, 2026-12-04).** Observe-only mode (item 11: each new rule first logs its shadow decision before it acts) and assessor calibration (item 14: agreement with a human-graded sample, tracked for drift) are not planned. The characterization replay and review checks of the v7 delivery plan (architecture section 10.1) stay the safeguards for a rule change.
+
 ### Other packs
 
 - **Review ladder.** The shipped `skills/review-ladder/` runs a fixed sweep through every Executor rung with two clean passes each. Fixed-rung runs are excluded from learning unless they match a reservation (kernel). It moves to a manifest and under the word caps in 0.8.
@@ -80,7 +94,7 @@ The root orchestrates and does not author large edits itself. This is one patter
 
 ## Relocated decisions
 
-These rows were moved here from the kernel documents on 2026-12-04, with the layer tag added. Each is also listed as a one-line row in the architecture document.
+These rows were moved here from the kernel documents on 2026-12-04, with the layer tag added. D36 was decided the same day as a workflow decision. Each is also listed as a one-line row in the architecture document.
 
 | ID | Chosen option | Status | Rationale |
 |---|---|---|---|
@@ -90,9 +104,10 @@ These rows were moved here from the kernel documents on 2026-12-04, with the lay
 | D11 [S] | Community priors: opt-in export of anonymized aggregate cells; schema reserved now, built later, off by default | Decided 2026-12-02. Relocated 2026-12-04 under the kernel split | Helps sparse cells show context without breaking the no-telemetry principle |
 | D13 relocated parts [W] | Hold or deny at: a large root edit (the root-write gate, now non-critical and opt-in), a high-tier plan or executor spawn with no Advisor consultation recorded in the current phase (native advisor output counts), and Stop while Optimax runs are open and unassessed (only while a run is open, accepting host review and advisor output). The kernel part of D13 (dispatcher, spawn cap and leases, control-file writes, model-run off, unpushed shard bytes, Codex partial/audit, the managed tier, the T9 refinements) stays in the architecture document | Decided 2026-12-02 (typed by the owner); refined 2026-12-03; confirmed with additions 2026-12-04. Relocated 2026-12-04 under the kernel split | Compliance is free and skipping is never silent |
 | D15 [W] | Root-write gate. Original text: strict from 0.8; large edits by the main agent are blocked; edits of at most 1 file and 10 lines per phase are allowed and logged; a user-typed `/optimax:direct` gets through; 0.8 waits for a near-zero false-block corpus. **Amended 2026-12-02 (decision card):** root shell writes are recorded through the Stop working-tree fingerprint, not blocked; file-edit tools stay strict. **Superseded in part 2026-12-03 (decision card, O-ROOT):** the gate is not strict in 0.8; it is opt-in on Claude Code after a probe shows few false blocks | Decided 2026-12-02 (owner, decision card); amended 2026-12-02 and 2026-12-03. Relocated 2026-12-04 under the kernel split | The owner asked for every enforcement mechanism; a probe limits user friction |
-| D17 Advisor ladder [W] | Advisor: Opus Medium > Fable Medium > Opus XHigh > Fable High (Opus High and Opus Max removed); context floors Medium 0, High 1, Super High 2. The Executor half stays in the kernel | Decided 2026-12-02. Implemented in 0.7.1. Data relocated 2026-12-04 | Same five-run learner; the ladder is registered by the advisor pack |
+| D17 Advisor ladder [W] | Advisor: Opus Medium > Fable Medium > Opus XHigh > Fable High (Opus High and Opus Max removed); context floors Medium 0, High 1, Super High 2. The Executor half stays in the kernel | Decided 2026-12-02. Implemented in 0.7.1. Data relocated 2026-12-04 | Same learner (never-down under policy v7, with the slow path of D35); the ladder is registered by the advisor pack |
 | D23 [W] | The Optimax Advisor is kept: mandatory on Claude Code, with its own ladder, enforced at plan exit. Native advisor output satisfies the gate, so there is no second consultation when the native advisor already advised | Decided 2026-12-03 (keep) and 2026-12-04 (native output satisfies the gate) | Keeps the independent consultation while avoiding double billing |
 | D24 [W] | The plan card is kept alongside plan mode, adding verdict, width, ownership and rung per node without contradicting plan mode. The owner overrode a recommendation to drop it | Decided 2026-12-03 | Verdict and ownership are what the host's plan lacks |
+| D36 [W] | Rung probes (survey item 12), mid-run escalation (13) and similar-task step-up (15) are workflow packs on the kernel's `step_request` hook. Observe-only mode (11) and assessor calibration (14) were considered and rejected | Decided 2026-12-04 (owner) | The kernel offers the hook and never acts on the results, so when to probe or escalate is policy |
 
 ## Relocated risks, tests and questions
 
