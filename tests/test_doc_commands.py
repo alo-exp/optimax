@@ -475,6 +475,17 @@ class ReferenceDocTests(DocTestCase):
             self.assertDocHas(text, "`stop` hook", name)
             self.assertDocLacks(text, "does not check `sendmessage`", name)
 
+    def test_the_revert_paragraph_states_the_track_and_retirement_rules(self):
+        # P2a-C3R1-01 and P2a-C3R1-03 (the orchestrator decision: a retirement starts a fresh track).
+        text = normal(read("skills/optimax/references/calculator.md"))
+        self.assertDocHasAll(text, (
+            "`model revert refused`", "held at any earlier point",
+            "including one that a launch replaced in the same epoch",
+            "a changed id for a family the track is not running does not start a new epoch",
+            "a track that a policy migration retired starts a fresh track", "`policy_migrated`",
+        ), "calculator.md")
+        self.assertDocLacks(text, "in an earlier epoch", "calculator.md")
+
     def test_every_documented_controller_flag_exists_in_the_cli(self):
         result = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "skills/optimax/scripts/performance.py"),
                                  "--help"], capture_output=True, text=True, timeout=60)
@@ -1064,7 +1075,7 @@ class Release076RepairDocTests(DocTestCase):
         "skills/optimax/references/calculator.md": (
             # off on a damaged ledger
             "`ledger_backup`", "`<ledger>.corrupt-<time>`", "git restore -- <ledger>",
-            "cut after its last parseable row", "`doctor --repair` itself refuses",
+            "cuts the file before the first row that does not validate", "`doctor --repair` itself refuses",
             # output keys
             "`linked_worktree_note`", "`hooks_trust`", "`receipt_command`", "`assess_instruction`",
             "`prepare_json_template`", "`prepare_advisor_json_template`", "`assess_json_template`",
@@ -1151,6 +1162,17 @@ class Release076RepairDocTests(DocTestCase):
         for path in OWNED_DOCS:
             text = normal(path.read_text(encoding="utf-8"))
             self.assertDocLacks(text, "`off` always works", str(path.relative_to(ROOT)))
+
+    def test_off_on_a_damaged_ledger_is_described_as_the_cut_before_the_bad_row(self):
+        # U2 (P2b-C3R1-01 and the BOM item): `off` saves the original, cuts the file before the first row that does not
+        # validate and appends the off row. The torn-tail wording (cut after the last parseable row, append only) is gone.
+        for name in ("skills/optimax/references/calculator.md", "site/content/help/troubleshooting.md",
+                     "site/content/help/session-controls.md", "site/content/docs/ledger-and-controller.md"):
+            text = normal(read(name))
+            self.assertDocHas(text, "cuts the file before the first row that does not validate", name)
+            self.assertDocLacks(text, "cut after its last parseable row", name)
+            self.assertDocLacks(text, "cuts it after the last row that parses", name)
+            self.assertDocLacks(text, "appends one well-formed row and reports", name)
 
     def test_the_newest_changelog_section_does_not_say_off_always_works(self):
         # 0.7.6 CL-016: off cuts a torn tail first and refuses a mangled header, so "always" overclaims.
@@ -1390,7 +1412,7 @@ class Batch4DocTests(DocTestCase):
             with self.subTest(path=path):
                 self.assertDocHasAll(text, (
                     "hidden values show as `<redacted>`, with their names or options kept",
-                    "a name looks secret when it contains token, secret, password, passwd, key, credential or auth",
+                    "a name looks secret when it contains token, secret, password, passwd, key, credential, auth, cookie, bearer, jwt or signature, or when it is the whole word `pat` or `sig`",
                     "is marked `(value changed)` in a diff",
                     "the drift report lists `hidden values differ: env key` without printing the value",
                 ), path)

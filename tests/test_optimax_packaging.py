@@ -1,4 +1,5 @@
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import ast
 import importlib.util
 import json
 import os
@@ -14,6 +15,15 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / 'skills/optimax'
+
+
+def module_constant(relative, name):
+    """A top-level literal of a shipped script, read from its source so that no script has to be imported."""
+    tree = ast.parse((ROOT / relative).read_text(encoding='utf-8'), filename=relative)
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == name for target in node.targets):
+            return ast.literal_eval(node.value)
+    raise AssertionError(f'{relative} has no top-level literal {name}')
 
 
 class OptimaxPackagingTests(unittest.TestCase):
@@ -534,6 +544,36 @@ class ReleaseDocAndListTests(unittest.TestCase):
     def test_the_releasing_page_has_no_stale_install_guide_sentence(self):
         page = (ROOT / 'site/content/docs/releasing.md').read_text(encoding='utf-8')
         self.assertNotIn('v0.2.0', page)
+
+    def test_the_version_constants_equal_the_manifest_version_and_the_changelog_heading(self):
+        # P5-C3R1-01: three hand-kept version strings in the code must follow the manifests and the newest CHANGELOG heading.
+        manifests = {json.loads((ROOT / name).read_text(encoding='utf-8'))['version']
+                     for name in ('.claude-plugin/plugin.json', '.codex-plugin/plugin.json')}
+        self.assertEqual(len(manifests), 1, 'both manifests must carry one version')
+        version = manifests.pop()
+        heading = re.search(r'^## (\d+\.\d+\.\d+)(?:\s|$)', (ROOT / 'CHANGELOG.md').read_text(encoding='utf-8'), re.MULTILINE)
+        self.assertIsNotNone(heading, 'CHANGELOG.md must start its sections with a ## x.y.z heading')
+        self.assertEqual(heading.group(1), version, 'the newest CHANGELOG heading must be the manifest version')
+        constants = {
+            'skills/optimax/scripts/dispatch_guard.py _VERSION': module_constant('skills/optimax/scripts/dispatch_guard.py', '_VERSION'),
+            'skills/context-stack/scripts/stack.py VERSION': module_constant('skills/context-stack/scripts/stack.py', 'VERSION'),
+            'skills/context-stack/scripts/stack_probe.py CLIENT_INFO version':
+                module_constant('skills/context-stack/scripts/stack_probe.py', 'CLIENT_INFO')['version'],
+        }
+        self.assertEqual({name: value for name, value in constants.items() if value != version}, {},
+                         f'version constants that differ from the manifest version {version}')
+
+    def test_the_release_steps_bump_every_version_constant(self):
+        # P5-C3R1-01: the release procedure must name each hand-kept version string, or a release ships a stale one.
+        page = (ROOT / 'site/content/docs/releasing.md').read_text(encoding='utf-8')
+        steps = page.split('## A release, step by step', 1)[1].split('\n## ', 1)[0]
+        step_two = re.search(r'^2\. (.*)$', steps, re.MULTILINE)
+        self.assertIsNotNone(step_two, 'releasing.md must number the release steps, step 2 included')
+        for path in ('skills/optimax/scripts/dispatch_guard.py', 'skills/context-stack/scripts/stack.py',
+                     'skills/context-stack/scripts/stack_probe.py'):
+            self.assertIn(f'`{path}`', step_two.group(1), f'release step 2 must bump the version in {path}')
+        for constant in ('`_VERSION`', '`VERSION`', '`CLIENT_INFO`'):
+            self.assertIn(constant, step_two.group(1), f'release step 2 must name the {constant} constant')
 
     def test_runtime_and_review_ladder_file_lists_match_the_disk_exactly(self):
         builder = self.load_builder()
