@@ -464,7 +464,8 @@ class ReceiptCommandInTheTemplatesTests(cc.ControllerCase):
     def test_codex_carries_the_codex_receipt_command(self):
         on = self.ok(self.root, "u1", "s1", "on", "--platform", "codex")
         self.assertEqual(on["receipt_command"], "python3 -I -B %s codex --parent-thread s1 "
-                         "--task-name /root/ox_<run_id first 12>[_<label>]" % shlex.quote(str(RECEIPT)))
+                         "--task-name /root/ox_<run_id first 12>[_<label>] "
+                         "--since <launch timestamp minus one day, ISO 8601 UTC with Z>" % shlex.quote(str(RECEIPT)))
 
     def test_unknown_host_names_both_commands(self):
         on = self.ok(self.root, "u1", "s1", "on")
@@ -491,7 +492,8 @@ class ReceiptCommandInTheTemplatesTests(cc.ControllerCase):
         done = subprocess.run(words + ["--projects-dir=" + str(self.base / "none")], capture_output=True, text=True)
         self.assertEqual(json.loads(done.stderr)["error"], "not_found", done.stderr)  # exit 2, not a usage error
         codex = shlex.split(self.on_with_dash_session("-dash-2", "codex")["receipt_command"]
-                            .replace("<run_id first 12>", "abc").replace("[_<label>]", ""))
+                            .replace("<run_id first 12>", "abc").replace("[_<label>]", "")
+                            .replace("<launch timestamp minus one day, ISO 8601 UTC with Z>", "2026-12-03T00:00:00Z"))
         self.assertIn("--parent-thread=-dash-2", codex)
         done = subprocess.run(codex + ["--sessions-dir=" + str(self.base / "none")], capture_output=True, text=True)
         self.assertEqual(json.loads(done.stderr)["error"], "not_found", done.stderr)
@@ -555,6 +557,14 @@ class UnverifiedAssessmentsAreFlaggedTests(cc.ControllerCase):
         run = self.prepared()
         self.ok(self.root, "u1", "s1", "abandon", run["run_id"])
         self.assertNotIn("unverified_runs", self.ok(self.root, "u1", "s1", "status"))
+
+    def test_an_unverified_receipt_whose_execution_id_merely_starts_with_abandoned_is_still_flagged(self):
+        """P2a-C2R1-03: only the execution id `abandoned-<run_id>` that `abandon` writes means abandoned."""
+        run = self.prepared()
+        result = self.assess(run, False, execution="abandoned-%s-from-a-helper")
+        self.assertIn("tell the user", result["unverified_notice"].lower())
+        status = self.ok(self.root, "u1", "s1", "status")
+        self.assertEqual([item["run_id"] for item in status["unverified_runs"]], [run["run_id"]])
 
     def test_another_sessions_unverified_runs_are_not_this_sessions_count(self):
         run = self.prepared()
