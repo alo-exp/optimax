@@ -43,6 +43,17 @@ At each rung, independent read-only partitions run in parallel up to verified ca
 
 The Orchestrator reproduces and triages each finding as confirmed, dismissed with a reason, or unresolved, assigns a stable finding ID and carries dispositions forward. A reviewer's confidence is not proof. Confirmed issues go to bounded Executors with explicit file ownership. While Optimax is on, the root does not author substantive repairs. Each behavior change needs its own red then green test evidence, and a pure refactor needs a passing characterization baseline first.
 
+Each finding gets one level on the S1 to S4 scale. A blocking finding (a confirmed S1, S2 or S3) stops a pass from being clean until it is repaired. A finding with no severity is S3 until triage says otherwise, and an unsure call between S3 and S4 is S3.
+
+| Level | Meaning |
+| --- | --- |
+| S1 Critical | Data loss, a security or safety breach, or a scope unusable with no workaround. |
+| S2 High | A contracted behavior fails on a likely path, or a required safeguard can be bypassed. |
+| S3 Medium | Wrong behavior on a limited path, or text that would lead a user or agent to a wrong action. A workaround exists. |
+| S4 Low | No wrong behavior and nobody is led to a wrong action: wording, cosmetic, or redundancy. |
+
+Triage records both the finder's severity and the triage severity. The Orchestrator cannot lower an S1 to S3 finding to S4 alone. That needs a written reason plus agreement from the user or a fresh independent reviewer at the same or higher rung, and the downgrade reason is recorded.
+
 After two unsuccessful repair cycles on the same issue, diagnose the root-cause class, revise the approach and check the authorized scope for other live instances of that class.
 
 ## The clean streak
@@ -50,17 +61,21 @@ After two unsuccessful repair cycles on the same issue, diagnose the root-cause 
 Each rung keeps a streak of 0/2, 1/2 or 2/2:
 
 1. Run a complete fresh pass at the current rung.
-2. If any finding is confirmed, repair and verify it, reset that rung's streak to 0/2 and repeat the rung. An ordinary fix does not restart the whole ladder.
-3. A pass advances the streak only when every partition finishes, the full scope is covered, triage is complete and no confirmed issue, unresolved finding or required-check gap remains. A pass containing an accepted fix is not clean.
+2. A blocking finding (a confirmed S1, S2 or S3) resets the rung's clean streak to 0/2 and blocks a clean pass; only S4 does not. Repair and verify each blocking finding, then repeat that rung. An ordinary fix does not restart the whole ladder.
+3. A pass advances the streak only when every partition finishes, the full scope is covered, triage is complete, and there are no unresolved findings or required-check gaps. A pass whose only confirmed findings are S4 is clean. A pass containing an accepted fix for a blocking finding is not clean. An unresolved finding blocks at any severity.
 4. After two consecutive complete clean passes, advance to the next rung, through the base ceiling and any authorized extra rungs.
+
+**S4 findings.** A confirmed S4 finding never resets a rung's clean streak, and it is never dismissed for being S4. It keeps its ID and is not repaired one at a time during the sweep. Confirmed S4 findings are fixed together as one S4 batch after the last rung reaches 2/2 and before the final candidate review. An S4 may instead be folded into a blocking repair that already resets the same rung. Never fix an S4 between the two clean passes of a streak. Several S4 findings with one root cause are rated by their combined effect.
+
+A fix's blast radius is not its severity. An S4 repair that changes executable behavior, a public contract, config, or instruction text that a user or agent acts on gets a scoped revisit of the affected partitions at the highest completed rung, and the report says that lower rungs were not re-run. A non-behavioral S4 fix needs only the checks and the final review. A pass whose only accepted fixes are S4-batch fixes still counts.
 
 A later fix can invalidate earlier evidence. Assess its dependency and behavior impact, revisit the affected scopes and rungs, and restore their two clean passes on the changed candidate. Unrelated valid evidence is preserved, and the whole sweep restarts only when broad changes make most prior evidence unreliable. A scoped revisit establishes only its stated scope.
 
 ## Final candidate and delivery
 
-After the sweep, identify the exact release candidate and run the project's full required checks with hooks preserved. Then obtain a fresh independent review by the highest contracted rung of that exact candidate and the full scope. This is an additional review, not a substitute for the rung's two clean passes. Any new finding repeats repair, affected coverage, checks and a new final review. Completion needs a clean final review of an unchanged candidate, and already authorized publication is then completed and verified. Review authorization is not publication authority.
+After the sweep, identify the exact release candidate after the S4 batch and run the project's full required checks with hooks preserved. Then obtain a fresh independent review by the highest contracted rung of that exact candidate and the full scope. This is an additional review, not a substitute for the rung's two clean passes. A blocking finding from this review is repaired, resets the affected streaks, and needs another fresh final review. The final review is clean when it has no confirmed blocking finding and no unresolved finding. An S4 from the final review is repaired (then another final review) or explicitly deferred by the user. Once the review is clean and every finding is closed or deferred, already authorized publication is completed and verified. Review authorization is not publication authority.
 
-The sweep is complete only when all contracted rungs have valid two-pass evidence, findings are closed, checks pass, the final review is clean and delivery is verified. Otherwise the report says partial or blocked and names the exact remaining requirement.
+The sweep is complete only when all contracted rungs have valid two-pass evidence, every confirmed finding, S4 included, is closed or explicitly deferred by the user, no finding is left unresolved, checks pass, the final review is clean and delivery is verified. The Orchestrator cannot defer on its own. Otherwise the report says partial or blocked and names the exact remaining requirement.
 
 ## Reporting
 
