@@ -3,6 +3,7 @@
 The list is derived from existing launch and assessment rows only. No event type is added, so
 an 0.7.5 controller that replays the same ledger reads it unchanged.
 """
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import csv
 import json
 import os

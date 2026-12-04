@@ -4,6 +4,7 @@ Every environment here is an explicit mapping with fixture gh/glab configuration
 git (or a fake one), so nothing reads the developer's real configuration. The first-time id is never taken from a
 ledger merely because it is the only file in model-perf/.
 """
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import json
 import os
 from pathlib import Path

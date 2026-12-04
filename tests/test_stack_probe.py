@@ -1,4 +1,5 @@
 """Qualification for the context-stack probes: MCP handshake, health, identity, versions, duplicates."""
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import json
 import os
 from pathlib import Path

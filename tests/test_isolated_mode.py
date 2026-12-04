@@ -3,6 +3,7 @@
 Regression tests for GitHub issue #3: sibling-import fallbacks relied on sys.path[0],
 which isolated and safe-path modes do not provide, and two CLIs treated --help as a path.
 """
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import json
 import os
 from pathlib import Path

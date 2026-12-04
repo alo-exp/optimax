@@ -1,4 +1,5 @@
 """Ledger git sync, repository binding and main-wins reconcile, using real temporary git repositories."""
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import csv
 import io
 import json

@@ -1,4 +1,5 @@
 """Behavioral qualification for the durable per-user performance controller."""
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import csv
 from concurrent.futures import ProcessPoolExecutor
 import json

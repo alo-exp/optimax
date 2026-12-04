@@ -5,6 +5,7 @@ runs, a refused second user, lenient/healthy off, assess from another session, d
 probe) and replayed by the frozen 0.7.5 controller under tests/fixtures/controller/v075 (status must
 succeed and describe the identical state); then the reverse, and a mixed ledger written by both.
 """
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import csv
 import hashlib
 import io

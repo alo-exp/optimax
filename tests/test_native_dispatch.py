@@ -1,4 +1,5 @@
 """Observable preparation, fail-closed capability, and receipt contracts."""
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import copy
 import importlib.util
 import json
