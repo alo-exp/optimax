@@ -4011,6 +4011,44 @@ class DiffRedactionUnitTests(unittest.TestCase):
         self.assertNotIn(self.SENTINEL, diff)
         self.assertIn("withheld", diff)
 
+    def test_json_http_headers_are_hidden_like_env_values(self):
+        # the header name is not secret-looking, so only the redaction of header values can hide the sentinel
+        before = json.dumps({"mcpServers": {"h": {"type": "http", "url": "https://x.example/mcp",
+                                                  "headers": {"X-Vendor": self.SENTINEL}}}}, indent=2) + "\n"
+        after = json.dumps({"mcpServers": {"h": {"type": "http", "url": "https://x.example/mcp",
+                                                 "headers": {"X-Vendor": self.SENTINEL, "X-Team": "ops"}}}},
+                           indent=2) + "\n"
+        diff = stack.unified(before, after, Path("/home/u/.claude.json"))
+        self.assertNotIn(self.SENTINEL, diff)
+        self.assertIn('"X-Vendor": "<redacted>"', diff)
+        self.assertIn('"X-Team": "<redacted>"', diff)
+
+    @needs_toml
+    def test_a_codex_server_table_other_than_env_withholds_the_diff(self):
+        # the TOML editor cannot redact http_headers (or any other server table), so the diff is withheld
+        before = ('[mcp_servers.h]\nurl = "https://x.example/mcp"\n\n'
+                  '[mcp_servers.h.http_headers]\nX-Vendor = "%s"\n' % self.SENTINEL)
+        after = before.replace("https://x.example/mcp", "https://y.example/mcp").replace(self.SENTINEL, "ROTATED-7731")
+        diff = stack.unified(before, after, Path("/home/u/.codex/config.toml"))
+        self.assertNotIn(self.SENTINEL, diff)
+        self.assertIn("withheld", diff)
+
+    @needs_toml
+    def test_a_codex_server_array_of_tables_withholds_the_diff(self):
+        before = '[mcp_servers.h]\ncommand = "x"\n\n[[mcp_servers.h.extra]]\nname = "one"\n'
+        after = before.replace('command = "x"', 'command = "y"') + 'value = "%s"\n' % self.SENTINEL
+        diff = stack.unified(before, after, Path("/home/u/.codex/config.toml"))
+        self.assertNotIn(self.SENTINEL, diff)
+        self.assertIn("withheld", diff)
+
+    @needs_toml
+    def test_a_codex_server_env_that_is_not_a_table_withholds_the_diff(self):
+        before = '[mcp_servers.a]\ncommand = "x"\nenv = ["ORG=%s"]\n' % self.SENTINEL
+        after = '[mcp_servers.a]\ncommand = "x"\nenv = ["ORG=%s", "NEW=1"]\n' % self.SENTINEL
+        diff = stack.unified(before, after, Path("/home/u/.codex/config.toml"))
+        self.assertNotIn(self.SENTINEL, diff)
+        self.assertIn("withheld", diff)
+
     def test_a_file_without_server_entries_is_diffed_as_before(self):
         self.assertEqual(stack.unified('X=1\n', 'X=2\n', Path("/home/u/.agentmemory/.env")),
                          "--- a/home/u/.agentmemory/.env\n+++ b/home/u/.agentmemory/.env\n@@ -1 +1 @@\n-X=1\n+X=2\n")

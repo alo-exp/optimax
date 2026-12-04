@@ -197,8 +197,9 @@ def mask_args(args):
 def _redact_servers(servers):
     for entry in servers.values():
         if isinstance(entry, dict):
-            if isinstance(entry.get("env"), dict):
-                entry["env"] = {key: REDACTED for key in entry["env"]}
+            for table in ("env", "headers"):  # headers: HTTP servers' request headers, which may carry a token
+                if isinstance(entry.get(table), dict):
+                    entry[table] = {key: REDACTED for key in entry[table]}
             if isinstance(entry.get("args"), list):
                 entry["args"] = mask_args(entry["args"])
 
@@ -222,11 +223,24 @@ def _json_view(text):
     return hosts_mod._dump_json(_redact_json(data, manifest), text)  # keeps the file's own layout
 
 
+def _redactable(key, value):
+    """Whether one key of a Codex server table can be shown after redaction: env must be a table, and every other value
+    a scalar or an array of scalars (the editor cannot rewrite any other table, nor an array of tables)."""
+    if key == "env":
+        return isinstance(value, dict)
+    if isinstance(value, list):
+        return all(not isinstance(item, (dict, list)) for item in value)
+    return not isinstance(value, dict)
+
+
 def _toml_view(text):
-    """Codex config text with each server's env values and secret-looking options redacted through the TOML editor
-    (it refuses inline env tables, which then withhold the diff)."""
+    """Codex config text with each server's env values and secret-looking options redacted through the TOML editor.
+    A server with a value that cannot be redacted (an inline env table, http_headers, an array of tables) raises, and
+    its diff is withheld."""
     for name in stack_toml.list_servers(text):
         config = stack_toml.get_server(text, name) or {}
+        if not all(_redactable(key, value) for key, value in config.items()):
+            raise stack_toml.TomlEditError("MCP server %s has a value that cannot be redacted" % name)
         env = config.get("env")
         if isinstance(env, dict) and env:
             text = stack_toml.set_server(text, name, {"env": {key: REDACTED for key in env}})
