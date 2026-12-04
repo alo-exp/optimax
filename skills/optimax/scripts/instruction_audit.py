@@ -195,13 +195,19 @@ def audit_instructions(platform=None, context=None):
                 gaps.append("Skipped non-regular candidate: " + str(path))
                 continue
             with stream:
+                # For Codex candidates the host's codex_max_bytes (validated up to MAX_TOTAL) is the limit; the other
+                # candidates and a Codex file with no host value use MAX_FILE. The total budget bounds every read.
                 host_limit = context.get("codex_max_bytes", MAX_FILE) if scope.startswith("codex_") else MAX_FILE
-                cap = min(MAX_FILE, remaining, host_limit)
+                cap = min(host_limit, remaining)
+                host_bound = "codex_max_bytes" in context and scope.startswith("codex_") and cap == host_limit
                 data = stream.read(min(cap + 1, remaining))
             remaining -= len(data)
             if cap == 0 or len(data) > cap or file_info.st_size > len(data):
                 record["read_status"] = "size_limit"
-                gaps.append("Candidate exceeded audit byte limit: " + str(path))
+                if host_bound:
+                    gaps.append("Candidate exceeded the codex_max_bytes limit of %d bytes: %s" % (host_limit, path))
+                else:
+                    gaps.append("Candidate exceeded audit byte limit: " + str(path))
                 continue
             # Lines are what grep and editors count: split on \n only (str.splitlines also splits on \x0c, \x85, \u2028).
             lines = data.decode("utf-8", errors="strict").split("\n")

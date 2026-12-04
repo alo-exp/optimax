@@ -93,6 +93,29 @@ class InstructionAuditTests(unittest.TestCase):
         records = {x["path"]: x["read_status"] for x in audit["candidates"]}
         self.assertEqual(records[str(global_dir.resolve() / "AGENTS.md")], "size_limit")
 
+    def test_p3_c2r1_03_a_codex_file_within_the_host_limit_is_read_past_the_file_cap(self):
+        # codex_max_bytes is the host's own limit for its instruction files (up to the total budget): a 108 KB AGENTS.md
+        # under codex_max_bytes 200000 is read in full, not stopped at the 65536-byte cap of the other candidates.
+        from instruction_audit import audit_instructions
+        source = self.root.resolve() / "AGENTS.md"
+        source.write_bytes(("All subagents must use Sol model.\n" + "filler line\n" * 9000).encode("utf-8"))
+        with patch("os.getcwd", return_value=str(self.root)), patch.dict(os.environ, {"CODEX_HOME": str(self.root / "empty")}):
+            audit = audit_instructions("codex", {"codex_max_bytes": 200000, "codex_fallback_names": []})
+        candidate = next(x for x in audit["candidates"] if x["path"] == str(source))
+        self.assertEqual(candidate["read_status"], "read")
+        self.assertTrue(any(x["path"] == str(source) and x["line"] == 1 for x in audit["findings"]))
+        self.assertFalse(any("exceeded" in gap for gap in audit["coverage"]["gaps"]))
+
+    def test_p3_c2r1_03_a_codex_file_over_the_host_limit_names_codex_max_bytes_in_its_gap(self):
+        from instruction_audit import audit_instructions
+        source = self.root.resolve() / "AGENTS.md"
+        source.write_bytes(("All subagents must use Sol model.\n" + "filler line\n" * 9000).encode("utf-8"))
+        with patch("os.getcwd", return_value=str(self.root)), patch.dict(os.environ, {"CODEX_HOME": str(self.root / "empty")}):
+            audit = audit_instructions("codex", {"codex_max_bytes": 50000, "codex_fallback_names": []})
+        candidate = next(x for x in audit["candidates"] if x["path"] == str(source))
+        self.assertEqual(candidate["read_status"], "size_limit")
+        self.assertIn("Candidate exceeded the codex_max_bytes limit of 50000 bytes: " + str(source), audit["coverage"]["gaps"])
+
     def test_claude_global_directory_symlink_cannot_escape_home(self):
         from instruction_audit import audit_instructions
         home = self.root / "home"
