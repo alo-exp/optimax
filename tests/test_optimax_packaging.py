@@ -287,7 +287,7 @@ class OptimaxPackagingTests(unittest.TestCase):
         self.assertEqual(set(builder.CONTEXT_STACK_FILES), {
             'SKILL.md', 'agents/openai.yaml', 'references/routing.md', 'scripts/__init__.py', 'scripts/stack.py',
             'scripts/stack_runtime.py', 'scripts/stack_toml.py', 'scripts/stack_hosts.py', 'scripts/stack_probe.py',
-            'scripts/stack_install.py'})
+            'scripts/stack_install.py', 'scripts/stack_redact.py'})
         on_disk = {p.relative_to(ROOT / 'skills/context-stack').as_posix()
                    for p in (ROOT / 'skills/context-stack').rglob('*') if p.is_file() and '__pycache__' not in p.parts}
         self.assertEqual(on_disk, set(builder.CONTEXT_STACK_FILES))
