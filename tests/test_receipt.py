@@ -625,6 +625,47 @@ class CodexReceiptTests(ReceiptTestCase):
         code, out, err = self.codex(NESTED_LEAD, "--task-name", "/root/ox_46fae34dbc00")
         self.assertEqual((code, out["execution_id"]), (0, top), err)
 
+    def relabel_nested_child(self, agent_path):
+        """Give the nested fixture child another agent path (the way a spawn named it ox_<12hex>_<label>)."""
+        path = self.sessions / NESTED_REL
+        current = getattr(self, "_nested_path", NESTED_PATH)
+        path.write_text(path.read_text(encoding="utf-8").replace(current, agent_path), encoding="utf-8")
+        self._nested_path = agent_path
+
+    def test_a_task_name_without_its_label_matches_the_labelled_task(self):
+        # PX-C3R1-03: the printed receipt command names `--task-name /root/ox_<12hex>` (no label, a bracket would break in
+        # bash); the 12 hex identify the run, so the task matches with or without its label.
+        for agent_path in ("/root/ox_46fae34dbc00_build", "/root/ox_00801b2a8cc1/ox_46fae34dbc00_build"):
+            self.relabel_nested_child(agent_path)
+            for name in ("/root/ox_46fae34dbc00", "ox_46fae34dbc00", "/root/ox_46fae34dbc00_build"):
+                with self.subTest(path=agent_path, name=name):
+                    code, out, err = self.codex(NESTED_LEAD, "--task-name", name)
+                    self.assertEqual((code, out and out["execution_id"]), (0, NESTED_CHILD), err)
+        self.relabel_nested_child("/root/ox_46fae34dbc00")  # a labelled name is exact: it never matches a bare task
+        self.assertError(self.codex(NESTED_LEAD, "--task-name", "/root/ox_46fae34dbc00_build"), 2, "not_found")
+
+    def test_a_labelless_task_name_that_two_tasks_share_is_ambiguous(self):
+        twin = "01a2a203-4444-7000-8000-000000000004"
+        self.nested_child(twin, "/root/ox_46fae34dbc00_review", "2026-12-03T04-21-00")
+        self.relabel_nested_child("/root/ox_46fae34dbc00_build")
+        err = self.assertError(self.codex(NESTED_LEAD, "--task-name", "/root/ox_46fae34dbc00"), 3, "ambiguous")
+        self.assertEqual({c["execution_id"] for c in err["candidates"]}, {NESTED_CHILD, twin})
+        for name, child in (("/root/ox_46fae34dbc00_build", NESTED_CHILD), ("ox_46fae34dbc00_review", twin)):
+            with self.subTest(name=name):
+                code, out, err = self.codex(NESTED_LEAD, "--task-name", name)
+                self.assertEqual((code, out and out["execution_id"]), (0, child), err)
+
+    def test_a_labelless_task_name_is_not_a_prefix_of_a_longer_name(self):
+        for agent_path in ("/root/ox_46fae34dbc00x", "/root/ox_46fae34dbc00abc", "/root/ox_46fae34dbc001_build"):
+            self.relabel_nested_child(agent_path)
+            with self.subTest(path=agent_path):
+                self.assertError(self.codex(NESTED_LEAD, "--task-name", "/root/ox_46fae34dbc00"), 2, "not_found")
+        self.relabel_nested_child("/root/ox_46fae34dbc00_build")
+        # fewer than 12 hex is no run name: the prefix rule does not apply
+        self.assertError(self.codex(NESTED_LEAD, "--task-name", "/root/ox_46fae34d"), 2, "not_found")
+        # the bracket form never ran in bash and is still refused as an argument
+        self.assertError(self.codex(NESTED_LEAD, "--task-name", "/root/ox_46fae34dbc00[_<label>]"), 1, "invalid_argument")
+
     def test_invalid_arguments_are_rejected(self):
         self.assertError(self.codex("../../etc"), 1, "invalid_argument")
         self.assertError(self.codex(PARENT_A, "--since", "yesterday"), 1, "invalid_argument")

@@ -8,6 +8,9 @@ Claude (`Agent`/`Task`): the brief carries a line that is exactly `optimax-run: 
 most three leading spaces, trailing whitespace and one optional pair of wrapping backticks, nothing else may
 be on the line: no list, quote, bold, numbering, heading or trailing text. Only top-level string fields of the
 tool input are read (not `description`), plus `items[].text`, and lines inside ``` or ~~~ fences are ignored.
+Only the first 2 MiB of the brief is read: the marker (and, in a review, the stack line) must be in that part. A longer
+brief with a valid marker there is judged as usual; in an `on` session one with no marker in it is denied with "the
+optimax-run line must be near the top" (outside an `on` session any doubt allows).
 More than one distinct marker line denies. The escape is `optimax-run: unscored (review)`;
 `unscored (research)` and `unscored (native)` are allowed only when `subagent_type` is a read-only type
 (Explore, Plan, claude-code-guide, web-fetch), so an edit-capable helper cannot be labeled as research.
@@ -100,10 +103,12 @@ confirmed live (Claude Code 2.1.336, Codex CLI 0.173.0). On Codex, the root's pr
 `user.text` (the AGENTS.md message is not it), and a spawned child's own log starts with its `session_meta`, whose
 `agent_path` names the task: `ox_unscored_review[_label]` makes a review, and any other child follows the review
 status of the parent prompt its log copies (lines flagged `inherited_user_message`). The first line of a child's log
-is read up to 1 MiB; a longer or unreadable one allows. A `UserPromptSubmit` whose transcript is the log of a
-`ox_unscored_review[_label]` child needs the stack line in that prompt too (the child's brief is hidden at dispatch);
-whether Codex fires `UserPromptSubmit` for a child's task is not confirmed (the Mac live test must check it), and if it
-does not, a Codex review child has no stack-line check at all, while the tool-call denials above still apply.
+is read up to 1 MiB (the Codex `session_meta` line; a longer or unreadable one allows), while a Claude first prompt is
+read up to the 2 MiB text limit. A `UserPromptSubmit` whose transcript is the log of a
+`ox_unscored_review[_label]` child would need the stack line in that prompt too, but Codex never fires
+`UserPromptSubmit` for a spawned child's task (confirmed live): a Codex review child's stack line is not checked at all
+(the brief is hidden at dispatch and no prompt event arrives), while the tool-call denials above still apply. That
+child check is kept for a Codex that does fire the event.
 
 Standing default: a session that no ledger holds, in a project whose standing default is ON with a recorded user id
 and no kill switch, was never activated. A ledger the guard could not read (unreadable, linked, oversize, a header that
@@ -163,6 +168,7 @@ _AGENT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _HEAD_BYTES = 2 * 1024 * 1024  # how much of a transcript is read to find its first prompt (the text limit)
 _HEAD_LINES = 200
 _META_BYTES = 1024 * 1024  # a Codex child's first line (its session_meta) carries the base instructions inline
+_SESSION_META = re.compile(rb'"type"\s*:\s*"session_meta"')
 _CONTEXT_BLOCK = re.compile(r"\s*(?:<(?:environment_context|user_instructions|permissions|collaboration_mode|app-context|"
                             r"skills_instructions|INSTRUCTIONS)\b|# AGENTS\.md)")
 _COMPRESSED_MODES = frozenset(("map", "signatures"))
@@ -174,7 +180,7 @@ _READ_ONLY_TYPES = frozenset(("explore", "plan", "claude-code-guide", "web-fetch
 _CLAUDE_FAMILIES = ("haiku", "sonnet", "opus", "fable")
 _SHOWN_CHARS = 80
 _READ_ONLY_TEXT = "Explore, Plan, claude-code-guide, web-fetch"
-_TASK_TOKEN = re.compile(r"ox_([0-9a-f]{12})(?:_[A-Za-z0-9_-]{0,64})?")
+_TASK_TOKEN = re.compile(r"ox_([0-9a-f]{12})(?:_[A-Za-z0-9_-]{1,64})?")
 _TASK_UNSCORED = re.compile(r"ox_unscored_(review|research)(?:_[a-z0-9_]{1,48})?")
 _CODEX_TOOLS = frozenset(("spawn_agent", "collaborationspawn_agent"))
 _SELFTEST_NAME = "ox_guard_selftest"
@@ -330,8 +336,8 @@ def _strings(value, out, budget):
             stack.extend((child, depth + 1) for child in item)
 
 
-def _brief_texts(tool_input):
-    """The strings a marker may live in: top-level string fields except `description`, and `items[].text`."""
+def _raw_brief_texts(tool_input):
+    """Every string a marker may live in: top-level string fields except `description`, and `items[].text`."""
     texts = []
     if isinstance(tool_input, dict):
         for key, value in tool_input.items():
@@ -340,8 +346,26 @@ def _brief_texts(tool_input):
             elif key == "items" and isinstance(value, list):
                 texts.extend(item["text"] for item in value
                              if isinstance(item, dict) and isinstance(item.get("text"), str))
-    if sum(len(text) for text in texts) > _TEXT_LIMIT:
-        raise _Allow
+    return texts
+
+
+def _brief_oversize(tool_input):
+    """True when the brief's strings together are over the 2 MiB text limit (only the first 2 MiB is read)."""
+    return sum(len(text) for text in _raw_brief_texts(tool_input)) > _TEXT_LIMIT
+
+
+def _brief_texts(tool_input):
+    """The strings a marker may live in (see _raw_brief_texts), bounded at the text limit: the first 2 MiB of an oversize
+    brief, cut back to a whole line, is read and the rest is not."""
+    texts, left = [], _TEXT_LIMIT
+    for text in _raw_brief_texts(tool_input):
+        if len(text) <= left:
+            texts.append(text)
+            left -= len(text)
+            continue
+        piece = text[:left]
+        texts.append(piece[:max(piece.rfind("\n"), piece.rfind("\r")) + 1])
+        break
     return texts
 
 
@@ -410,7 +434,10 @@ def _markers(tool_input):
 def _mentions_marker(tool_input):
     """True when any string anywhere in the tool input mentions an optimax-run marker (for the near-miss hint)."""
     texts = []
-    _strings(tool_input, texts, [_TEXT_LIMIT])
+    try:
+        _strings(tool_input, texts, [_TEXT_LIMIT])
+    except _Allow:
+        texts = _brief_texts(tool_input)  # an oversize input: look in the part that is read
     return any(_NEAR_MISS.search(text) for text in texts)
 
 
@@ -453,8 +480,10 @@ def _stack_listed(env, activation):
 
 
 def _review_name(line):
-    """True (else None) when `line` is a Codex review task name standing alone, as in a prompt that names its task."""
-    text = line.strip()
+    """True (else None) when `line` is a Codex review task name standing alone, as in a prompt that names its task.
+
+    The line rules are the marker's (_bare_line): an indented code line never counts."""
+    text = _bare_line(line)
     return True if text and _REVIEW_NAME_LINE.fullmatch(text) else None
 
 
@@ -486,6 +515,16 @@ def _parse_stack(value):
     return fields or None
 
 
+def _split_path(value):
+    """True when a stack line value looks like a graph path cut at a `;` of its own: a piece with no `=` that holds a path
+    separator or names graph.json."""
+    for part in value.split(";"):
+        part = part.strip()
+        if part and "=" not in part and ("/" in part or "\\" in part or part.endswith("graph.json")):
+            return True
+    return False
+
+
 def _graph_problem(path):
     """Why `path` is not the graph of a frozen copy (an absolute path to an existing regular file named graph.json
     that is not a symbolic link), else None."""
@@ -515,8 +554,12 @@ def _stack_problems(values, listed):
         return ["the brief has no optimax-stack line"] if listed else []
     fields = _parse_stack(values[0])
     if fields is None:
-        return ["the optimax-stack line is not `key=value` pairs of graphify, leanctx and agentmemory, each once, "
-                "separated by `;`"]
+        problem = ("the optimax-stack line is not `key=value` pairs of graphify, leanctx and agentmemory, each once, "
+                   "separated by `;`")
+        if _split_path(values[0]):
+            problem += (" (the graph path contains `;`, which separates the fields: freeze the copy at a path without "
+                        "`;`)")
+        return [problem]
     problems = []
     if fields.get("agentmemory") != "off":
         problems.append("agentmemory must be off in a review (it is never used, so passes stay independent)")
@@ -1024,7 +1067,8 @@ def _decide(payload, env):
                 "error. No helper was started and nothing needs fixing; tell the user the guard works, then "
                 "carry on.".format(_VERSION))
     # Each holder judges against its own session; _judge raises _Allow when any holder accepts the dispatch.
-    judged = [_judge(holder, holder.session, markers, near_miss, host, fields) for holder in on]
+    oversize = host == "claude" and not markers and tool_input is not None and _brief_oversize(tool_input)
+    judged = [_judge(holder, holder.session, markers, near_miss, host, fields, oversize) for holder in on]
     return _deny_reason(root, session, request.here, host, on, judged, nested=request.nested)
 
 
@@ -1086,8 +1130,10 @@ def _decide_followup(payload, env, name):
     raise _Allow
 
 
-def _judge(holder, session, markers, near_miss, host, fields):
-    """Judge the dispatch against one holder: raise _Allow, or return (problem, this session's launches, pending)."""
+def _judge(holder, session, markers, near_miss, host, fields, oversize=False):
+    """Judge the dispatch against one holder: raise _Allow, or return (problem, this session's launches, pending).
+
+    `oversize` is a Claude brief over 2 MiB with no marker line in its first 2 MiB."""
     scan, generation = holder.scan, holder.generation
     launches, assessed = scan.launches, scan.assessed
     mine = [(run_id, data) for run_id, data in launches.items() if data.get("session") == session]
@@ -1095,7 +1141,9 @@ def _judge(holder, session, markers, near_miss, host, fields):
                if data.get("platform") == "codex" and run_id not in assessed
                and (generation is None or data.get("session_generation") == generation)]
     problem = None
-    if near_miss:
+    if oversize:
+        problem = ("oversize",)
+    elif near_miss:
         problem = ("near",)
     elif len(markers) > 1:
         problem = ("multiple",)
@@ -1261,6 +1309,8 @@ _PROBLEMS = {
                "optimax-run: <run_id>",
     "near": "No marker line found; the line must be exactly: optimax-run: <run_id> (alone on its line, outside code "
             "fences).",
+    "oversize": "The brief is over 2 MiB and only its first 2 MiB is read: put the optimax-run line near the top of the "
+                "brief (alone on its line, outside code fences).",
     "multiple": "Found more than one optimax-run marker: keep exactly one optimax-run line.",
     "label_run": "The task name label is wrong: after ox_<12 hex> only an optional _<label> of letters, digits, `_` or "
                  "`-`, up to 64 characters, may follow.",
@@ -1464,36 +1514,23 @@ def _under(path, directory):
     return bool(directory) and os.path.isabs(base) and text.startswith(base.rstrip("\\/") + os.sep)
 
 
-def _env_home_host(path, env):
-    """codex or claude when the transcript `path` lies under $CODEX_HOME or $CLAUDE_CONFIG_DIR (the deeper directory
-    wins when one holds the other), as activation._hook_host decides; else None."""
-    best, host = -1, None
-    for name, found in (("CODEX_HOME", "codex"), ("CLAUDE_CONFIG_DIR", "claude")):
-        try:
-            directory = env.get(name)
-        except AttributeError:
-            directory = None
-        directory = directory.strip() if isinstance(directory, str) else ""
-        if directory and _under(path, directory) and len(directory) > best:
-            best, host = len(directory), found
-    return host
-
-
 def _stop_host(payload, env=None):
-    """claude or codex, from the transcript path (under $CODEX_HOME or $CLAUDE_CONFIG_DIR, else a `.codex` or `.claude`
-    directory) or a host-specific key; a placeholder when it cannot be told."""
+    """claude or codex, by the one rule the SessionStart and prompt hooks use (activation._hook_host): a transcript under
+    $CODEX_HOME or $CLAUDE_CONFIG_DIR (the deeper directory wins), else one with a `.codex` or `.claude` directory in its
+    path, else a null `transcript_path` or a `turn_id` for Codex. Only a payload that rule cannot place falls back to the
+    Claude-only keys `prompt_id` and `scratchpad_dir`, and then to the placeholder `<claude|codex>`."""
     path = payload.get("transcript_path")
-    if isinstance(path, str):
-        if env is not None and os.path.isabs(path) and "\x00" not in path:
-            host = _env_home_host(path, env)
-            if host:
-                return host
-        if "/.codex/" in path or "\\.codex\\" in path:
+    if isinstance(path, str) and not os.path.isabs(path):
+        if "/.codex/" in path or "\\.codex\\" in path:  # a Windows-style path read on another system
             return "codex"
         if "/.claude/" in path or "\\.claude\\" in path:
             return "claude"
-    if "turn_id" in payload:
-        return "codex"
+    try:
+        host = _activation()._hook_host(payload, {} if env is None else env)
+    except Exception:
+        host = None
+    if host:
+        return host
     if "prompt_id" in payload or "scratchpad_dir" in payload:
         return "claude"
     return "<claude|codex>"
@@ -1507,15 +1544,22 @@ def _pending(holder):
             and (generation is None or data.get("session_generation") == generation)]
 
 
+def _iso39(text):
+    """`text` in the shape Python 3.9's datetime.fromisoformat accepts: a trailing Z is +00:00 and a fraction has 6 digits
+    (receipt._parse_time and ladder.parse_timestamp read the same stamps on every supported Python)."""
+    text = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    return re.sub(r"(?<=\d\.)(\d+)", lambda found: found.group(1)[:6].ljust(6, "0"), text, count=1)
+
+
 def _since_flag(stamp):
     """` --since <launch time minus one day>` (ISO 8601 UTC with Z) for the Codex receipt command, "" when the launch row's
     time cannot be read. receipt.py scans only today and yesterday without it, so an older run would not be found."""
     try:
-        launched = datetime.datetime.fromisoformat(stamp)
+        launched = datetime.datetime.fromisoformat(_iso39(stamp))
         if launched.tzinfo is None:
             return ""
         earlier = launched.astimezone(datetime.timezone.utc) - datetime.timedelta(days=1)
-    except (TypeError, ValueError, OverflowError):
+    except (AttributeError, TypeError, ValueError, OverflowError):
         return ""
     return " --since " + earlier.strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -1537,7 +1581,7 @@ def _stop_reason(root, session, here, holder, pending, host, windows=None):
     for run_id, data in shown:
         platform = data.get("platform") if data.get("platform") in ("claude", "codex") else host
         if platform == "codex":
-            command = "python3 -I -B {} codex {} --task-name /root/ox_{}[_<label>]{}".format(
+            command = "python3 -I -B {} codex {} --task-name /root/ox_{}{}".format(
                 receipt_script, _flag("--parent-thread", session_id, windows), run_id[:12],
                 _since_flag(holder.scan.launched.get(run_id)))
         else:
@@ -1549,6 +1593,8 @@ def _stop_reason(root, session, here, holder, pending, host, windows=None):
     lines.append("For a helper that finished, find its receipt:" if len(commands) == 1 else
                  "For helpers that finished, find the receipts:")
     lines += commands
+    if any(" claude --agent-id <agentId>" in command for command in commands):
+        lines.append("Replace <agentId> with the agent id of that helper (its Agent result names it).")
     lines.append("Then assess it with the receipt's model, effort and execution id and your 0-5 score of its work:")
     # One run: its id is filled in. Several: the id is a placeholder to take from the list above (a template per run
     # would make the text too long), so the first run's id is never taken for the others.
@@ -1698,7 +1744,10 @@ def _review_transcript(path):
     data = _read_head(path, _META_BYTES + _HEAD_BYTES)
     first, _, rest = data.partition(b"\n")
     if len(first) > _META_BYTES:
-        raise _Allow
+        if _SESSION_META.search(first[:1024]):
+            raise _Allow  # a Codex session_meta line is bounded at 1 MiB; a longer one is doubt
+        # Anything else is a Claude line, whose first prompt may be up to the 2 MiB text limit.
+        return _is_review_prompt(_first_prompt(data[:_HEAD_BYTES]) or "")
     task = _subagent_task(first)
     if task is None:
         return _is_review_prompt(_first_prompt(data[:_HEAD_BYTES]) or "")

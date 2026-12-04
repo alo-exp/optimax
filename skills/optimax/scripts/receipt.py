@@ -14,6 +14,9 @@ Read-only and stdlib only. Run as ``python3 -I -B receipt.py HOST ...``:
       else ~/.codex/sessions) for direct children of thread ID ($CODEX_THREAD_ID in
       the parent; the same grammar as SID). Without --since it scans today and yesterday
       in both UTC and local time; --now fixes "today" for reproducible scans.
+      --task-name `ox_<12 hex>` (or /root/ox_<12 hex>), the run's own prefix, also matches that run's task when it
+      was spawned with a label (`ox_<12 hex>_<label>`); two tasks that share the prefix are ambiguous (exit 3). A
+      name with a label matches that task exactly.
 
   pi-preflight --model ID --thinking LEVEL [--provider NAME] [--models-json PATH]
       Reads Pi's models.json ($PI_CODING_AGENT_DIR/models.json, else ~/.pi/agent/models.json)
@@ -377,9 +380,24 @@ def _codex_spawn(meta):
     return parents, paths
 
 
+_RUN_TASK = re.compile(r"ox_[0-9a-f]{12}")
+
+
+def _same_task(name, path):
+    """True when `path` is `name` itself or, for a run name `ox_<12hex>` given without a label, that name plus `_<label>`.
+
+    The 12 hex identify the run, so the printed command can name the task without its label (a `[_<label>]` suffix
+    does not run in bash). A name with a label is exact.
+    """
+    if path == name:
+        return True
+    return bool(_RUN_TASK.fullmatch(name.rsplit("/", 1)[-1])) and bool(
+        re.fullmatch(re.escape(name) + r"_[A-Za-z0-9_-]{1,64}", path))
+
+
 def _task_matches(task_name, paths):
     for path in paths:
-        if path == task_name or ("/" not in task_name and path.rsplit("/", 1)[-1] == task_name):
+        if _same_task(task_name, path) or ("/" not in task_name and _same_task(task_name, path.rsplit("/", 1)[-1])):
             return True
     return False
 
@@ -387,7 +405,7 @@ def _task_matches(task_name, paths):
 def _leaf_matches(task_name, paths):
     """A nested name that no child path equals: match the child's own leaf instead."""
     leaf = task_name.rsplit("/", 1)[-1]
-    return bool(leaf) and any(path.rsplit("/", 1)[-1] == leaf for path in paths)
+    return bool(leaf) and any(_same_task(leaf, path.rsplit("/", 1)[-1]) for path in paths)
 
 
 def _codex_candidates(children, task_name, since_time, matches):
