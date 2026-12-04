@@ -541,12 +541,12 @@ describe('design system tokens', () => {
     light: { '--accent-fill': '#F72585', '--accent': '#BC0261', '--accent-soft': 'rgba(247,37,133,.11)', '--on-accent': '#1A0610', '--on-accent-large': '#1A0610' },
     dark: { '--accent-fill': '#F72585', '--accent': '#FF689E', '--accent-soft': 'rgba(247,37,133,.13)', '--on-accent': '#1A0610', '--on-accent-large': '#FFFFFF' },
   };
-  let css; let project; let tokens;
+  let css; let accentBlock; let tokens;
   before(async () => {
     css = await readFile(path.join(siteDir, 'src/styles.css'), 'utf8');
-    project = css.match(/\/\* =+ PROJECT TOKENS[\s\S]*?\/\* =+ END PROJECT TOKENS =+ \*\//)?.[0] ?? '';
+    accentBlock = css.match(/\/\* =+ ACCENT TOKENS[\s\S]*?\/\* =+ END ACCENT TOKENS =+ \*\//)?.[0] ?? '';
     // The tokens as the stylesheet declares them, per theme: the contrast checks read these, not THEMES.
-    const declared = (re) => Object.fromEntries([...(project.match(re)?.[1] ?? '').matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
+    const declared = (re) => Object.fromEntries([...(accentBlock.match(re)?.[1] ?? '').matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
     tokens = { light: declared(/:root\s*\{([^}]*)\}/), dark: declared(/:root\[data-theme="dark"\]\s*\{([^}]*)\}/) };
   });
   // WCAG relative luminance of a #rrggbb colour, and the contrast ratio of two colours.
@@ -556,9 +556,9 @@ describe('design system tokens', () => {
   };
   const contrast = (a, b) => { const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
 
-  test('the project tokens sit in one delimited block, declared for light and for the chosen dark theme', () => {
-    assert.ok(project, 'styles.css has no PROJECT TOKENS block');
-    const blocks = [...project.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ selector: m[1].replace(/\/\*[\s\S]*?\*\//g, '').replace(/@media[^{]*\{?/, '').trim(), body: m[2] }));
+  test('the accent tokens sit in one delimited block, declared for light and for the chosen dark theme', () => {
+    assert.ok(accentBlock, 'styles.css has no ACCENT TOKENS block');
+    const blocks = [...accentBlock.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ selector: m[1].replace(/\/\*[\s\S]*?\*\//g, '').replace(/@media[^{]*\{?/, '').trim(), body: m[2] }));
     const expected = [[':root', 'light'], [':root[data-theme="dark"]', 'dark']];
     assert.deepEqual(blocks.map((b) => b.selector), expected.map(([selector]) => selector));
     for (const [i, [selector, theme]] of expected.entries()) {
@@ -581,11 +581,11 @@ describe('design system tokens', () => {
     }
   });
 
-  test('the accent is set nowhere else, and no accent colour is hard-coded outside the block', () => {
-    const house = css.replace(project, '');
-    assert.doesNotMatch(house, /--(accent|accent-fill|accent-soft|on-accent|on-accent-large)\s*:/, 'an accent token is declared outside the project block');
+  test('the accent is set nowhere else, and no accent colour is hard-coded outside the accent block', () => {
+    const house = css.replace(accentBlock, '');
+    assert.doesNotMatch(house, /--(accent|accent-fill|accent-soft|on-accent|on-accent-large)\s*:/, 'an accent token is declared outside the accent block');
     assert.doesNotMatch(house, /#(F72585|BC0261|FF689E)|247,\s*37,\s*133/i, 'an accent colour is hard-coded in the house styles');
-    assert.match(css, /\/\* =+ HOUSE[\s\S]*\/\* =+ PROJECT TOKENS/, 'the house section should come first, then the project tokens');
+    assert.match(css, /\/\* =+ HOUSE[\s\S]*\/\* =+ ACCENT TOKENS/, 'the house section should come first, then the accent tokens');
   });
 
   test('accent pairs keep 4.5:1 contrast in both themes', () => {
@@ -615,8 +615,8 @@ describe('design system tokens', () => {
     assert.match(rule, /background:\s*var\(--accent-soft\)/, 'the badge background is not --accent-soft');
     assert.doesNotMatch(rule, /#[0-9a-fA-F]{3,8}\b|rgba?\(/, 'the badge hard-codes a colour');
     const themes = [
-      ['light', css.match(/:root\s*\{[^}]*--bg:[^}]*\}/)[0], project.match(/:root\s*\{([^}]*)\}/)[1]],
-      ['dark', css.match(/:root\[data-theme="dark"\]\s*\{[^}]*--bg:[^}]*\}/)[0], project.match(/:root\[data-theme="dark"\]\s*\{([^}]*)\}/)[1]],
+      ['light', css.match(/:root\s*\{[^}]*--bg:[^}]*\}/)[0], accentBlock.match(/:root\s*\{([^}]*)\}/)[1]],
+      ['dark', css.match(/:root\[data-theme="dark"\]\s*\{[^}]*--bg:[^}]*\}/)[0], accentBlock.match(/:root\[data-theme="dark"\]\s*\{([^}]*)\}/)[1]],
     ];
     for (const [name, house, tokens] of themes) {
       const accent = rgb(tokens.match(/--accent:\s*(#[0-9a-fA-F]{6})/)[1]);
@@ -661,6 +661,46 @@ describe('design system tokens', () => {
   test('the og preview draws the headline highlight with --on-accent-large, as the page does', async () => {
     const og = await readFile(path.join(siteDir, 'scripts/og.mjs'), 'utf8');
     assert.match(og, /\.og h1 \.hl \{[^}]*color: var\(--on-accent-large\)/, 'the og preview highlight is not --on-accent-large');
+  });
+});
+
+// The accent is one fixed house accent, shared by every Ālo Labs project site, like the neutrals. These checks reject the
+// per-project wording the docs used to carry, and require the wording that replaces it. The phrases are written out here.
+describe('the accent is the Ālo Labs house accent, shared by every project', () => {
+  const PER_PROJECT = [
+    /project[- ]tokens?/i,
+    /\b(a|each|any) project('s)? (changes?|overrides?|edits?|restyles?|chooses?|picks?)\b/i,
+    /\b(one|only|single) (colou?rs?|values?|blocks?|parts?|things?) a project\b/i,
+    /\bchanges? (only )?the (four|five|one) (project |accent )?tokens\b/i,
+    /accent per project|per[- ]project accent/i,
+    /project'?s (own |five |light |dark |)?accent/i,
+    /\bown accent\b/i,
+    /reference accent/i,
+  ];
+  const SHARED = /shared by every (Ālo Labs )?project/i;
+  const HOUSE_WORD = /house|shared|the same|unchanged/i;
+  const DOCS = ['src/styles.css', 'DESIGN-SYSTEM.md', 'content/docs/website.md'];
+
+  for (const file of DOCS) {
+    test(`${file} names no per-project accent`, async () => {
+      const text = await readFile(path.join(siteDir, file), 'utf8');
+      const hits = PER_PROJECT.flatMap((re) => (text.match(re) ? [text.match(re)[0]] : []));
+      text.split('\n').forEach((line, i) => {
+        if (/accent/i.test(line) && /\bprojects?\b/i.test(line) && !HOUSE_WORD.test(line)) hits.push(`line ${i + 1}: ${line.trim().slice(0, 120)}`);
+      });
+      assert.deepEqual(hits, []);
+    });
+
+    test(`${file} says the accent is the Ālo Labs house accent, shared by every project`, async () => {
+      const text = await readFile(path.join(siteDir, file), 'utf8');
+      assert.match(text, /house accent/i);
+      assert.match(text, SHARED);
+    });
+  }
+
+  test('the stylesheet header says a reuse copy changes only the project diagram, never the colours', async () => {
+    const css = await readFile(path.join(siteDir, 'src/styles.css'), 'utf8');
+    assert.match(css.split('*/')[0], /reuse copy changes only the project diagram/i);
   });
 });
 

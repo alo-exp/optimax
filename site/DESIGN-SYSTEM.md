@@ -1,17 +1,19 @@
 # Ālo Labs design system ("Quiet dark")
 
-The Optimax site is the first use of the Ālo Labs open source design system. `src/styles.css` is the whole system in one file: a **house** section that every Ālo Labs project site shares, and one small **project tokens** block that a project edits. This page documents both.
+The Optimax site is the first use of the Ālo Labs open source design system. `src/styles.css` is the whole system in one file: a **house** section and an accent block, both shared by every Ālo Labs project site. The accent is the Ālo Labs house accent, the same in every project. This page documents both.
 
 ## What a new project changes
 
-1. **The five project tokens**, in the block between `/* ===== PROJECT TOKENS` and `/* ===== END PROJECT TOKENS ===== */`. Set each for light on `:root`, and the dark values once on `:root[data-theme="dark"]`.
-2. **The product name**, which lives in the markup: the `<span>` of `.brand` before `.badge-alpha`, the page title and the copy.
-3. **The diagram** inside `.hero-visual`, and its rules in section 6 of the stylesheet, marked "Project diagram ... to here".
-4. **The hex values that live outside the stylesheet**: the accent in `src/favicon.svg`, and nothing else. The `theme-color` meta uses the house light `--bg` value and stays as it is.
+1. **The product name**, which lives in the markup: the `<span>` of `.brand` before `.badge-alpha`, the page title and the copy.
+2. **The diagram** inside `.hero-visual`, and its rules in section 6 of the stylesheet, marked "Project diagram ... to here".
 
-Everything else is the house. Do not add a second accent, and do not hard-code an accent colour outside the block; `tests/build.test.js` fails if you do.
+Nothing else changes. The accent is not one of these: the accent tokens and the accent in `src/favicon.svg` are the Ālo Labs house accent, the same in every project. The `theme-color` meta uses the house light `--bg` value and stays as it is.
 
-## Project tokens (Optimax: hot pink)
+Everything else is the house. Do not add a second accent, and do not hard-code an accent colour outside the accent block; `tests/build.test.js` fails if you do.
+
+A reuse copy changes only the project diagram rules, not colours.
+
+## Accent tokens (the Ālo Labs house accent)
 
 | Token | Use | Light | Dark |
 | --- | --- | --- | --- |
@@ -21,7 +23,7 @@ Everything else is the house. Do not add a second accent, and do not hard-code a
 | `--accent` | Accent as text, or as a hairline on a neutral | `#BC0261` | `#FF689E` |
 | `--accent-soft` | Tinted panel behind accented content | `rgba(247,37,133,.11)` | `rgba(247,37,133,.13)` |
 
-Rules for choosing them: `--on-accent` on `--accent-fill` must reach 4.5:1, and `--accent` must reach 4.5:1 on `--bg`, `--bg-2` and `--surface`. That is why the fill and the text accent are two colours. `--on-accent-large` is for large text only, so the small text on the fill (the current rung, the selection, the lost-code block) keeps `--on-accent`. On `--accent-fill` it must reach 4.5:1 in light and 3:1 in dark, where the WCAG large-text rule applies. The unit tests compute these ratios.
+The rules the house accent keeps: `--on-accent` on `--accent-fill` must reach 4.5:1, and `--accent` must reach 4.5:1 on `--bg`, `--bg-2` and `--surface`. That is why the fill and the text accent are two colours. `--on-accent-large` is for large text only, so the small text on the fill (the current rung, the selection, the lost-code block) keeps `--on-accent`. On `--accent-fill` it must reach 4.5:1 in light and 3:1 in dark, where the WCAG large-text rule applies. The unit tests compute these ratios.
 
 ## House tokens
 
