@@ -646,8 +646,10 @@ class HookOutputTests(Sandbox):
                 payload = self.payload() if transcript is None else self.payload(transcript_path=transcript)
                 text = self.context(payload, env)
                 self.assertIn("it names their ledger file, model-perf/<id>-model-perf.csv", text)
+                # A Codex shell may not see OPTIMAX_DEFAULT, so there the `on` command is explicit (no --source).
+                source = "" if host == "codex" else "--source auto:env "
                 self.assertRegex(text, r"python3 -I -B \S*performance\.py --root \S+ --session sess-123 on "
-                                       r"--user <your-id> --source auto:env --platform %s" % re.escape(host))
+                                       r"--user <your-id> %s--platform %s" % (source, re.escape(host)))
                 self.assertIn("Do not take it from the ledger files in model-perf/", text)
 
     def test_unknown_user_with_a_ledger_only_asks_for_the_status_id_and_prints_no_on_command(self):

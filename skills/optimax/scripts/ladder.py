@@ -209,11 +209,14 @@ _TIMESTAMP = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2})(?:
 _TIMESTAMP_ERROR = "timestamp must be a timezone-aware ISO8601 string"
 
 
-def _timestamp(value):
-    """Return the UTC instant of an ISO 8601 timestamp that carries a zone, identically on every Python.
+def parse_timestamp(value):
+    """The timezone-aware datetime of an ISO 8601 timestamp that carries a zone, in the offset it was written in.
 
-    Accepted: a date, T or a space, HH:MM with optional :SS and a fraction of 1 to 9 digits after a dot or
-    comma (read to microseconds), then Z or an offset of +HH, +HHMM or +HH:MM. Anything else is a ValueError.
+    This is the one timestamp grammar of Optimax (the ladder and the controller's ledger both read it), identical on
+    Python 3.9 to 3.15 because it does not use fromisoformat. Accepted: a date, T or a space, HH:MM with optional :SS
+    and a fraction of 1 to 9 digits after a dot or comma (read to microseconds), then Z or an offset of +HH, +HHMM or
+    +HH:MM (hours up to 23, minutes up to 59). Anything else is a ValueError, as is an instant that cannot be
+    expressed in UTC.
     """
     if not isinstance(value, str):
         raise ValueError(_TIMESTAMP_ERROR)
@@ -234,9 +237,15 @@ def _timestamp(value):
         microsecond = int((fraction or "0")[:6].ljust(6, "0"))
         parsed = datetime(year, month, day_of_month, hour, minute, int(seconds or 0), microsecond,
                           tzinfo=timezone(offset))
-        return parsed.astimezone(timezone.utc)
+        parsed.astimezone(timezone.utc)  # an instant outside the representable range is refused here, not later
+        return parsed
     except (ValueError, OverflowError):
         raise ValueError(_TIMESTAMP_ERROR) from None
+
+
+def _timestamp(value):
+    """The UTC instant of `value` (see parse_timestamp for the accepted forms)."""
+    return parse_timestamp(value).astimezone(timezone.utc)
 
 
 def _validate_fields(record, ladders, floors=None):

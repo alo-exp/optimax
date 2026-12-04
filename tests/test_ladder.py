@@ -427,6 +427,15 @@ class LadderTests(unittest.TestCase):
                 self.assertEqual(ladder._timestamp(text), expected.replace(microsecond=microseconds))
         self.assertEqual(ladder._timestamp("2026-11-01T01:00:00+0100").utcoffset(), timedelta(0))
 
+    def test_parse_timestamp_is_the_shared_grammar_and_keeps_the_written_offset(self):
+        # performance.py reads its ledger timestamps with this function (R9c): one grammar for both modules.
+        parsed = ladder.parse_timestamp("2026-11-01 01:00:00,5+0100")
+        self.assertEqual(parsed.isoformat(), "2026-11-01T01:00:00.500000+01:00")
+        self.assertEqual(ladder._timestamp("2026-11-01 01:00:00,5+0100"), parsed.astimezone(timezone.utc))
+        for text in ("0001-01-01T00:00:00+23:59", "2026-11-01T00:00:00.1234567890Z", "2026-11-01T00:00:00+0175"):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "timezone-aware ISO8601"):
+                ladder.parse_timestamp(text)
+
     def test_timestamp_outside_the_accepted_forms_is_rejected_on_every_python(self):
         for text in ("2026-11-01T00:00:00", "2026-11-01", "20261101T000000Z", "2026-11-01T00:00:00z",
                      "2026-11-01T24:00:00Z", "2026-11-01T00:00:00+24:00", "2026-11-01T00:00:00+0160",
