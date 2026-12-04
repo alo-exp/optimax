@@ -79,7 +79,7 @@ The guard has limits:
 - It cannot tell when one run ID is used for two dispatches, and it cannot stop the orchestrator from doing helper work itself.
 - On Claude Code the guard cannot bind a helper's role or tier at dispatch. It checks the call's `model` and `effort` only when the call carries them. The receipt you submit at `assess` is the backstop.
 
-To turn the guard off, set `OPTIMAX_GUARD=0` in your environment. `false`, `no` and `off` also work. The kill switch `OPTIMAX_AUTOACTIVATE=0` turns it off too. Either way the session stays on, and both the dispatch guard and the `stop` hook turn off.
+To turn the guard off, set `OPTIMAX_GUARD=0` in your environment. `false`, `no` and `off` also work. That turns off every check, the review checks included. The kill switch `OPTIMAX_AUTOACTIVATE=0` turns off only the dispatch rules and the `stop` hook: the review checks stay on under it. Either way the session stays on.
 
 ## Claude Code or Codex will not stop
 

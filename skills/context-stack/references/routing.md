@@ -36,10 +36,11 @@ The tradeoff is real and belongs in the user's yes: with the language allowed, c
 6. **No shell compressor.** Shell commands run in the plain host shell, so exit codes and output are exactly what the command produced. Never add a rewriter in front of or behind the shell, and do not re-run a command only to see raw output: there is no compressed form to bypass. Keep large output out of context with `ctx_execute` (print only the answer), a redirect to a file, or `head`/`tail`.
 7. **Memory is for durable facts**, not transcripts: decisions, conventions, and fixes worth recalling next session. Do not save secrets.
 8. **Report degraded tools honestly.** If a tool is missing, unhealthy or blocked, say which one, what `verify` reported, and what you did instead. Do not silently substitute another tool for its job.
+9. **Secrets stay out of output.** Plan, wire and drift output show hidden values as `<redacted>`, with their names or options kept. A changed hidden value is marked `(value changed)`, and drift reports list `hidden values differ: env KEY`, never the value.
 
 ## Host facts
 
-- On Codex, hooks live in `~/.codex/hooks.json`; after `stack.py` changes that file, start a new Codex session and trust all four Optimax hooks and the updated hooks at the startup "Hooks need review" prompt (`/hooks` lists them). Never run `rtk init --codex`, and never edit `AGENTS.md` except to remove lean-ctx's marked rules block under `repair_tool_config`.
+- On Codex, hooks live in `~/.codex/hooks.json`; after `stack.py` changes that file, start a new Codex session and trust the changed user hooks at the startup "Hooks need review" prompt (`/hooks` lists them). The Optimax hooks need trusting again only after a plugin upgrade. Never run `rtk init --codex`, and never edit `AGENTS.md` except to remove lean-ctx's marked rules block under `repair_tool_config`.
 - `lean-ctx update` may rewrite instruction files and hooks. After `stack.py update`, the instruction files are byte-identical to before and the hooks are re-converged.
 - One canonical MCP key per tool (`graphify`, `agentmemory`, `leanctx`); aliases are folded, never left as a second registration.
 - LeanCTX telemetry is on by default (pseudonymous, no code or prompts). `verify` warns while it is on; `--opt-in telemetry_off` runs `lean-ctx telemetry off`.

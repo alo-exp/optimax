@@ -301,13 +301,52 @@ class ReviewContractTests(unittest.TestCase):
                 self.assertIn("alone on its own line", text)
                 self.assertIn("a name inside a sentence is not recognised", text)
 
-    def test_the_codex_review_child_prompt_limit_is_stated(self):
-        # PX-C2R1-05: the child's own prompt is checked, and the unconfirmed event is named plainly.
+    def test_the_codex_review_child_has_no_prompt_check_as_a_live_fact(self):
+        # PX-C2R1-05 and the live Mac fact (Codex 0.173.0): UserPromptSubmit does not fire for a child's task, so a
+        # Codex review child has no stack-line check; only the tool-call denials apply. It is stated as fact.
         for path in self.GUARD_PAGES:
             text = self.document(path)
             with self.subTest(path=path):
-                self.assertIn("whether codex fires `userpromptsubmit` for a child's task has not been confirmed live", text)
+                self.assertIn("codex does not fire `userpromptsubmit` for a child's task", text)
                 self.assertIn("a codex review child has no stack-line check", text)
+                self.assertIn("only the tool-call denials apply", text)
+                self.assertNotIn("has not been confirmed live", text)
+
+    KILL_SWITCH_NEEDLES = {
+        # T1 decision, pinned page by page: the kill switch keeps the review checks on; only OPTIMAX_GUARD=0 turns them off.
+        "site/content/help/session-controls.md": ("the review checks keep running while it is set",
+                                                  "only `optimax_guard=0` turns them off"),
+        "site/content/help/troubleshooting.md": ("the review checks stay on under it",),
+        "site/content/docs/ledger-and-controller.md": ("but not the review checks",),
+        "skills/optimax/references/policy.md": ("it does not turn off the review checks: only `optimax_guard=0` does",),
+        "README.md": ("the review checks stay on under it",),
+        "skills/optimax/references/calculator.md": ("except that the review checks below honour only `optimax_guard=0`",),
+    }
+    KILL_SWITCH_STALE = (
+        "it also stops [team sync](team-sync.md) and the dispatch guard",
+        "for sync and for the dispatch guard and the `stop` hook",
+        "turns it off too",
+        "both the dispatch guard and the `stop` hook turn off",
+        "`optimax_guard=0` or `optimax_autoactivate=0` turns it off",
+    )
+
+    def test_the_kill_switch_keeps_the_review_check_exception_on_every_page(self):
+        for path, needles in self.KILL_SWITCH_NEEDLES.items():
+            text = self.document(path)
+            for needle in needles:
+                with self.subTest(path=path, needle=needle):
+                    self.assertIn(needle, text)
+            for stale in self.KILL_SWITCH_STALE:
+                with self.subTest(path=path, stale=stale):
+                    self.assertNotIn(stale, text)
+
+    def test_the_codex_task_label_is_optional_in_the_readme_install_and_skill(self):
+        # Item 6: the label after `ox_<12hex>` is optional, so the form is written `ox_<12hex>[_<label>]`.
+        for path in ("README.md", "INSTALL.md", "skills/optimax/SKILL.md"):
+            text = self.document(path)
+            with self.subTest(path=path):
+                self.assertIn("ox_<12hex>[_<label>]", text)
+                self.assertNotIn("ox_<12hex>_<label>", text)
 
     def test_the_stack_line_is_one_distinct_line(self):
         # P1-C2R1-04: an identical repeat counts once, so the pages do not say "exactly one line".

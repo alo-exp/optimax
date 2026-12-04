@@ -310,6 +310,31 @@ class ChangelogDocTests(DocTestCase):
                                     "codex plugin add optimax@alo-labs-codex", "hooks need review"),
                              "the newest CHANGELOG section")
 
+    def test_newest_section_states_the_batch_four_changes_plainly(self):
+        # T5 batch 4: each change is a plain sentence, the review-check switch rule is stated, and no em-dash appears.
+        section = self.section()
+        self.assertNotIn("—", section, "the newest CHANGELOG section must not use em-dashes")
+        text = normal(section)
+        self.assertDocHasAll(text, (
+            "`optimax_autoactivate=0` does not turn these checks off",       # guard: switch rule (item 5)
+            "codex does not fire `userpromptsubmit` for a child's task",     # guard: the live child fact (item 7)
+            "a codex review child has no stack-line check",
+            "list item on its own line",                                     # guard: review name (T1)
+            "the codex task-name label is optional",                         # guard: label (item 6)
+            "`ox_<12hex>[_<label>]`",
+            "prints the bad graph path in full",                             # MAC-C2-F1 (item 3)
+            "carry `--since` one day before the run's launch",              # receipt window (item 8, T2)
+            "`abandoned_from_other_session`",                                # abandon note (item 8, T2)
+            "`ledger_damaged: false`",                                       # BOM or empty ledger (item 8, T2)
+            "`symbolic link refused: <path>`",                               # audit (item 9, T3)
+            "`codex_max_bytes` is honoured",                                 # audit (item 9, T3)
+            "`(value changed)`",                                             # context stack redaction (T4)
+            "hidden values differ: env key",
+            "a wording-only repair after the final review needs only the full required checks",  # item 2 / P5-C2R1-03
+            "one distinct line (an identical repeat counts once)",
+        ), "the newest CHANGELOG section")
+        self.assertDocLacks(text, "`ox_<12hex>_<label>`", "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
@@ -355,7 +380,7 @@ class SkillDocTests(DocTestCase):
     def test_marker_rule(self):
         self.assertDocHasAll(self.text, (
             "a line that is exactly `optimax-run: <run_id>`", "one distinct marker",
-            "ox_<12hex>_<label>", "`ox_unscored_review`", "`ox_unscored_research`",
+            "ox_<12hex>[_<label>]", "`ox_unscored_review`", "`ox_unscored_research`",
         ), "SKILL.md")
         self.assertDocLacks(self.text, "ox_unscored_controller_error", "SKILL.md")
         self.assertDocLacks(self.text, "match a pending prepared reservation", "SKILL.md")
@@ -511,7 +536,19 @@ class MirroredMessageDocTests(DocTestCase):
 TESTING_PAGE = "site/content/docs/testing-and-verification.md"
 # One row per test file (the tests that passed in that file's run), and one dated total that the rows sum to.
 TESTING_ROW = re.compile(r"^\| `(test_\w+\.py)` \| (\d+) \|", re.MULTILINE)
-TESTING_TOTAL = re.compile(r"On (\d{1,2} [A-Z][a-z]+ \d{4}),[^\n]*? reported ([\d,]+) tests passing")
+TESTING_TOTAL = re.compile(r"On (\d{1,2} [A-Z][a-z]+ \d{4}),[^\n]*? ran ([\d,]+) tests with none failing")
+
+
+def collected_counts():
+    """Test cases per tests/test_*.py as unittest.TestLoader collects them: skipped tests count, subtests do not."""
+    tests = ROOT / "tests"
+    counts, errors = {}, []
+    for path in sorted(tests.glob("test_*.py")):
+        loader = unittest.TestLoader()
+        suite = loader.discover(str(tests), pattern=path.name, top_level_dir=str(tests))
+        counts[path.name] = suite.countTestCases()
+        errors.extend(str(error) for error in loader.errors)
+    return counts, errors
 
 
 class TestingPageCountDocTests(DocTestCase):
@@ -537,9 +574,23 @@ class TestingPageCountDocTests(DocTestCase):
     def test_the_rows_sum_to_the_dated_total(self):
         text = read(TESTING_PAGE)
         total = TESTING_TOTAL.search(text)
-        self.assertTrue(total, "the page must state 'On <date>, ... reported N tests passing'")
+        self.assertTrue(total, "the page must state 'On <date>, ... ran N tests with none failing'")
         rows = sum(int(count) for _, count in TESTING_ROW.findall(text))
         self.assertEqual(rows, int(total.group(2).replace(",", "")))
+
+    def test_each_row_is_the_count_unittest_collects_for_its_file(self):
+        # P5-C2R1-01: the page cannot drift from the suite; the counts come from unittest.TestLoader, skips included.
+        counts, errors = collected_counts()
+        self.assertEqual(errors, [], "a test module does not import")
+        rows = {name: int(count) for name, count in TESTING_ROW.findall(read(TESTING_PAGE))}
+        differing = {name: (rows.get(name), counts[name]) for name in counts if rows.get(name) != counts[name]}
+        self.assertEqual(differing, {}, "rows that differ from unittest.TestLoader (page, collected)")
+
+    def test_the_dated_total_is_the_count_unittest_collects_for_the_suite(self):
+        counts, _ = collected_counts()
+        total = TESTING_TOTAL.search(read(TESTING_PAGE))
+        self.assertTrue(total, "the page must state the dated total")
+        self.assertEqual(int(total.group(2).replace(",", "")), sum(counts.values()))
 
 
 class UserIdDocTests(DocTestCase):
@@ -1280,3 +1331,66 @@ class PreToolUseMatcherDocTests(DocTestCase):
                          "site/content/docs/hosts-and-native-modes.md"} <= found,
                         "the scan no longer finds the known quotes")
         self.assertEqual(mismatches, [], f"matcher quotes differ from hooks/hooks.json: {shipped}")
+
+
+class Batch4DocTests(DocTestCase):
+    """T5 batch 4: the context-stack trust advice (item 2), the receipt window (item 8), the abandon note and the
+    damaged-ledger line (item 8), the instruction audit (item 9) and the context-stack redaction rule (item 10)."""
+
+    TRUST_PAGES = ("skills/context-stack/SKILL.md", "skills/context-stack/references/routing.md")
+    FULL_REDACTION_PAGES = ("skills/context-stack/SKILL.md", "site/content/docs/context-stack.md",
+                            "site/content/help/context-stack.md")
+    REDACTION_PAGES = (*FULL_REDACTION_PAGES, "skills/context-stack/references/routing.md")
+
+    def test_the_context_stack_trust_advice_trusts_only_the_changed_user_hooks(self):
+        for path in self.TRUST_PAGES:
+            text = normal(read(path))
+            with self.subTest(path=path):
+                self.assertDocHasAll(text, ("trust the changed user hooks", "need trusting again only after a plugin upgrade"),
+                                     path)
+                self.assertDocLacks(text, "trust all four optimax hooks", path)
+
+    def test_every_codex_receipt_command_in_the_docs_carries_since(self):
+        for path in OWNED_DOCS:
+            label = str(path.relative_to(ROOT))
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if re.search(r"receipt\.py codex --", line):  # a command with options, not a mention in prose
+                    with self.subTest(doc=label, line=line.strip()[:70]):
+                        self.assertIn("--since", line)
+
+    def test_the_abandon_note_is_abandoned_from_other_session(self):
+        lines = read("skills/optimax/references/calculator.md").splitlines()
+        abandon = next(line for line in lines if line.startswith("- **abandon.**"))
+        self.assertIn("`abandoned_from_other_session`", abandon)
+        self.assertNotIn("assessed_from_other_session", abandon)
+
+    def test_off_on_a_byte_order_mark_or_empty_ledger_reports_ledger_damaged_false(self):
+        lines = read("skills/optimax/references/calculator.md").splitlines()
+        off = next(line for line in lines if line.startswith("- **`off` on a damaged ledger.**"))
+        self.assertIn("`ledger_damaged: false`", off)
+        self.assertIn("byte order mark", off)
+        self.assertIn("empty", off)
+
+    def test_the_instruction_audit_states_the_symlink_rule_and_the_codex_cap(self):
+        raw = read("skills/optimax/references/calculator.md")
+        section = normal(raw.split("### Instruction audit on activation", 1)[1].split("\n## ", 1)[0])
+        self.assertDocHasAll(section, (
+            "a symbolic link to ~/.claude or ~/.codex is followed as the working directory is; a symbolic link to a "
+            "candidate file is refused and reported as 'symbolic link refused'.",
+            "the codex cap honours `codex_max_bytes`",
+        ), "calculator.md instruction audit")
+
+    def test_the_context_stack_pages_state_the_redaction_rule(self):
+        for path in self.REDACTION_PAGES:
+            text = normal(read(path))
+            with self.subTest(path=path):
+                self.assertDocHasAll(text, ("`<redacted>`", "`(value changed)`", "hidden values differ: env key"), path)
+        for path in self.FULL_REDACTION_PAGES:
+            text = normal(read(path))
+            with self.subTest(path=path):
+                self.assertDocHasAll(text, (
+                    "hidden values show as `<redacted>`, with their names or options kept",
+                    "a name looks secret when it contains token, secret, password, passwd, key, credential or auth",
+                    "is marked `(value changed)` in a diff",
+                    "the drift report lists `hidden values differ: env key` without printing the value",
+                ), path)

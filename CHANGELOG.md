@@ -27,7 +27,7 @@ Upgrading from 0.7.5 (steps, in order):
 1. Update to 0.7.6. On Claude Code run `claude plugin marketplace update alo-labs`, then `claude plugin update optimax@alo-labs`, and check `claude plugin list`. On Codex run `codex plugin add optimax@alo-labs-codex`: a marketplace upgrade can say up to date while the installed plugin is old. No ledger migration is needed, and the policy stays `optimal-ultra-ladder-v6`.
 2. On Codex, start a new session. Codex shows a "Hooks need review" prompt at startup. Trust all four Optimax hooks: `optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0`, `optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0`, `optimax@alo-labs-codex:hooks/hooks.json:user_prompt_submit:0:0` (new in this release; its key and payload shapes are confirmed live on Codex CLI 0.173.0) and `optimax@alo-labs-codex:hooks/hooks.json:stop:0:0` (also new in this release). In-session `/hooks` can show a hook as Trusted while the running session still refuses it, so a new session is the check. An untrusted guard does nothing, and Codex prints no warning.
 3. On Codex, run the guard self-test after `on`: spawn one helper named `ox_guard_selftest`. The guard must deny it with a message that starts `Optimax guard active (0.7.6)`. If the helper starts, the hooks are not trusted: start a new session and trust them.
-4. In each session that is on, run `prepare` for a helper before you dispatch it, as in 0.7.5. Pass the request on stdin (`prepare - <<'EOF'`) or with `--json`, not as a file in `/tmp`. On Claude Code the brief needs one line that is exactly `optimax-run: <run_id>`. On Codex name the task `ox_<12hex>_<label>`. Do not send new or fix work to a finished helper: prepare a new dispatch.
+4. In each session that is on, run `prepare` for a helper before you dispatch it, as in 0.7.5. Pass the request on stdin (`prepare - <<'EOF'`) or with `--json`, not as a file in `/tmp`. On Claude Code the brief needs one line that is exactly `optimax-run: <run_id>`. On Codex name the task `ox_<12hex>[_<label>]`. Do not send new or fix work to a finished helper: prepare a new dispatch.
 5. In `claude -p` and auto mode, allow the controller scripts with the permission rule `Bash(python3 -I -B <plugin>/skills/optimax/scripts/*)`. Without it the host may deny the `on` command and Optimax stays off. The rule was run live in December 2026: it lets a single script command through, and it does not cover a call that joins commands with `;` or `&&`, uses a heredoc or runs anything else. In a headless run use one command per call, with no heredoc and no `;`, and the one-line `--json` templates that `on` and `status` print.
 6. If you use the context stack on Python 3.9 or 3.10, nothing changes for Claude-only wiring, `status`, `plan`, `verify` and `doctor`. A command that must read or write TOML (Codex `config.toml`, lean-ctx's `config.toml`) now refuses before it records anything and prints the exact command to re-run under `python3.13`, `python3.12` or `python3.11`. Run that command.
 
@@ -65,11 +65,20 @@ Dispatch guard (`dispatch_guard.py`):
   - Hook deadlines stay below the hook timeout, so a slow ledger scan cannot make the host time the hook out.
   - The `assess` template in a deny shows the same fields the controller needs (`run_id`, `score`, `effective_model_id`, `effective_effort`, `execution_id`, `verified`).
 - Review stack line (0.7.6): a Claude brief with the review escape `optimax-run: unscored (review)` must also carry exactly one line `optimax-stack: graphify=<absolute path to graph.json>; leanctx=exact; agentmemory=off`. The context-stack manifest decides what is required: a listed Graphify needs an existing `graph.json` that is not a link, a listed LeanCTX needs `exact`, and `agentmemory=off` is required whenever the line is present. A bad line is denied with the line to add. Codex hides the brief, so nothing is checked at a Codex spawn.
-- Review sessions: a `UserPromptSubmit` hook blocks a prompt that carries the review marker (the line `optimax-run: unscored (review)`, or the Codex task name `ox_unscored_review` with an optional label, alone on a line) unless it has the same stack line. These checks apply whatever the session's ledger state or standing default, and `OPTIMAX_GUARD=0` switches them off. Confirmed live on Codex CLI 0.173.0 (December 2026): the `UserPromptSubmit` hook fires on Codex and its block stops the turn (no model call, and the prompt is not saved). In the interactive Codex TUI the block shows as `Blocked by hook` with the reason. `codex exec` (also with `--json`) shows the reason nowhere, so check the stack line before you start a headless Codex review run. The review marker is read from the prompt that the user typed: the `AGENTS.md` and environment message that a Codex log starts with is skipped, and a log line that a child copied from its parent is skipped too.
+- Review sessions: a `UserPromptSubmit` hook blocks a prompt that carries the review marker (the line `optimax-run: unscored (review)`, or the Codex task name `ox_unscored_review` with an optional label, alone on a line) unless it has the same stack line. These checks apply whatever the session's ledger state or standing default, and `OPTIMAX_GUARD=0` switches them off. `OPTIMAX_AUTOACTIVATE=0` does not turn these checks off. Confirmed live on Codex CLI 0.173.0 (December 2026): the `UserPromptSubmit` hook fires on Codex and its block stops the turn (no model call, and the prompt is not saved). In the interactive Codex TUI the block shows as `Blocked by hook` with the reason. `codex exec` (also with `--json`) shows the reason nowhere, so check the stack line before you start a headless Codex review run. The review marker is read from the prompt that the user typed: the `AGENTS.md` and environment message that a Codex log starts with is skipped, and a log line that a child copied from its parent is skipped too.
 - Inside a review session or a review subagent, the guard denies a call to an agentmemory tool and a LeanCTX view in `map` or `signatures` mode, because a review reads exact source and no remembered state. The `PreToolUse` matcher covers those MCP tools. A review is found by its marker in the first prompt of the transcript, and any doubt allows the call. On Codex 0.173.0 a deny on an agentmemory call is honoured (the tool does not run and the model sees the reason). A spawned Codex review subagent is recognised from its own log: line 0 is a `session_meta` whose `agent_path` is `/root/<task_name>`, and a task named `ox_unscored_review` with an optional label makes a review, whoever the parent is. Any other child of a review session also counts as a review, because its log copies the parent's prompt. The first line of a child's log is read up to 1 MiB, and a longer or unreadable one allows the call.
 - On Windows, which has no `O_NOFOLLOW`, the guard checks for a symlink before it opens a ledger. Its stdin read on Windows has the same 2.0 second deadline: a reader thread does the blocking read, so a host that keeps stdin open cannot hold the guard past it.
 - A follow-up to a helper whose run was abandoned gets the same deny text as one whose run was assessed.
 - With several pending runs, the Stop reason's `assess` command takes its run id from the list above, so the first run's id is never used for another run. If no receipt can be found, the Stop reason says to assess the run with `verified` false and to tell the user that it could not be verified.
+- The guard tells Codex from Claude by `$CODEX_HOME` and `$CLAUDE_CONFIG_DIR`, as activation does. A Codex Stop under a custom Codex home no longer prints `--platform <claude|codex>`, and a Codex tool call there is judged on its own transcript.
+- The `Stop` hook's Codex receipt commands carry `--since` one day before the run's launch, so a helper launched more than a day ago is found.
+- A review brief or first prompt longer than 256 KiB is now recognized as a review. The guard reads up to 2 MiB of it.
+- The Codex review task name also counts when it is a `- ` or `* ` list item on its own line. A name inside a sentence still does not count.
+- `OPTIMAX_AUTOACTIVATE=0` no longer turns off the review checks. The review stack-line check, the review-prompt check and the agentmemory and LeanCTX denials honour only `OPTIMAX_GUARD=0`. The dispatch rules, the follow-up checks and the Stop hook keep both switches.
+- A Codex review child has no stack-line check. Codex does not fire `UserPromptSubmit` for a child's task (confirmed live on Codex CLI 0.173.0, December 2026), so a child fires only `PreToolUse`, and only the agentmemory call and the LeanCTX compressed-view denials apply to it.
+- The review stack line is one distinct line (an identical repeat counts once).
+- The Codex task-name label is optional: a task name is `ox_<12hex>[_<label>]`.
+- The stack-line denial prints the bad graph path in full, up to the 2 MiB text limit. It used to cut the path to 80 characters, which hid its end (the file name), and to print `<path>` for a path over 300 characters. A path with a control character still prints as `<path>`.
 
 Controller (`performance.py`):
 
@@ -115,6 +124,15 @@ Controller (`performance.py`):
   - The commands the controller prints quote each path by the rule the hook uses, so a Windows path with `$` or a backtick gets a placeholder instead of a broken line.
   - On Codex, the printed `prepare` command shows the `_<label>` part as optional.
   - `assess` reports every bad field in one error, not only the first.
+- `prepare` refuses a model revert that only a launch row had hidden. If a non-current family's id moved in a launch, flipping back to the old id is refused unless `allow_model_revert` is set.
+- A receipt whose execution id only starts with `abandoned-` is no longer treated as an abandoned run. It is flagged as unverified, like any other.
+- `abandon` checks the session id like the other commands, and its note for a run from another session is `abandoned_from_other_session`.
+- The Codex receipt commands that `prepare` and `assess` print carry `--since` one day before the run's launch.
+- `off` on a ledger whose last row is damaged reads the session state from the valid rows only. An unterminated damaged last row is cut, so the `off` survives `doctor --repair`.
+- `off` no longer fails on a ledger row with a huge sequence number.
+- `doctor` no longer says `discards 0 rows` for a ledger whose only fault is a byte order mark. `off` reports such a ledger, and an empty one, as repaired with `ledger_damaged: false`.
+- A damaged ledger recorded under a different letter case of the user id is no longer reported as 'nothing is wrong'.
+- Damaged rows that span several lines are reported at the line they start on.
 
 Receipt (`receipt.py`):
 
@@ -136,6 +154,7 @@ Hooks and activation:
 - On Codex, the short fixed text that replaces an over-long activation message keeps the Codex self-test line and the no `--source` note.
 - On Codex, the hook texts that ask the model to reconfirm, suggest or repair the setup name the skill as `$optimax`, not `/optimax:optimax`.
 - A preference file named `sync.json` is never treated as a retired consent file, even when `OPTIMAX_PREFS_PATH` names it, so `off --scope user` leaves it alone.
+- When the standing default belongs to a different user id than the project's saved id, the printed `status` command names the default's id.
 
 Other scripts:
 
@@ -146,6 +165,9 @@ Other scripts:
 - `session_policy.py` sets `sys.dont_write_bytecode` before its sibling import.
 - `native_dispatch.py` refuses a run id that the guard's grammar refuses: letters, digits, dot, underscore and dash, up to 64 characters.
 - `instruction_audit.py` splits lines on `\n` only, as grep and editors do. A candidate that vanishes during the scan is reported as missing, and a file where a directory is expected is reported as `not_directory`.
+- `instruction_audit.py` follows a symbolic link to `~/.claude` or `~/.codex` like the working directory, so the global `CLAUDE.md` and `AGENTS.md` are audited. A symbolic link to a candidate file is still refused.
+- `instruction_audit.py`: `codex_max_bytes` is honoured for Codex candidates above the 64 KiB file cap, within the total budget. A size gap names `codex_max_bytes`.
+- `instruction_audit.py` reports refused symbolic links and read failures in plain words: `symbolic link refused: <path>` and `Could not read candidate <path>: <reason>`.
 
 Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed here):
 
@@ -178,6 +200,15 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - systemd restarts a changed or unhealthy service, not only one that was reloaded.
 - A Context Mode hook matches only its exact script. A lean-ctx or Context Mode plugin is not disabled while its MCP entry drifts, and an alias fold touches only entries that really launch the tool.
 - A wrapper entry whose path has spaces is written correctly.
+- `plan`, `wire` and the drift output also hide secrets passed as `--header` or `-H`, as `-e` or `--env` values, and as secret-looking URL query values in MCP server arguments.
+- Retired Context Mode and RTK entries carried over from an old manifest are redacted in `wire --dry-run --json`, `plan --json` and the manifest diff.
+- When only a hidden value of a managed MCP entry differs, `wire --adopt` and the drift report say which key changed: `(value changed)` in the diff and `hidden values differ: env KEY` in the drift text. The value itself is never printed.
+- A refused or failing project `.gitignore` change now fails `wire --opt-in project_files` and withdraws the opt-in.
+- A lean-ctx-named server that launches a different package is no longer folded into the lean-ctx entry. Only the lean-ctx binary or a `lean-ctx@<version>` launch is folded in.
+- The Codex config scan handles a multi-line TOML string that ends with extra quotes, and an unterminated one-line string.
+- A `receipts.json` whose `projections` value is not an object is backed up as `.corrupt-<time>`.
+- The verify warning for an empty `ctx_execute` language list reads plainly.
+- `http_headers` tables in Claude MCP entries are hidden in diffs, like `env` and `headers`.
 
 Release and packaging:
 
@@ -193,6 +224,7 @@ Docs.
 Review ladder (`skills/review-ladder`):
 
 - The clean-pass rule uses the skill's severity scale: S1 Critical, S2 High, S3 Medium and S4 Low. Only a confirmed blocking finding (S1, S2 or S3) resets a rung's clean streak or stops a pass from being clean. S4 findings keep their IDs and are repaired as one batch after the last rung reaches 2/2, before the final candidate review. They never reset a streak. Completion needs every confirmed finding, S4 included, closed or explicitly deferred by the user.
+- A wording-only repair after the final review needs only the full required checks, not another final review. A wording-only repair changes no executable behavior, public contract, config or instruction text that a user or agent acts on.
 
 Known limits.
 

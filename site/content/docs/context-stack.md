@@ -105,6 +105,10 @@ Optimax 0.5 to 0.7.2 wrote a `five-tool-stack/v1` manifest. When the new manifes
 
 `verify` and `doctor` are always safe to run.
 
+## Secrets in output
+
+Hidden values show as `<redacted>`, with their names or options kept, in plan, wire and drift output: every value in an MCP entry's `env`, `headers` and `http_headers` tables, and every secret-looking value in a server argument (a `--token` or `--api-key` option value, a `--header` or `-H` value or an `-e` or `--env` value whose name looks secret, or a secret-looking URL query value). A name looks secret when it contains token, secret, password, passwd, key, credential or auth. A changed hidden value is marked `(value changed)` in a diff, and the drift report lists `hidden values differ: env KEY` without printing the value; `wire --adopt` names the changed key the same way.
+
 ## What verify checks
 
 Each check reports `pass`, `warn`, `fail` or `skip`, and `verify` exits nonzero when any check fails. Check IDs are stable in `--json` output.

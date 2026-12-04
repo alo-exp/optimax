@@ -67,7 +67,7 @@ python3 -I -B skills/optimax/scripts/activation.py clear-default --root <project
 
 ## The kill switch
 
-Set `OPTIMAX_AUTOACTIVATE=0` in your environment to stop every standing default from applying, without deleting any of them. It is the quickest way to stop auto-activation. Sessions you turn on by hand with `on` still work. It also stops [team sync](team-sync.md) and the dispatch guard.
+Set `OPTIMAX_AUTOACTIVATE=0` in your environment to stop every standing default from applying, without deleting any of them. It is the quickest way to stop auto-activation. Sessions you turn on by hand with `on` still work. It also stops [team sync](team-sync.md), the dispatch rules and the `Stop` hook. The review checks keep running while it is set: only `OPTIMAX_GUARD=0` turns them off.
 
 When you run `off` in a session that was auto-activated, Optimax reminds you that `off --scope project` or `off --scope user` stops auto-activation for good, and that `OPTIMAX_AUTOACTIVATE=0` is the kill switch.
 
@@ -90,8 +90,8 @@ A project default that exists but is invalid (corrupt, copied from another check
 
 | Variable | Use |
 | --- | --- |
-| `OPTIMAX_AUTOACTIVATE=0` | Kill switch for all defaults, for sync and for the dispatch guard and the `Stop` hook |
-| `OPTIMAX_GUARD=0` | Turns off the dispatch guard and the `Stop` hook. The session stays on |
+| `OPTIMAX_AUTOACTIVATE=0` | Kill switch for all defaults, for sync, and for the dispatch rules and the `Stop` hook. The review checks stay on |
+| `OPTIMAX_GUARD=0` | Turns off the dispatch guard, the `Stop` hook and the review checks. The session stays on |
 | `OPTIMAX_DEFAULT=on` or `off` | A default for this environment, for example a cloud container |
 | `OPTIMAX_USER` | Your user ID for the environment layer. It overrides the GitHub or GitLab login Optimax would otherwise find. A Codex agent shell may not inherit it from your terminal: pass `--user` instead |
 | `OPTIMAX_LOCK_TIMEOUT` | Seconds a controller command waits for the project lock before it gives up. Default 15, from 1 to 120 |
