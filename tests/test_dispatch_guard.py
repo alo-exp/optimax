@@ -3683,7 +3683,11 @@ class ReviewStackDispatchTests(StackCase):
     def test_two_different_stack_lines_deny_and_a_repeated_identical_one_counts_once(self):
         self.manifest()
         graph = self.graph()
-        self.denial(self.review(self.line(graph), self.line(graph, agentmemory="on")))
+        reason = self.denial(self.review(self.line(graph), self.line(graph, agentmemory="on")))
+        # P1-C2R1-04: the text says what the rule is, not "exactly one" (an identical repeat is accepted)
+        self.assertIn("more than one distinct optimax-stack line", reason)
+        self.assertIn("an identical repeat counts once", reason)
+        self.assertNotIn("keep exactly one", reason)
         self.assertAllowed(self.review(self.line(graph), self.line(graph)))
 
     def test_a_line_inside_a_code_fence_or_the_description_does_not_count(self):

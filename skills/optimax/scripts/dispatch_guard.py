@@ -78,8 +78,8 @@ lead to wait for it, then get its receipt and assess). It never blocks
 when `stop_hook_active` is set, for a nested sender, or while `background_tasks` lists a subagent that is still
 running; a damaged ledger allows. Every ledger problem allows.
 
-Review stack line (0.7.6): a Claude brief with the escape `optimax-run: unscored (review)` must also carry exactly one line
-`optimax-stack: graphify=<absolute path to graph.json>; leanctx=exact; agentmemory=off` (same line rules as the marker).
+Review stack line (0.7.6): a Claude brief with the escape `optimax-run: unscored (review)` must also carry one distinct line
+`optimax-stack: graphify=<absolute path to graph.json>; leanctx=exact; agentmemory=off` (same line rules as the marker; an identical repeat counts once).
 The context-stack manifest ($OPTIMAX_STACK_HOME or ~/.optimax/stack, read as activation.py reads it) decides what is
 required: a listed Graphify needs a path to an existing regular file named graph.json that is not a link, a listed
 LeanCTX needs `exact`, and `agentmemory=off` is required whenever the line is present. A missing or unusable manifest
@@ -504,7 +504,7 @@ def _stack_problems(values, listed):
     """The problems of a review brief's stack lines against the tools the manifest lists (empty: the brief is fine)."""
     values = list(dict.fromkeys(values))
     if len(values) > 1:
-        return ["the brief has more than one optimax-stack line; keep exactly one"]
+        return ["the brief has more than one distinct optimax-stack line; keep one (an identical repeat counts once)"]
     if not values:
         return ["the brief has no optimax-stack line"] if listed else []
     fields = _parse_stack(values[0])
