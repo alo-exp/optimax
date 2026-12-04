@@ -342,11 +342,13 @@ class OptimaxPackagingTests(unittest.TestCase):
                 self.assertEqual(groups[0]['matcher'], 'startup|resume|clear|compact')
                 self.assertEqual(len(groups[0]['hooks']), 1)
                 hook = groups[0]['hooks'][0]
-                self.assertEqual(hook, {'type': 'command', 'command': expected_command, 'timeout': 10})
+                self.assertEqual(hook, {'type': 'command', 'command': expected_command, 'timeout': 10,
+                                        'statusMessage': 'Optimax: loading activation context'})
                 guards = config['hooks']['PreToolUse']
                 self.assertEqual(len(guards), 1)
                 self.assertEqual(guards[0]['matcher'], '^(Agent|Task)$|spawn_agent$')
-                self.assertEqual(guards[0]['hooks'], [{'type': 'command', 'command': guard_command, 'timeout': 5}])
+                self.assertEqual(guards[0]['hooks'], [{'type': 'command', 'command': guard_command, 'timeout': 5,
+                                                       'statusMessage': 'Optimax: checking helper dispatch'}])
                 # Each command's script path must resolve to an archived member.
                 for command in (hook['command'], guards[0]['hooks'][0]['command']):
                     match = re.search(r'\$\{CLAUDE_PLUGIN_ROOT\}/([^"]+)"', command)

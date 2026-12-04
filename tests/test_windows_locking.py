@@ -305,6 +305,52 @@ class WindowsLockingTests(unittest.TestCase):
         self.assertEqual([call.args[1] for call in locking.call_args_list], [1, 1, 1, 2])
         self.assertEqual(sleeper.call_count, 2)
 
+    def fake_clock(self):
+        clock = {"now": 1000.0}
+        def sleeper(interval):
+            clock["now"] += interval
+        return clock, sleeper
+
+    def test_windows_lock_gives_up_with_the_busy_message_after_the_timeout(self):
+        clock, sleeper = self.fake_clock()
+        locking = Mock(side_effect=OSError(errno.EACCES, "busy"))
+        adapter = SimpleNamespace(LK_NBLCK=1, LK_UNLCK=2, locking=locking)
+        with self.windows(adapter, sleeper), patch.object(performance, "_monotonic", lambda: clock["now"]), \
+                patch.dict(os.environ, {"OPTIMAX_LOCK_TIMEOUT": "3"}):
+            with self.assertRaises(ValueError) as raised:
+                with self.engine._locked():
+                    self.fail("body must not run while the lock is busy")
+        self.assertEqual(str(raised.exception),
+                         "project lock busy for 3s: another Optimax controller command is running for %s. "
+                         "Retry; if it persists: ps aux | grep performance.py" % self.engine.root)
+        self.assertGreaterEqual(clock["now"] - 1000.0, 3)
+        self.assertLess(clock["now"] - 1000.0, 3.2)
+        self.assertEqual({call.args[1] for call in locking.call_args_list}, {1}, "never unlocks a lock it lacks")
+
+    def test_windows_lock_prints_the_waiting_notice_once_after_two_seconds(self):
+        import io
+        clock, sleeper = self.fake_clock()
+        captured = io.StringIO()
+        outcomes = [OSError(errno.EACCES, "busy")] * 60 + [None, None]  # 3 s of contention, then success
+        adapter = SimpleNamespace(LK_NBLCK=1, LK_UNLCK=2, locking=Mock(side_effect=outcomes))
+        with self.windows(adapter, sleeper), patch.object(performance, "_monotonic", lambda: clock["now"]), \
+                patch("sys.stderr", captured):
+            with self.engine._locked():
+                pass
+        self.assertEqual(captured.getvalue().count("waiting for the project lock..."), 1)
+
+    def test_windows_lock_prints_no_notice_when_contention_is_short(self):
+        import io
+        clock, sleeper = self.fake_clock()
+        captured = io.StringIO()
+        adapter = SimpleNamespace(LK_NBLCK=1, LK_UNLCK=2, locking=Mock(
+            side_effect=[OSError(errno.EACCES, "busy"), None, None]))
+        with self.windows(adapter, sleeper), patch.object(performance, "_monotonic", lambda: clock["now"]), \
+                patch("sys.stderr", captured):
+            with self.engine._locked():
+                pass
+        self.assertEqual(captured.getvalue(), "")
+
     def test_lock_is_retained_in_profile_cache_outside_project_and_temp(self):
         adapter = SimpleNamespace(LK_NBLCK=1, LK_UNLCK=2, locking=Mock())
         digest = hashlib.sha256(str(self.engine.root).lower().encode("utf-8")).hexdigest()[:32]

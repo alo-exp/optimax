@@ -352,6 +352,8 @@ class ActivationControllerTests(unittest.TestCase):
     # --- old reader compatibility -----------------------------------------
 
     def old_controller(self):
+        if sys.version_info < (3, 10):
+            self.skipTest("the released controllers call Path.stat(follow_symlinks=), which needs Python 3.10")
         old = Path(self.temp.name) / "old"
         old.mkdir()
         for name in ("performance.py", "ladder.py", "session_policy.py", "instruction_audit.py"):

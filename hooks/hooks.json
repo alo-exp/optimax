@@ -8,7 +8,8 @@
           {
             "type": "command",
             "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/activation.py\" hook",
-            "timeout": 10
+            "timeout": 10,
+            "statusMessage": "Optimax: loading activation context"
           }
         ]
       }
@@ -20,7 +21,8 @@
           {
             "type": "command",
             "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/dispatch_guard.py\"",
-            "timeout": 5
+            "timeout": 5,
+            "statusMessage": "Optimax: checking helper dispatch"
           }
         ]
       }

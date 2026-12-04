@@ -28,8 +28,10 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 import sys
+import time
 
 ACTIVATION_POLICY_VERSION = "activation-v1"
 
@@ -51,15 +53,16 @@ _SYNC_OFF_VALUES = ("0", "false", "no", "off")
 _SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")  # same rule as performance.py user IDs
 _SESSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _SET_AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)")
-_SAFE_PATH = re.compile(r'[^\x00-\x1f\x7f"`$]{1,300}')
+_PATH_TEXT = re.compile(r"[^\x00-\x1f\x7f]{1,300}")  # control characters and very long paths get a placeholder
 _RECORD_KEYS = frozenset(("schema", "user_id", "default", "scope", "policy_version", "set_at", "set_by"))
 _PROJECT_KEYS = _RECORD_KEYS | {"root"}  # plus "root_id" outside a real .git directory
 _SCOPES = ("project", "user")
 _SOURCES = {"project": "auto:project", "env": "auto:env", "user": "auto:user"}
-_MATCHERS = ("startup", "clear", "resume", "compact")
 _KILL_VALUES = ("0", "false", "no", "off")
 _PREF_LIMIT = 16384
 _STDIN_LIMIT = 65536
+_STDIN_DEADLINE = 3.5  # seconds for one hook payload in total; partial JSON at the deadline fails open
+_WINDOWS = os.name == "nt"
 
 # Context stack (Optimax context-stack skill). The manifest is $OPTIMAX_STACK_HOME/manifest.json (default
 # ~/.optimax/stack) and activates three tools: Graphify, agentmemory and LeanCTX. The hook only reads a few small
@@ -864,28 +867,63 @@ def _usable_dir(value):
         return None
 
 
-def _display(value, placeholder):
+def _shell_path(value, placeholder):
+    """One path as a single shell word for the command text the model copies.
+
+    POSIX: shlex.quote, so spaces, quotes, backticks and $(...) stay literal. Windows: double quotes, with the
+    placeholder instead when the path holds a double quote or a percent sign (cmd.exe expands %VAR%). A path with
+    control characters, or longer than 300 characters, always gets the placeholder.
+    """
     text = str(value)
-    return text if _SAFE_PATH.fullmatch(text) else placeholder
+    if not _PATH_TEXT.fullmatch(text) or (_WINDOWS and ('"' in text or "%" in text)):
+        text = placeholder
+    if _WINDOWS:
+        return '"' + text + '"'
+    return shlex.quote(text)
+
+
+def _hook_project(data, env, home):
+    """The project the SessionStart hook describes: CLAUDE_PROJECT_DIR first, then the payload cwd, deduplicated.
+
+    The first candidate whose project has a standing default (on or off) or a model-perf ledger wins, the same order
+    the dispatch guard uses. When none has one, the first candidate stands, so the notices (suggest, stale preference)
+    still come from the primary project. Returns (root, state, ledger), or None without a usable directory.
+    """
+    roots = []
+    for value in (env.get("CLAUDE_PROJECT_DIR"), data.get("cwd")):
+        base = _usable_dir(value)
+        if base is None:
+            continue
+        root = primary_root(base)
+        if root not in roots:
+            roots.append(root)
+    fallback = None
+    for root in roots:
+        state = resolve(root, env=env, home=home)  # no team_check: the hook never runs git
+        # Existence check only: the directory is never listed, scanned or read.
+        ledger = os.path.isdir(os.path.join(str(root), "model-perf"))
+        found = (root, state, ledger)
+        if state["default"] in ("on", "off") or ledger:
+            return found
+        if fallback is None:
+            fallback = found
+    return fallback
 
 
 def _hook_text(data, env, home):
     matcher = data.get("source")
     startup = matcher in ("startup", "clear")
     stack = _stack_line(env, home)
-    base = _usable_dir(env.get("CLAUDE_PROJECT_DIR")) or _usable_dir(data.get("cwd"))
-    if base is None:
+    chosen = _hook_project(data, env, home)
+    if chosen is None:
         return stack
-    root = primary_root(base)
-    state = resolve(root, env=env, home=home)  # no team_check: the hook never runs git
+    root, state, ledger = chosen
     user = state["user_id"]
     session = data.get("session_id")
     session = session if isinstance(session, str) and _SESSION_ID.fullmatch(session) else "<session>"
-    scripts = _display(Path(__file__).resolve().parent / "performance.py", "<skill scripts dir>/performance.py")
-    status = 'python3 -I -B "{}" --root "{}" --user {} --session {} status'.format(
-        scripts, _display(root, "<project-root>"), user or "<user>", session)
-    # Existence check only: the directory is never listed, scanned or read.
-    ledger = os.path.isdir(os.path.join(str(root), "model-perf"))
+    scripts = _shell_path(Path(__file__).resolve().parent / "performance.py", "<path-to-optimax>/performance.py")
+    status = "python3 -I -B {} --root {} --user {} --session {} status".format(
+        scripts, _shell_path(root, "<project-root>"), user or "<user>", session)
     default_on = state["default"] == "on"
     lead = "" if user else ("First establish the actual stable user id per Optimax policy (do not guess it or "
                             "scan model-perf/) and use it for --user in place of <user>. ")
@@ -930,12 +968,16 @@ def _hook_text(data, env, home):
                 and str(env.get("OPTIMAX_SYNC", "")).strip().lower() not in _SYNC_OFF_VALUES):
             parts.append(_TEAM_SYNC_LINE)
     elif default_on or ledger:
+        if matcher in ("resume", "compact"):
+            check = "Optimax context check after {}: {}run `{}`.".format(matcher, lead, status)
+        else:  # a missing or unknown source is never called a resume: the status check is conditional
+            check = ("Optimax context check (the hook did not report how this session started). {}If this session "
+                     "was resumed or compacted, run `{}` first.").format(lead, status)
         parts.append(
-            "Optimax context check after {}: {}run `{}`. If session_state is on, re-apply the enabled-session "
-            "execution contract: substantive work goes to bounded Executors, Advisor consultation is not "
-            "execution, and give a visible checkpoint before each substantive phase. If session_state is off or "
-            "unset, do nothing and do not activate. This is a reminder, not enforcement.".format(
-                matcher if matcher in _MATCHERS else "resume or compact", lead, status))
+            "{} If session_state is on, re-apply the enabled-session execution contract: substantive work goes to "
+            "bounded Executors, Advisor consultation is not execution, and give a visible checkpoint before each "
+            "substantive phase. If session_state is off or unset, do nothing and do not activate. This is a "
+            "reminder, not enforcement.".format(check))
     if stack:
         parts.append(stack)
     return "\n".join(parts) or None
@@ -953,35 +995,53 @@ def hook_output(stdin_obj, env=None, home=None):
         return None
 
 
-def _read_stdin(limit=_STDIN_LIMIT, idle=0.5):
-    """Bounded, non-hanging read of the hook payload. Returns parsed JSON or None."""
+def _payload_object(raw):
+    """The payload as a dict when `raw` is one complete JSON object, else None. Never raises."""
+    try:
+        value = json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _read_stdin(limit=_STDIN_LIMIT, deadline=_STDIN_DEADLINE):
+    """Bounded, non-hanging read of one hook payload. Returns the parsed object or None.
+
+    Returns as soon as the bytes read so far are one complete JSON object, so a pipe that stays open after the
+    payload costs nothing. Otherwise it reads until EOF, the size limit, or `deadline` seconds in total (a partial
+    object then gives None). Every failure is None, which the hook treats as fail-open.
+    """
     try:
         descriptor = sys.stdin.fileno()
     except (AttributeError, ValueError, OSError):
         return None
-    chunks, total = [], 0
     try:
         if os.name == "nt":
             data = sys.stdin.buffer.read(limit + 1)
-            chunks, total = [data], len(data)
-        else:
-            import select
-            while total <= limit:
-                if not select.select([descriptor], [], [], idle)[0]:
-                    break
-                chunk = os.read(descriptor, 65536)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-                total += len(chunk)
+            return _payload_object(data) if len(data) <= limit else None
+        return _read_descriptor_payload(descriptor, limit, deadline)
     except (OSError, ValueError, ImportError):
         return None
-    if total > limit:
-        return None
-    try:
-        return json.loads(b"".join(chunks))
-    except (ValueError, RecursionError):
-        return None
+
+
+def _read_descriptor_payload(descriptor, limit, deadline):
+    """POSIX reader behind _read_stdin: select() with the time left until the total deadline, one chunk at a time."""
+    import select
+    end = time.monotonic() + deadline
+    buffer = b""
+    while True:
+        remaining = end - time.monotonic()
+        if remaining <= 0 or not select.select([descriptor], [], [], remaining)[0]:
+            return None
+        chunk = os.read(descriptor, 65536)
+        if not chunk:
+            return None
+        buffer += chunk
+        if len(buffer) > limit:
+            return None
+        value = _payload_object(buffer)
+        if value is not None:
+            return value
 
 
 def _run_hook():

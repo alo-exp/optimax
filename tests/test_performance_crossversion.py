@@ -1,0 +1,230 @@
+"""0.7.6 stores nothing a 0.7.5 controller cannot read, and keeps reading what 0.7.5 wrote.
+
+A ledger is built through every new 0.7.6 path (root normalisation, model-id aliases, off with pending
+runs, a refused second user, lenient/healthy off, assess from another session, doctor, the Codex trust
+probe) and replayed by the frozen 0.7.5 controller under tests/fixtures/controller/v075 (status must
+succeed and describe the identical state); then the reverse, and a mixed ledger written by both.
+"""
+import csv
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = Path(__file__).resolve().parent
+NEW = HERE.parent / "skills" / "optimax" / "scripts" / "performance.py"
+OLD_DIRECTORY = HERE / "fixtures" / "controller" / "v075"
+OLD = OLD_DIRECTORY / "performance.py"
+OLD_SHA256 = {
+    "activation.py": "70d6aed571ea4d9725e3d51817b3a11add52124aaf670c63468ef4adc1d20427",
+    "instruction_audit.py": "88272f3921256ac706ab4155fecfa279755e78daa2194e474050c53cc7e477a5",
+    "ladder.py": "7dbe168e5e5afb733fe4f21540039a697b1e2241c5b56fa6178531c1e1272642",
+    "performance.py": "00058c62879b6013fde414cd1522cc256fcae05ce290f4b0bd670c4e7d9b067f",
+    "session_policy.py": "5c27796808ae207d4c351f4dec230dd1e52e61e09d5ac5041e6f968b0350f90c",
+}
+# Output-only keys 0.7.6 adds to status/on/off; nothing below is stored in a ledger.
+OUTPUT_ONLY = {"root", "root_normalized_from", "stray_ledger", "pending_runs_now_ineligible", "pending_runs_hint",
+               "stale_runs", "stale_runs_hint", "guard_trust", "guard_trust_instruction", "guard_self_test",
+               "assessed_from_other_session", "reported_model_id", "reported_effort", "reported_model_ids"}
+MODELS = {"terra": "terra-v1", "sol": "sol-v1"}
+ALIAS_MODELS = {"terra": "OpenAI/Terra-V1-20261101", "sol": " SOL-V1 "}
+GIT_ENV = dict(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.test", GIT_COMMITTER_NAME="t",
+               GIT_COMMITTER_EMAIL="t@example.test", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+
+
+class CrossVersionBase(unittest.TestCase):
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name).resolve()
+        self.home = self.base / "home"
+        self.home.mkdir()
+        self.env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home))
+        for name in ("CODEX_HOME", "OPTIMAX_USER", "OPTIMAX_LOCK_TIMEOUT"):
+            self.env.pop(name, None)
+        self.repo = self.base / "repo"
+        self.repo.mkdir()
+        for arguments in (("init", "-q"), ("commit", "-q", "--allow-empty", "-m", "init")):
+            subprocess.run(["git", "-C", str(self.repo), *arguments], check=True, capture_output=True,
+                           env=dict(os.environ, **GIT_ENV))
+        (self.repo / "pkg").mkdir()
+        self.count = 0
+
+    def run_cli(self, script, root, user, session, *arguments, request=None, platform_args=()):
+        command = [sys.executable, "-I", "-B", str(script), "--root", str(root), "--user", user,
+                   "--session", session, *platform_args, *arguments]
+        if request is not None:
+            self.count += 1
+            path = self.base / ("request-%d.json" % self.count)
+            path.write_text(json.dumps(request), encoding="utf-8")
+            command.append(str(path))
+        return subprocess.run(command, capture_output=True, text=True, env=self.env, timeout=120)
+
+    def ok(self, script, *arguments, **keywords):
+        done = self.run_cli(script, *arguments, **keywords)
+        self.assertEqual(done.returncode, 0, "%s: %s" % (Path(script).parent.name, done.stderr))
+        return json.loads(done.stdout)
+
+    def prepare_request(self, models=MODELS, tier="low"):
+        return dict(platform="codex", role="executor", tier=tier, models=models, available_steps=list(range(7)))
+
+    def assess_request(self, run, model=None, effort=None, execution="e"):
+        return dict(run_id=run["run_id"], score=4, effective_model_id=model or run["model_id"],
+                    effective_effort=effort or run["effort"], execution_id=execution, verified=True)
+
+    @staticmethod
+    def plain(status):
+        return {key: value for key, value in status.items() if key not in OUTPUT_ONLY}
+
+    def assertSameState(self, root, user, session, message=""):
+        new = self.ok(NEW, root, user, session, "status")
+        old = self.ok(OLD, root, user, session, "status")
+        self.assertEqual(self.plain(new), self.plain(old), message)
+        return new
+
+    def records(self, path):
+        with open(path, newline="", encoding="utf-8") as stream:
+            return list(csv.reader(stream))
+
+
+@unittest.skipUnless(sys.version_info >= (3, 10), "the frozen 0.7.5 controller needs Python 3.10 (Path.stat)")
+class CrossVersionTests(CrossVersionBase):
+
+    def test_vendored_075_files_are_the_released_bytes(self):
+        for name, digest in OLD_SHA256.items():
+            with self.subTest(file=name):
+                self.assertEqual(hashlib.sha256((OLD_DIRECTORY / name).read_bytes()).hexdigest(), digest)
+
+    def build_with_new_controller(self):
+        """Every new 0.7.6 path, through the real CLI."""
+        sub = self.repo / "pkg"
+        ledger = self.repo / "model-perf" / "alice-model-perf.csv"
+        # root normalisation: --root at a subdirectory writes the primary checkout's ledger
+        first = self.ok(NEW, sub, "alice", "s1", "on")
+        self.assertEqual(first["root"], str(self.repo))
+        self.assertEqual(first["root_normalized_from"], str(sub))
+        # alias model ids: spelling changes neither start an epoch nor store the alias
+        run = self.ok(NEW, sub, "alice", "s1", "prepare", request=self.prepare_request())
+        alias = self.ok(NEW, sub, "alice", "s1", "prepare", request=self.prepare_request(ALIAS_MODELS))
+        self.assertEqual(alias["epoch"], run["epoch"])
+        self.assertIn("reported_model_ids", alias)
+        done = self.ok(NEW, sub, "alice", "s1", "assess", request=self.assess_request(
+            alias, model="openai/TERRA-V1-20261101", effort=" Low ", execution="e1"))
+        self.assertTrue(done["eligible"])
+        self.assertEqual(done["reported_model_id"], "openai/TERRA-V1-20261101")
+        # assess from a session other than the preparing one
+        other = self.ok(NEW, sub, "alice", "other-session", "assess", request=self.assess_request(
+            run, execution="e2"))
+        self.assertTrue(other["assessed_from_other_session"])
+        # off with pending runs, then an assess that is accepted but ineligible
+        self.ok(NEW, sub, "alice", "s2", "on")
+        pending = self.ok(NEW, sub, "alice", "s2", "prepare", request=self.prepare_request())
+        off = self.ok(NEW, sub, "alice", "s2", "off")
+        self.assertEqual([item["run"] for item in off["pending_runs_now_ineligible"]], [pending["run_id"]])
+        late = self.ok(NEW, sub, "alice", "s2", "assess", request=self.assess_request(pending, execution="e3"))
+        self.assertEqual(late["exclusions"], ["session_disabled_or_changed"])
+        # re-on shows nothing stale once the run is assessed; a fresh unassessed run goes stale
+        self.ok(NEW, sub, "alice", "s2", "on")
+        stale = self.ok(NEW, sub, "alice", "s2", "prepare", request=self.prepare_request())
+        self.ok(NEW, sub, "alice", "s2", "off")
+        again = self.ok(NEW, sub, "alice", "s2", "on")
+        self.assertEqual([item["run"] for item in again["stale_runs"]], [stale["run_id"]])
+        # a refused second user writes nothing; the override writes that user's own ledger
+        refused = self.run_cli(NEW, self.repo, "bob", "s1", "off")
+        self.assertEqual(refused.returncode, 1)
+        self.assertFalse((self.repo / "model-perf" / "bob-model-perf.csv").exists())
+        self.ok(NEW, self.repo, "bob", "s1", "off", platform_args=("--allow-second-user",))
+        # lenient off on a healthy ledger is the ordinary path; doctor and the Codex probe are read-only
+        self.assertTrue(self.ok(NEW, self.repo, "alice", "s1", "doctor")["healthy"])
+        before = ledger.read_bytes()
+        codex = self.ok(NEW, sub, "alice", "s1", "status", platform_args=("--platform", "codex"))
+        self.assertIn("guard_trust", codex)
+        self.assertEqual(ledger.read_bytes(), before)
+        return ledger
+
+    def test_a_076_ledger_replays_under_075_with_identical_state(self):
+        ledger = self.build_with_new_controller()
+        for session in ("s1", "s2", "other-session"):
+            with self.subTest(session=session):
+                self.assertSameState(self.repo, "alice", session)
+        bob = self.assertSameState(self.repo, "bob", "s1")
+        self.assertEqual(bob["session_state"], "off")
+        # No new stored keys: every JSON key in the 0.7.6 ledger is one 0.7.5 already writes.
+        stored = ledger.read_text(encoding="utf-8")
+        for key in ("reported_", "assessed_from_other_session", "root_normalized_from", "stale_runs",
+                    "pending_runs", "guard_trust", "ledger_damaged"):
+            self.assertNotIn(key, stored)
+        # The alias spellings the host reported were never stored.
+        self.assertNotIn("Terra-V1-2026", stored)
+        self.assertNotIn("TERRA-V1", stored)
+
+    def test_the_076_ledger_stays_usable_for_075_writers_and_both_agree_afterwards(self):
+        self.build_with_new_controller()
+        run = self.ok(OLD, self.repo, "alice", "s1", "prepare", request=self.prepare_request())
+        self.ok(OLD, self.repo, "alice", "s1", "assess", request=self.assess_request(run, execution="old-1"))
+        status = self.assertSameState(self.repo, "alice", "s1", "after 0.7.5 appended")
+        self.assertEqual(status["session_state"], "on")
+        again = self.ok(NEW, self.repo, "alice", "s1", "prepare", request=self.prepare_request(ALIAS_MODELS))
+        self.assertEqual(again["epoch"], run["epoch"])
+        self.assertSameState(self.repo, "alice", "s1", "after 0.7.6 appended to a mixed ledger")
+
+    def test_a_075_ledger_is_read_and_continued_by_076_and_stays_valid_for_075(self):
+        root = self.repo
+        self.ok(OLD, root, "carol", "s1", "on")
+        run = self.ok(OLD, root, "carol", "s1", "prepare", request=self.prepare_request())
+        self.ok(OLD, root, "carol", "s1", "assess", request=self.assess_request(run, execution="o1"))
+        self.ok(OLD, root, "carol", "s2", "on")
+        pending = self.ok(OLD, root, "carol", "s2", "prepare", request=self.prepare_request())
+        self.ok(OLD, root, "carol", "s2", "off")
+        written = (root / "model-perf" / "carol-model-perf.csv").read_bytes()
+        self.assertSameState(root, "carol", "s1", "0.7.6 reads a 0.7.5 ledger")
+        # 0.7.6 continues it with every new behaviour, from a subdirectory, with aliases.
+        sub = root / "pkg"
+        again = self.ok(NEW, sub, "carol", "s1", "prepare", request=self.prepare_request(ALIAS_MODELS))
+        self.assertEqual(again["epoch"], run["epoch"])
+        self.ok(NEW, sub, "carol", "s1", "assess", request=self.assess_request(
+            again, model="Openai/TERRA-V1", effort="LOW", execution="n1"))
+        notice = self.ok(NEW, sub, "carol", "s2", "status")
+        self.assertEqual([item["run"] for item in notice["pending_runs_now_ineligible"]], [pending["run_id"]])
+        self.ok(NEW, sub, "carol", "s2", "on")
+        self.assertEqual(self.ok(NEW, sub, "carol", "s2", "doctor")["healthy"], True)
+        final = (root / "model-perf" / "carol-model-perf.csv").read_bytes()
+        self.assertTrue(final.startswith(written), "0.7.6 only appends to a 0.7.5 ledger")
+        for session in ("s1", "s2"):
+            self.assertSameState(root, "carol", session, "0.7.5 reads what 0.7.6 appended")
+
+    def test_a_lenient_off_row_has_exactly_the_shape_0_7_5_writes(self):
+        """The row a damaged ledger gets is structurally the row 0.7.5's own `off` writes."""
+        self.ok(OLD, self.repo, "dave", "s1", "on")
+        self.ok(OLD, self.repo, "dave", "s1", "off")
+        old_row = self.records(self.repo / "model-perf" / "dave-model-perf.csv")[-1]
+        self.ok(NEW, self.repo, "erin", "es1", "on")
+        self.ok(NEW, self.repo, "erin", "es2", "on")
+        path = self.repo / "model-perf" / "erin-model-perf.csv"
+        records = self.records(path)
+        records[2][-1] = records[2][-1].replace('"enabled":true', '"enabled":"yes"')
+        out = io.StringIO(newline="")
+        csv.writer(out).writerows(records)
+        path.write_bytes(out.getvalue().encode("utf-8"))
+        self.assertEqual(self.ok(NEW, self.repo, "erin", "es2", "off")["session_state"], "off")
+        new_row = self.records(path)[-1]
+        self.assertEqual(len(new_row), len(old_row))
+        for index in (0, 3, 5, 6, 7, 8, 9):  # schema, event type and the empty projections (not sequence, time, user)
+            self.assertEqual(new_row[index], old_row[index], index)
+        old_data, new_data = json.loads(old_row[-1]), json.loads(new_row[-1])
+        self.assertEqual(set(new_data), set(old_data))
+        self.assertEqual((new_data["enabled"], new_data["source"]), (old_data["enabled"], old_data["source"]))
+        # After doctor --repair the ledger is a valid prefix both versions read.
+        repaired = self.ok(NEW, self.repo, "erin", "es2", "doctor", platform_args=("--repair",))
+        self.assertTrue(repaired["repaired"])
+        self.assertSameState(self.repo, "erin", "es1")
+
+
+if __name__ == "__main__":
+    unittest.main()

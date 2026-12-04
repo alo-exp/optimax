@@ -112,6 +112,22 @@ def write_policy_two_fixture(engine, session):
 
 class PerformanceTests(unittest.TestCase):
 
+    def assert_damaged_ledger_handling(self, operation, corrupted):
+        """Replay rejects a damaged ledger and writes nothing; since 0.7.6 `off` is the one exception: it
+        always works, only appending a single well-formed row (or nothing when already off)."""
+        if operation == "status":
+            with self.assertRaises(ValueError):
+                self.engine.status(self.session)
+            self.assertEqual(self.engine.path.read_bytes(), corrupted)
+            return
+        result = self.engine.set_enabled(self.session, False)
+        self.assertIs(result["ledger_damaged"], True)
+        after = self.engine.path.read_bytes()
+        self.assertTrue(after.startswith(corrupted), "off only appends")
+        self.assertLessEqual(after.count(b"\r\n") - corrupted.count(b"\r\n"), 1)
+        with self.assertRaises(ValueError):
+            self.engine.status(self.session)  # the ledger itself is still damaged
+
     def test_legacy_import_rejects_nonstring_keys_at_every_depth_without_mutation(self):
         invalid = {
             "numeric_order": [{2: "a", 10: "b"}],
@@ -1349,12 +1365,7 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
                             launch["run_id"] = value
                     self.write_events(rows)
                     corrupted = self.engine.path.read_bytes()
-                    with self.assertRaises(ValueError):
-                        if operation == "status":
-                            Engine(self.root, "actual-user").status(self.session)
-                        else:
-                            self.engine.set_enabled(self.session, False)
-                    self.assertEqual(self.engine.path.read_bytes(), corrupted)
+                    self.assert_damaged_ledger_handling(operation, corrupted)
 
     def test_replay_accepts_changed_launch_capabilities_at_same_rung(self):
         self.enable()
@@ -2489,8 +2500,9 @@ else:
                    "actual-user", "--session", self.session, "adopt-policy"]
         first = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(first.returncode, 0, first.stderr)
-        self.assertEqual(json.loads(first.stdout),
-                         {"changed": True, "policy_version": "optimal-ultra-ladder-v6"})
+        self.assertEqual(json.loads(first.stdout),  # 0.7.6: every result echoes root
+                         {"changed": True, "policy_version": "optimal-ultra-ladder-v6",
+                          "root": str(self.engine.root)})
         before = self.engine.path.read_bytes()
         second = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(second.returncode, 0, second.stderr)
@@ -2668,12 +2680,8 @@ else:
         self.write_events(rows)
         corrupted = self.engine.path.read_bytes()
         for operation in ("status", "disable"):
-            with self.subTest(operation=operation), self.assertRaises(ValueError):
-                if operation == "status":
-                    self.engine.status(self.session)
-                else:
-                    self.engine.set_enabled(self.session, False)
-            self.assertEqual(self.engine.path.read_bytes(), corrupted)
+            with self.subTest(operation=operation):
+                self.assert_damaged_ledger_handling(operation, corrupted)
 
     def test_replay_rejects_advisor_context_before_v3(self):
         write_policy_two_fixture(self.engine, self.session)
@@ -2683,12 +2691,8 @@ else:
         self.write_events(rows)
         corrupted = self.engine.path.read_bytes()
         for operation in ("status", "disable"):
-            with self.subTest(operation=operation), self.assertRaises(ValueError):
-                if operation == "status":
-                    self.engine.status(self.session)
-                else:
-                    self.engine.set_enabled(self.session, False)
-            self.assertEqual(self.engine.path.read_bytes(), corrupted)
+            with self.subTest(operation=operation):
+                self.assert_damaged_ledger_handling(operation, corrupted)
 
     def test_medium_receipt_can_descend_after_high_prepare_and_stale_high_cannot_move(self):
         self.enable()

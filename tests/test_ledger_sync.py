@@ -1005,6 +1005,8 @@ class LedgerSyncTests(unittest.TestCase):
     # ---------------------------------------------------------------- older readers
 
     def old_reader(self):
+        if sys.version_info < (3, 10):
+            self.skipTest("the released controllers call Path.stat(follow_symlinks=), which needs Python 3.10")
         target = self.base / "old-scripts"
         target.mkdir()
         for name in ("performance.py", "ladder.py", "session_policy.py", "instruction_audit.py", "activation.py"):

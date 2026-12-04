@@ -42,6 +42,17 @@ New Advisors carry per-consultation advice levels, not complexity tiers.
 Assessments apply each prepared run's context floor.
 Status never adopts. Explicit on returns unapplied orchestrator suggestions.
 
+0.7.6 changes input handling, refusals and output only; it adds no stored ledger key and changes no stored
+meaning, so 0.7.4 and 0.7.5 controllers replay its ledgers identically. The controller works on the primary
+checkout (like the guard), so --root at a subdirectory or linked worktree is normalized and reported as
+root_normalized_from (sync and reconcile keep following the checkout they are given; --exact-root uses
+--root verbatim, refused for on and prepare away from the primary). Lock waits give up after
+OPTIMAX_LOCK_TIMEOUT seconds (default 15, 1-120). Model ids and efforts are matched to the stored spelling
+(case, vendor prefix, snapshot date) before storage. A damaged ledger is reported with its file, row, line
+and reason and a read-only `doctor` command; `doctor --repair` keeps the longest valid prefix after saving a
+copy, and `off` always works (one appended, well-formed row). A session another user's ledger already holds is
+not recorded under a second user without --allow-second-user.
+
 A ledger tracked by git in this repository is bound to its repository, not its
 path. The `sync` command, enabled per project by a committed `.optimax/team.json` with
 `"sync": "on"`, commits (and with --push, reconciles against the remote default branch and
@@ -65,11 +76,13 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 import subprocess
 import sys
 import tempfile
 import time
+from time import monotonic as _monotonic
 import uuid
 
 # Match a ceiling supported by both older C-long and newer Py_ssize_t codecs.
@@ -155,10 +168,33 @@ def _validate_assessment_request(request):
 def _json(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
+class LedgerError(ValueError):
+    """A ledger the controller cannot accept. `reason` is the bare cause; `sequence` the offending
+    row (1 = metadata; None when the whole file, such as its header, is at fault)."""
+
+    def __init__(self, message, sequence=None, reason=None):
+        super().__init__(message)
+        self.sequence = sequence
+        self.reason = message if reason is None else reason
+
+
+class _Rows(list):
+    """Parsed ledger rows. `lines[i]` is the CSV reader's line_num after row i (None when unknown);
+    `origin` is "working" for the project ledger, so only its errors name the file."""
+    lines = None
+    origin = None
+
+
 def _read_ledger_csv(stream):
     try:
         reader = csv.DictReader(stream, strict=True)
-        return tuple(reader.fieldnames or ()), list(reader)
+        header = tuple(reader.fieldnames or ())
+        rows = _Rows()
+        rows.lines = []
+        for row in reader:
+            rows.append(row)
+            rows.lines.append(reader.line_num)
+        return header, rows
     except csv.Error:
         # Discard the failed parse and reuse the guarded descriptor, never its path.
         stream.seek(0)
@@ -187,7 +223,7 @@ def _read_ledger_csv(stream):
                           for field, value in row.items())
                    for row in payload[1])):
         raise ValueError("invalid isolated ledger CSV response")
-    return tuple(payload[0]), payload[1]
+    return tuple(payload[0]), _Rows(payload[1])
 
 def _write_ledger_csv(stream, rows):
     # The parser counts decoded characters, excluding CSV quoting and encoding.
@@ -273,6 +309,74 @@ def _earlier_model_ids(rows, track):
     return {row["data"]["model_id"] for row in rows
             if row["event_type"] == "transition" and _key(row["data"]) == key
             and row["data"]["epoch"] != track["epoch"]}
+
+
+_MODEL_DATE = re.compile(r"-\d{8}$")
+
+
+def _model_key(model_id):
+    """Comparison key for a model id: stripped, case-folded, without a `vendor/` prefix or a trailing
+    `-YYYYMMDD` snapshot date. Only ever used to recognise the id already stored, never stored itself."""
+    text = model_id.strip().casefold().rsplit("/", 1)[-1].strip()
+    return _MODEL_DATE.sub("", text)
+
+
+def _normalize_effort(value):
+    """Same spelling rules as the dispatch guard: case and punctuation ignored, extrahigh is xhigh, med is medium."""
+    text = re.sub(r"[^a-z0-9]", "", value.lower())
+    return {"extrahigh": "xhigh", "med": "medium"}.get(text, text)
+
+
+_CODEX_HOOK_KEY = re.compile(
+    r'^[ \t]*\[?[ \t]*hooks\.state\.[ \t]*"optimax@[^":\n]+:hooks/hooks\.json:pre_tool_use:[^"\n]*"', re.MULTILINE)
+_CODEX_CONFIG_LIMIT = 2 << 20
+GUARD_SELF_TEST_TASK = "ox_guard_selftest"
+GUARD_SELF_TEST_EXPECT = "Optimax guard active"
+_SELF_TEST_STEP = (
+    "Required next step, the Codex guard self-test: spawn one helper named `%s` and expect it to be denied "
+    "with a message containing `%s`. If the spawn goes through instead, the Optimax hooks are not trusted "
+    "and helper dispatch is unguarded: tell the user to start a new Codex session and trust the Optimax hooks."
+    % (GUARD_SELF_TEST_TASK, GUARD_SELF_TEST_EXPECT))
+
+
+def codex_guard_trust(env=None):
+    """Output-only probe of whether Codex has an entry for the Optimax PreToolUse hook.
+
+    Reads at most 2 MiB of `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) with one regex for a
+    `[hooks.state."optimax@<marketplace>:hooks/hooks.json:pre_tool_use:..."]` key. Never writes, never
+    recomputes Codex's hash: "untrusted" (no entry), "unverified" (an entry exists; only the self-test can
+    prove the hook runs) or "unknown" (the file cannot be read). Never reports a hook as trusted.
+    """
+    env = os.environ if env is None else env
+    try:
+        base = Path(env["CODEX_HOME"]) if env.get("CODEX_HOME") else Path.home() / ".codex"
+        path = base / "config.toml"
+        with open(path, "rb") as stream:
+            if os.fstat(stream.fileno()).st_size > _CODEX_CONFIG_LIMIT:
+                raise ValueError("larger than %d bytes, not scanned" % _CODEX_CONFIG_LIMIT)
+            text = stream.read(_CODEX_CONFIG_LIMIT + 1).decode("utf-8", "replace")
+        found = _CODEX_HOOK_KEY.search(text) is not None
+    except (OSError, ValueError, KeyError, RuntimeError) as error:
+        state, detail = "unknown", "could not read the Codex config (%s)" % " ".join(str(error).splitlines())[:200]
+    else:
+        state = "unverified" if found else "untrusted"
+        detail = ("an optimax pre_tool_use hook entry exists in %s, but its trust hash is not verified here" % path
+                  if found else "no optimax@<marketplace>:hooks/hooks.json:pre_tool_use entry in %s" % path)
+    if state == "untrusted":
+        lead = ("Codex has not trusted the Optimax PreToolUse hook (%s), so the dispatch guard is not running. "
+                % detail)
+    elif state == "unverified":
+        lead = ("Codex lists an Optimax PreToolUse hook (%s). The guard may still be inactive, for example "
+                "after an Optimax upgrade changed the hook. " % detail)
+    else:
+        lead = "Cannot tell whether Codex trusts the Optimax hook (%s). " % detail
+    advice = ("Ask the user to start a new Codex session, review the \"Hooks need review\" prompt and press `t` "
+              "to trust the Optimax hooks. Trusting from /hooks inside a running session can show Trusted while "
+              "that session still does not run them: a new Codex session is required. ")
+    return dict(guard_trust=state,
+                guard_trust_instruction=lead + (advice if state != "unverified" else "") + _SELF_TEST_STEP,
+                guard_self_test=dict(required=True, task_name=GUARD_SELF_TEST_TASK,
+                                     expect_deny_containing=GUARD_SELF_TEST_EXPECT, instruction=_SELF_TEST_STEP))
 
 
 def _projection(data):
@@ -487,6 +591,46 @@ def _protected_reason(branch, default, env):
     return None
 
 
+_DAMAGED_LEDGER_LIMIT = 64 << 20
+_SURROGATE = re.compile("[\udc80-\udcff]")
+_HOLDER_FILES = 256
+_HOLDER_BUDGET = 2.5
+_LOCK_DEFAULT_TIMEOUT = 15
+_LOCK_POLL = 0.05
+_LOCK_NOTICE_AFTER = 2.0
+
+
+def _lock_timeout(env=None):
+    """Seconds to wait for the project lock: OPTIMAX_LOCK_TIMEOUT clamped to 1-120, default 15."""
+    raw = (os.environ if env is None else env).get("OPTIMAX_LOCK_TIMEOUT")
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return _LOCK_DEFAULT_TIMEOUT
+    if value != value or value in (float("inf"), float("-inf")):
+        return _LOCK_DEFAULT_TIMEOUT
+    value = min(120, max(1, value))
+    return int(value) if value == int(value) else value
+
+
+def _file_contains(path, needles, chunk=1 << 20):
+    """True when any of `needles` (bytes) occurs in the regular file at `path`; never follows a symlink."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    descriptor = os.open(path, flags)
+    with os.fdopen(descriptor, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            return False
+        keep, tail = max(len(item) for item in needles) - 1, b""
+        while True:
+            block = stream.read(chunk)
+            if not block:
+                return False
+            window = tail + block
+            if any(item in window for item in needles):
+                return True
+            tail = window[-keep:] if keep else b""
+
+
 class _Access:
     """Directory bindings owned by one locked transaction."""
 
@@ -523,7 +667,10 @@ class Engine:
             return
         descriptor = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            self._poll_lock(lambda: fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB),
+                            lambda error: isinstance(error, BlockingIOError)
+                            or error.errno in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK),
+                            time.sleep)
             self._check_root_identity(descriptor)
             self._safe_paths()
             self._check_root_identity(descriptor)
@@ -532,6 +679,30 @@ class Engine:
         finally:
             fcntl.flock(descriptor, fcntl.LOCK_UN)
             os.close(descriptor)
+
+    def _poll_lock(self, attempt, busy, pause):
+        """Retry a non-blocking lock attempt every 50 ms while `busy(error)`.
+
+        Prints `waiting for the project lock...` to stderr once after 2 s and gives up after
+        OPTIMAX_LOCK_TIMEOUT seconds (default 15) so a stuck controller cannot hang every command.
+        """
+        timeout = _lock_timeout()
+        started, noticed = _monotonic(), False
+        while True:
+            try:
+                return attempt()
+            except OSError as error:
+                if not busy(error):
+                    raise
+            elapsed = _monotonic() - started
+            if elapsed >= timeout:
+                raise ValueError("project lock busy for %gs: another Optimax controller command is running "
+                                 "for %s. Retry; if it persists: ps aux | grep performance.py"
+                                 % (timeout, self.root))
+            if not noticed and elapsed >= _LOCK_NOTICE_AFTER:
+                noticed = True
+                print("waiting for the project lock...", file=sys.stderr, flush=True)
+            pause(_LOCK_POLL)
 
     @contextmanager
     def _locked_windows(self):
@@ -544,15 +715,12 @@ class Engine:
         lock_directory.mkdir(parents=True, exist_ok=True)
         lock_path = lock_directory / (digest + ".lock")
         with open(lock_path, "a+b") as stream:
-            while True:
-                try:
-                    stream.seek(0)
-                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError as error:
-                    if error.errno != errno.EACCES:  # CRT lock contention
-                        raise
-                    time.sleep(0.05)
+            def attempt():
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            # errno.EACCES is CRT lock contention; time is looked up per call (tests replace it).
+            self._poll_lock(attempt, lambda error: error.errno == errno.EACCES,
+                            lambda interval: time.sleep(interval))
             try:
                 with self._windows_directory_guard(self.root):
                     self._check_root_identity()
@@ -574,7 +742,7 @@ class Engine:
     def _check_root_identity(self, root_fd=None):
         if isinstance(root_fd, _Access):
             root_fd = root_fd.root_fd
-        current = self.root.stat(follow_symlinks=False)
+        current = os.lstat(self.root)
         if (not stat.S_ISDIR(current.st_mode)
                 or not os.path.samestat(current, self._root_identity)
                 or (root_fd is not None and not os.path.samestat(current, os.fstat(root_fd)))):
@@ -595,7 +763,7 @@ class Engine:
     def _bind_directory(self, access):
         access.directory_fd = access.guards.enter_context(self._directory_guard(access.root_fd))
         access.directory_identity = (os.fstat(access.directory_fd) if access.directory_fd is not None
-                                     else self.directory.stat(follow_symlinks=False))
+                                     else os.lstat(self.directory))
         access.directory_present = True
 
     def _check_access(self, access):
@@ -686,12 +854,23 @@ class Engine:
                 if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                     raise ValueError("ledger must be a regular file")
                 access.ledger_present = True
-                header, rows = _read_ledger_csv(stream)
+                try:
+                    header, rows = _read_ledger_csv(stream)
+                except UnicodeDecodeError as error:
+                    # Keep the exception type; only the message gains the file and the doctor command.
+                    error.reason += " (ledger %s). Diagnose it, read-only: %s" % (
+                        self._relative_ledger(), self.doctor_command())
+                    raise
+                except ValueError as error:
+                    # Plain ValueError: an unparseable CSV is diagnosed by doctor, never repaired in place.
+                    raise ValueError("%s (ledger %s). Diagnose it, read-only: %s"
+                                     % (error, self._relative_ledger(), self.doctor_command())) from None
+        rows.origin = "working"
         rows, bound = self._validate_rows(header, rows)
         if bound != (str(self.root) if expected_root is None else expected_root):
             # A git-tracked ledger is bound to its repository, not its path. Never
             # applied to an explicit relocation origin, and never written as a row.
-            if expected_root is not None or not self._git_bound(rows):
+            if expected_root is not None or not (self._same_directory(bound) or self._git_bound(rows)):
                 if expected_root is not None:
                     raise ValueError("ledger project binding mismatch: the given from_root %s does not match "
                                      "the ledger's bound root %s" % (expected_root, bound))
@@ -701,20 +880,34 @@ class Engine:
                                  % (bound, self.root, self.root, self.user, bound))
         return rows
 
+    def _same_directory(self, bound):
+        """True when the recorded root names this very directory (another spelling, such as a
+        different letter case on a case-insensitive volume, is not a move). Read-only."""
+        try:
+            return os.path.samefile(bound, self.root)
+        except (OSError, ValueError):
+            return False
+
     def _validate_rows(self, header, rows):
         """Validate parsed CSV rows; return (normalized rows, bound root after relocations)."""
+        try:
+            return self._validate_rows_raw(header, rows)
+        except LedgerError as error:
+            raise self._damage(error, rows) from None
+
+    def _validate_rows_raw(self, header, rows):
         header = tuple(header)
         if header not in (FIELDS, LEGACY_FIELDS):
-            raise ValueError("unsupported or corrupt ledger header")
+            raise LedgerError("unsupported or corrupt ledger header")
         version = SCHEMA_VERSION if header == FIELDS else "1"
         projections = tuple(field for field in PROJECTIONS if field in header)
         if not rows:
-            raise ValueError("ledger metadata is missing")
+            raise LedgerError("ledger metadata is missing", 1)
         for index, row in enumerate(rows, 1):
             if (set(row) != set(header) or row["schema_version"] != version
                     or row["sequence"] != str(index) or row["user_id"] != self.user
                     or row["event_type"] not in EVENT_TYPES):
-                raise ValueError("unsupported or corrupt ledger event")
+                raise LedgerError("unsupported or corrupt ledger event", index)
             try:
                 parsed = datetime.fromisoformat(row["timestamp"])
                 if parsed.tzinfo is None:
@@ -729,27 +922,58 @@ class Engine:
                 # schema 2 atomically without rewriting historical event data.
                 row.update(schema_version=SCHEMA_VERSION, **projected, data=data)
             except (TypeError, ValueError, AttributeError):
-                raise ValueError("corrupt ledger timestamp, projections or event data") from None
+                raise LedgerError("corrupt ledger timestamp, projections or event data", index) from None
         metadata_policy = rows[0]["data"].get("policy_version")
-        policy(metadata_policy)
+        try:
+            policy(metadata_policy)
+        except ValueError as error:
+            raise LedgerError(str(error), 1) from None
         metadata = rows[0]["data"]
         bound = metadata.get("root")
         if (rows[0]["event_type"] != "metadata" or not isinstance(bound, str)
                 or not os.path.isabs(bound) or os.path.normpath(bound) != bound
                 or metadata != {"root": bound, "user_id": self.user, "policy_version": metadata_policy}):
-            raise ValueError("ledger project, user or policy binding mismatch")
-        for row in rows[1:]:
+            raise LedgerError("ledger project, user or policy binding mismatch", 1)
+        for index, row in enumerate(rows[1:], 2):
             if row["event_type"] == "metadata":
-                raise ValueError("duplicate ledger metadata")
+                raise LedgerError("duplicate ledger metadata", index)
             if row["event_type"] == "relocation":
                 data = row["data"]
                 target = data.get("to_root")
                 if (set(data) != {"from_root", "to_root"} or data["from_root"] != bound
                         or not isinstance(target, str) or not os.path.isabs(target)
                         or os.path.normpath(target) != target or target == bound):
-                    raise ValueError("invalid ledger relocation")
+                    raise LedgerError("invalid ledger relocation", index)
                 bound = target
         return rows, bound
+
+    def _script_command(self, *flags):
+        """The doctor command line to print: quoted so a copy and paste keeps spaces and metacharacters."""
+        script = str(Path(__file__).resolve())
+        if sys.platform == "win32":
+            quote = lambda text: '"%s"' % text if not re.search(r'["%]', text) else "<path>"
+        else:
+            quote = shlex.quote
+        return "python3 -I -B %s --root %s --user %s %s" % (quote(script), quote(str(self.root)),
+                                                           self.user, " ".join(flags))
+
+    def doctor_command(self, repair=False):
+        return self._script_command(*(("--repair",) if repair else ()), "doctor")
+
+    def _damage(self, error, rows):
+        """The error to raise for a damaged ledger: for the project ledger it names the file, the row
+        (sequence and the CSV reader's line) and the reason, and ends with the read-only doctor command."""
+        if getattr(rows, "origin", None) != "working":
+            return error
+        place = ["ledger " + self._relative_ledger()]
+        lines = getattr(rows, "lines", None)
+        if error.sequence is not None:
+            place.append("sequence %d" % error.sequence)
+            if lines and 0 < error.sequence <= len(lines):
+                place.append("line %d" % lines[error.sequence - 1])
+        return LedgerError("%s (%s). Diagnose it, read-only: %s" % (error.reason, ", ".join(place),
+                                                                   self.doctor_command()),
+                           error.sequence, error.reason)
 
     def _relative_ledger(self):
         return "model-perf/" + self.path.name
@@ -893,12 +1117,20 @@ class Engine:
         self._check_access(access)
 
     def _state(self, rows):
+        try:
+            return self._state_raw(rows)
+        except LedgerError as error:
+            raise self._damage(error, rows) from None
+
+    def _state_raw(self, rows):
         active = rows[0]["data"]["policy_version"] if rows else POLICY_VERSION
+        position = None
         state = dict(sessions={}, tracks={}, runs={}, assessments={}, executions=set(),
                      imports=set(), policy_version=active, windows={}, lineage_totals={}, epochs={},
                      session_generations={}, retired={})
         try:
             for index, row in enumerate(rows[1:], 1):
+                position = index + 1
                 data, event = row["data"], row["event_type"]
                 if event == "session":
                     _string(data["session"], "stored session")
@@ -1015,8 +1247,12 @@ class Engine:
                     if digest != data["digest"] or digest in state["imports"]:
                         raise ValueError("invalid legacy import digest")
                     state["imports"].add(digest)
+        except LedgerError:
+            raise
         except (KeyError, TypeError, IndexError):
-            raise ValueError("corrupt ledger event structure") from None
+            raise LedgerError("corrupt ledger event structure", position) from None
+        except ValueError as error:
+            raise LedgerError(str(error), position) from None
         return state
 
     @staticmethod
@@ -1174,14 +1410,37 @@ class Engine:
             return None
         return event["source"] if event["source"] in SESSION_SOURCES else "unknown"
 
-    def _status(self, session, state):
+    @staticmethod
+    def _unassessed_runs(session, state, latest):
+        """This session's runs with no assessment whose session generation is no longer the current one,
+        so assessing them can only record `session_disabled_or_changed`."""
+        return [dict(run=run_id, role=run["role"], tier=run["tier"], model=run["model_id"])
+                for run_id, run in state["runs"].items()
+                if run["session"] == session and run_id not in state["assessments"]
+                and latest is not None and run["session_generation"] != latest["generation"]]
+
+    def _status(self, session, state, platform=None):
         tracks = []
         for _, track in sorted(state["tracks"].items()):
             result = self._recommend(track, state)
             tracks.append(dict(track, eligible_count=result["eligible_count"],
                                window_run_ids=result["window_run_ids"], average=result["average"]))
         latest = state["sessions"].get(session)
-        return dict(enabled=state["sessions"].get(session, {}).get("enabled", False),
+        notices = {}
+        unassessed = self._unassessed_runs(session, state, latest)
+        if unassessed and not latest["enabled"]:
+            notices["pending_runs_now_ineligible"] = unassessed
+            notices["pending_runs_hint"] = (
+                "these runs were prepared before the session was turned off; assess now records them as "
+                "ineligible (session_disabled_or_changed). Assess pending runs before turning the session off.")
+        elif unassessed:
+            notices["stale_runs"] = unassessed
+            notices["stale_runs_hint"] = (
+                "these runs were prepared before the session was last turned off and on again; assess now "
+                "records them as ineligible (session_disabled_or_changed).")
+        if platform == "codex":
+            notices.update(codex_guard_trust())
+        return dict(notices, enabled=state["sessions"].get(session, {}).get("enabled", False),
                     session_state="unset" if latest is None else ("on" if latest["enabled"] else "off"),
                     source=self._reported_source(latest),
                     activation=activation.resolve(self.root, team_check=team_committed),
@@ -1207,10 +1466,298 @@ class Engine:
             self._commit(rows, root_fd)
         return {"from_root": from_root, "to_root": str(self.root)}
 
-    def status(self, session):
+    def status(self, session, platform=None):
         _string(session, "session")
         with self._locked() as root_fd:
-            return self._status(session, self._state(self._load(root_fd)))
+            return self._status(session, self._state(self._load(root_fd)), platform)
+
+    # ------------------------------------------------------------ damaged ledgers (doctor, lenient off)
+    def _read_ledger_bytes(self, access):
+        """The ledger's exact bytes (bounded), or None when there is no ledger. Never follows a symlink."""
+        if not access.directory_present:
+            return None
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        try:
+            if access.directory_fd is None:
+                descriptor = os.open(self.path, flags)
+            else:
+                descriptor = os.open(self.path.name, flags, dir_fd=access.directory_fd)
+        except FileNotFoundError:
+            return None
+        with os.fdopen(descriptor, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError("ledger must be a regular file")
+            access.ledger_present = True
+            payload = stream.read(_DAMAGED_LEDGER_LIMIT + 1)
+        if len(payload) > _DAMAGED_LEDGER_LIMIT:
+            raise ValueError("ledger is larger than %d bytes; inspect it by hand" % _DAMAGED_LEDGER_LIMIT)
+        return payload
+
+    def _replace_ledger_bytes(self, access, payload):
+        """Atomically replace the existing ledger with `payload` (temporary file, fsync, rename, fsync)."""
+        self._safe_paths()
+        self._check_access(access)
+        directory_fd = access.directory_fd
+        if directory_fd is None:
+            descriptor, temporary = tempfile.mkstemp(prefix=".pending-", dir=self.directory)
+        else:
+            temporary = ".pending-" + uuid.uuid4().hex
+            descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory_fd)
+        try:
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+            self._check_access(access)
+            if directory_fd is None:
+                os.replace(temporary, self.path)
+            else:
+                os.replace(temporary, self.path.name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+                os.fsync(directory_fd)
+        finally:
+            try:
+                if directory_fd is None:
+                    os.unlink(temporary)
+                else:
+                    os.unlink(temporary, dir_fd=directory_fd)
+            except FileNotFoundError:
+                pass
+        self._check_access(access)
+
+    def _write_backup(self, access, payload):
+        """Save `payload` beside the ledger as <ledger>.corrupt-<UTC timestamp> (never overwrites)."""
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        for attempt in range(100):
+            name = "%s.corrupt-%s%s" % (self.path.name, stamp, "" if attempt == 0 else "-%d" % attempt)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+            try:
+                if access.directory_fd is None:
+                    descriptor = os.open(self.directory / name, flags, 0o600)
+                else:
+                    descriptor = os.open(name, flags, 0o600, dir_fd=access.directory_fd)
+            except FileExistsError:
+                continue
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+            if access.directory_fd is not None:
+                os.fsync(access.directory_fd)
+            return self.directory / name
+        raise ValueError("cannot choose a name for the ledger backup copy")
+
+    def _parse_leniently(self, payload):
+        """Parse ledger bytes without validating them: header, rows, the end line of each row, and where
+        the CSV itself stops parsing (sequence, line, reason) if it does."""
+        lines = list(io.StringIO(payload.decode("utf-8", "surrogateescape"), newline=""))
+        previous = csv.field_size_limit(_CSV_FIELD_LIMIT)
+        header, rows, ends, failure = (), [], [], None
+        try:
+            reader = csv.DictReader(iter(lines), strict=True)
+            try:
+                header = tuple(reader.fieldnames or ())
+                for row in reader:
+                    rows.append(row)
+                    ends.append(reader.line_num)
+            except csv.Error as error:
+                failure = (len(rows) + 1 if header else None, reader.line_num,
+                           "invalid CSV: " + " ".join(str(error).splitlines()))
+        finally:
+            csv.field_size_limit(previous)
+        return dict(lines=lines, header=header, rows=rows, ends=ends, failure=failure)
+
+    def _first_damage(self, header, rows):
+        """(sequence, reason) of the first row this controller cannot accept, else None. Copies the rows."""
+        sequence = reason = None
+        try:
+            self._validate_rows_raw(header, [dict(row) for row in rows])
+        except LedgerError as error:
+            sequence, reason = error.sequence, error.reason
+        prefix = rows if sequence is None and reason is None else rows[:(sequence or 1) - 1]
+        if prefix:
+            try:
+                checked, _ = self._validate_rows_raw(header, [dict(row) for row in prefix])
+                self._state_raw(checked)
+            except LedgerError as error:
+                return error.sequence, error.reason
+        if reason is not None:
+            return sequence, reason
+        return None
+
+    def _inspect(self, payload):
+        """Read-only diagnosis of ledger bytes: row counts, the first bad row and the valid prefix."""
+        parsed = self._parse_leniently(payload)
+        header, rows, ends = parsed["header"], parsed["rows"], parsed["ends"]
+        found = []  # (sequence or 0, line, reason)
+        usable = rows
+        if parsed["failure"] is not None:
+            sequence, line, reason = parsed["failure"]
+            found.append((sequence or 0, line, reason))
+        if header not in (FIELDS, LEGACY_FIELDS):
+            if not any(item[0] == 0 for item in found):
+                found.append((0, 1, "unsupported or corrupt ledger header"))
+        else:
+            for index, row in enumerate(rows, 1):
+                if any(_SURROGATE.search(value) for value in
+                       [*row.keys(), *row.values()] if isinstance(value, str)):
+                    found.append((index, ends[index - 1], "invalid UTF-8 bytes"))
+                    usable = rows[:index - 1]
+                    break
+            damage = self._first_damage(header, usable)
+            if damage is not None:
+                sequence, reason = damage
+                found.append((sequence or 0, ends[sequence - 1] if sequence and sequence <= len(ends) else 1, reason))
+        report = dict(rows=len(rows), first_bad=None, valid_rows=len(rows), rows_after=0, keep_bytes=None)
+        if found:
+            sequence, line, reason = min(found, key=lambda item: item[0])
+            report.update(first_bad=dict(sequence=sequence or None, line=line, reason=reason),
+                          valid_rows=max(0, sequence - 1) if sequence else 0,
+                          rows_after=max(0, len(rows) - sequence) if sequence else 0)
+        valid = report["valid_rows"]
+        if valid >= 1:
+            report["keep_bytes"] = "".join(parsed["lines"][:ends[valid - 1]]).encode("utf-8", "surrogateescape")
+        return report
+
+    def _head_copy(self):
+        """(tracked in git HEAD, committed copy validates) for this ledger; (False, None) outside git."""
+        relative = self._relative_ledger()
+        if _git(self.root, "rev-parse", "-q", "--verify", "HEAD^{commit}").returncode != 0:
+            return False, None
+        listed = _git(self.root, "-c", "core.fsmonitor=false", "ls-tree", "HEAD", "--", relative)
+        if listed.returncode != 0 or not listed.text():
+            return False, None
+        blob = _git(self.root, "cat-file", "blob", "HEAD:./" + relative, timeout=_GIT_INDEX_TIMEOUT)
+        if blob.returncode != 0:
+            return True, False
+        try:
+            self._parse_ledger_bytes(blob.stdout)
+        except ValueError:
+            return True, False
+        return True, True
+
+    def doctor(self, repair=False):
+        """Diagnose this user's ledger. Read-only (no lock, nothing written) unless `repair`, which keeps
+        the longest valid prefix after saving a copy and refuses a git-tracked ledger whose committed
+        copy is valid (restore that instead)."""
+        if repair:
+            with self._locked() as access:
+                return self._doctor(access, True)
+        with self._transaction(None) as access:
+            return self._doctor(access, False)
+
+    def _doctor(self, access, repair):
+        payload = self._read_ledger_bytes(access)
+        report = dict(command="doctor", user_id=self.user, ledger=str(self.path),
+                      relative=self._relative_ledger(), exists=payload is not None)
+        if payload is None:
+            return dict(report, healthy=True, rows=0, first_bad=None, repaired=False if repair else None,
+                        hint="there is no ledger for this user in this project")
+        found = self._inspect(payload)
+        healthy = found["first_bad"] is None
+        report.update(healthy=healthy, rows=found["rows"], first_bad=found["first_bad"],
+                      valid_prefix_rows=found["valid_rows"], rows_after_first_bad=found["rows_after"])
+        if healthy:
+            if repair:
+                report.update(repaired=False, note="the ledger is healthy; nothing was changed")
+            return report
+        tracked, head_valid = self._head_copy()
+        report.update(git_tracked=tracked, head_copy_valid=head_valid)
+        restore = "git restore -- " + self._relative_ledger()
+        if head_valid:
+            report["restore_command"] = restore
+        keep, drop = found["valid_rows"], found["rows"] - found["valid_rows"]
+        available = keep >= 1 and not head_valid
+        report["repair"] = dict(
+            available=available, truncates=True, keep_rows=keep, drop_rows=drop,
+            command=self.doctor_command(repair=True),
+            note=("--repair keeps the first %d rows and discards the other %d (a copy is saved as %s.corrupt-<time>); "
+                  "rows written after the damage, including an `off`, are lost, so run `off` again afterwards if "
+                  "needed. If this ledger came from a newer Optimax, upgrade instead: --repair removes rows this "
+                  "version cannot read" % (keep, drop, self.path.name)))
+        report["hint"] = ("restore the committed copy with: " + restore) if head_valid else (
+            "no row of this ledger can be kept: move the file aside, or restore it from git or a backup"
+            if keep < 1 else report["repair"]["note"])
+        if not repair:
+            return report
+        if head_valid:
+            raise ValueError("ledger %s is tracked in git and its committed copy is valid; restore it instead: %s"
+                             % (self._relative_ledger(), restore))
+        if keep < 1:
+            raise ValueError("ledger %s has no valid rows to keep (its header or first row is damaged); nothing was "
+                             "changed: move the file aside, or restore it from git or a backup"
+                             % self._relative_ledger())
+        prefix = payload[:len(found["keep_bytes"])]
+        self._parse_ledger_bytes(prefix)  # the kept rows must load as a ledger of their own
+        backup = self._write_backup(access, payload)
+        self._replace_ledger_bytes(access, prefix)
+        return dict(report, repaired=True, backup=str(backup), kept_rows=keep, dropped_rows=drop,
+                    note=report["repair"]["note"])
+
+    def _lenient_off(self, access, session, error):
+        """Turn `session` off in a ledger that no longer validates, so the guard can always be stopped.
+
+        Bounded: the header must be the exact current one and the CSV must parse to its end; then
+        exactly one well-formed session-off row is appended to the unchanged bytes (a missing final
+        newline is added first), published atomically. Nothing else is read as state or rewritten, and
+        an already-off session appends nothing.
+        """
+        payload = self._read_ledger_bytes(access)
+        parsed = None if payload is None else self._parse_leniently(payload)
+        if parsed is None or parsed["header"] != FIELDS or parsed["failure"] is not None:
+            raise error
+        rows = parsed["rows"]
+        latest = None
+        for row in rows:
+            if row.get("event_type") != "session":
+                continue
+            try:
+                data = json.loads(row["data"])
+            except (TypeError, ValueError):
+                continue
+            if isinstance(data, dict) and data.get("session") == session and type(data.get("enabled")) is bool:
+                latest = data["enabled"]
+        changed = latest is not False
+        if changed:
+            numbers = [int(row["sequence"]) for row in rows
+                       if isinstance(row.get("sequence"), str) and row["sequence"].isdigit()]
+            data = dict(session=session, enabled=False, generation=uuid.uuid4().hex, source="explicit")
+            event = dict(schema_version=SCHEMA_VERSION, sequence=str(max(numbers + [len(rows)]) + 1),
+                         timestamp=_now(), event_type="session", user_id=self.user, **_projection(data),
+                         data=_json(data))
+            buffer = io.StringIO(newline="")
+            csv.DictWriter(buffer, fieldnames=FIELDS).writerow(event)
+            separator = b"" if payload.endswith((b"\n", b"\r")) else b"\r\n"
+            self._replace_ledger_bytes(access, payload + separator + buffer.getvalue().encode("utf-8"))
+        return dict(enabled=False, session_state="off", session=session, user_id=self.user, root=str(self.root),
+                    ledger=str(self.path), changed=changed, ledger_damaged=True, ledger_error=str(error),
+                    hint="the session is off, but this ledger is damaged and other commands still fail: see "
+                         "the doctor command at the end of ledger_error")
+
+    def _other_holders(self, session):
+        """Users whose ledger in this project already records `session` (best effort, read-only).
+
+        A bounded text scan of the sibling `*-model-perf.csv` files for the session's JSON
+        key/value pair: at most _HOLDER_FILES files and _HOLDER_BUDGET seconds, damaged or
+        unreadable siblings are skipped, and anything beyond the budget is not reported.
+        """
+        needle = '"session":' + json.dumps(session)
+        needles = (needle.encode("utf-8"), needle.replace('"', '""').encode("utf-8"))
+        suffix = "-model-perf.csv"
+        try:
+            names = sorted(name for name in os.listdir(self.directory)
+                           if name.endswith(suffix) and name != self.path.name and len(name) > len(suffix))
+        except OSError:
+            return []
+        deadline, holders = _monotonic() + _HOLDER_BUDGET, []
+        for name in names[:_HOLDER_FILES]:
+            if _monotonic() > deadline:
+                break
+            try:
+                if _file_contains(self.directory / name, needles):
+                    holders.append(name[:-len(suffix)])
+            except OSError:
+                continue
+        return holders
 
     def _require_backed_source(self, source):
         """Refuse an auto:* activation unless a standing default of exactly that source applies."""
@@ -1221,7 +1768,8 @@ class Engine:
             raise ValueError("standing default belongs to a different user than --user")
 
     def set_enabled(self, session, enabled, platform=None, complexity=None, native_context=None,
-                    instruction_context=None, source="explicit", scope=None, sync=False):
+                    instruction_context=None, source="explicit", scope=None, sync=False,
+                    allow_second_user=False):
         """Turn Optimax on or off for a session.
 
         `source` records how the session was enabled ("explicit" or a backed "auto:*" default).
@@ -1256,22 +1804,38 @@ class Engine:
                 platform=item, **orchestrator_recommendation(item, complexity, native_context)) for item in platforms])
             instruction_audit = audit_instructions(platform, instruction_context)
         with self._locked() as root_fd:
-            rows = self._load(root_fd)
-            state = self._state(rows)
-            if source != "explicit" and session in state["sessions"]:
-                raise ValueError("session %s already has an explicit state; an auto:* activation is refused "
-                                 "(check session_state with status)" % session)
-            if state["sessions"].get(session, {}).get("enabled") != enabled:
-                self._initialize(rows)
-                self._append(rows, "session", dict(session=session, enabled=enabled, generation=uuid.uuid4().hex,
-                                                   source=source))
-                self._commit(rows, root_fd)
+            damage = None
+            try:
+                rows = self._load(root_fd)
                 state = self._state(rows)
-            result = self._status(session, state)
-            if suggestions is not None:
-                result["orchestrator_suggestion"] = suggestions
-                result["instruction_audit"] = instruction_audit
-            self._confirm_mutation_namespace(root_fd)
+            except LedgerError as error:
+                if enabled:
+                    raise
+                damage = error  # off must always work: a stuck guard has to be stoppable
+            if damage is not None:
+                result = self._lenient_off(root_fd, session, damage)
+            else:
+                if source != "explicit" and session in state["sessions"]:
+                    raise ValueError("session %s already has an explicit state; an auto:* activation is refused "
+                                     "(check session_state with status)" % session)
+                if session not in state["sessions"] and not allow_second_user:
+                    holders = self._other_holders(session)
+                    if holders:
+                        raise ValueError("session %s is recorded under %s %s here; rerun with --user %s "
+                                         "(or --allow-second-user)"
+                                         % (session, "user" if len(holders) == 1 else "users",
+                                            ", ".join(holders), holders[0]))
+                if state["sessions"].get(session, {}).get("enabled") != enabled:
+                    self._initialize(rows)
+                    self._append(rows, "session", dict(session=session, enabled=enabled,
+                                                       generation=uuid.uuid4().hex, source=source))
+                    self._commit(rows, root_fd)
+                    state = self._state(rows)
+                result = self._status(session, state, platform)
+                if suggestions is not None:
+                    result["orchestrator_suggestion"] = suggestions
+                    result["instruction_audit"] = instruction_audit
+                self._confirm_mutation_namespace(root_fd)
         if scope is not None:
             try:
                 saved = activation.write_default(self.root, scope, self.user, enabled)
@@ -1404,6 +1968,9 @@ class Engine:
             if self._adopt_policy(rows, state):
                 state = self._state(rows)
             track = state["tracks"].get((platform, role, tier))
+            reported = {}
+            if track is not None:
+                models, reported = self._known_model_ids(models, track)
             retired = state["retired"].get((platform, role, tier))
             if track is None and retired is not None:
                 # First track after a retirement: fresh epoch at the mapped rung.
@@ -1422,7 +1989,8 @@ class Engine:
             elif (track["step"] in available_steps and models[track["family"]] != track["model_id"]):
                 requested = models[track["family"]]
                 # A flip back to an id this track already left is a revert: refuse it, unless the host says so.
-                if not allow_model_revert and requested in _earlier_model_ids(rows, track):
+                if not allow_model_revert and _model_key(requested) in {
+                        _model_key(earlier) for earlier in _earlier_model_ids(rows, track)}:
                     raise ValueError("model revert refused: this track already moved from %s to %s; pass the current "
                                      "id from `status` (%s), or set \"allow_model_revert\": true in the prepare "
                                      "request if the host really rolled back"
@@ -1452,7 +2020,38 @@ class Engine:
             # Not stored in the ledger: what the PreToolUse dispatch guard reads. Codex hides the brief from hooks,
             # so there the task name (`ox_<first 12 of run_id>_<label>`) carries the marker.
             extra = {"task_name_marker": "ox_" + run["run_id"][:12]} if platform == "codex" else {}
+            if reported:
+                extra["reported_model_ids"] = reported  # output only: what the host said, not what is stored
             return dict(run, brief_marker="optimax-run: " + run["run_id"], **extra)
+
+    @staticmethod
+    def _known_model_ids(models, track):
+        """Replace each requested id by the id this track already stores when both name the same model
+        (case, vendor prefix and snapshot date aside), so spelling changes neither start epochs nor
+        trip the revert guard. Returns (models to use, {family: id as reported} for what changed)."""
+        stored = track.get("models") or {}
+        result, reported = dict(models), {}
+        for family, requested in models.items():
+            for known in ((track["model_id"],) if family == track["family"] else ()) + (stored.get(family),):
+                if isinstance(known, str) and _model_key(known) == _model_key(requested):
+                    if known != requested:
+                        result[family], reported[family] = known, requested
+                    break
+        return result, reported
+
+    @staticmethod
+    def _known_receipt(run, request):
+        """Spell the receipt's model and effort as the run stores them when they name the same thing."""
+        request, reported = dict(request), {}
+        if (request["effective_model_id"] != run["model_id"]
+                and _model_key(request["effective_model_id"]) == _model_key(run["model_id"])):
+            reported["reported_model_id"] = request["effective_model_id"]
+            request["effective_model_id"] = run["model_id"]
+        if (request["effective_effort"] != run["effort"]
+                and _normalize_effort(request["effective_effort"]) == run["effort"]):
+            reported["reported_effort"] = request["effective_effort"]
+            request["effective_effort"] = run["effort"]
+        return request, reported
 
     def _exclusions(self, run, request, state):
         session = state["sessions"].get(run["session"], {})
@@ -1475,12 +2074,17 @@ class Engine:
             exclusions.append("session_disabled_or_changed")
         return exclusions
 
-    def assess(self, run_id, score, effective_model_id, effective_effort, execution_id, verified):
+    def assess(self, run_id, score, effective_model_id, effective_effort, execution_id, verified, session=None):
         """Record the trusted host's review and actual execution receipt.
 
         verified=True attests independent review provenance, which this engine
         cannot inspect. Substituted, unverified, disabled or cached executions
         remain historical outcomes and never enter performance windows.
+
+        The receipt's model id and effort are matched to the run's stored spelling (case, vendor
+        prefix, snapshot date, effort wording) before anything is stored; the host's own wording is
+        echoed in the output only (`reported_model_id`, `reported_effort`). `session` is optional and
+        only labels the output (`assessed_from_other_session`): a run may be assessed from any session.
         """
         request = dict(run_id=run_id, score=score, effective_model_id=effective_model_id,
                        effective_effort=effective_effort, execution_id=execution_id, verified=verified)
@@ -1490,15 +2094,19 @@ class Engine:
             state = self._state(rows)
             if run_id not in state["runs"]:
                 raise ValueError("unknown run_id")
+            run = state["runs"][run_id]
+            request, notes = self._known_receipt(run, request)
+            if session is not None and run["session"] != session:
+                notes["assessed_from_other_session"] = True
             previous = state["assessments"].get(run_id)
             if previous:
                 if previous["request"] != request:
                     raise ValueError("run is already assessed with a different outcome")
                 self._confirm_mutation_namespace(root_fd)
-                return previous["result"]
+                return dict(previous["result"], **notes)
             result = self._append_assessment(rows, state, request)
             self._commit(rows, root_fd)
-            return result
+            return dict(result, **notes)
 
     def _append_assessment(self, rows, state, request, replayed=None):
         """Record one assessment and any resulting transition (shared by assess and replay).
@@ -2096,11 +2704,45 @@ def _json_object(text, flag):
     return value
 
 
+def _stray_ledger(directory, user):
+    """Describe a ledger left at a root that main() no longer uses (never migrates or writes)."""
+    path = Path(directory) / "model-perf" / (user + "-model-perf.csv")
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+    except OSError:
+        return None
+    try:
+        engine = Engine(directory, user)
+        state = engine._state(engine._load())
+        pending = len([run for run in state["runs"] if run not in state["assessments"]])
+    except (OSError, ValueError, TypeError):
+        pending = None
+    return dict(path=str(path), pending_runs=pending,
+                hint="not migrated; to assess runs recorded there rerun with --exact-root --root %s" % directory)
+
+
+def _command_root(argument, command, exact):
+    """(root the engine uses, root as given). The controller works on the primary checkout, like the guard."""
+    given = Path(argument).resolve(strict=True)
+    if not given.is_dir():
+        raise ValueError("root must be an existing project directory")
+    primary = activation.primary_root(given)
+    if command in ("sync", "reconcile"):
+        return given, given  # sync follows the checkout it is given (see references/calculator.md)
+    if exact:
+        if command in ("on", "prepare") and given != primary:
+            raise ValueError("--exact-root cannot be used with %s here: the project root is the primary "
+                             "checkout %s; rerun with --root %s" % (command, primary, primary))
+        return given, given
+    return primary, given
+
+
 def main(argv=None):
     parser = _Parser(description=__doc__)
     parser.add_argument("--root", required=True)
     parser.add_argument("--user", required=True)
-    parser.add_argument("--session", required=True)
+    parser.add_argument("--session")  # required by every command except doctor (checked below)
     parser.add_argument("--platform", choices=("claude", "codex"))
     parser.add_argument("--complexity", choices=("low", "medium", "high", "super_high"))
     parser.add_argument("--native-context", help="JSON object describing current native mode and settings")
@@ -2112,19 +2754,34 @@ def main(argv=None):
                         help="retired in 0.6.0 and refused: commit .optimax/team.json with \"sync\": \"on\" instead")
     parser.add_argument("--push", action="store_true",
                         help="with sync: fetch the default branch, reconcile, then push the current branch")
+    parser.add_argument("--exact-root", action="store_true",
+                        help="use --root verbatim instead of its primary checkout (to assess runs left in a "
+                             "ledger at a subdirectory or linked worktree; refused for on and prepare there)")
+    parser.add_argument("--allow-second-user", action="store_true",
+                        help="with on/off: record the session under --user although another user's ledger "
+                             "here already holds it")
+    parser.add_argument("--repair", action="store_true",
+                        help="with doctor: keep the longest valid prefix of a damaged ledger after saving a copy")
     parser.add_argument("command", choices=("status", "on", "off", "prepare", "assess", "import-history", "adopt-policy",
-                                            "relocate", "sync", "reconcile"))
+                                            "relocate", "sync", "reconcile", "doctor"))
     parser.add_argument("request", nargs="?")
     try:
         arguments = parser.parse_args(argv)
-        engine = Engine(arguments.root, arguments.user)
         command = arguments.command
+        if arguments.session is None and command != "doctor":
+            raise ValueError("the following arguments are required: --session")
+        root, given = _command_root(arguments.root, command, arguments.exact_root)
+        engine = Engine(root, arguments.user)
         if arguments.native_context is not None and command != "on":
             raise ValueError("--native-context is only valid for on")
         if arguments.scope is not None and command not in ("on", "off"):
             raise ValueError("--scope is only valid for on and off")
         if arguments.source is not None and command != "on":
             raise ValueError("--source is only valid for on")
+        if arguments.allow_second_user and command not in ("on", "off"):
+            raise ValueError("--allow-second-user is only valid for on and off")
+        if arguments.repair and command != "doctor":
+            raise ValueError("--repair is only valid for doctor")
         if arguments.sync:
             raise ValueError(SYNC_FLAG_RETIRED)
         if arguments.push and command != "sync":
@@ -2133,7 +2790,12 @@ def main(argv=None):
         if arguments.instruction_context is not None and command != "on":
             raise ValueError("--instruction-context is only valid for on")
         instruction_context = _json_object(arguments.instruction_context, "--instruction-context")
-        if command == "adopt-policy":
+        code = 0
+        if command == "doctor":
+            if arguments.request is not None:
+                raise ValueError("doctor does not accept a request file")
+            result = engine.doctor(repair=arguments.repair)
+        elif command == "adopt-policy":
             if arguments.request is not None:
                 raise ValueError("adopt-policy does not accept a request file")
             result = engine.adopt_policy()
@@ -2142,17 +2804,16 @@ def main(argv=None):
                 raise ValueError("this command does not accept a request file")
             result = (engine.sync(arguments.session, push=arguments.push) if command == "sync"
                       else engine.reconcile(arguments.session))
-            print(_json(result))
-            return 1 if result["status"] in ("refused", "commit_failed", "push_failed") else 0
+            code = 1 if result["status"] in ("refused", "commit_failed", "push_failed") else 0
         elif command in ("status", "on", "off"):
             if arguments.request is not None:
                 raise ValueError("this command does not accept a request file")
-            result = (engine.status(arguments.session) if command == "status"
+            result = (engine.status(arguments.session, platform=arguments.platform) if command == "status"
                       else engine.set_enabled(arguments.session, command == "on",
                                               platform=arguments.platform, complexity=arguments.complexity,
                                               native_context=native_context, instruction_context=instruction_context,
                                               source=arguments.source or "explicit", scope=arguments.scope,
-                                              sync=arguments.sync))
+                                              sync=arguments.sync, allow_second_user=arguments.allow_second_user))
         else:
             if arguments.request is None:
                 raise ValueError("this command requires a JSON request file")
@@ -2164,14 +2825,20 @@ def main(argv=None):
             elif command == "prepare":
                 result = engine.prepare(session=arguments.session, **request)
             elif command == "assess":
-                result = engine.assess(**request)
+                result = engine.assess(session=arguments.session, **request)
             else:
                 result = engine.import_history(**request)
+        result = dict(result, root=str(root))
+        if root != given:
+            result["root_normalized_from"] = str(given)
+            stray = _stray_ledger(given, arguments.user)
+            if stray is not None:
+                result["stray_ledger"] = stray
     except (OSError, UnicodeError, ValueError, TypeError, NotImplementedError, csv.Error) as error:
         print("error: " + " ".join(str(error).splitlines()), file=sys.stderr)
         return 1
     print(_json(result))
-    return 0
+    return code
 
 
 if __name__ == "__main__":
