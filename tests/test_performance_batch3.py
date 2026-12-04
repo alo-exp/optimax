@@ -114,5 +114,83 @@ class MissingFamilyNamed(ControllerCase):
             self.engine.prepare("s1", "codex", "executor", "low", {"terra": " ", "sol": "sol-v1"}, [0, 1, 2])
 
 
+class AssessTypeErrorsTogether(ControllerCase):
+    """P2a-R1-02: one ValueError names every unusable field."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.base / "proj"
+        self.root.mkdir()
+        self.engine = Engine(self.root, "u1")
+        self.engine.set_enabled("s1", True)
+
+    def test_a_bad_score_and_a_bad_verified_are_reported_in_one_error(self):
+        run = self.engine.prepare("s1", "codex", "executor", "low", {"terra": "terra-v1", "sol": "sol-v1"}, [0, 1, 2])
+        before = self.engine.path.read_bytes()
+        with self.assertRaises(ValueError) as caught:
+            self.engine.assess(run["run_id"], "5", run["model_id"], "low", "exec-1", "yes")
+        message = str(caught.exception)
+        self.assertIn("score must be an integer from 0 to 5", message)
+        self.assertIn("verified must be a boolean", message)
+        self.assertEqual(self.engine.path.read_bytes(), before)
+
+    def test_one_bad_field_keeps_its_own_message(self):
+        run = self.engine.prepare("s1", "codex", "executor", "low", {"terra": "terra-v1", "sol": "sol-v1"}, [0, 1, 2])
+        with self.assertRaisesRegex(ValueError, "^verified must be a boolean$"):
+            self.engine.assess(run["run_id"], 4, run["model_id"], "low", "exec-1", "yes")
+
+
+class LenientOffAndDoctor(DamagedLedgerCase):
+    """P2b-R1-01..03: `off` on a torn-but-parseable tail stays off; `off` takes any ASCII digit sequence only;
+    doctor explains a byte order mark."""
+
+    def test_off_after_a_parseable_short_torn_row_is_not_undone_by_doctor_repair(self):
+        torn = self.good + b"2,9,2026-12-04T10:00:00+00:00,"  # a valid CSV row, cut short, no final newline
+        self.path.write_bytes(torn)
+        done = self.cli(self.root, "u1", "sA", "off")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["session_state"], "off")
+        backups = [name for name in os.listdir(self.root / "model-perf") if ".corrupt-" in name]
+        self.assertEqual(len(backups), 1, "the longer original is saved")
+        self.assertEqual((self.root / "model-perf" / backups[0]).read_bytes(), torn)
+        repaired = self.cli(self.root, "u1", "sA", "doctor", "--repair")
+        self.assertEqual(repaired.returncode, 0, repaired.stderr)
+        self.assertEqual(self.ok(self.root, "u1", "sA", "status")["session_state"], "off")
+        self.assertTrue(self.ok(self.root, "u1", "sA", "doctor")["healthy"])
+
+    def sequences_of_session_rows(self):
+        return [row[1] for row in read_records(self.path)[1:] if row[3] == "session"]
+
+    def test_off_ignores_a_superscript_or_arabic_indic_sequence_instead_of_crashing(self):
+        for text in ("\u00b2", "\u0663", "\uff13"):
+            with self.subTest(sequence=text):
+                records = read_records(self.path_with(self.good))
+                records[-1][1] = text  # the launch row's sequence field
+                write_records(self.path, records)
+                self.break_session_row(sequence=3, value='"yes"')  # the ledger no longer validates
+                done = self.cli(self.root, "u1", "sA", "off")
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertNotIn("Traceback", done.stderr)
+                self.assertEqual(json.loads(done.stdout)["session_state"], "off")
+
+    def path_with(self, payload):
+        self.path.write_bytes(payload)
+        return self.path
+
+    def test_doctor_on_a_ledger_with_a_byte_order_mark_says_so_and_offers_repair(self):
+        self.path.write_bytes(b"\xef\xbb\xbf" + self.good)
+        report = self.ok(self.root, "u1", "sA", "doctor")
+        self.assertFalse(report["healthy"])
+        text = json.dumps(report)
+        self.assertIn("byte order mark", text)
+        self.assertNotIn("move the file aside", text)
+        self.assertTrue(report["repair"]["available"])
+        fixed = self.ok(self.root, "u1", "sA", "doctor", "--repair")
+        self.assertTrue(fixed["repaired"])
+        self.assertTrue(self.path.read_bytes().startswith(b"schema_version,"))
+        self.assertEqual(self.ok(self.root, "u1", "sA", "status")["session_state"], "on")
+        self.assertEqual(len(list((self.root / "model-perf").glob("*.corrupt-*"))), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

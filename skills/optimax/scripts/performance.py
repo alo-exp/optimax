@@ -140,6 +140,10 @@ except ImportError:
     import activation
 
 SCHEMA_VERSION = "2"
+_BOM = b"\xef\xbb\xbf"
+_BOM_REASON = "a byte order mark (EF BB BF) precedes the ledger header"
+_BOM_HINT = ("this version does not read a byte order mark in front of the header: `off` drops it (a copy is "
+             "saved), and doctor --repair strips it and keeps every row (a copy is saved)")
 _SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")  # same rule as activation.py and dispatch_guard.py
 PROJECTIONS = ("platform", "role", "tier", "run_id", "epoch")
 FIELDS = ("schema_version", "sequence", "timestamp", "event_type", "user_id", *PROJECTIONS, "data")
@@ -187,10 +191,13 @@ def _validate_capabilities(validation, models):
 def _validate_assessment_request(request):
     for field in ("run_id", "effective_model_id", "effective_effort", "execution_id"):
         _string(request[field], field)
+    problems = []
     if type(request["score"]) is not int or not 0 <= request["score"] <= 5:
-        raise ValueError("score must be an integer from 0 to 5")
+        problems.append("score must be an integer from 0 to 5")
     if type(request["verified"]) is not bool:
-        raise ValueError("verified must be a boolean")
+        problems.append("verified must be a boolean")
+    if problems:
+        raise ValueError("; ".join(problems))
 
 
 _MISSING = object()
@@ -2026,7 +2033,13 @@ class Engine:
         if payload is None:
             return dict(report, healthy=True, rows=0, first_bad=None, repaired=False if repair else None,
                         hint="there is no ledger for this user in this project")
+        bom = payload.startswith(_BOM)
+        if bom:
+            payload = payload[len(_BOM):]  # judged and repaired without the mark; the original is what gets saved
         found = self._inspect(payload)
+        if bom and found["first_bad"] is None:
+            found = dict(found, first_bad=dict(sequence=None, line=1, reason=_BOM_REASON),
+                         valid_rows=found["rows"], rows_after=0)
         healthy = found["first_bad"] is None
         report.update(healthy=healthy, rows=found["rows"], first_bad=found["first_bad"],
                       valid_prefix_rows=found["valid_rows"], rows_after_first_bad=found["rows_after"])
@@ -2051,6 +2064,12 @@ class Engine:
         report["hint"] = ("restore the committed copy with: " + restore) if head_valid else (
             "no row of this ledger can be kept: move the file aside, or restore it from git or a backup"
             if keep < 1 else report["repair"]["note"])
+        if bom:
+            report["byte_order_mark"] = True
+            report["hint"] = (_BOM_HINT + " " + report["hint"]) if keep >= 1 and not head_valid else (
+                _BOM_REASON + ". " + report["hint"])
+            if keep >= 1 and drop == 0:
+                report["repair"]["note"] = _BOM_HINT
         if not repair:
             return report
         if head_valid:
@@ -2062,7 +2081,7 @@ class Engine:
                              % self._relative_ledger())
         prefix = payload[:len(found["keep_bytes"])]
         self._parse_ledger_bytes(prefix)  # the kept rows must load as a ledger of their own
-        backup = self._write_backup(access, payload)
+        backup = self._write_backup(access, _BOM + payload if bom else payload)
         self._replace_ledger_bytes(access, prefix)
         return dict(report, repaired=True, backup=str(backup), kept_rows=keep, dropped_rows=drop,
                     note=report["repair"]["note"])
@@ -2112,6 +2131,12 @@ class Engine:
         if parsed["header"] != FIELDS:
             raise self._off_impossible(error)
         rows = parsed["rows"]
+        torn = False
+        if rows and parsed["failure"] is None and not payload.endswith((b"\n", b"\r")):
+            # A last row that has no line end and does not validate is a torn write that still parses as CSV: it
+            # is cut like an unparseable tail, or the off row after it would be lost by `doctor --repair`.
+            damage = self._first_damage(parsed["header"], rows)
+            torn = damage is not None and damage[0] == len(rows)
         owner = self.user
         if rows and isinstance(rows[0].get("user_id"), str) and rows[0]["user_id"] != self.user:
             owner = rows[0]["user_id"]
@@ -2132,14 +2157,18 @@ class Engine:
         backup = None
         if changed:
             kept = payload
-            if parsed["failure"] is not None:
+            if torn:
+                rows = rows[:-1]
+                kept = "".join(parsed["lines"][:parsed["ends"][-2] if len(parsed["ends"]) > 1 else 1]
+                               ).encode("utf-8", "surrogateescape")
+            elif parsed["failure"] is not None:
                 ends = parsed["ends"]
                 kept = "".join(parsed["lines"][:ends[-1] if ends else 1]).encode("utf-8", "surrogateescape")
-            if (parsed["failure"] is not None or bom or fresh) and original.strip():
+            if (parsed["failure"] is not None or torn or bom or fresh) and original.strip():
                 backup = self._write_backup(access, original)
             separator = b"" if kept.endswith((b"\n", b"\r")) else b"\r\n"
             numbers = [int(row["sequence"]) for row in rows
-                       if isinstance(row.get("sequence"), str) and row["sequence"].isdigit()]
+                       if isinstance(row.get("sequence"), str) and re.fullmatch(r"[0-9]+", row["sequence"])]
             sequence = max(numbers + [len(rows)])
             added = b""
             if not rows:
