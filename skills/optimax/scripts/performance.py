@@ -140,6 +140,8 @@ except ImportError:
     import activation
 
 SCHEMA_VERSION = "2"
+_OWNER_REASON = "ledger holds user %s, not %s (the same id in another letter case)"
+_OWNER_REMEDY = "Nothing is wrong with the file: rerun with --user %s"
 _BOM = b"\xef\xbb\xbf"
 _BOM_REASON = "a byte order mark (EF BB BF) precedes the ledger header"
 _BOM_HINT = ("this version does not read a byte order mark in front of the header: `off` drops it (a copy is "
@@ -293,10 +295,11 @@ class LedgerError(ValueError):
     """A ledger the controller cannot accept. `reason` is the bare cause; `sequence` the offending
     row (1 = metadata; None when the whole file, such as its header, is at fault)."""
 
-    def __init__(self, message, sequence=None, reason=None):
+    def __init__(self, message, sequence=None, reason=None, owner=None):
         super().__init__(message)
         self.sequence = sequence
         self.reason = message if reason is None else reason
+        self.owner = owner  # the user spelling the ledger holds, when only the letter case differs from --user
 
 
 def _csv_damage(message, line=None):
@@ -1122,6 +1125,10 @@ class Engine:
         if not rows:
             raise LedgerError("ledger metadata is missing", 1)
         for index, row in enumerate(rows, 1):
+            owner = row.get("user_id")
+            if (isinstance(owner, str) and owner != self.user and owner.casefold() == self.user.casefold()
+                    and set(row) == set(header)):
+                raise LedgerError(_OWNER_REASON % (owner, self.user), index, owner=owner)
             if (set(row) != set(header) or row["schema_version"] != version
                     or row["sequence"] != str(index) or row["user_id"] != self.user
                     or row["event_type"] not in EVENT_TYPES):
@@ -1194,8 +1201,9 @@ class Engine:
             place.append("sequence %d" % error.sequence)
             if lines and 0 < error.sequence <= len(lines):
                 place.append("line %d" % lines[error.sequence - 1])
-        return LedgerError("%s (%s). %s" % (error.reason, ", ".join(place), self._remedy()),
-                           error.sequence, error.reason)
+        remedy = self._remedy() if error.owner is None else _OWNER_REMEDY % error.owner
+        return LedgerError("%s (%s). %s" % (error.reason, ", ".join(place), remedy),
+                           error.sequence, error.reason, error.owner)
 
     def _remedy(self):
         """What to do about a damaged ledger; it ends with the read-only doctor command."""
@@ -1941,7 +1949,7 @@ class Engine:
                     rows.append(row)
                     ends.append(reader.line_num)
             except csv.Error as error:
-                failure = (len(rows) + 1 if header else None, reader.line_num,
+                failure = (len(rows) + 1 if header else None, reader.line_num + 1,  # the bad row starts after the last good one
                            "invalid CSV: " + " ".join(str(error).splitlines()))
         finally:
             csv.field_size_limit(previous)
@@ -2020,6 +2028,7 @@ class Engine:
         """Diagnose this user's ledger. Read-only (no lock, nothing written) unless `repair`, which keeps
         the longest valid prefix after saving a copy and refuses a git-tracked ledger whose committed
         copy is valid (restore that instead)."""
+        self._safe_paths()  # a symlinked model-perf or ledger is named as such, not left to an open() errno
         if repair:
             with self._locked() as access:
                 return self._doctor(access, True)
@@ -2064,6 +2073,9 @@ class Engine:
         report["hint"] = ("restore the committed copy with: " + restore) if head_valid else (
             "no row of this ledger can be kept: move the file aside, or restore it from git or a backup"
             if keep < 1 else report["repair"]["note"])
+        owner = self._spelling_owner(payload)
+        if owner is not None:
+            report.update(ledger_user=owner, hint=_OWNER_REMEDY % owner + " (the ledger holds user %s)" % owner)
         if bom:
             report["byte_order_mark"] = True
             report["hint"] = (_BOM_HINT + " " + report["hint"]) if keep >= 1 and not head_valid else (
@@ -2085,6 +2097,17 @@ class Engine:
         self._replace_ledger_bytes(access, prefix)
         return dict(report, repaired=True, backup=str(backup), kept_rows=keep, dropped_rows=drop,
                     note=report["repair"]["note"])
+
+    def _spelling_owner(self, payload):
+        """The user spelling of a ledger whose rows differ from --user only in letter case, else None."""
+        try:
+            rows = self._parse_leniently(payload)["rows"]
+        except (UnicodeError, csv.Error, ValueError):
+            return None
+        owner = rows[0].get("user_id") if rows else None
+        if isinstance(owner, str) and owner != self.user and owner.casefold() == self.user.casefold():
+            return owner
+        return None
 
     def _off_impossible(self, error):
         """The error when `off` cannot be appended to the ledger (its header is not the current one): it names

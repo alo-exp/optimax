@@ -192,5 +192,63 @@ class LenientOffAndDoctor(DamagedLedgerCase):
         self.assertEqual(len(list((self.root / "model-perf").glob("*.corrupt-*"))), 1)
 
 
+class UserSpellingMismatch(DamagedLedgerCase):
+    """P2b-R1-04: a ledger recorded for `Alice` read with `--user alice` (a case-insensitive volume) names the
+    owner and the command that works, instead of calling the file corrupt."""
+
+    def setUp(self):
+        super().setUp()
+        records = read_records(self.path)
+        for row in records[1:]:
+            row[4] = "U1"
+            row[-1] = row[-1].replace('"user_id":"u1"', '"user_id":"U1"')
+        write_records(self.path, records)
+
+    def test_status_on_and_prepare_name_the_owner_and_the_rerun(self):
+        for arguments in (("status",), ("on",)):
+            with self.subTest(command=arguments[0]):
+                done = self.cli(self.root, "u1", "sA", *arguments)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn("ledger holds user U1", done.stderr)
+                self.assertIn("rerun with --user U1", done.stderr)
+                self.assertNotIn("corrupt ledger event", done.stderr)
+                self.assertNotIn("Restore the file", done.stderr)
+
+    def test_doctor_names_the_owner_instead_of_moving_the_file_aside(self):
+        report = self.ok(self.root, "u1", "sA", "doctor")
+        text = json.dumps(report)
+        self.assertIn("rerun with --user U1", report["hint"])
+        self.assertNotIn("move the file aside", text)
+        self.assertEqual(report["ledger_user"], "U1")
+
+    def test_the_owner_spelling_works(self):
+        self.path.rename(self.path.with_name("U1-model-perf.csv"))
+        self.assertEqual(self.ok(self.root, "U1", "sA", "status")["session_state"], "on")
+        self.assertTrue(self.ok(self.root, "U1", "sA", "doctor")["healthy"])
+
+
+class DoctorLines(DamagedLedgerCase):
+    """P2b-R1-05 / P2b-R1-06: doctor names the line where the bad row starts and refuses symlinked paths."""
+
+    def test_an_unparseable_row_is_reported_at_the_line_it_starts_on(self):
+        lines = self.good.count(b"\n")
+        self.path.write_bytes(self.good + b'1,2,3,"torn')
+        report = self.ok(self.root, "u1", "sA", "doctor")
+        self.assertFalse(report["healthy"])
+        self.assertEqual(report["first_bad"]["line"], lines + 1)
+        self.assertEqual(report["first_bad"]["sequence"], lines)  # the row's own number: header is line 1
+
+    def test_a_symlinked_model_perf_directory_says_symlinks_are_not_allowed(self):
+        real = self.base / "elsewhere"
+        real.mkdir()
+        (self.root / "model-perf").rename(real / "model-perf")
+        (self.root / "model-perf").symlink_to(real / "model-perf")
+        done = self.cli(self.root, "u1", "sA", "doctor")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("symlink", done.stderr)
+        self.assertNotIn("Errno", done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
