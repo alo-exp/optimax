@@ -1152,12 +1152,12 @@ if __name__ == "__main__":
     unittest.main()
 
 
-# The files the S11 package owns that talk about the Codex review checks (the hosts and architecture pages belong to the
-# docs package and are checked by their own owner).
+# The files that talk about the Codex review checks. The hosts and architecture pages were added in S12.
 CODEX_REVIEW_DOCS = (
     "CHANGELOG.md", "README.md", "INSTALL.md", "site/content/help/limits.md", "site/content/help/install.md",
     "site/content/help/troubleshooting.md", "site/content/docs/review-ladder.md", "skills/review-ladder/SKILL.md",
     "skills/optimax/references/calculator.md", "skills/optimax/references/platforms.md",
+    "site/content/docs/hosts-and-native-modes.md", "site/content/docs/architecture.md",
 )
 
 
@@ -1221,3 +1221,62 @@ class CodexReviewLiveFactsDocTests(DocTestCase):
             self.assertDocHas(text, "user_prompt_submit:0:0", path)
             self.assertDocLacks(text, "key is not confirmed", path)
             self.assertDocLacks(text, "not confirmed live", path)
+
+    def test_the_hosts_and_architecture_pages_state_the_codex_0_173_0_live_facts(self):
+        for path in ("site/content/docs/hosts-and-native-modes.md", "site/content/docs/architecture.md"):
+            text = self.text(path)
+            self.assertDocHasAll(text, (
+                "0.173.0", "confirmed live", "agent_path", "mcp__agentmemory__", "honoured",
+            ), path)
+
+    def test_the_hosts_page_names_the_review_prompt_key_and_the_codex_exec_block_rule(self):
+        path = "site/content/docs/hosts-and-native-modes.md"
+        text = self.text(path)
+        self.assertDocHas(text, "user_prompt_submit:0:0", path)
+        self.assertDocHasAll(text, ("`codex exec`", "blocked by hook"), path)
+
+    def test_no_owned_doc_or_the_changelog_calls_the_codex_review_checks_unconfirmed(self):
+        # Repo-wide: the review prompt check's payloads and its user_prompt_submit key are confirmed on 0.173.0.
+        for path in [*OWNED_DOCS, ROOT / "README.md", ROOT / "INSTALL.md", ROOT / "CHANGELOG.md"]:
+            text = normal(path.read_text(encoding="utf-8"))
+            label = str(path.relative_to(ROOT))
+            for stale in ("not confirmed live", "key is not confirmed", "follow the hook schema"):
+                self.assertDocLacks(text, stale, label)
+
+
+class PreToolUseMatcherDocTests(DocTestCase):
+    """S12: every doc that quotes a PreToolUse matcher quotes the one hooks/hooks.json ships, exactly."""
+
+    QUOTED = re.compile(r"\^\(Agent\|Task\|SendMessage\)\$[^\s`\"']*")
+
+    @staticmethod
+    def shipped_matcher():
+        for entry in json.loads(read("hooks/hooks.json"))["hooks"]["PreToolUse"]:
+            for hook in entry["hooks"]:
+                if GUARD_SCRIPT.rsplit("/", 1)[1] in hook["command"]:
+                    return entry["matcher"]
+        raise AssertionError("hooks/hooks.json has no PreToolUse dispatch guard")
+
+    @staticmethod
+    def scanned_files():
+        for path in sorted(ROOT.rglob("*")):
+            if path.suffix not in (".md", ".html", ".js") or not path.is_file():
+                continue
+            if set(path.relative_to(ROOT).parts) & {"node_modules", ".git", "tests"}:
+                continue
+            yield path
+
+    def test_every_quoted_pretooluse_matcher_is_the_shipped_one(self):
+        shipped = self.shipped_matcher()
+        found, mismatches = set(), []
+        for path in self.scanned_files():
+            label = str(path.relative_to(ROOT))
+            for quoted in self.QUOTED.findall(path.read_text(encoding="utf-8")):
+                found.add(label)
+                if quoted != shipped:
+                    mismatches.append(f"{label}: {quoted}")
+        self.assertTrue({"CHANGELOG.md", "skills/optimax/references/calculator.md",
+                         "skills/optimax/references/platforms.md",
+                         "site/content/docs/hosts-and-native-modes.md"} <= found,
+                        "the scan no longer finds the known quotes")
+        self.assertEqual(mismatches, [], f"matcher quotes differ from hooks/hooks.json: {shipped}")
