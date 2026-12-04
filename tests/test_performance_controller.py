@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -887,8 +888,11 @@ class CodexGuardTrustTests(ControllerCase):
                                encoding="utf-8")
         self.assertEqual(self.run_on("status")["guard_trust"], "untrusted")
 
-    def test_unreadable_missing_or_oversized_config_is_unknown_never_trusted(self):
-        self.assertEqual(self.run_on("status")["guard_trust"], "unknown")  # no config.toml
+    def test_a_missing_config_is_untrusted_an_unreadable_or_oversized_one_is_unknown_never_trusted(self):
+        missing = self.run_on("status")  # no config.toml: Codex has trusted nothing
+        self.assertEqual(missing["guard_trust"], "untrusted")
+        self.assertEqual(set(missing["hooks_trust"].values()), {"untrusted"})
+        self.assertIn("no Codex config", missing["guard_trust_instruction"])
         self.config.mkdir()  # a directory where the file should be
         self.assertEqual(self.run_on("status")["guard_trust"], "unknown")
         self.config.rmdir()
@@ -1543,7 +1547,7 @@ class CodexPrepareNoticeTests(ControllerCase):
         return self.ok(self.root, "u1", "s1", "prepare", request=request, env=self.env_extra)
 
     def test_prepare_on_codex_carries_the_notice_when_trust_is_not_unverified(self):
-        for config, state in ((None, "unknown"), ('[hooks.state."other:x:pre_tool_use:0:0"]\n', "untrusted")):
+        for config, state in ((None, "untrusted"), ('[hooks.state."other:x:pre_tool_use:0:0"]\n', "untrusted")):
             with self.subTest(state=state):
                 if config is not None:
                     (self.codex_home / "config.toml").write_text(config, encoding="utf-8")
@@ -1587,6 +1591,707 @@ class SystemPythonTests(ControllerCase):
         self.assertIs(json.loads(done.stdout)["abandoned"], True)
         status = json.loads(self.cli(root, "u1", "s1", "status", python=python).stdout)
         self.assertEqual(status["pending_runs"], [])
+
+
+
+# ---------------------------------------------------------------- 0.7.6 pre-sweep repairs (package R4)
+
+def nested_list(depth):
+    value = []
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
+def nested_json(depth):
+    return "[" * depth + "]" * depth
+
+
+class RevertRefusalOnEveryTransition(ControllerCase):
+    """P2-01: the model-revert refusal applies to context_floor_raised and capability_fallback too."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.base / "proj"
+        self.root.mkdir()
+        self.engine = Engine(self.root, "u1")
+        self.engine.set_enabled("s1", True)
+
+    def executor(self, terra, steps, **extra):
+        return self.engine.prepare("s1", "codex", "executor", "low", {"terra": terra, "sol": "sol-v1"}, steps, **extra)
+
+    def advisor(self, sol, level, **extra):
+        return self.engine.prepare("s1", "codex", "advisor", None, {"sol": sol, "astra": "astra-v1"}, [0, 1, 2],
+                                   advice_level=level, **extra)
+
+    def test_capability_fallback_refuses_a_flip_back_to_an_id_the_track_already_left(self):
+        self.executor("terra-v1", [1, 2])
+        moved = self.executor("terra-v2", [1, 2])
+        self.assertEqual(moved["reason"], "model_version_changed")
+        before = self.engine.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "model revert refused"):
+            self.executor("terra-v1", [2])  # rung 1 is gone: capability_fallback, and terra-v1 is a revert
+        self.assertEqual(self.engine.path.read_bytes(), before, "a refusal writes nothing")
+        again = self.executor("terra-v1", [2], allow_model_revert=True)
+        self.assertEqual((again["reason"], again["model_id"]), ("capability_fallback", "terra-v1"))
+
+    def test_the_current_id_is_still_accepted_on_a_capability_fallback(self):
+        self.executor("terra-v1", [1, 2])
+        self.executor("terra-v2", [1, 2])
+        fallback = self.executor("terra-v2", [2])
+        self.assertEqual((fallback["reason"], fallback["model_id"]), ("capability_fallback", "terra-v2"))
+
+    def test_context_floor_raised_refuses_a_flip_back_to_an_id_the_track_already_left(self):
+        self.advisor("sol-v1", "medium")
+        moved = self.advisor("sol-v2", "medium")
+        self.assertEqual(moved["reason"], "model_version_changed")
+        before = self.engine.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "model revert refused"):
+            self.advisor("sol-v1", "super_high")
+        self.assertEqual(self.engine.path.read_bytes(), before, "a refusal writes nothing")
+        raised = self.advisor("sol-v2", "super_high")
+        self.assertEqual(raised["reason"], "context_floor_raised", "the current id is not a revert")
+
+    def test_a_bypassed_revert_no_longer_makes_the_real_current_id_look_like_one(self):
+        self.advisor("sol-v1", "medium")
+        self.advisor("sol-v2", "medium")
+        with self.assertRaises(ValueError):
+            self.advisor("sol-v1", "super_high")
+        status = self.engine.status("s1")
+        self.assertEqual([track["model_id"] for track in status["tracks"]], ["sol-v2"])
+
+
+class LenientOffRepairTests(DamagedLedgerCase):
+    """P2-02 / PX-05: `off` works whenever the header line is intact, and says what to do when it cannot."""
+
+    def last_rows(self):
+        return read_records(self.path)
+
+    def assert_off_recorded(self, result):
+        self.assertTrue(result["ledger_damaged"])
+        self.assertEqual(result["session_state"], "off")
+        self.assertFalse(result["enabled"])
+
+    def test_off_works_on_a_torn_tail_inside_a_quoted_field_and_keeps_a_copy_of_every_byte(self):
+        torn = self.good[:-40]  # cut inside the launch row's quoted data field
+        self.path.write_bytes(torn)
+        done = self.cli(self.root, "u1", "sA", "off")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assert_off_recorded(json.loads(done.stdout))
+        backups = [name for name in os.listdir(self.root / "model-perf") if ".corrupt-" in name]
+        self.assertEqual(len(backups), 1)
+        self.assertEqual((self.root / "model-perf" / backups[0]).read_bytes(), torn, "the damaged bytes are kept")
+        status = self.ok(self.root, "u1", "sA", "status")
+        self.assertEqual(status["session_state"], "off")
+        self.assertEqual(self.ok(self.root, "u1", "sB", "status")["session_state"], "on")
+
+    def test_off_on_a_torn_tail_is_idempotent_and_the_second_call_writes_nothing(self):
+        self.path.write_bytes(self.good[:-40])
+        self.ok(self.root, "u1", "sA", "off")
+        after = self.path.read_bytes()
+        names = sorted(os.listdir(self.root / "model-perf"))
+        self.ok(self.root, "u1", "sA", "off")
+        self.assertEqual(self.path.read_bytes(), after)
+        self.assertEqual(sorted(os.listdir(self.root / "model-perf")), names)
+
+    def test_off_works_when_a_row_is_not_valid_utf8(self):
+        lines = self.good.split(b"\r\n")
+        lines[3] = lines[3].replace(b"sB", b"s\xff")
+        damaged = b"\r\n".join(lines)
+        self.path.write_bytes(damaged)
+        done = self.cli(self.root, "u1", "sA", "off")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assert_off_recorded(json.loads(done.stdout))
+        self.assertTrue(self.path.read_bytes().startswith(damaged), "append-only: the damaged bytes stay")
+
+    def test_off_works_on_a_header_only_ledger_and_leaves_a_healthy_one(self):
+        header = self.good.split(b"\r\n")[0] + b"\r\n"
+        self.path.write_bytes(header)
+        done = self.cli(self.root, "u1", "sA", "off")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        result = json.loads(done.stdout)
+        self.assertEqual(result["session_state"], "off")
+        self.assertTrue(self.path.read_bytes().startswith(header))
+        self.assertTrue(self.ok(self.root, "u1", "sA", "doctor")["healthy"])
+        self.assertEqual(self.ok(self.root, "u1", "sA", "status")["session_state"], "off")
+
+    def test_a_cut_after_the_header_leaves_a_ledger_off_can_still_use(self):
+        header = self.good.split(b"\r\n")[0]
+        for tail in (b"", b"\r\n", b"1,1,2026"):
+            with self.subTest(tail=tail):
+                self.path.write_bytes(header + b"\r\n" + tail if tail else header)
+                done = self.cli(self.root, "u1", "sA", "off")
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(json.loads(done.stdout)["session_state"], "off")
+
+    def test_a_damaged_header_says_to_run_doctor_repair_and_then_off(self):
+        records = read_records(self.path)
+        records[0][3] = "kind"
+        write_records(self.path, records)
+        damaged = self.path.read_bytes()
+        done = self.cli(self.root, "u1", "sA", "off")
+        self.assertEqual(done.returncode, 1)
+        message = " ".join(done.stderr.split())
+        self.assertIn("--repair", message)
+        self.assertIn("doctor", message)
+        self.assertIn("and then `off`", message)
+        self.assertTrue(done.stderr.strip().endswith(self.doctor_command()), done.stderr)
+        self.assertEqual(self.path.read_bytes(), damaged)
+
+    def test_an_empty_file_or_a_cut_header_starts_a_fresh_ledger_with_off_recorded(self):
+        for content in (b"", b"\r\n", self.good[:20], self.good.split(b"\r\n")[0][:-1]):
+            with self.subTest(content=content[:20]):
+                self.path.write_bytes(content)
+                done = self.cli(self.root, "u1", "sA", "off")
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(json.loads(done.stdout)["session_state"], "off")
+                self.assertTrue(self.ok(self.root, "u1", "sA", "doctor")["healthy"])
+                self.assertEqual(self.ok(self.root, "u1", "sA", "status")["session_state"], "off")
+                for name in os.listdir(self.root / "model-perf"):
+                    if ".corrupt-" in name:
+                        self.assertEqual((self.root / "model-perf" / name).read_bytes(), content)
+                        (self.root / "model-perf" / name).unlink()
+
+    def test_off_works_after_a_stray_quote_in_the_middle_of_the_file(self):
+        lines = self.good.split(b"\r\n")
+        lines[3] += b"x"  # sB's row ends with a stray character after its closing quote
+        damaged = b"\r\n".join(lines)
+        self.path.write_bytes(damaged)
+        done = self.cli(self.root, "u1", "sA", "off")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["session_state"], "off")
+        self.assertEqual([(self.root / "model-perf" / name).read_bytes() for name in os.listdir(self.root / "model-perf")
+                          if ".corrupt-" in name], [damaged])
+
+    def test_off_works_with_a_nul_byte_in_a_row(self):
+        lines = self.good.split(b"\r\n")
+        lines[3] = lines[3].replace(b"sB", b"s\x00B")
+        self.path.write_bytes(b"\r\n".join(lines))
+        done = self.cli(self.root, "u1", "sA", "off")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["session_state"], "off")
+
+    def test_off_works_when_the_file_starts_with_a_byte_order_mark(self):
+        marked = b"\xef\xbb\xbf" + self.good
+        self.path.write_bytes(marked)
+        self.assertEqual(self.cli(self.root, "u1", "sA", "status").returncode, 1)
+        done = self.cli(self.root, "u1", "sA", "off")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.ok(self.root, "u1", "sA", "status")["session_state"], "off")
+        self.assertEqual(self.ok(self.root, "u1", "sB", "status")["session_state"], "on")
+        self.assertEqual([(self.root / "model-perf" / name).read_bytes() for name in os.listdir(self.root / "model-perf")
+                          if ".corrupt-" in name], [marked])
+
+    def test_a_mangled_header_with_a_valid_committed_copy_names_git_restore(self):
+        repo = self.repo("tracked")
+        engine = Engine(repo, "u1")
+        engine.set_enabled("sA", True)
+        git(repo, "add", "model-perf")
+        git(repo, "commit", "-q", "-m", "ledger")
+        path = self.ledger(repo, "u1")
+        path.write_bytes(path.read_bytes().replace(b"event_type", b"kind", 1))
+        done = self.cli(repo, "u1", "sA", "off")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("git restore -- model-perf/u1-model-perf.csv", done.stderr)
+        self.assertNotIn("--repair", done.stderr.split("Or diagnose")[0])
+
+
+class CsvDamageNamesTheLine(DamagedLedgerCase):
+    """P2-02: a ledger the CSV reader cannot parse is reported with its file and line."""
+
+    def test_status_names_file_and_line_of_an_unterminated_quoted_field(self):
+        self.path.write_bytes(self.good[:-40])
+        done = self.cli(self.root, "u1", "sA", "status")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("model-perf/u1-model-perf.csv", done.stderr)
+        self.assertIn("line 6", done.stderr)
+        self.assertTrue(done.stderr.strip().endswith(self.doctor_command()), done.stderr)
+        self.assertEqual(done.stderr.count("\n"), 1, "one line")
+
+
+class CaseVariantUserTests(ControllerCase):
+    """P2-06: on a case-insensitive volume `U1` opens the file `u1` wrote; off must not damage it."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.base / "proj"
+        self.root.mkdir()
+        owner = Engine(self.root, "u1")
+        owner.set_enabled("s1", True)
+        owner.prepare("s1", "codex", "executor", "low", CODEX_MODELS, list(range(7)))
+        self.path = owner.path
+        records = read_records(self.path)
+        records[2][-1] = records[2][-1].replace('"enabled":true', '"enabled":"yes"')  # damage s1's own row
+        write_records(self.path, records)
+
+    def case_folded(self, user):
+        engine = Engine(self.root, user)
+        engine.path = self.path  # what a case-insensitive volume resolves `U1-model-perf.csv` to
+        return engine
+
+    def test_off_adopts_the_spelling_the_ledger_already_holds(self):
+        result = self.case_folded("U1").set_enabled("s1", False)
+        self.assertTrue(result["ledger_damaged"])
+        last = read_records(self.path)[-1]
+        self.assertEqual(last[4], "u1", "the appended row carries the owner's spelling")
+        self.assertEqual(json.loads(last[-1])["enabled"], False)
+        self.assertEqual({row[4] for row in read_records(self.path)[1:]}, {"u1"})
+
+    def test_off_refuses_when_the_ledger_belongs_to_a_different_user(self):
+        before = self.path.read_bytes()
+        engine = Engine(self.root, "someone-else")
+        engine.path = self.path
+        with self.assertRaisesRegex(ValueError, r"recorded for user u1.*--user u1"):
+            engine.set_enabled("s1", False)
+        self.assertEqual(self.path.read_bytes(), before)
+
+
+class ModelValuesAreValidated(ControllerCase):
+    """P2-04: every value of `models` is a model id string, one line, never a traceback."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.base / "proj"
+        self.root.mkdir()
+        self.engine = Engine(self.root, "u1")
+        self.engine.set_enabled("s1", True)
+
+    def test_a_non_string_id_for_an_unused_family_is_refused_before_anything_is_stored(self):
+        before = self.engine.path.read_bytes()
+        for bad in (None, 5, "", ["x"], {"a": 1}, True, "x" * 5000):
+            with self.subTest(bad=repr(bad)[:20]):
+                with self.assertRaisesRegex(ValueError, r"models\[sol\] must be a nonempty string"):
+                    self.engine.prepare("s1", "codex", "executor", "low", {"terra": "terra-v1", "sol": bad},
+                                        [0, 1, 2])
+        self.assertEqual(self.engine.path.read_bytes(), before)
+
+    def test_the_cli_reports_one_line_and_no_traceback_even_on_the_second_prepare(self):
+        request = dict(platform="codex", role="executor", tier="low", models={"terra": "terra-v1", "sol": None},
+                       available_steps=[0, 1, 2])
+        self.ok(self.root, "u1", "s1", "on")
+        for _ in range(2):
+            done = self.cli(self.root, "u1", "s1", "prepare", request=request)
+            self.assertEqual(done.returncode, 1)
+            self.assertTrue(done.stderr.startswith("error: "), done.stderr)
+            self.assertEqual(done.stderr.count("\n"), 1)
+            self.assertNotIn("Traceback", done.stderr)
+
+    def test_a_valid_extra_family_is_still_stored(self):
+        run = self.engine.prepare("s1", "codex", "executor", "low", {"terra": "terra-v1", "sol": "sol-v1"}, [0, 1, 2])
+        self.assertEqual(run["models"], {"terra": "terra-v1", "sol": "sol-v1"})
+
+
+class ForeignAbsoluteRoots(ControllerCase):
+    """P2-05: a recorded Windows root on POSIX (and the reverse) is syntactically fine, not damage."""
+
+    ABSOLUTE = ("/a/b", "/", "C:\\work\\proj", "c:\\", "\\\\server\\share\\proj")
+    NOT_ABSOLUTE = ("", "a/b", "a\\b", "C:proj", "/a/../b", "/a/", "C:\\a\\..\\b", "C:\\a\\", "\\\\server",
+                    "C:\\a\\\\b", "C:/", "C:/a", 5, None)
+
+    def test_absolute_normalized_is_judged_syntactically_for_both_systems(self):
+        for text in self.ABSOLUTE:
+            with self.subTest(text=text):
+                self.assertTrue(performance._absolute_root(text), text)
+        for text in self.NOT_ABSOLUTE:
+            with self.subTest(text=text):
+                self.assertFalse(performance._absolute_root(text), text)
+
+    def make_windows_bound(self):
+        root = self.base / "my proj"
+        root.mkdir()
+        engine = Engine(root, "u1")
+        engine.set_enabled("s1", True)
+        windows = "C:\\work\\proj"
+        text = engine.path.read_text(encoding="utf-8").replace(str(root), windows.replace("\\", "\\\\"))
+        engine.path.write_bytes(text.encode("utf-8"))
+        return root, engine, windows
+
+    def test_a_windows_rooted_ledger_is_a_binding_mismatch_with_a_relocate_remedy_not_damage(self):
+        _, engine, windows = self.make_windows_bound()
+        with self.assertRaises(ValueError) as caught:
+            engine.status("s1")
+        message = str(caught.exception)
+        self.assertIn("ledger project binding mismatch", message)
+        self.assertIn(windows, message)
+        self.assertNotIsInstance(caught.exception, performance.LedgerError)
+
+    def test_relocate_accepts_the_windows_root_and_the_ledger_loads_afterwards(self):
+        _, engine, windows = self.make_windows_bound()
+        self.assertEqual(engine.relocate(windows)["from_root"], windows)
+        self.assertEqual(engine.status("s1")["session_state"], "on")
+
+    def test_a_windows_rooted_ledger_is_trusted_through_git_binding(self):
+        repo = self.repo("my repo")
+        engine = Engine(repo, "u1")
+        engine.set_enabled("s1", True)
+        windows = "C:\\work\\proj"
+        text = engine.path.read_text(encoding="utf-8").replace(str(repo), windows.replace("\\", "\\\\"))
+        engine.path.write_bytes(text.encode("utf-8"))
+        git(repo, "add", "model-perf")
+        git(repo, "commit", "-q", "-m", "ledger")
+        self.assertEqual(engine.status("s1")["session_state"], "on")
+
+
+class DeepNestingIsDamageNotATraceback(DamagedLedgerCase):
+    """P2-08: RecursionError from a deeply nested row or request is a reported error."""
+
+    def deep_row(self):
+        records = read_records(self.path)
+        records[2][-1] = nested_json(200000)
+        write_records(self.path, records)
+
+    def test_status_doctor_and_off_report_a_deeply_nested_row_without_a_traceback(self):
+        self.deep_row()
+        status = self.cli(self.root, "u1", "sA", "status")
+        self.assertEqual(status.returncode, 1)
+        self.assertTrue(status.stderr.startswith("error: "), status.stderr)
+        self.assertNotIn("Traceback", status.stderr)
+        self.assertIn("sequence 2", status.stderr)
+        doctor = self.cli(self.root, "u1", "sA", "doctor")
+        self.assertEqual(doctor.returncode, 0, doctor.stderr)
+        self.assertEqual(json.loads(doctor.stdout)["first_bad"]["sequence"], 2)
+        off = self.cli(self.root, "u1", "sB", "off")
+        self.assertEqual(off.returncode, 0, off.stderr)
+        self.assertEqual(json.loads(off.stdout)["session_state"], "off")
+
+    def test_import_history_of_a_deeply_nested_row_is_one_error(self):
+        engine = Engine(self.root, "u1")
+        with self.assertRaisesRegex(ValueError, "nested too deeply"):
+            engine.import_history([{"value": nested_list(200000)}])
+
+    def test_main_reports_any_recursion_error_as_one_error_line(self):
+        with patch.object(Engine, "status", side_effect=RecursionError("maximum recursion depth exceeded")), \
+                patch("sys.stderr", new_callable=__import__("io").StringIO) as stderr:
+            code = performance.main(["--root", str(self.root), "--user", "u1", "--session", "sA", "status"])
+        self.assertEqual(code, 1)
+        self.assertTrue(stderr.getvalue().startswith("error: "))
+        self.assertEqual(stderr.getvalue().count("\n"), 1)
+
+
+class AbandonNamesTheRightUser(ControllerCase):
+    """P2-11: a run another user prepared is abandoned with that user's id, which the error names."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.base / "proj"
+        self.root.mkdir()
+        alice = Engine(self.root, "alice")
+        alice.set_enabled("s1", True)
+        self.run = alice.prepare("s1", "codex", "executor", "low", CODEX_MODELS, list(range(7)))
+        bob = Engine(self.root, "bob")
+        bob.set_enabled("s2", True)
+
+    def test_the_error_names_the_user_whose_ledger_holds_the_run(self):
+        before = (self.root / "model-perf" / "bob-model-perf.csv").read_bytes()
+        with self.assertRaisesRegex(ValueError, r"prepared by another user, alice\. Abandon it with --user alice"):
+            Engine(self.root, "bob").abandon(self.run["run_id"])
+        self.assertEqual((self.root / "model-perf" / "bob-model-perf.csv").read_bytes(), before)
+
+    def test_the_cli_names_it_too_and_that_command_works(self):
+        done = self.cli(self.root, "bob", "s2", "abandon", self.run["run_id"])
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("--user alice", done.stderr)
+        closed = self.ok(self.root, "alice", "s1", "abandon", self.run["run_id"])
+        self.assertTrue(closed["abandoned"])
+
+    def test_an_unknown_run_still_says_it_is_not_in_this_ledger(self):
+        with self.assertRaisesRegex(ValueError, "is not in this ledger"):
+            Engine(self.root, "bob").abandon("0" * 32)
+
+
+class BindingMismatchRemedyRuns(ControllerCase):
+    """P2-12: the printed relocate command is complete, quoted and runnable."""
+
+    def test_the_remedy_command_moves_the_binding_when_run_as_printed(self):
+        old = self.base / "old proj"
+        old.mkdir()
+        Engine(old, "u1").set_enabled("s1", True)
+        new = self.base / "new proj"
+        shutil.copytree(old, new)
+        with self.assertRaises(ValueError) as caught:
+            Engine(new, "u1").status("s1")
+        message = str(caught.exception)
+        self.assertIn("binding mismatch", message)
+        command = message.split("run: ", 1)[1]
+        tokens = shlex.split(command)
+        self.assertEqual(tokens[:3], ["python3", "-I", "-B"])
+        self.assertEqual(tokens[tokens.index("--root") + 1], str(new))
+        self.assertEqual(tokens[tokens.index("--user") + 1], "u1")
+        self.assertEqual(json.loads(tokens[tokens.index("--json") + 1]), {"from_root": str(old)})
+        self.assertNotIn("<", command, "no placeholder is left in the command")
+        done = subprocess.run([sys.executable, *tokens[1:]], capture_output=True, text=True, env=self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["to_root"], str(new))
+        self.assertEqual(Engine(new, "u1").status("s1")["session_state"], "on")
+
+
+class ReconcileIsIncremental(ControllerCase):
+    """P2-13: replaying a suffix row validates that row, not the whole ledger again."""
+
+    def test_replaying_300_rows_onto_a_5000_row_base_stays_linear(self):
+        root = self.base / "proj"
+        root.mkdir()
+        engine = Engine(root, "u1")
+
+        def session_rows(rows, prefix, count):
+            for index in range(count):
+                engine._append(rows, "session", dict(session="%s-%d" % (prefix, index), enabled=True,
+                                                    generation=prefix + str(index), source="explicit"))
+
+        common = []
+        engine._initialize(common)
+        session_rows(common, "common", 2999)
+        base = [dict(row) for row in common]
+        session_rows(base, "base", 2000)
+        ours = [dict(row) for row in common]
+        session_rows(ours, "ours", 300)
+        for rows in (base, ours):
+            engine._state(rows)
+        calls = []
+        real = performance._string
+        with patch.object(performance, "_string", side_effect=lambda *a: (calls.append(1), real(*a))[1]):
+            merged, report = engine._replay_onto(base, ours, "ours-0")
+        self.assertEqual(len(merged), 5000 + 300)
+        self.assertEqual(report["common_prefix"], 3000)
+        self.assertLess(len(calls), 60000, "%d row validations for 5300 rows" % len(calls))
+        engine._state(merged)
+
+
+class WindowsStatusCreatesNothing(unittest.TestCase):
+    """P2-14: a read-only status on Windows must not create the per-project lock file."""
+
+    def setUp(self):
+        import test_windows_locking as base
+        self.base_module = base
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name)
+        self.root = self.base / "project"
+        self.home = self.base / "profile"
+        self.root.mkdir()
+        self.home.mkdir()
+        environment = patch.dict(os.environ, dict(HOME=str(self.home), USERPROFILE=str(self.home)))
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    def windows(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        stack = __import__("contextlib").ExitStack()
+        stack.enter_context(patch.object(performance, "fcntl", None))
+        stack.enter_context(patch.object(performance, "msvcrt", self.base_module.FlockAdapter(), create=True))
+        stack.enter_context(patch.object(performance, "time", SimpleNamespace(sleep=Mock()), create=True))
+        self.addCleanup(stack.close)
+
+    def test_status_before_any_write_leaves_the_profile_untouched(self):
+        self.windows()
+        engine = Engine(self.root, "u1")
+        self.assertEqual(engine.status("s1")["session_state"], "unset")
+        self.assertEqual(list(self.home.rglob("*")), [], "status created %s" % list(self.home.rglob("*")))
+
+    def test_a_write_still_creates_and_uses_the_lock_file(self):
+        self.windows()
+        Engine(self.root, "u1").set_enabled("s1", True)
+        self.assertEqual(len(list((self.home / ".optimax" / "locks").glob("*.lock"))), 1)
+        self.assertEqual(Engine(self.root, "u1").status("s1")["session_state"], "on")
+
+
+class InstructionAuditCannotRun(ControllerCase):
+    """P3-09: an unknown home directory is a coverage gap of `on`, never a traceback."""
+
+    def test_on_reports_a_gap_when_the_instruction_audit_cannot_find_a_home_directory(self):
+        root = self.base / "proj"
+        root.mkdir()
+        with patch("performance.audit_instructions", side_effect=RuntimeError("Could not determine home directory.")):
+            result = Engine(root, "u1").set_enabled("s1", True, platform="claude")
+        audit = result["instruction_audit"]
+        self.assertFalse(audit["coverage"]["complete"])
+        self.assertTrue(any("home directory" in gap for gap in audit["coverage"]["gaps"]), audit)
+        self.assertEqual(result["session_state"], "on")
+
+    def test_main_reports_a_runtime_error_as_one_error_line(self):
+        root = self.base / "proj"
+        root.mkdir()
+        with patch.object(Engine, "status", side_effect=RuntimeError("Could not determine home directory.")), \
+                patch("sys.stderr", new_callable=__import__("io").StringIO) as stderr:
+            code = performance.main(["--root", str(root), "--user", "u1", "--session", "s1", "status"])
+        self.assertEqual(code, 1)
+        self.assertEqual(stderr.getvalue(), "error: Could not determine home directory.\n")
+
+
+class TimestampsParseTheSameEverywhere(ControllerCase):
+    """P3-15: stored timestamps are read by one strict grammar, not by the running Python's fromisoformat."""
+
+    ACCEPTED = {
+        "2026-12-04T10:00:00+00:00": "2026-12-04T10:00:00+00:00",
+        "2026-12-04T10:00:00Z": "2026-12-04T10:00:00+00:00",
+        "2026-12-04T10:00:00.5Z": "2026-12-04T10:00:00.500000+00:00",
+        "2026-12-04T10:00:00.123456789+0100": "2026-12-04T10:00:00.123456+01:00",
+        "2026-12-04 10:00:00-05": "2026-12-04T10:00:00-05:00",
+        "2026-12-04T10:00:00.250000+00:00": "2026-12-04T10:00:00.250000+00:00",
+    }
+    REJECTED = ("2026-12-04T10:00:00", "20261204T100000+0000", "2026-W49-4T10:00:00+00:00", "2026-12-04",
+                "2026-12-04T24:00:00+00:00", "2026-12-04X10:00:00+00:00", "2026-13-04T10:00:00+00:00",
+                "2026-12-04T10:00:00+24:00", "", "2026-12-04T10:00:00z", "2026-12-04T10:00:00+00:00\n")
+
+    def test_the_grammar_is_the_same_on_every_python(self):
+        for text, expected in self.ACCEPTED.items():
+            with self.subTest(text=text):
+                self.assertEqual(performance._parse_timestamp(text).isoformat(), expected)
+        for text in self.REJECTED:
+            with self.subTest(text=text):
+                with self.assertRaises(ValueError):
+                    performance._parse_timestamp(text)
+
+    def test_a_ledger_row_in_a_form_only_new_pythons_read_is_corrupt_on_all_of_them(self):
+        root = self.base / "proj"
+        root.mkdir()
+        engine = Engine(root, "u1")
+        engine.set_enabled("s1", True)
+        records = read_records(engine.path)
+        records[1][2] = "20261204T100000+0000"
+        write_records(engine.path, records)
+        with self.assertRaisesRegex(ValueError, "corrupt ledger timestamp"):
+            engine.status("s1")
+
+    def test_a_z_suffixed_ledger_loads(self):
+        root = self.base / "proj"
+        root.mkdir()
+        engine = Engine(root, "u1")
+        engine.set_enabled("s1", True)
+        records = read_records(engine.path)
+        for record in records[1:]:
+            record[2] = record[2].replace("+00:00", "Z")
+        write_records(engine.path, records)
+        self.assertEqual(engine.status("s1")["session_state"], "on")
+
+    def test_other_interpreters_agree(self):
+        probe = ("import json,sys; sys.path.insert(0, %r); import performance; out = {}\n"
+                 "for text in json.loads(sys.argv[1]):\n"
+                 "    try: out[text] = performance._parse_timestamp(text).isoformat()\n"
+                 "    except ValueError: out[text] = None\n"
+                 "print(json.dumps(out, sort_keys=True))" % str(Path(performance.__file__).parent))
+        samples = json.dumps(list(self.ACCEPTED) + list(self.REJECTED))
+        results = {}
+        for name in ("python3.9", "python3.11", "python3.12", sys.executable):
+            path = shutil.which(name) or (name if os.path.isabs(name) else None)
+            if path is None:
+                continue
+            done = subprocess.run([path, "-I", "-B", "-c", probe, samples], capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, "%s: %s" % (name, done.stderr))
+            results[name] = done.stdout
+        self.assertGreaterEqual(len(results), 1)
+        self.assertEqual(len(set(results.values())), 1, results)
+
+
+class CodexTrustIsScopedToThisInstall(ControllerCase):
+    """RL-TRUST-MASK: an Optimax hook entry of another marketplace does not vouch for this install."""
+
+    def setUp(self):
+        super().setUp()
+        self.codex_home = self.base / "codex-home"
+        self.codex_home.mkdir()
+        self.config = self.codex_home / "config.toml"
+        self.env = {"CODEX_HOME": str(self.codex_home)}
+
+    def entry(self, marketplace):
+        return '[hooks.state."optimax@%s:hooks/hooks.json:pre_tool_use:0:0"]\ntrusted_hash = "sha256:1"\n' % marketplace
+
+    def trust(self, script):
+        return performance.codex_guard_trust(self.env, script=script)
+
+    def cache_script(self, marketplace):
+        return self.base / "home" / ".codex" / "plugins" / "cache" / marketplace / "optimax" / "0.7.6" \
+            / "skills" / "optimax" / "scripts" / "performance.py"
+
+    def test_marketplace_is_read_from_the_plugin_cache_path(self):
+        self.assertEqual(performance._plugin_marketplace(self.cache_script("alo-labs-codex")), "alo-labs-codex")
+        self.assertEqual(performance._plugin_marketplace(self.cache_script("other.market_1")), "other.market_1")
+        self.assertIsNone(performance._plugin_marketplace(self.base / "elsewhere" / "scripts" / "performance.py"))
+
+    def test_an_entry_of_another_marketplace_is_untrusted_for_a_known_install(self):
+        self.config.write_text(self.entry("optimax-local"), encoding="utf-8")
+        result = self.trust(self.cache_script("alo-labs-codex"))
+        self.assertEqual(result["guard_trust"], "untrusted")
+        self.assertIn("alo-labs-codex", result["guard_trust_instruction"])
+        self.assertIn("optimax-local", result["guard_trust_instruction"])
+        self.assertIn("ox_guard_selftest", result["guard_trust_instruction"])
+
+    def test_an_entry_of_this_marketplace_stays_unverified(self):
+        self.config.write_text(self.entry("optimax-local") + self.entry("alo-labs-codex"), encoding="utf-8")
+        self.assertEqual(self.trust(self.cache_script("alo-labs-codex"))["guard_trust"], "unverified")
+
+    def test_all_three_hooks_are_checked_and_missing_ones_are_named(self):
+        script = self.cache_script("alo-labs-codex")
+        self.config.write_text(self.entry("alo-labs-codex"), encoding="utf-8")  # pre_tool_use only
+        result = self.trust(script)
+        self.assertEqual(result["guard_trust"], "unverified")
+        self.assertEqual(result["hooks_trust"], {"session_start": "untrusted", "pre_tool_use": "unverified",
+                                                 "stop": "untrusted"})
+        self.assertIn("session_start and stop hooks", result["guard_trust_instruction"])
+        full = "".join('[hooks.state."optimax@alo-labs-codex:hooks/hooks.json:%s:0:0"]\ntrusted_hash = "sha256:1"\n'
+                       % event for event in ("session_start", "pre_tool_use", "stop"))
+        self.config.write_text(full, encoding="utf-8")
+        result = self.trust(script)
+        self.assertEqual(set(result["hooks_trust"].values()), {"unverified"})
+        self.assertNotIn("no entry for", result["guard_trust_instruction"])
+        self.config.write_text(full.replace("alo-labs-codex", "optimax-local"), encoding="utf-8")
+        self.assertEqual(self.trust(script)["hooks_trust"]["stop"], "untrusted")
+
+    def test_when_the_install_cannot_be_told_an_entry_is_unverified_and_the_text_says_so(self):
+        self.config.write_text(self.entry("optimax-local"), encoding="utf-8")
+        result = self.trust(self.base / "elsewhere" / "performance.py")
+        self.assertEqual(result["guard_trust"], "unverified")
+        self.assertIn("cannot tell which Optimax install", result["guard_trust_instruction"])
+        self.assertIn("optimax-local", result["guard_trust_instruction"])
+
+
+@unittest.skipUnless(shutil.which("git"), "requires git")
+class LinkedWorktreeWithCommittedLedger(ControllerCase):
+    """P2-03: a worktree that carries the committed ledger is not a stray one, and sync there explains itself."""
+
+    TEAM = '{"schema": 1, "sync": "on"}\n'
+
+    def setUp(self):
+        super().setUp()
+        self.repo_path = self.repo()
+        (self.repo_path / ".optimax").mkdir()
+        (self.repo_path / ".optimax" / "team.json").write_text(self.TEAM, encoding="utf-8")
+        git(self.repo_path, "add", ".optimax/team.json")
+        git(self.repo_path, "commit", "-q", "-m", "team")
+        git(self.repo_path, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        self.ok(self.repo_path, "u1", "s1", "on")
+        self.prepared = self.ok(self.repo_path, "u1", "s1", "prepare", request=self.prepare_request())
+        git(self.repo_path, "add", "model-perf")
+        git(self.repo_path, "commit", "-q", "-m", "ledger")
+        self.worktree = self.base / "wt"
+        git(self.repo_path, "worktree", "add", "-q", "-b", "side", str(self.worktree))
+
+    def test_status_at_the_worktree_reports_no_stray_ledger_for_the_committed_copy(self):
+        self.assertTrue((self.worktree / "model-perf" / "u1-model-perf.csv").is_file())
+        result = self.ok(self.worktree, "u1", "s1", "status")
+        self.assertEqual(result["root"], str(self.repo_path))
+        self.assertEqual(result["root_normalized_from"], str(self.worktree))
+        self.assertNotIn("stray_ledger", result)
+
+    def test_a_worktree_ledger_with_rows_the_primary_lacks_is_still_stray(self):
+        extra = Engine(self.worktree, "u1")
+        extra.set_enabled("s9", True)
+        result = self.ok(self.worktree, "u1", "s1", "status")
+        self.assertEqual(result["stray_ledger"]["path"], str(self.worktree / "model-perf" / "u1-model-perf.csv"))
+
+    def test_sync_at_the_worktree_says_the_session_ledger_lives_in_the_primary_checkout(self):
+        self.ok(self.repo_path, "u1", "s2", "on")  # recorded in the primary's ledger only
+        result = json.loads(self.cli(self.worktree, "u1", "s2", "sync").stdout)
+        self.assertIn("session_not_on", result["reasons"])
+        note = result["linked_worktree_note"]
+        self.assertIn("linked worktree", note)
+        self.assertIn(str(self.repo_path), note)
+        self.assertIn("primary checkout", note)
+
+    def test_sync_at_the_primary_has_no_such_note(self):
+        result = json.loads(self.cli(self.repo_path, "u1", "s2", "sync").stdout)
+        self.assertNotIn("linked_worktree_note", result)
 
 
 if __name__ == "__main__":
