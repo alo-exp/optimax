@@ -1,5 +1,6 @@
 """Observable policy and read-only CLI contracts for the ladder calculator."""
 import copy
+from datetime import datetime, timedelta, timezone
 import importlib.util
 import json
 from pathlib import Path
@@ -392,6 +393,46 @@ class LadderTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, "")
                 self.assertEqual(len(result.stderr.strip().splitlines()), 1)
+
+    def test_cli_deeply_nested_request_fails_with_one_error_line(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "deep.json"
+            path.write_text("[" * 100000 + "]" * 100000, encoding="utf-8")
+            result = subprocess.run([sys.executable, str(ROOT / "scripts" / "ladder.py"), str(path)],
+                                    capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(len(result.stderr.strip().splitlines()), 1)
+            self.assertNotIn("Traceback", result.stderr)
+
+    def test_module_documents_the_frozen_registry_through_v5(self):
+        self.assertRegex(ladder.__doc__, r"frozen\s+v1-v5\s+registry")
+        self.assertNotRegex(ladder.__doc__, r"frozen\s+v1-v4")
+
+    def test_timestamp_forms_normalise_to_one_instant_on_every_python(self):
+        # fromisoformat differs between Python 3.9 and 3.11+ (offsets without colons, short fractions, comma
+        # separators), so the accepted forms are parsed by the module itself and must agree everywhere.
+        expected = datetime(2026, 11, 1, 0, 0, 0, tzinfo=timezone.utc)
+        for text in ("2026-11-01T00:00:00Z", "2026-11-01T00:00:00+00:00", "2026-11-01T00:00:00+0000",
+                     "2026-11-01T00:00:00+00", "2026-11-01 00:00:00Z", "2026-11-01T00:00Z",
+                     "2026-11-01T00:00:00,000Z", "2026-11-01T00:00:00.0Z", "2026-11-01T00:00:00.000000Z",
+                     "2026-11-01T01:00:00+0100", "2026-11-01T01:00:00+01", "2026-11-01T01:00:00+01:00"):
+            with self.subTest(text=text):
+                self.assertEqual(ladder._timestamp(text), expected)
+        for text, microseconds in (("2026-11-01T00:00:00.5Z", 500000), ("2026-11-01T00:00:00.123Z", 123000),
+                                   ("2026-11-01T00:00:00.1234567Z", 123456),
+                                   ("2026-11-01T00:00:00.123456789Z", 123456)):
+            with self.subTest(text=text):
+                self.assertEqual(ladder._timestamp(text), expected.replace(microsecond=microseconds))
+        self.assertEqual(ladder._timestamp("2026-11-01T01:00:00+0100").utcoffset(), timedelta(0))
+
+    def test_timestamp_outside_the_accepted_forms_is_rejected_on_every_python(self):
+        for text in ("2026-11-01T00:00:00", "2026-11-01", "20261101T000000Z", "2026-11-01T00:00:00z",
+                     "2026-11-01T24:00:00Z", "2026-11-01T00:00:00+24:00", "2026-11-01T00:00:00+0160",
+                     " 2026-11-01T00:00:00Z", "2026-13-01T00:00:00Z", "2026-11-01T00:00:60Z",
+                     "2026-11-01T00:00:00.Z", "2026-11-01T00:00:00+01:00:30", "٢٠٢٦-١١-٠١T00:00:00Z"):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "timezone-aware ISO8601"):
+                ladder._timestamp(text)
 
 
 V4 = "optimal-ultra-ladder-v4"

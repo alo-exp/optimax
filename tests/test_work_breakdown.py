@@ -635,6 +635,23 @@ class ExecutionCheckpointTests(unittest.TestCase):
         self.assertIn("error", json.loads(malformed.stderr))
         self.assertNotIn("Traceback", malformed.stderr)
 
+    def test_json_cli_deeply_nested_request_fails_with_the_error_object(self):
+        script = Path(__file__).resolve().parents[1] / "skills/optimax/scripts/work_breakdown.py"
+        completed = subprocess.run([sys.executable, str(script)], input="[" * 100000 + "]" * 100000,
+                                   capture_output=True, text=True)
+        self.assertEqual(completed.returncode, 1, completed.stderr)
+        self.assertEqual(completed.stdout, "")
+        self.assertIn("nested too deeply", json.loads(completed.stderr)["error"])
+        self.assertNotIn("Traceback", completed.stderr)
+
+    def test_json_cli_names_every_required_field_including_other_inflight(self):
+        script = Path(__file__).resolve().parents[1] / "skills/optimax/scripts/work_breakdown.py"
+        request = {"plan": [], "accepted": [], "running": [], "capacity": 1}
+        completed = subprocess.run([sys.executable, str(script)], input=json.dumps(request), capture_output=True, text=True)
+        self.assertEqual(completed.returncode, 1)
+        self.assertEqual(json.loads(completed.stderr)["error"],
+                         "request requires plan, accepted, running, capacity, and other_inflight")
+
     def test_dispatch_blockers_never_grant_root_fallback_or_override_independent_constraints(self):
         exception = dict(evidence="New user instruction permits root patch", scope="work",
                          authority="new_explicit_user_instruction")

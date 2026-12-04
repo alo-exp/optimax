@@ -24,7 +24,7 @@ with context_floor_raised and reset_required. Both track.step and assessment.ste
 the independently established effective model/effort rung, rather than only a
 requested rung. The caller supplies verified exact model IDs; this helper does
 not verify provider identity or resolve aliases. Logical families below contain
-no fixed versions. Optional request.policy_version selects a frozen v1-v4
+no fixed versions. Optional request.policy_version selects a frozen v1-v5
 registry for historical replay; the default is optimal-ultra-ladder-v6. Unknown
 policy versions are rejected.
 
@@ -68,9 +68,10 @@ epoch; this helper never creates an epoch or writes files. Invalid inputs raise
 ValueError. CLI failures exit nonzero with one compact stderr error line.
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+import re
 import sys
 sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
@@ -202,16 +203,40 @@ def _nonempty_string(value, label):
         raise ValueError(f"{label} must be a nonempty string")
 
 
+# Parsed by this module, not datetime.fromisoformat, which differs between Python 3.9 and 3.11+.
+_TIMESTAMP = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2})(?::([0-9]{2})(?:[.,]([0-9]{1,9}))?)?"
+                        r"(Z|[+-][0-9]{2}(?::?[0-9]{2})?)")
+_TIMESTAMP_ERROR = "timestamp must be a timezone-aware ISO8601 string"
+
+
 def _timestamp(value):
+    """Return the UTC instant of an ISO 8601 timestamp that carries a zone, identically on every Python.
+
+    Accepted: a date, T or a space, HH:MM with optional :SS and a fraction of 1 to 9 digits after a dot or
+    comma (read to microseconds), then Z or an offset of +HH, +HHMM or +HH:MM. Anything else is a ValueError.
+    """
     if not isinstance(value, str):
-        raise ValueError("timestamp must be a timezone-aware ISO8601 string")
+        raise ValueError(_TIMESTAMP_ERROR)
+    match = _TIMESTAMP.fullmatch(value)
+    if match is None:
+        raise ValueError(_TIMESTAMP_ERROR)
+    day, clock, seconds, fraction, zone = match.groups()
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        if parsed.tzinfo is None or parsed.utcoffset() is None:
-            raise ValueError("timezone required")
+        year, month, day_of_month = (int(part) for part in day.split("-"))
+        hour, minute = (int(part) for part in clock.split(":"))
+        offset = timedelta(0)
+        if zone != "Z":
+            digits = zone[1:].replace(":", "")
+            offset_hours, offset_minutes = int(digits[:2]), int(digits[2:] or 0)
+            if offset_hours > 23 or offset_minutes > 59:
+                raise ValueError(_TIMESTAMP_ERROR)
+            offset = timedelta(hours=offset_hours, minutes=offset_minutes) * (-1 if zone[0] == "-" else 1)
+        microsecond = int((fraction or "0")[:6].ljust(6, "0"))
+        parsed = datetime(year, month, day_of_month, hour, minute, int(seconds or 0), microsecond,
+                          tzinfo=timezone(offset))
         return parsed.astimezone(timezone.utc)
     except (ValueError, OverflowError):
-        raise ValueError("timestamp must be a timezone-aware ISO8601 string") from None
+        raise ValueError(_TIMESTAMP_ERROR) from None
 
 
 def _validate_fields(record, ladders, floors=None):
@@ -345,6 +370,9 @@ def main(argv=None):
             raise ValueError("usage: python3 -I -B scripts/ladder.py REQUEST.json")
         request = json.loads(Path(arguments[0]).read_text(encoding="utf-8"))
         result = recommend(request)
+    except RecursionError:
+        print("error: request is nested too deeply", file=sys.stderr)
+        return 1
     except (OSError, UnicodeError, ValueError) as error:
         print("error: " + " ".join(str(error).splitlines()), file=sys.stderr)
         return 1
