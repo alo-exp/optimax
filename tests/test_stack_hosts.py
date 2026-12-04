@@ -241,6 +241,19 @@ class ClaudeMcpTests(HostCase):
         for kept in ("--header", "Authorization", "API_KEY", "GRAPH_TOKEN", "mode=ro", "--keep", "plain", "<redacted>"):
             self.assertIn(kept, drift.description)
 
+    def test_drift_message_names_the_env_header_and_arg_values_that_differ_but_not_the_values(self):
+        # P4a-C2R1-02: with every secret hidden the two sides looked identical
+        custom = {"command": "/b/agentmemory", "args": ["mcp", "--token", "SENT-A1"], "headers": {"X-Org": "SENT-H1"},
+                  "env": {"AGENTMEMORY_URL": "SENT-E1", "SAME": "x"}}
+        wanted = {"command": "/b/agentmemory", "args": ["mcp", "--token", "SENT-A2"], "headers": {"X-Org": "SENT-H2"},
+                  "env": {"AGENTMEMORY_URL": "SENT-E2", "SAME": "x"}}
+        self.put(self.claude_json, {"mcpServers": {"agentmemory": custom}})
+        drift = self.only(sh.plan_claude_mcp({"agentmemory": wanted}, self.home, self.env), "drift")
+        for secret in ("SENT-A1", "SENT-A2", "SENT-H1", "SENT-H2", "SENT-E1", "SENT-E2"):
+            self.assertNotIn(secret, drift.description)
+        self.assertIn("hidden values differ: env AGENTMEMORY_URL, headers X-Org, args", drift.description)
+        self.assertNotIn("SAME", drift.description.split("hidden values differ")[1])
+
     def test_adopt_overwrites_drifted_entry_and_records_projection(self):
         self.put(self.claude_json, {"mcpServers": {"graphify": {"command": "/mine", "args": []}}})
         change = self.only(sh.plan_claude_mcp({"graphify": ENTRIES["graphify"]}, self.home, self.env, adopt=True))

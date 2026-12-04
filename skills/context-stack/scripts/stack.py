@@ -241,9 +241,30 @@ def _display_text(text, path):
     return text
 
 
+HIDDEN_CHANGE_MARK = "  (value changed)"
+
+
+def _mark_hidden_changes(raw_a, raw_b, shown_a, shown_b):
+    """``shown_b`` with a mark on each line whose real text differs from the old text but whose redacted text equals an
+    old line's (an env, header or option value that changed and is hidden), so the diff still lists the key. Redaction
+    keeps the line count; a pair that does not line up is returned unmarked."""
+    if len(raw_a) != len(shown_a) or len(raw_b) != len(shown_b):
+        return shown_b
+    marked = list(shown_b)
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, raw_a, raw_b, autojunk=False).get_opcodes():
+        if tag != "replace":
+            continue
+        old = set(shown_a[i1:i2])
+        for j in range(j1, j2):
+            if shown_b[j] in old:
+                marked[j] = shown_b[j].rstrip("\r\n") + HIDDEN_CHANGE_MARK + "\n"
+    return marked
+
+
 def unified(before, after, path):
     """A diff of just the changed lines (no neighbouring lines: they may hold secrets), secret values masked. Server
     env values show as <redacted>; a host file that cannot be redacted safely withholds its diff instead."""
+    raw_before, raw_after = before or "", after or ""
     try:
         before, after = _display_text(before, path), _display_text(after, path)
     except (ValueError, TypeError, stack_toml.TomlEditError):
@@ -251,6 +272,7 @@ def unified(before, after, path):
         return note % str(path)
     a = (before or "").splitlines(keepends=True)
     b = (after or "").splitlines(keepends=True)
+    b = _mark_hidden_changes(raw_before.splitlines(keepends=True), raw_after.splitlines(keepends=True), a, b)
     label = str(path).lstrip("/\\")
     return "".join(mask_secrets(line if line.endswith("\n") else line + "\n")
                    for line in difflib.unified_diff(a, b, "a/" + label, "b/" + label, n=0))

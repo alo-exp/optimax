@@ -388,11 +388,33 @@ def _redacted(entry: Any) -> Any:
     return out
 
 
+def _hidden_differences(current: Any, desired: Any) -> List[str]:
+    """Names (never values) of the hidden settings that differ between two entries: ``env KEY`` and ``headers NAME`` for
+    a value in both that differs, and ``args`` when a hidden argument differs. The redacted views alone show them equal."""
+    if not isinstance(current, Mapping) or not isinstance(desired, Mapping):
+        return []
+    found = []  # type: List[str]
+    for table in stack_redact.VALUE_TABLES:
+        now, want = current.get(table), desired.get(table)
+        if isinstance(now, Mapping) and isinstance(want, Mapping):
+            found.extend("{} {}".format(table, key) for key in now if key in want and now[key] != want[key])
+    now, want = current.get("args"), desired.get("args")
+    if isinstance(now, (list, tuple)) and isinstance(want, (list, tuple)):
+        def hidden(args: Any) -> List[Any]:
+            return [a for a, shown in zip(args, stack_redact.mask_args(args)) if a != shown]
+        if hidden(now) != hidden(want):
+            found.append("args")
+    return found
+
+
 def _drift(path: Path, host: str, name: str, current: Any, desired: Mapping[str, Any], text: Optional[str]) -> Change:
-    return Change(path, "drift: {} MCP entry '{}' differs from the Optimax projection (current {}; wanted {}); "
+    differing = _hidden_differences(current, desired)
+    return Change(path, "drift: {} MCP entry '{}' differs from the Optimax projection (current {}; wanted {}{}); "
                         "left unchanged - pass adopt=True to overwrite it".format(
                             host, name, json.dumps(_redacted(current), sort_keys=True, default=str),
-                            json.dumps(_redacted(desired), sort_keys=True, default=str)), text, text, kind="drift", host=host, name=name)
+                            json.dumps(_redacted(desired), sort_keys=True, default=str),
+                            "; hidden values differ: " + ", ".join(differing) if differing else ""),
+                  text, text, kind="drift", host=host, name=name)
 
 
 # ---------------------------------------------------------------- Claude MCP

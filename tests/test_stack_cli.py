@@ -3931,6 +3931,25 @@ class McpEntryOutputRedactionTests(StackCase):
             for secret in (self.SENTINEL, self.ARG_SECRET, self.ARG_SECRET_2):
                 self.assertNotIn(secret, out + err, argv)
 
+    @needs_toml
+    def test_an_env_only_change_of_a_managed_entry_is_listed_by_key_under_adopt_and_in_the_drift_text(self):
+        # P4a-C2R1-02: the redacted before and after were identical, so the diff was empty and --yes --adopt applied it unseen
+        self.full_stack()
+        self.wire_all()
+        claude = self.jread(self.claude_json)
+        claude["mcpServers"]["agentmemory"]["env"]["AGENTMEMORY_URL"] = self.SENTINEL
+        self.put(self.claude_json, claude)
+        code, result = self.js("wire", "--tools", "all", "--platform", "claude", "--adopt", "--dry-run")
+        item = [i for i in result["items"] if i["path"] == str(self.claude_json)][0]
+        self.assertIn("AGENTMEMORY_URL", item["diff"], item)
+        self.assertIn("changed", item["diff"])
+        self.assertIn("<redacted>", item["diff"])
+        self.assertNotIn(self.SENTINEL, json.dumps(result))
+        code, result = self.js("wire", "--tools", "all", "--platform", "claude", "--dry-run")
+        drift = [i["description"] for i in result["items"] if i["kind"] == "drift"]
+        self.assertTrue(any("AGENTMEMORY_URL" in d and "hidden values differ" in d for d in drift), drift)
+        self.assertNotIn(self.SENTINEL, json.dumps(result))
+
     def test_manifest_diff_redacts_the_tool_env_values(self):
         self.full_stack()
         payload = self.jread(self.manifest)
@@ -4108,6 +4127,27 @@ class DiffRedactionUnitTests(unittest.TestCase):
         diff = stack.unified(before, after, Path("/home/u/.codex/config.toml"))
         self.assertNotIn(self.SENTINEL, diff)
         self.assertIn("withheld", diff)
+
+    def test_a_hidden_value_that_changes_is_listed_by_key_and_marked_changed_with_other_changes_present(self):
+        def doc(command, org, token):
+            return json.dumps({"mcpServers": {"a": {"command": command, "args": ["--token", token],
+                                                    "env": {"ORG": org, "SAME": "s"}}}}, indent=2) + "\n"
+        diff = stack.unified(doc("x", self.SENTINEL, "T1"), doc("y", self.SENTINEL + "2", "T2"), Path("/home/u/.claude.json"))
+        for secret in (self.SENTINEL, "T1", "T2"):
+            self.assertNotIn(secret, diff)
+        self.assertIn('+        "ORG": "<redacted>",  (value changed)', diff)
+        self.assertIn('+        "<redacted>"  (value changed)', diff)  # the --token value
+        self.assertNotIn("SAME", diff)  # an unchanged neighbour is not shown
+        self.assertIn('+      "command": "y",', diff)
+
+    @needs_toml
+    def test_a_hidden_toml_env_value_that_changes_is_listed_by_key(self):
+        before = '[mcp_servers.a]\ncommand = "x"\n\n[mcp_servers.a.env]\nORG = "%s"\nSAME = "s"\n' % self.SENTINEL
+        after = before.replace(self.SENTINEL, self.SENTINEL + "2")
+        diff = stack.unified(before, after, Path("/home/u/.codex/config.toml"))
+        self.assertNotIn(self.SENTINEL, diff)
+        self.assertIn('+ORG = "<redacted>"  (value changed)', diff)
+        self.assertNotIn("SAME", diff)
 
     def test_a_file_without_server_entries_is_diffed_as_before(self):
         self.assertEqual(stack.unified('X=1\n', 'X=2\n', Path("/home/u/.agentmemory/.env")),
