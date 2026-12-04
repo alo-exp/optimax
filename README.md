@@ -19,7 +19,7 @@ Optimax does not claim to save money, and it cannot force a host to follow its i
 - Source and releases: [alo-exp/optimax](https://github.com/alo-exp/optimax), [releases](https://github.com/alo-exp/optimax/releases)
 - [Changelog](CHANGELOG.md) and [install guide](INSTALL.md)
 
-The current version is 0.7.5. Expect changes between versions.
+Optimax is in alpha. The current version is 0.7.5, and things may change between versions.
 
 ## Three managers, one for each scarce resource
 

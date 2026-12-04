@@ -279,6 +279,17 @@ for (const target of TARGETS) {
       }
     });
 
+    test('the brand carries the alpha badge on every page, and its link name says so', () => {
+      assert.ok(pages.some((p) => p.file === '404.html'), 'no 404 page in the build');
+      for (const { file, html } of pages) {
+        const brands = html.match(/<a class="brand"[\s\S]*?<\/a>/g) ?? [];
+        assert.equal(brands.length, 1, `${file}: expected one brand link`);
+        assert.deepEqual(elementsText(brands[0], 'class', 'badge-alpha'), ['Alpha'], `${file}: the brand has no alpha badge`);
+        assert.match(brands[0], /<span>Optimax<\/span>\s*<span class="badge-alpha">/, `${file}: the badge does not follow the wordmark`);
+        assert.match(tags(brands[0])[0].attrs['aria-label'], /Optimax alpha, home/i, `${file}: the brand link name does not say alpha`);
+      }
+    });
+
     test('the header links Docs and Help from every page, and the homepage sections from the other pages', () => {
       const base = new URL(target.root).pathname;
       const navLinks = (html) => {
@@ -564,5 +575,40 @@ describe('design system tokens', () => {
         assert.ok(ratio(token(house, '--ink'), token(house, surface)) >= 4.5, `${name}: ink on ${surface}`);
       }
     }
+  });
+
+  test('the alpha badge keeps 4.5:1: accent text on the soft accent over the page and the alternate background', () => {
+    const lum = ([r, g, b]) => {
+      const [x, y, z] = [r, g, b].map((c) => c / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * x + 0.7152 * y + 0.0722 * z;
+    };
+    const ratio = (a, b) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
+    const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+    const rule = css.match(/\.badge-alpha\s*\{([^}]*)\}/)?.[1];
+    assert.ok(rule, 'styles.css has no .badge-alpha rule');
+    assert.match(rule, /(^|[;\s])color:\s*var\(--accent\)/, 'the badge text is not --accent');
+    assert.match(rule, /background:\s*var\(--accent-soft\)/, 'the badge background is not --accent-soft');
+    assert.doesNotMatch(rule, /#[0-9a-fA-F]{3,8}\b|rgba?\(/, 'the badge hard-codes a colour');
+    const themes = [
+      ['light', css.match(/:root\s*\{[^}]*--bg:[^}]*\}/)[0], project.match(/:root\s*\{([^}]*)\}/)[1]],
+      ['dark', css.match(/:root\[data-theme="dark"\]\s*\{[^}]*--bg:[^}]*\}/)[0], project.match(/:root\[data-theme="dark"\]\s*\{([^}]*)\}/)[1]],
+    ];
+    for (const [name, house, tokens] of themes) {
+      const accent = rgb(tokens.match(/--accent:\s*(#[0-9a-fA-F]{6})/)[1]);
+      const soft = tokens.match(/--accent-soft:\s*rgba\(\s*(\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\s*\)/).slice(1).map(Number);
+      for (const surface of ['--bg', '--bg-2']) {
+        const under = rgb(house.match(new RegExp(`${surface}:\\s*(#[0-9a-fA-F]{6})`))[1]);
+        const panel = under.map((c, i) => soft[i] * soft[3] + c * (1 - soft[3]));
+        const got = ratio(accent, panel);
+        assert.ok(got >= 4.5, `${name}: badge text on --accent-soft over ${surface} is ${got.toFixed(2)}:1`);
+      }
+    }
+  });
+});
+
+describe('release stage', () => {
+  test('the README says Optimax is in alpha', async () => {
+    const readme = await readFile(path.join(repoDir, 'README.md'), 'utf8');
+    assert.match(readme, /Optimax is in alpha\. The current version is \d+\.\d+\.\d+, and things may change between versions\./);
   });
 });

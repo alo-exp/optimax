@@ -5,7 +5,7 @@ The Optimax site is the first use of the Ālo Labs open source design system. `s
 ## What a new project changes
 
 1. **The four project tokens**, in the block between `/* ===== PROJECT TOKENS` and `/* ===== END PROJECT TOKENS ===== */`. Set each for light on `:root`, and the dark values once on `:root[data-theme="dark"]`.
-2. **The product name**, which lives in the markup: the last `<span>` of `.brand`, the page title and the copy.
+2. **The product name**, which lives in the markup: the `<span>` of `.brand` before `.badge-alpha`, the page title and the copy.
 3. **The diagram** inside `.hero-visual`, and its rules in section 6 of the stylesheet, marked "Project diagram ... to here".
 4. **The hex values that live outside the stylesheet**: the accent in `src/favicon.svg`, and nothing else. The `theme-color` meta uses the house light `--bg` value and stays as it is.
 
@@ -83,6 +83,7 @@ Motion is short and happens once: the hero enters on load, and the diagram pulse
 | `.icon-btn`, `.text-btn`, `.copy` | 44px icon button, underlined text button, copy button (`data-copy` holds the text) |
 | `.link` | Inline link with an animated underline |
 | `.site-header`, `.brand`, `.ver`, `.site-nav`, `.nav-tools` | Fixed header. `.site-nav` is the inline links above 1280px and the full-screen menu below it, opened by `#menu-toggle`; from 1281px to 1340px the links sit closer and the GitHub icon is hidden. The markup is `src/partials/header.html`, shared by every page: links to the homepage sections, then, after a hairline (`.nav-sep`), the other pages (Docs, Help). `aria-current` marks the section the visitor is in |
+| `.badge-alpha` | The release stage, inside `.brand` right after the wordmark: 11px/600 capitals, `--accent` on `--accent-soft`, 4px corners. Not a link and no hover of its own; the brand link's `aria-label` names the stage. Remove the span when the stage ends |
 | `.pill`, `.tag`, `.label` | Rounded status link, rounded category tag, small muted label |
 | `.hero`, `.hero-copy`, `.hero-visual`, `.hl` | Hero grid; `.hl` is the highlighter block on one word of the headline |
 | `.sec-head` | Section heading on 8 columns with a lead on 4 |

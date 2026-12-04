@@ -131,6 +131,43 @@ for (const target of targets) {
       }
     });
 
+    test('the alpha badge sits beside the wordmark at 360 and 1440, in both themes', async ({ page }) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      for (const path of ['', 'docs/', 'no/such/page']) {
+        await page.goto(target.url + path, { waitUntil: 'networkidle' });
+        const brand = page.locator('a.brand');
+        const badge = brand.locator('.badge-alpha');
+        await expect(page.getByRole('link', { name: /Optimax alpha, home/ }), path).toHaveCount(1);
+        for (const theme of ['light', 'dark']) {
+          await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
+          for (const width of [360, 1440]) {
+            await page.setViewportSize({ width, height: 900 });
+            const where = `${path || 'home'}, ${theme} at ${width}px`;
+            await expect(badge, where).toBeVisible();
+            await expect(badge, where).toHaveText('Alpha');
+            await expect(badge, where).toHaveCSS('text-transform', 'uppercase');
+            const box = await page.evaluate(() => {
+              const rect = (el) => { const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, height: r.height }; };
+              const link = document.querySelector('a.brand');
+              const name = [...link.querySelectorAll('span')].find((el) => el.textContent === 'Optimax');
+              const next = document.querySelector('.site-header .ver');
+              return { brand: rect(link), badge: rect(link.querySelector('.badge-alpha')), name: rect(name), ver: next && next.offsetParent ? rect(next) : null };
+            });
+            // On one line with the wordmark: inside the brand box, to the right of "Optimax", centred on it.
+            expect(box.badge.top, where).toBeGreaterThanOrEqual(box.brand.top);
+            expect(box.badge.bottom, where).toBeLessThanOrEqual(box.brand.bottom);
+            expect(box.badge.right, where).toBeLessThanOrEqual(box.brand.right + 0.5);
+            expect(box.badge.left, where).toBeGreaterThanOrEqual(box.name.right);
+            expect(box.badge.left - box.name.right, where).toBeLessThanOrEqual(10);
+            expect(box.badge.height, where).toBeLessThan(box.name.height);
+            expect(Math.abs((box.badge.top + box.badge.bottom) / 2 - (box.name.top + box.name.bottom) / 2), where).toBeLessThanOrEqual(2);
+            if (box.ver) expect(box.ver.left, `version pill overlaps the badge, ${where}`).toBeGreaterThanOrEqual(box.badge.right + 8);
+            expect(await overflow(page), where).toBe(0);
+          }
+        }
+      }
+    });
+
     test('reduced motion stops the entrance and the diagram pulses', async ({ page }) => {
       await page.emulateMedia({ reducedMotion: 'reduce' });
       await page.goto(target.url);
