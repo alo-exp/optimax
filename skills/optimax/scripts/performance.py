@@ -140,7 +140,17 @@ except ImportError:
     import activation
 
 SCHEMA_VERSION = "2"
+_REPLACE_ATTEMPTS, _REPLACE_PAUSE = 8, 0.05  # about 1.4 s of waiting in all
+_OWNER_REASON = "ledger holds user %s, not %s (the same id in another letter case)"
+_OWNER_REMEDY = "Nothing is wrong with the file: rerun with --user %s"
+_BOM = b"\xef\xbb\xbf"
+_BOM_REASON = "a byte order mark (EF BB BF) precedes the ledger header"
+_BOM_HINT = ("this version does not read a byte order mark in front of the header: `off` drops it (a copy is "
+             "saved), and doctor --repair strips it and keeps every row (a copy is saved)")
 _SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")  # same rule as activation.py and dispatch_guard.py
+_SESSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")  # same rule as dispatch_guard.py and activation.py
+_DEVICE_NAMES = frozenset(("con", "prn", "aux", "nul") + tuple("com%d" % n for n in range(10))
+                          + tuple("lpt%d" % n for n in range(10)))  # Windows opens these instead of a file
 PROJECTIONS = ("platform", "role", "tier", "run_id", "epoch")
 FIELDS = ("schema_version", "sequence", "timestamp", "event_type", "user_id", *PROJECTIONS, "data")
 LEGACY_FIELDS = tuple(field for field in FIELDS if field != "tier")
@@ -152,6 +162,19 @@ EVENT_TYPES = {"metadata", "session", "transition", "launch", "assessment", "leg
 def _string(value, label):
     if not isinstance(value, str) or not value.strip() or len(value) > 4096:
         raise ValueError(label + " must be a nonempty string of at most 4096 characters")
+
+def _shell_word(value):
+    """One path as a single shell word for a printed command: the same rule as the hook's commands
+    (activation._shell_path), so a Windows path with $ or a backtick gets the placeholder, not a broken line."""
+    return activation._shell_path(value, "<path>", windows=sys.platform == "win32")
+
+
+def _session_id(value):
+    """A session id the dispatch guard and the receipt command also accept; anything else would be switched on
+    here and never guarded there."""
+    _string(value, "session")
+    if not _SESSION_ID.fullmatch(value) or set(value) == {"."}:
+        raise ValueError("session must be 1 to 128 characters: letters, digits and . _ : - (not only dots)")
 
 def _validate_mode(platform, mode):
     if mode not in ("direct", "codex-ultra", "claude-ultracode"):
@@ -174,10 +197,11 @@ def _validate_capabilities(validation, models):
     track = validation["track"]
     ladders, _ = policy(validation.get("policy_version", POLICY_VERSION))
     ladder = ladders[(track["platform"], track["role"])]
-    for step in validation["available_steps"]:
-        family = ladder[step][0]
-        if family not in models:
-            raise ValueError("models must resolve every available family")
+    families = list(dict.fromkeys(ladder[step][0] for step in validation["available_steps"]))
+    missing = [family for family in families if family not in models]
+    if missing:
+        raise ValueError("models must resolve every available family; missing: " + ", ".join(missing))
+    for family in families:
         _string(models[family], "exact model ID")
     return selection
 
@@ -186,10 +210,13 @@ def _validate_capabilities(validation, models):
 def _validate_assessment_request(request):
     for field in ("run_id", "effective_model_id", "effective_effort", "execution_id"):
         _string(request[field], field)
+    problems = []
     if type(request["score"]) is not int or not 0 <= request["score"] <= 5:
-        raise ValueError("score must be an integer from 0 to 5")
+        problems.append("score must be an integer from 0 to 5")
     if type(request["verified"]) is not bool:
-        raise ValueError("verified must be a boolean")
+        problems.append("verified must be a boolean")
+    if problems:
+        raise ValueError("; ".join(problems))
 
 
 _MISSING = object()
@@ -232,7 +259,7 @@ def _receipt_commands(platforms, session, run_id, windows=None):
     marker = run_id[:12] if isinstance(run_id, str) and re.fullmatch(r"[0-9a-f]{12,}", run_id) else "<run_id first 12>"
     joint = "=" if session.startswith("-") or session.startswith('"-') else " "
     commands = {"claude": "python3 -I -B %s claude --agent-id <agentId> --session-id%s%s" % (script, joint, session),
-                "codex": "python3 -I -B %s codex --parent-thread%s%s --task-name /root/ox_%s_<label>"
+                "codex": "python3 -I -B %s codex --parent-thread%s%s --task-name /root/ox_%s[_<label>]"
                          % (script, joint, session, marker)}
     return [commands[platform] for platform in platforms]
 
@@ -285,10 +312,11 @@ class LedgerError(ValueError):
     """A ledger the controller cannot accept. `reason` is the bare cause; `sequence` the offending
     row (1 = metadata; None when the whole file, such as its header, is at fault)."""
 
-    def __init__(self, message, sequence=None, reason=None):
+    def __init__(self, message, sequence=None, reason=None, owner=None):
         super().__init__(message)
         self.sequence = sequence
         self.reason = message if reason is None else reason
+        self.owner = owner  # the user spelling the ledger holds, when only the letter case differs from --user
 
 
 def _csv_damage(message, line=None):
@@ -320,12 +348,18 @@ def _read_ledger_csv(stream):
         # Discard the failed parse and reuse the guarded descriptor, never its path.
         line = reader.line_num + 1  # DictReader keeps the last good row's line: the bad row starts after it
         stream.seek(0)
+    fed = None
+    try:
+        stream.fileno()
+    except (OSError, ValueError, AttributeError):  # an in-memory stream: hand its bytes to the child instead
+        stream.buffer.seek(0)
+        fed = stream.buffer.read()
     with subprocess.Popen(
             [sys.executable, "-I", "-c", _CSV_READER_CODE, str(_CSV_FIELD_LIMIT)],
-            stdin=stream, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            stdin=stream if fed is None else subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             shell=False, close_fds=True) as process:
         try:
-            output, _ = process.communicate()
+            output, _ = process.communicate(fed)
         except BaseException:
             process.kill()
             process.wait()
@@ -428,12 +462,21 @@ def _key(track):
     return (track["platform"], track["role"], track["tier"])
 
 
-def _earlier_model_ids(rows, track):
-    """Exact model IDs this track (platform, role, tier) held in epochs before its current one."""
+def _family_model_ids(rows, track, family):
+    """The ids this track (platform, role, tier) stored for one model family, oldest first, one per transition.
+    A transition stores the whole `models` map, so a family the track no longer runs keeps its history."""
     key = _key(track)
-    return {row["data"]["model_id"] for row in rows
-            if row["event_type"] == "transition" and _key(row["data"]) == key
-            and row["data"]["epoch"] != track["epoch"]}
+    ids = []
+    for row in rows:
+        if row["event_type"] != "transition" or _key(row["data"]) != key:
+            continue
+        stored = row["data"].get("models")
+        value = stored.get(family) if isinstance(stored, dict) else None
+        if value is None and row["data"].get("family") == family:
+            value = row["data"].get("model_id")
+        if isinstance(value, str):
+            ids.append(value)
+    return ids
 
 
 _MODEL_DATE = re.compile(r"-\d{8}$")
@@ -795,10 +838,21 @@ def _lock_timeout(env=None):
     return int(value) if value == int(value) else value
 
 
+def _open_without_following(path, flags, dir_fd=None):
+    """os.open that never follows a symlink: O_NOFOLLOW where the system has it, else an explicit lstat first (a
+    missing file still raises FileNotFoundError, as open would)."""
+    if not getattr(os, "O_NOFOLLOW", 0):
+        if stat.S_ISLNK(os.lstat(path, dir_fd=dir_fd).st_mode):
+            raise ValueError("ledger paths must not be symlinks")
+    if dir_fd is None:
+        return os.open(path, flags)
+    return os.open(path, flags, dir_fd=dir_fd)
+
+
 def _file_contains(path, needles, chunk=1 << 20):
     """True when any of `needles` (bytes) occurs in the regular file at `path`; never follows a symlink."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    descriptor = os.open(path, flags)
+    descriptor = _open_without_following(path, flags)
     with os.fdopen(descriptor, "rb") as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
             return False
@@ -844,8 +898,9 @@ class Engine:
     """Reserve settings and record independently reviewed execution receipts."""
 
     def __init__(self, root, user):
-        if not isinstance(user, str) or not _SAFE_ID.fullmatch(user):
-            raise ValueError("user must be an explicit safe user ID (letters, digits, _, ., -)")
+        if not isinstance(user, str) or not _SAFE_ID.fullmatch(user) or user.split(".")[0].casefold() in _DEVICE_NAMES:
+            raise ValueError("user must be an explicit safe user ID (letters, digits, _, ., -; the part before the "
+                             "first dot is not a Windows device name such as con, aux, nul, com1 or lpt1)")
         self.root = Path(root).resolve(strict=True)
         if not self.root.is_dir():
             raise ValueError("root must be an existing project directory")
@@ -1048,9 +1103,9 @@ class Engine:
             flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
             try:
                 if directory_fd is None:
-                    descriptor = os.open(self.path, flags)
+                    descriptor = _open_without_following(self.path, flags)
                 else:
-                    descriptor = os.open(self.path.name, flags, dir_fd=directory_fd)
+                    descriptor = _open_without_following(self.path.name, flags, directory_fd)
             except FileNotFoundError:
                 self._check_root_identity(root_fd)
                 return []
@@ -1105,6 +1160,10 @@ class Engine:
         if not rows:
             raise LedgerError("ledger metadata is missing", 1)
         for index, row in enumerate(rows, 1):
+            owner = row.get("user_id")
+            if (isinstance(owner, str) and owner != self.user and owner.casefold() == self.user.casefold()
+                    and set(row) == set(header)):
+                raise LedgerError(_OWNER_REASON % (owner, self.user), index, owner=owner)
             if (set(row) != set(header) or row["schema_version"] != version
                     or row["sequence"] != str(index) or row["user_id"] != self.user
                     or row["event_type"] not in EVENT_TYPES):
@@ -1146,13 +1205,12 @@ class Engine:
 
     def _script_command(self, *flags):
         """The doctor command line to print: quoted so a copy and paste keeps spaces and metacharacters."""
-        script = str(Path(__file__).resolve())
-        if sys.platform == "win32":
-            quote = lambda text: '"%s"' % text if not re.search(r'["%]', text) else "<path>"
-        else:
-            quote = shlex.quote
-        return "python3 -I -B %s --root %s --user %s %s" % (quote(script), quote(str(self.root)),
-                                                           self.user, " ".join(flags))
+        return "python3 -I -B %s --root %s --user %s %s" % (_shell_word(Path(__file__).resolve()),
+                                                           _shell_word(self.root), self.user, " ".join(flags))
+
+    def _restore_command(self):
+        """`git restore` for the ledger, anchored at the project root so it works from any directory."""
+        return "git -C %s restore -- %s" % (_shell_word(self.root), self._relative_ledger())
 
     def _relocate_command(self, bound):
         """The complete relocate command for a ledger recorded at `bound`: one line, quoted for this system."""
@@ -1177,8 +1235,9 @@ class Engine:
             place.append("sequence %d" % error.sequence)
             if lines and 0 < error.sequence <= len(lines):
                 place.append("line %d" % lines[error.sequence - 1])
-        return LedgerError("%s (%s). %s" % (error.reason, ", ".join(place), self._remedy()),
-                           error.sequence, error.reason)
+        remedy = self._remedy() if error.owner is None else _OWNER_REMEDY % error.owner
+        return LedgerError("%s (%s). %s" % (error.reason, ", ".join(place), remedy),
+                           error.sequence, error.reason, error.owner)
 
     def _remedy(self):
         """What to do about a damaged ledger; it ends with the read-only doctor command."""
@@ -1246,14 +1305,11 @@ class Engine:
 
     def _parse_ledger_bytes(self, payload):
         """Validate ledger bytes obtained from git (another revision or merge stage)."""
-        with tempfile.TemporaryFile() as raw:
-            raw.write(payload)
-            raw.seek(0)
-            stream = io.TextIOWrapper(raw, encoding="utf-8", newline="")
-            try:
-                header, rows = _read_ledger_csv(stream)
-            finally:
-                stream.detach()
+        stream = io.TextIOWrapper(io.BytesIO(payload), encoding="utf-8", newline="")  # in memory: no temp dir needed
+        try:
+            header, rows = _read_ledger_csv(stream)
+        finally:
+            stream.detach()
         rows, bound = self._validate_rows(header, rows)
         self._state(rows)
         return rows, bound
@@ -1318,11 +1374,8 @@ class Engine:
                         os.rename(temporary, self.path)
                     else:
                         raise OSError("atomic no-replace ledger publication unavailable")
-                elif directory_fd is None:
-                    os.replace(temporary, self.path)
                 else:
-                    os.replace(temporary, self.path.name,
-                               src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+                    self._replace_file(temporary, directory_fd)
                 if directory_fd is not None:
                     os.fsync(directory_fd)
                     access.namespace_confirmed = True
@@ -1831,7 +1884,7 @@ class Engine:
         return {"from_root": from_root, "to_root": str(self.root)}
 
     def status(self, session, platform=None):
-        _string(session, "session")
+        _session_id(session)
         with self._locked(create=False) as root_fd:
             return self._status(session, self._state(self._load(root_fd)), platform)
 
@@ -1843,9 +1896,9 @@ class Engine:
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         try:
             if access.directory_fd is None:
-                descriptor = os.open(self.path, flags)
+                descriptor = _open_without_following(self.path, flags)
             else:
-                descriptor = os.open(self.path.name, flags, dir_fd=access.directory_fd)
+                descriptor = _open_without_following(self.path.name, flags, access.directory_fd)
         except FileNotFoundError:
             return None
         with os.fdopen(descriptor, "rb") as stream:
@@ -1856,6 +1909,24 @@ class Engine:
         if len(payload) > _DAMAGED_LEDGER_LIMIT:
             raise ValueError("ledger is larger than %d bytes; inspect it by hand" % _DAMAGED_LEDGER_LIMIT)
         return payload
+
+    def _replace_file(self, temporary, directory_fd):
+        """Move the finished temporary file over the ledger. A PermissionError (on Windows, a reader that has the
+        ledger open without share-delete) is retried for about a second, then reported in plain words; the old
+        ledger stays as it was."""
+        for attempt in range(_REPLACE_ATTEMPTS):
+            try:
+                if directory_fd is None:
+                    os.replace(temporary, self.path)
+                else:
+                    os.replace(temporary, self.path.name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+                return
+            except PermissionError as error:
+                if attempt == _REPLACE_ATTEMPTS - 1:
+                    raise PermissionError(error.errno, "could not replace the ledger %s (%s): another program may "
+                                          "have it open. Nothing was changed; close that program and try again"
+                                          % (self.path, error.strerror or error)) from None
+                time.sleep(_REPLACE_PAUSE * (attempt + 1))
 
     def _replace_ledger_bytes(self, access, payload):
         """Atomically replace the existing ledger with `payload` (temporary file, fsync, rename, fsync)."""
@@ -1873,10 +1944,8 @@ class Engine:
                 stream.flush()
                 os.fsync(stream.fileno())
             self._check_access(access)
-            if directory_fd is None:
-                os.replace(temporary, self.path)
-            else:
-                os.replace(temporary, self.path.name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+            self._replace_file(temporary, directory_fd)
+            if directory_fd is not None:
                 os.fsync(directory_fd)
         finally:
             try:
@@ -1924,7 +1993,7 @@ class Engine:
                     rows.append(row)
                     ends.append(reader.line_num)
             except csv.Error as error:
-                failure = (len(rows) + 1 if header else None, reader.line_num,
+                failure = (len(rows) + 1 if header else None, reader.line_num + 1,  # the bad row starts after the last good one
                            "invalid CSV: " + " ".join(str(error).splitlines()))
         finally:
             csv.field_size_limit(previous)
@@ -2003,6 +2072,7 @@ class Engine:
         """Diagnose this user's ledger. Read-only (no lock, nothing written) unless `repair`, which keeps
         the longest valid prefix after saving a copy and refuses a git-tracked ledger whose committed
         copy is valid (restore that instead)."""
+        self._safe_paths()  # a symlinked model-perf or ledger is named as such, not left to an open() errno
         if repair:
             with self._locked() as access:
                 return self._doctor(access, True)
@@ -2016,7 +2086,13 @@ class Engine:
         if payload is None:
             return dict(report, healthy=True, rows=0, first_bad=None, repaired=False if repair else None,
                         hint="there is no ledger for this user in this project")
+        bom = payload.startswith(_BOM)
+        if bom:
+            payload = payload[len(_BOM):]  # judged and repaired without the mark; the original is what gets saved
         found = self._inspect(payload)
+        if bom and found["first_bad"] is None:
+            found = dict(found, first_bad=dict(sequence=None, line=1, reason=_BOM_REASON),
+                         valid_rows=found["rows"], rows_after=0)
         healthy = found["first_bad"] is None
         report.update(healthy=healthy, rows=found["rows"], first_bad=found["first_bad"],
                       valid_prefix_rows=found["valid_rows"], rows_after_first_bad=found["rows_after"])
@@ -2026,7 +2102,7 @@ class Engine:
             return report
         tracked, head_valid = self._head_copy()
         report.update(git_tracked=tracked, head_copy_valid=head_valid)
-        restore = "git restore -- " + self._relative_ledger()
+        restore = self._restore_command()
         if head_valid:
             report["restore_command"] = restore
         keep, drop = found["valid_rows"], found["rows"] - found["valid_rows"]
@@ -2041,6 +2117,15 @@ class Engine:
         report["hint"] = ("restore the committed copy with: " + restore) if head_valid else (
             "no row of this ledger can be kept: move the file aside, or restore it from git or a backup"
             if keep < 1 else report["repair"]["note"])
+        owner = self._spelling_owner(payload)
+        if owner is not None:
+            report.update(ledger_user=owner, hint=_OWNER_REMEDY % owner + " (the ledger holds user %s)" % owner)
+        if bom:
+            report["byte_order_mark"] = True
+            report["hint"] = (_BOM_HINT + " " + report["hint"]) if keep >= 1 and not head_valid else (
+                _BOM_REASON + ". " + report["hint"])
+            if keep >= 1 and drop == 0:
+                report["repair"]["note"] = _BOM_HINT
         if not repair:
             return report
         if head_valid:
@@ -2052,17 +2137,28 @@ class Engine:
                              % self._relative_ledger())
         prefix = payload[:len(found["keep_bytes"])]
         self._parse_ledger_bytes(prefix)  # the kept rows must load as a ledger of their own
-        backup = self._write_backup(access, payload)
+        backup = self._write_backup(access, _BOM + payload if bom else payload)
         self._replace_ledger_bytes(access, prefix)
         return dict(report, repaired=True, backup=str(backup), kept_rows=keep, dropped_rows=drop,
                     note=report["repair"]["note"])
+
+    def _spelling_owner(self, payload):
+        """The user spelling of a ledger whose rows differ from --user only in letter case, else None."""
+        try:
+            rows = self._parse_leniently(payload)["rows"]
+        except (UnicodeError, csv.Error, ValueError):
+            return None
+        owner = rows[0].get("user_id") if rows else None
+        if isinstance(owner, str) and owner != self.user and owner.casefold() == self.user.casefold():
+            return owner
+        return None
 
     def _off_impossible(self, error):
         """The error when `off` cannot be appended to the ledger (its header is not the current one): it names
         `doctor --repair`, then `off`, and ends with the read-only doctor command."""
         tracked, valid = self._head_copy()
-        way = ("the committed copy is valid: restore it with `git restore -- %s` and run `off` again"
-               % self._relative_ledger()) if valid else (
+        way = ("the committed copy is valid: restore it with `%s` and run `off` again"
+               % self._restore_command()) if valid else (
             "run `doctor --repair` (%s) and then `off` again; if --repair finds no row to keep, restore the file "
             "from git history or a backup first" % self.doctor_command(repair=True))
         return LedgerError(
@@ -2102,6 +2198,12 @@ class Engine:
         if parsed["header"] != FIELDS:
             raise self._off_impossible(error)
         rows = parsed["rows"]
+        torn = False
+        if rows and parsed["failure"] is None and not payload.endswith((b"\n", b"\r")):
+            # A last row that has no line end and does not validate is a torn write that still parses as CSV: it
+            # is cut like an unparseable tail, or the off row after it would be lost by `doctor --repair`.
+            damage = self._first_damage(parsed["header"], rows)
+            torn = damage is not None and damage[0] == len(rows)
         owner = self.user
         if rows and isinstance(rows[0].get("user_id"), str) and rows[0]["user_id"] != self.user:
             owner = rows[0]["user_id"]
@@ -2122,14 +2224,18 @@ class Engine:
         backup = None
         if changed:
             kept = payload
-            if parsed["failure"] is not None:
+            if torn:
+                rows = rows[:-1]
+                kept = "".join(parsed["lines"][:parsed["ends"][-2] if len(parsed["ends"]) > 1 else 1]
+                               ).encode("utf-8", "surrogateescape")
+            elif parsed["failure"] is not None:
                 ends = parsed["ends"]
                 kept = "".join(parsed["lines"][:ends[-1] if ends else 1]).encode("utf-8", "surrogateescape")
-            if (parsed["failure"] is not None or bom or fresh) and original.strip():
+            if (parsed["failure"] is not None or torn or bom or fresh) and original.strip():
                 backup = self._write_backup(access, original)
             separator = b"" if kept.endswith((b"\n", b"\r")) else b"\r\n"
             numbers = [int(row["sequence"]) for row in rows
-                       if isinstance(row.get("sequence"), str) and row["sequence"].isdigit()]
+                       if isinstance(row.get("sequence"), str) and re.fullmatch(r"[0-9]+", row["sequence"])]
             sequence = max(numbers + [len(rows)])
             added = b""
             if not rows:
@@ -2154,7 +2260,7 @@ class Engine:
         """Users whose ledger in this project already records `session` (best effort, read-only)."""
         return _ledger_holders(self.directory, session, exclude=self.path.name)
 
-    def _require_backed_source(self, source):
+    def _require_backed_source(self, source, session):
         """Refuse an auto:* activation unless a standing default of exactly that source applies."""
         resolved = activation.resolve(self.root)
         if resolved["default"] != "on" or resolved["source"] != source:
@@ -2166,7 +2272,16 @@ class Engine:
                     "auto:project": "no applicable project default is saved for this checkout",
                     "auto:user": "no applicable user default is saved"}.get(source, "no such default applies")))
         if resolved["user_id"] is not None and resolved["user_id"] != self.user:
-            raise ValueError("standing default belongs to a different user than --user")
+            owner, session_argument = resolved["user_id"], _session_argument(session)
+            prefix = "python3 -I -B %s --root %s %s on" % (
+                activation._shell_path(Path(__file__).resolve(), "<path-to-optimax>/performance.py"),
+                activation._shell_path(self.root, "<project-root>"), session_argument)
+            # auto:env is only backed where OPTIMAX_DEFAULT is set, so its command leaves --source out
+            owner_source = "" if source == "auto:env" else " --source " + source
+            raise ValueError(
+                "standing default belongs to a different user than --user: the default belongs to %s, the resolved "
+                "user is %s. To use the default, run: %s --user %s%s. To activate this session for %s instead, "
+                "run: %s --user %s" % (owner, self.user, prefix, owner, owner_source, self.user, prefix, self.user))
 
     def set_enabled(self, session, enabled, platform=None, complexity=None, native_context=None,
                     instruction_context=None, source="explicit", scope=None, sync=False,
@@ -2179,7 +2294,7 @@ class Engine:
         reported `source` stays that of the existing session event. `sync=True` (the retired
         `--sync` flag) is refused before any write: sync is enabled per project by team.json.
         """
-        _string(session, "session")
+        _session_id(session)
         if type(enabled) is not bool:
             raise ValueError("enabled must be a boolean")
         if source not in SESSION_SOURCES:
@@ -2193,7 +2308,7 @@ class Engine:
         if scope is not None:
             activation.check_target(self.root, scope)  # fail before any ledger write
         if source != "explicit":
-            self._require_backed_source(source)
+            self._require_backed_source(source, session)
         if native_context is not None and (not enabled or platform is None):
             raise ValueError("native_context requires on and an explicit platform")
         if instruction_context is not None and not enabled:
@@ -2328,7 +2443,7 @@ class Engine:
                 mode="direct", advice_level=None, purpose=None, complexity=None, needed=False,
                 allow_model_revert=False):
         """Reserve settings; purpose/complexity optionally enforce consultation policy."""
-        _string(session, "session")
+        _session_id(session)
         if type(allow_model_revert) is not bool:
             raise ValueError("allow_model_revert must be a boolean")
         if platform not in ("codex", "claude") or role not in ("executor", "advisor"):
@@ -2431,7 +2546,7 @@ class Engine:
             self._append(rows, "launch", run)
             self._commit(rows, root_fd)
             # Not stored in the ledger: what the PreToolUse dispatch guard reads. Codex hides the brief from hooks,
-            # so there the task name (`ox_<first 12 of run_id>_<label>`) carries the marker.
+            # so there the task name (`ox_<first 12 of run_id>` plus an optional `_<label>`) carries the marker.
             extra = {"task_name_marker": "ox_" + run["run_id"][:12]} if platform == "codex" else {}
             if reported:
                 extra["reported_model_ids"] = reported  # output only: what the host said, not what is stored
@@ -2441,17 +2556,22 @@ class Engine:
 
     @staticmethod
     def _refuse_model_revert(rows, track, models):
-        """A flip back to an id this track already left is a revert: refuse it, unless the host says so. Checked
-        before any transition (a new model, a raised Advisor floor, a capability fallback), so none of them can
-        write the reverted id as the new current one."""
-        requested = models.get(track["family"])
-        if (isinstance(requested, str) and requested != track["model_id"]
-                and _model_key(requested) in {_model_key(earlier) for earlier in _earlier_model_ids(rows, track)
-                                              if isinstance(earlier, str)}):
-            raise ValueError("model revert refused: this track already moved from %s to %s; pass the current "
-                             "id from `status` (%s), or set \"allow_model_revert\": true in the prepare "
-                             "request if the host really rolled back"
-                             % (requested, track["model_id"], track["model_id"]))
+        """A flip back to an id the track already left is a revert: refuse it, unless the host says so. Judged per
+        model family, for every family the request can write: the requested id differs from the family's latest
+        stored id and equals an earlier one. Checked before any transition (a new model, a raised Advisor floor,
+        a capability fallback), so none of them can write the reverted id."""
+        for family, requested in models.items():
+            if not isinstance(requested, str):
+                continue
+            history = _family_model_ids(rows, track, family)
+            if not history:
+                continue
+            current = track["model_id"] if family == track["family"] else history[-1]
+            if (_model_key(requested) != _model_key(current)
+                    and _model_key(requested) in {_model_key(earlier) for earlier in history}):
+                raise ValueError("model revert refused: this track already moved from %s to %s; pass the current "
+                                 "id from `status` (%s), or set \"allow_model_revert\": true in the prepare "
+                                 "request if the host really rolled back" % (requested, current, current))
 
     @staticmethod
     def _known_model_ids(models, track):
@@ -2758,7 +2878,7 @@ class Engine:
         while prefix < limit and self._row_key(base[prefix]) == self._row_key(ours[prefix]):
             prefix += 1
         report = dict(common_prefix=prefix, base_rows=len(base), our_rows=len(ours), replayed=0, excluded=0,
-                      newly_excluded=0, reanchored=0, dropped=0, kept_pending=0, dropped_rows={})
+                      newly_excluded=0, reanchored=0, dropped=0, kept_pending=0, replaced=0, dropped_rows={})
         if prefix == len(base):
             return None, report
 
@@ -2850,9 +2970,10 @@ class Engine:
                     report["dropped"] += 1
                     continue
                 merged.state = trial
-                if stored is not None and (result["transition"] is None
-                                           or result["transition"].get("epoch") != stored.get("epoch")):
+                if stored is not None and result["transition"] is None:
                     drop("transition")  # our recorded move does not follow from the merged window
+                elif stored is not None and result["transition"].get("epoch") != stored.get("epoch"):
+                    report["replaced"] += 1  # the move still follows, now appended under the merged epoch
                 if result["eligible"]:
                     report["replayed"] += 1
                 else:
@@ -3210,12 +3331,17 @@ class Engine:
                     access.ledger_present = True
                 except FileNotFoundError:
                     pass
+            conflicted, entry = self._read_ledger_bytes(access), self._index_entry()
             try:
                 result["reconcile"] = self._reconcile_locked(access, ours, base, session, write_ours=True)
             except ValueError as error:
                 return refuse("reconcile_failed", error)
             add = _git(self.root, "add", "-f", "--", relative, timeout=_GIT_INDEX_TIMEOUT)
             if add.returncode != 0:
+                # Restore exactly what this call changed: the conflicted working ledger and its index entry.
+                if conflicted is not None:
+                    self._replace_ledger_bytes(access, conflicted)
+                result["restored"] = self._restore_index(entry)
                 return refuse("add_failed", add.stderr, status="commit_failed")
             self._load(access)
         result.update(status="merge_resolved", next_step=(
