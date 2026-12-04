@@ -4308,6 +4308,39 @@ class CodexLiveLogTests(StackCase):
         self.assertAllowed(self.call(self.child_log(beyond, "/root/ox_0123456789ab_build", name="beyond.jsonl"),
                                      agent=True))
 
+    # -------------------------------------------------------------------- PX-C2R1-05: a review child's own prompt
+    def child_prompt(self, log, text="Review src/.", **extra):
+        data = {"session_id": "parent-1", "turn_id": "t-2", "cwd": str(self.root), "hook_event_name": "UserPromptSubmit",
+                "model": "m", "permission_mode": "default", "prompt": text, "transcript_path": str(log)}
+        data.update(extra)
+        return data
+
+    def test_a_review_childs_own_prompt_needs_the_stack_line(self):
+        self.manifest()
+        log = self.child_log("Plan the release.", "/root/ox_unscored_review_pass1")
+        result = self.run_guard(self.child_prompt(log))
+        self.assertTrue(result.stdout.strip(), "expected a block, but the guard allowed the prompt")
+        output = json.loads(result.stdout)
+        self.assertEqual((output["decision"], output["reason"].splitlines()[0]),
+                         ("block", "Optimax review guard: expected policy stop, not a crash. Do this, then resend the prompt:"))
+        self.assertIn("optimax-stack: graphify=<absolute path to graph.json>", output["reason"])
+        self.assertAllowed(self.child_prompt(log, "Review src/.\n" + self.line(self.graph())))
+        self.assertAllowed(self.child_prompt(log), env=dict(self.env, OPTIMAX_GUARD="0"))
+        self.assertAllowed(self.child_prompt(log, "Review src/."), env=dict(self.env, OPTIMAX_STACK_HOME=str(self.base / "none")))
+
+    def test_other_prompts_and_children_are_not_checked_for_the_stack_line(self):
+        self.manifest()
+        for path in ("/root/ox_0123456789ab_build", "/root/ox_unscored_research", "/root/helper"):
+            with self.subTest(path=path):
+                self.assertAllowed(self.child_prompt(self.child_log("Plan.", path, name="c.jsonl")))
+        self.assertAllowed(self.child_prompt(self.root_log("fix the bug")))  # a root log is no child
+        self.assertAllowed(self.child_prompt(self.codex_dir / "missing.jsonl"))
+        self.assertAllowed(self.child_prompt(self.write("junk.jsonl", ["not json"])))
+        self.assertAllowed(self.child_prompt(self.child_log("Plan.", "/root/ox_unscored_review_pass1"), text=""))
+        no_path = self.child_prompt(self.codex_dir / "x")
+        del no_path["transcript_path"]
+        self.assertAllowed(no_path)
+
     def test_a_missing_or_linked_child_log_allows(self):
         log = self.child_log("Plan.", "/root/ox_unscored_review_pass1")
         link = self.codex_dir / "link.jsonl"

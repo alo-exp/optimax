@@ -100,7 +100,10 @@ confirmed live (Claude Code 2.1.336, Codex CLI 0.173.0). On Codex, the root's pr
 `user.text` (the AGENTS.md message is not it), and a spawned child's own log starts with its `session_meta`, whose
 `agent_path` names the task: `ox_unscored_review[_label]` makes a review, and any other child follows the review
 status of the parent prompt its log copies (lines flagged `inherited_user_message`). The first line of a child's log
-is read up to 1 MiB; a longer or unreadable one allows.
+is read up to 1 MiB; a longer or unreadable one allows. A `UserPromptSubmit` whose transcript is the log of a
+`ox_unscored_review[_label]` child needs the stack line in that prompt too (the child's brief is hidden at dispatch);
+whether Codex fires `UserPromptSubmit` for a child's task is not confirmed (the Mac live test must check it), and if it
+does not, a Codex review child has no stack-line check at all, while the tool-call denials above still apply.
 
 Standing default: a session that no ledger holds, in a project whose standing default is ON with a recorded user id
 and no kill switch, was never activated. A ledger the guard could not read (unreadable, linked, oversize, a header that
@@ -1560,8 +1563,9 @@ def _stop_reason(root, session, here, holder, pending, host, windows=None):
     return "\n".join(lines)
 
 
-def _read_head(path, limit):
-    """The first `limit` bytes of a regular file that is not a symbolic link; _Allow on any doubt."""
+def _read_head(path, limit, first_line=False):
+    """The first `limit` bytes of a regular file that is not a symbolic link (up to the first line end when `first_line`
+    is set); _Allow on any doubt."""
     if not isinstance(path, str) or not path or "\x00" in path or not os.path.isabs(path):
         raise _Allow
     flags = (os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0) | getattr(os, "O_CLOEXEC", 0)
@@ -1582,6 +1586,8 @@ def _read_head(path, limit):
                 break
             chunks.append(chunk)
             total += len(chunk)
+            if first_line and b"\n" in chunk:
+                break
     except OSError:
         raise _Allow from None
     finally:
@@ -1700,6 +1706,22 @@ def _review_transcript(path):
     return _is_review_prompt(_first_prompt(rest[:_HEAD_BYTES], inherited=True) or "")
 
 
+def _review_child(payload, env):
+    """True when the payload's transcript is the log of a spawned Codex child whose task name is a review one
+    (`ox_unscored_review[_label]`): its own prompt carries no marker, so the task name is the review marker there."""
+    if _stop_host(payload, env) == "claude":
+        return False
+    try:
+        first = _read_head(payload.get("transcript_path"), _META_BYTES + 1, first_line=True).partition(b"\n")[0]
+    except _Allow:
+        return False
+    if len(first) > _META_BYTES:
+        return False
+    task = _subagent_task(first)
+    unscored = _TASK_UNSCORED.fullmatch(task) if task else None
+    return bool(unscored) and unscored.group(1) == "review"
+
+
 def _prompt_transcript(payload, env=None):
     """The transcript that holds the first prompt of whoever is calling the tool.
 
@@ -1753,13 +1775,16 @@ def _decide_prompt(payload, env):
     """The block reason for a UserPromptSubmit that carries the review marker without a valid stack line.
 
     A reviewer that is a separate session (a headless run, a project thread) gets no Agent dispatch to check, so its own
-    first prompt is checked. The review marker is the scope: the session's ledger state and the project's standing
+    first prompt is checked; so is every prompt of a Codex review child (its task name is the marker, as the brief is
+    hidden at dispatch). The review marker is the scope: the session's ledger state and the project's standing
     default do not matter. Only OPTIMAX_GUARD=0 turns it off. Raises _Allow."""
     _guard_off(env)
     if not isinstance(payload, dict) or payload.get("hook_event_name") != "UserPromptSubmit":
         raise _Allow
     prompt = payload.get("prompt")
-    if not isinstance(prompt, str) or not _is_review_prompt(prompt):
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise _Allow
+    if not (_is_review_prompt(prompt) or _review_child(payload, env)):
         raise _Allow
     denial = _review_stack_denial({"prompt": prompt}, env, _activation(), _PROMPT_FIRST_LINE)
     if not denial:
