@@ -3795,6 +3795,42 @@ class FailedGateWithdrawsOptInTests(StackCase):
         self.assertEqual(code, 1, result)
         self.assertFalse(stack.si.opted_in("project_files", self.home, self.env))
 
+    def refused_gitignore(self):
+        self.full_stack()
+        (self.proj / ".git").mkdir()
+        (self.proj / ".gitignore").write_text("# === agentmemory managed block ===\n.agentmemory/*\n")  # no end marker
+
+    def test_a_refused_gitignore_plan_fails_the_wire_and_does_not_keep_the_project_files_opt_in(self):
+        # P4a-C2R1-03: the refusal was only a note; the command reported success and kept the opt-in
+        self.refused_gitignore()
+        code, result = self.js("wire", "--tools", "agentmemory", "--yes", "--platform", "claude",
+                               "--opt-in", "project_files", "--project", str(self.proj))
+        self.assertEqual(code, 1, result)
+        self.assertFalse(result["ok"])
+        self.assertTrue(any(".gitignore" in e and "end marker" in e for e in result["errors"]), result["errors"])
+        self.assertIn("project_files", result["failed_opt_ins"])
+        self.assertFalse(stack.si.opted_in("project_files", self.home, self.env))
+        self.assertIn("project_files", result.get("opt_ins_not_kept", []))
+
+    def test_a_refused_gitignore_plan_is_a_note_only_while_project_files_is_not_granted(self):
+        self.refused_gitignore()
+        code, result = self.js("wire", "--tools", "agentmemory", "--platform", "claude", "--project", str(self.proj),
+                               "--dry-run")
+        self.assertEqual(code, 0, result)
+        self.assertTrue(any(".gitignore" in n and "end marker" in n for n in result["notes"]), result["notes"])
+
+    def test_a_gitignore_write_that_raises_an_os_error_fails_the_wire_and_withdraws_the_opt_in(self):
+        self.full_stack()
+        (self.proj / ".git").mkdir()
+        with mock.patch.object(stack.si, "apply_project_gitignore", side_effect=OSError("read-only file system")):
+            code, result = self.js("wire", "--tools", "agentmemory", "--yes", "--platform", "claude",
+                                   "--opt-in", "project_files", "--project", str(self.proj))
+        self.assertEqual(code, 1, result)
+        self.assertNotIn("internal_error", json.dumps(result))
+        self.assertTrue(any(".gitignore" in e and "read-only file system" in e for e in result["errors"]), result["errors"])
+        self.assertIn("project_files", result["failed_opt_ins"])
+        self.assertFalse(stack.si.opted_in("project_files", self.home, self.env))
+
     def test_a_manifest_that_cannot_be_written_does_not_keep_any_new_opt_in(self):
         self.full_stack()
         (self.home / ".optimax" / "stack" / "manifest.json").unlink()

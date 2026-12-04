@@ -1412,7 +1412,11 @@ def build_wire(c, view, post_install=True):
             plan = si.plan_gitignore_block(project)
             w.gitignore_plan = plan
             if plan["action"] == "refused":
-                w.notes.append("project .gitignore not changed: %s" % plan["reason"])
+                if granted:  # the opt-in is for a change that cannot happen: a failure, not a note
+                    w.errors.append("project .gitignore not changed: %s" % plan["reason"])
+                    w.failed_gates.add("project_files")
+                else:
+                    w.notes.append("project .gitignore not changed: %s" % plan["reason"])
             elif plan["action"] != "unchanged":
                 before = read_text(plan["path"])
                 w.items.append({"id": "file:%s" % plan["path"], "kind": "file", "gate": "project_files", "granted": granted,
@@ -1632,8 +1636,16 @@ def execute_wire(c, view, w, post_install=True):
                                "not written or run")
     elif view.project(c.project_dir()) and not project_refusal(c, c.project_dir()):
         if w.gitignore_plan is not None and w.gitignore_plan["action"] not in ("unchanged", "refused"):
-            g = si.apply_project_gitignore(c.project_dir(), c.ctx)
-            if g["written"]:
+            try:
+                g = si.apply_project_gitignore(c.project_dir(), c.ctx)
+            except OSError as exc:
+                g = None
+                failed.add("project_files")
+                result["errors"].append("project .gitignore not written: %s" % (getattr(exc, "strerror", None) or exc))
+            if g is not None and g["action"] == "refused":  # the file changed since the plan was made
+                failed.add("project_files")
+                result["errors"].append("project .gitignore not changed: %s" % g["reason"])
+            elif g is not None and g["written"]:
                 result["applied"].append(g["path"])
         if w.index_plan is not None and not w.index_plan.blocked:
             res = si.run_plan(w.index_plan, dry_run=False, ctx=c.ctx)
