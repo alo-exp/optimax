@@ -285,5 +285,48 @@ class ReconcileReplacedTransition(ControllerCase):
         self.assertEqual(report["replaced"], 1)
 
 
+class ReplaceRetry(ControllerCase):
+    """P2b-R1-08: a PermissionError from os.replace (a reader holding the file open without share-delete on
+    Windows) is retried briefly, then reported clearly; the old ledger stays."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.base / "proj"
+        self.root.mkdir()
+        self.engine = Engine(self.root, "u1")
+        self.engine.set_enabled("s1", True)
+        self.sleeps = []
+
+    def refuse_replace(self, times):
+        real, calls = os.replace, []
+
+        def replace(*arguments, **keywords):
+            calls.append(arguments)
+            if len(calls) <= times:
+                raise PermissionError(13, "Access is denied")
+            return real(*arguments, **keywords)
+        return replace, calls
+
+    def test_a_short_denial_is_retried_and_the_write_succeeds(self):
+        replace, calls = self.refuse_replace(3)
+        with patch("performance.os.replace", replace), patch("performance.time.sleep", self.sleeps.append):
+            result = self.engine.set_enabled("s1", False)
+        self.assertEqual(result["session_state"], "off")
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(len(self.sleeps), 3)
+        self.assertLess(sum(self.sleeps), 2)
+        self.assertEqual(self.engine.status("s1")["session_state"], "off")
+
+    def test_a_lasting_denial_ends_in_a_clear_error_and_keeps_the_old_ledger(self):
+        before = self.engine.path.read_bytes()
+        replace, calls = self.refuse_replace(10 ** 6)
+        with patch("performance.os.replace", replace), patch("performance.time.sleep", self.sleeps.append):
+            with self.assertRaisesRegex(ValueError, "could not replace the ledger.*another program.*try again"):
+                self.engine.set_enabled("s1", False)
+        self.assertEqual(self.engine.path.read_bytes(), before)
+        self.assertEqual([entry.name for entry in self.engine.directory.iterdir()], [self.engine.path.name])
+        self.assertLess(sum(self.sleeps), 5, "the wait is bounded")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -140,6 +140,7 @@ except ImportError:
     import activation
 
 SCHEMA_VERSION = "2"
+_REPLACE_ATTEMPTS, _REPLACE_PAUSE = 8, 0.05  # about 1.4 s of waiting in all
 _OWNER_REASON = "ledger holds user %s, not %s (the same id in another letter case)"
 _OWNER_REMEDY = "Nothing is wrong with the file: rerun with --user %s"
 _BOM = b"\xef\xbb\xbf"
@@ -1343,11 +1344,8 @@ class Engine:
                         os.rename(temporary, self.path)
                     else:
                         raise OSError("atomic no-replace ledger publication unavailable")
-                elif directory_fd is None:
-                    os.replace(temporary, self.path)
                 else:
-                    os.replace(temporary, self.path.name,
-                               src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+                    self._replace_file(temporary, directory_fd)
                 if directory_fd is not None:
                     os.fsync(directory_fd)
                     access.namespace_confirmed = True
@@ -1882,6 +1880,24 @@ class Engine:
             raise ValueError("ledger is larger than %d bytes; inspect it by hand" % _DAMAGED_LEDGER_LIMIT)
         return payload
 
+    def _replace_file(self, temporary, directory_fd):
+        """Move the finished temporary file over the ledger. A PermissionError (on Windows, a reader that has the
+        ledger open without share-delete) is retried for about a second, then reported in plain words; the old
+        ledger stays as it was."""
+        for attempt in range(_REPLACE_ATTEMPTS):
+            try:
+                if directory_fd is None:
+                    os.replace(temporary, self.path)
+                else:
+                    os.replace(temporary, self.path.name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+                return
+            except PermissionError as error:
+                if attempt == _REPLACE_ATTEMPTS - 1:
+                    raise ValueError("could not replace the ledger %s (%s): another program may have it open. "
+                                     "Nothing was changed; close that program and try again"
+                                     % (self.path, error.strerror or error)) from None
+                time.sleep(_REPLACE_PAUSE * (attempt + 1))
+
     def _replace_ledger_bytes(self, access, payload):
         """Atomically replace the existing ledger with `payload` (temporary file, fsync, rename, fsync)."""
         self._safe_paths()
@@ -1898,10 +1914,8 @@ class Engine:
                 stream.flush()
                 os.fsync(stream.fileno())
             self._check_access(access)
-            if directory_fd is None:
-                os.replace(temporary, self.path)
-            else:
-                os.replace(temporary, self.path.name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+            self._replace_file(temporary, directory_fd)
+            if directory_fd is not None:
                 os.fsync(directory_fd)
         finally:
             try:
