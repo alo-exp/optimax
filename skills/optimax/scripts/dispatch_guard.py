@@ -50,16 +50,28 @@ lead also ran `on` and `prepare` under its own thread id, which is the payload `
 when either session is on, and a reservation of either session is accepted. The deny text is addressed to a helper
 (it never offers `off`).
 
+A session id that is only dots (`.`, `..`) is refused like receipt.py refuses it: such an event is never judged. A
+session id that starts with `-` is printed in the `--session=<id>` / `--session-id=<id>` / `--parent-thread=<id>`
+form (performance.py and receipt.py use argparse, which reads `--session -id` as another option). The ledger is read
+with the controller's strict CSV rules, so a file cut inside its last quoted field is damage (recovery text). A
+near-miss marker deny for a session that already holds a prepared, unassessed Claude run is a short hint (put the
+`optimax-run: <run_id>` line alone, above any code fence) without the prepare block.
+
 Follow-ups (Claude `SendMessage`; Codex `followup_task` and `send_message`, also host-prefixed): from the root only,
 a message to an already assessed helper is denied, because new or fix work is a new prepared dispatch (a continued
 helper cannot be scored). Claude: `to` or `recipient` equals the `request.execution_id` of an assessment row (a row
 is parsed only when the target occurs in it). Codex: the last `/`-segment of `target` fully matches `ox_<12 hex>`
 (plus an optional `_label`) and that prefix names an assessed run of this session. Anything else (a running or
 unknown helper, a teammate, `/root`, a message from a nested helper to its parent) is allowed. There is no escape.
+A follow-up to a finished but still unassessed helper is allowed on purpose: the payload carries no status and an
+unassessed run has none in the ledger, so a finished helper looks exactly like a running one, and denying it would
+block steering of a live helper.
 
 Stop hook: the same script, dispatched on `hook_event_name` "Stop". In an `on` session it blocks once with
 `{"decision": "block", "reason": ...}` while this session and generation still hold prepared runs that are neither
-assessed nor abandoned (up to four are listed with the exact receipt, assess and abandon commands). It never blocks
+assessed nor abandoned (up to four are listed with the exact receipt command of each run's host, and the assess and
+abandon commands; on Codex, whose Stop payload has no running-helper key, the last line tells a still running helper's
+lead to wait for it, then get its receipt and assess). It never blocks
 when `stop_hook_active` is set, for a nested sender, or while `background_tasks` lists a subagent that is still
 running; a damaged ledger allows. Every ledger problem allows.
 
@@ -172,6 +184,11 @@ def _read_stdin(limit=_STDIN_LIMIT, deadline=_STDIN_DEADLINE):
     if total > limit:
         raise _Allow
     return json.loads(b"".join(chunks))
+
+
+def _session_ok(value):
+    """A session or thread id the guard judges: its grammar, and not only dots (receipt.py refuses `.` and `..`)."""
+    return isinstance(value, str) and bool(_SESSION_ID.fullmatch(value)) and set(value) != {"."}
 
 
 def _is_dispatch(name):
@@ -332,7 +349,7 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
     copied name of another session's run can be told from one that is in no ledger.
     """
     csv.field_size_limit(_LEDGER_LIMIT)
-    reader = csv.reader(io.StringIO(text, newline=""))
+    reader = csv.reader(io.StringIO(text, newline=""), strict=True)  # as the controller reads it: a cut quote is damage
     try:
         header = next(reader, None)
     except csv.Error:
@@ -574,13 +591,13 @@ def _usable_dir(candidate):
 def _request(payload, env):
     """Validate the payload's session and project; import `activation` (after the cheap checks). Raises _Allow."""
     session = payload.get("session_id")
-    if not isinstance(session, str) or not _SESSION_ID.fullmatch(session):
+    if not _session_ok(session):
         raise _Allow
     request = _Request()
     request.session, request.sessions = session, [session]
     request.nested = _is_nested(payload)
     agent = payload.get("agent_id")  # a Codex lead ran `on` and `prepare` under its own thread id
-    if isinstance(agent, str) and agent != session and _SESSION_ID.fullmatch(agent):
+    if agent != session and _session_ok(agent):
         request.sessions.append(agent)
     request.bases = []
     name = payload.get("tool_name")
@@ -941,10 +958,16 @@ def _problem_line(problem, host, ledger, base, nested):
     return _STATE_TEXT[problem[0]].format(run=problem[1], ledger=ledger, prepared=prepared, host=host)
 
 
+def _flag(name, value, windows):
+    """`--name value`, or `--name=value` when the value starts with `-` (argparse would read it as another option)."""
+    quoted = _quote(value, "<session>", windows)
+    return "{}={}".format(name, quoted) if str(value).startswith("-") else "{} {}".format(name, quoted)
+
+
 def _base_command(root, session, here, user, windows):
-    return "python3 -I -B {} --root {} --user {} --session {}".format(
+    return "python3 -I -B {} --root {} --user {} {}".format(
         _quote(os.path.join(here, "performance.py"), "<skill scripts dir>/performance.py", windows),
-        _quote(root, "<project-root>", windows), _quote(user, "<user>", windows), _quote(session, "<session>", windows))
+        _quote(root, "<project-root>", windows), _quote(user, "<user>", windows), _flag("--session", session, windows))
 
 
 def _shown_root(holder, root):
@@ -989,6 +1012,14 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
                   "`off` again. Tell the user the ledger needs repair."]
         return _finish(host, lines + _other_ledgers(on))
     problem_line = _problem_line(problem, host, ledger, base, nested)
+    prepared = [run_id for run_id, data in _pending(primary) if data.get("platform") != "codex"]
+    if problem and problem[0] == "near" and host == "claude" and not nested and prepared:
+        # The run is already prepared: only the marker line is wrong, so do not repeat the whole prepare block.
+        lines.append("{} A run is already prepared: put this line alone, above any code fence:".format(problem_line))
+        lines += ["optimax-run: " + run_id for run_id in prepared[:_PENDING_SHOWN]]
+        lines.append("Only for a non-implementation helper (reviewer, or read-only research with Explore, Plan, "
+                     "claude-code-guide or web-fetch), use instead: optimax-run: unscored (review|research)")
+        return _finish(host, lines + _other_ledgers(on) + [off])
     escape = (_CODEX_ESCAPE_POINTER if host == "codex" else
               "Only for a non-implementation helper (reviewer, or read-only research with Explore, Plan, "
               "claude-code-guide or web-fetch), use instead: optimax-run: unscored (review|research)")
@@ -1108,23 +1139,30 @@ def _stop_reason(root, session, here, holder, pending, host, windows=None):
         lines.append("run {} ({})".format(run_id, _describe(data)))
     if count > len(shown):
         lines.append("({} more not shown.)".format(count - len(shown)))
-    platforms = list(dict.fromkeys(data.get("platform") if data.get("platform") in ("claude", "codex") else host
-                                   for _, data in shown))
-    lines.append("For a helper that finished, find its receipt:" if len(platforms) == 1 else
-                 "For helpers that finished, find the receipts:")
-    for platform in platforms:
+    session_id = holder.session or session
+    commands = []
+    for run_id, data in shown:
+        platform = data.get("platform") if data.get("platform") in ("claude", "codex") else host
         if platform == "codex":
-            first = next(run_id for run_id, data in shown if data.get("platform") == "codex")
-            lines.append("python3 -I -B {} codex --parent-thread {} --task-name /root/ox_{}_<label>".format(
-                receipt_script, _quote(holder.session or session, "<session>", windows), first[:12]))
+            command = "python3 -I -B {} codex {} --task-name /root/ox_{}_<label>".format(
+                receipt_script, _flag("--parent-thread", session_id, windows), run_id[:12])
         else:
-            lines.append("python3 -I -B {} claude --agent-id <agentId> --session-id {}".format(
-                receipt_script, _quote(holder.session or session, "<session>", windows)))
+            command = "python3 -I -B {} claude --agent-id <agentId> {}".format(
+                receipt_script, _flag("--session-id", session_id, windows))
+        if command not in commands:
+            commands.append(command)
+    codex = any(" codex --parent-thread" in command for command in commands)
+    lines.append("For a helper that finished, find its receipt:" if len(commands) == 1 else
+                 "For helpers that finished, find the receipts:")
+    lines += commands
     lines.append("Then assess it with the receipt's model, effort and execution id and your 0-5 score of its work:")
     lines += _stdin_lines(base, "assess", _ASSESS_TEMPLATE.format(run=json.dumps(shown[0][0])), windows)
     lines.append("For a helper that never ran or failed, abandon its run instead:")
     lines += ["{} abandon {}".format(base, run_id) for run_id, _ in shown]
-    lines.append("If a helper is still running, say so and stop again.")
+    # Claude lists its running subagents in the Stop payload, so a stop with one running never gets here; Codex does
+    # not, so a Codex helper that is still running is told to wait for itself.
+    lines.append("If a helper is still running, wait for it to finish, then get its receipt and assess it." if codex else
+                 "If a helper is still running, say so and stop again.")
     return "\n".join(lines)
 
 

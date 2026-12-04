@@ -44,6 +44,9 @@ On success prints one JSON object on stdout and exits 0:
 {error, message, ...} on stderr and exits:
   1 invalid_argument, 2 not_found, 3 ambiguous (or resumed), 4 mixed_or_unknown_settings,
   5 incomplete, 6 unrecognised_format, 7 effort_not_sendable (pi-preflight only).
+A model, effort or provider that the host wrote as something other than text (a number, list or object) is an
+unknown setting: exit 4, never 6. A session or thread id that starts with "-" is passed as --session-id=ID or
+--parent-thread=ID (the dispatch guard prints that form).
 
 This reports what the local host recorded. It is local host evidence, not provider
 authentication, and it does not check the result against a reservation: a receipt
@@ -126,6 +129,12 @@ def _read_jsonl(path):
             _fail("unrecognised_format", f"{path}:{number} has no record type")
         records.append(record)
     return records, truncated
+
+
+def _setting(value):
+    """A host-written model, effort or provider as a hashable value: text and null as they are, any other shape
+    (a number, list or object) as a marker that is not text, so it reads as an unknown setting (exit 4), never a crash."""
+    return value if value is None or isinstance(value, str) else ("not text", json.dumps(value, sort_keys=True))
 
 
 def _single_pair(pairs, where):
@@ -267,7 +276,7 @@ def find_claude(agent_id, session_id=None, projects_dir=None):
             prompts.append(record)
         if _claude_real_assistant(record):
             message = record.get("message")
-            if not isinstance(message, dict) or not isinstance(message.get("model"), str):
+            if not isinstance(message, dict) or message.get("model") is None:
                 _fail("unrecognised_format", f"{path} has an assistant record without message.model")
             assistants.append(record)
     if not prompts:
@@ -279,11 +288,11 @@ def find_claude(agent_id, session_id=None, projects_dir=None):
 
     pairs = set()
     for record in assistants:
-        effort = record.get("effort")
-        turn = record.get("perTurnEffort")
+        model, effort = _setting(record["message"]["model"]), _setting(record.get("effort"))
+        turn = _setting(record.get("perTurnEffort"))
         if turn is not None and turn != effort:
-            pairs.add((record["message"]["model"], turn))
-        pairs.add((record["message"]["model"], effort))
+            pairs.add((model, turn))
+        pairs.add((model, effort))
     if assistants:
         model, effort = _single_pair(pairs, str(path))
     if len(prompts) > 1:
@@ -451,7 +460,7 @@ def find_codex(parent_thread, task_name=None, since=None, sessions_dir=None, now
         # first record identifies this rollout.
         if record["type"] == "turn_context":
             contexts += 1
-            pairs.add((payload.get("model"), payload.get("effort")))
+            pairs.add((_setting(payload.get("model")), _setting(payload.get("effort"))))
         elif record["type"] == "event_msg":
             kind = payload.get("type")
             if kind in ("task_started", "task_complete", "turn_aborted"):
@@ -459,7 +468,7 @@ def find_codex(parent_thread, task_name=None, since=None, sessions_dir=None, now
             elif kind == "thread_settings_applied":
                 settings = payload.get("thread_settings")
                 if isinstance(settings, dict) and ("model" in settings or "reasoning_effort" in settings):
-                    applied.add((settings.get("model"), settings.get("reasoning_effort")))
+                    applied.add((_setting(settings.get("model")), _setting(settings.get("reasoning_effort"))))
     if contexts:
         model, effort = _single_pair(pairs, str(path))
         if applied and applied != {(model, effort)}:
@@ -663,13 +672,14 @@ def _pi_session(path):
     messages = [r["message"] for r in records if r.get("type") == "message" and isinstance(r.get("message"), dict)]
     assistants = [r for r in records if r.get("type") == "message"
                   and isinstance(r.get("message"), dict) and r["message"].get("role") == "assistant"]
-    triples = {(r["message"].get("provider"), r["message"].get("model"), r["message"].get("thinkingLevel"))
+    triples = {tuple(_setting(r["message"].get(key)) for key in ("provider", "model", "thinkingLevel"))
                for r in assistants}
     if any(not isinstance(v, str) or not v for triple in triples for v in triple):
         _fail("mixed_or_unknown_settings", "the session has an assistant record with an unknown provider, model or "
               "thinking level", source_path=str(path))
-    changes = {(r.get("provider"), r.get("modelId")) for r in records if r.get("type") == "model_change"}
-    levels = {r.get("thinkingLevel") for r in records if r.get("type") == "thinking_level_change"}
+    changes = {(_setting(r.get("provider")), _setting(r.get("modelId")))
+               for r in records if r.get("type") == "model_change"}
+    levels = {_setting(r.get("thinkingLevel")) for r in records if r.get("type") == "thinking_level_change"}
     provider, model, level = next(iter(triples)) if len(triples) == 1 else (None, None, None)
     if assistants and (len(triples) != 1 or not changes <= {(provider, model)} or not levels <= {level}):
         _fail("mixed_or_unknown_settings", "the session ran with more than one provider, model or thinking level",
