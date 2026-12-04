@@ -228,12 +228,14 @@ for (const target of TARGETS) {
       const h1 = index.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/)?.[1] ?? '';
       assert.match(h1, /<span class="hl">Ultra<\/span>/, `h1 does not highlight Ultra: ${h1}`);
       // Inline spans join without a space ("Ultra" + "-level"), and &nbsp; keeps the last two words together.
-      assert.equal(h1.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim(), 'Ultra-level planning and parallel work, without the Ultra cost');
-      assert.match(await read(dist, 'index.html'), /<title>Optimax: Ultra-level planning and parallel work for Claude Code and Codex, without the Ultra cost<\/title>/);
+      assert.equal(h1.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim(), 'Ultra-level planning and parallelization, without the Ultra cost');
+      assert.match(await read(dist, 'index.html'), /<title>Optimax: Ultra-level planning and parallelization for Claude Code and Codex, without the Ultra cost<\/title>/);
       // The subline names the mechanism: a cost-optimizing exokernel for Claude Code and Codex.
       const lead = textOf(index.match(/<section class="hero"[\s\S]*?<p class="lead[^"]*"[^>]*>([\s\S]*?)<\/p>/)?.[1] ?? '');
       assert.match(lead, /cost-optimizing exokernel for Claude Code and Codex/, `hero lead does not name the exokernel: ${lead}`);
       assert.match(lead, /Ultracode and Ultra modes/, `hero lead does not name the native modes: ${lead}`);
+      // The supporting how-line: routing keeps the cost down.
+      assert.match(lead, /^\s*The right model for every step\./, `hero lead does not open with the how-line: ${lead}`);
       for (const file of files.filter((f) => /\.(html|css|js|txt|xml|svg)$/.test(f))) {
         assert.doesNotMatch(await read(dist, file), /exo-kernel/i, `${file} spells it exo-kernel`);
       }
@@ -463,7 +465,7 @@ for (const target of TARGETS) {
       const description = meta(index, 'description') ?? '';
       assert.ok(description.length >= 70 && description.length <= 160, `description is ${description.length} characters`);
       assert.match(description, /Claude Code and Codex/);
-      assert.match(description, /Ultra-level planning and parallel work/, 'description does not lead with the Ultra positioning');
+      assert.match(description, /Ultra-level planning and parallelization/, 'description does not lead with the Ultra positioning');
       assert.equal(meta(index, 'og:description'), description);
       assert.equal(meta(index, 'twitter:description'), description);
       // No savings or popularity claim: the sources say Optimax does not promise to save money.

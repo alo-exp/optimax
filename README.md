@@ -1,13 +1,15 @@
 # Optimax
 
-**Ultra-level planning and parallel work for Claude Code and Codex, without the Ultra cost.**
+**Ultra-level planning and parallelization for Claude Code and Codex, without the Ultra cost.**
+
+The right model for every step: routing keeps the cost down.
 
 Ultracode in Claude Code and Ultra in Codex are the hosts' own multi-agent orchestration modes. Optimax is built to plan and parallelize as well as they do, or better, in an ordinary session, and to spend a strong model only where your results call for it. Under the hood it is a cost-optimizing exokernel for Claude and Codex.
 
 Optimax keeps the model you chose in charge. It routes each delegated task to the lightest model and effort that scores well on your own work, and gives every context and memory job one owner. It is one thin layer under your Orchestrator that manages the three resources of an agent session: which model, at which effort, does each delegated task (process); what enters the context window (context); and what persists between sessions (memory). It works with Claude Code and Codex, is MIT licensed and is made by [Ālo Labs](https://alolabs.dev).
 
 - **Ultra-level planning.** For substantial work, the Orchestrator breaks the job into bounded tasks, each with an outcome, acceptance criteria, dependencies and one owner, and consults an Advisor before any plan or design is final.
-- **Ultra-level parallel work.** Work runs as the widest set of tasks that are ready and do not conflict. A task starts as soon as a slot is free, conflicting writes run one at a time, and a dependency counts as met only when the Orchestrator accepts the work.
+- **Ultra-level parallelization.** Work runs as the widest set of tasks that are ready and do not conflict. A task starts as soon as a slot is free, conflicting writes run one at a time, and a dependency counts as met only when the Orchestrator accepts the work.
 - **Without the Ultra cost.** Each delegated task starts on the lightest model and effort for its class and moves up a rung only when independently reviewed results say so.
 - **Your model stays in charge.** The session model you chose remains the Orchestrator. It plans, delegates, reviews every result and decides.
 - **Routing that learns from your results.** Each delegated result is reviewed independently and scored from 0 to 5. Once a kind of task has five eligible runs, the newest five decide its next rung: up, down or the same. An Advisor is consulted before any plan or design is finalized.

@@ -5,7 +5,7 @@ order: 0
 keywords: [optimax, documentation, exokernel, architecture, contributing, agent plugins, claude code, codex, model routing]
 ---
 
-Optimax brings Ultra-level planning and parallel work to Claude Code and Codex, without the Ultra cost. Its design goal is to plan and parallelize as well as the hosts' native Ultracode and Ultra orchestration modes, or better, while routing each delegated task to the lightest model and effort that scores well. No benchmark yet compares it with those modes.
+Optimax brings Ultra-level planning and parallelization to Claude Code and Codex, without the Ultra cost, with the right model for every step. Its design goal is to plan and parallelize as well as the hosts' native Ultracode and Ultra orchestration modes, or better, while routing each delegated task to the lightest model and effort that scores well. No benchmark yet compares it with those modes.
 
 Optimax is a cost-optimizing exokernel for Claude and Codex. It stays thin and leaves your session model in charge, and under it one layer manages the three scarce resources of an agent session: which model at which effort does each delegated task (process), what enters the context window (context), and what persists between sessions (memory). It runs on Claude Code and Codex. The current version is 0.7.5, it is MIT licensed, and it is made by Ālo Labs. Expect changes between versions.
 

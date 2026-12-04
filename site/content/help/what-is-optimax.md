@@ -6,7 +6,7 @@ group: Getting started
 keywords: [overview, what is optimax, exokernel, orchestrator, executor, advisor, routing, context, memory, limits, verification]
 ---
 
-Optimax brings Ultra-level planning and parallel work to Claude Code and Codex, without the Ultra cost. Ultracode in Claude Code and Ultra in Codex are the hosts' own multi-agent orchestration modes. Optimax is built to match them, or do better, in an ordinary session: it plans the work with an Advisor's check, has your host run every ready task in parallel, and sends each delegated task to the lightest model and effort that scores well on your own work. This is the design goal; no benchmark yet compares Optimax with those modes.
+Optimax brings Ultra-level planning and parallelization to Claude Code and Codex, without the Ultra cost, with the right model for every step. Ultracode in Claude Code and Ultra in Codex are the hosts' own multi-agent orchestration modes. Optimax is built to match them, or do better, in an ordinary session: it plans the work with an Advisor's check, has your host run every ready task in parallel, and sends each delegated task to the lightest model and effort that scores well on your own work. This is the design goal; no benchmark yet compares Optimax with those modes.
 
 The way it does this is an exokernel: Optimax is a cost-optimizing exokernel for Claude and Codex. An operating system kernel manages scarce resources for the programs above it. An agent session has three of them, and Optimax gives each a single owner while staying thin.
 
