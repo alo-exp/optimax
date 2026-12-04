@@ -1,4 +1,5 @@
 """Qualification for the context-stack consent store, install plans, services and project files."""
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import hashlib
 import io
 import json

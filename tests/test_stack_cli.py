@@ -1,4 +1,5 @@
 """Qualification for the context-stack CLI (stack.py): temp HOMEs, fake binaries, fake MCP servers."""
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import hashlib
 import io
 import json

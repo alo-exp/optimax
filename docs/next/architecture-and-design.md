@@ -73,7 +73,7 @@ The plain-language tagline is: the right model for every step, and the right wid
 |---|---|
 | Language | Pure Python standard library, 3.9 or later. Every TOML read or edit is guarded (`tomllib` exists from 3.11) and degrades to printing a snippet. |
 | Footprint | No daemon, proxy, gateway or UI. No network in the compiler, learner, router or attribution; only the context-stack installer and git sync use it, both consented. |
-| Hooks | Command hooks only. Hooks may write Optimax state and run one read-only `git status --porcelain` in the Stop hook; nothing else spawns a subprocess or runs git. Hot-path gates use the standard library only and never replay the ledger. Output stays under the stricter host cap. |
+| Hooks | Command hooks only. Hooks may write Optimax state. The 0.7.6 stop hook runs no subprocess, and nothing else spawns a subprocess or runs git. Hot-path gates use the standard library only and never replay the ledger. Output stays under the stricter host cap. |
 | Licence | MIT core. Only OSI-approved licences in the default stack and required dependencies. Avoid AGPL, PolyForm Non-Commercial, Elastic and Commons Clause. |
 | Telemetry | None (section 8.3). |
 | Packaging | One plugin for both hosts (D14, revised 2026-12-03): host manifests only, a build guard against a root `plugin.json`, and an Agent Skills format check on every `SKILL.md`. Skills are portable; hooks and agents are written per host. No separate CLI (D4). Cowork and ChatGPT follow later; control features stay coding-first (D1). |
@@ -820,7 +820,7 @@ Verification items from the research (check against primary pages before buildin
 
 ## 12. Decision references
 
-D1 to D12 were confirmed by the owner on 2026-12-02. D13 and D14 were typed by the owner the same day and refined or revised on 2026-12-03 and 2026-12-04. D15 was decided on a decision card on 2026-12-02 and amended twice. D16 was made by the Orchestrator on Advisor advice and has not been put to the owner. D17 to D19 were decided by the owner on 2026-12-02 and are implemented in 0.7.1 and 0.7.4. D20, the host-first charter, was typed by the owner on 2026-12-02. D21 to D31 record the owner's cards of 2026-12-03 and 2026-12-04. Tags: none means kernel, [W] workflow layer, [S] solution layer. A moved row is one line here and in full in [workflow-layer-backlog.md](workflow-layer-backlog.md).
+Decisions D1 to D31 are recorded in this section. D1 to D12 were confirmed by the owner on 2026-12-02. D13 and D14 were typed by the owner the same day and refined or revised on 2026-12-03 and 2026-12-04. D15 was decided on a decision card on 2026-12-02 and amended twice. D16 was made by the Orchestrator on Advisor advice and has not been put to the owner. D17 to D19 were decided by the owner on 2026-12-02 and are implemented in 0.7.1 and 0.7.4. D20, the host-first charter, was typed by the owner on 2026-12-02. D21 to D31 record the owner's cards of 2026-12-03 and 2026-12-04. Tags: none means kernel, [W] workflow layer, [S] solution layer. A moved row is one line here and in full in [workflow-layer-backlog.md](workflow-layer-backlog.md).
 
 | ID | Chosen option | Status |
 |---|---|---|

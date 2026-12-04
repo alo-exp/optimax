@@ -1,4 +1,5 @@
 """Observable instruction audit behavior and safety boundaries."""
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import errno
 import json
 import os

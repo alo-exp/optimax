@@ -6,7 +6,7 @@ group: Concepts
 keywords: [review ladder, code review, repair, two clean passes, clean streak, final candidate review, fixed rung, report-only, rung coverage]
 ---
 
-Review Ladder is a bundled skill that runs a staged, independent review, repair and verification of a bounded scope. It is invoked explicitly: `$review-ladder` in Codex or `/optimax:review-ladder` in Claude Code, subject to host registration. A bare slash alias is host-dependent, so use the command name the host discovered. The normative text is [`skills/review-ladder/SKILL.md`](https://github.com/alo-exp/optimax/blob/main/skills/review-ladder/SKILL.md), and the comparison that shaped it is [`docs/review-ladder-comparison.md`](https://github.com/alo-exp/optimax/blob/main/docs/review-ladder-comparison.md).
+Review Ladder is a bundled skill that runs a staged, independent review, repair and verification of a bounded scope. It is invoked explicitly: `$review-ladder` in Codex or `/optimax:review-ladder` in Claude Code, subject to host registration. A bare slash alias is host-dependent, so use the command name the host discovered. The normative text is [`skills/review-ladder/SKILL.md`](https://github.com/alo-exp/optimax/blob/main/skills/review-ladder/SKILL.md).
 
 The Orchestrator owns scope, triage, acceptance, evidence and delivery. Reviewers supply evidence, and they never approve their own work. Discovery alone does not authorize the sweep, and adding source files or rebuilding the archive does not register the skill in an existing session.
 
@@ -19,6 +19,8 @@ Review Ladder follows its own fixed, user-authorized sequence of models and effo
 | Policy on and a valid matching pre-dispatch adaptive reservation exists | The run follows the ordinary adaptive eligibility rules. A fixed review that coincides with adaptive selection is not excluded just because its rung was user-directed, and eligibility is not automatic. |
 | No matching reservation, or policy off | Report-only: the review uses supported host dispatch and the ordinary durable review report. There is no controller run ID or epoch, no adaptive assessment even if a receipt arrives later, and existing adaptive history is untouched. |
 | A fixed rung the host cannot request | The rung blocks. There is no upward substitution, silent skip or fabricated coverage. |
+
+A report-only reviewer still needs a marker so the dispatch guard allows it in a session where Optimax is on. On Claude Code, the brief carries the single line `optimax-run: unscored (review)`. On Codex, the task name is `ox_unscored_review`, optionally with a `_label` suffix. The marker is an escape for a helper outside adaptive scoring: it is not a controller run ID, it has no epoch, and it records no assessment.
 
 The controller's legacy `launch` row is only a reservation. Host confirmation, failure and cancellation are reported separately and are never invented as ledger events. See the [fixed-review contract](https://github.com/alo-exp/optimax/blob/main/skills/optimax/references/calculator.md#fixed-review-and-dispatch-limits).
 

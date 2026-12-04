@@ -1,4 +1,5 @@
 """Qualification for the structural, text-preserving Codex config.toml editor."""
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 from pathlib import Path
 import sys
 import unittest

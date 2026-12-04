@@ -4,6 +4,7 @@
 Every run uses a temporary HOME, a fixture gh configuration directory and a fixture global git config, so nothing here
 reads the developer's real gh, glab or git configuration (no token is involved).
 """
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import csv
 import json
 import os

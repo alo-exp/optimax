@@ -1,4 +1,5 @@
 """Packaged instruction-contract regressions; these do not prove host compliance."""
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 from pathlib import Path
 import re
 import unittest
@@ -104,6 +105,16 @@ class ReviewContractTests(unittest.TestCase):
         self.assertIn("cannot represent every fixed review rung", text)
         self.assertIn("ordinary durable review report", text)
         self.assertIn("excluded from adaptive learning", text)
+
+    def test_report_only_reviewers_carry_the_unscored_marker_the_guard_allows(self):
+        # Without the marker the dispatch guard denies a report-only reviewer in a session that is on.
+        for path in ("skills/review-ladder/SKILL.md", "site/content/docs/review-ladder.md",
+                     "site/content/help/review-ladder.md"):
+            text = self.document(path)
+            with self.subTest(path=path):
+                self.assertIn("optimax-run: unscored (review)", text)
+                self.assertIn("ox_unscored_review", text)
+                self.assertIn("no controller run id or epoch", text)
 
 
 if __name__ == "__main__":

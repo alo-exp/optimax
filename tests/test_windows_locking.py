@@ -3,6 +3,7 @@
 The real-lock adapter qualifies the controller's file selection and exclusion
 on POSIX. Native msvcrt behavior and Windows filesystem semantics need Windows.
 """
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import errno
 import hashlib
 import multiprocessing

@@ -1,4 +1,5 @@
 """Packaged instruction contracts for receipts and trusted ids; these do not prove host compliance."""
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 from pathlib import Path
 import re
 import unittest

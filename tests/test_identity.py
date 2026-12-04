@@ -4,6 +4,7 @@ Every fixture is a file written into a temporary directory. No test reads the re
 glab configuration, or a real git configuration, and no token value ever appears in a fixture except the sentinel
 strings the tests assert are never returned.
 """
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import os
 from pathlib import Path
 import re

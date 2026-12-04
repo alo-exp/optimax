@@ -7,10 +7,15 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import sys
 import tempfile
 import zipfile
 
-from release_validation import READ_CHUNK_BYTES, _validate_skill_frontmatter, validate_entries
+# The documented form is `python3 -I -B build_release.py`. -I leaves this folder off sys.path, and a plain run would write
+# bytecode for release_validation next to the source, so set both before the sibling import (as the other entry scripts do).
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from release_validation import READ_CHUNK_BYTES, _validate_skill_frontmatter, validate_entries  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent
 RUNTIME = ROOT / 'skills' / 'optimax'

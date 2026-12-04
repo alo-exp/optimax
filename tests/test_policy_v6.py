@@ -1,4 +1,5 @@
 """Policy v6 ledger behaviour: business_doc merges into design; adoption, migration, replay, routing."""
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import json
 from pathlib import Path
 import subprocess

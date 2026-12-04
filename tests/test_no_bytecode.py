@@ -3,6 +3,7 @@
 Editing a plugin directory untrusts Codex hooks, and an agent shell runs `python3 script.py` without `-B`. Every script
 with a `__main__` therefore sets `sys.dont_write_bytecode = True` before importing a sibling module.
 """
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import json
 import os
 from pathlib import Path

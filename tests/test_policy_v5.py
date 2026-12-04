@@ -2,6 +2,7 @@
 
 The current policy is v6 (tests/test_policy_v6.py), so a v5 ledger is hand-built and read back with
 status (which never adopts); prepare always adopts to the current policy."""
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import csv
 import json
 from pathlib import Path

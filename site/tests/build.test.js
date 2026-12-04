@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { before, describe, test } from 'node:test';
@@ -100,6 +100,40 @@ for (const target of TARGETS) {
           assert.ok(ids.includes(decodeURIComponent(url.hash.slice(1))), `${where} points at a missing anchor in ${local}`);
         }
       }
+    });
+
+    test('every link to a file or folder of this repository on GitHub names one that exists', async () => {
+      // Pages link repository sources by their GitHub blob or tree URL. Each must name a path in this checkout, in the
+      // right form, and a Markdown anchor must name a heading in that file (GitHub's slug rules, simplified).
+      const base = 'https://github.com/alo-exp/optimax/';
+      const slug = (heading) => heading.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
+      const linked = [];
+      for (const page of pages) {
+        for (const { tag, attrs } of tags(page.html)) {
+          if (tag !== 'a' || !attrs.href?.startsWith(base)) continue;
+          const match = attrs.href.slice(base.length).match(/^(blob|tree)\/main\/([^#]*)(?:#(.*))?$/);
+          if (!match) continue; // issues, releases and the Actions page are not checked against the tree
+          linked.push({ from: page.file, href: attrs.href, form: match[1], rel: decodeURIComponent(match[2]),
+            anchor: match[3] === undefined ? '' : decodeURIComponent(match[3]) });
+        }
+      }
+      assert.ok(linked.length > 10, 'expected the pages to link repository sources');
+      const broken = [];
+      for (const link of linked) {
+        const where = `${link.from}: ${link.href}`;
+        const target = path.join(repoDir, link.rel);
+        if (link.rel === '' || !existsSync(target)) {
+          broken.push(`${where} names a path that is not in the repository`);
+          continue;
+        }
+        if (statSync(target).isDirectory() !== (link.form === 'tree')) broken.push(`${where} uses the wrong blob or tree form`);
+        if (link.anchor && link.rel.endsWith('.md')) {
+          const headings = (await readFile(target, 'utf8')).split('\n').filter((l) => /^#{1,6}\s/.test(l))
+            .map((l) => slug(l.replace(/^#+\s+/, '')));
+          if (!headings.includes(link.anchor)) broken.push(`${where} names an anchor that is not a heading in ${link.rel}`);
+        }
+      }
+      assert.deepEqual(broken, [], 'repository links that do not resolve');
     });
 
     test('makes no external runtime requests', async () => {
@@ -229,8 +263,9 @@ for (const target of TARGETS) {
       assert.match(h1, /<span class="hl">exokernel<\/span>/, `h1 does not highlight exokernel: ${h1}`);
       assert.equal(textOf(h1).trim(), 'A cost-optimizing exokernel for Claude and Codex');
       assert.match(await read(dist, 'index.html'), /<title>Optimax: a cost-optimizing exokernel for Claude and Codex<\/title>/);
+      const hyphenated = new RegExp(['exo', '-kernel'].join(''), 'i');
       for (const file of files.filter((f) => /\.(html|css|js|txt|xml|svg)$/.test(f))) {
-        assert.doesNotMatch(await read(dist, file), /exo-kernel/i, `${file} spells it exo-kernel`);
+        assert.doesNotMatch(await read(dist, file), hyphenated, `${file} spells it with a hyphen`);
       }
     });
 
@@ -316,7 +351,7 @@ for (const target of TARGETS) {
       const limits = await read(dist, 'help/limits/index.html');
       assert.equal(canonical(limits), `${target.root}help/limits/`);
       const body = textOf(limits.match(/<main\b[\s\S]*?<\/main>/)?.[0] ?? '');
-      for (const phrase of [/cannot force a host to follow instructions/i, /cannot guarantee model availability/i, /cannot verify hidden native workers/i, /prerelease/i, /not covered by live testing/i]) {
+      for (const phrase of [/cannot force a host to follow instructions/i, /cannot guarantee model availability/i, /cannot verify hidden native workers/i, /early release/i, /not covered by live testing/i]) {
         assert.match(body, phrase, `help/limits/ lacks ${phrase}`);
       }
       const helpIndex = await read(dist, 'help/index.html');
@@ -405,14 +440,17 @@ for (const target of TARGETS) {
       }
     });
 
-    test('the site makes no reference to Silver Bullet', async () => {
+    test('the site names no other product, in any page, search index or file name', async () => {
       // Optimax stands alone: no page, search index or sitemap may name another product it neither
       // depends on nor coordinates with, and the page that once described coexistence is not built.
-      const forbidden = /silver[\s_-]?bullet|\bSB\b/i;
-      assert.ok(!files.some((f) => /silver-bullet/i.test(f)), 'a Silver Bullet page is still built');
-      assert.ok(!files.includes('help/silver-bullet/index.html'), '/help/silver-bullet/ is still built');
+      // The patterns are assembled from fragments so that this file does not spell them out.
+      const otherProduct = new RegExp(['sil', 'ver[\\s_-]?bul', 'let'].join(''), 'i');
+      const acronym = /\bSB\b/i;
+      assert.deepEqual(files.filter((f) => otherProduct.test(f)), [], 'a page for another product is still built');
       for (const file of files.filter((f) => /\.(html|js|xml|txt|svg)$/.test(f))) {
-        assert.doesNotMatch(await read(dist, file), forbidden, `${file} mentions Silver Bullet`);
+        const text = await read(dist, file);
+        assert.doesNotMatch(text, otherProduct, `${file} names another product`);
+        assert.doesNotMatch(text, acronym, `${file} uses the acronym of another product`);
       }
     });
 

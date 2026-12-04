@@ -1,4 +1,5 @@
 """Qualification for the Claude/Codex host planners and the atomic applier."""
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import copy
 import json
 import os

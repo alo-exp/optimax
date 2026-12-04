@@ -2,11 +2,15 @@
 
 These tests read documents only. They show what the docs say, not that a host follows it.
 """
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -391,7 +395,10 @@ class MirroredMessageDocTests(DocTestCase):
     """0.7.6 F2: the docs repeat the message wordings users meet (WP-P), and no owned doc keeps the WP-D claim."""
 
     NO_CHECK_CLAIMS = ("cannot bind the role, tier or model", "no model or effort check at dispatch",
-                       "no model check at dispatch", "cannot be caught at dispatch")
+                       "no model check at dispatch", "cannot be caught at dispatch",
+                       # 0.7.6 stale: the payload is said to carry no model, so the model cannot be checked at all.
+                       "payload carries no model", "payload carries none", "cannot bind the model of a helper",
+                       "cannot check the role, tier or model", "cannot bind a run's role, tier or model")
 
     def test_assess_refusals_are_documented(self):
         for name in ("site/content/help/troubleshooting.md", "skills/optimax/references/calculator.md"):
@@ -522,13 +529,42 @@ class UserIdDocTests(DocTestCase):
 
 
 class NoOtherProductDocTests(DocTestCase):
-    def test_no_doc_names_another_product(self):
-        forbidden = re.compile(r"silver[\s_-]?bullet", re.IGNORECASE)
-        section = read("CHANGELOG.md")
-        section = section[:section.index("\n## ", section.index("\n## ") + 1)]
-        for label, text in [(str(path.relative_to(ROOT)), path.read_text(encoding="utf-8")) for path in OWNED_DOCS] + [
-                ("CHANGELOG.md newest section", section)]:
-            self.assertIsNone(forbidden.search(text), f"{label} names another product")
+    # Built from fragments, so this file never spells the names it forbids.
+    OTHER_PRODUCT = re.compile("sil" + "ver" + r"[\s_-]?" + "bul" + "let", re.IGNORECASE)
+    HYPHENATED_NAME = re.compile("exo" + "-kernel", re.IGNORECASE)
+
+    @staticmethod
+    def tracked_text_files():
+        """(path, text) for every git-tracked file that is text, excluding node_modules; a walk is the fallback."""
+        try:
+            listing = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True).stdout
+            names = [name for name in listing.decode("utf-8", "surrogateescape").split("\0") if name]
+        except (OSError, subprocess.CalledProcessError):
+            names = [str(path.relative_to(ROOT)) for path in ROOT.rglob("*") if path.is_file()
+                     and not {".git", "node_modules", "dist", "__pycache__"} & set(path.relative_to(ROOT).parts)]
+        for name in names:
+            if "node_modules" in Path(name).parts:
+                continue
+            data = (ROOT / name).read_bytes()
+            if b"\0" in data:
+                continue  # binary
+            try:
+                yield name, data.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+
+    def test_no_tracked_text_file_names_another_product_or_the_hyphenated_name(self):
+        offenders = []
+        checked = 0
+        for name, text in self.tracked_text_files():
+            checked += 1
+            for pattern in (self.OTHER_PRODUCT, self.HYPHENATED_NAME):
+                for match in pattern.finditer(text):
+                    line = text.count("\n", 0, match.start()) + 1
+                    offenders.append(f"{name}:{line}: {match.group(0)}")
+        self.assertTrue(checked > 100, f"only {checked} tracked text files were read")
+        self.assertEqual(offenders, [], "tracked files name another product or spell the hyphenated name:\n"
+                         + "\n".join(offenders))
 
 
 class StyleTests(DocTestCase):
@@ -537,6 +573,231 @@ class StyleTests(DocTestCase):
         offenders = [str(path.relative_to(ROOT)) for path in OWNED_DOCS
                      if em_dash in path.read_text(encoding="utf-8")]
         self.assertEqual(offenders, [], "owned docs must not contain an em dash")
+
+
+class StaleClaimDocTests(DocTestCase):
+    """0.7.6 review findings: each stale sentence named here must not come back, and its replacement must be present."""
+
+    def owned_text(self, name):
+        return normal(read(name))
+
+    def test_no_doc_says_the_hook_is_the_only_hook_shipped(self):
+        for path in OWNED_DOCS:
+            text = normal(path.read_text(encoding="utf-8"))
+            for stale in ("the only hook shipped", "only hook shipped is", "the only hook that ships"):
+                with self.subTest(doc=str(path.relative_to(ROOT)), phrase=stale):
+                    self.assertDocLacks(text, stale, str(path.relative_to(ROOT)))
+        self.assertDocHas(self.owned_text("skills/optimax/references/calculator.md"), "three read-only hooks",
+                          "calculator.md")
+
+    def test_no_doc_says_the_hook_only_checks_the_model_perf_folder_exists(self):
+        stale = ("existence check only", "never scans `model-perf/`", "only checks that the folder exists",
+                 "checked for existence only", "checks whether the `model-perf/` folder exists and reads")
+        for path in OWNED_DOCS:
+            text = normal(path.read_text(encoding="utf-8"))
+            for phrase in stale:
+                with self.subTest(doc=str(path.relative_to(ROOT)), phrase=phrase):
+                    self.assertDocLacks(text, phrase, str(path.relative_to(ROOT)))
+
+    def test_every_hook_description_of_model_perf_names_the_file_name_listing(self):
+        for name in ("skills/optimax/SKILL.md", "INSTALL.md", "skills/optimax/references/policy.md",
+                     "site/content/docs/ledger-and-controller.md", "site/content/help/session-controls.md",
+                     "site/content/help/your-data.md"):
+            with self.subTest(doc=name):
+                self.assertDocHasAll(self.owned_text(name), ("file name", "never opens"), name)
+
+    def test_the_homepage_steps_trust_all_three_hooks_and_name_the_guard_exception(self):
+        text = normal(read("site/src/index.html"))
+        self.assertDocLacks(text, "after trusting the hook with /hooks", "index.html")
+        self.assertDocHasAll(text, ("trust the three optimax hooks", "start a new session",
+                                    "except that a trusted dispatch guard"), "index.html")
+
+    def test_context_stack_pages_name_the_stop_hook_trust_key(self):
+        for name in ("site/content/docs/context-stack.md", "site/content/help/context-stack.md"):
+            text = normal(read(name))
+            self.assertDocHas(text, "`stop` hook", name)
+        self.assertDocHas(normal(read("site/content/docs/context-stack.md")), "stop:0:0", "context-stack.md")
+        self.assertDocLacks(normal(read("site/content/docs/context-stack.md")),
+                            "the verify codex note names only", "context-stack.md")
+
+    def test_the_guard_opt_out_turns_off_the_stop_hook_too(self):
+        readme = self.owned_text("README.md")
+        self.assertDocLacks(readme, "turns off the dispatch guard only", "README.md")
+        self.assertDocHas(readme, "turns off the dispatch guard and the `stop` hook", "README.md")
+        troubleshooting = self.owned_text("site/content/help/troubleshooting.md")
+        self.assertDocLacks(troubleshooting, "only the dispatch check goes away", "troubleshooting.md")
+        self.assertDocHas(troubleshooting, "the `stop` hook", "troubleshooting.md")
+
+    def test_no_check_claim_replacements_are_in_place(self):
+        # Replacement sentences: what the guard checks, and when, as limits.md states it.
+        for name in ("README.md", "skills/optimax/SKILL.md", "site/content/help/troubleshooting.md",
+                     "site/content/docs/hosts-and-native-modes.md", "site/content/docs/architecture.md"):
+            with self.subTest(doc=name):
+                self.assertDocHas(self.owned_text(name), "only when the call carries them", name)
+
+    def test_off_wording_claims_only_what_the_controller_does(self):
+        for name in ("skills/optimax/references/calculator.md", "site/content/help/session-controls.md"):
+            text = self.owned_text(name)
+            self.assertDocLacks(text, "off always works", name)
+            self.assertDocHasAll(text, ("header is intact", "doctor --repair"), name)
+
+    def test_abandon_does_not_promise_a_right_user_message_the_controller_may_not_give(self):
+        text = self.owned_text("skills/optimax/references/calculator.md")
+        self.assertDocLacks(text, "names the right `--user`", "calculator.md")
+        self.assertDocHas(text, "a run another user prepared", "calculator.md")
+
+    def test_the_agent_tool_accepts_any_claude_model_and_effort(self):
+        text = self.owned_text("skills/optimax/SKILL.md")
+        self.assertDocHasAll(text, ("the agent tool accepts any claude model and effort", "failed attempt",
+                                    "in this session"), "SKILL.md")
+
+    def test_platforms_does_not_describe_an_agent_alias_for_codex(self):
+        text = self.owned_text("skills/optimax/references/platforms.md")
+        self.assertDocLacks(text, "its `agent` alias", "platforms.md")
+        self.assertDocHas(text, "flattened `collaborationspawn_agent`", "platforms.md")
+
+    def test_limits_uses_early_release_wording_everywhere(self):
+        text = self.owned_text("site/content/help/limits.md")
+        self.assertDocLacks(text, "prerelease", "limits.md")
+        self.assertDocHas(text, "early release", "limits.md")
+
+    def test_website_search_typo_rule_names_the_two_typo_case(self):
+        self.assertDocHas(self.owned_text("site/content/docs/website.md"), "two typos", "website.md")
+
+    def test_glossary_defines_the_migrate_command(self):
+        self.assertDocHas(read("site/content/help/glossary.md"), "| `migrate` |", "glossary.md")
+
+    def test_no_owned_doc_keeps_the_p_shell_variable_form_of_the_controller_command(self):
+        for name in ("site/content/docs/ledger-and-controller.md", "site/content/docs/team-sync.md"):
+            text = read(name)
+            self.assertNotIn("P=/path/to/optimax", text, name)
+            self.assertIn("python3 -I -B /path/to/optimax/skills/optimax/scripts/performance.py", text, name)
+
+    def test_the_homepage_says_optimax_is_an_early_release(self):
+        self.assertDocHas(normal(read("site/src/index.html")), "optimax is an early release", "index.html")
+
+
+class SessionPolicySnippetTests(DocTestCase):
+    """0.7.6 P5-07: the example that imports session_policy must run under `python3 -I -B` and write no bytecode."""
+
+    def test_the_session_policy_example_is_a_shell_block_that_runs_isolated_without_bytecode(self):
+        text = read("skills/optimax/references/calculator.md")
+        blocks = re.findall(r"```(\w*)\n(.*?)```", text, re.S)
+        found = [(lang, code) for lang, code in blocks if "session_policy" in code]
+        self.assertTrue(found, "calculator.md has no session_policy example")
+        lang, code = found[0]
+        self.assertIn(lang, ("sh", "bash"), "the example must be a shell block that runs `python3 -I -B`")
+        self.assertIn("python3 -I -B", code)
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / "repo"
+            shutil.copytree(ROOT / "skills", copy / "skills", ignore=shutil.ignore_patterns("__pycache__"))
+            shim = Path(tmp) / "bin"
+            shim.mkdir()
+            (shim / "python3").symlink_to(sys.executable)
+            env = dict(os.environ, PATH=f"{shim}{os.pathsep}{os.environ.get('PATH', '')}")
+            env.pop("PYTHONDONTWRITEBYTECODE", None)
+            result = subprocess.run(["bash", "-e", "-c", code], cwd=copy, env=env, capture_output=True, text=True,
+                                    timeout=120)
+            self.assertEqual(result.returncode, 0, result.stderr[-1500:])
+            self.assertTrue(result.stdout.strip(), "the example printed nothing")
+            leftovers = sorted(str(path.relative_to(copy)) for path in copy.rglob("__pycache__"))
+            self.assertEqual(leftovers, [], "the example wrote bytecode")
+
+
+DEV_COMMAND = re.compile(r"python3((?:\s+-[A-Za-z]+)*)\s+(-m\s+unittest|(?:\S*/)?build_release\.py)")
+
+
+class DevCommandDocTests(DocTestCase):
+    """0.7.6 P5-15: the documented developer commands run with -B, and the builder with -I -B."""
+
+    def owned_instruction_docs(self):
+        return [ROOT / "README.md", ROOT / "INSTALL.md", *sorted((ROOT / "site/content").rglob("*.md")),
+                *sorted((ROOT / "skills").rglob("*.md"))]
+
+    def test_every_documented_test_or_build_command_passes_the_no_bytecode_flags(self):
+        offenders, checked = [], 0
+        for path in self.owned_instruction_docs():
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                for call in DEV_COMMAND.finditer(line):
+                    checked += 1
+                    flags = set(call.group(1).split())
+                    needed = {"-B"} | ({"-I"} if "build_release" in call.group(2) else set())
+                    if not needed <= flags:
+                        offenders.append(f"{path.relative_to(ROOT)}:{number}: {line.strip()}")
+        self.assertTrue(checked >= 4, "the developer commands were not found")
+        self.assertEqual(offenders, [], "documented commands must run with -B (and build_release.py with -I -B):\n"
+                         + "\n".join(offenders))
+
+    def test_the_readme_test_command_is_the_no_bytecode_form(self):
+        self.assertDocHas(read("README.md"), "python3 -B -m unittest discover -s tests", "README.md")
+        self.assertDocHas(read("README.md"), "python3 -I -B build_release.py --output dist", "README.md")
+
+
+class CountDocTests(DocTestCase):
+    """0.7.6 P5-10/P5-11: no page but the testing page states a suite count, and the testing page says three hooks."""
+
+    COUNT = re.compile(r"\b\d{1,3}(?:,\d{3})+ tests\b|\b\d{3,} tests\b")
+
+    def test_no_page_outside_the_testing_page_states_a_suite_count(self):
+        for name in ("README.md", "INSTALL.md", "site/content/docs/contributing.md", "site/content/docs/releasing.md",
+                     "site/content/docs/website.md", "skills/optimax/SKILL.md"):
+            self.assertIsNone(self.COUNT.search(read(name)), f"{name} states a suite count; point to the testing page")
+
+    def test_the_testing_page_describes_three_hooks(self):
+        text = normal(read(TESTING_PAGE))
+        self.assertDocLacks(text, "both hooks", TESTING_PAGE)
+        self.assertDocHas(text, "three hooks", TESTING_PAGE)
+
+
+class RoadmapDocTests(DocTestCase):
+    """0.7.6 P5-13: the public roadmap follows the plan in docs/next."""
+
+    ROW = re.compile(r'^\| \*{0,2}(\d+\.\d+|Later)(?:, "([^"]+)")?\*{0,2} \|', re.M)
+
+    def plan_rows(self, text):
+        return {(version, name or None) for version, name in self.ROW.findall(text)}
+
+    def test_the_release_table_names_the_same_releases_as_the_plan(self):
+        plan = self.plan_rows(read("docs/next/product-vision.md"))
+        self.assertEqual(self.plan_rows(read("site/content/docs/roadmap.md")), plan)
+        self.assertIn(("0.8", "Routing that is never skipped silently"), plan)
+
+    def test_the_roadmap_says_the_plan_starts_after_0_7_5_and_cites_the_decision_range(self):
+        text = read("site/content/docs/roadmap.md")
+        self.assertDocHas(normal(text), "version after v0.7.5", "roadmap.md")
+        plan = read("docs/next/architecture-and-design.md")
+        highest = re.search(r"Decisions D1 to D(\d+) are recorded", plan)
+        self.assertIsNotNone(highest, "the plan must state its decision range")
+        self.assertDocHas(text, f"D1 to D{highest.group(1)}", "roadmap.md")
+
+    def test_the_roadmap_defers_the_meter_as_the_plan_does(self):
+        text = normal(read("site/content/docs/roadmap.md"))
+        self.assertDocHas(text, "no user-facing meter", "roadmap.md")
+        self.assertDocLacks(text, "a meter for both hosts", "roadmap.md")
+        self.assertDocLacks(text, "meter and ledger v2", "roadmap.md")
+
+
+class PlanDocTests(DocTestCase):
+    """0.7.6 P4-20: the design plan does not claim that the shipped Stop hook runs git."""
+
+    def test_the_plan_does_not_say_the_stop_hook_runs_git_status(self):
+        text = normal(read("docs/next/architecture-and-design.md"))
+        self.assertDocLacks(text, "run one read-only `git status --porcelain` in the stop hook", "architecture-and-design.md")
+        self.assertDocHas(text, "the 0.7.6 stop hook runs no subprocess", "architecture-and-design.md")
+
+
+class ReadmeHeadlineTests(DocTestCase):
+    """0.7.6 P5-16: the README tagline and the homepage h1 say the same thing."""
+
+    def test_the_readme_tagline_matches_the_homepage_headline(self):
+        readme = read("README.md")
+        tagline = re.search(r"^\*\*(.+?)\*\*\s*$", readme, re.M)
+        self.assertIsNotNone(tagline)
+        index = read("site/src/index.html")
+        h1 = re.search(r"<h1\b[^>]*>(.*?)</h1>", index, re.S)
+        self.assertIsNotNone(h1)
+        headline = re.sub(r"<[^>]+>", "", h1.group(1)).replace("&nbsp;", " ")
+        self.assertEqual(normal(tagline.group(1)).rstrip("."), normal(headline))
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ OmniRoute app log) are synthetic: the record shapes follow Pi 1.7.0 and OmniRout
 on 2026-12-04, with invented ids, prompts and fixture-only key strings. The Pi variants are
 derived from them inside the tests.
 """
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import contextlib
 import hashlib
 import importlib.util

@@ -1,4 +1,5 @@
 """Read-only PreToolUse dispatch guard: deny a helper dispatch in an enabled session without a prepared run marker."""
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import csv
 import io
 import json

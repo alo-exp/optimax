@@ -1,4 +1,5 @@
 """Qualification for the read-only activation preference resolver and SessionStart hook."""
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 from datetime import datetime, timezone
 import itertools
 import json

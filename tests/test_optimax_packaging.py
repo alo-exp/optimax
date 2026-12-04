@@ -1,3 +1,4 @@
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import importlib.util
 import json
 import os
@@ -24,7 +25,7 @@ class OptimaxPackagingTests(unittest.TestCase):
             if installer.exists():
                 installer.unlink()
             output = Path(tmp) / 'output'
-            result = subprocess.run([sys.executable, str(source / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
+            result = subprocess.run([sys.executable, '-I', '-B', str(source / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual([path.name for path in output.iterdir()], ['optimax-plugin.zip'])
             with zipfile.ZipFile(output / 'optimax-plugin.zip') as plugin:
@@ -36,9 +37,29 @@ class OptimaxPackagingTests(unittest.TestCase):
 
     def test_release_outputs_only_plugin_zip(self):
         with tempfile.TemporaryDirectory() as tmp:
-            result = subprocess.run([sys.executable, str(ROOT / 'build_release.py'), '--output', tmp], capture_output=True, text=True)
+            result = subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'build_release.py'), '--output', tmp], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(sorted(path.name for path in Path(tmp).iterdir()), ['optimax-plugin.zip'])
+
+    def test_the_documented_builder_command_runs_isolated_and_without_bytecode(self):
+        # README and the site document `python3 -I -B build_release.py --output <dir>`. -I leaves the script's folder
+        # off sys.path, so the builder must still find its sibling module.
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / 'out'
+            result = subprocess.run([sys.executable, '-I', '-B', 'build_release.py', '--output', str(output)],
+                                    cwd=ROOT, capture_output=True, text=True, timeout=300)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual([path.name for path in output.iterdir()], ['optimax-plugin.zip'])
+
+    def test_a_plain_build_writes_no_bytecode_into_the_source_tree(self):
+        # The builder imports release_validation from its own folder, so it must not rely on the caller passing -B.
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / 'source'
+            shutil.copytree(ROOT, source, ignore=shutil.ignore_patterns('.git', 'dist', '__pycache__'))
+            result = subprocess.run([sys.executable, '-I', '-B', str(source / 'build_release.py'), '--output', str(Path(tmp) / 'out')],
+                                    capture_output=True, text=True, timeout=300)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(sorted(str(path.relative_to(source)) for path in source.rglob('__pycache__')), [])
 
     def release_fixture(self, root):
         spec = importlib.util.spec_from_file_location('packaging_builder', ROOT / 'build_release.py')
@@ -273,14 +294,14 @@ class OptimaxPackagingTests(unittest.TestCase):
 
     def test_packaged_stack_cli_runs_from_the_extracted_archive(self):
         with tempfile.TemporaryDirectory() as tmp:
-            build = subprocess.run([sys.executable, str(ROOT / 'build_release.py'), '--output', tmp], capture_output=True, text=True)
+            build = subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'build_release.py'), '--output', tmp], capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             extracted = Path(tmp) / 'extracted'
             with zipfile.ZipFile(Path(tmp) / 'optimax-plugin.zip') as plugin:
                 plugin.extractall(extracted)
             home = Path(tmp) / 'home'
             home.mkdir()
-            result = subprocess.run([sys.executable, '-I', str(extracted / 'skills/context-stack/scripts/stack.py'),
+            result = subprocess.run([sys.executable, '-I', '-B', str(extracted / 'skills/context-stack/scripts/stack.py'),
                                      '--home', str(home), 'status', '--json'], capture_output=True, text=True,
                                     env={'PATH': os.environ.get('PATH', ''), 'HOME': str(home)})
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -301,7 +322,7 @@ class OptimaxPackagingTests(unittest.TestCase):
     def test_packaged_plugin_homepages_point_to_live_site(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
-            build = subprocess.run([sys.executable, str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
+            build = subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             with zipfile.ZipFile(output / 'optimax-plugin.zip') as plugin:
                 for name in ('.claude-plugin/plugin.json',):
@@ -311,7 +332,7 @@ class OptimaxPackagingTests(unittest.TestCase):
     def test_candidate_release_archive_identifies_0_7_6(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
-            build = subprocess.run([sys.executable, str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
+            build = subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             with zipfile.ZipFile(output / 'optimax-plugin.zip') as plugin:
                 for name in ('.codex-plugin/plugin.json', '.claude-plugin/plugin.json'):
@@ -325,7 +346,7 @@ class OptimaxPackagingTests(unittest.TestCase):
         guard_command = 'python3 -I -B "${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/dispatch_guard.py"'
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
-            build = subprocess.run([sys.executable, str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
+            build = subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             with zipfile.ZipFile(output / 'optimax-plugin.zip') as plugin:
                 names = set(plugin.namelist())
@@ -384,7 +405,7 @@ class OptimaxPackagingTests(unittest.TestCase):
         self.assertEqual(codex['hooks'], './hooks/hooks.json')
         self.assertTrue((ROOT / codex['hooks']).is_file())
         with tempfile.TemporaryDirectory() as tmp:
-            build = subprocess.run([sys.executable, str(ROOT / 'build_release.py'), '--output', tmp], capture_output=True, text=True)
+            build = subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'build_release.py'), '--output', tmp], capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             with zipfile.ZipFile(Path(tmp) / 'optimax-plugin.zip') as plugin:
                 self.assertNotIn('plugin.json', plugin.namelist())
@@ -403,7 +424,7 @@ class OptimaxPackagingTests(unittest.TestCase):
     def test_release_archives_include_instruction_audit(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
-            build = subprocess.run([sys.executable, str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
+            build = subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             for archive, member in (('optimax-plugin.zip', 'skills/optimax/scripts/instruction_audit.py'),):
                 with self.subTest(archive=archive), zipfile.ZipFile(output / archive) as z:
@@ -412,7 +433,7 @@ class OptimaxPackagingTests(unittest.TestCase):
     def test_release_archives_include_the_identity_detector_and_the_shipped_hook_resolves_an_id_with_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / 'out'
-            build = subprocess.run([sys.executable, str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
+            build = subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             with zipfile.ZipFile(output / 'optimax-plugin.zip') as z:
                 self.assertEqual(z.read('skills/optimax/scripts/identity.py'), (RUNTIME / 'scripts/identity.py').read_bytes())
@@ -434,7 +455,7 @@ class OptimaxPackagingTests(unittest.TestCase):
     def test_release_archives_include_receipt_finder(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
-            build = subprocess.run([sys.executable, str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
+            build = subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             with zipfile.ZipFile(output / 'optimax-plugin.zip') as z:
                 self.assertEqual(z.read('skills/optimax/scripts/receipt.py'), (RUNTIME / 'scripts/receipt.py').read_bytes())
@@ -444,7 +465,7 @@ class OptimaxPackagingTests(unittest.TestCase):
         self.assertIsNotNone(release, 'changelog must identify the current release')
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
-            build = subprocess.run([sys.executable, str(ROOT / 'build_release.py'), '--output', str(out)], capture_output=True, text=True)
+            build = subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'build_release.py'), '--output', str(out)], capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             with zipfile.ZipFile(out / 'optimax-plugin.zip') as plugin:
                 for name in ('.codex-plugin/plugin.json', '.claude-plugin/plugin.json'):
@@ -455,14 +476,14 @@ class OptimaxPackagingTests(unittest.TestCase):
                 for name in plugin.namelist():
                     with self.subTest(source=name):
                         self.assertEqual(plugin.read(name), (ROOT / name).read_bytes())
-            status = subprocess.run([sys.executable, str(RUNTIME / 'scripts/performance.py'), '--root', str(out), '--user', 'release-test', '--session', 'release-test', 'status'], capture_output=True, text=True)
+            status = subprocess.run([sys.executable, '-I', '-B', str(RUNTIME / 'scripts/performance.py'), '--root', str(out), '--user', 'release-test', '--session', 'release-test', 'status'], capture_output=True, text=True)
             self.assertEqual(status.returncode, 0, status.stderr)
             self.assertIs(json.loads(status.stdout)['enabled'], False)
 
     def test_builder_is_deterministic_and_excludes_private_state(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
-            cmd = [sys.executable, str(ROOT / 'build_release.py'), '--output', str(out)]
+            cmd = [sys.executable, '-I', '-B', str(ROOT / 'build_release.py'), '--output', str(out)]
             first = subprocess.run(cmd, capture_output=True, text=True)
             self.assertEqual(first.returncode, 0, first.stderr)
             plugin = out / 'optimax-plugin.zip'
@@ -479,6 +500,41 @@ class OptimaxPackagingTests(unittest.TestCase):
                 self.assertIn('skills/review-ladder/SKILL.md', names)
                 self.assertIn('skills/context-stack/SKILL.md', names)
                 self.assertFalse(any('model-perf' in n or '__pycache__' in n for n in names))
+
+
+class ReleaseDocAndListTests(unittest.TestCase):
+    def load_builder(self):
+        spec = importlib.util.spec_from_file_location('packaging_builder_lists', ROOT / 'build_release.py')
+        builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(builder)
+        return builder
+
+    def test_the_releasing_page_states_the_archive_member_count_the_builder_writes(self):
+        page = (ROOT / 'site/content/docs/releasing.md').read_text(encoding='utf-8')
+        stated = re.search(r'It holds (\d+) files', page)
+        self.assertIsNotNone(stated, 'releasing.md must state how many files the archive holds')
+        with tempfile.TemporaryDirectory() as tmp:
+            build = subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'build_release.py'), '--output', tmp],
+                                   capture_output=True, text=True, timeout=300)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            with zipfile.ZipFile(Path(tmp) / 'optimax-plugin.zip') as plugin:
+                members = len(plugin.namelist())
+        self.assertEqual(int(stated.group(1)), members, 'releasing.md must count the built archive members')
+
+    def test_the_releasing_page_has_no_stale_install_guide_sentence(self):
+        page = (ROOT / 'site/content/docs/releasing.md').read_text(encoding='utf-8')
+        self.assertNotIn('v0.2.0', page)
+
+    def test_runtime_and_review_ladder_file_lists_match_the_disk_exactly(self):
+        builder = self.load_builder()
+        runtime_on_disk = {path.relative_to(RUNTIME).as_posix() for path in RUNTIME.rglob('*')
+                           if path.is_file() and '__pycache__' not in path.parts}
+        self.assertEqual(runtime_on_disk, set(builder.FILES),
+                         'every file under skills/optimax must be in FILES, and every FILES entry must exist')
+        ladder = ROOT / 'skills/review-ladder'
+        ladder_on_disk = {path.relative_to(ladder).as_posix() for path in ladder.rglob('*')
+                          if path.is_file() and '__pycache__' not in path.parts}
+        self.assertEqual(ladder_on_disk, set(builder.REVIEW_LADDER_FILES))
 
 
 if __name__ == '__main__':

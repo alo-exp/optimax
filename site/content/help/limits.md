@@ -3,7 +3,7 @@ title: What Optimax cannot do
 summary: The four limits Optimax cannot get past, what each one means for you and what to do about it, and what has and has not been tested on real hosts.
 order: 25
 group: Using Optimax
-keywords: [limits, limitations, guarantees, cannot, verification, prerelease, tested, untested, native workers, model availability, known issues]
+keywords: [limits, limitations, guarantees, cannot, verification, early release, tested, untested, native workers, model availability, known issues]
 ---
 
 Optimax is a set of instructions plus a deterministic controller. That is a deliberate design, and it has edges. There are four limits it cannot get past. This page says what each one means for you and what to do about it, then lists what has and has not been tested on real hosts.
@@ -13,7 +13,7 @@ Optimax is a set of instructions plus a deterministic controller. That is a deli
 | It cannot force a host to follow instructions | Two narrow checks are enforced where the host trusts the hooks: the dispatch guard and the `Stop` hook. Otherwise the host model still has to act on the instructions |
 | It cannot guarantee model availability | The ladders name models and efforts. Whether your host and plan offer them is outside its control |
 | It cannot verify hidden native workers | Where a host does not reveal a worker's model or effort, Optimax cannot confirm what actually ran |
-| It is a prerelease | Version 0.7.6 is published for early use. Expect changes between versions |
+| It is an early release | Version 0.7.6 is published for early use. Expect changes between versions |
 
 Optimax also does not change the model you chose. Your session model stays the Orchestrator, and reviewing each delegated result independently remains its job.
 
@@ -70,7 +70,7 @@ What to do:
 - In each run report, compare the requested model and effort with the verified effective settings. An explicit "unknown" means the run could not be confirmed.
 - Keep reviewing delegated results yourself where it matters. See [can I trust the scores](faq.md#can-i-trust-the-scores).
 
-## It is a prerelease
+## It is an early release
 
 Version 0.7.6 is published for early use. Expect changes between versions.
 

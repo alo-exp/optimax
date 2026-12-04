@@ -77,9 +77,9 @@ The guard has limits:
 - It allows the dispatch whenever it is unsure. That includes a missing, unreadable or very large ledger, a session that is not on, and a scan of more than 256 ledgers or more than 2.5 seconds.
 - It does nothing until the host has trusted the hook. See [the hook does not load in Codex](#the-hook-does-not-load-in-codex).
 - It cannot tell when one run ID is used for two dispatches, and it cannot stop the orchestrator from doing helper work itself.
-- On Claude Code the dispatch payload carries no model, so the guard cannot check the role, tier or model of a helper. The receipt you submit at `assess` is the backstop.
+- On Claude Code the guard cannot bind a helper's role or tier at dispatch. It checks the call's `model` and `effort` only when the call carries them. The receipt you submit at `assess` is the backstop.
 
-To turn the guard off, set `OPTIMAX_GUARD=0` in your environment. `false`, `no` and `off` also work. The kill switch `OPTIMAX_AUTOACTIVATE=0` turns it off too. Either way the session stays on. Only the dispatch check goes away.
+To turn the guard off, set `OPTIMAX_GUARD=0` in your environment. `false`, `no` and `off` also work. The kill switch `OPTIMAX_AUTOACTIVATE=0` turns it off too. Either way the session stays on, and both the dispatch guard and the `stop` hook turn off.
 
 ## Claude Code or Codex will not stop
 

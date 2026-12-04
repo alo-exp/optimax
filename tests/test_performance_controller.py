@@ -4,6 +4,7 @@ model-id canonicalisation, assess/off notices and the Codex guard-trust probe.
 Everything here is input canonicalisation, refusals or command output: no new stored ledger keys
 (tests/test_performance_crossversion.py replays the results with the frozen 0.7.5 controller).
 """
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import csv
 import io
 import json

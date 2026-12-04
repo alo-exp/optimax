@@ -6,6 +6,7 @@ Path.stat(follow_symlinks=False) did in 0.7.5); and a subprocess smoke runs the 
 actual 3.9 interpreter when the machine has one. Release checklist:
     /usr/bin/python3 -B -m unittest discover -s tests
 """
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import ast
 import json
 import os

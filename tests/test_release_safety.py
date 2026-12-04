@@ -1,10 +1,12 @@
 """Failure safety for real release archives and promotion."""
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import importlib.util
 import os
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+import warnings
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -198,7 +200,10 @@ class ReleaseSafetyTests(unittest.TestCase):
                                 info.external_attr = 0o120777 << 16
                             target.writestr(info, data)
                         if fault == 'duplicate':
-                            target.writestr(entries[0][0], entries[0][1])
+                            with warnings.catch_warnings():
+                                # zipfile warns about the repeated name; the repeat is the injected fault.
+                                warnings.filterwarnings('ignore', message='Duplicate name', category=UserWarning)
+                                target.writestr(entries[0][0], entries[0][1])
                         if fault == 'extra':
                             target.writestr('unexpected.txt', b'extra')
                     replacement.replace(path)

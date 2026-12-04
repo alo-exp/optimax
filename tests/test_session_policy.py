@@ -1,4 +1,5 @@
 """Observable recommendation contracts; no platform settings are changed."""
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 from pathlib import Path
 import shutil
 import subprocess

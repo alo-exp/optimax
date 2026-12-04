@@ -93,6 +93,7 @@ keywords: [glossary, terms, definitions, orchestrator, executor, advisor, rung, 
 | Consent | Your recorded yes for a tool or opt-in, stored per user and never read from a repository |
 | Opt-in | A separate yes for extra work, such as `repair_tool_config` or `telemetry_off` |
 | Manifest | Optimax's record of the stack's tools and their versions: `optimax-context-stack/v1` at `~/.optimax/stack/manifest.json` since 0.7.3 |
+| `migrate` | The context-stack command that writes the context-stack manifest from a legacy manifest, from Optimax 0.5 to 0.7.2. `migrate --dry-run` previews the result, and the legacy file is never changed |
 | Migration (manifest) | The one-time, read-only carry-over of an older `five-tool-stack/v1` manifest into the Optimax manifest. The old file is never changed |
 | Retire | Unwire a tool without uninstalling it. RTK and Context Mode are retired in 0.7.0 |
 

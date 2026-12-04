@@ -1,4 +1,5 @@
 """Observable policy and read-only CLI contracts for the ladder calculator."""
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import copy
 from datetime import datetime, timedelta, timezone
 import importlib.util
