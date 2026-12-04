@@ -971,7 +971,7 @@ class CodexAllowDenyTests(GuardCase):
     def test_model_and_effort_match_no_longer_allows(self):
         run = self.prepare_codex(self.engine_)
         reason = self.denial(self.codex_payload(model=run["model_id"], effort=run["effort"]))
-        self.assertIn("ox_%s_<label>" % run["run_id"][:12], reason)
+        self.assertIn("ox_%s[_<label>]" % run["run_id"][:12], reason)
         self.denial(self.codex_payload(model="  " + run["model_id"].upper() + " ", effort=run["effort"].upper()))
 
     def test_missing_model_or_effort_no_longer_allows(self):
@@ -1022,7 +1022,7 @@ class CodexAllowDenyTests(GuardCase):
         second = self.prepare_codex(self.engine_)
         self.assess(first, self.engine_, "exec-a")
         reason = self.denial(self.codex_payload(model=second["model_id"], effort=second["effort"]))
-        self.assertIn("ox_%s_<label>" % second["run_id"][:12], reason)
+        self.assertIn("ox_%s[_<label>]" % second["run_id"][:12], reason)
         self.assertNotIn(first["run_id"][:12], reason)
 
     def test_claude_dispatch_gets_no_model_fallback(self):
@@ -1042,7 +1042,7 @@ class CodexAllowDenyTests(GuardCase):
                                     "<<EOF"])
         self.assertEqual(json.loads(lines[2])["platform"], "codex")
         self.assertEqual(lines[3], "EOF")
-        self.assertEqual(lines[4], "Then name the task `ox_<first 12 of run_id>_<label>` (task_name_marker in the prepare "
+        self.assertEqual(lines[4], "Then name the task `ox_<first 12 of run_id>[_<label>]` (task_name_marker in the prepare "
                                    "output); Codex hides the brief from hooks.")
         self.assertEqual(lines[5], 'For an advisor run use "role":"advisor" and omit "tier".')
         self.assertEqual(lines[6], "Read-only review and research helpers are documented in the optimax skill")
@@ -1054,7 +1054,7 @@ class CodexAllowDenyTests(GuardCase):
     def test_codex_deny_with_pending_runs_names_the_task_to_use(self):
         run = self.prepare_codex(self.engine_)
         lines = self.denial(self.codex_payload(task_name="goodbye")).splitlines()
-        self.assertEqual(lines[1], "Name this task ox_%s_<label> (pending: executor low, terra-test low); Codex hides the "
+        self.assertEqual(lines[1], "Name this task ox_%s[_<label>] (pending: executor low, terra-test low); Codex hides the "
                                    "brief from hooks, so the task name is the marker." % run["run_id"][:12])
         self.assertEqual(lines[2], "Read-only review and research helpers are documented in the optimax skill")
         self.assertEqual(lines[3], "For another run, prepare it first (the request JSON goes on stdin):")
@@ -1068,8 +1068,8 @@ class CodexAllowDenyTests(GuardCase):
         first = self.prepare_codex(self.engine_)
         second = self.prepare_codex(self.engine_)
         lines = self.denial(self.codex_payload(task_name="goodbye")).splitlines()
-        self.assertTrue(lines[1].startswith("Name this task ox_%s_<label> (pending:" % first["run_id"][:12]), lines[1])
-        self.assertTrue(lines[2].startswith("Or ox_%s_<label> (pending:" % second["run_id"][:12]), lines[2])
+        self.assertTrue(lines[1].startswith("Name this task ox_%s[_<label>] (pending:" % first["run_id"][:12]), lines[1])
+        self.assertTrue(lines[2].startswith("Or ox_%s[_<label>] (pending:" % second["run_id"][:12]), lines[2])
 
     def test_codex_deny_with_problem_line_has_no_brief_marker_text(self):
         run = self.prepare_codex(self.engine_)
@@ -1205,7 +1205,7 @@ class PlatformAndSelfTestTests(GuardCase):
 
     def test_codex_deny_lists_only_codex_runs(self):
         reason = self.denial(self.codex_payload(task_name="worker"))
-        self.assertIn("ox_%s_<label>" % self.codex_run["run_id"][:12], reason)
+        self.assertIn("ox_%s[_<label>]" % self.codex_run["run_id"][:12], reason)
         self.assertNotIn(self.claude_run["run_id"][:12], reason)
 
     # ----------------------------------------------------------------- self-test
@@ -2205,9 +2205,55 @@ class StopHookTests(GuardCase):
         self.engine_.set_enabled(SESSION, True, platform="codex")
         run = self.prepare_codex(self.engine_)
         reason = self.block(self.fixture("codex-stop", session_id=SESSION))
-        receipt = "python3 -I -B {} codex --parent-thread {} --task-name /root/{}[_<label>]".format(
-            shlex.quote(str(SCRIPTS / "receipt.py")), SESSION, run["task_name_marker"])
+        since = self.launch_since(run["run_id"])
+        receipt = "python3 -I -B {} codex --parent-thread {} --task-name /root/{}[_<label>] --since {}".format(
+            shlex.quote(str(SCRIPTS / "receipt.py")), SESSION, run["task_name_marker"], since)
         self.assertIn(receipt, reason.splitlines())
+
+    def set_launch_time(self, run_id, stamp):
+        with self.ledger().open(newline="", encoding="utf-8") as stream:
+            rows = list(csv.reader(stream))
+        for row in rows[1:]:
+            if row[3] == "launch" and row[8] == run_id:
+                row[2] = stamp
+        with self.ledger().open("w", newline="", encoding="utf-8") as stream:
+            csv.writer(stream).writerows(rows)
+
+    def launch_since(self, run_id):
+        """The expected `--since` value for a run: its launch row time minus one day, as UTC with a Z."""
+        import datetime
+        with self.ledger().open(newline="", encoding="utf-8") as stream:
+            stamp = next(row[2] for row in csv.reader(stream) if row[3] == "launch" and row[8] == run_id)
+        launched = datetime.datetime.fromisoformat(stamp).astimezone(datetime.timezone.utc)
+        return (launched - datetime.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def test_codex_receipt_command_looks_back_from_the_launch_time(self):
+        # P1-C2R1-02: receipt.py scans today and yesterday by default, so a run launched days ago needs --since.
+        self.engine_.set_enabled(SESSION, False)
+        self.engine_.set_enabled(SESSION, True, platform="codex")
+        old = self.prepare_codex(self.engine_)
+        self.set_launch_time(old["run_id"], "2026-12-01T10:20:30.123456+00:00")
+        reason = self.block(self.fixture("codex-stop", session_id=SESSION))
+        line = next(line for line in reason.splitlines() if " codex --parent-thread" in line)
+        self.assertTrue(line.endswith("--task-name /root/{}[_<label>] --since 2026-11-30T10:20:30Z".format(
+            old["task_name_marker"])), line)
+        # an offset time is printed as UTC
+        self.set_launch_time(old["run_id"], "2026-12-01T01:00:00+05:00")
+        reason = self.block(self.fixture("codex-stop", session_id=SESSION))
+        self.assertIn("--since 2026-11-29T20:00:00Z", reason)
+
+    def test_claude_receipt_command_needs_no_window(self):
+        self.prepare(self.engine_)
+        self.assertNotIn("--since", self.block(self.stop()))
+
+    def test_unreadable_launch_time_leaves_the_since_flag_out(self):
+        self.engine_.set_enabled(SESSION, False)
+        self.engine_.set_enabled(SESSION, True, platform="codex")
+        run = self.prepare_codex(self.engine_)
+        self.set_launch_time(run["run_id"], "not a time")
+        reason = self.block(self.fixture("codex-stop", session_id=SESSION))
+        line = next(line for line in reason.splitlines() if " codex --parent-thread" in line)
+        self.assertTrue(line.endswith("--task-name /root/{}[_<label>]".format(run["task_name_marker"])), line)
 
     def test_background_subagents_still_running_skip_the_block(self):
         self.prepare(self.engine_)
@@ -2350,6 +2396,27 @@ class StandingDefaultTests(GuardCase):
         reason = json.loads(self.run_guard(stop).stdout)["reason"]
         self.assertIn("--platform <claude|codex>", reason)
         self.assertEqual(self.tree(), before)
+
+    def test_stop_host_follows_codex_home_and_claude_config_dir(self):
+        # P1-C2R1-03 / PX-C2R1-03: a transcript under a custom CODEX_HOME names no ".codex" directory, and a Codex Stop
+        # may carry no turn_id; the host is then told the way activation._hook_host tells it, from the environment.
+        self.activation.clear_default(self.root, "project", env=self.env, home=self.home)
+        base = Path(self.temp.name).resolve()
+        env = dict(self.env, OPTIMAX_DEFAULT="on", OPTIMAX_USER="alice",
+                   CODEX_HOME=str(base / "cx"), CLAUDE_CONFIG_DIR=str(base / "cl"))
+        unknown = {"session_id": SESSION, "cwd": str(self.root), "hook_event_name": "Stop", "stop_hook_active": False}
+        codex = dict(unknown, transcript_path=str(base / "cx" / "sessions" / "2026" / "12" / "04" / "rollout-x.jsonl"))
+        claude = dict(unknown, transcript_path=str(base / "cl" / "projects" / "p" / (SESSION + ".jsonl")))
+        reason = json.loads(self.run_guard(codex, env=env).stdout)["reason"]
+        on = self.commands(reason)[0]
+        self.assertEqual(shlex.split(on)[-2:], ["--platform", "codex"], reason)
+        self.assertNotIn("--source", on)  # a Codex hook's OPTIMAX_DEFAULT is not in the agent's shell
+        reason = json.loads(self.run_guard(claude, env=env).stdout)["reason"]
+        self.assertEqual(shlex.split(self.commands(reason)[0])[-2:], ["--platform", "claude"], reason)
+        self.assertIn("--source auto:env", reason)
+        # without the environment variables the same paths still name no host
+        reason = json.loads(self.run_guard(codex, env=dict(env, CODEX_HOME="", CLAUDE_CONFIG_DIR="")).stdout)["reason"]
+        self.assertIn("--platform <claude|codex>", reason)
 
     def test_unset_texts_for_windows_paths(self):
         import dispatch_guard
@@ -2639,8 +2706,8 @@ class CloudBranchGuardTests(GuardCase):
         second = self.prepare_codex()
         self.assess(first, self.engine_, "exec-a")
         reason = self.denial(self.anonymous(model=second["model_id"], effort=second["effort"]))
-        self.assertIn("ox_%s_<label>" % second["run_id"][:12], reason)
-        self.assertNotIn("ox_%s_<label>" % first["run_id"][:12], reason)
+        self.assertIn("ox_%s[_<label>]" % second["run_id"][:12], reason)
+        self.assertNotIn("ox_%s[_<label>]" % first["run_id"][:12], reason)
         self.assertAllowed(self.codex_payload(task_name=self.name_for(second)))
 
     def test_claude_reservation_never_satisfies_codex_spawn(self):
@@ -3379,7 +3446,7 @@ class BatchThreeGuardTests(GuardCase):
         line = next(item for item in self.stop_reason("codex").splitlines() if " codex --parent-thread" in item)
         self.assertIn("--task-name /root/ox_%s[_<label>]" % run["run_id"][:12], line)
         self.assertNotIn("_<label> ", line + " ")
-        self.assertTrue(line.endswith("[_<label>]"), line)
+        self.assertTrue(re.sub(r" --since \S+$", "", line).endswith("[_<label>]"), line)  # P1-C2R1-02 adds the window
 
     # ------------------------------------------------------------ P1-R1-05
     def read_stdin_as_windows(self, writes, deadline):
@@ -3616,7 +3683,11 @@ class ReviewStackDispatchTests(StackCase):
     def test_two_different_stack_lines_deny_and_a_repeated_identical_one_counts_once(self):
         self.manifest()
         graph = self.graph()
-        self.denial(self.review(self.line(graph), self.line(graph, agentmemory="on")))
+        reason = self.denial(self.review(self.line(graph), self.line(graph, agentmemory="on")))
+        # P1-C2R1-04: the text says what the rule is, not "exactly one" (an identical repeat is accepted)
+        self.assertIn("more than one distinct optimax-stack line", reason)
+        self.assertIn("an identical repeat counts once", reason)
+        self.assertNotIn("keep exactly one", reason)
         self.assertAllowed(self.review(self.line(graph), self.line(graph)))
 
     def test_a_line_inside_a_code_fence_or_the_description_does_not_count(self):
@@ -3666,6 +3737,16 @@ class ReviewStackDispatchTests(StackCase):
         self.denial(self.review())  # no ledger at all
         self.assertAllowed(self.review(self.line(self.graph())))
         self.assertAllowed(self.review(), env=dict(self.env, OPTIMAX_GUARD="0"))
+
+    def test_the_auto_activation_switch_does_not_turn_the_review_check_off(self):
+        # PX-C2R1-01 (Orchestrator decision): the review checks honour only OPTIMAX_GUARD=0.
+        self.manifest()
+        off = dict(self.env, OPTIMAX_AUTOACTIVATE="0")
+        self.denial(self.review(), env=off)
+        self.assertAllowed(self.review(self.line(self.graph())), env=off)
+        self.assertAllowed(self.review(), env=dict(off, OPTIMAX_GUARD="0"))
+        # the scored dispatch rules keep both switches
+        self.assertAllowed(self.payload(), env=off)
 
     def test_an_off_session_still_follows_the_manifest_rules(self):
         self.engine().set_enabled(SESSION, False)
@@ -3738,7 +3819,9 @@ class ReviewPromptTests(StackCase):
     def test_the_codex_task_name_line_marks_a_review_prompt(self):
         self.manifest()
         for text in ("ox_unscored_review", "ox_unscored_review_pass2", "task name: ox_unscored_review_pass2",
-                     "Task_name = `ox_unscored_review`", "/root/ox_unscored_review_x", "`ox_unscored_review`"):
+                     "Task_name = `ox_unscored_review`", "/root/ox_unscored_review_x", "`ox_unscored_review`",
+                     "- ox_unscored_review", "* ox_unscored_review_pass2", "- `ox_unscored_review`",
+                     "  - task name: ox_unscored_review"):  # PX-C2R1-04: a list-item line is a name line too
             with self.subTest(text=text):
                 self.blocked(self.prompt_payload("Hello.\n" + text + "\nGo.", host="codex"))
         self.assertAllowed(self.prompt_payload("Hello.\nox_unscored_review\n" + self.line(self.graph()), host="codex"))
@@ -3747,6 +3830,8 @@ class ReviewPromptTests(StackCase):
         self.manifest()
         for text in ("Name the task ox_unscored_review and go.", "the line optimax-run: unscored (review) is the marker",
                      "- optimax-run: unscored (review)", "ox_unscored_reviewer", "ox_unscored_research",
+                     "Run this review as ox_unscored_review_px", "- Run it as ox_unscored_review", "-ox_unscored_review",
+                     "1. ox_unscored_review", "```\nox_unscored_review\n```", "- ox_unscored_reviewer",
                      "```\n%s\n```" % REVIEW, "    " + REVIEW, "ox_unscored_review_" + "a" * 49):
             with self.subTest(text=text):
                 self.assertAllowed(self.prompt_payload(text))
@@ -3773,6 +3858,14 @@ class ReviewPromptTests(StackCase):
         self.blocked(self.prompt_payload(text, session="sess-never-seen"))  # no ledger at all
         self.assertAllowed(self.prompt_payload(text, session="sess-never-seen"), env=dict(self.env, OPTIMAX_GUARD="0"))
         self.assertAllowed(self.prompt_payload(text + "\n" + self.line(self.graph())))
+
+    def test_the_auto_activation_switch_does_not_turn_the_prompt_check_off(self):
+        # PX-C2R1-01 (Orchestrator decision): the review checks honour only OPTIMAX_GUARD=0.
+        self.manifest()
+        text = "x\n" + REVIEW
+        off = dict(self.env, OPTIMAX_AUTOACTIVATE="0")
+        self.blocked(self.prompt_payload(text), env=off)
+        self.assertAllowed(self.prompt_payload(text), env=dict(off, OPTIMAX_GUARD="0"))
 
     def test_unreadable_or_odd_payloads_allow(self):
         self.manifest()
@@ -3858,6 +3951,30 @@ class ReviewToolTests(StackCase):
                 self.assertIn("review", reason)
                 self.assertLessEqual(len(reason.splitlines()), 6, reason)
 
+    def test_codex_call_under_a_custom_codex_home_reads_its_own_transcript(self):
+        # PX-C2R1-03: with CODEX_HOME set the transcript path names no ".codex" directory; an `agent_id` must not send
+        # the guard to a Claude subagent file, so the Codex rollout itself is read and the review is found.
+        home = self.base / "cx-home"
+        lines = [json.dumps({"type": "session_meta", "payload": {"id": SESSION}}),
+                 self.user_line("You review.\n" + REVIEW + "\n" + self.line(None, None), "codex")]
+        path = self.write(home / "sessions" / "2026" / "12" / "04" / "rollout.jsonl", lines)
+        payload = {"session_id": SESSION, "cwd": str(self.root), "hook_event_name": "PreToolUse",
+                   "tool_name": "mcp__agentmemory__memory_save", "tool_input": {"query": "x"},
+                   "transcript_path": str(path), "agent_id": "child-1"}
+        env = dict(self.env, CODEX_HOME=str(home))
+        reason = self.denial(payload, env=env)
+        self.assertIn("agentmemory", reason)
+        self.assertAllowed(payload)  # no CODEX_HOME: the guard cannot tell the host, and any doubt allows
+
+    def test_a_long_first_prompt_is_read_up_to_the_text_limit(self):
+        # PX-C2R1-02: a review brief of 300 KB (more than the 256 KiB head) is still a review; 2 MiB is the bound.
+        big = "background text. " * 18000 + "\n" + REVIEW + "\n" + self.line(None, None)
+        self.assertGreater(len(big), 256 * 1024)
+        self.denial(self.tool_payload("mcp__agentmemory__memory_save", self.claude_main(big)))
+        self.denial(self.tool_payload("mcp__agentmemory__memory_save", self.codex_rollout(big), host="codex"))
+        beyond = "x" * (2 * 1024 * 1024 + 4096) + "\n" + REVIEW
+        self.assertAllowed(self.tool_payload("mcp__agentmemory__memory_save", self.claude_main(beyond)))
+
     def test_agentmemory_is_allowed_outside_a_review(self):
         for first in ("fix the bug", "optimax-run: unscored (research)", "```\n%s\n```" % REVIEW, "mention %s inline" % REVIEW):
             with self.subTest(first=first):
@@ -3899,7 +4016,7 @@ class ReviewToolTests(StackCase):
         garbage = self.claude_dir / "garbage.jsonl"
         garbage.write_bytes(b"\xff\xfe not json \x00\n{\n")
         huge = self.claude_dir / "huge.jsonl"
-        huge.write_text(self.user_line(REVIEW + "\n" + "x" * (300 * 1024)) + "\n", encoding="utf-8")
+        huge.write_text(self.user_line(REVIEW + "\n" + "x" * (2200 * 1024)) + "\n", encoding="utf-8")  # past the 2 MiB limit
         for path in (link, folder, empty, garbage, huge, self.claude_dir / "missing.jsonl", "relative.jsonl", "a\x00b", 5, None):
             with self.subTest(path=str(path)[:40]):
                 data = self.tool_payload("mcp__agentmemory__memory_save", path)
@@ -3945,6 +4062,14 @@ class ReviewToolTests(StackCase):
     def test_leanctx_compressed_views_are_allowed_outside_a_review(self):
         path = self.claude_main("fix the bug")
         self.assertAllowed(self.tool_payload("mcp__leanctx__ctx_read", path, tool_input={"mode": "map"}))
+
+    def test_the_auto_activation_switch_does_not_turn_the_tool_denials_off(self):
+        # PX-C2R1-01 (Orchestrator decision): the review checks honour only OPTIMAX_GUARD=0.
+        path = self.claude_main(REVIEW)
+        off = dict(self.env, OPTIMAX_AUTOACTIVATE="0")
+        self.denial(self.tool_payload("mcp__agentmemory__memory_save", path), env=off)
+        self.denial(self.tool_payload("mcp__leanctx__ctx_read", path, tool_input={"mode": "map"}), env=off)
+        self.assertAllowed(self.tool_payload("mcp__agentmemory__memory_save", path), env=dict(off, OPTIMAX_GUARD="0"))
 
     # -------------------------------------------------------------------- scope and hosts
     def test_the_rule_applies_whatever_the_session_state(self):
@@ -4172,6 +4297,49 @@ class CodexLiveLogTests(StackCase):
         self.denial(self.call(log, agent=True))
         plain = self.child_log("Plan.", "/root/ox_0123456789ab_build", name="plain.jsonl", base=base)
         self.assertAllowed(self.call(plain, agent=True))
+
+    def test_a_long_review_prompt_is_found_in_a_child_log_up_to_the_text_limit(self):
+        # PX-C2R1-02: the copied parent prompt is read whole up to the 2 MiB text limit, not only its first 256 KiB.
+        big = "background text. " * 18000 + "\n" + REVIEW  # about 300 KB
+        self.assertGreater(len(big), 256 * 1024)
+        log = self.child_log(big, "/root/ox_0123456789ab_build")
+        self.denial(self.call(log, agent=True))
+        beyond = "x" * (2 * 1024 * 1024 + 4096) + "\n" + REVIEW
+        self.assertAllowed(self.call(self.child_log(beyond, "/root/ox_0123456789ab_build", name="beyond.jsonl"),
+                                     agent=True))
+
+    # -------------------------------------------------------------------- PX-C2R1-05: a review child's own prompt
+    def child_prompt(self, log, text="Review src/.", **extra):
+        data = {"session_id": "parent-1", "turn_id": "t-2", "cwd": str(self.root), "hook_event_name": "UserPromptSubmit",
+                "model": "m", "permission_mode": "default", "prompt": text, "transcript_path": str(log)}
+        data.update(extra)
+        return data
+
+    def test_a_review_childs_own_prompt_needs_the_stack_line(self):
+        self.manifest()
+        log = self.child_log("Plan the release.", "/root/ox_unscored_review_pass1")
+        result = self.run_guard(self.child_prompt(log))
+        self.assertTrue(result.stdout.strip(), "expected a block, but the guard allowed the prompt")
+        output = json.loads(result.stdout)
+        self.assertEqual((output["decision"], output["reason"].splitlines()[0]),
+                         ("block", "Optimax review guard: expected policy stop, not a crash. Do this, then resend the prompt:"))
+        self.assertIn("optimax-stack: graphify=<absolute path to graph.json>", output["reason"])
+        self.assertAllowed(self.child_prompt(log, "Review src/.\n" + self.line(self.graph())))
+        self.assertAllowed(self.child_prompt(log), env=dict(self.env, OPTIMAX_GUARD="0"))
+        self.assertAllowed(self.child_prompt(log, "Review src/."), env=dict(self.env, OPTIMAX_STACK_HOME=str(self.base / "none")))
+
+    def test_other_prompts_and_children_are_not_checked_for_the_stack_line(self):
+        self.manifest()
+        for path in ("/root/ox_0123456789ab_build", "/root/ox_unscored_research", "/root/helper"):
+            with self.subTest(path=path):
+                self.assertAllowed(self.child_prompt(self.child_log("Plan.", path, name="c.jsonl")))
+        self.assertAllowed(self.child_prompt(self.root_log("fix the bug")))  # a root log is no child
+        self.assertAllowed(self.child_prompt(self.codex_dir / "missing.jsonl"))
+        self.assertAllowed(self.child_prompt(self.write("junk.jsonl", ["not json"])))
+        self.assertAllowed(self.child_prompt(self.child_log("Plan.", "/root/ox_unscored_review_pass1"), text=""))
+        no_path = self.child_prompt(self.codex_dir / "x")
+        del no_path["transcript_path"]
+        self.assertAllowed(no_path)
 
     def test_a_missing_or_linked_child_log_allows(self):
         log = self.child_log("Plan.", "/root/ox_unscored_review_pass1")

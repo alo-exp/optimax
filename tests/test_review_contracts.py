@@ -161,7 +161,8 @@ class ReviewContractTests(unittest.TestCase):
                 "a fix's blast radius is not its severity",
                 "gets a scoped revisit of the affected partitions at the highest completed rung",
                 "a non-behavioral s4 fix needs only the checks and the final review",
-                "an s4 from the final review is repaired (then another final review) or explicitly deferred by the user",
+                "an s4 from the final review is repaired (then another final review",
+                "or explicitly deferred by the user",
                 "the final review is clean when it has no confirmed blocking finding and no unresolved finding",
                 "every confirmed finding, s4 included, is closed or explicitly deferred by the user",
                 "the orchestrator cannot defer on its own",
@@ -280,6 +281,57 @@ class ReviewContractTests(unittest.TestCase):
                 self.assertNotIn("while optimax is on, a claude review dispatch", text)
                 self.assertNotIn("when that session is on", text)
                 self.assertNotIn("standing default is on (a separate", text)
+
+    GUARD_PAGES = REVIEW_PAGES + ("skills/optimax/references/calculator.md", "skills/optimax/references/platforms.md",
+                                  "README.md")
+
+    def test_only_optimax_guard_switches_the_review_checks_off(self):
+        # PX-C2R1-01 / P5-C2R1-02 (Orchestrator decision): OPTIMAX_AUTOACTIVATE=0 does not turn the review checks off.
+        for path in self.REVIEW_PAGES + ("skills/optimax/references/calculator.md", "README.md"):
+            text = self.document(path)
+            with self.subTest(path=path):
+                self.assertIn("`optimax_autoactivate=0` does not turn the review checks off", text)
+                self.assertNotIn("(and `optimax_autoactivate=0`)", text)
+
+    def test_the_codex_review_name_must_stand_on_its_own_line(self):
+        # PX-C2R1-04: the line-level rule is documented exactly, so a headless Codex reviewer is not left unmarked.
+        for path in self.GUARD_PAGES:
+            text = self.document(path)
+            with self.subTest(path=path):
+                self.assertIn("alone on its own line", text)
+                self.assertIn("a name inside a sentence is not recognised", text)
+
+    def test_the_codex_review_child_prompt_limit_is_stated(self):
+        # PX-C2R1-05: the child's own prompt is checked, and the unconfirmed event is named plainly.
+        for path in self.GUARD_PAGES:
+            text = self.document(path)
+            with self.subTest(path=path):
+                self.assertIn("whether codex fires `userpromptsubmit` for a child's task has not been confirmed live", text)
+                self.assertIn("a codex review child has no stack-line check", text)
+
+    def test_the_stack_line_is_one_distinct_line(self):
+        # P1-C2R1-04: an identical repeat counts once, so the pages do not say "exactly one line".
+        text = self.document("skills/review-ladder/SKILL.md")
+        self.assertIn("one distinct line (an identical repeat counts once)", text)
+        self.assertNotIn("exactly one line", text)
+
+    def test_the_guard_reference_states_the_prompt_read_the_host_rule_and_the_receipt_window(self):
+        text = self.document("skills/optimax/references/calculator.md")
+        with self.subTest(contract="prompt read"):  # PX-C2R1-02
+            self.assertIn("the first 2 mib", text)
+            self.assertNotIn("256 kib", text)
+        with self.subTest(contract="host"):  # P1-C2R1-03 / PX-C2R1-03
+            self.assertIn("under `$codex_home` or `$claude_config_dir`", text)
+        with self.subTest(contract="receipt window"):  # P1-C2R1-02
+            self.assertIn("`--since` with the run's launch time minus one day", text)
+
+    def test_a_wording_only_repair_after_the_final_review_needs_only_the_checks(self):
+        # P5-C2R1-03: only a repair that changes behaviour (or a contract, config or acted-on text) needs a new final review.
+        for path in ("skills/review-ladder/SKILL.md", "site/content/docs/review-ladder.md"):
+            text = self.document(path)
+            with self.subTest(path=path):
+                self.assertIn("unless the repair is wording-only", text)
+                self.assertIn("the full required checks are enough", text)
 
     def test_report_template_records_the_stack_line_of_each_pass(self):
         text = self.document("skills/review-ladder/references/report-template.md")

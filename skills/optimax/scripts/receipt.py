@@ -346,13 +346,17 @@ _PARTIAL = object()  # a first line the host has not finished writing yet (no li
 def _first_record(path):
     """The session_meta payload, None for a file that is not a readable rollout, _PARTIAL for a first line still in progress."""
     try:
-        with open(path, encoding="utf-8") as stream:
-            line = stream.readline()
-        record = json.loads(line)
-    except (OSError, UnicodeError, RecursionError):
+        with open(path, "rb") as stream:
+            raw = stream.readline()
+    except OSError:
         return None  # not a rollout we can read: another file in the folder, so it is skipped
-    except ValueError:
-        return None if line.endswith("\n") else _PARTIAL  # a finished line that is not JSON is another file
+    # Read as bytes: a first line the host stopped writing inside a multi-byte UTF-8 character is still in progress.
+    try:
+        record = json.loads(raw.decode("utf-8"))
+    except RecursionError:
+        return None
+    except ValueError:  # includes UnicodeDecodeError
+        return None if raw.endswith(b"\n") else _PARTIAL  # a finished line that is not JSON is another file
     if isinstance(record, dict) and record.get("type") == "session_meta" and isinstance(record.get("payload"), dict):
         return record["payload"]
     return None

@@ -78,8 +78,8 @@ lead to wait for it, then get its receipt and assess). It never blocks
 when `stop_hook_active` is set, for a nested sender, or while `background_tasks` lists a subagent that is still
 running; a damaged ledger allows. Every ledger problem allows.
 
-Review stack line (0.7.6): a Claude brief with the escape `optimax-run: unscored (review)` must also carry exactly one line
-`optimax-stack: graphify=<absolute path to graph.json>; leanctx=exact; agentmemory=off` (same line rules as the marker).
+Review stack line (0.7.6): a Claude brief with the escape `optimax-run: unscored (review)` must also carry one distinct line
+`optimax-stack: graphify=<absolute path to graph.json>; leanctx=exact; agentmemory=off` (same line rules as the marker; an identical repeat counts once).
 The context-stack manifest ($OPTIMAX_STACK_HOME or ~/.optimax/stack, read as activation.py reads it) decides what is
 required: a listed Graphify needs a path to an existing regular file named graph.json that is not a link, a listed
 LeanCTX needs `exact`, and `agentmemory=off` is required whenever the line is present. A missing or unusable manifest
@@ -89,17 +89,21 @@ nothing is checked at a Codex spawn. The guard checks the brief, not each tool c
 
 Review sessions: a `UserPromptSubmit` event (block shape `{"decision":"block","reason":...}`) whose prompt carries the
 review marker (the line `optimax-run: unscored (review)`, or the Codex task name `ox_unscored_review[_label]` alone on a
-line) needs the same stack line. The review marker is the scope for all of these checks: the session's ledger state and the
+line, optionally as a `- ` or `* ` list item; a mention inside a sentence is not a name) needs the same stack line. The
+review marker is the scope for all of these checks: the session's ledger state and the
 project's standing default do not matter (OPTIMAX_GUARD=0 switches them off). A
 `PreToolUse` of an `mcp__` tool of agentmemory, or of LeanCTX with a `mode` of map or signatures, is denied inside a
 review session or review subagent, which is found by the marker in the first prompt of its transcript (a bounded read of
-the first 256 KiB of the file the payload names; a Claude subagent's own file is
+the first 2 MiB of the file the payload names; a Claude subagent's own file is
 `<transcript minus .jsonl>/subagents/agent-<agent_id>.jsonl`). Any doubt allows. Both hosts' payload shapes are
 confirmed live (Claude Code 2.1.336, Codex CLI 0.173.0). On Codex, the root's prompt is the user message tagged
 `user.text` (the AGENTS.md message is not it), and a spawned child's own log starts with its `session_meta`, whose
 `agent_path` names the task: `ox_unscored_review[_label]` makes a review, and any other child follows the review
 status of the parent prompt its log copies (lines flagged `inherited_user_message`). The first line of a child's log
-is read up to 1 MiB; a longer or unreadable one allows.
+is read up to 1 MiB; a longer or unreadable one allows. A `UserPromptSubmit` whose transcript is the log of a
+`ox_unscored_review[_label]` child needs the stack line in that prompt too (the child's brief is hidden at dispatch);
+whether Codex fires `UserPromptSubmit` for a child's task is not confirmed (the Mac live test must check it), and if it
+does not, a Codex review child has no stack-line check at all, while the tool-call denials above still apply.
 
 Standing default: a session that no ledger holds, in a project whose standing default is ON with a recorded user id
 and no kill switch, was never activated. A ledger the guard could not read (unreadable, linked, oversize, a header that
@@ -113,10 +117,11 @@ The guard is stateless, read-only and fails open: it takes no lock, writes nothi
 run it with `-B`), runs no subprocess and never validates the ledger. It reads each ledger once, without
 following symlinks. Any doubt (unreadable or oversize file, no valid header, unexpected exception, unknown
 session, scan budget spent) allows the dispatch. Limits: it cannot see whether one run id is reused by two
-spawns, and it does nothing on a host that has not trusted the hook. Opt out with OPTIMAX_GUARD=0 or
-OPTIMAX_AUTOACTIVATE=0. Standard library only; Python 3.9 or newer.
+spawns, and it does nothing on a host that has not trusted the hook. Opt out with OPTIMAX_GUARD=0 (every check) or
+OPTIMAX_AUTOACTIVATE=0 (the dispatch rules, follow-ups and Stop, not the review checks). Standard library only; Python 3.9 or newer.
 """
 import csv
+import datetime
 import io
 import json
 import os
@@ -149,11 +154,12 @@ _RUN_ID = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _MARKER_LINE = re.compile(r"optimax-run:[ \t]*(.*)")
 _STACK_LINE = re.compile(r"optimax-stack:[ \t]*(.*)")
 _STACK_KEYS = ("graphify", "leanctx", "agentmemory")
-# A Codex review is marked by its task name; in a prompt it stands alone on a line, optionally after `task name:`.
-_REVIEW_NAME_LINE = re.compile(r"(?:(?i:task[ _-]?name)[ \t]*[:=][ \t]*)?`?(?:/root/)?ox_unscored_review"
+# A Codex review is marked by its task name; in a prompt it stands alone on a line, optionally as a list item (`- ` or
+# `* `) and optionally after `task name:`.
+_REVIEW_NAME_LINE = re.compile(r"(?:[-*][ \t]+)?(?:(?i:task[ _-]?name)[ \t]*[:=][ \t]*)?`?(?:/root/)?ox_unscored_review"
                                r"(?:_[a-z0-9_]{1,48})?`?")
 _AGENT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
-_HEAD_BYTES = 256 * 1024  # how much of a transcript is read to find its first prompt
+_HEAD_BYTES = 2 * 1024 * 1024  # how much of a transcript is read to find its first prompt (the text limit)
 _HEAD_LINES = 200
 _META_BYTES = 1024 * 1024  # a Codex child's first line (its session_meta) carries the base instructions inline
 _CONTEXT_BLOCK = re.compile(r"\s*(?:<(?:environment_context|user_instructions|permissions|collaboration_mode|app-context|"
@@ -503,7 +509,7 @@ def _stack_problems(values, listed):
     """The problems of a review brief's stack lines against the tools the manifest lists (empty: the brief is fine)."""
     values = list(dict.fromkeys(values))
     if len(values) > 1:
-        return ["the brief has more than one optimax-stack line; keep exactly one"]
+        return ["the brief has more than one distinct optimax-stack line; keep one (an identical repeat counts once)"]
     if not values:
         return ["the brief has no optimax-stack line"] if listed else []
     fields = _parse_stack(values[0])
@@ -601,12 +607,13 @@ def _read_ledger(path):
 class _Scan(object):
     """What one pass over a ledger found."""
 
-    __slots__ = ("current", "launches", "assessed", "abandoned", "damaged", "bad_line", "mentioned", "bound",
+    __slots__ = ("current", "launches", "launched", "assessed", "abandoned", "damaged", "bad_line", "mentioned", "bound",
                  "executions")
 
     def __init__(self):
         self.current = None       # the last parseable session row of this session
         self.launches = {}        # run id -> launch data (this session's, plus the wanted marker run ids)
+        self.launched = {}        # run id -> the launch row's timestamp text (what the Codex receipt window starts from)
         self.assessed = set()     # every assessed run id (an abandoned run is closed by an assessment row too)
         self.abandoned = set()    # the run ids among them that `abandon` closed (execution id `abandoned-<run_id>`)
         self.damaged = False      # a row the controller would refuse was seen
@@ -646,6 +653,7 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
         result.flag(1, bool(mine.search(text)))
         return result
     kind, ident, data_at = header.index("event_type"), header.index("run_id"), header.index("data")
+    stamp_at = header.index("timestamp")
     sequence_at = header.index("sequence") if "sequence" in header else None
     if "�" in text:
         result.flag(None, False)
@@ -695,6 +703,7 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
                     result.flag(reader.line_num, True)
                     continue
                 result.launches[row[ident]] = data
+                result.launched[row[ident]] = row[stamp_at]
         elif event == "assessment":
             result.assessed.add(row[ident])
             if "abandoned-" + row[ident] in raw:
@@ -865,10 +874,17 @@ class _Request(object):
     __slots__ = ("session", "sessions", "nested", "bases", "inherited", "activation", "here")
 
 
+def _guard_off(env):
+    """The kill switch every check honours (OPTIMAX_GUARD=0); the review checks honour no other."""
+    if str(env.get("OPTIMAX_GUARD", "")).strip().lower() in _OFF_VALUES:
+        raise _Allow
+
+
 def _switched_off(env):
-    for name in ("OPTIMAX_GUARD", "OPTIMAX_AUTOACTIVATE"):
-        if str(env.get(name, "")).strip().lower() in _OFF_VALUES:
-            raise _Allow
+    """The scored dispatch rules, follow-ups and Stop also honour OPTIMAX_AUTOACTIVATE=0."""
+    _guard_off(env)
+    if str(env.get("OPTIMAX_AUTOACTIVATE", "")).strip().lower() in _OFF_VALUES:
+        raise _Allow
 
 
 def _usable_dir(candidate):
@@ -889,7 +905,7 @@ def _request(payload, env):
     request.bases = []
     name = payload.get("tool_name")
     codex = (_is_codex(name) if _is_dispatch(name) else
-             name != "SendMessage" if _is_followup(name) else _stop_host(payload) == "codex")
+             name != "SendMessage" if _is_followup(name) else _stop_host(payload, env) == "codex")
     cwd, inherited = payload.get("cwd"), env.get("CLAUDE_PROJECT_DIR")
     # A Codex started from a Claude terminal inherits CLAUDE_PROJECT_DIR for another project: the hook only knows its
     # own cwd, so the inherited directory is used only when cwd is unusable, and never to judge an unset session.
@@ -958,12 +974,16 @@ def _unset_default(roots, env, activation):
 
 
 def _decide(payload, env):
-    """The deny reason for a PreToolUse payload; raises _Allow to allow."""
-    _switched_off(env)
+    """The deny reason for a PreToolUse payload; raises _Allow to allow.
+
+    The review checks (the stack line of a review brief, agentmemory and LeanCTX denials in a review) honour only
+    OPTIMAX_GUARD=0; follow-ups and the scored dispatch rules also honour OPTIMAX_AUTOACTIVATE=0."""
+    _guard_off(env)
     if not isinstance(payload, dict):
         raise _Allow
     name = payload.get("tool_name")
     if _is_followup(name):
+        _switched_off(env)
         return _decide_followup(payload, env, name)
     kind = _stack_tool(payload)
     if kind:
@@ -976,6 +996,7 @@ def _decide(payload, env):
         denial = _review_dispatch_check(payload.get("tool_input"), env)
         if denial:
             return denial
+    _switched_off(env)
     request = _request(payload, env)
     session = request.session
     tool_input = payload.get("tool_input")
@@ -1352,7 +1373,7 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
                      "lead gave you for this sub-helper, or prepare one:")
         lines += _stdin_lines(base, "prepare", _example(host, mine), windows)
         if host == "codex":
-            lines.append("Then name the task `ox_<first 12 of run_id>_<label>` (task_name_marker in the prepare output).")
+            lines.append("Then name the task `ox_<first 12 of run_id>[_<label>]` (task_name_marker in the prepare output).")
         lines.append("If you cannot run it, stop and report that to your lead.")
         if problem_line:
             lines.append(problem_line)
@@ -1362,7 +1383,7 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
         return _finish(host, lines + _other_ledgers(on))
     if host == "codex" and pending:
         for index, (run_id, data) in enumerate(pending[:_PENDING_SHOWN]):
-            lines.append("{} ox_{}_<label> (pending: {}){}".format(
+            lines.append("{} ox_{}[_<label>] (pending: {}){}".format(
                 "Name this task" if index == 0 else "Or", run_id[:12], _describe(data),
                 "; Codex hides the brief from hooks, so the task name is the marker." if index == 0 else ""))
         if problem_line:
@@ -1374,7 +1395,7 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
         return _finish(host, lines + _other_ledgers(on) + [off])
     lines += _stdin_lines(base, "prepare", _example(host, mine), windows)
     if host == "codex":
-        lines.append("Then name the task `ox_<first 12 of run_id>_<label>` (task_name_marker in the prepare output); "
+        lines.append("Then name the task `ox_<first 12 of run_id>[_<label>]` (task_name_marker in the prepare output); "
                      "Codex hides the brief from hooks.")
     else:
         lines += ["Then put the run_id from its output on its own line in the brief, exactly:", "optimax-run: <run_id>"]
@@ -1431,10 +1452,40 @@ def _background_running(tasks):
     return False
 
 
-def _stop_host(payload):
-    """claude or codex, from the transcript path or a host-specific key; a placeholder when it cannot be told."""
+def _under(path, directory):
+    """True when the absolute `path` lies inside the absolute `directory`, as activation._under compares them."""
+    try:
+        base = os.path.normcase(os.path.normpath(os.path.expanduser(directory)))
+        text = os.path.normcase(os.path.normpath(path))
+    except (TypeError, ValueError):
+        return False
+    return bool(directory) and os.path.isabs(base) and text.startswith(base.rstrip("\\/") + os.sep)
+
+
+def _env_home_host(path, env):
+    """codex or claude when the transcript `path` lies under $CODEX_HOME or $CLAUDE_CONFIG_DIR (the deeper directory
+    wins when one holds the other), as activation._hook_host decides; else None."""
+    best, host = -1, None
+    for name, found in (("CODEX_HOME", "codex"), ("CLAUDE_CONFIG_DIR", "claude")):
+        try:
+            directory = env.get(name)
+        except AttributeError:
+            directory = None
+        directory = directory.strip() if isinstance(directory, str) else ""
+        if directory and _under(path, directory) and len(directory) > best:
+            best, host = len(directory), found
+    return host
+
+
+def _stop_host(payload, env=None):
+    """claude or codex, from the transcript path (under $CODEX_HOME or $CLAUDE_CONFIG_DIR, else a `.codex` or `.claude`
+    directory) or a host-specific key; a placeholder when it cannot be told."""
     path = payload.get("transcript_path")
     if isinstance(path, str):
+        if env is not None and os.path.isabs(path) and "\x00" not in path:
+            host = _env_home_host(path, env)
+            if host:
+                return host
         if "/.codex/" in path or "\\.codex\\" in path:
             return "codex"
         if "/.claude/" in path or "\\.claude\\" in path:
@@ -1454,6 +1505,19 @@ def _pending(holder):
             and (generation is None or data.get("session_generation") == generation)]
 
 
+def _since_flag(stamp):
+    """` --since <launch time minus one day>` (ISO 8601 UTC with Z) for the Codex receipt command, "" when the launch row's
+    time cannot be read. receipt.py scans only today and yesterday without it, so an older run would not be found."""
+    try:
+        launched = datetime.datetime.fromisoformat(stamp)
+        if launched.tzinfo is None:
+            return ""
+        earlier = launched.astimezone(datetime.timezone.utc) - datetime.timedelta(days=1)
+    except (TypeError, ValueError, OverflowError):
+        return ""
+    return " --since " + earlier.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _stop_reason(root, session, here, holder, pending, host, windows=None):
     windows = os.name == "nt" if windows is None else windows
     base = _base_command(_shown_root(holder, root), holder.session or session, here, _user_of(holder.path), windows)
@@ -1471,8 +1535,9 @@ def _stop_reason(root, session, here, holder, pending, host, windows=None):
     for run_id, data in shown:
         platform = data.get("platform") if data.get("platform") in ("claude", "codex") else host
         if platform == "codex":
-            command = "python3 -I -B {} codex {} --task-name /root/ox_{}[_<label>]".format(
-                receipt_script, _flag("--parent-thread", session_id, windows), run_id[:12])
+            command = "python3 -I -B {} codex {} --task-name /root/ox_{}[_<label>]{}".format(
+                receipt_script, _flag("--parent-thread", session_id, windows), run_id[:12],
+                _since_flag(holder.scan.launched.get(run_id)))
         else:
             command = "python3 -I -B {} claude --agent-id <agentId> {}".format(
                 receipt_script, _flag("--session-id", session_id, windows))
@@ -1498,8 +1563,9 @@ def _stop_reason(root, session, here, holder, pending, host, windows=None):
     return "\n".join(lines)
 
 
-def _read_head(path, limit):
-    """The first `limit` bytes of a regular file that is not a symbolic link; _Allow on any doubt."""
+def _read_head(path, limit, first_line=False):
+    """The first `limit` bytes of a regular file that is not a symbolic link (up to the first line end when `first_line`
+    is set); _Allow on any doubt."""
     if not isinstance(path, str) or not path or "\x00" in path or not os.path.isabs(path):
         raise _Allow
     flags = (os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0) | getattr(os, "O_CLOEXEC", 0)
@@ -1520,6 +1586,8 @@ def _read_head(path, limit):
                 break
             chunks.append(chunk)
             total += len(chunk)
+            if first_line and b"\n" in chunk:
+                break
     except OSError:
         raise _Allow from None
     finally:
@@ -1638,13 +1706,29 @@ def _review_transcript(path):
     return _is_review_prompt(_first_prompt(rest[:_HEAD_BYTES], inherited=True) or "")
 
 
-def _prompt_transcript(payload):
+def _review_child(payload, env):
+    """True when the payload's transcript is the log of a spawned Codex child whose task name is a review one
+    (`ox_unscored_review[_label]`): its own prompt carries no marker, so the task name is the review marker there."""
+    if _stop_host(payload, env) == "claude":
+        return False
+    try:
+        first = _read_head(payload.get("transcript_path"), _META_BYTES + 1, first_line=True).partition(b"\n")[0]
+    except _Allow:
+        return False
+    if len(first) > _META_BYTES:
+        return False
+    task = _subagent_task(first)
+    unscored = _TASK_UNSCORED.fullmatch(task) if task else None
+    return bool(unscored) and unscored.group(1) == "review"
+
+
+def _prompt_transcript(payload, env=None):
     """The transcript that holds the first prompt of whoever is calling the tool.
 
     Claude: a subagent's PreToolUse names its parent's transcript, so its own is `<transcript minus .jsonl>/subagents/
     agent-<agent_id>.jsonl`. Codex: the payload's own transcript path. _Allow when it cannot be named."""
     path, agent = payload.get("transcript_path"), payload.get("agent_id")
-    if _stop_host(payload) != "codex" and isinstance(agent, str) and agent.strip():
+    if _stop_host(payload, env) != "codex" and isinstance(agent, str) and agent.strip():
         if not _AGENT_ID.fullmatch(agent) or not isinstance(path, str) or not path.endswith(".jsonl"):
             raise _Allow
         return os.path.join(path[:-len(".jsonl")], "subagents", "agent-%s.jsonl" % agent)
@@ -1682,7 +1766,7 @@ def _decide_stack_tool(payload, env, kind):
 
     The review is recognised by its marker in the first prompt of the session (or of the subagent): the transcript the
     payload names is read, bounded, and any doubt allows."""
-    if not _review_transcript(_prompt_transcript(payload)):
+    if not _review_transcript(_prompt_transcript(payload, env)):
         raise _Allow
     return "\n".join((_FIRST_LINE, _STACK_TOOL_TEXT[kind]))
 
@@ -1691,13 +1775,16 @@ def _decide_prompt(payload, env):
     """The block reason for a UserPromptSubmit that carries the review marker without a valid stack line.
 
     A reviewer that is a separate session (a headless run, a project thread) gets no Agent dispatch to check, so its own
-    first prompt is checked. The review marker is the scope: the session's ledger state and the project's standing
-    default do not matter. Raises _Allow."""
-    _switched_off(env)
+    first prompt is checked; so is every prompt of a Codex review child (its task name is the marker, as the brief is
+    hidden at dispatch). The review marker is the scope: the session's ledger state and the project's standing
+    default do not matter. Only OPTIMAX_GUARD=0 turns it off. Raises _Allow."""
+    _guard_off(env)
     if not isinstance(payload, dict) or payload.get("hook_event_name") != "UserPromptSubmit":
         raise _Allow
     prompt = payload.get("prompt")
-    if not isinstance(prompt, str) or not _is_review_prompt(prompt):
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise _Allow
+    if not (_is_review_prompt(prompt) or _review_child(payload, env)):
         raise _Allow
     denial = _review_stack_denial({"prompt": prompt}, env, _activation(), _PROMPT_FIRST_LINE)
     if not denial:
@@ -1714,7 +1801,7 @@ def _decide_stop(payload, env):
         raise _Allow
     request = _request(payload, env)
     root, on, roots, seen = _survey(request, env)
-    host = _stop_host(payload)
+    host = _stop_host(payload, env)
     if not on:
         if seen or request.inherited:
             raise _Allow
