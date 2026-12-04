@@ -4,19 +4,22 @@ In a session that is `on` in the project's ledger, a helper dispatch (Claude `Ag
 `spawn_agent`) is denied unless it names a reservation from `performance.py prepare` for this session and
 its current generation that is not assessed yet, or carries an explicit non-implementation escape.
 
-Claude (`Agent`/`Task`): the brief carries a line `optimax-run: <run_id>`. The escape is
-`optimax-run: unscored (review|controller-error)`; `unscored (research)` and `unscored (native)` are
-allowed only when `subagent_type` is a read-only type (Explore, Plan, claude-code-guide, web-fetch), so an
-edit-capable helper cannot be labeled as research.
+Claude (`Agent`/`Task`): the brief carries a line `optimax-run: <run_id>` that names a Claude-platform
+reservation. A marker counts only when the whole line is `optimax-run: ...` (surrounding whitespace allowed): a
+list item, a quotation or inline prose does not count. The escape is `optimax-run: unscored (<category>)`;
+`review`, `research` and `native` are allowed only when `subagent_type` is a read-only type (Explore, Plan,
+claude-code-guide, web-fetch), so an edit-capable helper cannot be labeled as a reviewer or researcher;
+`controller-error` is allowed for any type.
 
-Codex (`spawn_agent`): the host encrypts `tool_input.message`, so the brief is invisible; only `task_name`,
-`model` and `reasoning_effort` are readable. A readable `optimax-run:` marker anywhere in `tool_input` still
-wins, with the Claude rules. Otherwise Rule 1: a task name containing `ox_<12 lowercase hex>` (prepare's
-`task_name_marker`) must be the unique prefix of a pending run of this session and generation. Escape: a
-task name containing `ox_unscored_(review|research|controller_error)`. Rule 2, with no `ox_` token: allow
-when any pending Codex run of this session matches the spawn's model and normalized reasoning effort (or
-any pending Codex run, if either field is missing). A Claude-platform reservation never satisfies a Codex
-spawn, and a Rule 1 match is not denied for a model or effort mismatch.
+Codex (`spawn_agent`, reported as `spawn_agent` or `collaborationspawn_agent`; any other tool name that merely
+ends in `spawn_agent`, such as a Claude MCP tool, is not a Codex spawn and is allowed): the host encrypts
+`tool_input.message`, so the brief and every `optimax-run:` marker in it are ignored. Only `task_name`, `model`
+and `reasoning_effort` are readable. When the payload has a `task_name` key, it must contain `ox_<12 lowercase
+hex>` (prepare's `task_name_marker`) that is the unique prefix of a pending Codex run of this session and
+generation, or be exactly `ox_unscored_review` or `ox_unscored_research`, each optionally followed by `_<digits>`.
+Only when the payload has no `task_name` key at all, the spawn is allowed when its model and normalized reasoning
+effort (both required) match a pending Codex run of this session. A run marker or token satisfies a dispatch only
+when the launch row's platform is the host's, and a token match is not denied for a model or effort mismatch.
 
 The guard is stateless, read-only and fails open: it takes no lock, writes nothing (not even
 `__pycache__`; run it with `-B`), runs no subprocess and never validates the ledger. It reads the ledger
@@ -31,20 +34,24 @@ import io
 import json
 import os
 import re
+import shlex
 import stat
 import sys
+import time
 
 _STDIN_LIMIT = 4 * 1024 * 1024
+_STDIN_SECONDS = 10.0
 _LEDGER_LIMIT = 16 * 1024 * 1024
 _SCAN_FILES = 32
 _SESSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _RUN_ID = re.compile(r"[A-Za-z0-9_.-]{1,64}")
-_MARKER_LINE = re.compile(r"^[ \t>*+-]*optimax-run:[ \t]*(.*?)[ \t`]*$", re.MULTILINE)
+_MARKER_LINE = re.compile(r"^[ \t]*optimax-run:[ \t]*(.*?)[ \t]*$", re.MULTILINE)
 _UNSCORED = re.compile(r"unscored[ \t]*\((review|research|native|controller-error)\)")
 _READ_ONLY_TYPES = frozenset(("explore", "plan", "claude-code-guide", "web-fetch"))
 _TASK_TOKEN = re.compile(r"ox_([0-9a-f]{12})")
-_TASK_UNSCORED = re.compile(r"ox_unscored_(?:review|research|controller_error)")
+_TASK_UNSCORED = re.compile(r"ox_unscored_(?:review|research)(?:_[0-9]+)?")
+_CODEX_TOOLS = frozenset(("spawn_agent", "collaborationspawn_agent"))
 _OFF_VALUES = ("0", "false", "no", "off")
 _SUBAGENT_KEYS = ("agent_id", "subagent_id", "parent_session_id", "parent_thread_id", "agent_path")
 _TEXT_LIMIT = 2 * 1024 * 1024
@@ -54,7 +61,8 @@ class _Allow(Exception):
     """Raised anywhere to allow the dispatch silently."""
 
 
-def _read_stdin(limit=_STDIN_LIMIT, idle=1.0):
+def _read_stdin(limit=_STDIN_LIMIT, seconds=_STDIN_SECONDS):
+    """Read the hook payload to EOF (or to a complete JSON document), never stopping at an idle gap."""
     chunks, total = [], 0
     descriptor = sys.stdin.fileno()
     if os.name == "nt":
@@ -62,25 +70,32 @@ def _read_stdin(limit=_STDIN_LIMIT, idle=1.0):
         chunks, total = [data], len(data)
     else:
         import select
+        deadline = time.monotonic() + seconds
         while total <= limit:
-            if not select.select([descriptor], [], [], idle)[0]:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([descriptor], [], [], remaining)[0]:
                 break
             chunk = os.read(descriptor, 65536)
             if not chunk:
                 break
             chunks.append(chunk)
             total += len(chunk)
+            if chunk.rstrip().endswith(b"}"):  # a host that keeps stdin open: stop once the document is complete
+                try:
+                    return json.loads(b"".join(chunks))
+                except ValueError:
+                    pass
     if total > limit:
         raise _Allow
     return json.loads(b"".join(chunks))
 
 
 def _is_dispatch(name):
-    return isinstance(name, str) and (name in ("Agent", "Task") or name.endswith("spawn_agent"))
+    return isinstance(name, str) and (name in ("Agent", "Task") or name in _CODEX_TOOLS)
 
 
 def _is_codex(name):
-    return name.endswith("spawn_agent") and name not in ("Agent", "Task")
+    return name in _CODEX_TOOLS
 
 
 def _normalize_effort(value):
@@ -210,8 +225,12 @@ def _decide(payload, env):
     session = payload.get("session_id")
     if not isinstance(session, str) or not _SESSION_ID.fullmatch(session):
         raise _Allow
-    base = env.get("CLAUDE_PROJECT_DIR") or payload.get("cwd")
-    if not isinstance(base, str) or not base or "\x00" in base or not os.path.isdir(base):
+    codex = _is_codex(payload["tool_name"])
+    # A Codex session launched from a Claude terminal inherits CLAUDE_PROJECT_DIR, so Codex trusts its own cwd first.
+    candidates = (payload.get("cwd"), env.get("CLAUDE_PROJECT_DIR")) if codex else (env.get("CLAUDE_PROJECT_DIR"), payload.get("cwd"))
+    base = next((item for item in candidates if isinstance(item, str) and item and "\x00" not in item
+                 and os.path.isdir(item)), None)
+    if base is None:
         raise _Allow
     here = os.path.dirname(os.path.abspath(__file__))
     sys.path.insert(0, here)
@@ -230,8 +249,10 @@ def _decide(payload, env):
         except Exception:
             users = []
     tool_input = payload.get("tool_input")
-    codex = _is_codex(payload["tool_name"])
-    markers = _markers(tool_input) if tool_input is not None else []
+    if codex and not isinstance(tool_input, dict):
+        raise _Allow
+    # Codex encrypts the brief, so a readable marker there is never evidence of a prepared run.
+    markers = [] if codex or tool_input is None else _markers(tool_input)
     wanted = {value for value in markers if _RUN_ID.fullmatch(value) and not value.startswith("unscored")}
     found = None
     for path in _ledger_paths(root, users):
@@ -258,7 +279,7 @@ def _decide(payload, env):
     for value in markers:
         match = _UNSCORED.fullmatch(value)
         if match:
-            if codex or match.group(1) in ("review", "controller-error") or read_only:
+            if match.group(1) == "controller-error" or read_only:
                 raise _Allow
             problem = problem or "edit"
         elif value == "unscored" or value.startswith("unscored"):
@@ -271,6 +292,8 @@ def _decide(payload, env):
                 state = "unknown"
             elif launch.get("session") != session:
                 state = "other"
+            elif launch.get("platform") != "claude":
+                state = "platform"
             elif launch.get("session_generation") != generation:
                 state = "stale"
             elif value in assessed:
@@ -281,38 +304,42 @@ def _decide(payload, env):
     mine = [(run_id, data) for run_id, data in launches.items() if data.get("session") == session]
     host = "codex" if codex else "claude"
     if codex:
-        problem = _codex_decide(fields, mine, assessed, generation) or problem
+        problem = _codex_decide(fields, mine, assessed, generation)
     return _deny_reason(root, _user_of(path), session, here, host, problem, mine)
 
 
 def _codex_decide(fields, mine, assessed, generation):
     """Apply the task-name rules of a Codex spawn: raise _Allow, or return a problem (or None) for the denial."""
-    pending = [data for run_id, data in mine
-               if data.get("session_generation") == generation and run_id not in assessed]
-    name = fields.get("task_name")
-    name = name if isinstance(name, str) else ""
-    if _TASK_UNSCORED.search(name):
-        raise _Allow
-    token = _TASK_TOKEN.search(name)
-    if token:
+    mine = [(run_id, data) for run_id, data in mine if isinstance(data, dict)]
+    if "task_name" in fields:
+        name = fields["task_name"]
+        name = name if isinstance(name, str) else ""
+        if _TASK_UNSCORED.fullmatch(name):
+            raise _Allow
+        token = _TASK_TOKEN.search(name)
+        if not token:
+            return None
         prefix = token.group(1)
-        matches = [run_id for run_id, _ in mine if run_id.startswith(prefix)]
-        if len(matches) > 1:
+        matches = [(run_id, data) for run_id, data in mine if run_id.startswith(prefix)]
+        codex_matches = [(run_id, data) for run_id, data in matches if data.get("platform") == "codex"]
+        if len(codex_matches) > 1:
             return ("ambiguous", prefix)
-        if not matches:
-            return ("unknown", prefix)
-        data = dict(mine)[matches[0]]
+        if not codex_matches:
+            return ("platform" if matches else "unknown", prefix)
+        run_id, data = codex_matches[0]
         if data.get("session_generation") != generation:
             return ("stale", prefix)
-        if matches[0] in assessed:
+        if run_id in assessed:
             return ("assessed", prefix)
         raise _Allow
-    pending = [data for data in pending if data.get("platform") == "codex"]
+    pending = [data for run_id, data in mine
+               if data.get("session_generation") == generation and run_id not in assessed
+               and data.get("platform") == "codex"]
     if not pending:
         return None
     model, effort = fields.get("model"), fields.get("reasoning_effort")
     if not isinstance(model, str) or not isinstance(effort, str) or not model.strip() or not effort.strip():
-        raise _Allow
+        return ("incomplete", None)
     model, effort = model.strip().casefold(), _normalize_effort(effort)
     for data in pending:
         launched_model, launched_effort = data.get("model_id"), data.get("effort")
@@ -322,20 +349,41 @@ def _codex_decide(fields, mine, assessed, generation):
     return ("mismatch", None)
 
 
+_FIRST_EXAMPLES = {
+    "claude": {"models": {"haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5",
+                          "fable": "claude-fable-5-2"}, "available_steps": list(range(8))},
+    "codex": {"models": {"terra": "gpt-6.1-terra", "sol": "gpt-6.2-sol"}, "available_steps": list(range(7))},
+}
+
+
 def _example(host, mine):
-    """One-line request.json for the prepare command, from this session's latest launch on this host."""
-    latest = next((data for _, data in reversed(mine) if data.get("platform") == host), None)
-    request = {"platform": host, "role": "<executor|advisor>", "tier": "<low|medium|high|design>"}
+    """One-line request.json for the prepare command.
+
+    With no earlier launch of this session on this host: the host's model map with a concrete role and tier.
+    Otherwise the models and steps of the latest launch, with the role and tier left to choose.
+    """
+    latest = next((data for _, data in reversed(mine) if isinstance(data, dict) and data.get("platform") == host), None)
     if latest is not None and isinstance(latest.get("models"), dict) and isinstance(latest.get("available_steps"), list):
-        request.update(models=latest["models"], available_steps=latest["available_steps"])
+        request = {"platform": host, "role": "<executor|advisor>", "tier": "<low|medium|high|design>",
+                   "models": latest["models"], "available_steps": latest["available_steps"]}
     else:
-        request.update(models={"<family>": "<model id>"}, available_steps="<ladder step indices available>")
+        request = dict({"platform": host, "role": "executor", "tier": "low"}, **_FIRST_EXAMPLES[host])
     return json.dumps(request, separators=(",", ":"))
 
 
+_PROBLEM_LINES = {
+    "unknown": "Marker run {} is unknown in this ledger.",
+    "other": "Marker run {} belongs to another session.",
+    "platform": "Marker run {} was reserved for another platform than this host.",
+    "stale": "Marker run {} is stale: it was prepared before this session was last re-enabled.",
+    "assessed": "Marker run {} is already assessed; prepare a new run.",
+    "ambiguous": "Marker run {} is ambiguous: more than one run of this session starts with it.",
+}
+
+
 def _deny_reason(root, user, session, here, host, problem, mine):
-    command = 'python3 -I -B "{}" --root "{}" --user {} --session {} prepare <request.json>'.format(
-        os.path.join(here, "performance.py"), root, user, session)
+    command = "python3 -I -B {} --root {} --user {} --session {} prepare <request.json>".format(
+        shlex.quote(os.path.join(here, "performance.py")), shlex.quote(root), shlex.quote(user), shlex.quote(session))
     lines = ["Optimax dispatch guard: expected policy stop, not a crash. Do this, then retry:", command,
              _example(host, mine)]
     if host == "codex":
@@ -344,28 +392,23 @@ def _deny_reason(root, user, session, here, host, problem, mine):
     else:
         lines.append("Then put `optimax-run: <run_id>` on its own line in the brief.")
     if problem == "bare":
-        lines.append("`optimax-run: unscored` needs a category: review, research or controller-error.")
+        lines.append("`optimax-run: unscored` needs a category: review, research, native or controller-error.")
     elif problem == "invalid":
         lines.append("The optimax-run marker is not a run id or `unscored (<category>)`.")
     elif problem == "edit":
         lines.append("This agent type can edit files: prepare it, or use a read-only agent type (Explore, Plan)")
     elif problem and problem[0] == "mismatch":
         lines.append("No pending prepared Codex run of this session matches this spawn's model and reasoning effort.")
+    elif problem and problem[0] == "incomplete":
+        lines.append("Without a task name, a spawn must set both model and reasoning effort to match a prepared run.")
     elif problem:
         state, run_id = problem
-        lines.append({
-            "unknown": "Marker run {} is unknown in this ledger.",
-            "other": "Marker run {} belongs to another session.",
-            "stale": "Marker run {} is stale: it was prepared before this session was last re-enabled.",
-            "assessed": "Marker run {} is already assessed; prepare a new run.",
-            "ambiguous": "Marker run {} is ambiguous: more than one run of this session starts with it.",
-        }[state].format(run_id))
+        lines.append(_PROBLEM_LINES[state].format(run_id))
     if host == "codex":
-        lines.append("Only for a non-implementation helper: name it `ox_unscored_review`, `ox_unscored_research` "
-                     "or `ox_unscored_controller_error`.")
+        lines.append("Read-only review and research helpers are documented in the optimax skill")
     else:
-        lines.append("Only for a non-implementation helper (reviewer, or read-only research with Explore/Plan): "
-                     "`optimax-run: unscored (review|research|controller-error)`.")
+        lines.append("Only for a non-implementation helper: `optimax-run: unscored (review|research|native|controller-error)`; "
+                     "review, research and native need a read-only agent type (Explore, Plan, claude-code-guide, web-fetch).")
     return "\n".join(lines)
 
 

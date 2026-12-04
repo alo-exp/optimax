@@ -279,7 +279,7 @@ def main(argv=None):
     """Read one JSON readiness request from stdin; emit JSON without durable writes."""
     arguments = sys.argv[1:] if argv is None else argv
     if "-h" in arguments or "--help" in arguments:
-        print("usage: python3 scripts/work_breakdown.py < request.json")
+        print("usage: python3 -I -B scripts/work_breakdown.py < request.json")
         return 0
     try:
         request = json.load(sys.stdin)

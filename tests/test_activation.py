@@ -740,12 +740,53 @@ class HookOutputTests(Sandbox):
                 self.assertNotIn("weird", text)
                 self.assertIn("bounded Executors", text)
 
+    def claude_transcript(self):
+        return str(self.home / ".claude" / "projects" / "p" / "sess.jsonl")
+
+    def codex_transcript(self):
+        return str(self.home / ".codex" / "sessions" / "2026" / "12" / "04" / "rollout-1.jsonl")
+
+    def test_codex_hook_uses_payload_cwd_not_inherited_claude_project_dir(self):
+        other = self.base / "other"
+        other.mkdir()
+        activation.write_default(other, "project", "bob", True, env={}, home=self.home, now=NOW)
+        payload = self.payload(cwd=str(other), transcript_path=self.codex_transcript())
+        text = self.context(payload, {"CLAUDE_PROJECT_DIR": str(self.root)})
+        self.assertIn('--root "' + str(other) + '"', text)
+        self.assertNotIn(str(self.root), text)
+        # Codex never falls back to the inherited variable when cwd is unusable.
+        self.assertIsNone(self.hook(self.payload(cwd="relative", transcript_path=self.codex_transcript()),
+                                    {"CLAUDE_PROJECT_DIR": str(self.root)}))
+
+    def test_claude_hook_keeps_claude_project_dir_first(self):
+        other = self.base / "other"
+        other.mkdir()
+        self.put(self.project_file(), record("on", user="alice"))
+        payload = self.payload(cwd=str(other), transcript_path=self.claude_transcript())
+        text = self.context(payload, {"CLAUDE_PROJECT_DIR": str(self.root)})
+        self.assertIn('--root "' + str(self.root) + '"', text)
+
+    def test_unknown_host_prefers_cwd_only_when_project_dir_is_not_an_ancestor(self):
+        other = self.base / "other"
+        other.mkdir()
+        sub = self.root / "sub"
+        sub.mkdir()
+        activation.write_default(other, "project", "bob", True, env={}, home=self.home, now=NOW)
+        self.put(self.project_file(), record("on", user="alice"))
+        text = self.context(self.payload(cwd=str(other)), {"CLAUDE_PROJECT_DIR": str(self.root)})
+        self.assertIn('--root "' + str(other) + '"', text)
+        text = self.context(self.payload(cwd=str(sub)), {"CLAUDE_PROJECT_DIR": str(self.root)})
+        self.assertIn('--root "' + str(self.root) + '"', text)
+
     def test_root_resolution_env_then_cwd(self):
         other = self.base / "other"
         other.mkdir()
         self.put(self.project_file(), record("on", user="alice"))
-        self.assertIsNotNone(self.hook(self.payload(cwd=str(other)), {"CLAUDE_PROJECT_DIR": str(self.root)}))
-        self.assertIsNone(self.hook(self.payload(cwd=str(other)), {"CLAUDE_PROJECT_DIR": str(other)}))
+        claude = self.claude_transcript()
+        self.assertIsNotNone(self.hook(self.payload(cwd=str(other), transcript_path=claude),
+                                       {"CLAUDE_PROJECT_DIR": str(self.root)}))
+        self.assertIsNone(self.hook(self.payload(cwd=str(other), transcript_path=claude),
+                                    {"CLAUDE_PROJECT_DIR": str(other)}))
         self.assertIsNotNone(self.hook(self.payload(cwd=str(self.root)), {}))
         self.assertIsNone(self.hook(self.payload(cwd=str(self.base / "missing")), {}))
         self.assertIsNone(self.hook(self.payload(cwd="relative"), {}))

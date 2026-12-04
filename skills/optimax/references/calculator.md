@@ -310,5 +310,5 @@ Invalid input produces a compact error on stderr and a nonzero exit. No availabl
 Run the observable-behavior tests with:
 
 ```sh
-python3 -m unittest discover -s tests -v
+python3 -B -m unittest discover -s tests -v
 ```

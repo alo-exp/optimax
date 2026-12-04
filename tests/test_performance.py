@@ -2,14 +2,17 @@
 import csv
 from concurrent.futures import ProcessPoolExecutor
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/optimax/scripts"))
+import performance
 from performance import Engine, recommend
 from session_policy import advisor_context
 
@@ -2928,6 +2931,267 @@ class ModelRevertGuardTests(unittest.TestCase):
         status = subprocess.run(common + ["status"], capture_output=True, text=True)
         self.assertEqual(status.returncode, 0, status.stderr)
         self.assertEqual(json.loads(status.stdout)["tracks"][0]["model_id"], "gpt-6.1-sol")
+
+
+def git(cwd, *arguments):
+    done = subprocess.run(["git", "-C", str(cwd), "-c", "user.name=Optimax Test",
+                           "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", *arguments],
+                          capture_output=True, text=True)
+    if done.returncode:
+        raise AssertionError("git %s failed: %s" % (" ".join(arguments), done.stderr))
+    return done.stdout.strip()
+
+
+class RootLockAndLedgerErrorTests(unittest.TestCase):
+    """CLI root normalization, cross-session assessment, bounded lock wait, damaged rows and request parsing."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name).resolve()
+        self.root = self.base / "project"
+        self.root.mkdir()
+        self.env = {key: value for key, value in os.environ.items() if not key.startswith("OPTIMAX_")}
+        self.env.update(HOME=str(self.base / "home"), OPTIMAX_PREFS_PATH=str(self.base / "prefs.json"))
+
+    def cli(self, root, *arguments, session="session-a", extra_env=None, timeout=60):
+        env = dict(self.env, **(extra_env or {}))
+        return subprocess.run([sys.executable, str(SCRIPT), "--root", str(root), "--user", "actual-user",
+                               "--session", session, *arguments],
+                              capture_output=True, text=True, env=env, timeout=timeout)
+
+    def cli_json(self, root, *arguments, **options):
+        result = self.cli(root, *arguments, **options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def ledger(self, root):
+        return root / "model-perf" / "actual-user-model-perf.csv"
+
+    def write_json(self, name, value):
+        path = self.base / name
+        path.write_text(json.dumps(value), encoding="utf-8")
+        return path
+
+    def prepare_request(self):
+        return self.write_json("prepare.json", {"platform": "codex", "role": "executor", "tier": "low",
+                                                "models": MODELS, "available_steps": list(range(7))})
+
+    def test_cli_subdirectory_root_writes_the_primary_checkout_ledger(self):
+        primary = self.base / "repo"
+        primary.mkdir()
+        git(primary, "init", "-q")
+        deep = primary / "src" / "deep"
+        deep.mkdir(parents=True)
+        payload = self.cli_json(deep, "on", "--platform", "codex")
+        self.assertEqual(payload["root"], str(primary))
+        self.assertEqual(payload["root_normalized_from"], str(deep))
+        self.assertTrue(self.ledger(primary).is_file())
+        self.assertFalse((deep / "model-perf").exists(), "a subdirectory must not create a second ledger")
+        self.assertEqual(self.cli_json(deep, "status")["root_normalized_from"], str(deep))
+
+    def test_cli_linked_worktree_root_writes_the_primary_checkout_ledger(self):
+        primary = self.base / "repo"
+        primary.mkdir()
+        git(primary, "init", "-q")
+        git(primary, "commit", "-q", "--allow-empty", "-m", "initial")
+        worktree = self.base / "thread"
+        git(primary, "worktree", "add", "-q", "-b", "thread-x", str(worktree))
+        payload = self.cli_json(worktree, "on", "--platform", "codex")
+        self.assertEqual(payload["root"], str(primary))
+        self.assertEqual(payload["root_normalized_from"], str(worktree))
+        self.assertTrue(self.ledger(primary).is_file())
+        self.assertFalse((worktree / "model-perf").exists(), "a worktree must not create a second ledger")
+
+    def test_cli_file_root_inside_a_checkout_is_still_rejected(self):
+        primary = self.base / "repo"
+        primary.mkdir()
+        git(primary, "init", "-q")
+        note = primary / "notes.txt"
+        note.write_text("not a directory", encoding="utf-8")
+        result = self.cli(note, "status")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("root must be an existing project directory", result.stderr)
+        self.assertFalse((primary / "model-perf").exists())
+
+    def test_cli_plain_directory_root_is_not_annotated(self):
+        plain = self.base / "plain"
+        plain.mkdir()
+        payload = self.cli_json(plain, "on", "--platform", "codex")
+        self.assertNotIn("root_normalized_from", payload)
+        self.assertTrue(self.ledger(plain).is_file())
+
+    def test_sync_from_a_subdirectory_is_refused_without_committing(self):
+        primary = self.base / "repo"
+        primary.mkdir()
+        git(primary, "init", "-q")
+        git(primary, "symbolic-ref", "HEAD", "refs/heads/thread-x")
+        (primary / ".optimax").mkdir()
+        (primary / ".optimax" / "team.json").write_text('{"schema":1,"sync":"on"}\n', encoding="utf-8")
+        git(primary, "add", ".optimax/team.json")
+        git(primary, "commit", "-q", "-m", "enable sync")
+        deep = primary / "src"
+        deep.mkdir()
+        self.cli_json(deep, "on", "--platform", "codex")
+        head = git(primary, "rev-parse", "HEAD")
+        result = self.cli(deep, "sync")
+        payload = json.loads(result.stdout)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(payload["status"], "refused")
+        self.assertEqual(payload["reasons"], ["root_not_primary_checkout"])
+        self.assertEqual(payload["root_normalized_from"], str(deep))
+        self.assertEqual(git(primary, "rev-parse", "HEAD"), head)
+        reconciled = json.loads(self.cli(deep, "reconcile").stdout)
+        self.assertEqual(reconciled["status"], "refused")
+        self.assertEqual(reconciled["reasons"], ["root_not_primary_checkout"])
+
+    def test_cli_assess_from_another_session_is_recorded_and_flagged(self):
+        self.cli_json(self.root, "on", "--platform", "codex")
+        run = self.cli_json(self.root, "prepare", str(self.prepare_request()))
+        request = self.write_json("assess.json", {"run_id": run["run_id"], "score": 4,
+                                                  "effective_model_id": run["model_id"],
+                                                  "effective_effort": run["effort"],
+                                                  "execution_id": "exec-after-clear", "verified": True})
+        assessed = self.cli_json(self.root, "assess", str(request), session="session-b")
+        self.assertTrue(assessed["eligible"])
+        self.assertEqual(assessed["exclusions"], [])
+        self.assertIs(assessed["cross_session"], True)
+        self.assertEqual(assessed["run_session"], "session-a")
+        self.assertEqual(self.cli_json(self.root, "status")["tracks"][0]["eligible_count"], 1)
+        second = self.cli_json(self.root, "prepare", str(self.prepare_request()))
+        request = self.write_json("assess-same.json", {"run_id": second["run_id"], "score": 3,
+                                                       "effective_model_id": second["model_id"],
+                                                       "effective_effort": second["effort"],
+                                                       "execution_id": "exec-same", "verified": True})
+        same = self.cli_json(self.root, "assess", str(request))
+        self.assertIs(same["cross_session"], False)
+        self.assertEqual(same["run_session"], "session-a")
+
+    def test_engine_assess_without_a_session_keeps_the_original_result_shape(self):
+        engine = Engine(self.root, "actual-user")
+        engine.set_enabled("session-a", True)
+        run = engine.prepare("session-a", "codex", "executor", "low", MODELS, list(range(7)))
+        result = engine.assess(run["run_id"], 4, run["model_id"], run["effort"], "exec-api", True)
+        self.assertEqual(set(result), {"run_id", "eligible", "exclusions", "transition"})
+
+    @unittest.skipUnless(os.name == "posix", "flock is the POSIX lock")
+    def test_held_ledger_lock_fails_within_a_bounded_wait_with_a_clear_error(self):
+        import fcntl
+        self.cli_json(self.root, "on", "--platform", "codex")
+        holder = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, holder)
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        started = time.monotonic()
+        result = self.cli(self.root, "status", extra_env={"OPTIMAX_LOCK_TIMEOUT": "0.5"}, timeout=20)
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("ledger busy: another Optimax controller holds the lock", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        fcntl.flock(holder, fcntl.LOCK_UN)
+        self.assertEqual(self.cli(self.root, "status").returncode, 0)
+
+    def test_lock_timeout_defaults_to_sixty_seconds_and_rejects_invalid_values(self):
+        with patch.dict(os.environ, {}):
+            os.environ.pop("OPTIMAX_LOCK_TIMEOUT", None)
+            self.assertEqual(performance._lock_timeout(), 60)
+            os.environ["OPTIMAX_LOCK_TIMEOUT"] = "2.5"
+            self.assertEqual(performance._lock_timeout(), 2.5)
+            for bad in ("soon", "-1", "nan", "inf"):
+                with self.subTest(value=bad):
+                    os.environ["OPTIMAX_LOCK_TIMEOUT"] = bad
+                    with self.assertRaisesRegex(ValueError, "OPTIMAX_LOCK_TIMEOUT"):
+                        performance._lock_timeout()
+
+    def test_damaged_row_fails_every_command_with_path_line_and_remedy(self):
+        self.cli_json(self.root, "on", "--platform", "codex")
+        self.cli_json(self.root, "prepare", str(self.prepare_request()))
+        ledger = self.ledger(self.root)
+        with ledger.open(newline="", encoding="utf-8") as stream:
+            reader = csv.DictReader(stream)
+            header = list(reader.fieldnames)
+            rows = [dict(row) for row in reader]
+        self.assertEqual([row["event_type"] for row in rows], ["metadata", "session", "transition", "launch"])
+
+        def damage(change):
+            damaged_rows = [dict(row) for row in rows]
+            change(damaged_rows)
+            with ledger.open("w", newline="", encoding="utf-8") as stream:
+                writer = csv.DictWriter(stream, fieldnames=header)
+                writer.writeheader()
+                writer.writerows(damaged_rows)
+            return ledger.read_bytes()
+
+        def bad_timestamp(damaged_rows):  # physical line 3, caught while validating rows
+            damaged_rows[1]["timestamp"] = "yesterday"
+
+        def bad_rung(damaged_rows):  # physical line 4, caught while replaying the transition
+            data = json.loads(damaged_rows[2]["data"])
+            data["family"] = "bogus"
+            damaged_rows[2]["data"] = performance._json(data)
+
+        cases = {3: bad_timestamp, 4: bad_rung}
+        requests = {
+            "status": ["status"],
+            "on": ["on", "--platform", "codex"],
+            "off": ["off"],
+            "adopt-policy": ["adopt-policy"],
+            "prepare": ["prepare", str(self.prepare_request())],
+            "assess": ["assess", str(self.write_json("assess.json", {
+                "run_id": "unknown", "score": 4, "effective_model_id": "m", "effective_effort": "e",
+                "execution_id": "x", "verified": True}))],
+            "import-history": ["import-history", str(self.write_json("import.json", {"rows": [{"note": "x"}]}))],
+        }
+        for line, change in cases.items():
+            with self.subTest(line=line):
+                damaged = damage(change)
+                for name, arguments in requests.items():
+                    result = self.cli(self.root, *arguments)
+                    self.assertEqual(result.returncode, 1, name + ": " + result.stdout)
+                    self.assertNotIn("Traceback", result.stderr, name)
+                    self.assertIn(str(ledger), result.stderr, name)
+                    self.assertIn("line %d" % line, result.stderr, name)
+                    self.assertIn("restore", result.stderr.lower(), name)
+                    self.assertEqual(ledger.read_bytes(), damaged, name + " changed a damaged ledger")
+        # relocate replays only after its origin matches the bound root, so exercise it on a moved project.
+        moved = self.base / "moved"
+        self.root.rename(moved)
+        relocation = self.write_json("relocate.json", {"from_root": str(self.root)})
+        damaged = self.ledger(moved).read_bytes()
+        result = self.cli(moved, "relocate", str(relocation))
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn(str(self.ledger(moved)), result.stderr)
+        self.assertIn("line 4", result.stderr)
+        self.assertEqual(self.ledger(moved).read_bytes(), damaged, "relocate changed a damaged ledger")
+
+    def test_non_utf8_ledger_names_the_path_line_and_remedy_and_keeps_its_type(self):
+        self.cli_json(self.root, "on", "--platform", "codex")
+        self.cli_json(self.root, "prepare", str(self.prepare_request()))
+        ledger = self.ledger(self.root)
+        original = ledger.read_bytes()
+        undecodable = original + b"caf\xe9,a spreadsheet save left a Latin-1 byte here\n"
+        ledger.write_bytes(undecodable)
+        line = original.count(b"\n") + 1
+        result = self.cli(self.root, "status")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn(str(ledger), result.stderr)
+        self.assertIn("line %d" % line, result.stderr)
+        self.assertIn("restore", result.stderr.lower())
+        self.assertEqual(ledger.read_bytes(), undecodable, "status changed an undecodable ledger")
+        with patch.dict(os.environ, self.env, clear=True):
+            with self.assertRaises(UnicodeDecodeError) as caught:
+                Engine(self.root, "actual-user").status("session-a")
+        self.assertIn(str(ledger), str(caught.exception))
+        self.assertIn("line %d" % line, str(caught.exception))
+
+    def test_deeply_nested_request_file_is_an_error_not_a_traceback(self):
+        request = self.base / "deep.json"
+        request.write_text('{"rows": ' + "[" * 100000 + "]" * 100000 + "}", encoding="utf-8")
+        result = self.cli(self.root, "import-history", str(request))
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertTrue(result.stderr.startswith("error: "), result.stderr)
 
 
 if __name__ == "__main__":

@@ -62,6 +62,7 @@ import fnmatch
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -154,6 +155,44 @@ def _validate_assessment_request(request):
 
 def _json(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+_LOCK_TIMEOUT_DEFAULT = 60
+
+
+def _lock_timeout():
+    """Seconds to wait for another controller's ledger lock; OPTIMAX_LOCK_TIMEOUT overrides the default."""
+    raw = os.environ.get("OPTIMAX_LOCK_TIMEOUT", "").strip()
+    if not raw:
+        return _LOCK_TIMEOUT_DEFAULT
+    try:
+        value = float(raw)
+    except ValueError:
+        value = -1.0
+    if not math.isfinite(value) or value < 0:
+        raise ValueError("OPTIMAX_LOCK_TIMEOUT must be a non-negative number of seconds")
+    return value
+
+
+def _acquire(try_lock):
+    """Retry `try_lock` (True when acquired, False on contention) until the lock timeout passes.
+
+    An unbounded wait would let one stalled controller (for example a commit hook under the
+    lock) hang every other controller, so a busy lock fails with a clear, bounded error. The
+    budget counts the time slept between attempts, so the bound needs no clock of its own.
+    """
+    budget = _lock_timeout()
+    waited = 0.0
+    delay = 0.01
+    while not try_lock():
+        if waited >= budget:
+            raise ValueError("ledger busy: another Optimax controller holds the lock (waited %g seconds; "
+                             "retry, or raise OPTIMAX_LOCK_TIMEOUT)" % budget)
+        pause = min(delay, budget - waited)
+        time.sleep(pause)
+        waited += pause
+        delay = min(delay * 2, 0.25)
+
 
 def _read_ledger_csv(stream):
     try:
@@ -290,6 +329,8 @@ SYNC_FLAG_RETIRED = (
     ".optimax/team.json with \"sync\": \"on\" (for example {\"schema\":1,\"sync\":\"on\"}); "
     "OPTIMAX_SYNC=0 opts you out")
 SYNC_COMMIT_MESSAGE = "optimax: update model-perf ledger"
+ROOT_NOT_PRIMARY = ("sync and reconcile act on one git checkout, and the --root given is not the project's "
+                    "primary checkout; run them with --root set to %s")
 SYNC_PROTECTED = ("main", "master", "trunk", "release/*")
 PUBLICATION_NOTICE = (
     "Optimax sync commits this model-perf ledger to git. Its user id, session ids, run ids, model ids, "
@@ -523,7 +564,16 @@ class Engine:
             return
         descriptor = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            def try_flock():
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError as error:
+                    if error.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                        return False
+                    raise
+                return True
+
+            _acquire(try_flock)
             self._check_root_identity(descriptor)
             self._safe_paths()
             self._check_root_identity(descriptor)
@@ -544,15 +594,17 @@ class Engine:
         lock_directory.mkdir(parents=True, exist_ok=True)
         lock_path = lock_directory / (digest + ".lock")
         with open(lock_path, "a+b") as stream:
-            while True:
+            def try_lock():
+                stream.seek(0)
                 try:
-                    stream.seek(0)
                     msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-                    break
                 except OSError as error:
                     if error.errno != errno.EACCES:  # CRT lock contention
                         raise
-                    time.sleep(0.05)
+                    return False
+                return True
+
+            _acquire(try_lock)
             try:
                 with self._windows_directory_guard(self.root):
                     self._check_root_identity()
@@ -686,7 +738,14 @@ class Engine:
                 if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                     raise ValueError("ledger must be a regular file")
                 access.ledger_present = True
-                header, rows = _read_ledger_csv(stream)
+                try:
+                    header, rows = _read_ledger_csv(stream)
+                except UnicodeDecodeError as error:
+                    raise self._undecodable(descriptor, error) from None
+                except UnicodeError:
+                    raise  # other decoding errors keep their own type
+                except ValueError as error:
+                    raise self._damaged(None, "not readable as CSV: " + str(error)) from None
         rows, bound = self._validate_rows(header, rows)
         if bound != (str(self.root) if expected_root is None else expected_root):
             # A git-tracked ledger is bound to its repository, not its path. Never
@@ -701,20 +760,48 @@ class Engine:
                                  % (bound, self.root, self.root, self.user, bound))
         return rows
 
+    def _damaged(self, line, detail):
+        """ValueError for a ledger that failed validation: names the file, physical line and remedy.
+
+        Rows are never skipped or repaired, so every command that reads a damaged ledger fails
+        with this message. `line` is the physical line (the header is line 1), or None.
+        """
+        where = "ledger %s" % self.path if line is None else "ledger %s line %d" % (self.path, line)
+        return ValueError("%s failed validation (%s). The controller never skips or repairs rows, and nothing "
+                          "was changed. Remedy: restore the file from git history or a backup, then retry; if a "
+                          "newer Optimax wrote it, upgrade Optimax instead. Do not delete or hand-edit it."
+                          % (where, detail))
+
+    def _undecodable(self, descriptor, error):
+        """UnicodeDecodeError for a ledger that is not UTF-8: same type, now naming the file, line and remedy.
+
+        The whole file is re-read from the already-opened descriptor (never by path) so the line
+        of the first bad byte can be counted; the error type is kept for existing callers.
+        """
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        payload = b"".join(iter(lambda: os.read(descriptor, 1 << 16), b""))
+        try:
+            payload.decode("utf-8")
+        except UnicodeDecodeError as found:
+            line = payload.count(b"\n", 0, found.start) + 1
+            return UnicodeDecodeError(found.encoding, found.object, found.start, found.end,
+                                      str(self._damaged(line, "not valid UTF-8 text")))
+        return error
+
     def _validate_rows(self, header, rows):
         """Validate parsed CSV rows; return (normalized rows, bound root after relocations)."""
         header = tuple(header)
         if header not in (FIELDS, LEGACY_FIELDS):
-            raise ValueError("unsupported or corrupt ledger header")
+            raise self._damaged(1, "unsupported or corrupt ledger header")
         version = SCHEMA_VERSION if header == FIELDS else "1"
         projections = tuple(field for field in PROJECTIONS if field in header)
         if not rows:
-            raise ValueError("ledger metadata is missing")
+            raise self._damaged(None, "ledger metadata is missing")
         for index, row in enumerate(rows, 1):
             if (set(row) != set(header) or row["schema_version"] != version
                     or row["sequence"] != str(index) or row["user_id"] != self.user
                     or row["event_type"] not in EVENT_TYPES):
-                raise ValueError("unsupported or corrupt ledger event")
+                raise self._damaged(index + 1, "unsupported or corrupt ledger event")
             try:
                 parsed = datetime.fromisoformat(row["timestamp"])
                 if parsed.tzinfo is None:
@@ -729,25 +816,28 @@ class Engine:
                 # schema 2 atomically without rewriting historical event data.
                 row.update(schema_version=SCHEMA_VERSION, **projected, data=data)
             except (TypeError, ValueError, AttributeError):
-                raise ValueError("corrupt ledger timestamp, projections or event data") from None
+                raise self._damaged(index + 1, "corrupt ledger timestamp, projections or event data") from None
         metadata_policy = rows[0]["data"].get("policy_version")
-        policy(metadata_policy)
+        try:
+            policy(metadata_policy)
+        except ValueError as error:
+            raise self._damaged(2, str(error)) from None
         metadata = rows[0]["data"]
         bound = metadata.get("root")
         if (rows[0]["event_type"] != "metadata" or not isinstance(bound, str)
                 or not os.path.isabs(bound) or os.path.normpath(bound) != bound
                 or metadata != {"root": bound, "user_id": self.user, "policy_version": metadata_policy}):
-            raise ValueError("ledger project, user or policy binding mismatch")
-        for row in rows[1:]:
+            raise self._damaged(2, "ledger project, user or policy binding mismatch")
+        for index, row in enumerate(rows[1:], 1):
             if row["event_type"] == "metadata":
-                raise ValueError("duplicate ledger metadata")
+                raise self._damaged(index + 2, "duplicate ledger metadata")
             if row["event_type"] == "relocation":
                 data = row["data"]
                 target = data.get("to_root")
                 if (set(data) != {"from_root", "to_root"} or data["from_root"] != bound
                         or not isinstance(target, str) or not os.path.isabs(target)
                         or os.path.normpath(target) != target or target == bound):
-                    raise ValueError("invalid ledger relocation")
+                    raise self._damaged(index + 2, "invalid ledger relocation")
                 bound = target
         return rows, bound
 
@@ -896,9 +986,11 @@ class Engine:
         active = rows[0]["data"]["policy_version"] if rows else POLICY_VERSION
         state = dict(sessions={}, tracks={}, runs={}, assessments={}, executions=set(),
                      imports=set(), policy_version=active, windows={}, lineage_totals={}, epochs={},
-                     session_generations={}, retired={})
+                     session_generations={}, retired={}, launched={})
+        position = 0
         try:
             for index, row in enumerate(rows[1:], 1):
+                position = index
                 data, event = row["data"], row["event_type"]
                 if event == "session":
                     _string(data["session"], "stored session")
@@ -982,6 +1074,7 @@ class Engine:
                             raise ValueError("launch Advisor context differs from prepared context")
                     self._validate_launch(data, state, run_policy)
                     state["runs"][run_id] = dict(data, policy_version=run_policy)
+                    state["launched"][run_id] = row["timestamp"]
                     track.update(models=data["models"], available_steps=data["available_steps"])
                 elif event == "assessment":
                     request = data["request"]
@@ -1016,7 +1109,9 @@ class Engine:
                         raise ValueError("invalid legacy import digest")
                     state["imports"].add(digest)
         except (KeyError, TypeError, IndexError):
-            raise ValueError("corrupt ledger event structure") from None
+            raise self._damaged(position + 2, "corrupt ledger event structure") from None
+        except ValueError as error:
+            raise self._damaged(position + 2, str(error)) from None
         return state
 
     @staticmethod
@@ -1191,7 +1286,30 @@ class Engine:
                                              from_epoch=track["epoch"], from_step=track["step"])
                                         for key, track in sorted(state["retired"].items(),
                                                                  key=lambda item: tuple(map(str, item[0])))],
-                    execution_contract=execution_contract(state["sessions"].get(session, {}).get("enabled", False)))
+                    execution_contract=execution_contract(state["sessions"].get(session, {}).get("enabled", False)),
+                    pending_runs=self._pending_runs(state, session))
+
+    @staticmethod
+    def _pending_runs(state, session):
+        """This session's reservations in its current generation that have no assessment yet.
+
+        Derived from existing launch and assessment rows only, so no event type is added and an
+        older controller reads the same ledger. Age is measured from each launch row's timestamp.
+        """
+        current = state["sessions"].get(session)
+        if current is None:
+            return []
+        now = datetime.fromisoformat(_now())
+        pending = []
+        for run_id, run in state["runs"].items():
+            if (run["session"] != session or run["session_generation"] != current["generation"]
+                    or run_id in state["assessments"]):
+                continue
+            launched = datetime.fromisoformat(state["launched"][run_id])
+            pending.append(dict(run_id=run_id, role=run["role"], tier=run["tier"], family=run["family"],
+                                model_id=run["model_id"], effort=run["effort"],
+                                age_seconds=max(0, int((now - launched).total_seconds()))))
+        return pending
 
     def relocate(self, from_root):
         """Record an explicitly verified project move without rewriting history."""
@@ -1261,13 +1379,18 @@ class Engine:
             if source != "explicit" and session in state["sessions"]:
                 raise ValueError("session %s already has an explicit state; an auto:* activation is refused "
                                  "(check session_state with status)" % session)
+            ending = []
             if state["sessions"].get(session, {}).get("enabled") != enabled:
+                # Off ends the generation, so its unassessed reservations become ineligible.
+                ending = [] if enabled else self._pending_runs(state, session)
                 self._initialize(rows)
                 self._append(rows, "session", dict(session=session, enabled=enabled, generation=uuid.uuid4().hex,
                                                    source=source))
                 self._commit(rows, root_fd)
                 state = self._state(rows)
             result = self._status(session, state)
+            if not enabled:
+                result["pending_runs_excluded_by_off"] = ending
             if suggestions is not None:
                 result["orchestrator_suggestion"] = suggestions
                 result["instruction_audit"] = instruction_audit
@@ -1449,10 +1572,11 @@ class Engine:
                 run["consultation"] = consultation
             self._append(rows, "launch", run)
             self._commit(rows, root_fd)
+            pending = self._pending_runs(self._state(rows), session)
             # Not stored in the ledger: what the PreToolUse dispatch guard reads. Codex hides the brief from hooks,
             # so there the task name (`ox_<first 12 of run_id>_<label>`) carries the marker.
             extra = {"task_name_marker": "ox_" + run["run_id"][:12]} if platform == "codex" else {}
-            return dict(run, brief_marker="optimax-run: " + run["run_id"], **extra)
+            return dict(run, brief_marker="optimax-run: " + run["run_id"], pending_runs=pending, **extra)
 
     def _exclusions(self, run, request, state):
         session = state["sessions"].get(run["session"], {})
@@ -1475,30 +1599,40 @@ class Engine:
             exclusions.append("session_disabled_or_changed")
         return exclusions
 
-    def assess(self, run_id, score, effective_model_id, effective_effort, execution_id, verified):
+    def assess(self, run_id, score, effective_model_id, effective_effort, execution_id, verified, session=None):
         """Record the trusted host's review and actual execution receipt.
 
         verified=True attests independent review provenance, which this engine
         cannot inspect. Substituted, unverified, disabled or cached executions
         remain historical outcomes and never enter performance windows.
+
+        `session` is the caller's session (for example after /clear). Assessment is legitimate
+        from any session, so it never changes eligibility; the result instead reports
+        `run_session` and `cross_session` when a session is named.
         """
         request = dict(run_id=run_id, score=score, effective_model_id=effective_model_id,
                        effective_effort=effective_effort, execution_id=execution_id, verified=verified)
         _validate_assessment_request(request)
+        if session is not None:
+            _string(session, "session")
         with self._locked() as root_fd:
             rows = self._load(root_fd)
             state = self._state(rows)
             if run_id not in state["runs"]:
                 raise ValueError("unknown run_id")
             previous = state["assessments"].get(run_id)
+            run_session = state["runs"][run_id]["session"]
             if previous:
                 if previous["request"] != request:
                     raise ValueError("run is already assessed with a different outcome")
                 self._confirm_mutation_namespace(root_fd)
-                return previous["result"]
-            result = self._append_assessment(rows, state, request)
-            self._commit(rows, root_fd)
+                result = previous["result"]
+            else:
+                result = self._append_assessment(rows, state, request)
+                self._commit(rows, root_fd)
+        if session is None:
             return result
+        return dict(result, run_session=run_session, cross_session=session != run_session)
 
     def _append_assessment(self, rows, state, request, replayed=None):
         """Record one assessment and any resulting transition (shared by assess and replay).
@@ -1838,12 +1972,14 @@ class Engine:
         """True when `session`'s latest on/off event in `rows` is on (sync only runs for an on session)."""
         return self._state(rows)["sessions"].get(session, {}).get("enabled") is True
 
-    def reconcile(self, session, env=None):
+    def reconcile(self, session, env=None, requested_root=None):
         """Main wins, replay ours: rebuild the working ledger on the fetched default branch's ledger.
 
         Uses `refs/remotes/origin/<default>` from the local origin/HEAD, as already fetched
         (no network). Only the ledger file changes; git's index and history are untouched.
-        Refused with `session_not_on` unless `session` is on in the ledger.
+        Refused with `session_not_on` unless `session` is on in the ledger. `requested_root`
+        is set when the CLI moved a subdirectory or linked worktree to its primary checkout;
+        the checkout the caller named is then refused (`root_not_primary_checkout`).
         """
         _string(session, "session")
         env = os.environ if env is None else env
@@ -1856,6 +1992,8 @@ class Engine:
         if details:
             result["sync_notes"] = details
         result["status"] = "refused"
+        if requested_root is not None:
+            return dict(result, reasons=["root_not_primary_checkout"], detail=ROOT_NOT_PRIMARY % self.root)
         repo, why, detail = self._repository()
         if repo is None:
             return dict(result, reasons=[why], detail=detail)
@@ -1887,7 +2025,7 @@ class Engine:
         return dict(result, status="reconciled" if report["changed"] else "up_to_date",
                     changed=report["changed"], reconcile=report)
 
-    def sync(self, session, push=False, env=None, sleep=None):
+    def sync(self, session, push=False, env=None, sleep=None, requested_root=None):
         """Commit the exact ledger path to the current branch; with push, reconcile and push it.
 
         Enabled per project by a committed team.json (see `sync_gate`). Never force-pushes, never bypasses hooks, never stages
@@ -1896,6 +2034,9 @@ class Engine:
         release/* and OPTIMAX_SYNC_PROTECTED globs, and with `session_not_on` unless `session`
         is on in the ledger (during a merge, in our side of the conflicted ledger). On any
         failure after it changed the ledger or its index entry, both are restored.
+        `requested_root` is set when the CLI moved a subdirectory or linked worktree to its
+        primary checkout: sync commits and pushes the checkout it runs in, so it refuses
+        (`root_not_primary_checkout`) rather than acting on the primary's branch.
         """
         _string(session, "session")
         if type(push) is not bool:
@@ -1919,6 +2060,8 @@ class Engine:
                 result["detail"] = _detail(detail)
             return result
 
+        if requested_root is not None:
+            return refuse("root_not_primary_checkout", ROOT_NOT_PRIMARY % self.root)
         repo, why, detail = self._repository(network=push, sleep=sleep)
         if repo is None:
             return refuse(why, detail)
@@ -2117,7 +2260,12 @@ def main(argv=None):
     parser.add_argument("request", nargs="?")
     try:
         arguments = parser.parse_args(argv)
-        engine = Engine(arguments.root, arguments.user)
+        # The guard and SessionStart hook resolve the ledger at the primary checkout, so a
+        # subdirectory or linked worktree --root must address the same ledger.
+        requested = Path(arguments.root).resolve()
+        ledger_root = activation.primary_root(requested) if requested.is_dir() else requested
+        normalized_from = str(requested) if ledger_root != requested else None
+        engine = Engine(ledger_root, arguments.user)
         command = arguments.command
         if arguments.native_context is not None and command != "on":
             raise ValueError("--native-context is only valid for on")
@@ -2140,8 +2288,11 @@ def main(argv=None):
         elif command in ("sync", "reconcile"):
             if arguments.request is not None:
                 raise ValueError("this command does not accept a request file")
-            result = (engine.sync(arguments.session, push=arguments.push) if command == "sync"
-                      else engine.reconcile(arguments.session))
+            result = (engine.sync(arguments.session, push=arguments.push, requested_root=normalized_from)
+                      if command == "sync"
+                      else engine.reconcile(arguments.session, requested_root=normalized_from))
+            if normalized_from is not None:
+                result = dict(result, root_normalized_from=normalized_from)
             print(_json(result))
             return 1 if result["status"] in ("refused", "commit_failed", "push_failed") else 0
         elif command in ("status", "on", "off"):
@@ -2164,12 +2315,14 @@ def main(argv=None):
             elif command == "prepare":
                 result = engine.prepare(session=arguments.session, **request)
             elif command == "assess":
-                result = engine.assess(**request)
+                result = engine.assess(session=arguments.session, **request)
             else:
                 result = engine.import_history(**request)
-    except (OSError, UnicodeError, ValueError, TypeError, NotImplementedError, csv.Error) as error:
+    except (OSError, UnicodeError, ValueError, TypeError, NotImplementedError, RecursionError, csv.Error) as error:
         print("error: " + " ".join(str(error).splitlines()), file=sys.stderr)
         return 1
+    if normalized_from is not None:
+        result = dict(result, root_normalized_from=normalized_from)
     print(_json(result))
     return 0
 
