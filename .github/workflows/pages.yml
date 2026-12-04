@@ -7,12 +7,14 @@ on:
       - 'site/**'
       - 'docs/next/**'
       - '.github/workflows/pages.yml'
+      - '.claude-plugin/plugin.json'
   # Pull requests run the build job only; deploy stays gated to main below.
   pull_request:
     paths:
       - 'site/**'
       - 'docs/next/**'
       - '.github/workflows/pages.yml'
+      - '.claude-plugin/plugin.json'
   workflow_dispatch:
 
 permissions:

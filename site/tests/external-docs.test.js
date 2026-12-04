@@ -212,6 +212,6 @@ test('the Pages workflow redeploys when a plan document changes', async () => {
   for (const trigger of ['push', 'pull_request']) {
     const block = workflow.match(new RegExp(`^ {2}${trigger}:\\n([\\s\\S]*?)(?=^ {2}\\S)`, 'm'))[1];
     const paths = [...block.matchAll(/^\s+- '([^']+)'$/gm)].map((m) => m[1]);
-    assert.deepEqual(paths, ['site/**', 'docs/next/**', '.github/workflows/pages.yml'], trigger);
+    assert.deepEqual(paths, ['site/**', 'docs/next/**', '.github/workflows/pages.yml', '.claude-plugin/plugin.json'], trigger);
   }
 });

@@ -16,14 +16,14 @@ python3 -I -B build_release.py --output dist
 
 [`build_release.py`](https://github.com/alo-exp/optimax/blob/main/build_release.py) writes a single file, `optimax-plugin.zip`, into the output directory. The default output is `dist/`, which is gitignored. If the directory already contains the obsolete `optimax-skill.zip`, the builder refuses, so use a fresh directory. Use one under your exclusive control, because a concurrent non-cooperating replacement of the archive can be overwritten and a normal rebuild intentionally replaces it.
 
-The archive is an allowlist, not a directory copy. It holds 34 files in this checkout:
+The archive is an allowlist, not a directory copy. It holds 35 files in this checkout:
 
 | Group | Files |
 | --- | --- |
 | Root | `LICENSE`, `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, `hooks/hooks.json` |
 | `skills/optimax/` | `SKILL.md`, `agents/openai.yaml`, five reference files, and ten scripts (`ladder.py`, `performance.py`, `session_policy.py`, `native_dispatch.py`, `work_breakdown.py`, `instruction_audit.py`, `activation.py`, `identity.py`, `dispatch_guard.py`, `receipt.py`) |
 | `skills/review-ladder/` | `SKILL.md`, `agents/openai.yaml`, `references/report-template.md` |
-| `skills/context-stack/` | `SKILL.md`, `agents/openai.yaml`, `references/routing.md`, and the `scripts/` package (`__init__.py`, `stack.py`, `stack_runtime.py`, `stack_toml.py`, `stack_hosts.py`, `stack_probe.py`, `stack_install.py`) |
+| `skills/context-stack/` | `SKILL.md`, `agents/openai.yaml`, `references/routing.md`, and the `scripts/` package (`__init__.py`, `stack.py`, `stack_runtime.py`, `stack_toml.py`, `stack_hosts.py`, `stack_probe.py`, `stack_install.py`, `stack_redact.py`) |
 
 It excludes project ledgers, caches, tests and session reports. A new runtime file is not shipped until it is added to the matching tuple in the builder, and a test checks that the context-stack list is exact and covers every module.
 
