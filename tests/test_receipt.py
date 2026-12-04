@@ -325,6 +325,36 @@ class ClaudeReceiptTests(ReceiptTestCase):
         self.assertNotIn("Traceback", self.raw_output)
         self.assertIn("RecursionError", err["message"])
 
+    def test_empty_or_partly_written_transcript_is_incomplete(self):
+        # The host has created the transcript but has not finished writing its first record.
+        self.live_path().write_bytes(b"")
+        self.assertError(self.claude(LIVE_AGENT), 5, "incomplete")
+        self.live_path().write_text('{"type": "user", "mess', encoding="utf-8")
+        self.assertError(self.claude(LIVE_AGENT), 5, "incomplete")
+        # Cut inside a multi-byte character: the first byte of "é" is written, the second is not.
+        raw = json.dumps({"type": "user", "message": {"role": "user", "content": "café"}}, ensure_ascii=False).encode("utf-8")
+        self.live_path().write_bytes(raw[:raw.index("é".encode("utf-8")) + 1])
+        self.assertError(self.claude(LIVE_AGENT), 5, "incomplete")
+
+    def test_crlf_line_endings_read_like_lf(self):
+        # Guard, green before and after the byte-level reader: a CR before each line end is not part of the record.
+        text = self.live_path().read_text(encoding="utf-8")
+        self.live_path().write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
+        code, out, err = self.claude(LIVE_AGENT)
+        self.assertEqual(code, 0, err)
+        self.assertEqual((out["effective_model_id"], out["effective_effort"], out["record_count"]),
+                         ("claude-haiku-5-5", "high", 9))
+
+    def test_half_written_meta_file_is_incomplete(self):
+        # The host writes the meta file as the run ends: text that is not yet a whole JSON object is still being written.
+        for text in ("", '{"finished": tr', '{"finished": true'):
+            with self.subTest(meta=text):
+                self.live_path(".meta.json").write_text(text, encoding="utf-8")
+                self.assertError(self.claude(LIVE_AGENT), 5, "incomplete")
+        # A whole meta file that is not an object is a format error, not a run in progress.
+        self.live_path(".meta.json").write_text("[]", encoding="utf-8")
+        self.assertError(self.claude(LIVE_AGENT), 6, "unrecognised_format")
+
     def test_traversal_and_glob_ids_are_rejected(self):
         for bad in ("../a3e0dfe24d022cad5", "a/b", "*", "a?", "", "..", "a3e0 dfe"):
             with self.subTest(agent=bad):
@@ -876,6 +906,14 @@ class PiReceiptTests(ReceiptTestCase):
         # A transcript cut mid-record is still being written.
         text = (FIXTURES / "pi" / PI_OPUS_REL).read_text(encoding="utf-8")
         self.session_path().write_text(text[:-40], encoding="utf-8")
+        self.assertError(self.receipt(), 5, "incomplete")
+
+    def test_empty_or_partly_written_session_is_incomplete(self):
+        # The session file exists, but its first record is not written yet or is cut short.
+        self.session_path().write_bytes(b"")
+        self.assertError(self.receipt(), 5, "incomplete")
+        first = (FIXTURES / "pi" / PI_OPUS_REL).read_text(encoding="utf-8").split("\n")[0]
+        self.session_path().write_text(first[:40], encoding="utf-8")
         self.assertError(self.receipt(), 5, "incomplete")
 
     def test_unrecognised_session_is_refused(self):

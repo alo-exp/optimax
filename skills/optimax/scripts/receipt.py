@@ -85,19 +85,29 @@ def _check_id(value, label):
 
 
 def _read_jsonl(path):
-    """Return parsed records; a truncated final line is reported separately."""
+    """Return (records, truncated). A final line the host has not finished writing is reported as truncated."""
     try:
-        # Only "\n" ends a JSONL record; splitlines() would also break on U+2028 etc.
-        lines = Path(path).read_text(encoding="utf-8").split("\n")
-    except (OSError, UnicodeError) as exc:
+        data = Path(path).read_bytes()
+    except OSError as exc:
         _fail("unrecognised_format", f"cannot read {path}: {exc}")
-    records, truncated = [], False
-    content = [(n, line) for n, line in enumerate(lines, 1) if line.strip()]
-    for index, (number, line) in enumerate(content):
+    # Only "\n" ends a JSONL record; splitlines() would also break on U+2028 etc.
+    lines = []
+    for number, raw in enumerate(data.split(b"\n"), 1):
         try:
-            record = json.loads(line)
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            lines.append((number, None))  # a line cut inside a character is not blank
+        else:
+            if text.strip():
+                lines.append((number, text))
+    records, truncated = [], False
+    for index, (number, text) in enumerate(lines):
+        try:
+            if text is None:
+                raise ValueError("not UTF-8")
+            record = json.loads(text)
         except ValueError:
-            if index == len(content) - 1:
+            if index == len(lines) - 1:
                 truncated = True
                 break
             _fail("unrecognised_format", f"{path}:{number} is not a JSON record")
@@ -198,8 +208,11 @@ def _claude_completion(path, records, truncated):
     if meta_path.is_file():
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, ValueError):
-            _fail("unrecognised_format", f"cannot parse {meta_path}")
+        except (UnicodeError, ValueError):
+            # The host writes this file as the run ends: text that is not yet a whole JSON object is still being written.
+            return "the run's meta file is still being written"
+        except OSError as exc:
+            _fail("unrecognised_format", f"cannot read {meta_path}: {exc}")
         if not isinstance(meta, dict):
             _fail("unrecognised_format", f"{meta_path} is not an object")
     if meta is not None and meta.get("finished") is True and not truncated:
@@ -247,6 +260,10 @@ def find_claude(agent_id, session_id=None, projects_dir=None):
                 _fail("unrecognised_format", f"{path} has an assistant record without message.model")
             assistants.append(record)
     if not prompts:
+        if truncated or not records:
+            # Nothing complete is written yet: the host has made the transcript but not finished its first record.
+            _fail("incomplete", "the transcript holds no complete record yet; the run is still being written",
+                  source_path=str(path))
         _fail("unrecognised_format", f"{path} has no initial prompt record")
 
     pairs = set()
@@ -624,7 +641,11 @@ def _parse_instant(value):
 
 def _pi_session(path):
     records, truncated = _read_jsonl(path)
-    session = records[0] if records else {}
+    if not records:
+        # Nothing complete is written yet: the host has made the session file but not finished its first record.
+        _fail("incomplete", "the session file holds no complete record yet; the session is still being written",
+              source_path=str(path))
+    session = records[0]
     if session.get("type") != "session" or not isinstance(session.get("id"), str) \
             or not ID_PATTERN.fullmatch(session["id"]) or len(session["id"]) > 128:
         _fail("unrecognised_format", f"{path} does not start with a Pi session record that has an id")
