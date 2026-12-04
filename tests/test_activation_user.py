@@ -735,8 +735,19 @@ class StandingDefaultUserTests(HookSandbox):
         self.assertIn("on --user alice --source auto:project --platform claude", text)
         self.assertNotIn("saved id is", text)
 
-    def test_the_status_command_has_no_user_so_the_session_ledger_applies(self):
+    def test_the_status_command_names_the_default_user_when_the_pin_differs(self):
+        # P3-C2R1-01: the default is alice and the pin is bob; status without --user would resolve bob, so it names alice.
         activation.write_pin(self.root, "bob", now=NOW)
+        for source in ("startup", "resume", "compact"):
+            with self.subTest(source=source):
+                text = self.text(source)
+                self.assertRegex(text, r"performance\.py --root \S+ --user alice --session sess-123 status")
+                self.assertNotRegex(text, r"--user bob")
+
+    def test_the_status_command_has_no_user_when_the_pin_is_the_default_user_so_the_session_ledger_applies(self):
+        # P3-05: the controller finds the ledger that already holds the session before the saved id, and the saved id is
+        # the default's own id here, so status is printed without --user.
+        activation.write_pin(self.root, "alice", now=NOW)
         for source in ("startup", "resume", "compact"):
             with self.subTest(source=source):
                 text = self.text(source)
@@ -1094,6 +1105,10 @@ class ContextBoundTests(HookSandbox):
                 self.assertLessEqual(len(text), LIMIT)
                 self.assertIn("--root", text)  # the command is still printed, with placeholders for the paths
                 self.assertIn("status", text)
+                # The 290-character root is under the 300-character path bound, so the hook prints it in full (resolved,
+                # as primary_root resolves it), never as the <project-root> placeholder.
+                self.assertIn("--root " + shlex.quote(str(root.resolve())), text)
+                self.assertNotIn("<project-root>", text)
 
     def hook_with_limit(self, root, limit, source="startup"):
         with patch.object(activation, "__file__", self.long_script()), patch.object(activation, "HOOK_CONTEXT_LIMIT", limit):
@@ -1447,9 +1462,9 @@ class StatusUserTests(HookSandbox):
     def status_command(self, text):
         return [c for c in self.commands(text) if c.endswith(" status")][0]
 
-    def test_p3_r1_03_the_text_does_not_tell_the_model_to_pass_the_default_user_to_status(self):
-        # The status command stays without --user (P3-05: the controller finds the ledger that already holds the
-        # session), so the text may not say "Use it as --user" without saying it is for the `on` command.
+    def test_p3_r1_03_the_text_names_the_default_user_for_status_and_on_when_the_pin_differs(self):
+        # The status command names the default's id when the pin differs (P3-C2R1-01), so the text says the id is for
+        # both commands; a bare "Use it as --user;" (which could be read as the saved id) is still not used.
         self.put(self.project_file(), record("on", user="bob"))
         activation.write_pin(self.root, "carol", now=base.NOW)
         for source in ("startup", "resume", "compact"):
@@ -1457,9 +1472,25 @@ class StatusUserTests(HookSandbox):
                 text = self.text(source, env=self.env)
                 self.assertIn("Optimax user id: bob", text)
                 self.assertIn("on --user bob", text)
-                self.assertNotIn("--user", self.status_command(text))
+                self.assertRegex(self.status_command(text), r" --user bob --session sess-123 status$")
                 self.assertNotIn("Use it as --user;", text)
-                self.assertIn("Use it as --user in the `on` command; the status command finds the id by itself", text)
+                self.assertIn("Use it as --user in the status and `on` commands; do not ask the user for an id", text)
+
+    def test_p3_c2r1_01_the_status_command_names_the_default_user_when_the_pin_differs(self):
+        # The standing default is bob and the project pin is carol: without --user, status would resolve carol before
+        # any ledger for bob exists, so the printed status command names bob.
+        self.put(self.project_file(), record("on", user="bob"))
+        activation.write_pin(self.root, "carol", now=base.NOW)
+        for source in ("startup", "resume", "compact"):
+            with self.subTest(source=source):
+                text = self.text(source, env=self.env)
+                self.assertRegex(self.status_command(text), r" --user bob --session sess-123 status$")
+
+    def test_p3_c2r1_01_the_printed_status_resolves_the_default_user_before_any_activation(self):
+        self.put(self.project_file(), record("on", user="bob"))
+        activation.write_pin(self.root, "carol", now=base.NOW)
+        status = self.status_command(self.text("startup", env=self.env))
+        self.assertEqual(self.run_command(status)["user"], "bob")
 
     def test_p3_r1_02_the_hook_comment_does_not_claim_git_is_never_run(self):
         source = activation.__file__

@@ -1377,21 +1377,22 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=Fals
             scripts, root_word, session_flag, user_argument, source_flag, host)
 
     # The status command has no --user once an id is known: the controller then looks for the ledger that already
-    # holds this session before it falls back to the project's saved id.
-    status = "python3 -I -B {} --root {} {}{} status".format(
-        scripts, root_word, "" if known and not hook_env_id else "--user %s " % (known or "<user>"),
-        session_flag)
+    # holds this session before it falls back to the project's saved id. When the standing default belongs to another
+    # id than the project's, that fallback is the wrong ledger, so the default's id is named in status as well.
+    default_differs = bool(default_user) and user != default_user
+    status_user = "" if known and not hook_env_id and not default_differs else "--user %s " % (known or "<user>")
+    status = "python3 -I -B {} --root {} {}{} status".format(scripts, root_word, status_user, session_flag)
 
     def lead_for(with_on):
         """(text before the commands, whether it already holds the `on` command line)."""
-        if default_user and user != default_user:
+        if default_differs:
             words = _SOURCE_WORDS["project_record" if state["source"] == _SOURCES["project"] else
                                   "user_record" if state["source"] == _SOURCES["user"] else "env"]
-            text = ("Optimax user id: {} (from {}). Use it as --user in the `on` command; the status command finds "
-                    "the id by itself, so give it no --user; do not ask the user for an id. ").format(default_user, words)
+            text = ("Optimax user id: {} (from {}). Use it as --user in the status and `on` commands; do not ask the "
+                    "user for an id. ").format(default_user, words)
             if user and user != default_user:
-                text += ("This project's saved id is {0}, but the standing default belongs to {1}, so the `on` "
-                         "command names {1}. ").format(user, default_user)
+                text += ("This project's saved id is {0}, but the standing default belongs to {1}, so the status and "
+                         "`on` commands name {1}. ").format(user, default_user)
             return text, False
         if user:
             text = "Optimax user id: {} (from {}). {} ".format(

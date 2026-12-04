@@ -114,6 +114,13 @@ def _resolved(text):
         return None
 
 
+def _failure_reason(error):
+    """Plain words for why a candidate could not be read: never a Python exception name."""
+    if isinstance(error, UnicodeError):
+        return "the file is not valid UTF-8"
+    return error.strerror or "unknown error"
+
+
 def _codex_ancestors(cwd, gaps):
     for directory in (cwd, *cwd.parents):
         try:
@@ -140,8 +147,8 @@ def audit_instructions(platform=None, context=None):
     configured = os.environ.get("CODEX_HOME", "")
     if configured.strip():
         codex_home = _resolved(configured)
-    else:
-        codex_home = None if home is None else home / ".codex"
+    else:  # a symlinked ~/.codex (dotfiles) is followed, as the working directory is
+        codex_home = None if home is None else _resolved(str(home / ".codex"))
     platforms = {platform} if platform else {"codex", "claude"}
     gaps = ["Discovered files are current bytes, not proof of instructions loaded in this session; host must review applicability, priority and conversation.",
             "Host instruction inventory, settings, imports and managed instructions may be incomplete; pattern matches are potential conflicts only."]
@@ -176,10 +183,12 @@ def audit_instructions(platform=None, context=None):
             for name in ("AGENTS.override.md", "AGENTS.md", *context.get("codex_fallback_names", [])):
                 add(directory / name, "codex_ancestor", directory)
     if "claude" in platforms:
-        if home is None:
+        # A symlinked ~/.claude (dotfiles) is followed, as the working directory is: the host reads through it too.
+        claude_home = None if home is None else _resolved(str(home / ".claude"))
+        if claude_home is None:
             gaps.append("Home directory could not be determined; the global Claude candidate was skipped.")
         else:
-            add(home / ".claude" / "CLAUDE.md", "claude_global", home / ".claude")
+            add(claude_home / "CLAUDE.md", "claude_global", claude_home)
         for directory in ancestors:
             for name in ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"):
                 add(directory / name, "claude_ancestor", directory)
@@ -195,13 +204,19 @@ def audit_instructions(platform=None, context=None):
                 gaps.append("Skipped non-regular candidate: " + str(path))
                 continue
             with stream:
+                # For Codex candidates the host's codex_max_bytes (validated up to MAX_TOTAL) is the limit; the other
+                # candidates and a Codex file with no host value use MAX_FILE. The total budget bounds every read.
                 host_limit = context.get("codex_max_bytes", MAX_FILE) if scope.startswith("codex_") else MAX_FILE
-                cap = min(MAX_FILE, remaining, host_limit)
+                cap = min(host_limit, remaining)
+                host_bound = "codex_max_bytes" in context and scope.startswith("codex_") and cap == host_limit
                 data = stream.read(min(cap + 1, remaining))
             remaining -= len(data)
             if cap == 0 or len(data) > cap or file_info.st_size > len(data):
                 record["read_status"] = "size_limit"
-                gaps.append("Candidate exceeded audit byte limit: " + str(path))
+                if host_bound:
+                    gaps.append("Candidate exceeded the codex_max_bytes limit of %d bytes: %s" % (host_limit, path))
+                else:
+                    gaps.append("Candidate exceeded audit byte limit: " + str(path))
                 continue
             # Lines are what grep and editors count: split on \n only (str.splitlines also splits on \x0c, \x85, \u2028).
             lines = data.decode("utf-8", errors="strict").split("\n")
@@ -228,11 +243,13 @@ def audit_instructions(platform=None, context=None):
         except (OSError, UnicodeError) as error:
             if isinstance(error, OSError) and error.errno == errno.ELOOP:
                 record["read_status"] = "unsafe_symlink"
+                gaps.append("symbolic link refused: " + str(path))
             elif isinstance(error, OSError) and error.errno == errno.ENOTDIR:
                 record["read_status"] = "not_directory"
+                gaps.append("Could not read candidate " + str(path) + ": a path part is not a directory")
             else:
                 record["read_status"] = "error"
-            gaps.append("Could not read candidate " + str(path) + ": " + type(error).__name__)
+                gaps.append("Could not read candidate " + str(path) + ": " + _failure_reason(error))
     return dict(candidates=results, findings=findings, host_confirmed_loaded=list(context.get("host_confirmed_loaded", [])),
                 coverage=dict(complete=False, gaps=gaps))
 
