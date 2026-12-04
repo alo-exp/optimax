@@ -595,6 +595,15 @@ class DetectTests(Sandbox):
 
 
 
+class DocstringTests(unittest.TestCase):
+    def test_tree_docstring_says_what_happens_to_list_items(self):
+        # P1-R1-07: a `- key: value` line is read as a key named `- key`, so it is not "skipped".
+        text = identity._tree.__doc__
+        self.assertNotIn("list items, document markers) are skipped", text)
+        self.assertIn("- key: value", text)
+        self.assertIn("- key", identity._tree("- key: value\n"))
+
+
 class PatternTests(unittest.TestCase):
     def test_every_safe_id_pattern_is_the_same_string(self):
         import activation

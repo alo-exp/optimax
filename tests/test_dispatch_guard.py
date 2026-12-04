@@ -2203,7 +2203,7 @@ class StopHookTests(GuardCase):
         self.engine_.set_enabled(SESSION, True, platform="codex")
         run = self.prepare_codex(self.engine_)
         reason = self.block(self.fixture("codex-stop", session_id=SESSION))
-        receipt = "python3 -I -B {} codex --parent-thread {} --task-name /root/{}_<label>".format(
+        receipt = "python3 -I -B {} codex --parent-thread {} --task-name /root/{}[_<label>]".format(
             shlex.quote(str(SCRIPTS / "receipt.py")), SESSION, run["task_name_marker"])
         self.assertIn(receipt, reason.splitlines())
 
@@ -3161,7 +3161,7 @@ class BatchTwoGuardTests(GuardCase):
         runs = [self.prepare_codex(engine) for _ in range(2)]
         lines = self.stop_reason("codex").splitlines()
         for run in runs:
-            self.assertTrue(any(" codex --parent-thread %s --task-name /root/%s_<label>" % (SESSION, run["task_name_marker"])
+            self.assertTrue(any(" codex --parent-thread %s --task-name /root/%s[_<label>]" % (SESSION, run["task_name_marker"])
                                 in line for line in lines), (run["task_name_marker"], lines))
 
     def test_stop_text_receipt_commands_are_accepted_by_receipt_py(self):
@@ -3182,7 +3182,7 @@ class BatchTwoGuardTests(GuardCase):
                                     ("launch", dict(session=SESSION, session_generation=gen, role="executor", tier="low",
                                                     model_id="m", effort="high"), run_id)])
         reason = self.stop_reason("codex")
-        self.assertIn(" codex --parent-thread %s --task-name /root/ox_%s_<label>" % (SESSION, run_id[:12]), reason)
+        self.assertIn(" codex --parent-thread %s --task-name /root/ox_%s[_<label>]" % (SESSION, run_id[:12]), reason)
 
     # ------------------------------------------------------------ follow-up to a pending helper (documented, not denied)
     def test_followup_to_a_pending_run_is_allowed_because_the_guard_cannot_tell_finished_from_running(self):
@@ -3213,6 +3213,176 @@ class BatchThreeGuardTests(GuardCase):
                                  [str(self.root / "model-perf" / (good + "-model-perf.csv"))])
         self.assertEqual([path for path, _ in dispatch_guard._ledger_paths(str(self.root), ["aux.smith", "alice"])],
                          [str(self.root / "model-perf" / "alice-model-perf.csv")])
+
+    # ------------------------------------------------------------ helpers
+    def stop_payload(self, host="claude", session=SESSION, **extra):
+        data = {"session_id": session, "cwd": str(self.root), "hook_event_name": "Stop",
+                "stop_hook_active": False, "permission_mode": "auto"}
+        data["transcript_path"] = "/home/x/.%s/projects/p/s.jsonl" % host
+        data.update(extra)
+        return data
+
+    def stop_reason(self, host="claude", session=SESSION, env=None):
+        result = self.run_guard(self.stop_payload(host, session=session), env=env)
+        self.assertTrue(result.stdout.strip(), "expected a Stop block")
+        return json.loads(result.stdout)["reason"]
+
+    def env_default_env(self):
+        """The hook's environment for an ON standing default that comes from OPTIMAX_DEFAULT alone."""
+        (self.root / ".git").mkdir(exist_ok=True)
+        return dict(self.env, OPTIMAX_DEFAULT="on", OPTIMAX_USER="alice")
+
+    # ------------------------------------------------------------ P1-R1-02 / P1-R1-07
+    def test_module_docstring_names_the_real_scan_and_stdin_times(self):
+        import dispatch_guard
+        text = dispatch_guard.__doc__
+        self.assertIn("at most %d files and %s seconds" % (dispatch_guard._SCAN_FILES, dispatch_guard._SCAN_SECONDS), text)
+        self.assertIn("%s seconds" % dispatch_guard._STDIN_DEADLINE, text)
+        self.assertNotIn("2.5 seconds", text)
+
+    def test_marker_problem_docstring_does_not_promise_none(self):
+        import dispatch_guard
+        self.assertNotIn("None", dispatch_guard._marker_problem.__doc__)
+
+    # ------------------------------------------------------------ P1-R1-06
+    def test_a_user_id_that_starts_with_a_dash_is_printed_in_the_equals_form(self):
+        import dispatch_guard
+        base = dispatch_guard._base_command("/p", "s1", "/x", "-x", False)
+        self.assertIn("--user=-x ", base)
+        self.assertNotIn("--user -x", base)
+        self.assertIn("--user alice ", dispatch_guard._base_command("/p", "s1", "/x", "alice", False))  # unchanged
+        self.assertIn('--user="-x" ', dispatch_guard._base_command("C:\\p", "s1", "C:\\x", "-x", True))
+
+    def test_a_stray_dash_ledger_file_gives_commands_that_argparse_accepts(self):
+        # A file named `-x-model-perf.csv` holds the session: the printed commands name user `-x`.
+        run_id = "ab" * 16
+        self.write_ledger("-x", [self.session_entry(), ("launch", dict(session=SESSION, session_generation="g" * 32,
+                                                                       role="executor", tier="low", model_id="m",
+                                                                       effort="high", platform="claude"), run_id)])
+        reason = self.stop_reason("claude")
+        line = next(item for item in reason.splitlines() if " --user" in item)
+        argv = shlex.split(line)
+        self.assertIn("--user=-x", argv)
+        argv = argv[:argv.index("--session") + 2]
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.home)}
+        result = subprocess.run([sys.executable, "-I", "-B", str(PERFORMANCE), *argv[4:], "status"],
+                                capture_output=True, text=True, env=env, timeout=60)
+        self.assertNotIn("expected one argument", result.stderr)
+        self.assertNotEqual(result.returncode, 2, result.stderr)
+
+    # ------------------------------------------------------------ PX-R1-01
+    def test_codex_env_default_spawn_remedy_has_no_source_and_runs_without_the_variable(self):
+        env = self.env_default_env()
+        reason = self.denial(self.codex_payload(), env=env)
+        self.assertEqual(self.on_and_run(reason), 0)
+
+    def test_codex_env_default_stop_remedy_has_no_source_and_runs_without_the_variable(self):
+        env = self.env_default_env()
+        reason = self.stop_reason("codex", env=env)
+        self.assertEqual(self.on_and_run(reason), 0)
+
+    def on_and_run(self, reason):
+        """Check the printed `on` line (no --source) and run it in an environment without OPTIMAX_DEFAULT."""
+        line = next(item for item in reason.splitlines() if item.startswith("python3 -I -B ") and " on " in item)
+        argv = shlex.split(line)
+        self.assertNotIn("--source", argv, line)
+        self.assertEqual(argv[-2:], ["--platform", "codex"])
+        env = {key: value for key, value in self.env.items() if key not in ("OPTIMAX_DEFAULT", "OPTIMAX_USER")}
+        result = subprocess.run([sys.executable] + argv[1:], capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.returncode
+
+    def test_claude_env_default_remedy_keeps_the_source(self):
+        env = self.env_default_env()
+        self.assertIn("on --source auto:env --platform claude", self.denial(self.payload(), env=env))
+        self.assertIn("on --source auto:env --platform claude", self.stop_reason("claude", env=env))
+
+    # ------------------------------------------------------------ PX-R1-04
+    def test_stop_receipt_command_prints_the_task_name_label_as_optional(self):
+        run = self.prepare_codex(self.enable_codex())
+        line = next(item for item in self.stop_reason("codex").splitlines() if " codex --parent-thread" in item)
+        self.assertIn("--task-name /root/ox_%s[_<label>]" % run["run_id"][:12], line)
+        self.assertNotIn("_<label> ", line + " ")
+        self.assertTrue(line.endswith("[_<label>]"), line)
+
+    # ------------------------------------------------------------ P1-R1-05
+    def read_stdin_as_windows(self, writes, deadline):
+        """Run _read_stdin with os.name == "nt" on a pipe that stays open; returns ("done", value) or ("blocked", None)."""
+        import dispatch_guard
+        from unittest import mock
+        read_fd, write_fd = os.pipe()
+        closed = []
+
+        def close_writer():
+            if not closed:
+                closed.append(os.close(write_fd))
+
+        self.addCleanup(close_writer)
+        reader = os.fdopen(read_fd, "rb")
+        self.addCleanup(reader.close)
+
+        class Stdin(object):
+            buffer = reader
+
+            def fileno(self):
+                return reader.fileno()
+
+        for chunk in writes:
+            os.write(write_fd, chunk)
+        outcome = []
+
+        def call():
+            try:
+                outcome.append(("done", dispatch_guard._read_stdin(deadline=deadline)))
+            except Exception as error:  # noqa: BLE001 - the test inspects the type
+                outcome.append(("raised", error))
+
+        with mock.patch.object(dispatch_guard.sys, "stdin", Stdin()), mock.patch.object(dispatch_guard.os, "name", "nt"):
+            worker = __import__("threading").Thread(target=call, daemon=True)
+            worker.start()
+            worker.join(6)
+            blocked = worker.is_alive()
+        if blocked:
+            close_writer()  # EOF releases the stuck reader so the test can finish
+            worker.join(5)
+            return ("blocked", None)
+        return outcome[0]
+
+    def test_windows_stdin_returns_a_complete_payload_without_waiting_for_eof(self):
+        data = json.dumps({"tool_name": "Agent"}).encode()
+        start = time.monotonic()
+        kind, value = self.read_stdin_as_windows([data], 2.0)
+        self.assertEqual((kind, value), ("done", {"tool_name": "Agent"}))
+        self.assertLess(time.monotonic() - start, 1.5)
+
+    def test_windows_stdin_that_stays_open_fails_open_at_the_deadline(self):
+        for name, writes in (("nothing", []), ("partial json", [b'{"tool_name": "Ag'])):
+            with self.subTest(case=name):
+                start = time.monotonic()
+                kind, value = self.read_stdin_as_windows(writes, 0.5)
+                self.assertEqual(kind, "raised", "the Windows reader blocked on an open stdin")
+                self.assertIsInstance(value, ValueError)
+                self.assertLess(time.monotonic() - start, 3)
+
+    # ------------------------------------------------------------ P3-R1-06 (guard side; the hook package mirrors it)
+    def test_codex_unusable_cwd_uses_the_inherited_project_dir_as_the_only_base(self):
+        # Mirror of the hook rule: a Codex payload whose cwd is unusable (absent, not text, empty, NUL, missing) is
+        # judged against CLAUDE_PROJECT_DIR alone, even when the payload also has a string transcript_path.
+        self.enable_codex()
+        env = dict(self.env, CLAUDE_PROJECT_DIR=str(self.root))
+        for cwd in ("<absent>", 5, "", "a\x00b", str(self.root.parent / "no-such-dir")):
+            with self.subTest(cwd=cwd):
+                spawn = self.codex_payload(transcript_path="/home/x/.codex/sessions/r.jsonl")
+                stop = self.stop_payload("codex")
+                for data in (spawn, stop):
+                    if cwd == "<absent>":
+                        del data["cwd"]
+                    else:
+                        data["cwd"] = cwd
+                self.denial(spawn, env=env)
+                self.prepare_codex(Engine(self.root, "alice"))
+                self.assertIn("Optimax Stop hook", json.loads(self.run_guard(stop, env=env).stdout)["reason"])
+                self.assertAllowed(spawn)  # no inherited dir and no usable cwd: no base at all
 
 
 def argv_index(line, flag):

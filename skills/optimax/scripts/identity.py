@@ -135,8 +135,9 @@ def _tree(text):
 
     A value this reader cannot read exactly (a tag, an anchor, an alias, a flow collection, a block scalar, a broken
     quote) is stored as _UNREADABLE and does not stop the parse: callers fail only when a key they consume is one.
-    Raises ValueError for what breaks the structure: a tab in the indentation. Lines that are not `key: value` (list
-    items, document markers) are skipped.
+    Raises ValueError for what breaks the structure: a tab in the indentation. Blank lines, comments and document
+    markers are skipped, and so is any line that is not `key: value`. A list item written `- key: value` is not
+    skipped: it is read as a key named `- key` (nothing consumes such a key).
     """
     root = {}
     stack = [(-1, root)]

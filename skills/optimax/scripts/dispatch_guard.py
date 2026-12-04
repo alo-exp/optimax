@@ -35,7 +35,7 @@ model, or an `effort` that differs from the run's, is denied with the model and 
 unrecognised value allows. The receipt check at `assess` is the backstop.
 
 Ledgers: the guard looks at every ledger under `model-perf/` that holds the session (named users first, then
-the newest files, at most 256 files and 2.5 seconds), and at the project root named by `CLAUDE_PROJECT_DIR`
+the newest files, at most 256 files and 1.5 seconds; the stdin wait is a separate 2.0 seconds, both inside the 5 s hook timeout), and at the project root named by `CLAUDE_PROJECT_DIR`
 then the payload `cwd` (primary checkout of each); on Codex only the payload `cwd` is used while it is
 a usable directory, because a Codex started from a Claude terminal inherits another project's `CLAUDE_PROJECT_DIR`. The session is guarded if the latest session row of ANY
 holder says on, a marker is valid if ANY such holder validates it, and `OPTIMAX_USER` or the project's saved id
@@ -58,10 +58,13 @@ near-miss marker deny for a session that already holds a prepared, unassessed Cl
 `optimax-run: <run_id>` line alone, above any code fence) without the prepare block.
 
 Follow-ups (Claude `SendMessage`; Codex `followup_task` and `send_message`, also host-prefixed): from the root only,
-a message to an already assessed helper is denied, because new or fix work is a new prepared dispatch (a continued
+a message to an already assessed (or abandoned) helper is denied, because new or fix work is a new prepared dispatch (a continued
 helper cannot be scored). Claude: `to` or `recipient` equals the `request.execution_id` of an assessment row (a row
 is parsed only when the target occurs in it). Codex: the last `/`-segment of `target` fully matches `ox_<12 hex>`
-(plus an optional `_label`) and that prefix names an assessed run of this session. Anything else (a running or
+(plus an optional `_label`) and that prefix names an assessed run of this session. The matcher names exactly
+`followup_task` and `send_message`: a live check on Codex CLI 0.173.0 lists the root's collaboration tools as
+spawn_agent, followup_task, send_message, wait_agent, interrupt_agent and list_agents, with no `send_input`, and only
+`followup_task` resumes a finished child. Anything else (a running or
 unknown helper, a teammate, `/root`, a message from a nested helper to its parent) is allowed. There is no escape.
 A follow-up to a finished but still unassessed helper is allowed on purpose: the payload carries no status and an
 unassessed run has none in the ledger, so a finished helper looks exactly like a running one, and denying it would
@@ -80,7 +83,8 @@ and no kill switch, was never activated. A ledger the guard could not read (unre
 is not the controller's, a scan that ran out of files or time) counts as having seen the session, so that case allows.
 On Codex only the payload `cwd` is a project for this check (an inherited `CLAUDE_PROJECT_DIR` is never used while
 `cwd` is usable, and never for this check). A spawn is denied, and the Stop hook blocks once, with the `on --source
-... --platform ...` and `off` commands. A session that is explicitly off, and a nested helper, are never affected.
+... --platform ...` and `off` commands (on Codex a default that comes from OPTIMAX_DEFAULT prints `on` without `--source`,
+because the agent's shell cannot back that source). A session that is explicitly off, and a nested helper, are never affected.
 
 The guard is stateless, read-only and fails open: it takes no lock, writes nothing (not even `__pycache__`;
 run it with `-B`), runs no subprocess and never validates the ledger. It reads each ledger once, without
@@ -155,36 +159,77 @@ class _Skipped(_Allow):
     """A ledger (or its directory) exists but could not be read: unreadable, linked, special, oversize or corrupt."""
 
 
+def _complete_json(chunks):
+    """The payload when the bytes so far are one whole JSON document, else None (a `}` inside a larger one is not enough)."""
+    if not chunks or chunks[-1].rstrip()[-1:] != b"}":
+        return None
+    try:
+        return json.loads(b"".join(chunks))
+    except ValueError:
+        return None
+
+
+def _windows_chunks(descriptor, end):
+    """Yield stdin chunks until EOF or `end` (a time.monotonic() value): a reader thread, because a pipe cannot be polled.
+
+    A host that keeps stdin open must not hold the guard past its deadline: the thread is a daemon and is left blocked.
+    """
+    import queue
+    import threading
+    chunks = queue.Queue()
+
+    def pump():
+        try:
+            while True:
+                chunk = os.read(descriptor, 65536)
+                chunks.put(chunk)
+                if not chunk:
+                    return
+        except OSError:
+            chunks.put(b"")
+
+    threading.Thread(target=pump, daemon=True).start()
+    while True:
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            return
+        try:
+            chunk = chunks.get(timeout=remaining)
+        except queue.Empty:
+            return
+        if not chunk:
+            return
+        yield chunk
+
+
+def _posix_chunks(descriptor, end):
+    import select
+    while True:
+        remaining = end - time.monotonic()
+        if remaining <= 0 or not select.select([descriptor], [], [], remaining)[0]:
+            return
+        chunk = os.read(descriptor, 65536)
+        if not chunk:
+            return
+        yield chunk
+
+
 def _read_stdin(limit=_STDIN_LIMIT, deadline=_STDIN_DEADLINE):
     """Read the hook payload: return as soon as the buffer is one complete JSON object, else at EOF or the deadline.
 
-    A host that leaves stdin open costs no waiting; a slow writer gets `deadline` seconds in all. Partial JSON
-    at the deadline raises (the caller fails open).
+    A host that leaves stdin open costs no waiting; a slow writer gets `deadline` seconds in all (on Windows too, through
+    a reader thread). Partial JSON at the deadline raises (the caller fails open).
     """
     chunks, total = [], 0
-    descriptor = sys.stdin.fileno()
-    if os.name == "nt":
-        data = sys.stdin.buffer.read(limit + 1)
-        chunks, total = [data], len(data)
-    else:
-        import select
-        end = time.monotonic() + deadline
-        while total <= limit:
-            remaining = end - time.monotonic()
-            if remaining <= 0 or not select.select([descriptor], [], [], remaining)[0]:
-                break
-            chunk = os.read(descriptor, 65536)
-            if not chunk:
-                break
-            chunks.append(chunk)
-            total += len(chunk)
-            if chunk.rstrip()[-1:] == b"}":
-                try:
-                    return json.loads(b"".join(chunks))
-                except ValueError:
-                    pass  # a `}` inside a larger, still incomplete document
-    if total > limit:
-        raise _Allow
+    source = _windows_chunks if os.name == "nt" else _posix_chunks
+    for chunk in source(sys.stdin.fileno(), time.monotonic() + deadline):
+        chunks.append(chunk)
+        total += len(chunk)
+        if total > limit:
+            raise _Allow
+        payload = _complete_json(chunks)
+        if payload is not None:
+            return payload
     return json.loads(b"".join(chunks))
 
 
@@ -799,7 +844,7 @@ def _unscored_problem(category, fields):
 
 
 def _marker_problem(value, launches, assessed, generation, session, host, fields):
-    """Raise _Allow for a valid marker, else return the problem with it (or None for an ignored one)."""
+    """Raise _Allow for a valid marker, else return the problem tuple with it (it always returns one)."""
     match = _UNSCORED.fullmatch(value)
     if match:
         return _unscored_problem(match.group(1), fields)
@@ -977,16 +1022,17 @@ def _problem_line(problem, host, ledger, base, nested):
     return _STATE_TEXT[problem[0]].format(run=problem[1], ledger=ledger, prepared=prepared, host=host)
 
 
-def _flag(name, value, windows):
+def _flag(name, value, windows, placeholder="<session>"):
     """`--name value`, or `--name=value` when the value starts with `-` (argparse would read it as another option)."""
-    quoted = _quote(value, "<session>", windows)
+    quoted = _quote(value, placeholder, windows)
     return "{}={}".format(name, quoted) if str(value).startswith("-") else "{} {}".format(name, quoted)
 
 
 def _base_command(root, session, here, user, windows):
-    return "python3 -I -B {} --root {} --user {} {}".format(
+    return "python3 -I -B {} --root {} {} {}".format(
         _quote(os.path.join(here, "performance.py"), "<skill scripts dir>/performance.py", windows),
-        _quote(root, "<project-root>", windows), _quote(user, "<user>", windows), _flag("--session", session, windows))
+        _quote(root, "<project-root>", windows), _flag("--user", user, windows, "<user>"),
+        _flag("--session", session, windows))
 
 
 def _shown_root(holder, root):
@@ -1099,8 +1145,11 @@ def _unset_reason(root, state, session, here, host, windows=None):
     """Deny text (and Stop reason body) for a session that was never activated under a standing default that is ON."""
     windows = os.name == "nt" if windows is None else windows
     base = _base_command(root, session, here, state["user_id"], windows)
+    # A Codex hook's OPTIMAX_DEFAULT is not in the agent's shell, which refuses `--source auto:env`: omit the source there
+    # (the same remedy the SessionStart hook prints).
+    source = "" if host == "codex" and state["source"] == "auto:env" else " --source " + str(state["source"])
     return "\n".join([_FIRST_LINE, _UNSET_LINE,
-                       "{} on --source {} --platform {}".format(base, state["source"], host),
+                       "{} on{} --platform {}".format(base, source, host),
                        "{} off".format(base)])
 
 
@@ -1163,7 +1212,7 @@ def _stop_reason(root, session, here, holder, pending, host, windows=None):
     for run_id, data in shown:
         platform = data.get("platform") if data.get("platform") in ("claude", "codex") else host
         if platform == "codex":
-            command = "python3 -I -B {} codex {} --task-name /root/ox_{}_<label>".format(
+            command = "python3 -I -B {} codex {} --task-name /root/ox_{}[_<label>]".format(
                 receipt_script, _flag("--parent-thread", session_id, windows), run_id[:12])
         else:
             command = "python3 -I -B {} claude --agent-id <agentId> {}".format(
