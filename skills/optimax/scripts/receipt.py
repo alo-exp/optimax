@@ -137,12 +137,16 @@ def _setting(value):
     return value if value is None or isinstance(value, str) else ("not text", json.dumps(value, sort_keys=True))
 
 
-def _single_pair(pairs, where):
+_FORK_HINT = (" (a child that inherited its parent's history repeats the parent's turns and is always refused: "
+              'launch the helper with fork_turns "none")')
+
+
+def _single_pair(pairs, where, hint=""):
     if any(not isinstance(m, str) or not m or not isinstance(e, str) or not e for m, e in pairs):
         _fail("mixed_or_unknown_settings", f"{where} has a record with unknown model or effort",
               pairs=sorted([str(m), str(e)] for m, e in pairs))
     if len(pairs) != 1:
-        _fail("mixed_or_unknown_settings", f"{where} ran with more than one model/effort pair",
+        _fail("mixed_or_unknown_settings", f"{where} ran with more than one model/effort pair" + hint,
               pairs=sorted([m, e] for m, e in pairs))
     return next(iter(pairs))
 
@@ -484,12 +488,12 @@ def find_codex(parent_thread, task_name=None, since=None, sessions_dir=None, now
                 if isinstance(settings, dict) and ("model" in settings or "reasoning_effort" in settings):
                     applied.add((_setting(settings.get("model")), _setting(settings.get("reasoning_effort"))))
     if contexts:
-        model, effort = _single_pair(pairs, str(path))
+        model, effort = _single_pair(pairs, str(path), _FORK_HINT)
         if applied and applied != {(model, effort)}:
             _fail("mixed_or_unknown_settings", f"{path} thread settings disagree with its turn context",
                   pairs=sorted([str(m), str(e)] for m, e in pairs | applied))
     if events.count("task_started") > 1:
-        _fail("resumed", "the child ran more than one turn (follow-up input or resume)",
+        _fail("resumed", "the child ran more than one turn (follow-up input or resume)" + _FORK_HINT,
               turns=events.count("task_started"), source_path=str(path))
     if truncated or not events or events[-1] != "task_complete":
         _fail("incomplete", "the child has not completed its turn", source_path=str(path))

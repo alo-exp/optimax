@@ -435,8 +435,12 @@ class CodexReceiptTests(ReceiptTestCase):
                 self.assertError(self.codex(parent, "--since", "2026-12-01T00:00:00Z"), 2, "not_found")
 
     def test_mixed_turn_settings_are_refused(self):
-        # Real: a child whose turns ran on two different model/effort pairs.
-        self.assertError(self.codex(MIXED_PARENT, "--since", "2026-11-30T00:00:00Z"), 4, "mixed_or_unknown_settings")
+        # Real: a child that inherited its parent's history (a fork), so its turn contexts name two different
+        # model/effort pairs. It is refused (fails closed) and the message says why and what to do (CL-045).
+        err = self.assertError(self.codex(MIXED_PARENT, "--since", "2026-11-30T00:00:00Z"), 4,
+                               "mixed_or_unknown_settings")
+        self.assertIn("inherited its parent's history", err["message"])
+        self.assertIn('fork_turns "none"', err["message"])
 
     def test_thread_settings_disagreeing_with_turn_context_are_refused(self):
         # Derived: the applied thread settings disagree with the turn context.
@@ -497,7 +501,9 @@ class CodexReceiptTests(ReceiptTestCase):
         records = read_records(path)
         turn = [r for r in records if r["type"] != "session_meta"]
         write_records(path, records + turn)
-        self.assertError(self.codex(PARENT_A, "--since", "2026-12-02T00:00:00Z"), 3, "resumed")
+        err = self.assertError(self.codex(PARENT_A, "--since", "2026-12-02T00:00:00Z"), 3, "resumed")
+        self.assertIn("inherited its parent's history", err["message"])  # a fork child repeats the parent's turns too
+        self.assertIn('fork_turns "none"', err["message"])
 
     def test_local_date_folder_is_scanned_when_utc_date_differs(self):
         # The child's rollout lives in the writer's local-date folder 2026/12/03 while
