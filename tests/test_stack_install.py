@@ -9,7 +9,9 @@ import stat
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/context-stack/scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -861,6 +863,23 @@ class ServiceTests(Base):
         content = self.steps(plan, "write_file")[0].params["content"]
         self.assertIn('Environment="AGENTMEMORY_WORKER_BIN_DIR=/opt/am/workers"', content)
 
+    def test_systemd_unit_quotes_and_escapes_the_path_environment(self):
+        spaced = Path(self.tmp.name) / "node 100%" / "bin"
+        self.exe("node", directory=spaced)
+        self.exe("systemctl")
+        runner = FakeRunner({("systemctl", "--user", "show-environment"): (0, "X=1", "")})
+        env = {"PATH": os.pathsep.join([str(spaced), str(self.prefix / "bin"), str(self.bin)])}
+        plan = si.plan_service(self.ctx(platform="linux", runner=runner, env=env))
+        content = self.steps(plan, "write_file")[0].params["content"]
+        lines = [ln for ln in content.splitlines() if ln.startswith("Environment=")]
+        self.assertEqual(len(lines), 1, content)
+        self.assertTrue(lines[0].startswith('Environment="PATH='), lines[0])
+        self.assertTrue(lines[0].endswith('"'), lines[0])
+        self.assertIn("node 100%%", lines[0])
+        self.assertNotIn("100% ", content.replace("100%%", ""))
+        exec_line = next(ln for ln in content.splitlines() if ln.startswith("ExecStart="))
+        self.assertIn('"%s/node"' % str(spaced).replace("%", "%%"), exec_line)
+
     def test_nohup_start_passes_a_configured_worker_bin_dir_to_the_process(self):
         si.opt_in(["service"], "t", home=self.home, env={})
         configured = dict(self.env, AGENTMEMORY_WORKER_BIN_DIR="/opt/am/workers")
@@ -1100,6 +1119,175 @@ class ProjectFilesTests(Base):
 
     def test_graphify_index_blocked_without_graphify(self):
         self.assertIn("graphify", si.plan_graphify_index(self.project, self.ctx()).blocked)
+
+
+class SymlinkedTargetTests(Base):
+    """P4-02: writes and restores go through the link; a symlinked file stays a symlink."""
+
+    def link(self, name="CLAUDE.md", content=b"original\n"):
+        real = Path(self.tmp.name) / "dotfiles" / name
+        real.parent.mkdir(parents=True, exist_ok=True)
+        real.write_bytes(content)
+        link = self.home / name
+        link.symlink_to(real)
+        return link, real
+
+    def test_atomic_write_keeps_the_symlink_and_updates_the_target(self):
+        link, real = self.link()
+        si._atomic_write(link, "restored\n", mode=0o644)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(os.readlink(str(link)), str(real))
+        self.assertEqual(real.read_bytes(), b"restored\n")
+
+    def test_atomic_write_through_a_dangling_symlink_creates_the_target(self):
+        link, real = self.link()
+        real.unlink()
+        si._atomic_write(link, "fresh\n", mode=0o644)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(real.read_bytes(), b"fresh\n")
+
+    def test_agentmemory_env_symlink_is_kept(self):
+        si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})
+        (self.home / ".agentmemory").mkdir()
+        real = Path(self.tmp.name) / "dotfiles" / "env"
+        real.parent.mkdir()
+        real.write_text("KEEP=1\n")
+        (self.home / ".agentmemory" / ".env").symlink_to(real)
+        result = si.apply_agentmemory_env(self.ctx())
+        self.assertTrue(result["written"], result)
+        self.assertTrue((self.home / ".agentmemory" / ".env").is_symlink())
+        self.assertIn("AGENTMEMORY_INJECT_CONTEXT=true", real.read_text())
+        self.assertIn("KEEP=1", real.read_text())
+
+
+class NonUtf8BytesTests(Base):
+    """P4-03: bytes survive a write/restore round trip; no crash after side effects."""
+
+    RAW = b"# notes caf\xe9 \xff\xfe\nline two\n"
+
+    def test_atomic_write_restores_non_utf8_bytes_exactly(self):
+        path = self.home / "CLAUDE.md"
+        si._atomic_write(path, self.RAW.decode("utf-8", "surrogateescape"), mode=0o644)
+        self.assertEqual(path.read_bytes(), self.RAW)
+
+    def test_atomic_write_accepts_bytes(self):
+        path = self.home / "AGENTS.md"
+        si._atomic_write(path, self.RAW, mode=0o644)
+        self.assertEqual(path.read_bytes(), self.RAW)
+
+    def test_agentmemory_env_with_latin1_content_is_preserved(self):
+        si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})
+        env_file = self.home / ".agentmemory" / ".env"
+        env_file.parent.mkdir()
+        env_file.write_bytes(b"NAME=caf\xe9\n")
+        result = si.apply_agentmemory_env(self.ctx())
+        self.assertTrue(result["written"], result)
+        data = env_file.read_bytes()
+        self.assertTrue(data.startswith(b"NAME=caf\xe9\n"))
+        self.assertIn(b"AGENTMEMORY_INJECT_CONTEXT=true", data)
+        self.assertEqual((self.home / ".agentmemory" / ".env.bak").read_bytes(), b"NAME=caf\xe9\n")
+
+    def test_gitignore_with_latin1_content_is_preserved(self):
+        project = Path(self.tmp.name) / "proj"
+        project.mkdir()
+        (project / ".gitignore").write_bytes(b"caf\xe9/\n")
+        si.opt_in(["project_files"], "t", home=self.home, env={})
+        result = si.apply_project_gitignore(project, self.ctx())
+        self.assertTrue(result["written"], result)
+        self.assertTrue((project / ".gitignore").read_bytes().startswith(b"caf\xe9/\n"))
+
+    def test_write_file_action_tolerates_a_non_utf8_existing_file(self):
+        path = self.home / "unit.service"
+        path.write_bytes(b"old \xff\n")
+        result = si.write_file({"path": str(path), "content": "new\n"}, self.ctx())
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(path.read_bytes(), b"new\n")
+
+
+class ChildEnvironmentTests(Base):
+    """P4-09: the default runner and spawner give the child the Context env, never the real process env."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": "/real/xdg/sentinel", "CODEX_HOME": "/real/codex"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_default_runner_runs_children_in_the_context_environment(self):
+        ctx = self.ctx(env={"PATH": str(self.bin), "HOME": str(self.home)})
+        code = "import os,sys; sys.stdout.write(repr((os.environ.get('XDG_CONFIG_HOME'), os.environ.get('HOME'), os.environ.get('X'))))"
+        rc, out, err = ctx.runner([sys.executable, "-c", code], env={"X": "1"}, timeout=20)
+        self.assertEqual((rc, out), (0, repr((None, str(self.home), "1"))), err)
+
+    def test_run_plan_commands_do_not_see_the_real_environment(self):
+        si.grant(["graphify"], ["install"], "t", home=self.home, env={})
+        code = "import os; open(%r, 'w').write(repr(os.environ.get('XDG_CONFIG_HOME')))" % str(self.home / "seen")
+        plan = si.Plan(tool="graphify", action="install", capability="install", requires={})
+        plan.steps.append(si.Step(kind="command", argv=[sys.executable, "-c", code], timeout=20))
+        result = si.run_plan(plan, dry_run=False, ctx=self.ctx(env={"PATH": str(self.bin), "HOME": str(self.home)}))
+        self.assertTrue(result["ok"], result)
+        self.assertEqual((self.home / "seen").read_text(), "None")
+
+    def test_default_spawn_uses_the_context_environment(self):
+        ctx = self.ctx(env={"PATH": str(self.bin), "HOME": str(self.home)})
+        log = self.home / "spawn.log"
+        code = "import os,sys; sys.stdout.write(repr(os.environ.get('XDG_CONFIG_HOME')))"
+        ctx.spawn([sys.executable, "-c", code], {"X": "1"}, log)
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and not (log.exists() and log.read_text()):
+            time.sleep(0.05)
+        self.assertEqual(log.read_text(), "None")
+
+
+class CwdLookupTests(Base):
+    """P4-01: Context.which / program resolve bare names through PATH only."""
+
+    def test_which_never_returns_a_current_directory_file(self):
+        work = Path(self.tmp.name) / "work"
+        self.exe("agentmemory", directory=work)
+        self.exe("lean-ctx", directory=work)
+        cwd = os.getcwd()
+        os.chdir(str(work))
+        self.addCleanup(os.chdir, cwd)
+        for path in ("", os.pathsep, os.curdir, os.curdir + os.pathsep + str(self.bin)):
+            ctx = self.ctx(env={"PATH": path})
+            self.assertIsNone(ctx.which("agentmemory"), path)
+            self.assertIsNone(ctx.program("lean-ctx"), path)
+        self.assertEqual(self.ctx(env={"PATH": os.curdir + os.pathsep + str(self.bin)}).command_for("agentmemory"),
+                         "agentmemory")
+
+
+class BackupPruneTests(Base):
+    """P4-23: backup directories and corrupt-consent copies stay bounded."""
+
+    def test_saving_consent_prunes_old_backups_to_a_bounded_number(self):
+        backups = self.home / ".optimax" / "stack" / "backups"
+        for index in range(40):
+            for suffix in ("", "-pre-install"):
+                folder = backups / ("20260101T0000%02dZ%s" % (index, suffix))
+                folder.mkdir(parents=True)
+                (folder / "file").write_text("x")
+        (backups / "keep-me-not-a-stamp").mkdir()
+        si.grant(["graphify"], ["install"], "t", home=self.home, env={})
+        names = sorted(p.name for p in backups.iterdir())
+        plain = [n for n in names if n.startswith("2026") and not n.endswith("-pre-install")]
+        pre = [n for n in names if n.endswith("-pre-install")]
+        self.assertEqual(len(plain), si.rt.BACKUPS_KEEP)
+        self.assertEqual(len(pre), si.rt.BACKUPS_KEEP)
+        self.assertIn("20260101T000039Z", plain)
+        self.assertNotIn("20260101T000000Z", plain)
+        self.assertIn("20260101T000039Z-pre-install", pre)
+        self.assertIn("keep-me-not-a-stamp", names)
+
+    def test_corrupt_consent_copies_are_bounded(self):
+        stack = self.home / ".optimax" / "stack"
+        stack.mkdir(parents=True)
+        for index in range(15):
+            (stack / ("consent.json.corrupt-202601010000%02d" % index)).write_text("{")
+        si.grant(["graphify"], ["install"], "t", home=self.home, env={})
+        left = sorted(p.name for p in stack.iterdir() if ".corrupt-" in p.name)
+        self.assertEqual(len(left), si.rt.CORRUPT_KEEP)
+        self.assertIn("consent.json.corrupt-20260101000014", left)
 
 
 if __name__ == "__main__":

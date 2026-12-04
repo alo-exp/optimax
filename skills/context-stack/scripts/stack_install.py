@@ -28,8 +28,10 @@ from pathlib import Path
 
 try:  # works as a package member and as a top-level script module
     from . import stack_probe
+    from . import stack_runtime as rt
 except ImportError:  # pragma: no cover - exercised when scripts/ is on sys.path
     import stack_probe
+    import stack_runtime as rt
 
 TOOLS = ("graphify", "agentmemory", "context_mode", "leanctx", "rtk")
 CAPABILITIES = ("install", "wire")
@@ -67,9 +69,8 @@ def _home(home=None):
 
 
 def stack_home(home=None, env=None):
-    """Optimax-private state dir: $OPTIMAX_STACK_HOME or ~/.optimax/stack."""
-    override = (env if env is not None else os.environ).get("OPTIMAX_STACK_HOME")
-    return Path(override) if override else _home(home) / ".optimax" / "stack"
+    """Optimax-private state dir: $OPTIMAX_STACK_HOME or ~/.optimax/stack (one resolver, shared with stack_runtime)."""
+    return rt.state_dir(env if env is not None else os.environ, home)
 
 
 def consent_path(home=None, env=None):
@@ -82,15 +83,20 @@ def _utc_now(now=None):
 
 
 def _atomic_write(path, text, mode=0o600, private_dir=False):
-    path = Path(path)
+    """Write ``text`` (or bytes) to ``path`` atomically, following symlinks so a linked file stays a link.
+
+    Text is encoded as UTF-8 with ``surrogateescape``, the inverse of the lossless read the callers use, so
+    non-UTF-8 files round-trip byte for byte."""
+    path = Path(os.path.realpath(str(path)))
+    data = text if isinstance(text, (bytes, bytearray)) else text.encode("utf-8", "surrogateescape")
     if private_dir:
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     else:
         path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp = tempfile.mkstemp(prefix="." + path.name + ".", dir=str(path.parent))
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
-            handle.write(text)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
         os.chmod(temp, mode)
@@ -147,6 +153,7 @@ def _save(data, home, env):
     data["log"] = data["log"][-CONSENT_LOG_LIMIT:]
     _atomic_write(consent_path(home, env), json.dumps(data, indent=2, ensure_ascii=False) + "\n",
                   mode=0o600, private_dir=True)
+    rt.prune_backups(env, home)  # every consented change passes here, so old backups never pile up
 
 
 def _expand_tools(tools):
@@ -283,10 +290,10 @@ class Context:
         raw = platform or sys.platform
         self.platform = "darwin" if raw.startswith("darwin") else "linux" if raw.startswith("linux") else raw
         self.machine = (machine or _machine()).lower()
-        self.runner = runner or _default_runner
+        self.runner = runner or self._run_in_env
         self.fetch = fetch or _default_fetch
         self.opener = opener
-        self.spawn = spawn or _default_spawn
+        self.spawn = spawn or self._spawn_in_env
         self.sleep = sleep or time.sleep
         self.clock = clock or time.monotonic
         self.uid = uid if uid is not None else (os.getuid() if hasattr(os, "getuid") else 0)
@@ -299,13 +306,25 @@ class Context:
     def stack_home(self):
         return stack_home(self.home, self.env)
 
+    def _child_env(self, extra=None):
+        """This context's environment (never the real process environment) plus ``extra``, as a complete env."""
+        merged = dict(self.env)
+        merged.update(extra or {})
+        return merged
+
+    def _run_in_env(self, argv, env=None, timeout=None, cwd=None):
+        return _default_runner(argv, env=self._child_env(env), timeout=timeout, cwd=cwd)
+
+    def _spawn_in_env(self, argv, env, log_path, cwd=None):
+        return _default_spawn(argv, self._child_env(env), log_path, cwd=cwd)
+
     def extra_bin_dirs(self):
         return [self.home / ".cargo" / "bin", self.home / ".local" / "bin",
                 self.home / ".local" / "share" / "optimax" / "bin"]
 
     def which(self, name):
         """Absolute path of an executable on PATH or in the usual user bin dirs; else None."""
-        found = shutil.which(name, path=self.env.get("PATH", ""))
+        found = rt.find_on_path(name, self.env.get("PATH", ""))
         if found:
             return found
         for directory in self.extra_bin_dirs():
@@ -316,7 +335,7 @@ class Context:
 
     def program(self, name):
         """argv[0] to use: the bare name when PATH finds it, an absolute path when only a user bin dir does."""
-        if shutil.which(name, path=self.env.get("PATH", "")):
+        if rt.find_on_path(name, self.env.get("PATH", "")):
             return name
         return self.which(name)
 
@@ -349,10 +368,10 @@ def _pid_alive(pid):
 
 
 def _default_spawn(argv, env, log_path, cwd=None):
+    """Start argv detached; ``env`` is its complete environment (None: this process's own)."""
     Path(log_path).parent.mkdir(parents=True, exist_ok=True)
     log = open(str(log_path), "ab")
-    full = dict(os.environ)
-    full.update(env or {})
+    full = dict(os.environ) if env is None else {str(k): str(v) for k, v in env.items()}
     kwargs = {"start_new_session": True} if hasattr(os, "setsid") else {}
     try:
         proc = subprocess.Popen(list(argv), stdin=subprocess.DEVNULL, stdout=log, stderr=log,
@@ -891,7 +910,7 @@ def write_file(params, ctx):
     try:
         if path.is_file() and path.read_text(encoding="utf-8") == content:
             return {"ok": True, "message": "%s unchanged" % path}
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         pass
     _atomic_write(path, content, mode=int(params.get("mode", 0o644)))
     return {"ok": True, "message": "wrote %s" % path}
@@ -959,8 +978,23 @@ def stable_node_path(node):
     return node
 
 
+def _sd_escape(value):
+    """systemd expands ``%`` specifiers (and ``$`` in ExecStart) and honours backslash and quote escapes."""
+    return str(value).replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$")
+
+
+def _sd_env(value):
+    """A value inside a double-quoted ``Environment="NAME=value"`` assignment: no ``$`` expansion there."""
+    return str(value).replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+
+
+def _sd_path(value):
+    return str(value).replace("%", "%%")
+
+
 def _sd_quote(value):
-    return '"%s"' % value if re.search(r"\s", value) else value
+    escaped = _sd_escape(value)
+    return '"%s"' % escaped if re.search(r"[\s\\\"']", str(value)) else escaped
 
 
 def worker_env(ctx):
@@ -1021,11 +1055,11 @@ def plan_service(ctx=None, base_url=AGENTMEMORY_BASE_URL, wait=30):
         return plan
     systemctl = ctx.program("systemctl")
     if systemctl and ctx.runner([systemctl, "--user", "show-environment"], env=None, timeout=10)[0] == 0:
-        extra = "".join('Environment="%s=%s"\n' % item for item in service_env.items())
+        extra = "".join('Environment="%s=%s"\n' % tuple(_sd_env(x) for x in item) for item in service_env.items())
         unit = ("[Unit]\nDescription=agentmemory server\nAfter=network.target\n\n[Service]\n"
-                "ExecStart=%s %s\nRestart=on-failure\nEnvironment=PATH=%s\n%sStandardOutput=append:%s\n"
+                "ExecStart=%s %s\nRestart=on-failure\nEnvironment=\"PATH=%s\"\n%sStandardOutput=append:%s\n"
                 "StandardError=append:%s\n\n[Install]\nWantedBy=default.target\n"
-                % (_sd_quote(node), _sd_quote(entry), path_env, extra, log, log))
+                % (_sd_quote(node), _sd_quote(entry), _sd_env(path_env), extra, _sd_path(log), _sd_path(log)))
         unit_path = str(ctx.home / ".config" / "systemd" / "user" / "agentmemory.service")
         if _service_current(ctx, unit_path, unit, base_url):
             plan.notes.append("agentmemory service already running with this systemd unit; not restarted")
