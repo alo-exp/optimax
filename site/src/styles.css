@@ -1,13 +1,14 @@
 /* ===== HOUSE: the Ālo Labs open source design system ("Quiet dark"). =====
-   Everything in this file is shared by every Ālo Labs project site, except the
-   PROJECT TOKENS block below and the rules marked "project diagram".
-   To reuse it: copy this file, change the four project tokens, and replace the
-   diagram. See site/DESIGN-SYSTEM.md.
+   Everything in this file is shared by every Ālo Labs project site, the accent included. The only
+   exception is the rules marked "project diagram".
+   The accent is the Ālo Labs house accent: the same five tokens in every project, in both themes.
+   To reuse it, copy this file: a reuse copy changes only the project diagram rules, not colours.
+   See site/DESIGN-SYSTEM.md.
 
    Contents
      1. Fonts            self-hosted Hanken Grotesk (text) and Geist Mono (code)
      2. House tokens     neutrals per theme, type scale, spacing, radii, motion
-     3. Project tokens   the accent, per theme (the only block a project edits)
+     3. Accent tokens    the Ālo Labs house accent, per theme, shared by every project
      4. Base             reset, typography, links, focus
      5. Components       buttons, header, sections, hero, cards, frame,
                          segmented control, tables, code, lists, footer, 404
@@ -61,7 +62,7 @@
 @media (max-width:1100px){ :root{ --gut:40px; } }
 @media (max-width:640px){ :root{ --nav:56px; --gut:20px; --padt:72px; --padb:64px; --t-lead:17px; } }
 
-/* ===== PROJECT TOKENS: Optimax. The only colours a project changes.
+/* ===== ACCENT TOKENS: the Ālo Labs house accent, shared by every project. A reuse copy does not change these.
    --accent-fill      solid accent surfaces (highlight, current rung, dots)
    --on-accent        text and icons on --accent-fill
    --on-accent-large  text on --accent-fill at large sizes only (24px+ or 18.66px+ bold), used by the headline highlight alone:
@@ -75,7 +76,7 @@
 :root[data-theme="dark"]{
   --accent-fill:#F72585; --on-accent:#1A0610; --on-accent-large:#FFFFFF; --accent:#FF689E; --accent-soft:rgba(247,37,133,.13);
 }
-/* ===== END PROJECT TOKENS ===== */
+/* ===== END ACCENT TOKENS ===== */
 
 /* 4. Base */
 *{box-sizing:border-box}
