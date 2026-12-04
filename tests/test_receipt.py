@@ -552,6 +552,28 @@ class CodexReceiptTests(ReceiptTestCase):
         path.write_text(whole, encoding="utf-8")  # the finished file is found again
         self.assertEqual(self.codex(PARENT_A, "--since", "2026-12-02T00:00:00Z")[0], 0)
 
+    def test_first_line_cut_inside_a_multibyte_character_is_incomplete_not_missing(self):
+        # P1-C2R1-01: the host can stop writing in the middle of a UTF-8 character; that is still a run being written
+        # (5 incomplete), exactly like a cut inside ASCII text, never "no child" (2).
+        path = self.sessions / CHILD_A_REL
+        whole = path.read_text(encoding="utf-8")
+        lines = whole.splitlines()
+        first = json.loads(lines[0])
+        first["payload"]["instructions"] = "\u00e9" * 300
+        raw = (json.dumps(first, ensure_ascii=False) + "\n").encode("utf-8")
+        at = raw.index("\u00e9".encode("utf-8"))
+        for name, cut in (("inside the first accented letter", at + 1), ("inside a later one", at + 201),
+                          ("on a character edge", at + 2)):
+            with self.subTest(case=name):
+                path.write_bytes(raw[:cut])
+                self.assertError(self.codex(PARENT_A, "--since", "2026-12-02T00:00:00Z"), 5, "incomplete")
+        path.write_bytes(b"\xc3\xa9" * 3 + b"\xc3")  # a cut non-JSON first line is still treated as in progress
+        self.assertError(self.codex(PARENT_A, "--since", "2026-12-02T00:00:00Z"), 5, "incomplete")
+        path.write_bytes(raw[:at + 1] + b"\n")  # a finished line that cannot be read is another file
+        self.assertError(self.codex(PARENT_A, "--since", "2026-12-02T00:00:00Z"), 2, "not_found")
+        path.write_text(whole, encoding="utf-8")
+        self.assertEqual(self.codex(PARENT_A, "--since", "2026-12-02T00:00:00Z")[0], 0)
+
     def test_complete_foreign_first_lines_still_mean_not_found(self):
         # A first line that ends its line but is not a rollout record is another file: it never makes a run incomplete.
         path = self.sessions / CHILD_A_REL
