@@ -1365,6 +1365,17 @@ class LeanctxExecuteLanguagesCliTests(StackCase):
         return [p for p in root.rglob("*") if p.is_file() and p.name.endswith("lean-ctx__config.toml")]
 
     @needs_toml
+    def test_a_quoted_key_in_the_config_is_updated_in_place_and_the_write_succeeds(self):
+        """P4a-R1-07: the quoted spelling is the same key; a second line would be a duplicate key and be rolled back."""
+        self.full_stack()
+        self.assertEqual(self.wire_all()[0], 0)
+        self.edit_wired_config('"%s" = ["python"]' % self.KEY)
+        code, result = self.wire_gate()
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.leanctx_toml.read_text().count(self.KEY), 1, self.leanctx_toml.read_text())
+        self.assertIn("javascript", self.allowed())
+
+    @needs_toml
     def test_verify_warns_and_names_the_way_out_while_the_languages_are_not_allowed(self):
         self.full_stack()
         self.assertEqual(self.wire_all()[0], 0)
@@ -2734,6 +2745,26 @@ class LeanctxStructuralEditTests(unittest.TestCase):
         out = self.edit(text, ("setup.manage_hooks", "false"))
         self.assertEqual(out, text.replace("manage_hooks = true", "manage_hooks = false"))
 
+    def test_a_quoted_key_is_replaced_in_place_not_duplicated(self):
+        for quote in ('"', "'"):
+            text = '[context]\n%sexecute_allowed_languages%s = ["python"]  # mine\nother = 1\n' % (quote, quote)
+            out = self.edit(text, ("context.execute_allowed_languages", "python,bash"))
+            self.assertEqual(out, '[context]\n%sexecute_allowed_languages%s = ["python", "bash"]  # mine\nother = 1\n'
+                             % (quote, quote))
+            self.assertEqual(out.count("execute_allowed_languages"), 1)
+
+    def test_a_quoted_key_at_the_top_level_is_replaced_in_place(self):
+        out = self.edit('"rules_injection" = "on"\n', ("rules_injection", "off"))
+        self.assertEqual(out, '"rules_injection" = "off"\n')
+
+    def test_a_quoted_table_name_is_found(self):
+        out = self.edit('["setup"]\nmanage_hooks = true\n', ("setup.manage_hooks", "false"))
+        self.assertEqual(out, '["setup"]\nmanage_hooks = false\n')
+
+    def test_a_key_that_only_contains_the_name_is_not_matched(self):
+        out = self.edit('"my_rules_injection" = 1\n', ("rules_injection", "off"))
+        self.assertEqual(out, '"my_rules_injection" = 1\nrules_injection = "off"\n')
+
     def test_a_new_table_is_appended_after_a_blank_line(self):
         self.assertEqual(self.edit('a = 1\n', ("setup.manage_hooks", "false")), 'a = 1\n\n[setup]\nmanage_hooks = false\n')
 
@@ -3083,6 +3114,19 @@ class CiGuardCoverageTests(StackCase):
         self.assertTrue((self.home / ".agentmemory" / ".env").exists())
         self.assertTrue((self.proj / ".gitignore").exists())
         self.assertTrue((self.proj / "graphify-index-built").exists())
+
+    def test_ci_says_the_leanctx_config_was_not_changed_and_leaves_the_file_alone(self):
+        """P4a-R1-08: a requested lean-ctx config change that CI skips is named, not silent."""
+        self.full_stack()
+        self.put(self.leanctx_toml, '# mine\nrules_injection = "on"\n')
+        for env in ({"CI": "true"}, {"OPTIMAX_STACK_SKIP_HOST": "1"}):
+            code, result = self.js("wire", "--tools", "leanctx", "--yes", "--platform", "claude", "--opt-in",
+                                   "repair_tool_config", env=env)
+            self.assertEqual(code, 0, result)  # a CI skip is a reported skip everywhere in wire, never a failure
+            self.assertEqual(self.leanctx_toml.read_text(), '# mine\nrules_injection = "on"\n')
+            self.assertTrue(result["host_writes_skipped"])
+            self.assertTrue(any("lean-ctx config" in n and "not changed" in n and "CI" in n for n in result["notes"]),
+                            result["notes"])
 
     @needs_toml
     def test_ci_retire_neither_writes_files_nor_revokes_consent(self):

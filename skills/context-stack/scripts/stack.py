@@ -541,6 +541,19 @@ def lean_literal(key, value):
 
 
 _HEADER = re.compile(r"^\s*\[(?!\[)(.+?)\]\s*(#.*)?$")
+_KEY_PART = re.compile(r"""\s*(?:"([^"]*)"|'([^']*)'|([A-Za-z0-9_-]+))\s*(?:\.|$)""")
+
+
+def _key_parts(dotted):
+    """The names in a TOML dotted key; a quoted name equals the same bare name (``["setup"]`` is ``[setup]``)."""
+    parts, pos = [], 0
+    while pos < len(dotted):
+        match = _KEY_PART.match(dotted, pos)
+        if not match:
+            return [dotted.strip()]
+        parts.append(next(g for g in match.groups() if g is not None))
+        pos = match.end()
+    return parts
 
 
 def _split_lines(text):
@@ -566,7 +579,8 @@ def _set_toml_key(lines, table, key, literal, eol):
         start, end = 0, (headers[0] if headers else len(lines))
         anchor = -1
     else:
-        found = [i for i in headers if _HEADER.match(lines[i][0]) and _HEADER.match(lines[i][0]).group(1).strip() == table]
+        found = [i for i in headers if _HEADER.match(lines[i][0]) and
+                 _key_parts(_HEADER.match(lines[i][0]).group(1)) == _key_parts(table)]
         if not found:
             terminate_last()
             if lines and lines[-1][0].strip():
@@ -577,7 +591,7 @@ def _set_toml_key(lines, table, key, literal, eol):
         start = anchor + 1
         nxt = [i for i in headers if i > anchor]
         end = nxt[0] if nxt else len(lines)
-    pattern = re.compile(r"^(\s*%s\s*=\s*)(.*)$" % re.escape(key))
+    pattern = re.compile(r"^(\s*(?:%s|\"%s\"|'%s')\s*=\s*)(.*)$" % ((re.escape(key),) * 3))
     last = anchor
     for i in range(start, end):
         match = pattern.match(lines[i][0])
@@ -1248,6 +1262,9 @@ def run_leanctx_config(c, w, result):
     """Apply lean-ctx config: `lean-ctx config set` first; structural edit of config.toml when the CLI
     lacks the verb or did not persist the change."""
     if hosts_mod.ci_active(c.env):
+        result["host_writes_skipped"] = True
+        result["notes"].append("lean-ctx config not changed (CI or OPTIMAX_STACK_SKIP_HOST is set): re-run outside CI "
+                               "to apply the repair_tool_config changes")
         return
     plan = si.Plan(tool="leanctx", action="config", capability="repair_tool_config",
                    requires={"opt_ins": ["repair_tool_config"]})
