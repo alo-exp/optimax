@@ -256,8 +256,10 @@ def rebase_env(env, home):
         if value:
             # the runtime strips and expands OPTIMAX_STACK_HOME; judge the directory it will really use
             where = rt.state_dir({name: value}, home) if name == "OPTIMAX_STACK_HOME" else value
+            # expand "~" (the host code does, against the real HOME) and follow symlinks before judging containment
             try:
-                inside = os.path.commonpath([os.path.abspath(str(where)), str(home)]) == str(home)
+                target = os.path.realpath(os.path.expanduser(str(where)))
+                inside = os.path.commonpath([target, os.path.realpath(str(home))]) == os.path.realpath(str(home))
             except ValueError:
                 inside = False
             if not inside:
@@ -1016,6 +1018,8 @@ def cmd_install(c, action):
                 result["rewire"] = {k: rewired.get(k) for k in ("ok", "applied", "errors", "drift", "notes", "skipped")}
                 ok = ok and bool(rewired["ok"])
     result["ok"] = ok
+    if ok:
+        migrate_as_side_effect(c, result)
     if ok and not result.get("rewire"):
         result["next"] = "run `stack.py wire --tools ... --yes` to wire the installed tools"
     return result, EXIT_OK if ok else EXIT_FAIL
@@ -2160,6 +2164,8 @@ def cmd_retire(c):
         if view.opt("disable_cm_plugin") and not si.opted_in("disable_cm_plugin", c.home, c.env):
             si.opt_in(["disable_cm_plugin"], source, c.home, c.env)
     result["ok"] = not result["errors"]
+    if result["ok"] and not applied.skipped:
+        migrate_as_side_effect(c, result)
     if not result["ok"]:
         result["error"] = "; ".join(result["errors"])
     elif result["applied"]:
@@ -2180,6 +2186,28 @@ def report_manifest_source(c, result):
     result.setdefault("migration_pending", source == "legacy")
 
 
+def carry_over_legacy_manifest(c, write=True):
+    """Write the current manifest from a legacy one (the legacy file is never touched); (payload, changed)."""
+    token = rt.manifest_hash(c.env, c.home)
+    payload, changed = rt.plan_manifest(c.manifest_env(), c.home)
+    if changed and write:
+        rt.write_manifest(payload, token, c.manifest_env(), c.home)
+    return payload, changed
+
+
+def migrate_as_side_effect(c, result):
+    """`install` and `retire` do not otherwise write the manifest: carry a legacy one over, as the docs promise."""
+    if c.manifest_source() != "legacy":
+        return
+    try:
+        carry_over_legacy_manifest(c)
+    except (rt.ManifestConflict, rt.ForbiddenPath, ValueError, OSError) as exc:
+        result.setdefault("notes", []).append("the legacy manifest was not carried over: %s" % exc)
+        return
+    result["manifest"] = {"path": str(c.manifest_file()), "changed": True}
+    result.setdefault("notes", []).append("carried the legacy manifest over to %s" % c.manifest_file())
+
+
 def cmd_migrate(c):
     """Write the new manifest from a legacy one (Optimax 0.5 to 0.7.2). The legacy file is never touched."""
     _, source = rt.load_with_source(c.env, c.home)
@@ -2192,13 +2220,10 @@ def cmd_migrate(c):
         result["message"] = ("nothing to migrate: the context-stack manifest already exists at %s" % path
                              if source == "current" else "nothing to migrate: no manifest found")
         return result, EXIT_OK
-    token = rt.manifest_hash(c.env, c.home)
-    payload, changed = rt.plan_manifest(c.manifest_env(), c.home)
+    payload, changed = carry_over_legacy_manifest(c, write=not c.args.dry_run)
     result["changed"] = changed
     result["tools"] = list(payload["tools"])
     result["retired"] = sorted(payload.get("retired", {}))
-    if changed and not c.args.dry_run:
-        rt.write_manifest(payload, token, c.manifest_env(), c.home)
     result["message"] = "%s %s from %s" % ("would write" if c.args.dry_run else "wrote", path, result["legacy_path"])
     return result, EXIT_OK
 

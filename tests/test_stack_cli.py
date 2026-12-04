@@ -1915,6 +1915,36 @@ class MigrationTests(StackCase):
         self.assertEqual(self.jread(self.manifest)["migration"]["from_schema"], rt.LEGACY_MANIFEST_SCHEMA)
         self.assertEqual(hashlib.sha256(self.legacy_manifest.read_bytes()).hexdigest(), digest)
 
+    def test_retire_carries_a_legacy_manifest_over(self):
+        """CL-037: the docs say the next retire migrates; the old file stays as it is."""
+        digest = self.put_legacy()
+        self.hosts()
+        code, result = self.js("retire", "--tools", "rtk,context_mode", "--yes", "--platform", "both")
+        self.assertEqual(code, 0, result)
+        status = self.js("status")[1]
+        self.assertEqual(status["manifest"]["source"], "current")
+        self.assertFalse(status["migration_pending"])
+        self.assertEqual(self.jread(self.manifest)["migration"]["from_schema"], rt.LEGACY_MANIFEST_SCHEMA)
+        self.assertEqual(hashlib.sha256(self.legacy_manifest.read_bytes()).hexdigest(), digest)
+
+    def test_install_with_everything_installed_carries_a_legacy_manifest_over(self):
+        digest = self.put_legacy()
+        self.hosts()
+        code, result = self.js("install", "--tools", "graphify", "--yes", "--platform", "claude")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.js("status")[1]["manifest"]["source"], "current")
+        self.assertFalse(self.js("status")[1]["migration_pending"])
+        self.assertEqual(hashlib.sha256(self.legacy_manifest.read_bytes()).hexdigest(), digest)
+
+    def test_dry_runs_leave_the_legacy_manifest_pending_and_write_nothing(self):
+        self.put_legacy()
+        self.hosts()
+        before = self.snapshot()
+        self.assertEqual(self.js("retire", "--tools", "rtk,context_mode", "--yes", "--dry-run", "--platform", "both")[0], 0)
+        self.assertEqual(self.js("install", "--tools", "graphify", "--yes", "--dry-run", "--platform", "claude")[0], 0)
+        self.assertEqual(self.snapshot(), before)
+        self.assertTrue(self.js("status")[1]["migration_pending"])
+
     def test_the_current_manifest_wins_over_a_legacy_one(self):
         self.put_legacy()
         self.js("migrate")
@@ -3553,6 +3583,33 @@ class RelativePathAndStateDirTests(StackCase):
         inside = self.home / "mystate"
         rebased = stack.rebase_env({"HOME": str(outside), "OPTIMAX_STACK_HOME": "  %s  " % inside}, self.home)
         self.assertEqual(rt.state_dir(rebased, self.home), inside)
+
+    def test_rebase_env_expands_and_resolves_every_override_before_judging_it(self):
+        """CL-038: a literal ~/.codex is the real home's, even when the current directory is inside --home; a
+        symlink inside --home that leads out of it is outside."""
+        outside = self.base / "outside"
+        (outside / "target").mkdir(parents=True)
+        (self.home / "link").symlink_to(outside / "target")
+        self.in_dir(self.home)
+        with mock.patch.dict(os.environ, {"HOME": str(outside)}):
+            rebased = stack.rebase_env({"CODEX_HOME": "~/.codex", "CLAUDE_CONFIG_DIR": "~/c", "XDG_CONFIG_HOME": "~",
+                                        "XDG_DATA_HOME": str(self.home / "link"),
+                                        "XDG_STATE_HOME": str(self.home / "state")}, self.home)
+        for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"):
+            self.assertNotIn(name, rebased, name)
+        self.assertEqual(rebased["XDG_STATE_HOME"], str(self.home / "state"))
+
+    def test_a_literal_tilde_codex_home_never_reaches_the_real_codex_directory(self):
+        real = self.base / "realhome"
+        real.mkdir()
+        self.fake_tools()
+        self.hosts(codex=False)
+        (self.home / ".codex").mkdir(exist_ok=True)
+        self.in_dir(self.home)
+        with mock.patch.dict(os.environ, {"HOME": str(real)}):
+            code, out, err = self.cli("wire", "--tools", "graphify", "--yes", "--platform", "codex", "--json",
+                                      env={"CODEX_HOME": "~/.codex"})
+        self.assertEqual(list(real.rglob("*")), [], out + err)
 
     def test_the_toml_rerun_command_ignores_a_relative_path_entry(self):
         work = self.base / "work"
