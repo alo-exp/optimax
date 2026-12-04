@@ -2793,6 +2793,28 @@ class LeanctxStructuralEditTests(unittest.TestCase):
         out = self.edit('"my_rules_injection" = 1\n', ("rules_injection", "off"))
         self.assertEqual(out, '"my_rules_injection" = 1\nrules_injection = "off"\n')
 
+    def test_a_bracket_line_inside_a_multi_line_array_is_not_a_table_header(self):
+        """CL-035: the new key must land after the array, not inside it."""
+        text = 'tools = [\n  "a",\n[1, 2],\n]\n[setup]\nx = 1\n'
+        out = self.edit(text, ("rules_injection", "off"))
+        self.assertEqual(out, 'tools = [\n  "a",\n[1, 2],\n]\nrules_injection = "off"\n[setup]\nx = 1\n')
+
+    def test_a_table_header_lookalike_inside_a_multi_line_string_is_not_edited(self):
+        text = 'note = """\n[setup]\nmanage_hooks = true\n"""\n'
+        out = self.edit(text, ("setup.manage_hooks", "false"))
+        self.assertEqual(out, text + '\n[setup]\nmanage_hooks = false\n')
+
+    def test_a_key_lookalike_inside_a_multi_line_string_is_not_edited(self):
+        for quote in ('"""', "\'\'\'"):
+            text = 'note = %s\nrules_injection = "on"\n%s\n' % (quote, quote)
+            out = self.edit(text, ("rules_injection", "off"))
+            self.assertEqual(out, text + 'rules_injection = "off"\n')
+
+    def test_a_string_with_brackets_and_a_comment_with_a_quote_do_not_confuse_the_scan(self):
+        text = 'a = "[x"  # it\'s [\nb = [ "]", 1 ]\n[setup]\nmanage_hooks = true\n'
+        out = self.edit(text, ("setup.manage_hooks", "false"))
+        self.assertEqual(out, text.replace("manage_hooks = true", "manage_hooks = false"))
+
     def test_a_new_table_is_appended_after_a_blank_line(self):
         self.assertEqual(self.edit('a = 1\n', ("setup.manage_hooks", "false")), 'a = 1\n\n[setup]\nmanage_hooks = false\n')
 

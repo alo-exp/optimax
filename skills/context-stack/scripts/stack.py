@@ -603,6 +603,44 @@ def _key_parts(dotted):
     return parts
 
 
+def _continuation_lines(lines):
+    """For each ``[body, eol]`` line: True when it starts inside a multi-line string or an unfinished array or inline
+    table, so a ``[`` or ``key =`` there is part of a value, not a table header or a key."""
+    flags, delimiter, depth = [], None, 0
+    for body, _ in lines:
+        flags.append(delimiter is not None or depth > 0)
+        if delimiter is None and depth == 0 and re.match(r"^\s*\[", body):
+            continue  # a table header holds only keys
+        pos = 0
+        while pos < len(body):
+            if delimiter is not None:
+                end = body.find(delimiter, pos)
+                while end > 0 and delimiter == '"""' and body[:end].endswith("\\") and not body[:end].endswith("\\\\"):
+                    end = body.find(delimiter, end + 1)
+                if end < 0:
+                    break
+                delimiter, pos = None, end + 3
+                continue
+            ch = body[pos]
+            if ch == "#":
+                break
+            if ch in "\"'":
+                if body.startswith(ch * 3, pos):
+                    delimiter, pos = ch * 3, pos + 3
+                    continue
+                pos += 1
+                while pos < len(body) and body[pos] != ch:
+                    pos += 2 if ch == '"' and body[pos] == "\\" else 1
+                pos += 1
+                continue
+            if ch in "[{":
+                depth += 1
+            elif ch in "]}":
+                depth = max(0, depth - 1)
+            pos += 1
+    return flags
+
+
 def _split_lines(text):
     """[[body, eol], ...] with each line's own terminator ('' for an unterminated last line)."""
     out = []
@@ -616,7 +654,8 @@ def _set_toml_key(lines, table, key, literal, eol):
     """Set ``key`` in ``table`` (None: the top level) on ``lines`` ([body, eol] pairs). An existing value is replaced
     in place (its indentation, spacing, inline comment and line ending stay); a new key goes after the table's last
     key. Raises ValueError for a multi-line value."""
-    headers = [i for i, (body, _) in enumerate(lines) if re.match(r"^\s*\[", body)]
+    inside = _continuation_lines(lines)
+    headers = [i for i, (body, _) in enumerate(lines) if re.match(r"^\s*\[", body) and not inside[i]]
 
     def terminate_last():
         if lines and not lines[-1][1]:
@@ -641,7 +680,7 @@ def _set_toml_key(lines, table, key, literal, eol):
     pattern = re.compile(r"^(\s*(?:%s|\"%s\"|'%s')\s*=\s*)(.*)$" % ((re.escape(key),) * 3))
     last = anchor
     for i in range(start, end):
-        match = pattern.match(lines[i][0])
+        match = None if inside[i] else pattern.match(lines[i][0])
         if match:
             rest = match.group(2).strip()
             if rest.startswith('"""') or rest.startswith("'''") or (rest.startswith("[") and "]" not in rest):
