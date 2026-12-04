@@ -335,11 +335,12 @@ class LedgerError(ValueError):
     """A ledger the controller cannot accept. `reason` is the bare cause; `sequence` the offending
     row (1 = metadata; None when the whole file, such as its header, is at fault)."""
 
-    def __init__(self, message, sequence=None, reason=None, owner=None):
+    def __init__(self, message, sequence=None, reason=None, owner=None, owner_also=None):
         super().__init__(message)
         self.sequence = sequence
         self.reason = message if reason is None else reason
         self.owner = owner  # the user spelling the ledger holds, when only the letter case differs from --user
+        self.owner_also = owner_also  # the same spelling, when the ledger is damaged beyond it
 
 
 def _csv_damage(message, line=None):
@@ -355,6 +356,13 @@ class _Rows(list):
     `origin` is "working" for the project ledger, so only its errors name the file."""
     lines = None
     origin = None
+    first = 1  # the CSV reader's line_num after the header
+
+
+def _start_line(ends, first, sequence):
+    """The line row `sequence` (1 = metadata) starts on, given the end line of each row and of the header: a row of
+    several lines (a quoted field with a line break) is named where it starts, like an unparseable one."""
+    return (ends[sequence - 2] if sequence >= 2 else first) + 1
 
 
 def _read_ledger_csv(stream):
@@ -363,6 +371,7 @@ def _read_ledger_csv(stream):
         header = tuple(reader.fieldnames or ())
         rows = _Rows()
         rows.lines = []
+        rows.first = reader.line_num
         for row in reader:
             rows.append(row)
             rows.lines.append(reader.line_num)
@@ -1185,11 +1194,21 @@ class Engine:
         projections = tuple(field for field in PROJECTIONS if field in header)
         if not rows:
             raise LedgerError("ledger metadata is missing", 1)
-        for index, row in enumerate(rows, 1):
+        for index, row in enumerate(rows, 1):  # before any row is normalized below
             owner = row.get("user_id")
             if (isinstance(owner, str) and owner != self.user and owner.casefold() == self.user.casefold()
                     and set(row) == set(header)):
-                raise LedgerError(_OWNER_REASON % (owner, self.user), index, owner=owner)
+                # Only the letter case of the user differs. Keep checking under the spelling the ledger holds, so
+                # damage further down is named too and the file is not called healthy.
+                try:
+                    twin = Engine(self.root, owner)
+                except ValueError:
+                    twin = None
+                found = None if twin is None else twin._first_damage(header, rows)
+                if found is None:
+                    raise LedgerError(_OWNER_REASON % (owner, self.user), index, owner=owner)
+                raise LedgerError(found[1], found[0], owner_also=owner)
+        for index, row in enumerate(rows, 1):
             if (set(row) != set(header) or row["schema_version"] != version
                     or row["sequence"] != str(index) or row["user_id"] != self.user
                     or row["event_type"] not in EVENT_TYPES):
@@ -1260,10 +1279,13 @@ class Engine:
         if error.sequence is not None:
             place.append("sequence %d" % error.sequence)
             if lines and 0 < error.sequence <= len(lines):
-                place.append("line %d" % lines[error.sequence - 1])
+                place.append("line %d" % _start_line(lines, rows.first, error.sequence))
         remedy = self._remedy() if error.owner is None else _OWNER_REMEDY % error.owner
+        if error.owner_also is not None:
+            remedy = "The ledger also holds user %s, not %s (rerun with --user %s). %s" % (
+                error.owner_also, self.user, error.owner_also, remedy)
         return LedgerError("%s (%s). %s" % (error.reason, ", ".join(place), remedy),
-                           error.sequence, error.reason, error.owner)
+                           error.sequence, error.reason, error.owner, error.owner_also)
 
     def _remedy(self):
         """What to do about a damaged ledger; it ends with the read-only doctor command."""
@@ -2010,11 +2032,12 @@ class Engine:
         the CSV itself stops parsing (sequence, line, reason) if it does."""
         lines = list(io.StringIO(payload.decode("utf-8", "surrogateescape"), newline=""))
         previous = csv.field_size_limit(_CSV_FIELD_LIMIT)
-        header, rows, ends, failure = (), [], [], None
+        header, rows, ends, failure, first = (), [], [], None, 1
         try:
             reader = csv.DictReader(iter(lines), strict=True)
             try:
                 header = tuple(reader.fieldnames or ())
+                first = reader.line_num
                 for row in reader:
                     rows.append(row)
                     ends.append(reader.line_num)
@@ -2023,20 +2046,23 @@ class Engine:
                            "invalid CSV: " + " ".join(str(error).splitlines()))
         finally:
             csv.field_size_limit(previous)
-        return dict(lines=lines, header=header, rows=rows, ends=ends, failure=failure)
+        return dict(lines=lines, header=header, rows=rows, ends=ends, failure=failure, first=first)
 
     def _first_damage(self, header, rows):
         """(sequence, reason) of the first row this controller cannot accept, else None. Copies the rows."""
         sequence = reason = None
+        checker = self  # judges the rows before the damage: under the owner's spelling when only the case differs
         try:
             self._validate_rows_raw(header, [dict(row) for row in rows])
         except LedgerError as error:
             sequence, reason = error.sequence, error.reason
+            if error.owner_also is not None:
+                checker = Engine(self.root, error.owner_also)
         prefix = rows if sequence is None and reason is None else rows[:(sequence or 1) - 1]
         if prefix:
             try:
-                checked, _ = self._validate_rows_raw(header, [dict(row) for row in prefix])
-                self._state_raw(checked)
+                checked, _ = checker._validate_rows_raw(header, [dict(row) for row in prefix])
+                checker._state_raw(checked)
             except LedgerError as error:
                 return error.sequence, error.reason
         if reason is not None:
@@ -2059,13 +2085,14 @@ class Engine:
             for index, row in enumerate(rows, 1):
                 if any(_SURROGATE.search(value) for value in
                        [*row.keys(), *row.values()] if isinstance(value, str)):
-                    found.append((index, ends[index - 1], "invalid UTF-8 bytes"))
+                    found.append((index, _start_line(ends, parsed["first"], index), "invalid UTF-8 bytes"))
                     usable = rows[:index - 1]
                     break
             damage = self._first_damage(header, usable)
             if damage is not None:
                 sequence, reason = damage
-                found.append((sequence or 0, ends[sequence - 1] if sequence and sequence <= len(ends) else 1, reason))
+                found.append((sequence or 0, _start_line(ends, parsed["first"], sequence)
+                              if sequence and sequence <= len(ends) else 1, reason))
         report = dict(rows=len(rows), first_bad=None, valid_rows=len(rows), rows_after=0, keep_bytes=None)
         if found:
             sequence, line, reason = min(found, key=lambda item: item[0])
@@ -2145,13 +2172,20 @@ class Engine:
             if keep < 1 else report["repair"]["note"])
         owner = self._spelling_owner(payload)
         if owner is not None:
-            report.update(ledger_user=owner, hint=_OWNER_REMEDY % owner + " (the ledger holds user %s)" % owner)
+            only = found["first_bad"] is not None and found["first_bad"]["reason"] == _OWNER_REASON % (owner, self.user)
+            report.update(ledger_user=owner, hint=(_OWNER_REMEDY % owner + " (the ledger holds user %s)" % owner) if only
+                          else "%s. The ledger holds user %s, not %s: rerun with --user %s" % (
+                              report["hint"], owner, self.user, owner))
         if bom:
             report["byte_order_mark"] = True
-            report["hint"] = (_BOM_HINT + " " + report["hint"]) if keep >= 1 and not head_valid else (
-                _BOM_REASON + ". " + report["hint"])
             if keep >= 1 and drop == 0:
+                # the mark is the only fault: repair keeps every row, so the generic "discards" text does not apply
                 report["repair"]["note"] = _BOM_HINT
+                if not head_valid:
+                    report["hint"] = _BOM_HINT
+            if report["hint"] != _BOM_HINT:
+                report["hint"] = (_BOM_HINT + " " + report["hint"]) if keep >= 1 and not head_valid else (
+                    _BOM_REASON + ". " + report["hint"])
         if not repair:
             return report
         if head_valid:
@@ -2224,12 +2258,16 @@ class Engine:
         if parsed["header"] != FIELDS:
             raise self._off_impossible(error)
         rows = parsed["rows"]
-        torn = False
-        if rows and parsed["failure"] is None and not payload.endswith((b"\n", b"\r")):
-            # A last row that has no line end and does not validate is a torn write that still parses as CSV: it
-            # is cut like an unparseable tail, or the off row after it would be lost by `doctor --repair`.
+        bad = None  # index of the first row that does not validate
+        if rows:
             damage = self._first_damage(parsed["header"], rows)
-            torn = damage is not None and damage[0] == len(rows)
+            if damage is not None and damage[0] and damage[0] <= len(rows):
+                bad = damage[0] - 1
+        # A last row that has no line end and does not validate is a torn write that still parses as CSV: it is cut
+        # like an unparseable tail, or the off row after it would be lost by `doctor --repair`. A damaged row that
+        # ends in a line end is never cut: `off` only appends to those bytes.
+        torn = (bad is not None and bad == len(rows) - 1 and parsed["failure"] is None
+                and not payload.endswith((b"\n", b"\r")))
         owner = self.user
         if rows and isinstance(rows[0].get("user_id"), str) and rows[0]["user_id"] != self.user:
             owner = rows[0]["user_id"]
@@ -2237,8 +2275,8 @@ class Engine:
                 raise LedgerError("ledger %s holds rows recorded for user %s, not %s; nothing was written: rerun "
                                   "with --user %s" % (self.path, owner, self.user, owner))
         latest = None
-        for row in rows:
-            if row.get("event_type") != "session":
+        for index, row in enumerate(rows):
+            if index == bad or row.get("event_type") != "session":
                 continue
             try:
                 data = json.loads(row["data"])
@@ -2248,6 +2286,8 @@ class Engine:
                 latest = data["enabled"]
         changed = latest is not False
         backup = None
+        cut = False
+        written = original
         if changed:
             kept = payload
             if torn:
@@ -2260,8 +2300,9 @@ class Engine:
             if (parsed["failure"] is not None or torn or bom or fresh) and original.strip():
                 backup = self._write_backup(access, original)
             separator = b"" if kept.endswith((b"\n", b"\r")) else b"\r\n"
+            # a sequence too long to be a row number (an int() of thousands of digits is refused) is not comparable
             numbers = [int(row["sequence"]) for row in rows
-                       if isinstance(row.get("sequence"), str) and re.fullmatch(r"[0-9]+", row["sequence"])]
+                       if isinstance(row.get("sequence"), str) and re.fullmatch(r"[0-9]{1,18}", row["sequence"])]
             sequence = max(numbers + [len(rows)])
             added = b""
             if not rows:
@@ -2270,12 +2311,27 @@ class Engine:
                     "root": str(self.root), "user_id": owner, "policy_version": POLICY_VERSION})
             data = dict(session=session, enabled=False, generation=uuid.uuid4().hex, source="explicit")
             added += self._event_bytes(sequence + 1, owner, "session", data)
-            self._replace_ledger_bytes(access, kept + separator + added)
+            cut = len(kept) < len(payload)
+            written = kept + separator + added
+            self._replace_ledger_bytes(access, written)
+        # Only a byte order mark or an empty file was the fault, and it is gone: nothing was cut and the written bytes
+        # validate, so the ledger is not reported as damaged. Anything else stays "damaged" (a cut, or damage that stays).
+        mended = (bom or fresh) and not cut and self._inspect(written)["first_bad"] is None
         result = dict(enabled=False, session_state="off", session=session, user_id=self.user, root=str(self.root),
-                      ledger=str(self.path), changed=changed, ledger_damaged=True, ledger_error=str(error),
+                      ledger=str(self.path), changed=changed, ledger_damaged=not mended, ledger_error=str(error),
                       hint="the session is off, but this ledger is damaged and other commands still fail: see "
                            "the doctor command at the end of ledger_error")
-        if backup is not None:
+        if mended:
+            what = ("a byte order mark in front of the header was dropped" if bom else
+                    "the ledger file was empty or held only part of its header, so it was started over")
+            result["hint"] = "the session is off. %s%s. Run status to see that the ledger loads" % (
+                what[0].upper() + what[1:], "; the original is saved as " + backup.name if backup is not None else "")
+            if backup is not None:
+                result["ledger_backup"] = str(backup)
+        elif backup is not None and not cut:
+            result.update(ledger_backup=str(backup), hint=(
+                result["hint"] + "; the original, before its byte order mark was dropped, is saved as " + backup.name))
+        elif backup is not None:
             result.update(ledger_backup=str(backup), hint=(
                 "the session is off. The ledger could not be read past its last parseable row, so the file now ends "
                 "there plus the off row; the longer original is saved as %s. Run status to see whether the "
@@ -2666,8 +2722,9 @@ class Engine:
         a run may be assessed from any session, for example after /clear.
 
         A run that is already assessed is reported first, whatever else is wrong with the request (an identical
-        request is idempotent). Missing or unusable fields are one ValueError naming each of them and the
-        receipt.py command of the run's platform (`platform_hint` when the run is unknown); nothing is recorded.
+        request is idempotent). Missing or unusable fields, and a score or verified that is not usable, are one
+        ValueError naming each of them and the receipt.py command of the run's platform (`platform_hint` when the
+        run is unknown); nothing is recorded.
         """
         request = dict(run_id=run_id, score=score, effective_model_id=effective_model_id,
                        effective_effort=effective_effort, execution_id=execution_id, verified=verified)

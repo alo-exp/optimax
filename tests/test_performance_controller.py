@@ -2938,3 +2938,185 @@ class ReceiptCommandCarriesSince(ControllerCase):
         done = subprocess.run(words + ["--sessions-dir", str(sessions), "--now", "2026-12-07T12:00:00Z"],
                               capture_output=True, text=True)
         self.assertNotEqual(done.returncode, 2, done.stderr)  # 2 is not_found
+
+
+class LenientOffReadsValidatedRowsOnly(DamagedLedgerCase):
+    """P2b-C2R1-01 / P2b-C2R1-02: `off` takes the session's state from rows that validate, so a last row that does
+    not validate cannot make an `on` session look off; a huge sequence number does not crash it."""
+
+    def invalid_off_row(self, trailing_newline):
+        records = read_records(self.path)
+        row = list(records[2])  # sA's on row
+        row[1] = str(len(records))
+        row[2] = "not-a-time"
+        row[-1] = row[-1].replace('"enabled":true', '"enabled":false')
+        self.assertIn('"enabled":false', row[-1])
+        out = io.StringIO(newline="")
+        csv.writer(out).writerow(row)
+        text = out.getvalue().encode("utf-8")
+        self.path.write_bytes(self.good + (text if trailing_newline else text.rstrip(b"\r\n")))
+
+    def test_an_invalid_unterminated_last_row_that_says_off_is_cut_and_the_off_survives_repair(self):
+        self.invalid_off_row(trailing_newline=False)
+        damaged = self.path.read_bytes()
+        done = self.cli(self.root, "u1", "sA", "off")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        result = json.loads(done.stdout)
+        self.assertEqual((result["session_state"], result["changed"]), ("off", True))
+        backups = [name for name in os.listdir(self.root / "model-perf") if ".corrupt-" in name]
+        self.assertEqual([(self.root / "model-perf" / name).read_bytes() for name in backups], [damaged])
+        repaired = self.cli(self.root, "u1", "sA", "doctor", "--repair")
+        self.assertEqual(repaired.returncode, 0, repaired.stderr)
+        self.assertEqual(self.ok(self.root, "u1", "sA", "status")["session_state"], "off")
+        self.assertEqual(self.ok(self.root, "u1", "sB", "status")["session_state"], "on")
+
+    def test_an_invalid_terminated_last_row_that_says_off_still_gets_the_off_row_appended(self):
+        self.invalid_off_row(trailing_newline=True)
+        damaged = self.path.read_bytes()
+        done = self.cli(self.root, "u1", "sA", "off")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        result = json.loads(done.stdout)
+        self.assertEqual((result["session_state"], result["changed"]), ("off", True))
+        after = self.path.read_bytes()
+        self.assertTrue(after.startswith(damaged) and len(after) > len(damaged), "off only appends")
+        self.assertEqual(self.cli(self.root, "u1", "sA", "off").returncode, 0)
+        self.assertEqual(self.path.read_bytes(), after, "the second off writes nothing")
+
+    def test_a_5000_digit_sequence_does_not_crash_off(self):
+        records = read_records(self.path)
+        records[3][1] = "7" * 5000
+        write_records(self.path, records)
+        self.break_session_row(sequence=2, value='"yes"')  # the ledger no longer validates: the lenient path
+        done = self.cli(self.root, "u1", "sA", "off")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["session_state"], "off")
+
+
+class BomDoctorHint(DamagedLedgerCase):
+    """P2b-C2R1-03: a ledger whose only fault is a byte order mark is told what --repair really does (keeps every
+    row), not that it discards 0 rows written after some damage."""
+
+    def test_the_hint_is_the_byte_order_mark_text_alone(self):
+        self.path.write_bytes(b"\xef\xbb\xbf" + self.good)
+        report = self.ok(self.root, "u1", "sA", "doctor")
+        self.assertEqual(report["hint"], performance._BOM_HINT)
+        self.assertEqual(report["repair"]["note"], performance._BOM_HINT)
+        for text in (report["hint"], report["repair"]["note"]):
+            self.assertNotIn("discards the other", text)
+            self.assertNotIn("written after the damage", text)
+
+
+class LenientOffWording(DamagedLedgerCase):
+    """P2b-C2R1-04: `off` on a ledger whose only fault is a byte order mark (or an empty file) cuts nothing, so it says
+    nothing about a cut and does not call the repaired ledger damaged; a real cut still does."""
+
+    def test_a_byte_order_mark_only_is_dropped_and_not_called_a_cut(self):
+        self.path.write_bytes(b"\xef\xbb\xbf" + self.good)
+        result = self.ok(self.root, "u1", "sA", "off")
+        self.assertEqual(result["session_state"], "off")
+        self.assertIs(result["ledger_damaged"], False)
+        self.assertNotIn("could not be read past", result["hint"])
+        self.assertNotIn("other commands still fail", result["hint"])
+        self.assertIn("byte order mark", result["hint"])
+        self.assertIn(Path(result["ledger_backup"]).name, result["hint"])
+        self.assertEqual(self.ok(self.root, "u1", "sA", "status")["session_state"], "off")
+        self.assertTrue(self.ok(self.root, "u1", "sA", "doctor")["healthy"])
+
+    def test_an_empty_ledger_is_started_over_without_a_cut_claim(self):
+        self.path.write_bytes(b"  \r\n")
+        result = self.ok(self.root, "u1", "sA", "off")
+        self.assertIs(result["ledger_damaged"], False)
+        self.assertNotIn("could not be read past", result["hint"])
+        self.assertIn("started over", result["hint"])
+        self.assertEqual(self.ok(self.root, "u1", "sA", "status")["session_state"], "off")
+
+    def test_a_real_cut_still_says_so_and_stays_damaged(self):
+        self.path.write_bytes(self.good[:-40])
+        result = self.ok(self.root, "u1", "sA", "off")
+        self.assertIs(result["ledger_damaged"], True)
+        self.assertIn("could not be read past its last parseable row", result["hint"])
+
+    def test_damage_that_stays_is_still_reported_as_damaged(self):
+        self.break_session_row(sequence=3)
+        self.assertIs(self.ok(self.root, "u1", "sA", "off")["ledger_damaged"], True)
+
+    def test_a_byte_order_mark_with_damage_behind_it_stays_damaged_and_claims_no_cut(self):
+        self.break_session_row(sequence=3)
+        self.path.write_bytes(b"\xef\xbb\xbf" + self.path.read_bytes())
+        result = self.ok(self.root, "u1", "sA", "off")
+        self.assertIs(result["ledger_damaged"], True)
+        self.assertNotIn("could not be read past", result["hint"])
+        self.assertIn(Path(result["ledger_backup"]).name, result["hint"])
+
+
+class UserSpellingWithDamage(DamagedLedgerCase):
+    """P2b-C2R1-05: a ledger recorded for `U1`, read as `u1`, that is also damaged further down must not be called
+    healthy: the checks go on under the owner's spelling and the damage is named with the owner."""
+
+    def setUp(self):
+        super().setUp()
+        records = read_records(self.path)
+        for row in records[1:]:
+            row[4] = "U1"
+            row[-1] = row[-1].replace('"user_id":"u1"', '"user_id":"U1"')
+        records[3][2] = "not-a-time"  # sB's on row (sequence 3)
+        write_records(self.path, records)
+
+    def test_status_names_the_damage_and_the_owner_not_nothing_is_wrong(self):
+        done = self.cli(self.root, "u1", "sA", "status")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("sequence 3", done.stderr)
+        self.assertIn("line 4", done.stderr)
+        self.assertIn("rerun with --user U1", done.stderr)
+        self.assertNotIn("Nothing is wrong", done.stderr)
+        self.assertNotIn("ledger holds user U1, not u1", done.stderr.split("sequence 3")[0])
+
+    def test_doctor_reports_the_damage_row_and_still_names_the_owner(self):
+        report = self.ok(self.root, "u1", "sA", "doctor")
+        self.assertFalse(report["healthy"])
+        self.assertEqual(report["first_bad"]["sequence"], 3)
+        self.assertEqual(report["ledger_user"], "U1")
+        self.assertIn("rerun with --user U1", report["hint"])
+        self.assertNotIn("Nothing is wrong", report["hint"])
+
+    def test_doctor_under_the_owner_spelling_reports_the_same_damage(self):
+        self.path.rename(self.path.with_name("U1-model-perf.csv"))
+        report = self.ok(self.root, "U1", "sA", "doctor")
+        self.assertEqual(report["first_bad"]["sequence"], 3)
+        self.assertNotIn("ledger_user", report)
+
+    def test_a_ledger_that_is_only_spelled_differently_still_gets_the_plain_remedy(self):
+        write_records(self.path, [row if i != 3 else row[:2] + ["2026-12-04T10:00:00+00:00"] + row[3:]
+                                  for i, row in enumerate(read_records(self.path))])
+        done = self.cli(self.root, "u1", "sA", "status")
+        self.assertIn("Nothing is wrong with the file: rerun with --user U1", done.stderr)
+        report = self.ok(self.root, "u1", "sA", "doctor")
+        self.assertIn("Nothing is wrong with the file: rerun with --user U1", report["hint"])
+
+
+class MultiLineRowDamageLine(DamagedLedgerCase):
+    """P2b-C2R1-06: a damaged row that spans several lines is reported at the line it starts on, like an
+    unparseable one."""
+
+    def setUp(self):
+        super().setUp()
+        records = read_records(self.path)
+        records[3][2] = "not\na-time"  # sB's on row (sequence 3): starts on line 4, ends on line 5
+        write_records(self.path, records)
+
+    def test_status_names_the_start_line(self):
+        done = self.cli(self.root, "u1", "sA", "status")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("sequence 3", done.stderr)
+        self.assertRegex(done.stderr, r"sequence 3, line 4\)")
+
+    def test_doctor_names_the_start_line(self):
+        report = self.ok(self.root, "u1", "sA", "doctor")
+        self.assertEqual((report["first_bad"]["sequence"], report["first_bad"]["line"]), (3, 4))
+
+    def test_the_first_row_of_a_ledger_starts_on_line_two(self):
+        records = read_records(self.path)
+        records[1][2] = "not\na-time"
+        write_records(self.path, records)
+        self.assertEqual(self.ok(self.root, "u1", "sA", "doctor")["first_bad"]["line"], 2)
+        self.assertRegex(self.cli(self.root, "u1", "sA", "status").stderr, r"sequence 1, line 2\)")
