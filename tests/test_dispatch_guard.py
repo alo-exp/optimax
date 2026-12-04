@@ -1914,9 +1914,21 @@ class FollowUpTests(GuardCase):
 
     def test_mcp_namesakes_are_not_follow_ups(self):
         self.assessed_claude_run()
-        for tool in ("mcp__ccd_session_mgmt__send_message", "mcp__x__followup_task", "send_input"):
+        for tool in ("mcp__ccd_session_mgmt__send_message", "mcp__x__followup_task"):
             with self.subTest(tool=tool):
                 self.assertAllowed(self.claude_followup(tool_name=tool))
+
+    def test_send_input_is_not_a_codex_resume_tool_so_it_is_not_a_follow_up(self):
+        # P1-R1-03 (settled by a live check on Codex CLI 0.173.0): the root's collaboration tools are spawn_agent,
+        # followup_task, send_message, wait_agent, interrupt_agent and list_agents. There is no send_input, and only
+        # followup_task resumes a finished child, so the matcher names exactly followup_task and send_message.
+        self.assessed_claude_run()
+        self.assertAllowed(self.claude_followup(tool_name="send_input"))
+        self.engine_.set_enabled(SESSION, True, platform="codex")
+        run = self.prepare_codex(self.engine_)
+        self.assess(run, self.engine_, "thread-1")
+        self.assertAllowed(self.codex_followup(run["task_name_marker"], tool="send_input"))
+        self.denial(self.codex_followup(run["task_name_marker"], tool="followup_task"))
 
     def test_malformed_tool_input_fails_open(self):
         self.assessed_claude_run()
@@ -1946,6 +1958,22 @@ class FollowUpTests(GuardCase):
                                                                                    run["run_id"]), reason)
                     self.assertIn(STDIN_PREPARE, reason)
                     self.assertEqual(json.loads(reason.splitlines()[3])["platform"], "codex")
+
+    def test_followup_to_an_abandoned_run_says_abandoned_not_assessed(self):
+        # RT-C1-codex-3: `abandon` closes a run with an assessment row, but its helper never finished or was scored.
+        self.engine_.set_enabled(SESSION, True, platform="codex")
+        run = self.prepare_codex(self.engine_)
+        self.engine_.abandon(run["run_id"])
+        reason = self.denial(self.codex_followup(run["task_name_marker"], tool="followup_task"))
+        self.assertIn(run["run_id"], reason)
+        self.assertIn("abandoned", reason.splitlines()[1])
+        self.assertNotIn("is assessed", reason)
+        self.assertIn(STDIN_PREPARE, reason)
+        done = self.prepare_codex(self.engine_)
+        self.assess(done, self.engine_, "thread-2")
+        reason = self.denial(self.codex_followup(done["task_name_marker"], tool="followup_task"))
+        self.assertIn("and it is assessed.", reason)
+        self.assertNotIn("abandoned", reason)
 
     def test_codex_followup_to_pending_unknown_or_parent_is_allowed(self):
         self.engine_.set_enabled(SESSION, True, platform="codex")

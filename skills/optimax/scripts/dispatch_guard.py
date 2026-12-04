@@ -204,7 +204,13 @@ def _is_dispatch(name):
 
 
 def _is_followup(name):
-    """Claude `SendMessage`, or a Codex `followup_task` / `send_message` (host-prefixed too), never an MCP tool."""
+    """Claude `SendMessage`, or a Codex `followup_task` / `send_message` (host-prefixed too), never an MCP tool.
+
+    Those two are the only Codex tools that message a helper in a way that matters: a live check on Codex CLI 0.173.0
+    lists the root's collaboration tools as spawn_agent, followup_task, send_message, wait_agent, interrupt_agent and
+    list_agents. There is no `send_input`, and `followup_task` resumes a finished child while `send_message` does not,
+    so no other name is matched.
+    """
     return isinstance(name, str) and (name == "SendMessage" or (
         not name.startswith("mcp__") and name.endswith(("followup_task", "send_message"))))
 
@@ -329,12 +335,14 @@ def _read_ledger(path):
 class _Scan(object):
     """What one pass over a ledger found."""
 
-    __slots__ = ("current", "launches", "assessed", "damaged", "bad_line", "mentioned", "bound", "executions")
+    __slots__ = ("current", "launches", "assessed", "abandoned", "damaged", "bad_line", "mentioned", "bound",
+                 "executions")
 
     def __init__(self):
         self.current = None       # the last parseable session row of this session
         self.launches = {}        # run id -> launch data (this session's, plus the wanted marker run ids)
-        self.assessed = set()     # every assessed run id
+        self.assessed = set()     # every assessed run id (an abandoned run is closed by an assessment row too)
+        self.abandoned = set()    # the run ids among them that `abandon` closed (execution id `abandoned-<run_id>`)
         self.damaged = False      # a row the controller would refuse was seen
         self.bad_line = None      # line number of the first such row, when known
         self.mentioned = False    # a bad row mentions this session
@@ -423,6 +431,8 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
                 result.launches[row[ident]] = data
         elif event == "assessment":
             result.assessed.add(row[ident])
+            if "abandoned-" + row[ident] in raw:
+                result.abandoned.add(row[ident])
             if targets and any(target in raw for target in targets):
                 try:
                     execution = json.loads(raw)["request"]["execution_id"]
@@ -751,7 +761,8 @@ def _decide_followup(payload, env, name):
                    if len(matches) == 1 and matches[0] in scan.assessed else None)
         if hit:
             mine = [(run_id, data) for run_id, data in scan.launches.items() if data.get("session") == holder.session]
-            return _followup_reason(root, request.session, request.here, host, holder, mine, hit)
+            return _followup_reason(root, request.session, request.here, host, holder, mine, hit,
+                                    abandoned=hit[1] in scan.abandoned)
     raise _Allow
 
 
@@ -1069,14 +1080,14 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
     return _finish(host, lines + _other_ledgers(on) + [off])
 
 
-def _followup_reason(root, session, here, host, holder, mine, hit, windows=None):
+def _followup_reason(root, session, here, host, holder, mine, hit, windows=None, abandoned=False):
     """Deny text for a message to a finished helper: start a new prepared dispatch instead."""
     windows = os.name == "nt" if windows is None else windows
     helper, run_id = hit
     base = _base_command(_shown_root(holder, root), holder.session or session, here, _user_of(holder.path), windows)
-    lines = [_FIRST_LINE,
-             "Helper {} finished run {} and it is assessed. New or fix work is a new prepared dispatch:".format(
-                 helper, run_id)]
+    state = ("Helper {} run {} was abandoned and is closed." if abandoned else
+             "Helper {} finished run {} and it is assessed.")
+    lines = [_FIRST_LINE, state.format(helper, run_id) + " New or fix work is a new prepared dispatch:"]
     lines += _stdin_lines(base, "prepare", _example(host, mine), windows)
     lines += ["Give the new helper the files and the previous report. If the user asked for the same helper, tell them "
               "Optimax scores each piece of work separately, or stop the guard for this session:",
