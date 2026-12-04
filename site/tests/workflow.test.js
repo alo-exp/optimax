@@ -13,7 +13,7 @@ test('pull requests build the site with the same path filter as main', () => {
   const pr = triggers.match(/^ {2}pull_request:\n([\s\S]*?)(?=^ {2}\S|$(?![\s\S]))/m)?.[1];
   assert.ok(pr, 'no pull_request trigger');
   assert.deepEqual(pathsOf(pr), pathsOf(push));
-  assert.deepEqual(pathsOf(pr), ['site/**', 'docs/next/**', '.github/workflows/pages.yml']);
+  assert.deepEqual(pathsOf(pr), ['site/**', 'docs/next/**', '.github/workflows/pages.yml', '.claude-plugin/plugin.json']);
 });
 
 test('deployment stays gated to main and the build tolerates a pull request', () => {

@@ -525,6 +525,12 @@ class ReleaseDocAndListTests(unittest.TestCase):
                 members = len(plugin.namelist())
         self.assertEqual(int(stated.group(1)), members, 'releasing.md must count the built archive members')
 
+    def test_the_releasing_and_architecture_pages_name_the_stack_redact_module(self):
+        releasing = (ROOT / 'site/content/docs/releasing.md').read_text(encoding='utf-8')
+        architecture = (ROOT / 'site/content/docs/architecture.md').read_text(encoding='utf-8')
+        self.assertIn('`stack_redact.py`', releasing, 'releasing.md must list stack_redact.py in the context-stack scripts')
+        self.assertIn('`stack_redact.py`', architecture, 'architecture.md must name the stack_redact.py module')
+
     def test_the_releasing_page_has_no_stale_install_guide_sentence(self):
         page = (ROOT / 'site/content/docs/releasing.md').read_text(encoding='utf-8')
         self.assertNotIn('v0.2.0', page)
