@@ -147,6 +147,13 @@ class ParseHostsTests(unittest.TestCase):
                 self.assertEqual(result["user"], "alice")
                 self.assertEqual(sorted(result["users"]), ["alice", "user"])
 
+    def test_a_tagged_or_flow_value_on_a_key_nobody_reads_is_skipped(self):
+        text = ("github.com:\n    oauth_token: !!null %s\n    git_protocol: !!str https\n    editor: {a: b}\n"
+                "    user: alice\n") % TOKEN
+        result = identity.parse_hosts(text)
+        self.assertEqual(result, {"github.com": {"user": "alice", "users": []}})
+        self.assertNotIn(TOKEN, repr(result))
+
     def test_a_login_named_user_alone_under_users_is_not_an_active_user(self):
         result = identity.parse_hosts("github.com:\n    users:\n        user:\n")["github.com"]
         self.assertIsNone(result["user"])
@@ -216,6 +223,20 @@ class GhAccountsTests(Sandbox):
         result = self.accounts()
         self.assertEqual(result, ("alice", [], None))
         self.assertNotIn(TOKEN, repr(result))
+
+    def test_a_tagged_token_on_another_key_does_not_hide_the_user(self):
+        self.hosts("github.com:\n    oauth_token: !!null %s\n    git_protocol: !!str https\n    user: alice\n" % TOKEN)
+        result = self.accounts()
+        self.assertEqual(result, ("alice", [], None))
+        self.assertNotIn(TOKEN, repr(result))
+
+    def test_a_tagged_user_value_fails_closed(self):
+        self.hosts("github.com:\n    user: !!null alice\n")
+        self.assertEqual(self.accounts(), (None, [], "gh_config_unparsed"))
+
+    def test_an_unreadable_users_map_fails_closed(self):
+        self.hosts("github.com:\n    users: {}\n    user: alice\n")
+        self.assertEqual(self.accounts(), (None, [], "gh_config_unparsed"))
 
     def test_no_user_key_gives_nothing(self):
         self.hosts("github.com:\n    oauth_token: %s\n    git_protocol: https\n" % TOKEN)
@@ -296,6 +317,26 @@ GLAB = textwrap.dedent("""\
     """) % TOKEN
 
 
+GLAB_TAGGED = textwrap.dedent("""\
+    check_update: false
+    display_hyperlinks: false
+    editor: !!null vim
+    aliases: {}
+    host: gitlab.com
+    hosts:
+        gitlab.com:
+            api_host: gitlab.com
+            git_protocol: https
+            token: !!null glpat-SECRETTOKENVALUE0123
+            user: alice
+        git.example.com:
+            api_host: git.example.com
+            git_protocol: ssh
+            token: !!null glpat-SECRETTOKENVALUE4567
+            user: bob
+    """)
+
+
 class GlabAccountTests(Sandbox):
     def setUp(self):
         super().setUp()
@@ -313,6 +354,25 @@ class GlabAccountTests(Sandbox):
         result = self.account()
         self.assertEqual(result, ("alice", None))
         self.assertNotIn(TOKEN, repr(result))
+
+    def test_a_realistic_config_with_tagged_tokens_and_empty_aliases_still_returns_the_user(self):
+        self.config_file(GLAB_TAGGED)
+        result = self.account()
+        self.assertEqual(result, ("alice", None))
+        self.assertEqual(self.account(GITLAB_HOST="git.example.com"), ("bob", None))
+        self.assertNotIn("SECRETTOKEN", repr(result))
+
+    def test_a_tag_on_the_user_value_fails_closed(self):
+        self.config_file("hosts:\n    gitlab.com:\n        token: x\n        user: !!null alice\n")
+        self.assertEqual(self.account(), (None, "glab_config_unparsed"))
+
+    def test_an_unreadable_hosts_section_or_host_entry_fails_closed(self):
+        for text in ("hosts: {gitlab.com: {user: alice}}\n",
+                     "hosts: &hosts\n    gitlab.com:\n        user: alice\n",
+                     "hosts:\n    gitlab.com: {user: alice}\n"):
+            with self.subTest(text=text):
+                self.config_file(text)
+                self.assertEqual(self.account(), (None, "glab_config_unparsed"))
 
     def test_no_user_key_or_no_file_gives_nothing(self):
         self.assertEqual(self.account(), (None, None))

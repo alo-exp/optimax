@@ -1,4 +1,11 @@
-"""Stub (TDD red phase)."""
+"""Resolver helpers that detect the version-control identity this machine is signed in with.
+
+gh_config_dir and gh_accounts read the GitHub CLI's hosts.yml; glab_config_dir and glab_account read the GitLab
+CLI's config.yml; git_github_user runs `git config --global github.user` with a scrubbed environment. detect() asks
+them in that order and returns the safe ledger ids (normalize() lowercases and checks each one). A small block-YAML
+reader handles only the keys these files need. It never returns a token, never runs gh or glab, and never uses the
+network.
+"""
 import os
 import re
 import stat
@@ -110,11 +117,24 @@ def _scalar(raw):
     return raw or None
 
 
+_UNREADABLE = object()  # the value of a line _scalar cannot read exactly (a tag, anchor, flow collection, ...)
+
+
+def _consumed(children, key):
+    """The (value, children) entry under `key`, or (None, {}) when absent. ValueError when that entry is unreadable."""
+    entry = children.get(key, (None, {}))
+    if entry[0] is _UNREADABLE:
+        raise ValueError("%s is not readable" % key)
+    return entry
+
+
 def _tree(text):
     """Parse the block-mapping subset gh and glab write into {key: (value, children)}.
 
-    Raises ValueError for what it cannot read exactly: a tab in the indentation, a flow collection, an anchor, an
-    alias, a tag or a block scalar. Lines that are not `key: value` (list items, document markers) are skipped.
+    A value this reader cannot read exactly (a tag, an anchor, an alias, a flow collection, a block scalar, a broken
+    quote) is stored as _UNREADABLE and does not stop the parse: callers fail only when a key they consume is one.
+    Raises ValueError for what breaks the structure: a tab in the indentation. Lines that are not `key: value` (list
+    items, document markers) are skipped.
     """
     root = {}
     stack = [(-1, root)]
@@ -131,7 +151,10 @@ def _tree(text):
         key = match.group("key").strip()
         if len(key) > 1 and key[0] == key[-1] and key[0] in "\"'":
             key = key[1:-1]
-        value = _scalar(match.group("value") or "")
+        try:
+            value = _scalar(match.group("value") or "")
+        except ValueError:
+            value = _UNREADABLE
         indent = len(lead)
         while stack[-1][0] >= indent:
             stack.pop()
@@ -142,13 +165,18 @@ def _tree(text):
 
 
 def _host_map(tree):
-    """{host: {"user": active login or None, "users": [logins under `users:`]}} for hosts at one level."""
+    """{host: {"user": active login or None, "users": [logins under `users:`]}} for hosts at one level.
+
+    Every key at this level is a host, so an unreadable host entry raises ValueError.
+    """
     hosts = {}
     for host, (value, children) in tree.items():
+        if value is _UNREADABLE:
+            raise ValueError("host entry is not readable")
         if value is not None:
             continue
-        user = children.get("user", (None, {}))[0]
-        accounts = list(children.get("users", (None, {}))[1])
+        user = _consumed(children, "user")[0]
+        accounts = list(_consumed(children, "users")[1])
         hosts[host] = {"user": user, "users": accounts}
     return hosts
 
@@ -158,6 +186,7 @@ def parse_hosts(text):
 
     Only `user:` directly under the host is the active login; keys under `users:` are other accounts, so a
     login that is literally called `user` is never misread. Token values are parsed over but never returned.
+    An unreadable `user` or `users` value (or host entry) raises; an unreadable value on any other key is skipped.
     """
     return _host_map(_tree(text))
 
@@ -235,7 +264,7 @@ def glab_account(env, home):
     if status != "ok":
         return None, "glab_config_unreadable"
     try:
-        section = _tree(text).get("hosts", (None, {}))
+        section = _consumed(_tree(text), "hosts")
         hosts = _host_map(section[1]) if section[0] is None else {}
     except (ValueError, RecursionError):
         return None, "glab_config_unparsed"
