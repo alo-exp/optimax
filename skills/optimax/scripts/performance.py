@@ -3312,12 +3312,17 @@ class Engine:
                     access.ledger_present = True
                 except FileNotFoundError:
                     pass
+            conflicted, entry = self._read_ledger_bytes(access), self._index_entry()
             try:
                 result["reconcile"] = self._reconcile_locked(access, ours, base, session, write_ours=True)
             except ValueError as error:
                 return refuse("reconcile_failed", error)
             add = _git(self.root, "add", "-f", "--", relative, timeout=_GIT_INDEX_TIMEOUT)
             if add.returncode != 0:
+                # Restore exactly what this call changed: the conflicted working ledger and its index entry.
+                if conflicted is not None:
+                    self._replace_ledger_bytes(access, conflicted)
+                result["restored"] = self._restore_index(entry)
                 return refuse("add_failed", add.stderr, status="commit_failed")
             self._load(access)
         result.update(status="merge_resolved", next_step=(

@@ -691,6 +691,40 @@ class LedgerSyncTests(unittest.TestCase):
         self.assertEqual((track["epoch"], track["step"], track["eligible_count"]),
                          (runs[5]["epoch"], runs[5]["step"], 1))
 
+    def test_a_failed_add_while_resolving_a_merge_conflict_restores_the_working_ledger(self):
+        """CL-014 (calculator.md): after a failure sync restores the working ledger, also on the merge path."""
+        thread_a = self.clone("thread-a", "thread-a")
+        engine_a = Engine(thread_a, USER)
+        self.work(engine_a, "session-a", pairs=1, label="a1")
+        self.sync(engine_a, "session-a", push=True)
+        self.merge_to_main(thread_a, "thread-a")
+        thread_b = self.clone("thread-b", "thread-b")
+        engine_b = Engine(thread_b, USER)
+        self.work(engine_b, "session-b", pairs=2, label="b")
+        self.sync(engine_b, "session-b", push=True)
+        self.work(engine_a, "session-a", pairs=1, label="a2")
+        self.sync(engine_a, "session-a", push=True)
+        self.merge_to_main(thread_a, "thread-a")
+        git(thread_b, "fetch", "-q", "origin")
+        self.assertNotEqual(git(thread_b, "merge", "--no-edit", "origin/main", check=False).returncode, 0)
+        before = (thread_b / LEDGER).read_bytes()
+        unmerged = git(thread_b, "ls-files", "-u").stdout
+        self.assertIn(b"<<<<<<<", before)
+        real = performance._git
+
+        def refuse_add(root, *args, **kwargs):
+            if args and args[0] == "add":
+                return performance._GitResult(1, b"", "fatal: unable to write index")
+            return real(root, *args, **kwargs)
+
+        with patch.object(performance, "_git", side_effect=refuse_add):
+            failed = self.sync(engine_b, "session-b", push=True)
+        self.assertEqual((failed["status"], failed["reasons"]), ("commit_failed", ["add_failed"]))
+        self.assertEqual((thread_b / LEDGER).read_bytes(), before, "the working ledger is as it was before sync")
+        self.assertEqual(git(thread_b, "ls-files", "-u").stdout, unmerged)
+        resolved = self.sync(engine_b, "session-b", push=True)  # and a later sync still resolves the conflict
+        self.assertEqual(resolved["status"], "merge_resolved")
+
     def test_reconcile_keeps_ours_when_main_has_no_ledger_and_adopts_main_when_ours_is_a_prefix(self):
         path = self.clone("solo", "thread-s")
         engine = Engine(path, USER)
