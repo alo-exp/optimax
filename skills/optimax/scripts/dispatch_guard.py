@@ -150,6 +150,7 @@ _DEVICES = frozenset(("con", "prn", "aux", "nul") + tuple("com%d" % n for n in r
                      + tuple("lpt%d" % n for n in range(10)))  # Windows device names (com0 and lpt0 count)
 _WINDOWS_UNSAFE = re.compile(r'["%$`]')  # still expanded inside double quotes by cmd.exe, Git Bash or PowerShell
 _PATH_TEXT = re.compile(r"[^\x00-\x1f\x7f]{1,300}")  # control characters and very long paths get a placeholder
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")  # a printed graph path with one of these gets the placeholder instead
 _RUN_ID = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _MARKER_LINE = re.compile(r"optimax-run:[ \t]*(.*)")
 _STACK_LINE = re.compile(r"optimax-stack:[ \t]*(.*)")
@@ -526,7 +527,8 @@ def _stack_problems(values, listed):
     else:
         why = _graph_problem(graph)
         if why:
-            shown = _shown(graph) if _PATH_TEXT.fullmatch(graph) else "<path>"
+            # The bad path is the actionable value, so it is shown whole up to the text limit (MAC-C2-F1).
+            shown = graph if len(graph) <= _TEXT_LIMIT and not _CONTROL_CHARS.search(graph) else "<path>"
             problems.append("graphify=%s %s" % (shown, why))
     exact = fields.get("leanctx")
     if exact is None:

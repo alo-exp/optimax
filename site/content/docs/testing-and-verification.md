@@ -10,47 +10,47 @@ Optimax separates four kinds of evidence, and so should every claim about it: a 
 
 ## The Python suite
 
-Run it from the repository root with `python3 -B -m unittest discover -s tests`. On 4 December 2026, a run of the full suite on Linux with Python 3.13.18 reported 2,260 tests passing, with 2 skipped and none failing, against the 0.7.6 source tree. The suite uses temporary directories, fake binaries, fake MCP servers and real temporary git repositories, and its stack tests run against temporary homes.
+Run it from the repository root with `python3 -B -m unittest discover -s tests`. On 4 December 2026, a run of the full suite on Linux with Python 3.13.18 ran 2,695 tests with none failing, skipped tests included, against the 0.7.6 source tree. The suite uses temporary directories, fake binaries, fake MCP servers and real temporary git repositories, and its stack tests run against temporary homes.
 
-| File | Passing | What it covers |
+| File | Tests | What it covers |
 | --- | --- | --- |
 | `test_performance.py` | 135 | The durable controller: ledger validation and replay, locking and directory pinning, schema upgrade, binding and its error messages, durability, identity, assessment rules and the model-revert guard |
 | `test_performance_activation.py` | 39 | Activation-aware controller behaviour: `--scope` defaults, `--source`, `session_state`, old-reader compatibility |
-| `test_performance_controller.py` | 169 | 0.7.6 controller behaviour: root normalisation, user selection, damaged ledgers, lock timeout, model-id canonicalisation, assess and off notices, and the Codex guard-trust probe |
+| `test_performance_controller.py` | 233 | 0.7.6 controller behaviour: root normalisation, user selection, damaged ledgers, lock timeout, model-id canonicalisation, assess and off notices, and the Codex guard-trust probe |
 | `test_performance_crossversion.py` | 9 | 0.7.6 ledgers replayed by the frozen 0.7.5 controller, and the reverse, including a mixed ledger written by both |
 | `test_performance_pending.py` | 6 | Pending reservations: status, prepare and off report this session's unassessed launches, derived from existing rows with no new event type |
-| `test_identity.py` | 70 | The automatic user id detector: GitHub CLI, global git `github.user` and GitLab CLI config files read from fixtures, host choice, hostile and oversized files, the scrubbed git child process and its timeout, and the shared safe-id pattern |
-| `test_activation_user.py` | 125 | The user id resolution in the activation module: precedence, the project pin file, matching against existing ledgers, the one-time question, the `SessionStart` hook text and the guard's read-only hint |
-| `test_performance_user.py` | 58 | The controller's automatic user id: `--user` optional, `user` and `user_source` output, pin writing and `--pin-user`, the ask errors, and that no id is stored in the ledger |
+| `test_identity.py` | 73 | The automatic user id detector: GitHub CLI, global git `github.user` and GitLab CLI config files read from fixtures, host choice, hostile and oversized files, the scrubbed git child process and its timeout, and the shared safe-id pattern |
+| `test_activation_user.py` | 153 | The user id resolution in the activation module: precedence, the project pin file, matching against existing ledgers, the one-time question, the `SessionStart` hook text and the guard's read-only hint |
+| `test_performance_user.py` | 59 | The controller's automatic user id: `--user` optional, `user` and `user_source` output, pin writing and `--pin-user`, the ask errors, and that no id is stored in the ledger |
 | `test_activation.py` | 171 | The read-only preference resolver and `SessionStart` hook: precedence, consent records, ownership and root binding, the team file |
-| `test_dispatch_guard.py` | 291 | The read-only `PreToolUse` dispatch guard: denials and allowances, marker parsing, fail-open paths, and that it writes nothing |
-| `test_doc_commands.py` | 88 | Doc contracts: controller commands and their flags, dispatch-guard text, the changelog, the skill and references, the mirrored messages, and this page's counts. They read documents only, so they show what the docs say, not that a host follows it |
+| `test_dispatch_guard.py` | 393 | The read-only `PreToolUse` dispatch guard: denials and allowances, marker parsing, fail-open paths, and that it writes nothing |
+| `test_doc_commands.py` | 129 | Doc contracts: controller commands and their flags, dispatch-guard text, the changelog, the skill and references, the mirrored messages, and this page's counts. They read documents only, so they show what the docs say, not that a host follows it |
 | `test_policy_v5.py` | 23 | Policy v5 ledgers: v4-to-v5 adoption, Claude track migration, the Design tier, and frozen v4 and v5 replay |
 | `test_policy_v6.py` | 26 | Policy v6 ledgers: `business_doc` merging into `design`, adoption, migration, replay and routing |
-| `test_ladder.py` | 54 | The pure calculator and its CLI: windows, thresholds, floors, capability fallback |
-| `test_ledger_sync.py` | 31 | Team sync and reconcile using real temporary git repositories |
-| `test_instruction_audit.py` | 21 | The activation instruction audit and its safety boundaries |
+| `test_ladder.py` | 55 | The pure calculator and its CLI: windows, thresholds, floors, capability fallback |
+| `test_ledger_sync.py` | 32 | Team sync and reconcile using real temporary git repositories |
+| `test_instruction_audit.py` | 32 | The activation instruction audit and its safety boundaries |
 | `test_session_policy.py` | 13 | Orchestrator recommendation, consultation gate and execution contract helpers |
-| `test_work_breakdown.py` | 54 | The readiness and execution-checkpoint validator |
-| `test_native_dispatch.py` | 28 | Dispatch argument preparation, fail-closed capability checks and receipt validation |
-| `test_receipt.py` | 82 | The receipt finder, tested against sanitised copies of real Claude Code and Codex host records, plus the Pi `pi-preflight` check and the gateway-attested `pi` report against synthetic Pi sessions, `models.json` files and gateway logs |
+| `test_work_breakdown.py` | 55 | The readiness and execution-checkpoint validator |
+| `test_native_dispatch.py` | 32 | Dispatch argument preparation, fail-closed capability checks and receipt validation |
+| `test_receipt.py` | 85 | The receipt finder, tested against sanitised copies of real Claude Code and Codex host records, plus the Pi `pi-preflight` check and the gateway-attested `pi` report against synthetic Pi sessions, `models.json` files and gateway logs |
 | `test_receipt_docs.py` | 14 | Packaged instruction contracts for receipts, the Pi gateway section and trusted ids; the module says these do not prove host compliance |
-| `test_review_contracts.py` | 8 | Packaged instruction-contract regressions; the module says these do not prove host compliance |
+| `test_review_contracts.py` | 30 | Packaged instruction-contract regressions; the module says these do not prove host compliance |
 | `test_isolated_mode.py` | 5 | Scripts run under `-I`, `-P` and `PYTHONSAFEPATH=1` from any working directory |
 | `test_0_bootstrap.py` | 2 | The shared no-bytecode bootstrap: its flags are set, and a plain unittest run of a copy of `skills/` writes no bytecode |
 | `test_no_bytecode.py` | 3 | Entry scripts never write bytecode into the plugin directory: each sets `sys.dont_write_bytecode` before importing a sibling module |
 | `test_python_floor.py` | 10 | The kernel scripts parse and run on the Python 3.9 floor: a feature-version parse, an AST deny-list of 3.10-only library calls and syntax, and a smoke run under a real 3.9 interpreter when one is present |
 | `test_windows_locking.py` | 17 | Portable regressions for Windows lock selection, errors and cleanup |
-| `test_optimax_packaging.py` | 31 | Archive contents, manifests, versions against the changelog, four hooks, no root `plugin.json`, determinism |
+| `test_optimax_packaging.py` | 32 | Archive contents, manifests, versions against the changelog, four hooks, no root `plugin.json`, determinism |
 | `test_release_safety.py` | 21 | Failure safety for archive building and promotion: rollback, interruption, symlinks, foreign files |
-| `test_stack_cli.py` | 240 | The `stack.py` CLI against temporary homes, fake binaries and fake MCP servers |
-| `test_stack_hosts.py` | 143 | Claude and Codex host planners and the atomic applier |
-| `test_stack_install.py` | 113 | The consent store, install plans, services and project files |
-| `test_stack_probe.py` | 52 | MCP handshakes, health, identity, versions and duplicate detection |
-| `test_stack_runtime.py` | 63 | The manifest runtime |
-| `test_stack_toml.py` | 45 | The structural, text-preserving Codex `config.toml` editor |
+| `test_stack_cli.py` | 319 | The `stack.py` CLI against temporary homes, fake binaries and fake MCP servers |
+| `test_stack_hosts.py` | 169 | Claude and Codex host planners and the atomic applier |
+| `test_stack_install.py` | 128 | The consent store, install plans, services and project files |
+| `test_stack_probe.py` | 61 | MCP handshakes, health, identity, versions and duplicate detection |
+| `test_stack_runtime.py` | 76 | The manifest runtime |
+| `test_stack_toml.py` | 55 | The structural, text-preserving Codex `config.toml` editor |
 
-Each count is the tests that passed in that file's run on the same date. Subtests are not counted, and the rows sum to the total above. The table lists every `test_*.py` file in `tests/`.
+Each count is the number of tests that `unittest.TestLoader` collects from that file on the same date. Skipped tests are included, subtests are not, and the rows sum to the total above. The table lists every `test_*.py` file in `tests/`.
 
 The suites also cover the current three-tool behaviour and the retirement of the other two. A compatibility fixture, `tests/fixtures/legacy-manifest-v0.6.1.json`, is the 0.6.1 legacy manifest that the migration tests read.
 
