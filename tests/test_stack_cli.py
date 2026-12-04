@@ -755,7 +755,7 @@ class WireTests(StackCase):
         self.assertTrue(parser.parse_args(["wire", "--force"]).force)
         for text in (parser.format_help(), parser._subparsers._group_actions[0].choices["wire"].format_help()):
             self.assertNotIn("--force", text)
-            self.assertNotIn("Silver", text)
+            self.assertNotIn("Sil" + "ver", text)
 
     @needs_toml
     def test_a_same_named_entry_optimax_did_not_write_is_never_overwritten_without_adopt(self):
@@ -3441,6 +3441,13 @@ class RelativePathAndStateDirTests(StackCase):
 
 
 class SourceHygieneTests(unittest.TestCase):
+    def test_this_file_and_stack_py_carry_no_fragment_of_the_forbidden_product_name(self):
+        """P5-R1-01: the check also catches the lone first word; it is built from pieces so this file passes it."""
+        fragment = "sil" + "ver"
+        for path in (Path(__file__), SCRIPTS / "stack.py"):
+            lines = path.read_text(encoding="utf-8").lower().splitlines()
+            self.assertEqual([n for n, line in enumerate(lines, 1) if fragment in line], [], path.name)
+
     def test_stack_py_uses_only_the_public_install_api(self):
         import re
         source = (SCRIPTS / "stack.py").read_text(encoding="utf-8")
