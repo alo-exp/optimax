@@ -784,6 +784,22 @@ class ContextModeAndAliasTests(HostCase):
         self.assertEqual(servers["context-mode"]["env"], {"K": "v"})
         self.assertIn("fold", change.description)
 
+    def test_claude_does_not_fold_an_unrelated_server_that_only_has_a_lean_ctx_prefixed_name(self):
+        # P4b-C2R1-03: the alias key is lean-ctx but the server is another package whose name starts with lean-ctx-
+        for args in (["-y", "@acme/lean-ctx-helper"], ["-y", "@acme/lean-ctx"], ["-y", "lean-ctx-helper"], ["lean-ctx-other", "mcp"]):
+            self.put(self.claude_json, {"mcpServers": {"lean-ctx": {"command": "npx", "args": args, "env": {"K": "v"}}}})
+            changes = sh.plan_claude_mcp({"leanctx": ENTRIES["leanctx"]}, self.home, self.env)
+            servers = self.written(self.only(changes))["mcpServers"]
+            self.assertEqual(servers["lean-ctx"], {"command": "npx", "args": args, "env": {"K": "v"}}, args)
+            self.assertNotIn("env", servers["leanctx"], args)
+
+    def test_claude_still_folds_the_lean_ctx_binary_and_a_versioned_npx_launch(self):
+        for entry in ({"command": "/usr/bin/lean-ctx", "args": ["mcp"]}, {"command": "npx", "args": ["-y", "lean-ctx@1.2.3"]}):
+            self.put(self.claude_json, {"mcpServers": {"lean-ctx": dict(entry, env={"K": "v"})}})
+            servers = self.written(self.only(sh.plan_claude_mcp({"leanctx": ENTRIES["leanctx"]}, self.home, self.env)))["mcpServers"]
+            self.assertNotIn("lean-ctx", servers, entry)
+            self.assertEqual(servers["leanctx"]["env"], {"K": "v"}, entry)
+
     def test_claude_fold_into_existing_canonical_entry_keeps_canonical_values(self):
         self.put(self.claude_json, {"mcpServers": {
             "leanctx": dict(ENTRIES["leanctx"], env={"A": "canon"}),
@@ -832,6 +848,16 @@ class ContextModeAndAliasTests(HostCase):
         self.assertEqual(list(servers), ["leanctx"])
         self.assertEqual(servers["leanctx"]["env"], {"LEAN_CTX_X": "1"})
         self.assertEqual(servers["leanctx"]["startup_timeout_sec"], 45)
+
+    @needs_toml
+    def test_codex_does_not_fold_an_unrelated_server_that_only_has_a_lean_ctx_prefixed_name(self):
+        self.put(self.codex_toml, '[mcp_servers.lean-ctx]\ncommand = "npx"\nargs = ["-y", "@acme/lean-ctx-helper"]\n'
+                                  '\n[mcp_servers.lean-ctx.env]\nK = "v"\n')
+        change = self.only(sh.plan_codex_mcp({"leanctx": ENTRIES["leanctx"]}, self.home, self.env))
+        servers = tomllib.loads(change.after)["mcp_servers"]
+        self.assertEqual(servers["lean-ctx"]["args"], ["-y", "@acme/lean-ctx-helper"])
+        self.assertEqual(servers["lean-ctx"]["env"], {"K": "v"})
+        self.assertNotIn("env", servers["leanctx"])
 
     def test_context_mode_cache_heal_session_hook_is_on_the_removal_list(self):
         heal = 'node "/home/u/.claude/plugins/cache/context-mode/context-mode/1.0.9/hooks/context-mode-cache-heal.mjs"'

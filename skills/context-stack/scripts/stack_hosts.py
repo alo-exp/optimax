@@ -410,8 +410,10 @@ def _alias_is_tool(canon: str, alias: str, entry: Any) -> bool:
     program = _program_name(entry.get("command"))
     args = [a for a in entry.get("args", []) if isinstance(a, str)] if isinstance(entry.get("args"), list) else []
     if canon == "leanctx":
-        names = [program] + [os.path.basename(a.replace("\\", "/")).lower() for a in args if not a.startswith("-")][:1]
-        return any(n == "lean-ctx" or n.startswith("lean-ctx@") or n.startswith("lean-ctx-") for n in names if n)
+        # only the lean-ctx binary, or an exact lean-ctx / lean-ctx@<version> package argument (not lean-ctx-helper)
+        first = [a for a in args if not a.startswith("-")][:1]  # a scoped package (@acme/...) is someone else's
+        names = [program] + [os.path.basename(a.replace("\\", "/")).lower() for a in first if not a.startswith("@")]
+        return any(n == "lean-ctx" or n.startswith("lean-ctx@") for n in names if n)
     return True
 
 
