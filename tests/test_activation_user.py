@@ -1302,10 +1302,6 @@ class DashSessionTests(HookSandbox):
 # ---------------------------------------------------------------- batch 3 (package S3)
 # P3-R1-01/02/03/06/08, P1-R1-01, CL-002, CL-006 and CL-007 for the activation hook and preference code.
 
-import shlex  # noqa: E402
-
-SELF_TEST = "ox_guard_selftest"
-
 
 class OverlongFallbackTests(HookSandbox):
     """P3-R1-01: the fixed fallback text keeps what a Codex session needs after `on`."""
