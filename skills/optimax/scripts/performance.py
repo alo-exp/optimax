@@ -826,10 +826,21 @@ def _lock_timeout(env=None):
     return int(value) if value == int(value) else value
 
 
+def _open_without_following(path, flags, dir_fd=None):
+    """os.open that never follows a symlink: O_NOFOLLOW where the system has it, else an explicit lstat first (a
+    missing file still raises FileNotFoundError, as open would)."""
+    if not getattr(os, "O_NOFOLLOW", 0):
+        if stat.S_ISLNK(os.lstat(path, dir_fd=dir_fd).st_mode):
+            raise ValueError("ledger paths must not be symlinks")
+    if dir_fd is None:
+        return os.open(path, flags)
+    return os.open(path, flags, dir_fd=dir_fd)
+
+
 def _file_contains(path, needles, chunk=1 << 20):
     """True when any of `needles` (bytes) occurs in the regular file at `path`; never follows a symlink."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    descriptor = os.open(path, flags)
+    descriptor = _open_without_following(path, flags)
     with os.fdopen(descriptor, "rb") as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
             return False
@@ -1080,9 +1091,9 @@ class Engine:
             flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
             try:
                 if directory_fd is None:
-                    descriptor = os.open(self.path, flags)
+                    descriptor = _open_without_following(self.path, flags)
                 else:
-                    descriptor = os.open(self.path.name, flags, dir_fd=directory_fd)
+                    descriptor = _open_without_following(self.path.name, flags, directory_fd)
             except FileNotFoundError:
                 self._check_root_identity(root_fd)
                 return []
@@ -1877,9 +1888,9 @@ class Engine:
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         try:
             if access.directory_fd is None:
-                descriptor = os.open(self.path, flags)
+                descriptor = _open_without_following(self.path, flags)
             else:
-                descriptor = os.open(self.path.name, flags, dir_fd=access.directory_fd)
+                descriptor = _open_without_following(self.path.name, flags, access.directory_fd)
         except FileNotFoundError:
             return None
         with os.fdopen(descriptor, "rb") as stream:

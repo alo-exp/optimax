@@ -398,5 +398,45 @@ class DeviceNameUsers(ControllerCase):
         self.assertFalse((self.root / "model-perf").exists())
 
 
+class NoFollowWithoutOnofollow(ControllerCase):
+    """CL-008: where os.O_NOFOLLOW does not exist (Windows) a symlinked ledger is still refused."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.base / "proj"
+        self.root.mkdir()
+        self.engine = Engine(self.root, "u1")
+        self.engine.set_enabled("s1", True)
+        real = self.engine.path.with_name("real.csv")
+        self.engine.path.rename(real)
+        self.engine.path.symlink_to(real)
+        self.real = real
+
+    def test_reading_a_symlinked_ledger_is_refused(self):
+        with patch.object(os, "O_NOFOLLOW", 0, create=True):
+            with self.engine._transaction(None) as access:
+                with self.assertRaisesRegex(ValueError, "symlink"):
+                    self.engine._read_ledger_bytes(access)
+                with self.assertRaisesRegex(ValueError, "symlink"):
+                    self.engine._load(access)
+
+    def test_scanning_a_symlinked_file_for_a_needle_is_refused(self):
+        import performance
+        with patch.object(os, "O_NOFOLLOW", 0, create=True):
+            with self.assertRaisesRegex(ValueError, "symlink"):
+                performance._file_contains(self.engine.path, (b"s1",))
+
+    def test_a_regular_ledger_and_a_missing_one_behave_as_before(self):
+        import performance
+        self.engine.path.unlink()
+        self.real.rename(self.engine.path)
+        with patch.object(os, "O_NOFOLLOW", 0, create=True):
+            self.assertEqual(self.engine.status("s1")["session_state"], "on")
+            self.assertTrue(performance._file_contains(self.engine.path, (b"s1",)))
+            self.engine.path.unlink()
+            with self.engine._transaction(None) as access:
+                self.assertIsNone(self.engine._read_ledger_bytes(access))
+
+
 if __name__ == "__main__":
     unittest.main()
