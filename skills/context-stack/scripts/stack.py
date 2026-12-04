@@ -1960,9 +1960,11 @@ def run_verify(c):
         add("codex-leanctx-hooks", "fail" if bad else "pass",
             "lean-ctx Codex hooks present: " + "; ".join(bad) if bad else "no lean-ctx Codex hooks")
         notes.append("Codex trusts hooks by content hash and this check cannot see trust state. At Codex's startup "
-                     "\"Hooks need review\" prompt, trust all three Optimax hooks (the SessionStart hook, the PreToolUse "
-                     "dispatch guard and the Stop hook; keys optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0, "
-                     "optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0 and "
+                     "\"Hooks need review\" prompt, trust all four Optimax hooks (the SessionStart hook, the PreToolUse "
+                     "dispatch guard, the UserPromptSubmit hook and the Stop hook; keys "
+                     "optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0, "
+                     "optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0, "
+                     "optimax@alo-labs-codex:hooks/hooks.json:user_prompt_submit:0:0 and "
                      "optimax@alo-labs-codex:hooks/hooks.json:stop:0:0, or optimax@<marketplace>:... for another "
                      "marketplace), and trust ~/.codex/hooks.json after any change (/hooks lists them); then start a new "
                      "session, because /hooks can show a hook as Trusted while a running session still refuses it. "
