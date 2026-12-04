@@ -4014,6 +4014,17 @@ class DiffRedactionUnitTests(unittest.TestCase):
         self.assertIn("--token", diff)
         self.assertIn("--api-key=<redacted>", diff)
 
+    def test_json_header_env_and_url_query_secrets_in_args_are_hidden(self):
+        # P4b-C2R1-01: secrets that are not shaped like "--option value"
+        before = json.dumps({"mcpServers": {"a": {"command": "x", "args": ["mcp"]}}}, indent=2) + "\n"
+        after = json.dumps({"mcpServers": {"a": {"command": "x", "args": [
+            "mcp", "--header", "Authorization: Bearer " + self.SENTINEL, "-H", "X-Api-Key: " + self.SENTINEL,
+            "-e", "API_KEY=" + self.SENTINEL, "https://h.example/mcp?token=" + self.SENTINEL + "&mode=ro"]}}}, indent=2) + "\n"
+        diff = stack.unified(before, after, Path("/home/u/.claude.json"))
+        self.assertNotIn(self.SENTINEL, diff)
+        for kept in ("--header", "Authorization", "API_KEY", "mode=ro", "<redacted>"):
+            self.assertIn(kept, diff)
+
     def test_manifest_tool_args_are_masked_too(self):
         before = json.dumps({"schema": rt.MANIFEST_SCHEMA, "tools": {}}, indent=2) + "\n"
         after = json.dumps({"schema": rt.MANIFEST_SCHEMA, "tools": {"leanctx": {

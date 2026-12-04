@@ -230,6 +230,17 @@ class ClaudeMcpTests(HostCase):
         for kept in ("Authorization", "--api-key", "--token=", "--keep", "plain", "GRAPH_TOKEN", "<redacted>"):
             self.assertIn(kept, drift.description)
 
+    def test_drift_message_hides_secrets_that_are_not_shaped_like_an_option_and_value(self):
+        # P4b-C2R1-01: header, -e and URL query values, whether in the next argument or after =
+        args = ["--header", "Authorization: Bearer SENT-H1", "--header=X-Api-Key: SENT-H2", "-H", "Authorization: Bearer SENT-H3",
+                "-e", "API_KEY=SENT-E1", "--env=GRAPH_TOKEN=SENT-E2", "https://h.example/mcp?token=SENT-Q1&mode=ro", "--keep", "plain"]
+        self.put(self.claude_json, {"mcpServers": {"graphify": {"command": "/mine/graphify", "args": args}}})
+        drift = self.only(sh.plan_claude_mcp(ENTRIES, self.home, self.env), "drift")
+        for secret in ("SENT-H1", "SENT-H2", "SENT-H3", "SENT-E1", "SENT-E2", "SENT-Q1"):
+            self.assertNotIn(secret, drift.description)
+        for kept in ("--header", "Authorization", "API_KEY", "GRAPH_TOKEN", "mode=ro", "--keep", "plain", "<redacted>"):
+            self.assertIn(kept, drift.description)
+
     def test_adopt_overwrites_drifted_entry_and_records_projection(self):
         self.put(self.claude_json, {"mcpServers": {"graphify": {"command": "/mine", "args": []}}})
         change = self.only(sh.plan_claude_mcp({"graphify": ENTRIES["graphify"]}, self.home, self.env, adopt=True))
