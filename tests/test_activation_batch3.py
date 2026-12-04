@@ -1,6 +1,9 @@
 """Batch 3 repairs for the activation hook (S3): P3-R1-01, P3-R1-06, P3-R1-08, P1-R1-01, CL-002."""
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import os
 import shlex
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -71,6 +74,83 @@ class UnusableCodexCwdTests(user_tests.HookSandbox):
                          cwd=str(other))
         self.assertIn("--root " + shlex.quote(str(other)), text)
         self.assertNotIn(str(self.root), text)
+
+
+class PrefsFileNamedSyncTests(base.Sandbox):
+    """CL-006: with OPTIMAX_PREFS_PATH naming a file called sync.json, the retired-consent cleanup is not the prefs file."""
+
+    def setUp(self):
+        super().setUp()
+        self.prefs = self.base / "elsewhere" / "sync.json"
+        self.env = {"OPTIMAX_PREFS_PATH": str(self.prefs)}
+
+    def test_cl_006_off_user_scope_keeps_the_prefs_file_it_just_wrote(self):
+        activation.write_default(self.root, "user", "alice", False, env=self.env, home=self.home, now=base.NOW)
+        self.assertTrue(self.prefs.is_file())
+        self.assertFalse(activation.clear_sync(self.root, "user", env=self.env, home=self.home))
+        self.assertTrue(self.prefs.is_file())
+        state = activation.resolve(self.root, env=self.env, home=self.home)
+        self.assertEqual((state["default"], state["source"]), ("off", "auto:user"))
+
+    def test_cl_006_the_prefs_file_is_not_reported_as_a_retired_sync_consent_file(self):
+        activation.write_default(self.root, "user", "alice", True, env=self.env, home=self.home, now=base.NOW)
+        state = activation.sync_state(self.root, env=self.env, home=self.home)
+        self.assertNotIn("sync_consent_ignored", state["details"])
+
+    def test_cl_006_a_real_retired_consent_file_beside_another_prefs_name_is_still_removed(self):
+        prefs = self.base / "elsewhere" / "prefs.json"
+        env = {"OPTIMAX_PREFS_PATH": str(prefs)}
+        activation.write_default(self.root, "user", "alice", False, env=env, home=self.home, now=base.NOW)
+        consent = prefs.parent / "sync.json"
+        consent.write_text("{}", encoding="utf-8")
+        self.assertTrue(activation.clear_sync(self.root, "user", env=env, home=self.home))
+        self.assertFalse(consent.exists())
+        self.assertTrue(prefs.is_file())
+
+    def test_cl_006_the_controller_off_user_scope_leaves_the_off_default_in_place(self):
+        script = base.SCRIPTS / "performance.py"
+        done = subprocess.run(
+            [sys.executable, "-I", "-B", str(script), "--root", str(self.root), "--session", "s1", "--user", "alice",
+             "off", "--scope", "user"], capture_output=True, text=True, timeout=60,
+            env={"HOME": str(self.home), "PATH": os.environ.get("PATH", ""), "OPTIMAX_PREFS_PATH": str(self.prefs)})
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(self.prefs.is_file(), done.stdout)
+        self.assertNotIn("sync_consent_cleared", done.stdout)
+
+
+class CodexInvocationTests(user_tests.HookSandbox):
+    """CL-007: a Codex session is told the Codex form of the skill, not the Claude-only slash command."""
+
+    def codex(self, **extra):
+        return self.text("startup", env=self.env, host="codex", **extra)
+
+    def assert_codex_form(self, text, scope_words):
+        self.assertIsNotNone(text)
+        self.assertNotIn("/optimax:optimax", text)
+        for words in scope_words:
+            self.assertIn("`$optimax on --scope %s`" % words, text)
+
+    def test_cl_007_reconfirm_text_on_codex(self):
+        self.put(self.project_file(), record("on", policy_version="activation-v0"))
+        self.put(self.user_file(), record("on", "user", policy_version="activation-v0"))
+        self.assert_codex_form(self.codex(), ("project", "user"))
+
+    def test_cl_007_suggest_text_on_codex(self):
+        self.put(self.root / ".optimax" / "team.json", {"schema": 1, "suggest": "on"})
+        self.assert_codex_form(self.codex(), ("project",))
+
+    def test_cl_007_foreign_or_corrupt_pref_text_on_codex(self):
+        self.put(self.project_file(), "not json")
+        text = self.codex()
+        self.assertNotIn("/optimax:optimax", text)
+        self.assertIn("`$optimax on --scope project`", text)
+        self.assertIn("`off --scope project`", text)
+
+    def test_cl_007_claude_keeps_the_slash_command(self):
+        self.put(self.project_file(), record("on", policy_version="activation-v0"))
+        text = self.text("startup", env=self.env, host="claude")
+        self.assertIn("`/optimax:optimax on --scope project`", text)
+        self.assertNotIn("$optimax", text)
 
 
 class StatusUserTests(user_tests.HookSandbox):

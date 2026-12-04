@@ -348,7 +348,7 @@ class DispatchTests(unittest.TestCase):
 
     def test_p3_r1_04_a_receipt_check_refuses_the_same_run_ids(self):
         bad = "a b"
-        with self.assertRaisesRegex(ValueError, "run_id"):
+        with self.assertRaisesRegex(ValueError, "run_id must be 1 to 64"):
             adapter.validate_receipt(reservation() | {"run_id": bad}, {})
 
     def test_p3_r1_04_ids_the_guard_reads_are_accepted(self):

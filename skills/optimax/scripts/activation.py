@@ -451,7 +451,9 @@ def _user_sync_path(env, home):
     path, reason = _user_path(env, home)
     if path is None or reason:
         return None
-    return path.parent / USER_SYNC
+    found = path.parent / USER_SYNC
+    # OPTIMAX_PREFS_PATH may itself name a file called sync.json: that is the preference file, never a retired consent file.
+    return None if os.path.normcase(str(found)) == os.path.normcase(str(path)) else found
 
 
 def _consent_files(pref_dir, env, home):
@@ -734,18 +736,21 @@ def write_default(root, scope, user_id, enabled, env=None, home=None, now=None):
 def _sync_target(root, scope, env, home):
     if scope == "project":
         return _project_target(root).parent / PROJECT_SYNC
-    path = _user_sync_path(env, home)
-    if path is None:
+    prefs, reason = _user_path(env, home)
+    if prefs is None or reason:
         raise ValueError("OPTIMAX_PREFS_PATH must be an absolute path or a home directory must exist")
-    return path
+    return _user_sync_path(env, home)  # None when the preference file itself is named sync.json
 
 
 def clear_sync(root, scope, env=None, home=None):
     """Remove the retired sync consent file for `scope`. Returns whether a file was removed."""
     env = os.environ if env is None else env
     _check_scope(scope)
+    target = _sync_target(root, scope, env, home)
+    if target is None:
+        return False
     try:
-        os.unlink(_sync_target(root, scope, env, home))
+        os.unlink(target)
     except FileNotFoundError:
         return False
     return True
@@ -1419,6 +1424,7 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=Fals
 
     selftest = _SELF_TEST_LINE if host == "codex" else ""
 
+    invoke = "$optimax" if host == "codex" else "/optimax:optimax"  # the skill's own name differs by host
     parts = []
     if startup:
         if default_on:
@@ -1439,18 +1445,18 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=Fals
             parts.append(
                 "Optimax: a saved default is from an older activation policy and no longer applies. Do not activate "
                 "Optimax. To use a standing default the user must run {} again.".format(
-                    " or ".join("`/optimax:optimax on --scope {}`".format(scope)
+                    " or ".join("`{} on --scope {}`".format(invoke, scope)
                                 for scope in state["reconfirm_scopes"])))
         if (not default_on and state["project_issue"] in ("foreign_pref", "corrupt_pref")
                 and "kill_switch" not in state["reasons"]):
             parts.append(
                 "Optimax: a saved project default does not apply to this checkout (stale, copied or corrupt), so "
-                "no standing default is applied and Optimax stays off. The user can run `/optimax:optimax on "
+                "no standing default is applied and Optimax stays off. The user can run `{} on "
                 "--scope project` or `off --scope project` to replace it, or `activation.py clear-default "
-                "--root <project-root> --scope project` to remove it.")
+                "--root <project-root> --scope project` to remove it.".format(invoke))
         if not parts and state["suggest"] and state["default"] == "unset" and "kill_switch" not in state["reasons"]:
             parts.append("Optimax: this project suggests a standing default. Optimax stays off unless the user "
-                         "chooses; they may run `/optimax:optimax on --scope project`.")
+                         "chooses; they may run `{} on --scope project`.".format(invoke))
         if (state["team_sync"] == "on" and (default_on or ledger) and "kill_switch" not in state["reasons"]
                 and str(env.get("OPTIMAX_SYNC", "")).strip().lower() not in _SYNC_OFF_VALUES):
             parts.append(_TEAM_SYNC_LINE)
