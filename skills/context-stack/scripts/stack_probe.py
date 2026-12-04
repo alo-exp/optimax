@@ -8,14 +8,19 @@ import json
 import os
 import queue
 import re
-import shutil
 import signal
 import subprocess
 import sys
 import threading
 import time
+import tempfile
 import urllib.error
 import urllib.request
+
+try:  # works as a package member and as a top-level script module
+    from . import stack_runtime
+except ImportError:  # pragma: no cover - exercised when scripts/ is on sys.path
+    import stack_runtime
 
 PROTOCOL_VERSION = "2025-06-18"
 CLIENT_INFO = {"name": "optimax", "version": "0.7.6"}
@@ -78,6 +83,10 @@ def _pump(stream, sink, tail=None):
     finally:
         if sink is not None:
             sink.put(None)
+        try:  # only this thread reads the stream, so only it may close it (a blocked read would deadlock a closer)
+            stream.close()
+        except Exception:
+            pass
 
 
 class _Session:
@@ -142,11 +151,11 @@ class _Failure(Exception):
 def mcp_handshake(argv, env=None, timeout=20):
     """initialize -> notifications/initialized -> tools/list (paged) over newline-delimited stdio JSON-RPC.
 
-    ``env`` overlays os.environ. Returns {ok, server_info, tools, error}; never raises.
+    ``env`` is the server's complete environment; None means this process's own. Returns
+    {ok, server_info, tools, error}; never raises.
     """
     result = {"ok": False, "server_info": None, "tools": [], "error": None}
-    full_env = dict(os.environ)
-    full_env.update({str(k): str(v) for k, v in (env or {}).items()})
+    full_env = _complete_env(env)
     kwargs = {}
     if hasattr(os, "setsid"):
         kwargs["start_new_session"] = True
@@ -190,11 +199,10 @@ def mcp_handshake(argv, env=None, timeout=20):
         result["tools"] = []
     finally:
         _terminate_group(proc)
-        for stream in (proc.stdin, proc.stdout, proc.stderr):
-            try:
-                stream.close()
-            except Exception:
-                pass
+        try:  # stdout and stderr are closed by their reader threads: a detached descendant may still hold them
+            proc.stdin.close()
+        except Exception:
+            pass
     return result
 
 
@@ -263,25 +271,41 @@ def agentmemory_health(base_url="http://localhost:3111", timeout=3, opener=None)
 
 # --------------------------------------------------------------------- command probes
 
+def _complete_env(env):
+    """The environment a child gets: ``env`` as given (complete), or this process's own when None."""
+    if env is None:
+        return dict(os.environ)
+    return {str(k): str(v) for k, v in env.items()}
+
+
+def _read_back(handle):
+    handle.seek(0)
+    return handle.read().decode("utf-8", "replace")
+
+
 def _default_runner(argv, env=None, timeout=None, cwd=None):
-    full_env = dict(os.environ)
-    full_env.update(env or {})
+    """Run argv; ``env`` is the child's complete environment (None: this process's own).
+
+    Output goes to temporary files, not pipes, so a detached descendant that keeps the pipes open can neither
+    delay the return nor turn a finished command into a timeout: the result is always the main process's."""
+    full_env = _complete_env(env)
     kwargs = {"start_new_session": True} if hasattr(os, "setsid") else {}
-    try:
-        proc = subprocess.Popen(list(argv), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, env=full_env, cwd=cwd, **kwargs)
-    except OSError as exc:
-        return 127, "", str(exc)
-    try:
-        out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        _signal_group(proc, getattr(signal, "SIGKILL", signal.SIGTERM))
+    with tempfile.TemporaryFile() as out_file, tempfile.TemporaryFile() as err_file:
         try:
-            out, err = proc.communicate(timeout=5)
-        except Exception:
-            out, err = b"", b""
-        return 124, out.decode("utf-8", "replace"), "timed out after %ss" % timeout
-    return proc.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+            proc = subprocess.Popen(list(argv), stdin=subprocess.DEVNULL, stdout=out_file, stderr=err_file,
+                                    env=full_env, cwd=cwd, **kwargs)
+        except OSError as exc:
+            return 127, "", str(exc)
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _signal_group(proc, getattr(signal, "SIGKILL", signal.SIGTERM))
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                pass
+            return 124, _read_back(out_file), "timed out after %ss" % timeout
+        return proc.returncode, _read_back(out_file), _read_back(err_file)
 
 
 def _parse_version(text):
@@ -352,10 +376,10 @@ def tool_versions(commands=None, env=None, runner=None, tools=None):
     ``tools`` limits the probe to a subset. Returns {tool: {ok, version, path, error}}. context-mode reads package.json beside its entrypoint.
     """
     run = runner or _default_runner
-    search_path = (env or os.environ).get("PATH", "")
+    search_path = (os.environ if env is None else env).get("PATH", "")
     out = {}
     for tool in (tools or TOOL_KEYS):
-        path = (commands or {}).get(tool) or shutil.which(TOOL_EXECUTABLES[tool], path=search_path)
+        path = (commands or {}).get(tool) or stack_runtime.find_on_path(TOOL_EXECUTABLES[tool], search_path)
         entry = {"ok": False, "version": None, "path": path, "error": None}
         out[tool] = entry
         if not path:

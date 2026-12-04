@@ -9,6 +9,7 @@ import textwrap
 import threading
 import time
 import unittest
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/context-stack/scripts"
@@ -25,6 +26,9 @@ FAKE_SERVER = textwrap.dedent('''
         time.sleep(600)
     if MODE == "child":
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+        open(os.environ["CHILD_PID_FILE"], "w").write(str(child.pid))
+    if MODE == "detach":
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(25)"], start_new_session=True)
         open(os.environ["CHILD_PID_FILE"], "w").write(str(child.pid))
     if MODE == "noisy":
         sys.stderr.write("stderr noise " * 2000 + "\\n"); sys.stderr.flush()
@@ -130,6 +134,140 @@ class McpHandshakeTests(unittest.TestCase):
                 break
             time.sleep(0.1)
         self.assertFalse(alive, "grandchild survived handshake teardown")
+
+
+def _kill_pid_file(path):
+    try:
+        os.kill(int(Path(path).read_text()), 9)
+    except (OSError, ValueError):
+        pass
+
+
+def _call_with_deadline(function, limit):
+    """Run function in a thread; (finished, value) so a hang is a test failure, not a stuck suite."""
+    box = []
+    thread = threading.Thread(target=lambda: box.append(function()), daemon=True)
+    thread.start()
+    thread.join(limit)
+    return (not thread.is_alive()), (box[0] if box else None)
+
+
+SENTINEL_ENV = "OPTIMAX_TEST_SENTINEL_XDG"
+PRINT_ENV = "import os,sys; sys.stdout.write(repr(os.environ.get('XDG_CONFIG_HOME')))"
+
+
+class DetachedDescendantTests(unittest.TestCase):
+    """P4-10: a detached descendant holding the pipes neither defeats timeouts nor turns success into 124."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.pid_file = Path(self.tmp.name) / "detached.pid"
+        self.addCleanup(_kill_pid_file, self.pid_file)
+        self.server = Path(self.tmp.name) / "fake_server.py"
+        self.server.write_text(FAKE_SERVER)
+        self.script = Path(self.tmp.name) / "detach.py"
+        self.script.write_text(textwrap.dedent('''
+            import subprocess, sys, time
+            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(25)"], start_new_session=True)
+            open(sys.argv[1], "w").write(str(child.pid))
+            sys.stdout.write("out-before-exit\\n"); sys.stdout.flush()
+            sys.stderr.write("err-before-exit\\n"); sys.stderr.flush()
+            if sys.argv[2] == "hang":
+                time.sleep(60)
+            sys.exit(int(sys.argv[2]))
+        '''))
+
+    def run_detached(self, mode, timeout):
+        started = time.monotonic()
+        finished, value = _call_with_deadline(
+            lambda: stack_probe._default_runner([sys.executable, str(self.script), str(self.pid_file), mode],
+                                                timeout=timeout), timeout + 20)
+        return finished, value, time.monotonic() - started
+
+    def test_runner_reports_success_not_124_when_a_detached_child_holds_the_pipes(self):
+        finished, value, elapsed = self.run_detached("0", timeout=3)
+        self.assertTrue(finished, "runner hung on a detached descendant")
+        rc, out, err = value
+        self.assertEqual(rc, 0, value)
+        self.assertIn("out-before-exit", out)
+        self.assertIn("err-before-exit", err)
+        self.assertLess(elapsed, 3)
+
+    def test_runner_returns_the_main_exit_code_not_the_descendants(self):
+        finished, value, _ = self.run_detached("7", timeout=3)
+        self.assertTrue(finished)
+        self.assertEqual(value[0], 7)
+
+    def test_runner_timeout_is_prompt_with_a_detached_child_holding_the_pipes(self):
+        finished, value, elapsed = self.run_detached("hang", timeout=1)
+        self.assertTrue(finished, "runner hung on a detached descendant")
+        self.assertEqual(value[0], 124)
+        self.assertIn("timed out", value[2])
+        self.assertIn("out-before-exit", value[1])
+        self.assertLess(elapsed, 4)
+
+    def test_handshake_with_a_detached_child_holding_the_pipes_still_finishes(self):
+        finished, result = _call_with_deadline(
+            lambda: stack_probe.mcp_handshake([sys.executable, str(self.server), "detach"],
+                                              dict(os.environ, CHILD_PID_FILE=str(self.pid_file)), timeout=10), 15)
+        self.assertTrue(finished, "handshake hung on a detached descendant")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["tools"], ["alpha", "beta", "gamma"])
+
+
+class ChildEnvironmentTests(unittest.TestCase):
+    """P4-09: children get the controller's environment as their complete environment."""
+
+    def setUp(self):
+        patcher = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": "/real/xdg/sentinel", "CODEX_HOME": "/real/codex"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_runner_does_not_inherit_the_real_environment_when_given_one(self):
+        rc, out, err = stack_probe._default_runner([sys.executable, "-c", PRINT_ENV], env={"PATH": "/usr/bin"})
+        self.assertEqual((rc, out), (0, "None"), err)
+
+    def test_runner_without_an_environment_uses_the_process_environment(self):
+        rc, out, err = stack_probe._default_runner([sys.executable, "-c", PRINT_ENV])
+        self.assertEqual((rc, out), (0, repr("/real/xdg/sentinel")), err)
+
+    def test_handshake_does_not_inherit_the_real_environment_when_given_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server = Path(tmp) / "s.py"
+            server.write_text(FAKE_SERVER)
+            record = Path(tmp) / "env.json"
+            wrapper = Path(tmp) / "w.py"
+            wrapper.write_text("import json, os, sys, runpy\n"
+                               "json.dump({'x': os.environ.get('XDG_CONFIG_HOME'), 'c': os.environ.get('CODEX_HOME')},"
+                               " open(%r, 'w'))\nsys.argv = [%r, 'plain']\nrunpy.run_path(%r, run_name='__main__')\n"
+                               % (str(record), str(server), str(server)))
+            result = stack_probe.mcp_handshake([sys.executable, str(wrapper)], {"PATH": "/usr/bin"}, timeout=10)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(json.loads(record.read_text()), {"x": None, "c": None})
+
+
+class CwdLookupTests(unittest.TestCase):
+    """P4-01: tool lookup goes through PATH only, never the current directory."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.work = Path(self.tmp.name) / "work"
+        self.work.mkdir()
+        for name in ("graphify", "agentmemory", "lean-ctx"):
+            (self.work / name).write_text('#!/bin/sh\necho "9.9.9"\n')
+            (self.work / name).chmod(0o755)
+        cwd = os.getcwd()
+        os.chdir(str(self.work))
+        self.addCleanup(os.chdir, cwd)
+
+    def test_relative_and_empty_path_entries_never_find_a_cwd_file(self):
+        for path in ("", os.pathsep, os.curdir, os.curdir + os.pathsep + "relative/bin"):
+            versions = stack_probe.tool_versions(env={"PATH": path}, tools=["graphify", "agentmemory", "leanctx"])
+            for tool, entry in versions.items():
+                self.assertIsNone(entry["path"], (path, tool))
+                self.assertFalse(entry["ok"], (path, tool))
 
 
 class _Health(BaseHTTPRequestHandler):

@@ -543,5 +543,77 @@ class StateDirTests(SandboxCase):
         self.assertEqual(rt.backups_dir(env, self.home), self.sb.root / "st" / "backups")
 
 
+class CwdExecutableTests(SandboxCase):
+    """P4-01: a bare tool name resolves through PATH only; only absolute paths count as paths."""
+    tools = ()
+
+    def setUp(self):
+        super().setUp()
+        self.work = self.sb.root / "work"
+        self.work.mkdir()
+        for name in ("agentmemory", "lean-ctx", "graphify-mcp"):
+            self.sb.fake(name, self.work)
+        self._cwd = os.getcwd()
+        os.chdir(str(self.work))
+        self.addCleanup(os.chdir, self._cwd)
+
+    def assert_never_cwd(self, env):
+        payload, _ = rt.plan_manifest(env, self.home)
+        for tool in rt.ACTIVE_TOOLS:
+            command = payload["tools"][tool]["command"]
+            self.assertNotIn(str(self.work), command, tool)
+            self.assertEqual(command, rt.TOOL_DEFINITIONS[tool]["executable"], tool)
+
+    def test_bare_names_are_not_taken_from_the_current_directory(self):
+        self.assert_never_cwd(dict(self.env, PATH=str(self.sb.root / "empty")))
+
+    def test_relative_and_empty_path_entries_do_not_reach_the_current_directory(self):
+        for path in ("", os.pathsep, os.curdir, os.curdir + os.pathsep + str(self.sb.root / "empty")):
+            self.assert_never_cwd(dict(self.env, PATH=path))
+
+    def test_a_relative_override_is_neither_selected_nor_recorded(self):
+        env = dict(self.env, PATH=str(self.sb.root / "empty"))
+        for tool in ("agentmemory", "leanctx", "graphify"):
+            env[rt.command_override_name(tool)] = "./" + rt.TOOL_DEFINITIONS[tool]["executable"]
+        self.assert_never_cwd(env)
+
+    def test_a_recorded_relative_command_is_never_launched_or_projected(self):
+        payload, _ = rt.plan_manifest(dict(self.env, PATH=str(self.sb.root / "empty")), self.home)
+        payload["tools"]["agentmemory"]["command"] = "./agentmemory"
+        self.assertEqual(rt.launch_spec(payload, "agentmemory")["command"], "agentmemory")
+        self.assertEqual(rt.mcp_entries(payload)["agentmemory"]["command"], "agentmemory")
+        verdict = rt.validate(payload)
+        self.assertFalse(verdict["valid"])
+
+    def test_absolute_paths_are_still_accepted(self):
+        absolute = self.sb.fake("agentmemory", self.sb.root / "elsewhere")
+        env = dict(self.env, PATH=str(self.sb.root / "empty"))
+        env[rt.command_override_name("agentmemory")] = str(absolute)
+        payload, _ = rt.plan_manifest(env, self.home)
+        self.assertEqual(payload["tools"]["agentmemory"]["command"], str(absolute.resolve()))
+
+    def test_resolve_executable_is_path_only_for_bare_names(self):
+        env = dict(self.env, PATH=str(self.sb.root / "empty"))
+        self.assertIsNone(rt.resolve_executable("agentmemory", env))
+        self.assertIsNone(rt.resolve_executable("./agentmemory", env))
+        self.assertIsNone(rt.resolve_executable("work/agentmemory", env))
+        self.assertEqual(rt.resolve_executable(str(self.work / "agentmemory"), env), str(self.work / "agentmemory"))
+        found = self.sb.fake("agentmemory", self.sb.root / "onpath")
+        self.assertEqual(rt.resolve_executable("agentmemory", dict(env, PATH=str(found.parent))), str(found))
+
+
+class StateDirResolverTests(SandboxCase):
+    """P4-19: one resolver for OPTIMAX_STACK_HOME (strip + expanduser), shared by every module."""
+
+    def test_stack_install_and_runtime_resolve_the_same_directory(self):
+        import stack_install as si
+        for raw in ("~/stk", "  ~/stk  ", str(self.sb.root / "plain"), " " + str(self.sb.root / "padded") + " "):
+            env = dict(self.env, OPTIMAX_STACK_HOME=raw)
+            self.assertEqual(si.stack_home(self.home, env), rt.state_dir(env, self.home), raw)
+            self.assertEqual(si.consent_path(self.home, env), rt.consent_path(env, self.home), raw)
+        env = dict(self.env, OPTIMAX_STACK_HOME="~/stk")
+        self.assertEqual(rt.state_dir(env, self.home), Path("~/stk").expanduser())
+
+
 if __name__ == "__main__":
     unittest.main()

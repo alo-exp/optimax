@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import sys
@@ -108,6 +109,7 @@ def _is_windows(platform_name: Optional[str]) -> bool:
 # ---------------------------------------------------------------- paths
 
 def state_dir(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None) -> Path:
+    """The one resolver for ``$OPTIMAX_STACK_HOME`` (stripped, ``~`` expanded); every module goes through it."""
     override = _value(_environ(env), "OPTIMAX_STACK_HOME")
     return Path(override).expanduser() if override else _home(home) / ".optimax" / "stack"
 
@@ -162,6 +164,46 @@ def receipts_path(env: Optional[Mapping[str, str]] = None, home: Optional[Any] =
 
 def backups_dir(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None) -> Path:
     return state_dir(env, home) / "backups"
+
+
+BACKUPS_KEEP = 20   # newest backup folders kept per kind (host-file backups; -pre-install snapshots)
+CORRUPT_KEEP = 5    # newest consent.json.corrupt-* copies kept
+_BACKUP_STAMP = re.compile(r"^\d{8}T\d{6}(?:\d{6})?Z(?:-pre-install)?$")
+
+
+def _remove(path: Path) -> None:
+    try:
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        else:
+            shutil.rmtree(str(path), ignore_errors=True)
+    except OSError:
+        pass
+
+
+def prune_backups(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None,
+                  keep: int = BACKUPS_KEEP, keep_corrupt: int = CORRUPT_KEEP) -> List[str]:
+    """Delete the oldest backup folders and corrupt-consent copies beyond the bounds; returns what was removed.
+
+    Only folders named like Optimax's own stamps are touched, host-file backups and ``-pre-install`` snapshots
+    each keep their newest ``keep``.  Never raises."""
+    removed = []  # type: List[str]
+    try:
+        root = backups_dir(env, home)
+        entries = sorted(p for p in root.iterdir() if _BACKUP_STAMP.match(p.name)) if root.is_dir() else []
+        groups = ([p for p in entries if not p.name.endswith("-pre-install")],
+                  [p for p in entries if p.name.endswith("-pre-install")])
+        stale = [p for group in groups for p in group[:max(len(group) - keep, 0)]]
+        state = state_dir(env, home)
+        copies = sorted(p for p in state.iterdir() if p.name.startswith("consent.json.corrupt-")) \
+            if state.is_dir() else []
+        stale += copies[:max(len(copies) - keep_corrupt, 0)]
+    except OSError:
+        return removed
+    for path in stale:
+        _remove(path)
+        removed.append(str(path))
+    return removed
 
 
 def _check_not_forbidden(path: Path, home: Optional[Any], env: Optional[Mapping[str, str]]) -> None:
@@ -247,10 +289,50 @@ def _is_global_entrypoint(tool: str, value: str) -> bool:
     return name == definition["executable"].lower() or name in _ENTRYPOINT_ALIASES.get(tool, set())
 
 
+def _has_separator(value: str) -> bool:
+    return os.sep in value or bool(os.altsep and os.altsep in value)
+
+
+def find_on_path(name: str, path: Optional[str]) -> Optional[str]:
+    """Absolute path of the bare executable ``name`` found through the ``PATH`` string ``path``; else None.
+
+    Only absolute ``PATH`` entries count: an empty or relative entry (``:``, ``.``) would mean the current
+    directory, which never supplies a tool.  ``name`` must be a bare name."""
+    if not name or _has_separator(name) or not path:
+        return None
+    for directory in path.split(os.pathsep):
+        directory = directory.strip().strip('"')
+        if not directory or not os.path.isabs(directory):
+            continue
+        found = shutil.which(name, path=directory)
+        if found and os.path.isabs(found):
+            return found
+    return None
+
+
 def _which(name: str, env: Optional[Mapping[str, str]]) -> Optional[str]:
-    if env is None:
-        return shutil.which(name)
-    return shutil.which(name, path=env.get("PATH", ""))
+    return find_on_path(name, (os.environ if env is None else env).get("PATH", ""))
+
+
+def is_launchable(value: Any) -> bool:
+    """A command Optimax may record or launch: a bare name (found through ``PATH``) or an absolute path."""
+    return (isinstance(value, str) and bool(value) and
+            (not _has_separator(value) or os.path.isabs(value)))
+
+
+def resolve_executable(value: Optional[str], env: Optional[Mapping[str, str]]) -> Optional[str]:
+    """Absolute path of an executable given an absolute path or a bare name; None when unresolvable.
+
+    A bare name resolves through ``PATH`` only (never the current directory); a relative path with a separator
+    never resolves."""
+    if not value:
+        return None
+    if not _has_separator(value) and not value.startswith("~"):
+        return _which(value, env)
+    candidate = Path(value).expanduser()
+    if candidate.is_absolute() and candidate.is_file() and os.access(str(candidate), os.X_OK):
+        return str(candidate)
+    return None
 
 
 def _stable_path(path: Path, env: Optional[Mapping[str, str]]) -> str:
@@ -268,12 +350,7 @@ def _stable_path(path: Path, env: Optional[Mapping[str, str]]) -> str:
 
 
 def _resolve(value: str, env: Optional[Mapping[str, str]]) -> Optional[str]:
-    if not value:
-        return None
-    candidate = Path(value).expanduser()
-    if candidate.is_file() and os.access(str(candidate), os.X_OK):
-        return _stable_path(candidate, env)
-    found = _which(value, env)
+    found = resolve_executable(value, env)
     return _stable_path(Path(found), env) if found else None
 
 
@@ -310,7 +387,7 @@ def _select_command(tool: str, prior: Mapping[str, Any], env: Optional[Mapping[s
         if resolved and _is_global_entrypoint(tool, resolved):
             return resolved
     for candidate in (override, recorded):  # not installed yet: keep a plausible recorded name
-        if candidate and _is_global_entrypoint(tool, candidate):
+        if candidate and is_launchable(candidate) and _is_global_entrypoint(tool, candidate):
             return candidate
     return executable
 
@@ -418,6 +495,8 @@ def validate(payload: Mapping[str, Any], require_commands: bool = False,
         command = value.get("command")
         if not isinstance(command, str) or not command:
             errors.append("{} command is missing".format(tool))
+        elif not is_launchable(command):
+            errors.append("{} command must be a bare name or an absolute path: {}".format(tool, command))
         elif not _is_global_entrypoint(tool, command):
             errors.append("{} command is not a global entrypoint: {}".format(tool, command))
         elif not _resolve(command, env):
@@ -529,7 +608,7 @@ def _tool_entry(payload: Mapping[str, Any], tool: str) -> Optional[Dict[str, Any
     for key in ("tools", "retired"):
         group = payload.get(key)
         value = group.get(tool) if isinstance(group, dict) else None
-        if isinstance(value, dict) and isinstance(value.get("command"), str) and value["command"]:
+        if isinstance(value, dict) and is_launchable(value.get("command")):
             return value
     return None
 
