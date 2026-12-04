@@ -26,7 +26,7 @@ html, body { width: 1200px; height: 630px; overflow: hidden; }
 .og .brand .mark { width: 30px; height: 30px; }
 .og h1 { font-size: 60px; max-width: none; }
 .og h1 .nw { white-space: nowrap; }
-.og h1 .hl { display: inline-block; line-height: 1; background: var(--accent-fill); color: var(--on-accent); padding: .02em .12em .08em; margin: 0 -.04em; border-radius: .08em; }
+.og h1 .hl { display: inline-block; line-height: 1; background: var(--accent-fill); color: var(--on-accent-large); padding: .02em .12em .08em; margin: 0 -.04em; border-radius: .08em; }
 .og p { margin-top: 30px; font-size: 25px; line-height: 1.4; color: var(--muted); max-width: 19em; }
 .og .hero-visual { grid-column: auto; }
 .og .stack { --tagw: 0px; }

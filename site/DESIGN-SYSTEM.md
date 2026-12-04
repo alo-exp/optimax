@@ -4,23 +4,24 @@ The Optimax site is the first use of the Ālo Labs open source design system. `s
 
 ## What a new project changes
 
-1. **The four project tokens**, in the block between `/* ===== PROJECT TOKENS` and `/* ===== END PROJECT TOKENS ===== */`. Set each for light on `:root`, and the dark values once on `:root[data-theme="dark"]`.
+1. **The five project tokens**, in the block between `/* ===== PROJECT TOKENS` and `/* ===== END PROJECT TOKENS ===== */`. Set each for light on `:root`, and the dark values once on `:root[data-theme="dark"]`.
 2. **The product name**, which lives in the markup: the `<span>` of `.brand` before `.badge-alpha`, the page title and the copy.
 3. **The diagram** inside `.hero-visual`, and its rules in section 6 of the stylesheet, marked "Project diagram ... to here".
 4. **The hex values that live outside the stylesheet**: the accent in `src/favicon.svg`, and nothing else. The `theme-color` meta uses the house light `--bg` value and stays as it is.
 
 Everything else is the house. Do not add a second accent, and do not hard-code an accent colour outside the block; `tests/build.test.js` fails if you do.
 
-## Project tokens (Optimax: vermilion)
+## Project tokens (Optimax: hot pink)
 
 | Token | Use | Light | Dark |
 | --- | --- | --- | --- |
-| `--accent-fill` | Solid accent surfaces: the headline highlight, the current rung, dots, hover rules | `#D2400C` | `#FF6B35` |
-| `--on-accent` | Text and icons on `--accent-fill` | `#FFFFFF` | `#160703` |
-| `--accent` | Accent as text, or as a hairline on a neutral | `#AE3306` | `#FF8A5C` |
-| `--accent-soft` | Tinted panel behind accented content | `rgba(210,64,12,.11)` | `rgba(255,107,53,.13)` |
+| `--accent-fill` | Solid accent surfaces: the headline highlight, the current rung, dots, hover rules | `#F72585` | `#F72585` |
+| `--on-accent` | Text and icons on `--accent-fill` | `#1A0610` | `#1A0610` |
+| `--on-accent-large` | Text on `--accent-fill` at large sizes only (24px+ or 18.66px+ bold), used by the headline highlight alone. Near-black in light, white in dark (dark uses the 3:1 large-text rule) | `#1A0610` | `#FFFFFF` |
+| `--accent` | Accent as text, or as a hairline on a neutral | `#BC0261` | `#FF689E` |
+| `--accent-soft` | Tinted panel behind accented content | `rgba(247,37,133,.11)` | `rgba(247,37,133,.13)` |
 
-Rules for choosing them: `--on-accent` on `--accent-fill` must reach 4.5:1, and `--accent` must reach 4.5:1 on `--bg`, `--bg-2` and `--surface`. That is why the fill and the text accent are two colours. The unit tests compute these ratios.
+Rules for choosing them: `--on-accent` on `--accent-fill` must reach 4.5:1, and `--accent` must reach 4.5:1 on `--bg`, `--bg-2` and `--surface`. That is why the fill and the text accent are two colours. `--on-accent-large` is for large text only, so the small text on the fill (the current rung, the selection, the lost-code block) keeps `--on-accent`. On `--accent-fill` it must reach 4.5:1 in light and 3:1 in dark, where the WCAG large-text rule applies. The unit tests compute these ratios.
 
 ## House tokens
 
@@ -138,4 +139,4 @@ Rules:
 
 ## Checks
 
-`npm test` checks the token block, the contrast of the accent and neutral pairs, the fonts and the build. `npm run test:browser` checks both themes, 360px to 1440px without horizontal overflow, reduced motion, and that the fonts on screen are the two shipped families. For the docs layout, `npm test` builds the fixture content in `tests/fixtures/content` and checks the pages, links, heading ids, sidebar and search indexes, and unit-tests the search scorer; `npm run test:browser` checks search by keyboard, the sidebar, the theme and overflow on the fixtures, and walks every real Docs and Help page.
+`npm test` checks the token block, the contrast of the accent and neutral pairs and of `--on-accent-large`, the fonts and the build. `npm run test:browser` checks both themes, 360px to 1440px without horizontal overflow, reduced motion, and that the fonts on screen are the two shipped families. For the docs layout, `npm test` builds the fixture content in `tests/fixtures/content` and checks the pages, links, heading ids, sidebar and search indexes, and unit-tests the search scorer; `npm run test:browser` checks search by keyboard, the sidebar, the theme and overflow on the fixtures, and walks every real Docs and Help page.

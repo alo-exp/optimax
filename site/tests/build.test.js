@@ -538,14 +538,23 @@ describe('routing simulator copy', () => {
 
 describe('design system tokens', () => {
   const THEMES = {
-    light: { '--accent-fill': '#D2400C', '--accent': '#AE3306', '--on-accent': '#FFFFFF' },
-    dark: { '--accent-fill': '#FF6B35', '--accent': '#FF8A5C', '--on-accent': '#160703' },
+    light: { '--accent-fill': '#F72585', '--accent': '#BC0261', '--accent-soft': 'rgba(247,37,133,.11)', '--on-accent': '#1A0610', '--on-accent-large': '#1A0610' },
+    dark: { '--accent-fill': '#F72585', '--accent': '#FF689E', '--accent-soft': 'rgba(247,37,133,.13)', '--on-accent': '#1A0610', '--on-accent-large': '#FFFFFF' },
   };
-  let css; let project;
+  let css; let project; let tokens;
   before(async () => {
     css = await readFile(path.join(siteDir, 'src/styles.css'), 'utf8');
     project = css.match(/\/\* =+ PROJECT TOKENS[\s\S]*?\/\* =+ END PROJECT TOKENS =+ \*\//)?.[0] ?? '';
+    // The tokens as the stylesheet declares them, per theme: the contrast checks read these, not THEMES.
+    const declared = (re) => Object.fromEntries([...(project.match(re)?.[1] ?? '').matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
+    tokens = { light: declared(/:root\s*\{([^}]*)\}/), dark: declared(/:root\[data-theme="dark"\]\s*\{([^}]*)\}/) };
   });
+  // WCAG relative luminance of a #rrggbb colour, and the contrast ratio of two colours.
+  const luminance = (hex) => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a, b) => { const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
 
   test('the project tokens sit in one delimited block, declared for light and for the chosen dark theme', () => {
     assert.ok(project, 'styles.css has no PROJECT TOKENS block');
@@ -554,7 +563,7 @@ describe('design system tokens', () => {
     assert.deepEqual(blocks.map((b) => b.selector), expected.map(([selector]) => selector));
     for (const [i, [selector, theme]] of expected.entries()) {
       const declared = Object.fromEntries([...blocks[i].body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
-      assert.deepEqual(Object.keys(declared).sort(), ['--accent', '--accent-fill', '--accent-soft', '--on-accent'], `${selector} tokens`);
+      assert.deepEqual(Object.keys(declared).sort(), ['--accent', '--accent-fill', '--accent-soft', '--on-accent', '--on-accent-large'], `${selector} tokens`);
       for (const [name, value] of Object.entries(THEMES[theme])) assert.equal(declared[name].toUpperCase(), value.toUpperCase(), `${selector} ${name}`);
     }
   });
@@ -574,26 +583,21 @@ describe('design system tokens', () => {
 
   test('the accent is set nowhere else, and no accent colour is hard-coded outside the block', () => {
     const house = css.replace(project, '');
-    assert.doesNotMatch(house, /--(accent|accent-fill|accent-soft|on-accent)\s*:/, 'an accent token is declared outside the project block');
-    assert.doesNotMatch(house, /#(D2400C|AE3306|FF6B35|FF8A5C)|210,\s*64,\s*12|255,\s*107,\s*53/i, 'an accent colour is hard-coded in the house styles');
+    assert.doesNotMatch(house, /--(accent|accent-fill|accent-soft|on-accent|on-accent-large)\s*:/, 'an accent token is declared outside the project block');
+    assert.doesNotMatch(house, /#(F72585|BC0261|FF689E)|247,\s*37,\s*133/i, 'an accent colour is hard-coded in the house styles');
     assert.match(css, /\/\* =+ HOUSE[\s\S]*\/\* =+ PROJECT TOKENS/, 'the house section should come first, then the project tokens');
   });
 
   test('accent pairs keep 4.5:1 contrast in both themes', () => {
-    const lum = (hex) => {
-      const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
-      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    };
-    const ratio = (a, b) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
     const token = (block, name) => block.match(new RegExp(`${name}:\\s*(#[0-9a-fA-F]{6})`))?.[1];
     const light = css.match(/:root\s*\{[^}]*--bg:[^}]*\}/)[0];
     const dark = css.match(/:root\[data-theme="dark"\]\s*\{[^}]*--bg:[^}]*\}/)[0];
-    for (const [name, house, theme] of [['light', light, THEMES.light], ['dark', dark, THEMES.dark]]) {
-      assert.ok(ratio(theme['--accent-fill'], theme['--on-accent']) >= 4.5, `${name}: text on the accent fill`);
+    for (const [name, house, theme] of [['light', light, tokens.light], ['dark', dark, tokens.dark]]) {
+      assert.ok(contrast(theme['--accent-fill'], theme['--on-accent']) >= 4.5, `${name}: text on the accent fill`);
       for (const surface of ['--bg', '--bg-2', '--surface']) {
-        assert.ok(ratio(theme['--accent'], token(house, surface)) >= 4.5, `${name}: accent text on ${surface}`);
-        assert.ok(ratio(token(house, '--muted'), token(house, surface)) >= 4.5, `${name}: muted text on ${surface}`);
-        assert.ok(ratio(token(house, '--ink'), token(house, surface)) >= 4.5, `${name}: ink on ${surface}`);
+        assert.ok(contrast(theme['--accent'], token(house, surface)) >= 4.5, `${name}: accent text on ${surface}`);
+        assert.ok(contrast(token(house, '--muted'), token(house, surface)) >= 4.5, `${name}: muted text on ${surface}`);
+        assert.ok(contrast(token(house, '--ink'), token(house, surface)) >= 4.5, `${name}: ink on ${surface}`);
       }
     }
   });
@@ -624,6 +628,39 @@ describe('design system tokens', () => {
         assert.ok(got >= 4.5, `${name}: badge text on --accent-soft over ${surface} is ${got.toFixed(2)}:1`);
       }
     }
+  });
+
+  test('--on-accent-large keeps its contrast on the fill: near-black in light (4.5:1), white in dark (3:1, the large-text rule)', () => {
+    for (const [name, minimum] of [['light', 4.5], ['dark', 3]]) {
+      const large = tokens[name]['--on-accent-large'];
+      assert.ok(large, `${name} declares no --on-accent-large`);
+      const got = contrast(tokens[name]['--accent-fill'], large);
+      assert.ok(got >= minimum, `${name}: --on-accent-large on --accent-fill is ${got.toFixed(2)}:1, needs ${minimum}:1`);
+    }
+  });
+
+  test('--on-accent-large is used by the headline highlight alone; small text on the fill keeps --on-accent', () => {
+    const body = (selector) => {
+      const found = css.match(new RegExp(`(?:^|\\n)${selector.replace(/\./g, '\\.')}\\s*\\{([^}]*)\\}`))?.[1];
+      assert.ok(found, `styles.css has no ${selector} rule`);
+      return found;
+    };
+    assert.equal([...css.matchAll(/var\(--on-accent-large\)/g)].length, 1, 'var(--on-accent-large) is used outside the headline highlight');
+    assert.match(body('.hero h1 .hl'), /(^|[;\s])color:\s*var\(--on-accent-large\)/, 'the headline highlight is not --on-accent-large');
+    for (const selector of ['::selection', '.ladder li.current', '.lost-code']) {
+      assert.match(body(selector), /(^|[;\s])color:\s*var\(--on-accent\)/, `${selector} is not --on-accent`);
+    }
+  });
+
+  test('the favicon fills its mark with the accent fill, in light and in dark', async () => {
+    const svg = await readFile(path.join(siteDir, 'src/favicon.svg'), 'utf8');
+    const fills = [...svg.matchAll(/path\{fill:(#[0-9a-fA-F]{6})\}/g)].map((m) => m[1].toUpperCase());
+    assert.deepEqual(fills, [THEMES.light['--accent-fill'], THEMES.dark['--accent-fill']]);
+  });
+
+  test('the og preview draws the headline highlight with --on-accent-large, as the page does', async () => {
+    const og = await readFile(path.join(siteDir, 'scripts/og.mjs'), 'utf8');
+    assert.match(og, /\.og h1 \.hl \{[^}]*color: var\(--on-accent-large\)/, 'the og preview highlight is not --on-accent-large');
   });
 });
 
