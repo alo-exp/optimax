@@ -28,16 +28,16 @@ guard self-test). There is no model or effort fallback: every live Codex spawn p
 so a spawn without a usable name is denied and the text names the task name to use for each pending run. The deny
 text never names the escape on Codex. A reservation of the other platform never satisfies a spawn, and a copied
 token says whose run it names: `prepared for claude, not codex`, or `belongs to another session` for a Codex run of
-another session (`unknown` is only for a token in no ledger). A `tool_input`
-that is not an object is unreadable and allowed. Role and tier are not in a Claude payload and cannot be bound at
+another session (`unknown` is only for a token in no ledger). On Codex a `tool_input` that is not
+an object is unreadable and allowed. On Claude it has no readable brief and is denied like a brief without a marker. Role and tier are not in a Claude payload and cannot be bound at
 dispatch. A Claude call that carries its own `model` (an alias or a full id) naming another family than the marker run's
 model, or an `effort` that differs from the run's, is denied with the model and effort to pass instead; an absent or
 unrecognised value allows. The receipt check at `assess` is the backstop.
 
 Ledgers: the guard looks at every ledger under `model-perf/` that holds the session (named users first, then
 the newest files, at most 256 files and 2.5 seconds), and at the project root named by `CLAUDE_PROJECT_DIR`
-then the payload `cwd` (primary checkout of each); on Codex the payload `cwd` comes first, because a Codex
-started from a Claude terminal inherits another project's `CLAUDE_PROJECT_DIR`. The session is guarded if the latest session row of ANY
+then the payload `cwd` (primary checkout of each); on Codex only the payload `cwd` is used while it is
+a usable directory, because a Codex started from a Claude terminal inherits another project's `CLAUDE_PROJECT_DIR`. The session is guarded if the latest session row of ANY
 holder says on, a marker is valid if ANY such holder validates it, and `OPTIMAX_USER` or the project's saved id
 (`identity.json` beside the project preference) naming a ledger that holds the session selects it alone. The named-first
 order also uses an id from the project or user record or from the GitHub or GitLab CLI files (read, never a process). A bad row never hides the session: it is skipped, the last parseable state
@@ -64,7 +64,10 @@ when `stop_hook_active` is set, for a nested sender, or while `background_tasks`
 running; a damaged ledger allows. Every ledger problem allows.
 
 Standing default: a session that no ledger holds, in a project whose standing default is ON with a recorded user id
-and no kill switch, was never activated. A spawn is denied, and the Stop hook blocks once, with the `on --source
+and no kill switch, was never activated. A ledger the guard could not read (unreadable, linked, oversize, a header that
+is not the controller's, a scan that ran out of files or time) counts as having seen the session, so that case allows.
+On Codex only the payload `cwd` is a project for this check (an inherited `CLAUDE_PROJECT_DIR` is never used while
+`cwd` is usable, and never for this check). A spawn is denied, and the Stop hook blocks once, with the `on --source
 ... --platform ...` and `off` commands. A session that is explicitly off, and a nested helper, are never affected.
 
 The guard is stateless, read-only and fails open: it takes no lock, writes nothing (not even `__pycache__`;
@@ -87,11 +90,16 @@ sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leav
 
 _VERSION = "0.7.6"
 _STDIN_LIMIT = 4 * 1024 * 1024
-_STDIN_DEADLINE = 3.5
+_STDIN_DEADLINE = 2.0  # stdin wait + scan budget stay well under the 5 s hook timeout (a timeout is a fail-open too)
 _LEDGER_LIMIT = 16 * 1024 * 1024
 _SCAN_FILES = 256
-_SCAN_SECONDS = 2.5
+_SCAN_SECONDS = 1.5
 _LISTING_LIMIT = 4096
+# The ledger header the controller (performance.py FIELDS / LEGACY_FIELDS) writes and accepts; the guard mirrors it
+# without importing the controller. Any other header is damage, as it is for the controller.
+_FIELDS = ("schema_version", "sequence", "timestamp", "event_type", "user_id", "platform", "role", "tier", "run_id",
+           "epoch", "data")
+_LEGACY_FIELDS = tuple(field for field in _FIELDS if field != "tier")
 _SESSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _RUN_ID = re.compile(r"[A-Za-z0-9_.-]{1,64}")
@@ -112,8 +120,11 @@ _SUBAGENT_KEYS = ("agent_id", "subagent_id", "parent_session_id", "parent_thread
 _TEXT_LIMIT = 2 * 1024 * 1024
 _TERMINAL_STATUS = frozenset(("completed", "complete", "done", "failed", "error", "killed", "cancelled", "canceled",
                               "stopped", "finished", "exited"))
-_ASSESS_TEMPLATE = {"score": "<0-5>", "effective_model_id": "<from the receipt>",
-                    "effective_effort": "<from the receipt>", "execution_id": "<from the receipt>", "verified": True}
+# The assess request the Stop text shows, in the controller's own shape: placeholders for the numeric and boolean
+# fields are unquoted and `verified` is never prefilled (the model reports it after checking the work).
+_ASSESS_TEMPLATE = ('{{"run_id":{run},"score":<integer 0-5>,"effective_model_id":"<from the receipt>",'
+                    '"effective_effort":"<from the receipt>","execution_id":"<from the receipt>",'
+                    '"verified":<true|false>}}')
 _FIRST_LINE = "Optimax dispatch guard: expected policy stop, not a crash. Do this, then retry:"
 _PLACEHOLDER_STEPS = "<ladder step indices available>"
 _PENDING_SHOWN = 4
@@ -124,6 +135,10 @@ _UNSET_LINE = ("A standing default is ON but this session was never activated. R
 
 class _Allow(Exception):
     """Raised anywhere to allow the dispatch silently."""
+
+
+class _Skipped(_Allow):
+    """A ledger (or its directory) exists but could not be read: unreadable, linked, special, oversize or corrupt."""
 
 
 def _read_stdin(limit=_STDIN_LIMIT, deadline=_STDIN_DEADLINE):
@@ -259,17 +274,19 @@ def _mentions_marker(tool_input):
 
 
 def _read_ledger(path):
-    """Return the ledger text, or raise _Allow for a missing, linked, special or oversize file."""
+    """Return the ledger text. A missing file raises _Allow; a linked, special, unreadable or oversize one _Skipped."""
     flags = (os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0)
              | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0))
     try:
         descriptor = os.open(path, flags)
-    except OSError:
+    except FileNotFoundError:
         raise _Allow from None
+    except OSError:
+        raise _Skipped from None  # a symlink (O_NOFOLLOW), a permission error, ...
     try:
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode) or info.st_size > _LEDGER_LIMIT:
-            raise _Allow
+            raise _Skipped
         chunks, total = [], 0
         while total <= _LEDGER_LIMIT:
             chunk = os.read(descriptor, 1 << 20)
@@ -278,7 +295,7 @@ def _read_ledger(path):
             chunks.append(chunk)
             total += len(chunk)
         if total > _LEDGER_LIMIT:
-            raise _Allow
+            raise _Skipped
     finally:
         os.close(descriptor)
     return b"".join(chunks).decode("utf-8", "replace")
@@ -320,12 +337,17 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
         header = next(reader, None)
     except csv.Error:
         raise _Allow from None
-    if not header or "event_type" not in header or "data" not in header or "run_id" not in header:
-        raise _Allow
-    kind, ident, data_at = header.index("event_type"), header.index("run_id"), header.index("data")
-    sequence_at = header.index("sequence") if "sequence" in header else None
     mine = re.compile(r"(?<![A-Za-z0-9._:-])" + re.escape(session) + r"(?![A-Za-z0-9._:-])")
     result = _Scan()
+    if not header:
+        raise _Allow
+    if tuple(header) not in (_FIELDS, _LEGACY_FIELDS):
+        # Not the controller's header (a BOM, an extra, renamed or reordered column): the controller refuses the
+        # ledger, so this is damage, never a ledger the guard judges by position.
+        result.flag(1, bool(mine.search(text)))
+        return result
+    kind, ident, data_at = header.index("event_type"), header.index("run_id"), header.index("data")
+    sequence_at = header.index("sequence") if "sequence" in header else None
     if "�" in text:
         result.flag(None, False)
     index, errors = 0, 0
@@ -407,8 +429,12 @@ class _Holder(object):
             self.on, self.generation = True, None  # known only from a bad row: treat as on
 
 
-def _ledger_paths(root, users):
-    """Candidate ledgers as (path, named): the named users first, then the newest files up to the cap."""
+def _ledger_paths(root, users, unreadable=None):
+    """Candidate ledgers as (path, named): the named users first, then the newest files up to the cap.
+
+    `unreadable`, when given, gets a note for every candidate (or the listing itself) the guard could not look at.
+    """
+    note = unreadable.append if unreadable is not None else (lambda _: None)
     directory = os.path.join(root, "model-perf")
     named = []
     for user in users:
@@ -418,9 +444,13 @@ def _ledger_paths(root, users):
                 named.append(path)
     out = [(path, True) for path in named]
     try:
-        names = sorted(name for name in os.listdir(directory) if name.endswith("-model-perf.csv"))[:_LISTING_LIMIT]
+        names = sorted(name for name in os.listdir(directory) if name.endswith("-model-perf.csv"))
     except OSError:
+        note(directory)
         return out
+    if len(names) > _LISTING_LIMIT:
+        note(directory)  # names past the listing limit are never looked at
+        names = names[:_LISTING_LIMIT]
     dated = []
     for name in names:
         path = os.path.join(directory, name)
@@ -428,9 +458,13 @@ def _ledger_paths(root, users):
             continue
         try:
             dated.append((-os.lstat(path).st_mtime, name, path))
-        except OSError:
+        except FileNotFoundError:
             continue
+        except OSError:
+            note(path)
     dated.sort()
+    if len(dated) > _SCAN_FILES:
+        note(directory)  # older ledgers beyond the file cap are never looked at
     out.extend((path, False) for _, _, path in dated[:_SCAN_FILES])
     return out
 
@@ -439,14 +473,32 @@ def _user_of(path):
     return os.path.basename(path)[:-len("-model-perf.csv")]
 
 
-def _holders(root, env, sessions, wanted, targets, activation, deadline, prefixes=()):
+def _header_ok(text):
+    """True when the first row of the ledger text is exactly the controller's header (current or legacy)."""
+    try:
+        return tuple(next(csv.reader(io.StringIO(text, newline="")), ())) in (_FIELDS, _LEGACY_FIELDS)
+    except csv.Error:
+        return False
+
+
+def _holders(root, env, sessions, wanted, targets, activation, deadline, prefixes=(), unreadable=None):
     """Every ledger of `root` that holds one of `sessions`; OPTIMAX_USER or the project pin naming one that does selects
-    it alone."""
+    it alone.
+
+    `unreadable`, when given, gets a note for each ledger, listing or directory that exists but that the guard could
+    not read or reach in time: the session may be in it, so the caller must not call the session never activated."""
+    note = unreadable.append if unreadable is not None else (lambda _: None)
     directory = os.path.join(root, "model-perf")
     try:
-        if stat.S_ISLNK(os.lstat(directory).st_mode) or not os.path.isdir(directory):
+        if stat.S_ISLNK(os.lstat(directory).st_mode):
+            note(directory)
             return []
+        if not os.path.isdir(directory):
+            return []
+    except FileNotFoundError:
+        return []
     except OSError:
+        note(directory)
         return []
     env_user = env.get("OPTIMAX_USER")
     env_user = env_user if isinstance(env_user, str) and _SAFE_ID.fullmatch(env_user) else None
@@ -463,13 +515,17 @@ def _holders(root, env, sessions, wanted, targets, activation, deadline, prefixe
         except Exception:
             users = []
     found = []
-    for path, named in _ledger_paths(root, users):
+    for path, named in _ledger_paths(root, users, unreadable):
         if not named and time.monotonic() >= deadline:
+            note(path)
             break  # scan budget spent: fail open on whatever was not reached
         try:
             text = _read_ledger(path)
-        except (_Allow, ValueError, UnicodeError, csv.Error):
+        except _Skipped:
+            note(path)
             continue  # an unreadable, oversize, linked or corrupt candidate never blocks a dispatch
+        except (_Allow, ValueError, UnicodeError, csv.Error):
+            continue  # not there
         here = []
         for session in sessions:
             if session not in text:
@@ -481,6 +537,8 @@ def _holders(root, env, sessions, wanted, targets, activation, deadline, prefixe
             if scan.current is None and not scan.mentioned:
                 continue
             here.append(_Holder(path, scan, session))
+        if not here and not _header_ok(text):
+            note(path)  # not a ledger the controller reads: it may still be where the session lives
         found.extend(here)
         if here and named and selected and _user_of(path) == selected:
             return here
@@ -500,13 +558,17 @@ def _quote(text, placeholder, windows=None):
 class _Request(object):
     """What every event needs: the sessions to look for, the project roots to look in and the controller scripts."""
 
-    __slots__ = ("session", "sessions", "nested", "bases", "activation", "here")
+    __slots__ = ("session", "sessions", "nested", "bases", "inherited", "activation", "here")
 
 
 def _switched_off(env):
     for name in ("OPTIMAX_GUARD", "OPTIMAX_AUTOACTIVATE"):
         if str(env.get(name, "")).strip().lower() in _OFF_VALUES:
             raise _Allow
+
+
+def _usable_dir(candidate):
+    return isinstance(candidate, str) and bool(candidate) and "\x00" not in candidate and os.path.isdir(candidate)
 
 
 def _request(payload, env):
@@ -524,11 +586,13 @@ def _request(payload, env):
     name = payload.get("tool_name")
     codex = (_is_codex(name) if _is_dispatch(name) else
              name != "SendMessage" if _is_followup(name) else _stop_host(payload) == "codex")
-    # A Codex started from a Claude terminal inherits CLAUDE_PROJECT_DIR for another project: its own cwd comes first.
-    candidates = (payload.get("cwd"), env.get("CLAUDE_PROJECT_DIR")) if codex else (env.get("CLAUDE_PROJECT_DIR"),
-                                                                                    payload.get("cwd"))
+    cwd, inherited = payload.get("cwd"), env.get("CLAUDE_PROJECT_DIR")
+    # A Codex started from a Claude terminal inherits CLAUDE_PROJECT_DIR for another project: the hook only knows its
+    # own cwd, so the inherited directory is used only when cwd is unusable, and never to judge an unset session.
+    candidates = (cwd,) if codex and _usable_dir(cwd) else (inherited, cwd) if not codex else (inherited,)
+    request.inherited = codex and not _usable_dir(cwd)
     for candidate in candidates:
-        if isinstance(candidate, str) and candidate and "\x00" not in candidate and os.path.isdir(candidate):
+        if _usable_dir(candidate):
             request.bases.append(candidate)
     if not request.bases:
         raise _Allow
@@ -543,7 +607,8 @@ def _survey(request, env, wanted=frozenset(), targets=(), prefixes=()):
     """Look in each project root for the ledgers that hold the session.
 
     Returns (root, on, roots, seen): the first root with an `on` holder and its on holders, every root looked at, and
-    whether any ledger held the session at all (a session that is off is known; an unset one is not).
+    whether the session may be known: a ledger held it (a session that is off is known; an unset one is not) or a ledger
+    could not be read or reached (it may hold the session, so any doubt counts as known).
     """
     deadline = time.monotonic() + _SCAN_SECONDS
     roots, seen = [], False
@@ -552,8 +617,10 @@ def _survey(request, env, wanted=frozenset(), targets=(), prefixes=()):
         if candidate in roots:
             continue
         roots.append(candidate)
-        holders = _holders(candidate, env, request.sessions, wanted, targets, request.activation, deadline, prefixes)
-        seen = seen or bool(holders)
+        unreadable = []
+        holders = _holders(candidate, env, request.sessions, wanted, targets, request.activation, deadline, prefixes,
+                           unreadable)
+        seen = seen or bool(holders) or bool(unreadable)
         on = [holder for holder in holders if holder.on]
         if on:
             return candidate, on, roots, True
@@ -600,7 +667,7 @@ def _decide(payload, env):
     wanted = {value for value in markers if _RUN_ID.fullmatch(value) and not value.startswith("unscored")}
     root, on, roots, seen = _survey(request, env, wanted, prefixes=_task_prefixes(host, tool_input))
     if not on:
-        if seen or request.nested:
+        if seen or request.nested or request.inherited:
             raise _Allow
         root, state = _unset_default(roots, env, request.activation)
         return _unset_reason(root, state, session, request.here, host)
@@ -781,6 +848,10 @@ def _codex_problem(fields, mine, assessed, generation, launches=None):
         raise _Allow
     token = _TASK_TOKEN.fullmatch(last)
     if not token:
+        if last.startswith("ox_unscored_"):
+            return ("label_unscored",)  # a recognisable escape name with a label outside its grammar
+        if re.match(r"ox_[0-9a-f]{12}(?![0-9a-f])", last):
+            return ("label_run",)  # a run prefix followed by something that is not `_<label>`
         return None
     prefix = token.group(1)
     matches = [run_id for run_id, _ in mine if run_id.startswith(prefix)]
@@ -835,6 +906,10 @@ _PROBLEMS = {
     "near": "No marker line found; the line must be exactly: optimax-run: <run_id> (alone on its line, outside code "
             "fences).",
     "multiple": "Found more than one optimax-run marker: keep exactly one optimax-run line.",
+    "label_run": "The task name label is wrong: after ox_<12 hex> only an optional _<label> of letters, digits, `_` or "
+                 "`-`, up to 64 characters, may follow.",
+    "label_unscored": "The task name label is wrong: after ox_unscored_review or ox_unscored_research only an "
+                      "optional _<label> of lowercase letters, digits or `_`, 1 to 48 characters, may follow.",
     "worker": "ox_unscored_research is refused for agent_type worker, which can edit files: prepare it, or use a "
               "read-only agent type.",
 }
@@ -909,8 +984,9 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
         lines += ["The ledger model-perf/{} has a damaged row{}, so the Optimax controller commands fail.".format(
                       ledger, where),
                   "{} doctor".format(base), "{} off".format(base),
-                  "`doctor` is read-only and shows the first bad row and the fix; `off` always works and stops the "
-                  "guard for this session. Tell the user the ledger needs repair."]
+                  "`doctor` is read-only and shows the first bad row and the fix; `off` stops the guard for this "
+                  "session. If `off` fails too, run `doctor --repair` (it saves a copy of the ledger first), then "
+                  "`off` again. Tell the user the ledger needs repair."]
         return _finish(host, lines + _other_ledgers(on))
     problem_line = _problem_line(problem, host, ledger, base, nested)
     escape = (_CODEX_ESCAPE_POINTER if host == "codex" else
@@ -1045,9 +1121,7 @@ def _stop_reason(root, session, here, holder, pending, host, windows=None):
             lines.append("python3 -I -B {} claude --agent-id <agentId> --session-id {}".format(
                 receipt_script, _quote(holder.session or session, "<session>", windows)))
     lines.append("Then assess it with the receipt's model, effort and execution id and your 0-5 score of its work:")
-    request = dict(run_id=shown[0][0])
-    request.update(_ASSESS_TEMPLATE)
-    lines += _stdin_lines(base, "assess", json.dumps(request, separators=(",", ":")), windows)
+    lines += _stdin_lines(base, "assess", _ASSESS_TEMPLATE.format(run=json.dumps(shown[0][0])), windows)
     lines.append("For a helper that never ran or failed, abandon its run instead:")
     lines += ["{} abandon {}".format(base, run_id) for run_id, _ in shown]
     lines.append("If a helper is still running, say so and stop again.")
@@ -1065,7 +1139,7 @@ def _decide_stop(payload, env):
     root, on, roots, seen = _survey(request, env)
     host = _stop_host(payload)
     if not on:
-        if seen:
+        if seen or request.inherited:
             raise _Allow
         root, state = _unset_default(roots, env, request.activation)
         body = _unset_reason(root, state, request.session, request.here, host).split("\n")

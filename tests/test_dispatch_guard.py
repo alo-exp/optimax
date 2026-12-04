@@ -1772,7 +1772,7 @@ class StdinTests(GuardCase):
     def test_slow_writer_within_deadline_is_still_judged(self):
         text = json.dumps(self.payload())
         half = len(text) // 2
-        _, result = self.run_streamed([(0, text[:half]), (1.6, text[half:])], hold=True)
+        _, result = self.run_streamed([(0, text[:half]), (1.2, text[half:])], hold=True)
         self.assertEqual(result[0], 0)
         self.assertEqual(json.loads(result[1])["hookSpecificOutput"]["permissionDecision"], "deny")
 
@@ -1781,8 +1781,8 @@ class StdinTests(GuardCase):
         elapsed, result = self.run_streamed([(0, text[:len(text) // 2])], hold=True, limit=10)
         self.assertIsNotNone(elapsed)
         self.assertEqual(result, (0, "", ""))
-        self.assertGreater(elapsed, 3.0)
-        self.assertLess(elapsed, 5.5)
+        self.assertGreater(elapsed, 1.5)  # the stdin deadline is 2.0 s: stdin plus scan stay under the 5 s hook timeout
+        self.assertLess(elapsed, 3.5)
 
 
 class ToolNameTests(GuardCase):
@@ -2126,8 +2126,9 @@ class StopHookTests(GuardCase):
             shlex.quote(str(SCRIPTS / "receipt.py")), SESSION)
         self.assertIn(receipt, lines)
         self.assertIn(base + " assess - <<'EOF'", lines)
-        request = json.loads(lines[lines.index(base + " assess - <<'EOF'") + 1])
-        self.assertEqual(request["run_id"], run["run_id"])
+        template = lines[lines.index(base + " assess - <<'EOF'") + 1]
+        self.assertTrue(template.startswith('{"run_id":"%s","score":<integer 0-5>,' % run["run_id"]), template)
+        self.assertTrue(template.endswith('"verified":<true|false>}'), template)
         self.assertEqual(lines[lines.index(base + " assess - <<'EOF'") + 2], "EOF")
         self.assertEqual(lines[-1], "If a helper is still running, say so and stop again.")
         self.assertNotIn("hookSpecificOutput", reason)
@@ -2647,6 +2648,348 @@ class CloudBranchGuardTests(GuardCase):
             reason = self.denial(data)
             for word in ("unscored", "controller", "ox_unscored"):
                 self.assertNotIn(word, reason)
+
+
+class PreSweepGuardTests(GuardCase):
+    """0.7.6 pre-sweep repairs R1: PX-01, PX-02, PX-04, PX-05, P1-06, P1-07, P5-18, P5-19, PX-06."""
+
+    def default_on(self, root=None):
+        sys.path.insert(0, str(SCRIPTS))
+        import activation
+        root = root or self.root
+        (root / ".git").mkdir(exist_ok=True)
+        activation.write_default(root, "project", "alice", True, env=self.env, home=self.home)
+        return activation
+
+    def stop_payload(self, host="claude", session=SESSION, cwd=None, **extra):
+        data = {"session_id": session, "cwd": str(cwd or self.root), "hook_event_name": "Stop",
+                "stop_hook_active": False, "permission_mode": "auto"}
+        data["transcript_path"] = "/home/x/.%s/projects/p/s.jsonl" % host
+        data.update(extra)
+        return data
+
+    def spawn_payloads(self):
+        return [("claude", self.payload()), ("codex", self.codex_payload())]
+
+    def assertSpawnAndStopAllowed(self):
+        for host, data in self.spawn_payloads():
+            with self.subTest(spawn=host):
+                self.assertAllowed(data)
+        for host in ("claude", "codex"):
+            with self.subTest(stop=host):
+                self.assertAllowed(self.stop_payload(host))
+
+    # ------------------------------------------------------------------ PX-01
+    def test_px01_baseline_unset_session_is_still_denied(self):
+        self.default_on()
+        for host, data in self.spawn_payloads():
+            with self.subTest(spawn=host):
+                self.assertIn("never activated", self.denial(data))
+        self.assertIn("never activated", json.loads(self.run_guard(self.stop_payload()).stdout)["reason"])
+
+    def test_px01_oversize_ledger_counts_as_seen(self):
+        self.default_on()
+        directory = self.root / "model-perf"
+        directory.mkdir()
+        with open(directory / "alice-model-perf.csv", "wb") as stream:
+            stream.truncate(17 * 1024 * 1024)
+        self.assertSpawnAndStopAllowed()
+
+    def test_px01_symlinked_ledger_counts_as_seen(self):
+        self.default_on()
+        directory = self.root / "model-perf"
+        directory.mkdir()
+        real = self.root.parent / "real-ledger.csv"
+        real.write_text("x\n", encoding="utf-8")
+        os.symlink(str(real), str(directory / "alice-model-perf.csv"))
+        self.assertSpawnAndStopAllowed()
+
+    def test_px01_symlinked_model_perf_directory_counts_as_seen(self):
+        self.default_on()
+        elsewhere = self.root.parent / "elsewhere-perf"
+        elsewhere.mkdir()
+        os.symlink(str(elsewhere), str(self.root / "model-perf"))
+        self.assertSpawnAndStopAllowed()
+
+    def test_px01_unreadable_header_ledger_counts_as_seen(self):
+        self.default_on()
+        directory = self.root / "model-perf"
+        directory.mkdir()
+        (directory / "alice-model-perf.csv").write_text("not,a,ledger\nrow,row,row\n", encoding="utf-8")
+        self.assertSpawnAndStopAllowed()
+
+    def test_px01_scan_budget_spent_counts_as_seen(self):
+        import dispatch_guard
+        self.default_on()
+        for index in range(3):
+            self.write_ledger("u%03d" % index, [self.session_entry("sess-noise-%d" % index)])
+        env = {key: value for key, value in self.env.items() if key != "OPTIMAX_USER"}
+        original = dispatch_guard._SCAN_SECONDS
+        try:
+            dispatch_guard._SCAN_SECONDS = 0
+            with self.assertRaises(dispatch_guard._Allow):
+                dispatch_guard._decide(self.payload(), env)
+            with self.assertRaises(dispatch_guard._Allow):
+                dispatch_guard._decide_stop(self.stop_payload(), env)
+        finally:
+            dispatch_guard._SCAN_SECONDS = original
+
+    def test_px01_files_beyond_the_file_cap_count_as_seen(self):
+        self.default_on()
+        for index in range(300):
+            self.write_ledger("u%03d" % index, [self.session_entry("sess-noise-%d" % index)], mtime=1_700_000_000)
+        env = {key: value for key, value in self.env.items() if key != "OPTIMAX_USER"}
+        self.assertAllowed(self.payload(), env=env)
+        self.assertAllowed(self.stop_payload(), env=env)
+
+    def test_px01_missing_named_ledger_is_not_a_skipped_ledger(self):
+        self.default_on()
+        (self.root / "model-perf").mkdir()
+        self.write_ledger("bob", [self.session_entry("sess-other")])
+        self.assertIn("never activated", self.denial(self.payload()))
+
+    # ------------------------------------------------------------------ PX-02
+    def two_projects(self):
+        project_a = self.root
+        project_b = self.root.parent / "project-b"
+        project_b.mkdir()
+        (project_b / ".git").mkdir()
+        self.default_on(project_a)
+        return project_a, project_b
+
+    def test_px02_codex_in_another_project_ignores_the_inherited_default(self):
+        project_a, project_b = self.two_projects()
+        env = dict(self.env, CLAUDE_PROJECT_DIR=str(project_a))
+        spawn = self.codex_payload()
+        spawn["cwd"] = str(project_b)
+        self.assertAllowed(spawn, env=env)
+        self.assertAllowed(self.stop_payload("codex", cwd=project_b), env=env)
+
+    def test_px02_codex_never_judges_by_the_inherited_ledger_when_cwd_is_usable(self):
+        project_a, project_b = self.two_projects()
+        Engine(project_a, "alice").set_enabled(SESSION, True, platform="codex")
+        env = dict(self.env, CLAUDE_PROJECT_DIR=str(project_a))
+        spawn = self.codex_payload()
+        spawn["cwd"] = str(project_b)
+        self.assertAllowed(spawn, env=env)
+        self.assertAllowed(self.stop_payload("codex", cwd=project_b), env=env)
+
+    def test_px02_codex_still_uses_its_own_cwd_default(self):
+        project_a, project_b = self.two_projects()
+        env = dict(self.env, CLAUDE_PROJECT_DIR=str(project_b))
+        spawn = self.codex_payload()
+        reason = self.denial(spawn, env=env)  # cwd is project A, which has the default ON
+        self.assertIn("--root %s" % shlex.quote(str(project_a)), reason)
+
+    def test_px02_unusable_cwd_falls_back_to_the_inherited_dir_for_an_on_session_only(self):
+        project_a, _ = self.two_projects()
+        env = dict(self.env, CLAUDE_PROJECT_DIR=str(project_a))
+        missing = str(self.root.parent / "no-such-dir")
+        unset = self.codex_payload()
+        unset["cwd"] = missing
+        self.assertAllowed(unset, env=env)  # never the unset-default check on an inherited dir
+        self.assertAllowed(self.stop_payload("codex", cwd=missing), env=env)
+        Engine(project_a, "alice").set_enabled(SESSION, True, platform="codex")
+        on = self.codex_payload()
+        on["cwd"] = missing
+        self.denial(on, env=env)
+
+    def test_px02_claude_keeps_the_env_dir_first(self):
+        project_a, project_b = self.two_projects()
+        Engine(project_a, "alice").set_enabled(SESSION, True, platform="claude")
+        env = dict(self.env, CLAUDE_PROJECT_DIR=str(project_a))
+        spawn = self.payload()
+        spawn["cwd"] = str(project_b)
+        self.denial(spawn, env=env)
+
+    # ------------------------------------------------------------------ PX-04
+    def bom_ledger(self):
+        engine = self.enable()
+        self.prepare(engine)  # a pending run: a healthy ledger would make the Stop hook block
+        path = self.ledger()
+        data = path.read_bytes()
+        path.write_bytes(b"\xef\xbb\xbf" + data)
+        return engine
+
+    def test_px04_header_constants_mirror_the_controller(self):
+        import dispatch_guard
+        import performance
+        self.assertEqual(dispatch_guard._FIELDS, performance.FIELDS)
+        self.assertEqual(dispatch_guard._LEGACY_FIELDS, performance.LEGACY_FIELDS)
+
+    def test_px04_bom_header_gets_the_recovery_text_for_a_spawn(self):
+        self.bom_ledger()
+        reason = self.denial(self.payload())
+        self.assertIn("has a damaged row", reason)
+        self.assertNotIn("prepare", reason)
+        self.assertTrue(any(line.endswith(" doctor") for line in reason.splitlines()), reason)
+
+    def test_px04_bom_header_never_blocks_a_stop(self):
+        self.bom_ledger()
+        self.assertAllowed(self.stop_payload())
+
+    def test_px04_other_loose_headers_are_damage(self):
+        for name, mutate in (("extra column", lambda rows: [row + ["x"] for row in rows[:1]] + rows[1:]),
+                             ("reordered", lambda rows: [list(reversed(rows[0]))] + rows[1:]),
+                             ("renamed column", lambda rows: [[("tiers" if c == "tier" else c) for c in rows[0]]]
+                              + rows[1:])):
+            with self.subTest(name):
+                if self.ledger().exists():
+                    self.ledger().unlink()
+                self.enable()
+                with self.ledger().open(newline="", encoding="utf-8") as stream:
+                    rows = list(csv.reader(stream))
+                buffer = io.StringIO()
+                csv.writer(buffer).writerows(mutate(rows))
+                self.ledger().write_text(buffer.getvalue(), encoding="utf-8")
+                self.assertIn("has a damaged row", self.denial(self.payload()))
+                self.assertAllowed(self.stop_payload())
+                self.ledger().unlink()
+
+    def test_px04_exact_and_legacy_headers_are_normal(self):
+        engine = self.enable()
+        run = self.prepare(engine)
+        self.assertNotIn("damaged", self.denial(self.payload()))
+        self.assertAllowed(self.payload(brief="optimax-run: " + run["run_id"]))
+        with self.ledger().open(newline="", encoding="utf-8") as stream:
+            rows = list(csv.reader(stream))
+        tier = rows[0].index("tier")
+        legacy = [row[:tier] + row[tier + 1:] for row in rows]
+        buffer = io.StringIO()
+        csv.writer(buffer).writerows(legacy)
+        self.ledger().write_text(buffer.getvalue(), encoding="utf-8")
+        self.assertNotIn("damaged", self.denial(self.payload()))
+        self.assertAllowed(self.payload(brief="optimax-run: " + run["run_id"]))
+
+    # ------------------------------------------------------------------ PX-05
+    def test_px05_recovery_text_does_not_promise_that_off_always_works(self):
+        self.enable()
+        self.append_csv([("session", DamagedLedgerTests.BAD % ("x" * 32, "sess-other"), "")])
+        reason = self.denial(self.payload())
+        self.assertNotIn("always works", reason)
+        self.assertIn("doctor --repair", reason)
+        self.assertLess(reason.index("doctor --repair"), reason.rindex("`off`"))
+        argv = [shlex.split(line) for line in reason.splitlines() if line.rstrip().endswith((" doctor", " off"))]
+        self.assertEqual([item[-1] for item in argv], ["doctor", "off"], reason)
+
+    # ------------------------------------------------------------------ P1-06
+    def test_p106_claude_tool_input_that_is_not_an_object_is_denied_and_codex_allowed(self):
+        self.enable()
+        for value in ("optimax-run: unscored (review)", ["x"], 5, None):
+            with self.subTest(value=value):
+                data = self.payload()
+                data["tool_input"] = value
+                self.denial(data)
+        self.enable_codex()
+        data = self.codex_payload()
+        data["tool_input"] = "just text"
+        self.assertAllowed(data)
+
+    def test_p106_docstring_states_both_behaviours(self):
+        import dispatch_guard
+        text = " ".join(dispatch_guard.__doc__.split())
+        self.assertIn("On Codex a `tool_input` that is not an object is unreadable and allowed", text)
+        self.assertIn("On Claude it has no readable brief and is denied", text)
+
+    # ------------------------------------------------------------------ P1-07
+    def problem_of(self, reason):
+        return [line for line in reason.splitlines() if line.startswith("The task name label is wrong")]
+
+    def test_p107_bad_unscored_label_names_the_allowed_form(self):
+        self.enable_codex()
+        for name in ("ox_unscored_review_P1", "ox_unscored_research_" + "a" * 49, "ox_unscored_review_a-b",
+                     "ox_unscored_review_"):
+            with self.subTest(name=name):
+                reason = self.denial(self.codex_payload(task_name=name))
+                lines = self.problem_of(reason)
+                self.assertEqual(len(lines), 1, reason)
+                self.assertIn("lowercase", lines[0])
+                self.assertIn("48", lines[0])
+
+    def test_p107_bad_run_label_names_the_allowed_form(self):
+        engine = self.enable_codex()
+        run = self.prepare_codex(engine)
+        prefix = "ox_" + run["run_id"][:12]
+        for name in (prefix + "_bad label", prefix + "_" + "a" * 65, prefix + "_x!"):
+            with self.subTest(name=name):
+                reason = self.denial(self.codex_payload(task_name=name))
+                lines = self.problem_of(reason)
+                self.assertTrue(any("64" in line and "letters" in line for line in lines), reason)
+
+    def test_p107_good_labels_are_unchanged(self):
+        engine = self.enable_codex()
+        run = self.prepare_codex(engine)
+        self.assertAllowed(self.codex_payload(task_name="ox_" + run["run_id"][:12] + "_Good-Label_1"))
+        self.assertAllowed(self.codex_payload(task_name="ox_unscored_review_p1"))
+        self.assertAllowed(self.codex_payload(task_name="ox_unscored_research_" + "a" * 48))
+
+    # ------------------------------------------------------------------ P5-18
+    def test_p518_stop_assess_template_has_the_controller_shape(self):
+        engine = self.enable()
+        run = self.prepare(engine)
+        reason = self.block_stop()
+        lines = reason.splitlines()
+        at = next(index for index, line in enumerate(lines) if line.endswith("assess - <<'EOF'"))
+        template = lines[at + 1]
+        self.assertEqual(template, '{"run_id":"%s","score":<integer 0-5>,"effective_model_id":"<from the receipt>",'
+                                   '"effective_effort":"<from the receipt>","execution_id":"<from the receipt>",'
+                                   '"verified":<true|false>}' % run["run_id"])
+        self.assertNotIn('"verified":true', reason)
+        self.assertNotIn('"score":"', reason)
+
+    def block_stop(self):
+        result = self.run_guard(self.stop_payload())
+        self.assertTrue(result.stdout.strip(), "expected a Stop block")
+        return json.loads(result.stdout)["reason"]
+
+    # ------------------------------------------------------------------ P5-19
+    def test_p519_guard_worst_case_stays_well_under_the_hook_timeout(self):
+        import dispatch_guard
+        self.assertLessEqual(dispatch_guard._STDIN_DEADLINE + dispatch_guard._SCAN_SECONDS, 3.5)
+
+    def test_p519_partial_stdin_fails_open_well_before_the_hook_timeout(self):
+        self.enable()
+        text = json.dumps(self.payload())
+        elapsed, result = self.run_streamed([(0, text[:len(text) // 2])], hold=True, limit=10)
+        self.assertIsNotNone(elapsed)
+        self.assertEqual(result, (0, "", ""))
+        self.assertLess(elapsed, 3.0)
+
+    # ------------------------------------------------------------------ PX-06
+    def test_px06_printed_receipt_command_quotes_the_session_id(self):
+        for session in ("sess.v2:abc-1", "S" * 128):
+            with self.subTest(session=session):
+                self.enable(session)
+                run = self.prepare(session=session)
+                lines = self.block_for(session)
+                receipt = [line for line in lines if " claude --agent-id " in line]
+                self.assertEqual(len(receipt), 1, lines)
+                argv = shlex.split(receipt[0])
+                self.assertEqual(argv[-2:], ["--session-id", session])
+                self.ledger().unlink()
+
+    def test_px06_codex_receipt_command_quotes_the_parent_thread(self):
+        session = "thread.1:x"
+        self.enable_codex(session)
+        self.prepare_codex(session=session)
+        lines = self.block_for(session, host="codex")
+        receipt = [line for line in lines if " codex --parent-thread " in line]
+        self.assertEqual(len(receipt), 1, lines)
+        self.assertEqual(shlex.split(receipt[0])[argv_index(receipt[0], "--parent-thread") + 1], session)
+
+    def test_px06_windows_command_double_quotes_the_session_id(self):
+        import dispatch_guard
+        self.assertEqual(dispatch_guard._quote("sess.v2:abc", "<session>", True), '"sess.v2:abc"')
+        self.assertEqual(dispatch_guard._quote("it's s", "<session>", False), "'it'\"'\"'s s'")
+
+    def block_for(self, session, host="claude"):
+        result = self.run_guard(self.stop_payload(host, session=session))
+        self.assertTrue(result.stdout.strip(), "expected a Stop block")
+        return json.loads(result.stdout)["reason"].splitlines()
+
+
+def argv_index(line, flag):
+    return shlex.split(line).index(flag)
 
 
 if __name__ == "__main__":
