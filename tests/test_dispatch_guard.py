@@ -971,7 +971,7 @@ class CodexAllowDenyTests(GuardCase):
     def test_model_and_effort_match_no_longer_allows(self):
         run = self.prepare_codex(self.engine_)
         reason = self.denial(self.codex_payload(model=run["model_id"], effort=run["effort"]))
-        self.assertIn("ox_%s_<label>" % run["run_id"][:12], reason)
+        self.assertIn("ox_%s[_<label>]" % run["run_id"][:12], reason)
         self.denial(self.codex_payload(model="  " + run["model_id"].upper() + " ", effort=run["effort"].upper()))
 
     def test_missing_model_or_effort_no_longer_allows(self):
@@ -1022,7 +1022,7 @@ class CodexAllowDenyTests(GuardCase):
         second = self.prepare_codex(self.engine_)
         self.assess(first, self.engine_, "exec-a")
         reason = self.denial(self.codex_payload(model=second["model_id"], effort=second["effort"]))
-        self.assertIn("ox_%s_<label>" % second["run_id"][:12], reason)
+        self.assertIn("ox_%s[_<label>]" % second["run_id"][:12], reason)
         self.assertNotIn(first["run_id"][:12], reason)
 
     def test_claude_dispatch_gets_no_model_fallback(self):
@@ -1042,7 +1042,7 @@ class CodexAllowDenyTests(GuardCase):
                                     "<<EOF"])
         self.assertEqual(json.loads(lines[2])["platform"], "codex")
         self.assertEqual(lines[3], "EOF")
-        self.assertEqual(lines[4], "Then name the task `ox_<first 12 of run_id>_<label>` (task_name_marker in the prepare "
+        self.assertEqual(lines[4], "Then name the task `ox_<first 12 of run_id>[_<label>]` (task_name_marker in the prepare "
                                    "output); Codex hides the brief from hooks.")
         self.assertEqual(lines[5], 'For an advisor run use "role":"advisor" and omit "tier".')
         self.assertEqual(lines[6], "Read-only review and research helpers are documented in the optimax skill")
@@ -1054,7 +1054,7 @@ class CodexAllowDenyTests(GuardCase):
     def test_codex_deny_with_pending_runs_names_the_task_to_use(self):
         run = self.prepare_codex(self.engine_)
         lines = self.denial(self.codex_payload(task_name="goodbye")).splitlines()
-        self.assertEqual(lines[1], "Name this task ox_%s_<label> (pending: executor low, terra-test low); Codex hides the "
+        self.assertEqual(lines[1], "Name this task ox_%s[_<label>] (pending: executor low, terra-test low); Codex hides the "
                                    "brief from hooks, so the task name is the marker." % run["run_id"][:12])
         self.assertEqual(lines[2], "Read-only review and research helpers are documented in the optimax skill")
         self.assertEqual(lines[3], "For another run, prepare it first (the request JSON goes on stdin):")
@@ -1068,8 +1068,8 @@ class CodexAllowDenyTests(GuardCase):
         first = self.prepare_codex(self.engine_)
         second = self.prepare_codex(self.engine_)
         lines = self.denial(self.codex_payload(task_name="goodbye")).splitlines()
-        self.assertTrue(lines[1].startswith("Name this task ox_%s_<label> (pending:" % first["run_id"][:12]), lines[1])
-        self.assertTrue(lines[2].startswith("Or ox_%s_<label> (pending:" % second["run_id"][:12]), lines[2])
+        self.assertTrue(lines[1].startswith("Name this task ox_%s[_<label>] (pending:" % first["run_id"][:12]), lines[1])
+        self.assertTrue(lines[2].startswith("Or ox_%s[_<label>] (pending:" % second["run_id"][:12]), lines[2])
 
     def test_codex_deny_with_problem_line_has_no_brief_marker_text(self):
         run = self.prepare_codex(self.engine_)
@@ -1205,7 +1205,7 @@ class PlatformAndSelfTestTests(GuardCase):
 
     def test_codex_deny_lists_only_codex_runs(self):
         reason = self.denial(self.codex_payload(task_name="worker"))
-        self.assertIn("ox_%s_<label>" % self.codex_run["run_id"][:12], reason)
+        self.assertIn("ox_%s[_<label>]" % self.codex_run["run_id"][:12], reason)
         self.assertNotIn(self.claude_run["run_id"][:12], reason)
 
     # ----------------------------------------------------------------- self-test
@@ -2706,8 +2706,8 @@ class CloudBranchGuardTests(GuardCase):
         second = self.prepare_codex()
         self.assess(first, self.engine_, "exec-a")
         reason = self.denial(self.anonymous(model=second["model_id"], effort=second["effort"]))
-        self.assertIn("ox_%s_<label>" % second["run_id"][:12], reason)
-        self.assertNotIn("ox_%s_<label>" % first["run_id"][:12], reason)
+        self.assertIn("ox_%s[_<label>]" % second["run_id"][:12], reason)
+        self.assertNotIn("ox_%s[_<label>]" % first["run_id"][:12], reason)
         self.assertAllowed(self.codex_payload(task_name=self.name_for(second)))
 
     def test_claude_reservation_never_satisfies_codex_spawn(self):
@@ -3446,7 +3446,7 @@ class BatchThreeGuardTests(GuardCase):
         line = next(item for item in self.stop_reason("codex").splitlines() if " codex --parent-thread" in item)
         self.assertIn("--task-name /root/ox_%s[_<label>]" % run["run_id"][:12], line)
         self.assertNotIn("_<label> ", line + " ")
-        self.assertTrue(line.endswith("[_<label>]"), line)
+        self.assertTrue(re.sub(r" --since \S+$", "", line).endswith("[_<label>]"), line)  # P1-C2R1-02 adds the window
 
     # ------------------------------------------------------------ P1-R1-05
     def read_stdin_as_windows(self, writes, deadline):

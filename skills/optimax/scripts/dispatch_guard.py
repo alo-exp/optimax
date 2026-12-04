@@ -1356,7 +1356,7 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
                      "lead gave you for this sub-helper, or prepare one:")
         lines += _stdin_lines(base, "prepare", _example(host, mine), windows)
         if host == "codex":
-            lines.append("Then name the task `ox_<first 12 of run_id>_<label>` (task_name_marker in the prepare output).")
+            lines.append("Then name the task `ox_<first 12 of run_id>[_<label>]` (task_name_marker in the prepare output).")
         lines.append("If you cannot run it, stop and report that to your lead.")
         if problem_line:
             lines.append(problem_line)
@@ -1366,7 +1366,7 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
         return _finish(host, lines + _other_ledgers(on))
     if host == "codex" and pending:
         for index, (run_id, data) in enumerate(pending[:_PENDING_SHOWN]):
-            lines.append("{} ox_{}_<label> (pending: {}){}".format(
+            lines.append("{} ox_{}[_<label>] (pending: {}){}".format(
                 "Name this task" if index == 0 else "Or", run_id[:12], _describe(data),
                 "; Codex hides the brief from hooks, so the task name is the marker." if index == 0 else ""))
         if problem_line:
@@ -1378,7 +1378,7 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
         return _finish(host, lines + _other_ledgers(on) + [off])
     lines += _stdin_lines(base, "prepare", _example(host, mine), windows)
     if host == "codex":
-        lines.append("Then name the task `ox_<first 12 of run_id>_<label>` (task_name_marker in the prepare output); "
+        lines.append("Then name the task `ox_<first 12 of run_id>[_<label>]` (task_name_marker in the prepare output); "
                      "Codex hides the brief from hooks.")
     else:
         lines += ["Then put the run_id from its output on its own line in the brief, exactly:", "optimax-run: <run_id>"]
