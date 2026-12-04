@@ -8,7 +8,10 @@ Capabilities must be copied from the actual installed tool schema and contain
 schema_verified=True, tool, allowed_arguments, required_arguments, argument_map
 (model/effort/prompt plus fork for Codex), supported_models, supported_efforts.
 Optional model_aliases map exact requested IDs to supported Claude aliases.
-Optional static_arguments supply other required fields such as task_name.
+Optional static_arguments supply other required fields. The reservation's own markers
+are used, never invented: a Claude prompt starts with its brief_marker line (the
+dispatch guard reads it there), and a Codex spawn carries its task_name_marker as
+task_name (static task_name may only add an optional _label to it).
 Direct routes require supported requested model/effort controls, not post-run
 effective-setting evidence. Optional effective_model_id/effective_effort assertions
 must not conflict with the reservation; the legacy effective_settings_verified
@@ -20,8 +23,12 @@ integration is not implemented.
 import copy
 import json
 from pathlib import Path
+import re
 import sys
 sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
+
+TASK_MARKER = re.compile(r"ox_[0-9a-f]{12}")  # the dispatch guard's task token: ox_ plus 12 lowercase hex characters
+TASK_LABEL = r"_[A-Za-z0-9_-]{1,64}"
 
 
 def _error(message):
@@ -80,7 +87,30 @@ def _argument_schema(route, capabilities):
             raise _error(semantic + " argument is not supported by the actual schema")
     if route == "codex-spawn" and mapping != dict(model="model", effort="reasoning_effort", prompt="message", fork="fork_turns"):
         raise _error("Codex requires exact model/reasoning_effort/message/fork_turns arguments")
+    if route == "codex-spawn" and "task_name" not in allowed:
+        raise _error("Codex requires a task_name argument in the actual schema, which carries the task_name_marker")
     return tool, allowed, required, mapping
+
+
+def _brief_marker(reservation, identity):
+    """The exact marker line that the dispatch guard reads from a Claude brief for this run."""
+    expected = "optimax-run: " + identity["run_id"]
+    if reservation.get("brief_marker") != expected:
+        raise _error("reservation brief_marker must be the exact marker line for its own run")
+    return expected
+
+
+def _task_name(reservation, identity, static):
+    """The Codex task name: the reservation's task_name_marker, optionally followed by one _label."""
+    marker = "ox_" + identity["run_id"][:12]
+    if reservation.get("task_name_marker") != marker or not TASK_MARKER.fullmatch(marker):
+        raise _error("reservation task_name_marker must be ox_ plus the first 12 hex characters of its run ID")
+    if "task_name" not in static:
+        return marker
+    name = static["task_name"]
+    if not isinstance(name, str) or not re.fullmatch(re.escape(marker) + "(?:" + TASK_LABEL + ")?", name):
+        raise _error("static task_name must be the reservation task_name_marker, optionally followed by a _label")
+    return name
 
 
 def _selected_model(identity, route, capabilities):
@@ -132,28 +162,34 @@ def prepare_dispatch(reservation, brief, route, capabilities):
     fence = ("Root-owned leaf fence: root owns enable/off, Advisor consultation, WBS expansion, "
              "dispatch, and the runtime ledger. Do not let inherited skills trigger their own scheduler. ")
     if identity["role"] == "executor":
-        fence += "Do the assigned task; no recursive delegation and no Advisor consultation; request scope or replan from root."
+        fence += ("Helpers can start helpers on both hosts: reserve each nested run with prepare and pass each helper "
+                  "its marker. Do the assigned task; no Advisor consultation; request scope or replan from root.")
     else:
         fence += "Provide read-only advice; no implementation, no mutations, and no recursive Advisor consultation."
-    prompt = ("Execution reservation (preserve for the execution receipt):\n"
-              + json.dumps(provenance, sort_keys=True) + "\n\n" + fence + "\n\nTask brief:\n" + brief)
-    arguments = capabilities.get("static_arguments", {})
-    if not isinstance(arguments, dict):
+    body = ("Execution reservation (preserve for the execution receipt):\n"
+            + json.dumps(provenance, sort_keys=True) + "\n\n" + fence + "\n\nTask brief:\n" + brief)
+    static = capabilities.get("static_arguments", {})
+    if not isinstance(static, dict):
         raise _error("static_arguments must be an object")
-    if not set(arguments) <= allowed:
+    if not set(static) <= allowed:
         raise _error("static_arguments contain unsupported fields")
-    if set(arguments) & set(mapping.values()):
+    if set(static) & set(mapping.values()):
         raise _error("static_arguments cannot override selected model, effort, prompt or fork")
     try:
-        json.dumps(arguments, allow_nan=False)
+        json.dumps(static, allow_nan=False)
     except (TypeError, ValueError) as exc:
         raise _error("static_arguments must be JSON values") from exc
-    arguments = copy.deepcopy(arguments)
+    arguments = copy.deepcopy(static)
     arguments[mapping["model"]] = selected_model
     arguments[mapping["effort"]] = identity["effort"]
+    prompt = body
+    if route == "claude-agent":
+        # The dispatch guard reads the marker from the first line of a Claude prompt; a Codex brief is encrypted to hooks.
+        prompt = _brief_marker(reservation, identity) + "\n" + body
     arguments[mapping["prompt"]] = prompt
     if route == "codex-spawn":
         arguments["fork_turns"] = "none"
+        arguments["task_name"] = _task_name(reservation, identity, static)
     if not required <= set(arguments):
         raise _error("required tool arguments are missing: " + ", ".join(sorted(required - set(arguments))))
     return dict(route=route, tool=tool, arguments=arguments, provenance=provenance)
@@ -193,6 +229,9 @@ def main(argv=None):
             raise ValueError("request must contain exactly reservation, brief, route, capabilities")
         print(json.dumps(prepare_dispatch(**request), sort_keys=True, allow_nan=False))
         return 0
+    except RecursionError:
+        print("error: request is nested too deeply", file=sys.stderr)
+        return 2
     except (OSError, UnicodeError, ValueError, TypeError) as exc:
         print("error: " + str(exc), file=sys.stderr)
         return 2
