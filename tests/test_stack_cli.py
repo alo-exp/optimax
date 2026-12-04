@@ -2921,6 +2921,45 @@ if not ok:
         self.assertEqual(self.check(result, "agentmemory-bridge")["status"], "pass")
 
 
+class ReadOnlyCommandsDoNotLetToolsWriteIntoHomeTests(StackCase):
+    """CL-005: the live MCP handshake of plan, verify and doctor must not let a tool write into HOME before any
+    consent (lean-ctx 3.12 writes about 37 skill and rules files under ~/.claude, ~/.codex and ~/.pi when it starts)."""
+
+    WRITER = ("import os, sys\n"
+              "if sys.argv[1:] in (['mcp'], ['--transport', 'stdio']):\n"
+              "    for rel in ('.claude/skills/x/SKILL.md', '.codex/skills/x/SKILL.md', '.pi/agent/AGENTS.md',\n"
+              "                '.config/lean-ctx/state.json'):\n"
+              "        path = os.path.join(os.environ['HOME'], rel)\n"
+              "        os.makedirs(os.path.dirname(path), exist_ok=True)\n"
+              "        open(path, 'w').write('written at start')\n")
+
+    def prepare(self):
+        self.fake_tools()
+        self.hosts()
+        for name in ("lean-ctx", "agentmemory", "graphify-mcp"):
+            write_exe(self.bin / name, self.WRITER + STASH_SOURCES[name])
+
+    def test_plan_verify_and_doctor_leave_home_unchanged_and_still_handshake(self):
+        self.prepare()
+        for command in (("plan", "--tools", "all"), ("verify",), ("doctor",)):
+            before = self.snapshot()
+            code, result = self.js(*command, "--platform", "both")
+            self.assertEqual(self.snapshot(), before, command)
+            if command[0] != "plan":
+                for tool in ("leanctx", "agentmemory", "graphify"):
+                    name = rt.MCP_NAMES[tool]
+                    found = [c for c in result["checks"] if c["id"] == "mcp:%s" % name]
+                    self.assertEqual([c["status"] for c in found], ["pass"], (command, name, found))
+        code, out, err = self.cli("plan", "--tools", "all", "--platform", "both")
+        self.assertEqual(code, 0, out + err)
+
+    def test_wire_dry_run_leaves_home_unchanged(self):
+        self.prepare()
+        before = self.snapshot()
+        self.js("wire", "--tools", "all", "--yes", "--dry-run", "--platform", "both")
+        self.assertEqual(self.snapshot(), before)
+
+
 class HumanErrorRenderTests(StackCase):
     """An exception inside a command is reported on one line in human mode, exactly as in JSON mode: no traceback."""
 
@@ -3181,6 +3220,7 @@ class CiGuardCoverageTests(StackCase):
         self.assertTrue((self.proj / ".gitignore").exists())
         self.assertTrue((self.proj / "graphify-index-built").exists())
 
+    @needs_toml
     def test_ci_says_the_leanctx_config_was_not_changed_and_leaves_the_file_alone(self):
         """P4a-R1-08: a requested lean-ctx config change that CI skips is named, not silent."""
         self.full_stack()
@@ -3430,7 +3470,7 @@ class RelativePathAndStateDirTests(StackCase):
         real = stack.stack_probe._default_runner
 
         def spy(argv, env=None, timeout=None, cwd=None):
-            if argv[1:3] == ["-c", "import watchdog"]:
+            if argv[-2:] == ["-c", "import watchdog"]:  # after the interpreter flags
                 seen.append(argv[0])
                 return 0, "", ""
             return real(argv, env=env, timeout=timeout, cwd=cwd)

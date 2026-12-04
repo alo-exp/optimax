@@ -24,7 +24,9 @@ import math
 import os
 import re
 import shlex
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
@@ -282,10 +284,22 @@ class Controller:
         merged["PYTHONDONTWRITEBYTECODE"] = "1"  # a Python child never writes .pyc files (Apple's 3.9 writes them under HOME)
         return stack_probe._default_runner(argv, env=merged, timeout=timeout, cwd=cwd)
 
-    def child_env(self, extra=None):
+    def child_env(self, extra=None, scratch=None):
+        """The environment of a tool started only to be asked what it offers. With ``scratch`` (an empty temporary
+        directory) the tool's HOME and config directories point there, so whatever it writes on start-up (lean-ctx
+        writes skill and rules files) never lands in the user's home before any consent."""
         merged = dict(self.env)
         merged.update(extra or {})
         merged["PYTHONDONTWRITEBYTECODE"] = "1"
+        if scratch is not None:
+            scratch = str(scratch)
+            merged.update(HOME=scratch, USERPROFILE=scratch, APPDATA=os.path.join(scratch, "AppData", "Roaming"),
+                          LOCALAPPDATA=os.path.join(scratch, "AppData", "Local"),
+                          XDG_CONFIG_HOME=os.path.join(scratch, ".config"), XDG_DATA_HOME=os.path.join(scratch, ".local", "share"),
+                          XDG_CACHE_HOME=os.path.join(scratch, ".cache"), XDG_STATE_HOME=os.path.join(scratch, ".local", "state"),
+                          CODEX_HOME=os.path.join(scratch, ".codex"))
+            for name in ("HOMEDRIVE", "HOMEPATH"):
+                merged.pop(name, None)
         return merged
 
     def _hosts(self):
@@ -519,15 +533,20 @@ def probe_mcp(c, payload, tools, cm_major=None):
             results[tool] = {"ok": False, "tools": [], "error": "%s is not installed (command %s not found)"
                              % (tool, spec["command"]), "server": None}
             continue
-        jobs[tool] = ([command] + list(spec["args"]), c.child_env(spec["env"]))
+        jobs[tool] = ([command] + list(spec["args"]), spec["env"])
     if jobs:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(jobs)) as pool:
-            futures = {tool: pool.submit(stack_probe.mcp_handshake, argv, env, c.handshake_timeout)
-                       for tool, (argv, env) in jobs.items()}
-            for tool, future in futures.items():
-                got = future.result()
-                results[tool] = {"ok": got["ok"], "tools": list(got["tools"]), "error": got["error"],
-                                 "server": got["server_info"]}
+        scratch = tempfile.mkdtemp(prefix="optimax-probe-")
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+                futures = {tool: pool.submit(stack_probe.mcp_handshake, argv, c.child_env(extra, scratch),
+                                             c.handshake_timeout)
+                           for tool, (argv, extra) in jobs.items()}
+                for tool, future in futures.items():
+                    got = future.result()
+                    results[tool] = {"ok": got["ok"], "tools": list(got["tools"]), "error": got["error"],
+                                     "server": got["server_info"]}
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
     return results
 
 
