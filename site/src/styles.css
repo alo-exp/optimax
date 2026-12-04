@@ -62,16 +62,18 @@
 @media (max-width:640px){ :root{ --nav:56px; --gut:20px; --padt:72px; --padb:64px; --t-lead:17px; } }
 
 /* ===== PROJECT TOKENS: Optimax. The only colours a project changes.
-   --accent-fill  solid accent surfaces (highlight, current rung, dots)
-   --on-accent    text and icons on --accent-fill
-   --accent       accent used as text or as a hairline on the neutrals
-   --accent-soft  tinted panel behind accented content
-   Each pair must keep 4.5:1; site/tests/build.test.js checks it. ===== */
+   --accent-fill      solid accent surfaces (highlight, current rung, dots)
+   --on-accent        text and icons on --accent-fill
+   --on-accent-large  text on --accent-fill at large sizes only (24px+ or 18.66px+ bold), used by the headline highlight alone:
+                      near-black in light, white in dark (dark uses the WCAG large-text rule, 3:1)
+   --accent           accent used as text or as a hairline on the neutrals
+   --accent-soft      tinted panel behind accented content
+   Each pair must keep 4.5:1, except --on-accent-large in dark, which keeps 3:1; site/tests/build.test.js checks them. ===== */
 :root{
-  --accent-fill:#D2400C; --on-accent:#FFFFFF; --accent:#AE3306; --accent-soft:rgba(210,64,12,.11);
+  --accent-fill:#F72585; --on-accent:#1A0610; --on-accent-large:#1A0610; --accent:#BC0261; --accent-soft:rgba(247,37,133,.11);
 }
 :root[data-theme="dark"]{
-  --accent-fill:#FF6B35; --on-accent:#160703; --accent:#FF8A5C; --accent-soft:rgba(255,107,53,.13);
+  --accent-fill:#F72585; --on-accent:#1A0610; --on-accent-large:#FFFFFF; --accent:#FF689E; --accent-soft:rgba(247,37,133,.13);
 }
 /* ===== END PROJECT TOKENS ===== */
 
@@ -206,7 +208,7 @@ main > section.alt{background:var(--bg-2)}
 .pill i{width:6px; height:6px; border-radius:50%; background:var(--accent-fill)}
 .hero h1{max-width:15ch; font-size:calc(var(--t-h1) * .86)}
 .hero h1 .nw{white-space:nowrap}
-.hero h1 .hl{display:inline-block; line-height:1; background:var(--accent-fill); color:var(--on-accent); padding:.02em .12em .08em; margin:0 -.04em; border-radius:.08em}
+.hero h1 .hl{display:inline-block; line-height:1; background:var(--accent-fill); color:var(--on-accent-large); padding:.02em .12em .08em; margin:0 -.04em; border-radius:.08em}
 .hero .lead{margin-top:28px; color:var(--muted); max-width:52ch}
 .hero .lead strong{color:var(--ink); font-weight:500}
 .actions{display:flex; flex-wrap:wrap; gap:12px; margin-top:36px}
