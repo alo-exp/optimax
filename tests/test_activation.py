@@ -22,7 +22,7 @@ import activation
 SCRIPT = SCRIPTS / "activation.py"
 NOW = datetime(2026, 11, 29, 12, 30, 45, tzinfo=timezone.utc)
 POLICY = activation.ACTIVATION_POLICY_VERSION
-CASUAL = "Casual wording (quick, no setup, just do it) does not waive this; only off does."
+CASUAL = "never waives activation; only the user asking to turn Optimax off does."  # the one casual-wording sentence
 
 
 CURRENT_ROOT = []  # canonical project root of the running Sandbox test (project records bind to it)
@@ -871,7 +871,7 @@ class HookOutputTests(Sandbox):
         text = self.context(payload, {"CLAUDE_PROJECT_DIR": str(self.root)})
         self.assertIn("--root " + shlex.quote(str(other)), text)
         self.assertNotIn(str(self.root), text)
-        # Codex never falls back to the inherited variable when cwd is unusable.
+        # With an unusable cwd the inherited project dir is the only base (P3-R1-06); it has no default here.
         self.assertIsNone(self.hook(self.payload(cwd="relative", transcript_path=self.codex_transcript()),
                                     {"CLAUDE_PROJECT_DIR": str(self.root)}))
 

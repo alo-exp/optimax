@@ -1,5 +1,6 @@
 """Observable instruction audit behavior and safety boundaries."""
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+from _deepjson import run_unlimited_depth
 import errno
 import json
 import os
@@ -64,7 +65,7 @@ class InstructionAuditTests(unittest.TestCase):
         self.assertFalse(any(x["path"] == str(self.root.resolve() / "AGENTS.md") for x in audit["findings"]))
         self.assertFalse(audit["coverage"]["complete"])
 
-    def test_disappearing_candidate_is_reported_as_error(self):
+    def test_disappearing_candidate_is_reported_as_missing(self):  # P3-R1-07: it was "error" before
         from instruction_audit import audit_instructions
         source = self.root.resolve() / "AGENTS.md"
         source.write_text("instructions", encoding="utf-8")
@@ -77,8 +78,8 @@ class InstructionAuditTests(unittest.TestCase):
         with patch("os.getcwd", return_value=str(self.root)), patch("instruction_audit.os.open", side_effect=disappear):
             audit = audit_instructions("codex")
         candidate = next(x for x in audit["candidates"] if x["path"] == str(source))
-        self.assertEqual(candidate["read_status"], "error")
-        self.assertTrue(any("Could not read" in gap and str(source) in gap for gap in audit["coverage"]["gaps"]))
+        self.assertEqual(candidate["read_status"], "missing")
+        self.assertFalse(any("Could not read" in gap and str(source) in gap for gap in audit["coverage"]["gaps"]))
 
     def test_oversize_reads_consume_total_budget(self):
         from instruction_audit import audit_instructions
@@ -218,6 +219,52 @@ class InstructionAuditTests(unittest.TestCase):
         self.assertNotIn("ESCAPED_LEAF", json.dumps(audit))
         self.assertEqual(next(x for x in audit["candidates"] if x["path"] == str(source))["read_status"], "unsafe_symlink")
 
+    def audit_here(self, platform="codex", **env):
+        from instruction_audit import audit_instructions
+        with patch("os.getcwd", return_value=str(self.root.resolve())), \
+             patch.dict(os.environ, dict({"CODEX_HOME": str(self.root / "empty")}, **env)):
+            return audit_instructions(platform)
+
+    def test_p3_r1_05_line_numbers_count_newlines_only(self):
+        # grep and editors number lines by \n: form feed, NEL, FS, LS and PS inside a line do not start a new one.
+        for separator in ("\x0c", "\x85", "\x1c", "\u2028", "\u2029", "\x0b"):
+            with self.subTest(separator=repr(separator)):
+                (self.root / "AGENTS.md").write_text("first" + separator + "second\nAll subagents must use Sol model.\n",
+                                                     encoding="utf-8", newline="")
+                found = [x for x in self.audit_here()["findings"] if x["category"] == "fixed_helper_model_effort"]
+                self.assertEqual([x["line"] for x in found], [2])
+
+    def test_p3_r1_05_crlf_files_keep_their_numbers_and_clean_excerpts(self):
+        (self.root / "AGENTS.md").write_bytes(b"first\r\nsecond\r\nAll subagents must use Sol model.\r\n")
+        found = [x for x in self.audit_here()["findings"] if x["category"] == "fixed_helper_model_effort"]
+        self.assertEqual([(x["line"], x["excerpt"]) for x in found], [(3, "All subagents must use Sol model.")])
+
+    def test_p3_r1_07_a_candidate_that_disappears_before_open_is_missing_not_an_error(self):
+        source = self.root.resolve() / "AGENTS.md"
+        source.write_text("All subagents must use Sol model.\n", encoding="utf-8")
+        real_open = os.open
+
+        def vanish_before_open(path, flags, *args, **kwargs):
+            if path == source.name and kwargs.get("dir_fd") is not None and source.exists():
+                source.unlink()
+            return real_open(path, flags, *args, **kwargs)
+
+        with patch("instruction_audit.os.open", side_effect=vanish_before_open):
+            audit = self.audit_here()
+        status = next(x for x in audit["candidates"] if x["path"] == str(source))["read_status"]
+        self.assertEqual(status, "missing")
+        self.assertFalse(any("Could not read candidate" in gap for gap in audit["coverage"]["gaps"]))
+
+    def test_p3_r1_07_a_file_where_a_directory_is_expected_has_its_own_status(self):
+        from instruction_audit import audit_instructions
+        home = self.root.resolve() / "home"
+        home.mkdir()
+        (home / ".claude").write_text("not a directory", encoding="utf-8")
+        with patch("instruction_audit.Path.home", return_value=home), patch("os.getcwd", return_value=str(home)):
+            audit = audit_instructions("claude")
+        candidate = next(x for x in audit["candidates"] if x["scope"] == "claude_global")
+        self.assertEqual(candidate["read_status"], "not_directory")
+
     def test_pathological_long_line_is_scanned_in_bounded_time(self):
         # A repeated word stem used to backtrack quadratically (about 14 s for a 5.6 KB line). The scan is now bounded.
         (self.root / "AGENTS.md").write_text("delegat" * 9000 + "\n", encoding="utf-8")  # 63 KB, one line
@@ -333,4 +380,13 @@ class InstructionAuditTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 1, completed.stderr)
         self.assertEqual(completed.stdout, "")
         self.assertEqual(len(completed.stderr.strip().splitlines()), 1)
+        self.assertNotIn("Traceback", completed.stderr)
+
+    def test_cl_003_cli_deep_nesting_fails_with_one_error_line_when_the_parser_has_no_depth_limit(self):
+        deep = "[" * 10000 + "]" * 10000
+        completed = run_unlimited_depth(SCRIPT, ["--platform", "codex", "--instruction-context", deep], cwd=self.root)
+        self.assertEqual(completed.returncode, 1, completed.stderr)
+        self.assertEqual(completed.stdout, "")
+        self.assertEqual(len(completed.stderr.strip().splitlines()), 1)
+        self.assertTrue(completed.stderr.startswith("error: "), completed.stderr)
         self.assertNotIn("Traceback", completed.stderr)

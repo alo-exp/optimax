@@ -1,5 +1,6 @@
 """Observable preparation, fail-closed capability, and receipt contracts."""
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+from _deepjson import run_unlimited_depth
 import copy
 import importlib.util
 import json
@@ -334,6 +335,29 @@ class DispatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "task_name"):
             adapter.prepare_dispatch(reservation(), "Work.", "codex-spawn", c)
 
+    def test_p3_r1_04_a_run_id_outside_the_guard_grammar_is_refused(self):
+        # dispatch_guard.py reads run ids as [A-Za-z0-9_.-]{1,64}: a marker built from anything else could not be read.
+        for bad in ("abc\ndef", "a b", "a/b", "x" * 65, "a:b", "run\u00e9", "ab\n", "a;b"):
+            for platform in ("claude", "codex"):
+                with self.subTest(run_id=bad, platform=platform), self.assertRaisesRegex(ValueError, "run_id"):
+                    r = reservation(platform) | {"run_id": bad, "brief_marker": "optimax-run: " + bad}
+                    if platform == "codex":
+                        r["task_name_marker"] = "ox_" + bad[:12]
+                    adapter.prepare_dispatch(r, "Work.", "codex-spawn" if platform == "codex" else "claude-agent",
+                                             capabilities(platform))
+
+    def test_p3_r1_04_a_receipt_check_refuses_the_same_run_ids(self):
+        bad = "a b"
+        with self.assertRaisesRegex(ValueError, "run_id must be 1 to 64"):
+            adapter.validate_receipt(reservation() | {"run_id": bad}, {})
+
+    def test_p3_r1_04_ids_the_guard_reads_are_accepted(self):
+        for good in (RUN_ID, "run-42", "A.b_c-9", "x" * 64):
+            with self.subTest(run_id=good):
+                r = reservation("claude") | {"run_id": good, "brief_marker": "optimax-run: " + good}
+                prepared = adapter.prepare_dispatch(r, "Work.", "claude-agent", capabilities("claude"))
+                self.assertTrue(prepared["arguments"]["prompt"].startswith("optimax-run: " + good + "\n"))
+
     def test_cli_deeply_nested_request_fails_with_one_error_line(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "deep.json"
@@ -343,6 +367,17 @@ class DispatchTests(unittest.TestCase):
             self.assertEqual(done.returncode, 2, done.stderr)
             self.assertEqual(done.stdout, "")
             self.assertEqual(len(done.stderr.strip().splitlines()), 1)
+            self.assertNotIn("Traceback", done.stderr)
+
+    def test_cl_003_cli_deep_nesting_fails_with_one_error_line_when_the_parser_has_no_depth_limit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "deep.json"
+            path.write_text('{"reservation": ' + "[" * 100000 + "]" * 100000 + "}", encoding="utf-8")
+            done = run_unlimited_depth(ROOT / "scripts/native_dispatch.py", [path])
+            self.assertEqual(done.returncode, 2, done.stderr)
+            self.assertEqual(done.stdout, "")
+            self.assertEqual(len(done.stderr.strip().splitlines()), 1)
+            self.assertTrue(done.stderr.startswith("error: "), done.stderr)
             self.assertNotIn("Traceback", done.stderr)
 
     def test_cli_prepares_json_without_touching_input_or_creating_outputs(self):

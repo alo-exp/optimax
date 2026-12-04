@@ -1,5 +1,6 @@
 """Observable policy and read-only CLI contracts for the ladder calculator."""
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+from _deepjson import run_unlimited_depth
 import copy
 from datetime import datetime, timedelta, timezone
 import importlib.util
@@ -404,6 +405,17 @@ class LadderTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertEqual(result.stdout, "")
             self.assertEqual(len(result.stderr.strip().splitlines()), 1)
+            self.assertNotIn("Traceback", result.stderr)
+
+    def test_cl_003_cli_deep_nesting_fails_with_one_error_line_when_the_parser_has_no_depth_limit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "deep.json"
+            path.write_text("[" * 100000 + "]" * 100000, encoding="utf-8")
+            result = run_unlimited_depth(ROOT / "scripts" / "ladder.py", [path])
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(len(result.stderr.strip().splitlines()), 1)
+            self.assertTrue(result.stderr.startswith("error: "), result.stderr)
             self.assertNotIn("Traceback", result.stderr)
 
     def test_module_documents_the_frozen_registry_through_v5(self):

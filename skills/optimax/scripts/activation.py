@@ -27,9 +27,11 @@ never enables activation: it only ever yields `suggest: true`.
 Ledger git sync (0.6.0) is enabled per project only: a `PROJECTROOT/.optimax/team.json` with
 `"sync": "on"` that is committed unchanged in git HEAD. Precedence: kill switch, then
 `OPTIMAX_SYNC=0` (a personal opt-out), then that team setting; otherwise sync is disabled.
-`OPTIMAX_SYNC=1` and the retired personal sync consent files never enable it. This module
-never runs git: the caller (performance.py) supplies `team_check`, which verifies the commit
-with read-only git; without it a team "sync": "on" reports `team_unverified` and stays off.
+`OPTIMAX_SYNC=1` and the retired personal sync consent files never enable it. The team check
+never runs git here: the caller (performance.py) supplies `team_check`, which verifies the commit
+with read-only git; without it a team "sync": "on" reports `team_unverified` and stays off. The only
+other git use is the id lookup in `resolve_user` (one `git config --global --includes --get github.user`
+with a scrubbed environment and a short timeout), which the guard switches off (`allow_git=False`).
 """
 from datetime import datetime, timezone
 import json
@@ -60,6 +62,9 @@ _SYNC_ON_VALUES = ("1", "true", "yes", "on")
 _SYNC_OFF_VALUES = ("0", "false", "no", "off")
 
 _SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")  # same rule as performance.py user IDs
+# Windows opens these as devices whatever follows the first dot (aux.smith, com1.5): a ledger named for one is unusable.
+_DEVICE_NAMES = frozenset(("con", "prn", "aux", "nul") + tuple("com%d" % n for n in range(10))
+                          + tuple("lpt%d" % n for n in range(10)))
 _SESSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _SET_AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)")
 _WINDOWS_UNSAFE = re.compile(r'["%$`]')  # still expanded inside double quotes by cmd.exe, Git Bash or PowerShell
@@ -104,9 +109,8 @@ _TEAM_SYNC_LINE = (
     "activation.sync and sync_reasons.")
 
 # SessionStart wording shared by the startup and resume or compact texts (addendum 0.7.6 items 1 and 5).
-_CASUAL_LINE = ("Casual wording (quick, no setup, just do it) does not waive this; only off does. Words such as "
-                "\"no setup\" or \"skip the bookkeeping\" never waive activation; only the user asking to turn "
-                "Optimax off does.")
+_CASUAL_LINE = ("Casual wording such as \"quick\", \"no setup\", \"skip the bookkeeping\" or \"just do it\" "
+                "never waives activation; only the user asking to turn Optimax off does.")
 # Codex runs the hook with an environment its agent shell may not share: these id sources are read from it.
 _HOOK_ENV_ID_SOURCES = ("env", "gh", "git_github_user", "glab")
 _SELF_TEST_LINE = (
@@ -116,6 +120,9 @@ _SELF_TEST_LINE = (
 _CODEX_ENV_DEFAULT_NOTE = (
     "The default comes from OPTIMAX_DEFAULT in the hook's environment, which the Codex shell may not see: run the `on` "
     "command exactly as printed, without --source. ")
+_CODEX_ENV_DEFAULT_SHORT = (
+    "The default comes from OPTIMAX_DEFAULT in the hook's environment, which the Codex shell may not see: run the `on` "
+    "command without --source.")
 _CONTRACT_LINE = (
     "If session_state is on, re-apply the enabled-session execution contract: substantive work goes to bounded "
     "Executors, Advisor consultation is not execution, and give a visible checkpoint before each substantive phase. ")
@@ -123,7 +130,8 @@ _CONTRACT_LINE = (
 # ---------------------------------------------------------------- small helpers
 
 def _safe_id(value):
-    return isinstance(value, str) and _SAFE_ID.fullmatch(value) is not None
+    return (isinstance(value, str) and _SAFE_ID.fullmatch(value) is not None
+            and value.partition(".")[0].lower() not in _DEVICE_NAMES)
 
 
 def _is_auto(value):
@@ -443,7 +451,9 @@ def _user_sync_path(env, home):
     path, reason = _user_path(env, home)
     if path is None or reason:
         return None
-    return path.parent / USER_SYNC
+    found = path.parent / USER_SYNC
+    # OPTIMAX_PREFS_PATH may itself name a file called sync.json: that is the preference file, never a retired consent file.
+    return None if os.path.normcase(str(found)) == os.path.normcase(str(path)) else found
 
 
 def _consent_files(pref_dir, env, home):
@@ -726,18 +736,21 @@ def write_default(root, scope, user_id, enabled, env=None, home=None, now=None):
 def _sync_target(root, scope, env, home):
     if scope == "project":
         return _project_target(root).parent / PROJECT_SYNC
-    path = _user_sync_path(env, home)
-    if path is None:
+    prefs, reason = _user_path(env, home)
+    if prefs is None or reason:
         raise ValueError("OPTIMAX_PREFS_PATH must be an absolute path or a home directory must exist")
-    return path
+    return _user_sync_path(env, home)  # None when the preference file itself is named sync.json
 
 
 def clear_sync(root, scope, env=None, home=None):
     """Remove the retired sync consent file for `scope`. Returns whether a file was removed."""
     env = os.environ if env is None else env
     _check_scope(scope)
+    target = _sync_target(root, scope, env, home)
+    if target is None:
+        return False
     try:
-        os.unlink(_sync_target(root, scope, env, home))
+        os.unlink(target)
     except FileNotFoundError:
         return False
     return True
@@ -1184,7 +1197,7 @@ def _hook_project(data, env, home):
             roots.append(root)
     fallback = None
     for root in roots:
-        state = resolve(root, env=env, home=home)  # no team_check: the hook never runs git
+        state = resolve(root, env=env, home=home)  # no team_check, the only git use here; _hook_user may run one bounded `git config` later
         # In this function only: model-perf/ is checked for existence, never listed, scanned or read here (_hook_user
         # lists it later, and only when a command with a user id is printed).
         ledger = os.path.isdir(os.path.join(str(root), "model-perf"))
@@ -1256,7 +1269,7 @@ def _hook_host(data, env=None):
     The payload is the only per-session signal: CLAUDE_PROJECT_DIR can be inherited from another host's terminal.
     A transcript under $CODEX_HOME is Codex and one under $CLAUDE_CONFIG_DIR is Claude (the deeper directory wins when
     one holds the other); otherwise the transcript path names `.claude` or `.codex`. A null transcript or a `turn_id`
-    marks Codex (Claude always sends a transcript path).
+    marks Codex (Claude always sends a transcript path) when the path names no host.
     """
     env = {} if env is None else env
     path = data.get("transcript_path")
@@ -1269,25 +1282,26 @@ def _hook_host(data, env=None):
         if host:
             return host
         hosts = {_HOST_DIRS[part.lower()] for part in Path(path).parts if part.lower() in _HOST_DIRS}
-        return hosts.pop() if len(hosts) == 1 else None
+        if len(hosts) == 1:
+            return hosts.pop()
+    # No path, or a path that names no host: a null transcript or a turn_id still marks Codex.
     return "codex" if _codex_shaped(data) else None
 
 
 def _hook_bases(data, env):
     """Candidate project directories for this hook run, in order.
 
-    Codex: only the payload cwd, because a Codex started from a Claude terminal inherits CLAUDE_PROJECT_DIR for
-    another project (a payload that is only Codex-shaped, with no transcript path to prove it, may still fall back to
-    CLAUDE_PROJECT_DIR when its cwd is unusable). Claude, or a host that cannot be told from the payload:
-    CLAUDE_PROJECT_DIR first, then the payload cwd (the dispatch guard looks in the same order), and _hook_project
-    picks the first that has a standing default or a ledger.
+    Codex: the payload cwd only, because a Codex started from a Claude terminal inherits CLAUDE_PROJECT_DIR for
+    another project; when the cwd is unusable, the inherited project directory is the only base (the dispatch guard
+    does the same). Claude, or a host that cannot be told from the payload: CLAUDE_PROJECT_DIR first, then the payload
+    cwd (the dispatch guard looks in the same order), and _hook_project picks the first that has a standing default or
+    a ledger.
     """
     cwd = _usable_dir(data.get("cwd"))
+    inherited = _usable_dir(env.get("CLAUDE_PROJECT_DIR"))
     if _hook_host(data, env) == "codex":
-        if cwd is None and _codex_shaped(data) and not isinstance(data.get("transcript_path"), str):
-            return [_usable_dir(env.get("CLAUDE_PROJECT_DIR"))]
-        return [cwd]
-    return [_usable_dir(env.get("CLAUDE_PROJECT_DIR")), cwd]
+        return [cwd if cwd is not None else inherited]
+    return [inherited, cwd]
 
 
 _STATUS_ID_WORDS = "in place of <user> in the status command. "
@@ -1309,11 +1323,12 @@ def _ask_for_status(result):
             "as --user " + _STATUS_ID_WORDS)
 
 
-def _hook_text(data, env, home, shorten=False, lean=False, memo=None):
-    """The SessionStart text (see `hook_output` for the three options).
+def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=False):
+    """The SessionStart text (see `hook_output` for the options).
 
-    `shorten` replaces every path by its placeholder, `lean` leaves out the context-stack line, and `memo` (a dict)
-    keeps the resolved user id between calls so a second pass never starts git again.
+    `shorten` replaces every path by its placeholder, `lean` leaves out the context-stack line, `memo` (a dict)
+    keeps the resolved user id between calls so a second pass never starts git again, and `fixed` returns the short
+    fixed text (with the Codex lines that must survive) instead of the full one.
     """
     matcher = data.get("source")
     startup = matcher in ("startup", "clear")
@@ -1330,6 +1345,12 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None):
     root_word = _shell_path(root, "<project-root>", shorten)
     default_on = state["default"] == "on"
     host = _hook_host(data, env) or "<claude|codex>"
+    if fixed:
+        # No id is resolved and no command is printed: the host's skill instructions and `status` give them.
+        codex_default = default_on and host == "codex"
+        return (_OVERLONG_TEXT
+                + (" " + _CODEX_ENV_DEFAULT_SHORT if codex_default and state["source"] == _SOURCES["env"] else "")
+                + (" " + _SELF_TEST_LINE.rstrip() if codex_default else ""))
     # The id is needed only where a status or on command is printed; otherwise nothing is resolved (no git, no listing).
     resolved = None
     if default_on or (ledger and not startup):
@@ -1366,8 +1387,8 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None):
         if default_user and user != default_user:
             words = _SOURCE_WORDS["project_record" if state["source"] == _SOURCES["project"] else
                                   "user_record" if state["source"] == _SOURCES["user"] else "env"]
-            text = "Optimax user id: {} (from {}). Use it as --user; do not ask the user for an id. ".format(
-                default_user, words)
+            text = ("Optimax user id: {} (from {}). Use it as --user in the `on` command; the status command finds "
+                    "the id by itself, so give it no --user; do not ask the user for an id. ").format(default_user, words)
             if user and user != default_user:
                 text += ("This project's saved id is {0}, but the standing default belongs to {1}, so the `on` "
                          "command names {1}. ").format(user, default_user)
@@ -1403,6 +1424,7 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None):
 
     selftest = _SELF_TEST_LINE if host == "codex" else ""
 
+    invoke = "$optimax" if host == "codex" else "/optimax:optimax"  # the skill's own name differs by host
     parts = []
     if startup:
         if default_on:
@@ -1423,18 +1445,18 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None):
             parts.append(
                 "Optimax: a saved default is from an older activation policy and no longer applies. Do not activate "
                 "Optimax. To use a standing default the user must run {} again.".format(
-                    " or ".join("`/optimax:optimax on --scope {}`".format(scope)
+                    " or ".join("`{} on --scope {}`".format(invoke, scope)
                                 for scope in state["reconfirm_scopes"])))
         if (not default_on and state["project_issue"] in ("foreign_pref", "corrupt_pref")
                 and "kill_switch" not in state["reasons"]):
             parts.append(
                 "Optimax: a saved project default does not apply to this checkout (stale, copied or corrupt), so "
-                "no standing default is applied and Optimax stays off. The user can run `/optimax:optimax on "
+                "no standing default is applied and Optimax stays off. The user can run `{} on "
                 "--scope project` or `off --scope project` to replace it, or `activation.py clear-default "
-                "--root <project-root> --scope project` to remove it.")
+                "--root <project-root> --scope project` to remove it.".format(invoke))
         if not parts and state["suggest"] and state["default"] == "unset" and "kill_switch" not in state["reasons"]:
             parts.append("Optimax: this project suggests a standing default. Optimax stays off unless the user "
-                         "chooses; they may run `/optimax:optimax on --scope project`.")
+                         "chooses; they may run `{} on --scope project`.".format(invoke))
         if (state["team_sync"] == "on" and (default_on or ledger) and "kill_switch" not in state["reasons"]
                 and str(env.get("OPTIMAX_SYNC", "")).strip().lower() not in _SYNC_OFF_VALUES):
             parts.append(_TEAM_SYNC_LINE)
@@ -1473,8 +1495,10 @@ def hook_output(stdin_obj, env=None, home=None):
     """Return the SessionStart hook JSON object, or None. Never raises, never writes.
 
     The text is bounded by HOOK_CONTEXT_LIMIT characters whatever the paths and ids: over the bound, the paths become
-    their placeholders, then the context-stack line is left out, and a text that is still too long (it cannot be with
-    ids of at most 128 characters) is replaced by a short fixed text that sends the model to the skill's status check.
+    their placeholders, then the context-stack line is left out, and a text that is still too long (five 128-character
+    ledger ids and a 128-character user id can do it) is replaced by a short fixed text that sends the model to the
+    skill's status check. On Codex with a standing default on, the fixed text keeps the guard self-test line (and, for
+    an OPTIMAX_DEFAULT default, the note to run `on` without --source); the ready `on` command is the part it drops.
     """
     try:
         env = os.environ if env is None else env
@@ -1486,7 +1510,9 @@ def hook_output(stdin_obj, env=None, home=None):
             if not text or len(text) <= HOOK_CONTEXT_LIMIT:
                 break
         else:
-            text = _OVERLONG_TEXT
+            text = _hook_text(data, env, home, memo=memo, shorten=True, lean=True, fixed=True)
+            if len(text) > HOOK_CONTEXT_LIMIT:
+                text = _OVERLONG_TEXT
         if not text:
             return None
         return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}

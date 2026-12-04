@@ -29,6 +29,7 @@ sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leav
 
 TASK_MARKER = re.compile(r"ox_[0-9a-f]{12}")  # the dispatch guard's task token: ox_ plus 12 lowercase hex characters
 TASK_LABEL = r"_[A-Za-z0-9_-]{1,64}"
+RUN_ID = re.compile(r"[A-Za-z0-9_.-]{1,64}")  # the dispatch guard's run id grammar (dispatch_guard.py _RUN_ID)
 
 
 def _error(message):
@@ -54,6 +55,8 @@ def _identity(reservation):
         raise _error("reservation must be an object")
     fields = ("run_id", "epoch", "platform", "role", "family", "model_id", "effort", "mode")
     result = {key: _string(reservation.get(key), key) for key in fields}
+    if RUN_ID.fullmatch(result["run_id"]) is None:
+        raise _error("run_id must be 1 to 64 letters, digits, underscores, dots or dashes")
     if result["platform"] not in ("codex", "claude"):
         raise _error("unsupported platform")
     if result["role"] not in ("executor", "advisor"):
