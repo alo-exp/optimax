@@ -345,7 +345,7 @@ def _resolve_entry(path):
             head = handle.read(2048).decode("utf-8", "replace")
     except OSError:
         return real
-    match = re.search(r"optimax-wrapper entry=(\S+)", head)
+    match = re.search(r"^#\s*optimax-wrapper entry=(.+?)\s*$", head, re.M)  # the path may hold spaces
     if match:
         return os.path.realpath(match.group(1))
     return real
@@ -417,9 +417,49 @@ def _servers(doc):
 _TOML_HEADER = re.compile(r'^\s*\[\s*mcp_servers\s*\.\s*(?:"([^"]+)"|\'([^\']+)\'|([A-Za-z0-9_\-]+))\s*(?:\.[^\]]*)?\]\s*(?:#.*)?$')
 
 
+def _lines_outside_strings(text):
+    """The lines of a TOML text that begin outside any multi-line string (a ``[table]`` look-alike inside
+    ``\"\"\"...\"\"\"`` or ``'''...'''`` is text, not a table)."""
+    lines, open_quote, i, n = [], None, 0, len(text)
+    start = 0
+    begins_outside = True
+    while i <= n:
+        at_end = i == n
+        ch = "" if at_end else text[i]
+        if open_quote:
+            if ch == "\\" and open_quote == '"""':
+                i += 2
+                continue
+            if not at_end and text.startswith(open_quote, i):
+                open_quote = None
+                i += 3
+                continue
+        elif ch == "#":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        elif ch in "\"'" and not at_end:
+            if text.startswith(ch * 3, i):
+                open_quote = ch * 3
+                i += 3
+                continue
+            j = i + 1  # a one-line string: skip to its closing quote
+            while j < n and text[j] != "\n" and text[j] != ch:
+                j += 2 if (ch == '"' and text[j] == "\\") else 1
+            i = min(j + 1, n)
+            continue
+        if at_end or ch == "\n":
+            if begins_outside and (not at_end or start < n):
+                lines.append(text[start:i])
+            start = i + 1
+            begins_outside = open_quote is None
+        i += 1
+    return lines
+
+
 def _codex_names(toml_text):
     names = []
-    for line in (toml_text or "").splitlines():
+    for line in _lines_outside_strings(toml_text or ""):
         match = _TOML_HEADER.match(line)
         if match:
             name = match.group(1) or match.group(2) or match.group(3)
@@ -446,7 +486,7 @@ def duplicate_registrations(claude_json, settings_json, project_mcp_json, codex_
     for name in _servers(claude_json):
         note(claude_hits, "~/.claude.json mcpServers", name)
     projects = (claude_json or {}).get("projects") if isinstance(claude_json, dict) else None
-    for root, body in sorted((projects or {}).items()):
+    for root, body in sorted(projects.items()) if isinstance(projects, dict) else []:
         for name in _servers(body):
             note(claude_hits, "~/.claude.json projects[%s]" % root, name)
     for name in _servers(settings_json):

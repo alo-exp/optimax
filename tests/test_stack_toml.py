@@ -288,6 +288,63 @@ class RemoveServerTests(unittest.TestCase):
 
 
 @pytestless_skip
+class RemoveServerCommentTests(unittest.TestCase):
+    """P4b-R1-04: comments that are not part of the removed table survive its removal."""
+
+    def test_a_comment_separated_by_a_blank_line_above_the_next_table_stays(self):
+        text = '[mcp_servers.a]\ncommand = "x"\n\n# about the next table\n\n[profiles.fast]\nmodel = "m"\n'
+        self.assertEqual(st.remove_server(text, "a"), '# about the next table\n\n[profiles.fast]\nmodel = "m"\n')
+
+    def test_a_footer_comment_at_the_end_of_the_file_stays(self):
+        text = '[features]\nhooks = true\n\n[mcp_servers.a]\ncommand = "x"\n\n# footer: keep me\n'
+        self.assertEqual(st.remove_server(text, "a"), '[features]\nhooks = true\n\n# footer: keep me\n')
+
+    def test_a_footer_comment_stays_with_an_env_subtable_removed_too(self):
+        text = ('[mcp_servers.a]\ncommand = "x"\n\n[mcp_servers.a.env]\nK = "v"\n\n# footer\n# more footer\n')
+        self.assertEqual(st.remove_server(text, "a"), '# footer\n# more footer\n')
+
+    def test_crlf_footer_comment_stays(self):
+        text = '[mcp_servers.a]\r\ncommand = "x"\r\n\r\n# footer\r\n'
+        self.assertEqual(st.remove_server(text, "a"), '# footer\r\n')
+
+    def test_a_footer_comment_without_a_final_newline_stays(self):
+        text = '[mcp_servers.a]\ncommand = "x"\n\n# footer'
+        self.assertEqual(st.remove_server(text, "a"), '# footer')
+
+
+@pytestless_skip
+class BatchThreeTomlTests(unittest.TestCase):
+    def test_cl042_the_same_sub_table_under_different_array_elements_is_not_a_duplicate(self):
+        text = '[[fruit]]\nname = "a"\n[fruit.physical]\ncolor = "red"\n[[fruit]]\nname = "b"\n[fruit.physical]\ncolor = "blue"\n'
+        out = st.set_server(text, "agentmemory", AGENT)
+        self.assertTrue(out.startswith(text))
+        self.assertEqual(data(out)["fruit"][1]["physical"], {"color": "blue"})
+        self.assertEqual(st.remove_server(out, "agentmemory"), text)
+
+    def test_cl042_a_real_duplicate_table_is_still_refused(self):
+        with self.assertRaises(st.TomlEditError):
+            st.set_server('[a]\nx = 1\n[a]\ny = 2\n', "agentmemory", AGENT)
+
+    def test_cl042_a_duplicate_inside_one_array_element_is_still_refused(self):
+        text = '[[fruit]]\n[fruit.physical]\nc = 1\n[fruit.physical]\nd = 2\n'
+        with self.assertRaises(st.TomlEditError):
+            st.set_server(text, "agentmemory", AGENT)
+
+    def test_cl043_a_quoted_key_with_a_u_escape_is_read_as_the_character(self):
+        text = '[mcp_servers."caf\\U000000e9"]\ncommand = "x"\n'
+        out = st.set_server(text, "caf\u00e9", {"command": "y"})
+        self.assertEqual(data(out)["mcp_servers"]["caf\u00e9"]["command"], "y")
+        self.assertEqual(out.count("[mcp_servers."), 1)
+
+    def test_cl043_short_unicode_and_astral_escapes_in_keys(self):
+        text = '[mcp_servers."a\\u00e9\\U0001F600"]\ncommand = "x"\n'
+        name = "a\u00e9\U0001F600"
+        self.assertEqual(st.get_server(text, name), {"command": "x"})
+        out = st.remove_server(text, name)
+        self.assertNotIn("mcp_servers", data(out))
+
+
+@pytestless_skip
 class DatetimeValuesTests(unittest.TestCase):
     TEXT = '[mcp_servers.a]\ncommand = "x"\nsince = 1979-05-27T07:32:00Z\n'
 

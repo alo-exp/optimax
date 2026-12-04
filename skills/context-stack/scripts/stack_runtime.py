@@ -293,6 +293,26 @@ def _has_separator(value: str) -> bool:
     return os.sep in value or bool(os.altsep and os.altsep in value)
 
 
+def _windows_host() -> bool:
+    return os.name == "nt"
+
+
+def _find_in_directory(name: str, directory: str) -> Optional[str]:
+    """``name`` inside ``directory`` only.  On Windows ``shutil.which`` also searches the current directory first and
+    then returns a relative path, so the lookup there walks ``PATHEXT`` itself and never looks at the cwd."""
+    if not _windows_host():
+        return shutil.which(name, path=directory)
+    extensions = [e for e in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if e]
+    names = [name] if any(name.lower().endswith(e.lower()) for e in extensions) else []
+    names += [name + e for e in extensions]
+    names += [name + e.lower() for e in extensions if e.lower() != e]  # file systems that compare case
+    for candidate in names:
+        full = os.path.join(directory, candidate)
+        if os.path.isfile(full) and os.access(full, os.X_OK):
+            return full
+    return None
+
+
 def find_on_path(name: str, path: Optional[str]) -> Optional[str]:
     """Absolute path of the bare executable ``name`` found through the ``PATH`` string ``path``; else None.
 
@@ -304,7 +324,7 @@ def find_on_path(name: str, path: Optional[str]) -> Optional[str]:
         directory = directory.strip().strip('"')
         if not directory or not os.path.isabs(directory):
             continue
-        found = shutil.which(name, path=directory)
+        found = _find_in_directory(name, directory)
         if found and os.path.isabs(found):
             return found
     return None
@@ -375,13 +395,37 @@ def command_override(tool: str, env: Optional[Mapping[str, str]]) -> str:
     return _value(_environ(env), command_override_name(tool)) or _legacy_command_override(tool, env)
 
 
+def override_problem(tool: str, command: Any, env: Optional[Mapping[str, str]]) -> str:
+    """Why the command override for ``tool`` was not used (empty when none is set or it is in use).
+
+    ``command`` is the command the manifest records for the tool."""
+    override = command_override(tool, env)
+    if not override:
+        return ""
+    resolved = _resolve(override, env)
+    if command in (override, resolved):
+        return ""
+    name = command_override_name(tool)
+    if not _value(_environ(env), name):
+        name = "FIVE_TOOL_{}_COMMAND".format(tool.upper())
+    executable = TOOL_DEFINITIONS[tool]["executable"]
+    if not resolved:
+        return "{} is set to {} but that program cannot be found, so it was ignored".format(name, override)
+    if not _is_global_entrypoint(tool, resolved):
+        return ("{} is set to {} but its file name is not {} (a global entry point), so it was ignored"
+                .format(name, override, executable))
+    return "{} is set to {} but the manifest records {}; run a stack command that writes the manifest to apply it" \
+        .format(name, override, command)
+
+
 def _select_command(tool: str, prior: Mapping[str, Any], env: Optional[Mapping[str, str]],
                     reselect: bool) -> str:
     executable = TOOL_DEFINITIONS[tool]["executable"]
     recorded = prior.get("command") if isinstance(prior.get("command"), str) else ""
     override = command_override(tool, env)
-    # An existing, still-resolvable global entrypoint wins unless the caller asks to reselect.
-    order = [override, executable, recorded] if reselect else [recorded, override, executable]
+    # An explicit override always comes first; otherwise an existing, still-resolvable global entrypoint wins
+    # unless the caller asks to reselect.
+    order = [override, executable, recorded] if reselect else [override, recorded, executable]
     for candidate in order:
         resolved = _resolve(candidate, env)
         if resolved and _is_global_entrypoint(tool, resolved):
@@ -505,6 +549,10 @@ def validate(payload: Mapping[str, Any], require_commands: bool = False,
         elif not _resolve(command, env):
             needed = require_commands and (required_tools is None or tool in required_tools)
             (errors if needed else warnings).append("{} command is unavailable: {}".format(tool, command))
+        if isinstance(command, str) and command:
+            problem = override_problem(tool, command, env)
+            if problem:
+                warnings.append(problem)
         if value.get("transport") != definition["transport"]:
             errors.append("{} transport is incorrect".format(tool))
         if not isinstance(value.get("args"), list):
@@ -558,11 +606,13 @@ def write_manifest(payload: Mapping[str, Any], expected_hash: Optional[str],
     if not verdict["valid"]:
         raise ValueError("invalid manifest: " + "; ".join(verdict["errors"]))
     encoded = _encode(payload)
+    created = not target.parent.exists()
     target.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        target.parent.chmod(stat.S_IRWXU)
-    except OSError:
-        pass
+    if created:  # a state folder that already existed (possibly shared) keeps its mode
+        try:
+            target.parent.chmod(stat.S_IRWXU)
+        except OSError:
+            pass
     lock_handle = None
     temporary = None  # type: Optional[Path]
     try:
@@ -635,6 +685,9 @@ def launch_spec(payload: Mapping[str, Any], tool: str) -> Dict[str, Any]:
     # a wrongly typed part never raises: it falls back to the built-in definition (or to nothing for an unknown tool)
     if not (isinstance(args, list) and all(isinstance(item, str) for item in args)):
         args = definition.get("args", [])
+    if env is not None and not (isinstance(env, dict)
+                                and all(isinstance(k, str) and isinstance(v, str) for k, v in env.items())):
+        env = definition.get("env", {})
     if not isinstance(identity, dict):
         identity = {"name": tool, "package": definition["package"], "executable": definition["executable"]} \
             if definition else {}

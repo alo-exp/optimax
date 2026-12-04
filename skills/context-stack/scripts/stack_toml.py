@@ -200,6 +200,36 @@ def _skip_string(text: str, i: int) -> int:
     raise _ScanError("unterminated string")
 
 
+_ESCAPES = {"b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", "e": "\x1b", '"': '"', "\\": "\\"}
+
+
+def _unescape_basic(body: str) -> str:
+    """The characters a TOML basic string spells (``\\n``, ``\\uXXXX`` and ``\\UXXXXXXXX`` included)."""
+    out = []  # type: List[str]
+    i, n = 0, len(body)
+    while i < n:
+        ch = body[i]
+        if ch != "\\" or i + 1 >= n:
+            out.append(ch)
+            i += 1
+            continue
+        code = body[i + 1]
+        width = {"x": 2, "u": 4, "U": 8}.get(code)
+        if width is not None and re.fullmatch(r"[0-9A-Fa-f]{%d}" % width, body[i + 2:i + 2 + width] or "-"):
+            try:
+                out.append(chr(int(body[i + 2:i + 2 + width], 16)))
+            except (ValueError, OverflowError):
+                out.append(body[i:i + 2 + width])
+            i += 2 + width
+        elif code in _ESCAPES:
+            out.append(_ESCAPES[code])
+            i += 2
+        else:
+            out.append(body[i:i + 2])
+            i += 2
+    return "".join(out)
+
+
 def _parse_key(text: str, i: int) -> Tuple[Tuple[str, ...], int]:
     parts = []  # type: List[str]
     n = len(text)
@@ -212,10 +242,7 @@ def _parse_key(text: str, i: int) -> Tuple[Tuple[str, ...], int]:
             end = _skip_string(text, i)
             raw = text[i:end]
             if ch == '"':
-                try:
-                    parts.append(json.loads(raw))
-                except ValueError:
-                    parts.append(raw[1:-1])
+                parts.append(_unescape_basic(raw[1:-1]))
             else:
                 parts.append(raw[1:-1])
             i = end
@@ -323,6 +350,8 @@ def _check_editable(entries: List[_Entry]) -> None:
     for e in entries:
         if e.kind == "aheader" and e.table[:1] == (ROOT,):
             raise TomlEditError("refusing to edit: [[{}]] array of tables".format(".".join(e.table)))
+        if e.kind == "aheader":  # a new array element starts afresh: its sub-tables are new tables
+            seen = {t for t in seen if t[:len(e.table)] != e.table or len(t) <= len(e.table)}
         if e.kind == "header":
             if e.table in seen:
                 raise TomlEditError("refusing to edit: duplicate table [{}]".format(".".join(e.table)))
@@ -517,15 +546,24 @@ def remove_server(text: str, name: str) -> str:
     spans = []  # type: List[List[int]]
     for h in doomed:
         later = [x.start for x in entries if x.kind in ("header", "aheader") and x.start > h.start]
-        end = min(later) if later else len(text)
-        if later:  # comment lines directly above the next table describe that table: keep them
-            floor = max([x.end for x in entries if h.start <= x.start < end], default=h.end)
-            while end > floor:
-                prev = text.rfind("\n", 0, end - 1) + 1
-                if prev < floor or not text[prev:end].lstrip().startswith("#"):
-                    break
-                end = prev
-        spans.append([h.start, end])
+        limit = min(later) if later else len(text)
+        # the table ends with its last key/value line; a comment line right after it (no blank line between)
+        # belongs to it, unless that run of comments sits directly above the next table
+        pos = max([x.end for x in entries if h.start <= x.start < limit], default=h.end)
+        run = pos
+        while run < limit and text[run:limit].lstrip(" \t").startswith("#"):
+            nl = text.find("\n", run, limit)
+            run = limit if nl < 0 else nl + 1
+        if not (later and run == limit):
+            pos = run
+        # blank lines after the table go with it; comments separated from it by a blank line are not its own
+        while pos < limit:
+            nl = text.find("\n", pos, limit)
+            line_end = limit if nl < 0 else nl + 1
+            if text[pos:line_end].strip():
+                break
+            pos = line_end
+        spans.append([h.start, pos])
     spans.sort()
     merged = []  # type: List[List[int]]
     for span in spans:

@@ -7,6 +7,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/context-stack/scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -670,6 +671,109 @@ class ShapeGuardTests(SandboxCase):
         payload, changed = rt.plan_manifest(self.env, self.home)
         self.assertTrue(changed)
         self.assertTrue(rt.validate(payload)["valid"], rt.validate(payload))
+
+
+class WindowsPathLookupTests(SandboxCase):
+    """CL-029: a tool on PATH is found on Windows even when the current directory also holds a copy."""
+
+    def test_cl029_windows_lookup_uses_pathext_and_ignores_the_current_directory(self):
+        exe = self.sb.fake("rtk.exe", self.sb.root / "winbin")
+        with mock.patch.object(rt, "_windows_host", return_value=True), \
+                mock.patch.dict(os.environ, {"PATHEXT": ".COM;.EXE;.BAT;.CMD"}), \
+                mock.patch("shutil.which", return_value=".\\rtk.exe"):  # what Windows returns for a cwd copy
+            self.assertEqual(rt.find_on_path("rtk", str(self.sb.root / "winbin")), str(exe))
+            self.assertEqual(rt.find_on_path("rtk.exe", str(self.sb.root / "winbin")), str(exe))
+            self.assertIsNone(rt.find_on_path("graphify", str(self.sb.root / "winbin")))
+
+    def test_cl029_posix_lookup_is_unchanged(self):
+        exe = self.sb.fake("rtk", self.sb.root / "pbin")
+        self.assertEqual(rt.find_on_path("rtk", str(self.sb.root / "pbin")), str(exe))
+
+
+class BatchThreeRuntimeTests(SandboxCase):
+    """P4b-R1-02, -03, -11 and -13 (ladder rung 1 pass 1)."""
+
+    def write_recorded(self, command):
+        payload, _ = rt.plan_manifest(self.env, self.home)
+        payload["tools"]["leanctx"]["command"] = str(command)
+        rt.write_manifest(payload, rt.manifest_hash(self.env, self.home), env=self.env, home=self.home)
+
+    def test_p4b_r1_02_an_override_replaces_the_recorded_command(self):
+        recorded = self.sb.fake("lean-ctx", self.sb.root / "old")
+        alt = self.sb.fake("lean-ctx", self.sb.root / "alt")
+        self.write_recorded(recorded)
+        env = dict(self.env, OPTIMAX_LEANCTX_COMMAND=str(alt))
+        payload, changed = rt.plan_manifest(env, self.home)
+        self.assertEqual(payload["tools"]["leanctx"]["command"], str(alt))
+        self.assertTrue(changed)
+
+    def test_p4b_r1_02_without_an_override_the_recorded_command_still_wins(self):
+        recorded = self.sb.fake("lean-ctx", self.sb.root / "old")
+        self.write_recorded(recorded)
+        payload, changed = rt.plan_manifest(self.env, self.home)
+        self.assertEqual(payload["tools"]["leanctx"]["command"], str(recorded))
+        self.assertFalse(changed)
+
+    def test_p4b_r1_02_an_override_that_cannot_be_used_keeps_the_recorded_command(self):
+        recorded = self.sb.fake("lean-ctx", self.sb.root / "old")
+        self.write_recorded(recorded)
+        env = dict(self.env, OPTIMAX_LEANCTX_COMMAND=str(self.sb.root / "gone" / "lean-ctx"))
+        payload, _ = rt.plan_manifest(env, self.home)
+        self.assertEqual(payload["tools"]["leanctx"]["command"], str(recorded))
+
+    def test_p4b_r1_03_a_non_canonical_override_is_reported_not_silently_dropped(self):
+        odd = self.sb.fake("my-leanctx-wrapper", self.sb.root / "alt")
+        env = dict(self.env, OPTIMAX_LEANCTX_COMMAND=str(odd))
+        payload, _ = rt.plan_manifest(env, self.home)
+        self.assertEqual(payload["tools"]["leanctx"]["command"], str(self.sb.bin / "lean-ctx"))
+        warnings = rt.validate(payload, env=env)["warnings"]
+        self.assertTrue(any("OPTIMAX_LEANCTX_COMMAND" in w and "lean-ctx" in w for w in warnings), warnings)
+
+    def test_p4b_r1_03_an_override_that_does_not_exist_is_reported(self):
+        env = dict(self.env, OPTIMAX_LEANCTX_COMMAND=str(self.sb.root / "gone" / "lean-ctx"))
+        payload, _ = rt.plan_manifest(env, self.home)
+        warnings = rt.validate(payload, env=env)["warnings"]
+        self.assertTrue(any("OPTIMAX_LEANCTX_COMMAND" in w for w in warnings), warnings)
+
+    def test_p4b_r1_03_a_usable_override_or_none_gives_no_warning(self):
+        alt = self.sb.fake("lean-ctx", self.sb.root / "alt")
+        payload, _ = rt.plan_manifest(self.env, self.home)
+        self.assertEqual(rt.validate(payload, env=self.env)["warnings"], [])
+        env = dict(self.env, OPTIMAX_LEANCTX_COMMAND=str(alt))
+        payload, _ = rt.plan_manifest(env, self.home)
+        self.assertEqual(rt.validate(payload, env=env)["warnings"], [])
+
+    def test_p4b_r1_11_writing_the_manifest_leaves_a_shared_state_folder_mode_alone(self):
+        shared = self.sb.root / "shared-state"
+        shared.mkdir()
+        shared.chmod(0o755)
+        env = dict(self.env, OPTIMAX_STACK_HOME=str(shared))
+        payload, _ = rt.plan_manifest(env, self.home)
+        rt.write_manifest(payload, None, env=env, home=self.home)
+        self.assertEqual(stat.S_IMODE(shared.stat().st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE((shared / "manifest.json").stat().st_mode), 0o600)
+
+    def test_p4b_r1_11_a_state_folder_created_by_the_write_is_private(self):
+        fresh = self.sb.root / "fresh" / "state"
+        env = dict(self.env, OPTIMAX_STACK_HOME=str(fresh))
+        payload, _ = rt.plan_manifest(env, self.home)
+        rt.write_manifest(payload, None, env=env, home=self.home)
+        self.assertEqual(stat.S_IMODE(fresh.stat().st_mode), 0o700)
+
+    def test_p4b_r1_13_non_string_env_values_fall_back_to_the_built_in_env(self):
+        payload, _ = rt.plan_manifest(self.env, self.home)
+        payload["tools"]["agentmemory"]["env"] = {"AGENTMEMORY_URL": 3111, "FLAG": True}
+        spec = rt.launch_spec(payload, "agentmemory")
+        self.assertEqual(spec["env"], {"AGENTMEMORY_URL": "http://localhost:3111"})
+        self.assertTrue(all(isinstance(k, str) and isinstance(v, str) for k, v in spec["env"].items()))
+        entry = rt.mcp_entries(payload)["agentmemory"]
+        self.assertEqual(entry["env"], {"AGENTMEMORY_URL": "http://localhost:3111"})
+
+    def test_p4b_r1_13_string_env_values_are_kept(self):
+        payload, _ = rt.plan_manifest(self.env, self.home)
+        payload["tools"]["agentmemory"]["env"] = {"AGENTMEMORY_URL": "http://localhost:9", "X": "1"}
+        self.assertEqual(rt.launch_spec(payload, "agentmemory")["env"],
+                         {"AGENTMEMORY_URL": "http://localhost:9", "X": "1"})
 
 
 if __name__ == "__main__":

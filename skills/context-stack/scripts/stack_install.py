@@ -7,9 +7,12 @@ data (argv lists); `run_plan` is the only executor and it refuses to run without
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import datetime
+import functools
 import hashlib
+import inspect
 import io
 import json
 import os
@@ -141,18 +144,105 @@ def load_consent(home=None, env=None):
     return base
 
 
+def _corrupt_copy_name(path):
+    """A ``consent.json.corrupt-<time>`` name that no earlier copy already uses (two in one second must both stay)."""
+    stamp = time.strftime("%Y%m%d%H%M%S")
+    for attempt in range(1000):
+        name = path.with_name("consent.json.corrupt-%s%s" % (stamp, "" if attempt == 0 else "-%d" % attempt))
+        if not name.exists():
+            return name
+    return path.with_name("consent.json.corrupt-%s-%d" % (stamp, os.getpid()))
+
+
+def _drops_entries(data, loaded):
+    """True when ``load_consent`` left out something the file holds (a wrongly shaped entry)."""
+    for key in ("tools", "opt_ins", "licenses"):
+        if data.get(key, {}) != loaded[key]:
+            return True
+    return data.get("log", []) != loaded["log"]
+
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+try:
+    import msvcrt
+except ImportError:  # not Windows
+    msvcrt = None
+
+
+@contextlib.contextmanager
+def _consent_lock(home, env):
+    """Exclusive lock for one read-modify-write of the consent store, so a concurrent writer cannot restore what
+    another just changed.  On POSIX the state folder itself is locked (no extra file appears in it); on Windows a
+    ``consent.json.lock`` file is.  When no lock can be taken (read-only folder, unsupported platform) the update
+    goes on unlocked, as before."""
+    fd = None
+    try:
+        folder = consent_path(home, env).parent
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if fcntl is not None:
+            fd = os.open(str(folder), os.O_RDONLY)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        elif msvcrt is not None:  # pragma: no cover - Windows only
+            fd = os.open(str(folder / "consent.json.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+            while True:
+                try:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                    break
+                except OSError:
+                    continue
+    except OSError:
+        if fd is not None:
+            os.close(fd)
+        fd = None
+    try:
+        yield
+    finally:
+        if fd is not None:
+            try:
+                if fcntl is not None:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                elif msvcrt is not None:  # pragma: no cover - Windows only
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+            os.close(fd)
+
+
+def _locked_update(function):
+    """Run a consent-store update (load, change, save) under :func:`_consent_lock`."""
+    signature = inspect.signature(function)
+
+    @functools.wraps(function)
+    def wrapper(*args, **kwargs):
+        bound = signature.bind(*args, **kwargs)
+        bound.apply_defaults()
+        with _consent_lock(bound.arguments.get("home"), bound.arguments.get("env")):
+            return function(*args, **kwargs)
+    return wrapper
+
+
 def _load_for_update(home, env):
     path = consent_path(home, env)
     if path.exists():
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(data, dict) and data.get("schema") == CONSENT_SCHEMA:
-                return load_consent(home, env)
+                loaded = load_consent(home, env)
+                if _drops_entries(data, loaded):  # the save below would silently lose them: keep a copy first
+                    try:
+                        shutil.copyfile(str(path), str(_corrupt_copy_name(path)))
+                    except OSError:
+                        pass
+                return loaded
         except (OSError, ValueError):
             pass
-        backup = path.with_name("consent.json.corrupt-" + time.strftime("%Y%m%d%H%M%S"))
         try:
-            os.replace(str(path), str(backup))
+            os.replace(str(path), str(_corrupt_copy_name(path)))
         except OSError:
             pass
     return _empty_consent()
@@ -189,6 +279,7 @@ def _record(data, bucket, key, decision, source, action, now):
     data["log"].append({"at": stamp, "action": action, "target": key, "source": source})
 
 
+@_locked_update
 def grant(tools, caps, source, home=None, env=None, now=None):
     """Record `install`/`wire` consent for tools (list or "all"). Returns the stored tool records."""
     names, cap_names = _expand_tools(tools), _check_caps(caps)
@@ -202,6 +293,7 @@ def grant(tools, caps, source, home=None, env=None, now=None):
     return {tool: copy.deepcopy(data["tools"][tool]) for tool in names}
 
 
+@_locked_update
 def revoke(tools, caps, source, home=None, env=None, now=None):
     names, cap_names = _expand_tools(tools), _check_caps(caps)
     data = _load_for_update(home, env)
@@ -218,6 +310,7 @@ def granted(tool, cap, home=None, env=None):
     return isinstance(record, dict) and record.get("decision") == "granted"
 
 
+@_locked_update
 def opt_in(names, source, home=None, env=None, now=None):
     items = [names] if isinstance(names, str) else list(names)
     for name in items:
@@ -234,6 +327,7 @@ def opted_in(name, home=None, env=None):
     return isinstance(record, dict) and record.get("decision") == "granted"
 
 
+@_locked_update
 def opt_out(names, source, home=None, env=None, now=None):
     """Withdraw stored opt-ins (the log keeps the grant and the withdrawal); returns the names withdrawn."""
     items = [names] if isinstance(names, str) else list(names)
@@ -262,6 +356,7 @@ def opted_in_for(root, home=None, env=None):
     return opted_in("project_files", home, env) and os.path.realpath(str(root)) in project_roots(home, env)
 
 
+@_locked_update
 def grant_project_root(root, source, home=None, env=None, now=None):
     """Record the ``project_files`` opt-in (when not yet granted) and add ``root`` to the repositories it covers."""
     real = os.path.realpath(str(root))
@@ -278,6 +373,7 @@ def grant_project_root(root, source, home=None, env=None, now=None):
     _save(data, home, env)
 
 
+@_locked_update
 def accept_license(spec, source, home=None, env=None, now=None):
     """Accept a licence given as `name=ID`, e.g. `context-mode=Elastic-2.0` or `rtk=<note>`."""
     name, sep, value = str(spec).partition("=")
@@ -1122,6 +1218,9 @@ def plan_service(ctx=None, base_url=AGENTMEMORY_BASE_URL, wait=30):
             _act("write_file", {"path": unit_path, "content": unit}, desc="write systemd --user unit"),
             _cmd([systemctl, "--user", "daemon-reload"]),
             _cmd([systemctl, "--user", "enable", "--now", "agentmemory.service"]),
+            # `enable --now` does nothing to a unit that is already active; this plan only runs when the unit changed
+            # or the server is unhealthy, so the service is restarted to pick that up
+            _cmd([systemctl, "--user", "restart", "agentmemory.service"], desc="restart the agentmemory service"),
             health]
         return plan
     plan.notes.append("no systemd --user session: starting with nohup semantics (detached process, pidfile)")
@@ -1150,6 +1249,12 @@ _MARK_BEGIN = re.compile(r"^#\s*===\s*(?!end\b)(.+?)\s+managed block\s*===\s*$")
 _MARK_END = re.compile(r"^#\s*===\s*end\s+(.+?)\s+managed block\s*===\s*$")
 
 
+def _read_lossless(path):
+    """Text of ``path`` with its line endings untouched (CRLF stays CRLF) and bad bytes preserved."""
+    with open(str(path), encoding="utf-8", errors="surrogateescape", newline="") as handle:
+        return handle.read()
+
+
 def _find_blocks(lines):
     blocks, open_name, start = [], None, None
     for index, line in enumerate(lines):
@@ -1166,6 +1271,7 @@ def _find_blocks(lines):
 def _env_values(lines):
     values = {}
     for line in lines:
+        line = line.lstrip("\ufeff")  # a byte order mark in front of the first key is not part of it
         match = re.match(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$", line.rstrip("\r\n"))
         if match:
             values[match.group(1)] = match.group(2).strip("\"'")
@@ -1179,7 +1285,7 @@ def plan_agentmemory_env(ctx=None):
     result = {"path": str(path), "action": "create", "written": False, "differing": [], "kept_user_values": [],
               "missing": [], "text": None, "existed": path.exists()}
     try:
-        original = path.read_text(encoding="utf-8", errors="surrogateescape")
+        original = _read_lossless(path)
     except OSError:
         original = ""
     newline = "\r\n" if "\r\n" in original else "\n"
@@ -1212,8 +1318,15 @@ def plan_agentmemory_env(ctx=None):
     result["kept_user_values"] = [k for k, _ in ENV_DESIRED if k in outside_keys]
     block = [ENV_BEGIN + newline] + ["%s=%s%s" % (k, v, newline) for k, v in wanted] + [ENV_END + newline]
     if ours:
-        _, start, end = ours[0]
-        new_lines = lines[:start] + (block if wanted else []) + lines[end + 1:]
+        # every block of ours is rewritten: the first is replaced, any further one is dropped
+        _, first_start, _ = ours[0]
+        new_lines, index = [], 0
+        for _, start, end in ours:
+            new_lines += lines[index:start]
+            if start == first_start:
+                new_lines += block if wanted else []
+            index = end + 1
+        new_lines += lines[index:]
         result["action"] = "replace"
         new_text = "".join(new_lines)
         if new_text == original:
@@ -1240,8 +1353,11 @@ def apply_agentmemory_env(ctx=None, dry_run=False):
         return result
     path = Path(result["path"])
     if result["existed"]:
-        shutil.copyfile(str(path), str(path) + ".bak")
-        os.chmod(str(path) + ".bak", 0o600)
+        backup = str(path) + ".bak"
+        if os.path.lexists(backup):
+            os.unlink(backup)  # a symlink here must be replaced, never followed to overwrite its target
+        shutil.copyfile(str(path), backup)
+        os.chmod(backup, 0o600)
     _atomic_write(path, result["text"], mode=0o600)
     result["written"] = True
     result["note"] = "restart the agentmemory server for .env changes to take effect"
@@ -1271,7 +1387,9 @@ def plan_gitignore_block(project_root):
     if not path.exists():
         result["text"] = GITIGNORE_BLOCK
         return result
-    original = path.read_text(encoding="utf-8", errors="surrogateescape")
+    original = _read_lossless(path)
+    eol = "\r\n" if "\r\n" in original else "\n"
+    block_text = GITIGNORE_BLOCK.replace("\n", eol)
     lines = original.splitlines(keepends=True)
     begin = next((i for i, ln in enumerate(lines) if ln.strip() == GITIGNORE_LINES[0]), None)
     if begin is not None:
@@ -1283,13 +1401,13 @@ def plan_gitignore_block(project_root):
         if current.replace("\r\n", "\n") == GITIGNORE_BLOCK:
             result.update(action="unchanged", text=original)
             return result
-        result.update(action="repair", text="".join(lines[:begin]) + GITIGNORE_BLOCK + "".join(lines[end + 1:]))
+        result.update(action="repair", text="".join(lines[:begin]) + block_text + "".join(lines[end + 1:]))
         return result
     prefix = original
     if prefix and not prefix.endswith("\n"):
-        prefix += "\n"
+        prefix += eol
     result.update(action="append" if prefix else "create",
-                  text=(prefix + "\n" if prefix else "") + GITIGNORE_BLOCK)
+                  text=(prefix + eol if prefix else "") + block_text)
     return result
 
 
