@@ -1923,9 +1923,9 @@ class Engine:
                 return
             except PermissionError as error:
                 if attempt == _REPLACE_ATTEMPTS - 1:
-                    raise ValueError("could not replace the ledger %s (%s): another program may have it open. "
-                                     "Nothing was changed; close that program and try again"
-                                     % (self.path, error.strerror or error)) from None
+                    raise PermissionError(error.errno, "could not replace the ledger %s (%s): another program may "
+                                          "have it open. Nothing was changed; close that program and try again"
+                                          % (self.path, error.strerror or error)) from None
                 time.sleep(_REPLACE_PAUSE * (attempt + 1))
 
     def _replace_ledger_bytes(self, access, payload):
