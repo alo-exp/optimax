@@ -2225,22 +2225,39 @@ class CodexTrustIsScopedToThisInstall(ControllerCase):
         self.config.write_text(self.entry("optimax-local") + self.entry("alo-labs-codex"), encoding="utf-8")
         self.assertEqual(self.trust(self.cache_script("alo-labs-codex"))["guard_trust"], "unverified")
 
-    def test_all_three_hooks_are_checked_and_missing_ones_are_named(self):
+    def test_all_four_hooks_are_checked_and_missing_ones_are_named(self):
         script = self.cache_script("alo-labs-codex")
         self.config.write_text(self.entry("alo-labs-codex"), encoding="utf-8")  # pre_tool_use only
         result = self.trust(script)
         self.assertEqual(result["guard_trust"], "unverified")
         self.assertEqual(result["hooks_trust"], {"session_start": "untrusted", "pre_tool_use": "unverified",
-                                                 "stop": "untrusted"})
-        self.assertIn("session_start and stop hooks", result["guard_trust_instruction"])
+                                                 "stop": "untrusted", "user_prompt_submit": "untrusted"})
+        self.assertIn("session_start, stop and user_prompt_submit hooks", result["guard_trust_instruction"])
         full = "".join('[hooks.state."optimax@alo-labs-codex:hooks/hooks.json:%s:0:0"]\ntrusted_hash = "sha256:1"\n'
-                       % event for event in ("session_start", "pre_tool_use", "stop"))
+                       % event for event in ("session_start", "pre_tool_use", "stop", "user_prompt_submit"))
         self.config.write_text(full, encoding="utf-8")
         result = self.trust(script)
         self.assertEqual(set(result["hooks_trust"].values()), {"unverified"})
         self.assertNotIn("no entry for", result["guard_trust_instruction"])
         self.config.write_text(full.replace("alo-labs-codex", "optimax-local"), encoding="utf-8")
         self.assertEqual(self.trust(script)["hooks_trust"]["stop"], "untrusted")
+
+    def test_the_fourth_hook_user_prompt_submit_is_checked_and_named_when_missing(self):
+        script = self.cache_script("alo-labs-codex")
+        key = '[hooks.state."optimax@alo-labs-codex:hooks/hooks.json:%s:0:0"]\ntrusted_hash = "sha256:1"\n'
+        self.config.write_text("".join(key % event for event in ("session_start", "pre_tool_use", "stop")),
+                               encoding="utf-8")  # only the old three hooks are trusted
+        result = self.trust(script)
+        self.assertEqual(result["hooks_trust"]["user_prompt_submit"], "untrusted")
+        self.assertEqual(result["hooks_trust"]["stop"], "unverified")
+        self.assertIn("no entry for the user_prompt_submit hook", result["guard_trust_instruction"])
+        self.config.write_text("".join(key % event for event in
+                                       ("session_start", "pre_tool_use", "stop", "user_prompt_submit")),
+                               encoding="utf-8")
+        result = self.trust(script)
+        self.assertEqual(set(result["hooks_trust"]), {"session_start", "pre_tool_use", "stop", "user_prompt_submit"})
+        self.assertEqual(set(result["hooks_trust"].values()), {"unverified"})
+        self.assertNotIn("no entry for", result["guard_trust_instruction"])
 
     def test_when_the_install_cannot_be_told_an_entry_is_unverified_and_the_text_says_so(self):
         self.config.write_text(self.entry("optimax-local"), encoding="utf-8")
