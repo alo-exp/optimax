@@ -510,6 +510,9 @@ class Controller:
             return [choice]
         if choice == "both":
             return ["claude", "codex"]
+        return self.detected_hosts()
+
+    def detected_hosts(self):
         found = []
         if hosts_mod.claude_dir(self.home, self.env).exists() or hosts_mod.claude_json_path(self.home, self.env).exists():
             found.append("claude")
@@ -606,6 +609,16 @@ def cli_routing_for(c, tools):
 def cli_routing_plan(c, tools):
     """``(line, routed)``: the routing line and the tools it names (the 400-character cap may drop some)."""
     return stack_cli_surface.routing_plan(cli_paths(c, tools), STACK_PY)
+
+
+def recorded_cli_tools(manifest):
+    """Read the tool labels in the recorded line, even if a CLI or the plugin path has since moved."""
+    routing = manifest.get("cli_routing")
+    prefix = stack_cli_surface.LINE_PREFIX + " "
+    if not isinstance(routing, str) or not routing.startswith(prefix):
+        return []
+    labels = re.sub(r"`[^`]*`", "", routing[len(prefix):])  # a quoted path can itself contain a label
+    return [t for t in rt.ACTIVE_TOOLS if any(part.startswith(t + ": ") for part in labels.split("; "))]
 
 
 def stale_routing_warning(c, manifest):
@@ -1267,6 +1280,7 @@ class Wire:
     def __init__(self):
         self.failed_gates = set()  # opt-ins whose gated change cannot happen (decided while planning)
         self.wire_tools = []
+        self.blocked = None
         self.skipped = {}
         self.env2 = {}
         self.payload = None
@@ -1301,6 +1315,7 @@ class Wire:
         self.cm_state = "absent"    # registered | absent | unknown
         self.base_url = si.AGENTMEMORY_BASE_URL
         self.surface = "mcp"
+        self.switching = []       # recorded CLI routes that must survive until MCP is registered
         self.routing = None
         self.routed = []          # the tools the routing line names
         self.remove_mcp = []      # MCP names whose Optimax-owned entries the cli surface removes
@@ -1335,6 +1350,10 @@ def plan_hosts(c, view, w, flags):
         leanctx_disabled_tools=None, leanctx_config=False, remove_mcp=w.remove_mcp)
 
 
+def refuse_mcp_switch(tools, reason):
+    return "cannot switch routed tools (%s) to MCP: %s. CLI routing is unchanged" % (", ".join(tools), reason)
+
+
 def build_wire(c, view, post_install=True):
     w = Wire()
     w.surface = wire_surface(c)  # the early return below reports the surface that was asked for
@@ -1345,15 +1364,28 @@ def build_wire(c, view, post_install=True):
     candidates = [t for t in c.tools if t not in w.skipped]
     w.env2 = c.manifest_env()
     for tool in candidates:
-        if not c.cli_path(tool, manifest0) or not resolve_cmd(rt.command_override(tool, w.env2), c.env):
+        if not c.cli_path(tool, manifest0) or (w.surface == "mcp" and
+                not resolve_cmd(rt.command_override(tool, w.env2), c.env)):
             w.skipped[tool] = "not installed"
     w.wire_tools = [t for t in candidates if t not in w.skipped]
+    if w.surface == "mcp" and rt.surface_of(manifest0) == "cli":
+        w.switching = recorded_cli_tools(manifest0)
+        missing = [t for t in w.switching if t not in w.wire_tools]
+        omitted_hosts = [h for h in c.detected_hosts() if h not in c.hosts]
+        if missing:
+            w.blocked = refuse_mcp_switch(missing, "include them in --tools and ensure their MCP launchers resolve")
+        elif w.switching and omitted_hosts:
+            w.blocked = refuse_mcp_switch(w.switching, "include every detected host (missing: %s); "
+                                          "use --platform both" % ", ".join(omitted_hosts))
+        elif w.switching and hosts_mod.ci_active(c.env):
+            w.blocked = refuse_mcp_switch(w.switching, "CI or OPTIMAX_STACK_SKIP_HOST disables host writes")
+        if w.blocked:
+            return w
     if not w.wire_tools:
         w.notes.append("nothing to wire: no selected tool has both wire consent and an installed binary")
         return w
     versions = {t: v["version"] for t, v in c.versions(rt.ACTIVE_TOOLS, manifest0).items() if v["ok"]}
     token = rt.manifest_hash(c.env, c.home)
-    w.surface = wire_surface(c)
     surface_args = {}
     if w.surface == "cli":
         covered = [t for t in rt.ACTIVE_TOOLS if t in w.wire_tools or si.granted(t, "wire", c.home, c.env)]
@@ -1362,6 +1394,11 @@ def build_wire(c, view, post_install=True):
     elif c.args.command == "wire":
         surface_args = {"surface": "mcp"}  # an mcp wire (--surface mcp, or a recorded mcp surface) drops the cli keys
     w.payload, w.changed = rt.plan_manifest(w.env2, c.home, versions=versions, **surface_args)
+    # A resolvable override may be rejected by the manifest planner (e.g. graphify instead of graphify-mcp).
+    missing = [t for t in w.switching if not resolve_cmd(rt.launch_spec(w.payload, t)["command"], c.env)]
+    if missing:
+        w.blocked = refuse_mcp_switch(missing, "the planned MCP launchers do not resolve")
+        return w
     w.token = token
     path = rt.manifest_path(w.env2, c.home)
     w.before_text, w.after_text = read_text(path), encode_manifest(w.payload)
@@ -1433,6 +1470,12 @@ def build_wire(c, view, post_install=True):
     gate_flags = {g: view.opt(g) for g in ("disable_cm_plugin", "remove_conflicting_hooks")}
     effective = plan_hosts(c, view, w, gate_flags) if any(gate_flags.values()) else base
     w.eff_changes = effective
+    if w.switching:
+        problem = next((ch.description for ch in effective if ch.kind in ("blocked", "drift")), None)
+        if problem:
+            w.blocked = refuse_mcp_switch(w.switching, problem)
+            w.items = []
+            return w
     base_finals = _finals(base)
     for change in base:
         if change.kind == "write" and change.changes_file:
@@ -1624,7 +1667,8 @@ def save_post_install(c, done):
 
 
 def wire_view_result(c, w):
-    return {"surface": w.surface, "cli_routing": w.routing, "items": w.items, "blocked": None, "skipped_tools": w.skipped,
+    return {"surface": w.surface, "cli_routing": w.routing, "items": w.items, "blocked": w.blocked,
+            "skipped_tools": w.skipped,
             "handshakes": handshake_summary(w.handshakes), "disabled_tools": w.disabled, "notes": w.notes,
             "errors": list(w.errors), "drift": list(w.drift), "pending_opt_ins": sorted(w.pending_gates)}
 
@@ -1672,21 +1716,28 @@ def run_leanctx_config(c, w, result):
         result["errors"].append("lean-ctx config still lacks: " + "; ".join(" ".join(ch.argv[3:]) for ch in left))
 
 
+def apply_wire_manifest(c, w, result):
+    if w.changed:
+        try:
+            rt.write_manifest(w.payload, w.token, w.env2, c.home)
+            result["applied"].append(result["manifest"]["path"])
+            result["manifest"]["changed"] = True
+        except (rt.ManifestConflict, rt.ForbiddenPath, ValueError, OSError) as exc:
+            result["errors"].append("manifest not written: %s" % exc)
+            return False
+    return True
+
+
 def execute_wire(c, view, w, post_install=True):
     result = {"applied": [], "backups": [], "errors": list(w.errors), "notes": list(w.notes), "drift": list(w.drift),
               "host_writes_skipped": False}
     failed = set()  # opt-ins whose gated step failed: an opt-in is not kept for a change that did not happen
     ci = hosts_mod.ci_active(c.env)
-    # 1. shared manifest
-    result["manifest"] = {"path": str(rt.manifest_path(w.env2, c.home)), "changed": w.changed}
-    if w.changed:
-        try:
-            rt.write_manifest(w.payload, w.token, w.env2, c.home)
-            result["applied"].append(result["manifest"]["path"])
-        except (rt.ManifestConflict, rt.ForbiddenPath, ValueError, OSError) as exc:
-            result["errors"].append("manifest not written: %s" % exc)
-            result["failed_opt_ins"] = sorted(si.OPT_INS)  # nothing after the manifest ran: no opt-in is kept for it
-            return result
+    # 1. shared manifest, except on a switch: keep the CLI routing until host registration succeeds
+    result["manifest"] = {"path": str(rt.manifest_path(w.env2, c.home)), "changed": False}
+    if not w.switching and not apply_wire_manifest(c, w, result):
+        result["failed_opt_ins"] = sorted(si.OPT_INS)  # nothing after the manifest ran: no opt-in is kept for it
+        return result
     # 2. each tool's own host commands (first wiring only)
     if post_install and w.post_plans:
         if ci:
@@ -1722,8 +1773,8 @@ def execute_wire(c, view, w, post_install=True):
                 result["applied"].append(env_res["path"])
                 result["notes"].append(env_res.get("note", ""))
     # 4. host files, planned fresh after the host commands above
-    if w.entries or w.remove_mcp or w.with_rtk or view.opt("remove_conflicting_hooks"):
-        gate_flags = {g: view.opt(g) for g in ("disable_cm_plugin", "remove_conflicting_hooks")}
+    gate_flags = {g: view.opt(g) for g in ("disable_cm_plugin", "remove_conflicting_hooks")}
+    if w.entries or w.remove_mcp or w.with_rtk or gate_flags["remove_conflicting_hooks"]:
         changes = plan_hosts(c, view, w, gate_flags)
         for change in changes:
             if change.kind == "drift" and change.description not in result["drift"]:
@@ -1740,6 +1791,16 @@ def execute_wire(c, view, w, post_install=True):
         result["notes"].extend(n for n in applied.notes if n not in result["notes"])
         if applied.errors or any(ch.kind == "blocked" for ch in changes):
             failed.update(g for g, on in gate_flags.items() if on)
+    if w.switching:
+        registered = not (result["errors"] or result["drift"] or result["host_writes_skipped"])
+        if not registered or not apply_wire_manifest(c, w, result):
+            reason = "host registration did not complete" if not registered else "the manifest could not be written"
+            note = refuse_mcp_switch(w.switching, reason)
+            result["notes"].append(note)
+            result["errors"].append(note)
+            host_gates = {g for g, on in gate_flags.items() if on}
+            result["failed_opt_ins"] = sorted((set(si.OPT_INS) - host_gates) | failed)
+            return result
     # 5. lean-ctx config (opt-in)
     if view.opt("repair_tool_config") and "leanctx" in w.wire_tools:
         errors_before = len(result["errors"])
@@ -1844,6 +1905,12 @@ def cmd_wire(c, repair=False):
     w = build_wire(c, view, post_install=not repair)
     result = {"command": "repair" if repair else "wire", "ok": True, "hosts": c.hosts, "tools": c.tools,
               "consent_needed": view.needed(), "disclosures": disclosures_for(c), **wire_view_result(c, w)}
+    if w.blocked:
+        result["ok"] = False
+        result["notes"].append(w.blocked)
+        if c.args.dry_run:
+            result["dry_run"] = True
+        return result, EXIT_FAIL
     if c.args.dry_run:
         result["dry_run"] = True
         result["ok"] = not w.errors and not w.drift  # the same test as the real run

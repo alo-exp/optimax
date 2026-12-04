@@ -223,6 +223,15 @@ class VersionDocTests(DocTestCase):
                 self.assertEqual(stated, version, f"{path.relative_to(ROOT)} states the current version {stated}")
         self.assertTrue(found >= 2, "README.md and CONTRACT.md should each state the current version")
 
+    def test_help_pages_use_the_current_version_for_prerelease_and_upgrade_advice(self):
+        version = manifest_version()
+        for page, claim in (
+            ("faq.md", r"version (\d+\.\d+\.\d+) is a prerelease"),
+            ("troubleshooting.md", r"ideally (\d+\.\d+\.\d+)"),
+        ):
+            with self.subTest(page=page):
+                self.assertEqual(re.findall(claim, normal(read(f"site/content/help/{page}"))), [version])
+
     def test_every_codex_hook_in_hooks_json_has_a_documented_trust_key(self):
         events = json.loads(read("hooks/hooks.json"))["hooks"]
         self.assertEqual(sorted(hook_key(event) for event in events), sorted(CODEX_KEYS),
@@ -270,6 +279,12 @@ class ChangelogDocTests(DocTestCase):
             "computed at assess", "80%", "handed off", "`.git/optimax/usage.local.jsonl`", "`.optimax/`",
             "`status` usage section", "`not_recorded`", "`over_budget`", "`usage`", "`assess_template`",
             "`status` adds `settings`", "user settings only", "first `.bak`", "`usage_cost.py`",
+            # TL1 follow-ups
+            "project auto-install consent is refused", "reports why", "cannot be git-ignored",
+            "an identical re-assess can add a missed usage observation",
+            "over-budget runs at their measured values", "pi runs' measured tokens",
+            "no longer needs the tool's mcp launcher", "keeps every tool routed",
+            "native dispatch adds `brief_budget_line` to the task brief",
             # context stack
             "`wire --surface cli`", "`--remove-mcp`", "`ensure`", "`recall`", "`on --auto-install`",
             "per-host back-off", "24-hour per-tool failure back-off", "a new pin table resets", "256 kib",
@@ -1540,7 +1555,7 @@ class PreToolUseMatcherDocTests(DocTestCase):
 
 
 class PublishedPlanDocTests(DocTestCase):
-    """0.7.7 P6-1: the plan documents that site/scripts/content.mjs publishes carry no currency amounts (the site has no prices)."""
+    """Published pages and all next-plan docs carry no prices, even with the unit stated separately."""
 
     @staticmethod
     def published_plan_docs():
@@ -1554,10 +1569,36 @@ class PublishedPlanDocTests(DocTestCase):
     AMOUNT = re.compile(r"[$€£]\s?\d|\d\s?[€£]|\b\d[\d,.]*\s*(?:dollars?|usd|euros?|eur|cents?)\b|"
                         r"\b(?:usd|eur)\s?\d", re.IGNORECASE)
 
-    def published_pages(self):
-        yield from self.published_plan_docs()
-        for path in sorted((ROOT / "site/content").rglob("*.md")):
-            yield str(path.relative_to(ROOT))
+    PRICE_HEADING = re.compile(r"\bprices?\b|\bper[- ]million[- ]tokens\b", re.IGNORECASE)
+    HEADING = re.compile(r"^#{1,6}\s+")
+    TABLE_DELIMITER = re.compile(r"\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?")
+    NUMBER_CELL = re.compile(r"[+-]?(?:\d[\d,]*(?:\.\d+)?|\.\d+)")
+
+    @classmethod
+    def currency_amounts(cls, text):
+        price_section = price_caption = price_table = False
+        lines = text.splitlines()
+        for number, raw in enumerate(lines, 1):
+            line = raw.strip()
+            amount = cls.AMOUNT.search(line)
+            if amount:
+                yield number, amount.group(0)
+            if cls.HEADING.match(line):
+                price_section = bool(cls.PRICE_HEADING.search(line))
+                price_caption = price_table = False
+            elif "|" in line:
+                if number < len(lines) and cls.TABLE_DELIMITER.fullmatch(lines[number].strip()):
+                    price_table = price_section or price_caption
+                    price_caption = False
+                if price_table:
+                    for cell in line.split("|"):
+                        cell = cell.strip(" `*_")
+                        if cls.NUMBER_CELL.fullmatch(cell):
+                            yield number, cell
+            else:
+                price_table = False
+                if line:
+                    price_caption = bool(cls.PRICE_HEADING.search(line))
 
     def test_the_amount_pattern_catches_worded_amounts(self):
         for line in ("cost $9", "about $ 12", "9,364 dollars", "9 USD", "USD 9", "€9", "9 €", "12 euros", "1 dollar"):
@@ -1565,13 +1606,21 @@ class PublishedPlanDocTests(DocTestCase):
         for line in ("v0.7.7 ships", "a $HOME path", "100k tokens", "5x input", "dollar-free"):
             self.assertNotRegex(line, self.AMOUNT)
 
+    def test_numeric_table_cells_count_only_under_a_price_heading(self):
+        table = "Model | Input\n--- | ---:\nModel 2.0 | `0.20`\n"
+        for heading in ("### Price\n\nRates by model.\n", "**List price:**", "Per million tokens:"):
+            with self.subTest(heading=heading):
+                self.assertEqual(list(self.currency_amounts(f"{heading}\n\n{table}")),
+                                 [(heading.count("\n") + 5, "0.20")])
+        self.assertEqual(list(self.currency_amounts(f"### Price\n\n### Token counts\n\n{table}")), [])
+
     def test_published_pages_hold_no_currency_amounts(self):
+        paths = sorted((ROOT / "docs/next").glob("*.md")) + sorted((ROOT / "site/content").rglob("*.md"))
         offenders = []
-        for name in self.published_pages():
-            for number, line in enumerate(read(name).splitlines(), 1):
-                if self.AMOUNT.search(line):
-                    offenders.append(f"{name}:{number}: {self.AMOUNT.search(line).group(0)}")
-        self.assertEqual(offenders, [], "currency amounts in a page the site publishes")
+        for path in paths:
+            for number, amount in self.currency_amounts(read(path)):
+                offenders.append(f"{path.relative_to(ROOT)}:{number}: {amount}")
+        self.assertFalse(offenders, "prices in the site or next-plan docs:\n" + "\n".join(offenders))
 
 
 class YourDataDocTests(DocTestCase):

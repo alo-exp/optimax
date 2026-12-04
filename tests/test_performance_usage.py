@@ -163,6 +163,26 @@ class BudgetTest(Base):
         self.assertEqual((run["turn_budget"], run["token_budget"]), (130, 12_000_000))
         self.assertEqual(run["brief_budget_line"], LINE % (130, "12M"))
 
+    def test_measured_pi_runs_inform_p75_without_a_cost(self):
+        receipt = self.root / "pi.jsonl"
+        records = [{"type": "session"}] + [
+            {"type": "message", "message": {"role": "assistant", "usage": {"cacheRead": 40_000}}}
+            for _ in range(25)]
+        receipt.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+        self.seed([dict(observation("no-tokens", 0, 99, tier="low", status="unknown"), reason=usage_cost.PI_REASON),
+                   dict(observation("no-requests", 900_000, 0, tier="low", status="unknown"),
+                        reason=usage_cost.PI_REASON)])
+        for _ in range(5):
+            result = self.assess(self.prepare("low"), usage=str(receipt))["usage_observation"]
+            self.assertEqual((result["status"], result["reason"]), ("unknown", usage_cost.PI_REASON))
+            self.assertIsNone(result["cost_usd"])
+
+        run = self.prepare("low")
+
+        self.assertEqual(run["budget_source"], "p75")
+        self.assertEqual(run["budget_observations"], 5)
+        self.assertEqual((run["turn_budget"], run["token_budget"]), (25, 1_000_000))
+
     def test_p75_is_clamped_to_half_and_double_the_default(self):
         self.seed([observation("r%d" % n, 100, 2) for n in range(5)])
         run = self.prepare("high")
@@ -192,6 +212,15 @@ class BudgetTest(Base):
         self.seed([observation("n%d" % n, 1_000_000, 30) for n in range(5)])
         run = self.prepare("high")  # ten observations: 30 x5, 50 x3, 100 x2; p75 (8th) 50
         self.assertEqual((run["turn_budget"], run["token_budget"]), (60, 4_000_000))
+
+    def test_five_over_budget_runs_raise_p75(self):
+        self.seed([observation("r%d" % n, 9_000_000 + n * 500_000, 130 + n * 5,
+                               turn_budget=120, token_budget=8_000_000) for n in range(5)])
+
+        run = self.prepare("high")
+
+        self.assertEqual(run["budget_source"], "p75")
+        self.assertEqual((run["turn_budget"], run["token_budget"]), (145, 10_500_000))
 
     def test_token_text_never_prints_a_thousand_k(self):
         self.assertEqual(performance._token_text(999_999), "1M")
@@ -319,11 +348,33 @@ class CaptureTest(Base):
         self.assertEqual(set(result), {"run_id", "eligible", "exclusions", "transition"})
         self.assertFalse(self.sidecar.exists())
 
+    def test_replayed_assess_captures_usage_missing_from_first_assess(self):
+        run = self.prepare()
+        original = self.assess(run)
+        ledger = self.engine.path.read_bytes()
+
+        result = self.assess(run, usage=str(transcript(self.root / "t.jsonl", requests=3)))
+
+        self.assertIn("usage_observation", result)
+        self.assertEqual(result.pop("usage_observation")["status"], "ok")
+        self.assertEqual(result, original)
+        self.assertEqual(self.engine.path.read_bytes(), ledger)
+        [record] = self.records()
+        self.assertEqual((record["run_id"], record["requests"]), (run["run_id"], 3))
+
     def test_replayed_assess_records_once(self):
         run = self.prepare()
         path = str(transcript(self.root / "t.jsonl"))
         self.assess(run, usage=path)
-        self.assess(run, usage=path)
+        # Deduplication must see even observations older than the budget/status tail.
+        with self.sidecar.open("ab") as stream:
+            stream.write(b" " * performance.USAGE_SCAN_LIMIT + b"\n")
+        before = self.sidecar.read_bytes()
+
+        result = self.assess(run, usage=path)
+
+        self.assertNotIn("usage_observation", result)
+        self.assertEqual(self.sidecar.read_bytes(), before)
         self.assertEqual(len(self.records()), 1)
 
     def test_ledger_keeps_its_columns_and_event_types(self):

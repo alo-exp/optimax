@@ -38,7 +38,7 @@ Standing defaults hold consent metadata only. They never contain scores or sessi
 
 See [session controls](session-controls.md#standing-defaults) for how they apply.
 
-The context-stack auto-install consent (0.7.7, `on --auto-install`) is a separate local file. It is never written to `team.json` or any committed file.
+The context-stack auto-install consent (0.7.7, `on --auto-install`) is a separate local file. It is never written to `team.json` or any committed file. Outside a git checkout, Optimax refuses to save project auto-install consent if it cannot ensure that `.optimax/.gitignore` contains the `activation*.json` rule.
 
 | File | What it holds |
 | --- | --- |

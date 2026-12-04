@@ -4452,6 +4452,20 @@ class CliSurfaceTests(StackCase):
         for tool in rt.ACTIVE_TOOLS:
             self.assertEqual(consent["tools"][tool]["wire"]["decision"], "granted")
 
+    def test_tl1_5_graphify_cli_wires_without_its_mcp_launcher(self):
+        self.fake_tools(("graphify",))
+        self.hosts(codex=False)
+        args = ("wire", "--tools", "graphify", "--yes", "--platform", "claude")
+        code, result = self.js(*args, "--surface", "mcp")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["skipped_tools"], {"graphify": "not installed"})
+        self.assertEqual(self.mcp_names()["claude"], set())
+        code, result = self.js(*args, "--surface", "cli")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["skipped_tools"], {})
+        self.assertIn(str(self.bin / "graphify"), self.jread(self.manifest)["cli_routing"])
+        self.assertEqual(self.mcp_names()["claude"], set())
+
     @needs_toml
     def test_wire_surface_cli_does_not_start_an_mcp_handshake(self):
         self.full_stack()
@@ -4488,6 +4502,84 @@ class CliSurfaceTests(StackCase):
         self.assertNotIn("surface", manifest)
         self.assertNotIn("cli_routing", manifest)
         self.assertEqual(set(self.jread(self.claude_json)["mcpServers"]), {"graphify", "agentmemory", "leanctx"})
+
+    @needs_toml
+    def test_tl1_4_subset_cannot_drop_other_cli_routes(self):
+        self.full_stack()
+        self.assertEqual(self.wire_all(opt_ins=False)[0], 0)
+        self.assertEqual(self.wire_cli("--remove-mcp")[0], 0)
+        self.assertEqual(self.mcp_names(), {"claude": set(), "codex": set()})
+        before = self.snapshot()
+        for flags in (("--dry-run",), ()):
+            with self.subTest(flags=flags):
+                code, result = self.js("wire", "--tools", "graphify", "--yes", "--platform", "both",
+                                       "--surface", "mcp", *flags)
+                self.assertEqual(code, 1, result)
+                self.assertTrue(any("agentmemory" in note and "leanctx" in note for note in result["notes"]),
+                                result["notes"])
+                self.assertEqual(self.snapshot(), before)
+
+    def test_tl1_4_missing_launcher_cannot_drop_a_cli_route(self):
+        self.fake_tools(("graphify", "graphify-mcp", "lean-ctx"))
+        self.hosts(codex=False)
+        args = ("wire", "--tools", "graphify,leanctx", "--yes", "--platform", "claude")
+        self.assertEqual(self.js(*args, "--surface", "cli", "--remove-mcp")[0], 0)
+        (self.bin / "graphify-mcp").unlink()
+        before = self.snapshot()
+        for env in ({}, {"OPTIMAX_GRAPHIFY_COMMAND": str(self.bin / "graphify")}):
+            with self.subTest(env=env):
+                code, result = self.js(*args, "--surface", "mcp", env=env)
+                self.assertEqual(code, 1, result)
+                self.assertTrue(any("graphify" in note for note in result["notes"]), result["notes"])
+                self.assertEqual(self.snapshot(), before)
+
+    def test_tl1_4_blocked_host_cannot_drop_cli_routing(self):
+        self.fake_tools(("graphify", "graphify-mcp"))
+        self.hosts(codex=False)
+        args = ("wire", "--tools", "graphify", "--yes", "--platform", "claude")
+        self.assertEqual(self.js(*args, "--surface", "cli")[0], 0)
+        self.claude_json.write_text("not JSON")
+        before = self.snapshot()
+        code, result = self.js(*args, "--surface", "mcp")
+        self.assertEqual(code, 1, result)
+        self.assertTrue(any("graphify" in note for note in result["notes"]), result["notes"])
+        self.assertEqual(self.snapshot(), before)
+
+    def test_tl1_4_skipped_host_writes_cannot_drop_cli_routing(self):
+        self.fake_tools(("graphify", "graphify-mcp"))
+        self.hosts(codex=False)
+        args = ("wire", "--tools", "graphify", "--yes", "--platform", "claude")
+        self.assertEqual(self.js(*args, "--surface", "cli")[0], 0)
+        before = self.snapshot()
+        code, result = self.js(*args, "--surface", "mcp", env={"OPTIMAX_STACK_SKIP_HOST": "1"})
+        self.assertEqual(code, 1, result)
+        self.assertTrue(any("graphify" in note for note in result["notes"]), result["notes"])
+        self.assertEqual(self.snapshot(), before)
+
+    def test_tl1_4_failed_host_write_keeps_cli_routing(self):
+        self.fake_tools(("graphify", "graphify-mcp"))
+        self.hosts(codex=False)
+        args = ("wire", "--tools", "graphify", "--yes", "--platform", "claude")
+        self.assertEqual(self.js(*args, "--surface", "cli")[0], 0)
+        before = self.manifest.read_bytes()
+        applied = stack.hosts_mod.ApplyResult()
+        applied.errors.append("fake host write failure")
+        with mock.patch.object(stack.hosts_mod, "apply", return_value=applied):
+            code, result = self.js(*args, "--surface", "mcp")
+        self.assertEqual(code, 1, result)
+        self.assertEqual(self.manifest.read_bytes(), before)
+
+    @needs_toml
+    def test_tl1_4_unselected_host_cannot_lose_cli_routing(self):
+        self.fake_tools(("graphify", "graphify-mcp"))
+        self.hosts()
+        args = ("wire", "--tools", "graphify", "--yes")
+        self.assertEqual(self.js(*args, "--platform", "both", "--surface", "cli")[0], 0)
+        before = self.snapshot()
+        code, result = self.js(*args, "--platform", "claude", "--surface", "mcp")
+        self.assertEqual(code, 1, result)
+        self.assertTrue(any("graphify" in note and "codex" in note for note in result["notes"]), result["notes"])
+        self.assertEqual(self.snapshot(), before)
 
     @needs_toml
     def test_bare_wire_keeps_the_recorded_cli_surface(self):
@@ -4941,6 +5033,14 @@ class CliSurfaceDocsTests(unittest.TestCase):
         for needle in ("graphify query", "affected", "explain", "lean-ctx read", "-m map", "stack.py recall",
                        "--surface cli"):
             self.assertIn(needle, routing)
+
+    def test_tl1_surfaces_document_launcher_and_switch_requirements(self):
+        for name in ("SKILL.md", "references/routing.md"):
+            with self.subTest(name=name):
+                text = self.text(name)
+                self.assertRegex(text, r"`graphify-mcp`[^.\n]*only[^.\n]*MCP")
+                self.assertRegex(text, r"`--surface mcp`[^.\n]*every tool in the recorded routing line")
+                self.assertIn("keeps CLI routing unchanged", text)
 
     def test_the_review_rule_is_stated_in_both_documents(self):
         for name in ("SKILL.md", "references/routing.md"):

@@ -191,6 +191,15 @@ class SummaryTest(FixtureCase):
         self.assertEqual(s["status"], "unknown")
         self.assertIsNone(s["cost_usd"])
 
+    def test_usage_without_input_or_output_tokens_is_unknown(self):
+        for usage in ({}, {"cache_read_input_tokens": 1000}):
+            with self.subTest(usage=usage):
+                record = assistant("a")
+                record["message"]["usage"] = usage
+                result = usage_cost.summarize_claude_transcript(self.write([prompt(), record]))
+                self.assertEqual(result["status"], "unknown")
+                self.assertIsNone(result["cost_usd"])
+
     def test_synthetic_and_api_error_records_are_ignored(self):
         recs = [prompt(),
                 assistant("s", model="<synthetic>", inp=999),

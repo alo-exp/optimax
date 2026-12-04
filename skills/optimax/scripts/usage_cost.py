@@ -156,10 +156,13 @@ def summarize_claude_transcript(path, max_bytes=DEFAULT_MAX_BYTES):
             if message_id in seen:
                 continue
             seen.add(message_id)
-        if _non_finite(message["usage"]):
+        usage = message["usage"]
+        if "input_tokens" not in usage and "output_tokens" not in usage:
+            return _unknown("a usage record has neither input_tokens nor output_tokens")
+        if _non_finite(usage):
             return _unknown("a usage value is not a finite number")
         norm = normalize_model(message.get("model") if isinstance(message.get("model"), str) else None)
-        tokens = _tokens_from_usage(message["usage"])
+        tokens = _tokens_from_usage(usage)
         key = price_key(norm)
         entry = models.setdefault(norm, {"requests": 0, "tokens": _zero_tokens(),
                                          "cost_usd": 0.0 if key else None})

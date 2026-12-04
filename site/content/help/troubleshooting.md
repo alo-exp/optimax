@@ -26,7 +26,7 @@ Symptom: you set a standing default but new Codex sessions do not start with Opt
 2. **Start a new session after you trust them.** In-session `/hooks` can show a hook as Trusted while the running session still refuses it.
 3. **Re-trust after every upgrade and after any edit.** An Optimax upgrade resets the trust, even when the hook file is unchanged. Editing any plugin file also marks the hooks modified, and Codex then stops running them in an open session. Trust them again and start a new session.
 4. **Run the guard self-test.** After `on`, spawn one helper named `ox_guard_selftest`. The guard denies it with a message that starts `Optimax guard active (0.7.7)`. If the helper starts instead, the hooks are not running.
-5. **Check the version.** Optimax 0.3.0 shipped a root `plugin.json` that made Codex ignore the hook. 0.3.1 and later removed it. Make sure you run 0.3.1 or later, ideally 0.7.6. See [version mismatch](#version-mismatch).
+5. **Check the version.** Optimax 0.3.0 shipped a root `plugin.json` that made Codex ignore the hook. 0.3.1 and later removed it. Make sure you run 0.3.1 or later, ideally 0.7.7. See [version mismatch](#version-mismatch).
 6. **Check `python3`.** The hook runs `python3`, and it needs Python 3.9 or newer. If your system has none on its path, the hook cannot run.
 7. **Check the sandbox.** In a read-only sandbox the ledger write fails and the session stays off.
 8. **Start a new session** after changing any of these.

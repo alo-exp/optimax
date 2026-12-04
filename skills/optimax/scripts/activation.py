@@ -1338,8 +1338,9 @@ def write_stack_auto_install(root, scope, enabled, env=None, home=None, now=None
 
     The file is `activation-stack.local.json` beside the project preference (inside `.git/optimax/` of a git checkout,
     so git never transmits it) or `activation-stack.json` beside the user preference. It is never written to
-    `.optimax/team.json`. Returns {"scope", "stack_auto_install", "path"} (plus `gitignore_warning`); clearing a
-    preference that is not there is not an error.
+    `.optimax/team.json`. Outside git, saving project consent raises ValueError if `.gitignore` cannot be updated
+    to ignore it. Returns {"scope", "stack_auto_install", "path"}; clearing a preference that is not there is not
+    an error.
     """
     env = os.environ if env is None else env
     path = check_stack_auto_install(root, scope, env, home)
@@ -1350,7 +1351,6 @@ def write_stack_auto_install(root, scope, enabled, env=None, home=None, now=None
             pass
         return dict(scope=scope, stack_auto_install=False, path=str(path))
     record = {"schema": 1, "stack_auto_install": True, "set_at": _timestamp(now)}
-    warnings = {}
     if scope == "project":
         _, binding = _project_layout(root)
         record["root"] = binding["root"]
@@ -1359,9 +1359,9 @@ def write_stack_auto_install(root, scope, enabled, env=None, home=None, now=None
             path.parent.mkdir(parents=True, exist_ok=True)
             warning = _ensure_gitignore(path.parent)
             if warning:
-                warnings["gitignore_warning"] = warning
+                raise ValueError(warning)
     _atomic_write(path, json.dumps(record, indent=2, sort_keys=True) + "\n", mode=0o600)
-    return dict(scope=scope, stack_auto_install=True, path=str(path), **warnings)
+    return dict(scope=scope, stack_auto_install=True, path=str(path))
 
 
 def _stack_bin_present(name, directories):

@@ -405,6 +405,30 @@ def _read_usage_tail(path, limit=USAGE_SCAN_LIMIT):
     return records, scan
 
 
+def _has_usage_observation(path, run_id):
+    """Check the whole sidecar on replay: the run may be older than the budget/status tail."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = _open_without_following(path, flags | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        return False
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("the usage sidecar must be a regular file")
+        with open(fd, "rb", closefd=False) as stream:
+            for line in stream:
+                try:
+                    record = json.loads(line.decode("utf-8", errors="replace"))
+                except ValueError:
+                    continue
+                if (isinstance(record, dict) and record.get("schema") == usage_cost.SCHEMA
+                        and record.get("run_id") == run_id):
+                    return True
+        return False
+    finally:
+        os.close(fd)
+
+
 def _total_tokens(record):
     tokens = record.get("tokens")
     if not isinstance(tokens, dict):
@@ -428,22 +452,29 @@ def _token_text(tokens):
 
 
 def _censored(value, recorded_budget):
-    """A run that reached 80% of its own recorded budget handed off under the 80% rule (censored): it counts at that
-    budget, so a history of such runs holds the budget steady instead of ratcheting it down. No recorded budget:
-    the observed value."""
+    """Floor an observation at its recorded budget once it reaches 80%, so handoffs don't ratchet budgets down.
+    Keep the observed value when it exceeds the budget or there is no recorded budget."""
     if type(recorded_budget) is int and recorded_budget > 0 and value * 5 >= recorded_budget * 4:
-        return recorded_budget
+        return max(value, recorded_budget)
     return value
+
+
+def _measured_usage(record):
+    requests = record.get("requests")
+    if type(requests) is not int or requests <= 0:
+        return False
+    status = record.get("status")
+    return (status == "ok" or (status == "unknown" and record.get("reason") == usage_cost.PI_REASON
+                               and _total_tokens(record) > 0))
 
 
 def run_budget(platform, role, tier, records):
     """Turn and token budget of a run: the tier default, or the p75 of at least BUDGET_MIN_OBSERVATIONS measured
-    (status ok) sidecar runs of the same platform, role and tier, clamped to 0.5x..2x the default. A run whose requests
-    (or tokens) reached 80% of its recorded turn (or token) budget counts at that budget (see _censored)."""
+    sidecar runs (including unpriced Pi runs) of the same platform, role and tier, clamped to 0.5x..2x the default.
+    Requests or tokens that reached 80% of their recorded budget count at least at that budget (see _censored)."""
     turns, tokens = TIER_BUDGETS.get(_budget_key(role, tier), TIER_BUDGETS["high"])  # see TIER_BUDGETS
-    same = [record for record in records
-            if record.get("status") == "ok" and record.get("platform") == platform and record.get("role") == role
-            and record.get("tier") == tier and type(record.get("requests")) is int and record["requests"] > 0]
+    same = [record for record in records if record.get("platform") == platform and record.get("role") == role
+            and record.get("tier") == tier and _measured_usage(record)]
     budget = {"turn_budget": turns, "token_budget": tokens, "budget_source": "tier_default"}
     if len(same) >= BUDGET_MIN_OBSERVATIONS:
         observed_turns = [_censored(r["requests"], r.get("turn_budget")) for r in same]
@@ -3001,10 +3032,9 @@ class Engine:
                execution_id=_MISSING, verified=_MISSING, session=None, platform_hint=None, usage=None):
         """Record the trusted host's review and actual execution receipt.
 
-        `usage` (optional) is the receipt's `source_path` (the helper transcript, or a Pi session file). A newly
-        recorded assessment then appends one observation to the local usage sidecar and the output gains
-        `usage_observation`. Capture fails open: it never blocks or fails the assessment, and nothing of it
-        enters the ledger.
+        `usage` (optional) is the receipt's `source_path` (the helper transcript, or a Pi session file). A new
+        assessment or an identical retry without an observation appends one to the local usage sidecar and reports
+        `usage_observation`. Capture errors never fail the assessment, and no usage enters the ledger.
 
         verified=True attests independent review provenance, which this engine
         cannot inspect. Substituted, unverified, disabled or cached executions
@@ -3057,22 +3087,27 @@ class Engine:
                     raise ValueError("run is already assessed with a different outcome: %s; nothing recorded"
                                      % self._assessed_summary(run_id, previous))
                 self._confirm_mutation_namespace(root_fd)
-                return dict(previous["result"], **notes)
-            result = self._append_assessment(rows, state, request)
-            self._commit(rows, root_fd)
-            if request["verified"] is False and request["execution_id"] != "abandoned-" + run_id:
-                notes["unverified_notice"] = _UNVERIFIED_NOTICE
-        if usage is not None:
-            notes["usage_observation"] = self._capture_usage(run, usage, state["launched"].get(run_id))
+                result = previous["result"]
+            else:
+                result = self._append_assessment(rows, state, request)
+                self._commit(rows, root_fd)
+                if request["verified"] is False and request["execution_id"] != "abandoned-" + run_id:
+                    notes["unverified_notice"] = _UNVERIFIED_NOTICE
+            if usage is not None:
+                captured = self._capture_usage(run, usage, state["launched"].get(run_id), replay=previous is not None)
+                if captured is not None:
+                    notes["usage_observation"] = captured
         return dict(result, **notes)
 
-    def _capture_usage(self, run, usage, launched=None):
-        """Append the run's usage observation to the sidecar; any failure is reported, never raised. The budget counts
-        only observations recorded before the run's launch row (`launched`), the ones prepare briefed it from. When
-        `.optimax/.gitignore` cannot be made to ignore the sidecar, nothing is written (status `not_recorded`)."""
+    def _capture_usage(self, run, usage, launched=None, replay=False):
+        """Append usage under the project lock, returning None if already captured. Failures are reported, not raised.
+        The budget counts only observations before the launch. If `.optimax/.gitignore` cannot be made to ignore the
+        sidecar, nothing is written (status `not_recorded`)."""
         path = None
         try:
             path = usage_sidecar_path(self.root)  # ValueError for a symlinked sidecar directory: reported below
+            if replay and _has_usage_observation(path, run["run_id"]):
+                return None
             if not isinstance(usage, str) or not usage:
                 raise ValueError("usage must be the receipt's source_path, a non-empty string")
             summary = usage_cost.summarize_usage_file(usage, run["platform"])
@@ -4122,6 +4157,8 @@ def main(argv=None):
                                               sync=arguments.sync, allow_second_user=arguments.allow_second_user,
                                               auto_install=True if arguments.auto_install
                                               else False if arguments.no_auto_install else None))
+            if arguments.auto_install and "stack_auto_install_error" in result:
+                raise ValueError(result["stack_auto_install_error"])
         elif command == "abandon":
             if arguments.request is None:
                 raise ValueError("abandon requires a run_id: abandon <run_id> [--reason TEXT]")

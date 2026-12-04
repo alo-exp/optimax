@@ -237,6 +237,18 @@ class ActivationControllerTests(unittest.TestCase):
         self.assertIn(activation.GITIGNORE_LINE, ignore.splitlines())
         self.assertEqual(result["activation_default"]["default"], "on")  # --scope still saves the standing default as before
 
+    def test_on_auto_install_refuses_project_consent_when_gitignore_cannot_be_updated(self):
+        ignore = self.project_stack_pref().parent / ".gitignore"
+        ignore.parent.mkdir()
+        ignore.write_bytes(b"\xff")
+
+        result = self.run_cli("on", "--auto-install", "--scope", "project")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("error: could not update .optimax/.gitignore (not UTF-8)", result.stderr)
+        self.assertIn("add activation*.json to it manually", result.stderr)
+        self.assertFalse(self.project_stack_pref().exists())
+
     def test_in_a_git_checkout_the_project_pref_lives_inside_dot_git(self):
         (self.root / ".git").mkdir()
         self.ok("on", "--auto-install", "--scope", "project")

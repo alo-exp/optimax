@@ -106,6 +106,24 @@ class DispatchTests(unittest.TestCase):
             self.assertIn(text, result["arguments"]["message"])
         self.assertEqual(result["provenance"]["requested_model_id"], "codex-exact-v1")
 
+    def test_reservation_budget_line_fills_only_missing_brief_budget(self):
+        budget_line = ("Turn budget: 40 turns (~1.5M tokens). At about 80% of it, "
+                       "stop and write a handoff report (done, not done, next step).")
+        brief = "Do the assigned work."
+        budgeted_brief = brief + "\nTurn budget: 20 turns."
+        for platform, route, field in (("codex", "codex-spawn", "message"),
+                                       ("claude", "claude-agent", "prompt")):
+            for case, extra, original, expected in (
+                ("append", {"brief_budget_line": budget_line}, brief, brief + "\n" + budget_line),
+                ("preserve", {"brief_budget_line": budget_line}, budgeted_brief, budgeted_brief),
+                ("no reservation budget", {}, brief, brief),
+            ):
+                with self.subTest(route=route, case=case):
+                    result = adapter.prepare_dispatch(reservation(platform) | extra, original, route,
+                                                      capabilities(platform))
+                    prompt = result["arguments"][field]
+                    self.assertEqual(prompt.partition("\n\nTask brief:\n")[2], expected)
+
     def test_supported_requested_controls_allow_dispatch_without_effective_evidence(self):
         for platform, route in (("codex", "codex-spawn"), ("claude", "claude-agent")):
             for evidence in ({}, {"effective_settings_verified": False},

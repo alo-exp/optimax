@@ -598,19 +598,7 @@ One JSON object per line: `seq` (integer, increasing), `ts` (UTC), `author` (age
 
 Used only when the host reports tokens but no cost (section 4.4), at the list price of the model and speed tier that ran: uncached input at `P_in`, 5-minute cache writes at 1.25 times and 1-hour writes at 2 times `P_in`, cache reads at `r` times `P_in` (`r` is 0.05 for Opus 5.5 and Sonnet 5.5, 0.1 for other models, 0.025 for Fable 5.2), and output at `P_out`, with thinking billed as output. Speed multipliers apply on top (Claude fast mode 2 times; Codex Fast 2 to 2.5 times, Ultrafast 6 to 8 times). A user-supplied override file honours admin `modelPricing`. There is no subscription denominator and no calibration record.
 
-Price seed (per million tokens, vendor pages 2026-12-02; re-verify before shipping):
-
-| Model | Input | Output | Cache read |
-|---|---|---|---|
-| Fable 5.2 | 8 | 40 | 0.20 |
-| Opus 5.5 | 4 | 20 | 0.20 |
-| Sonnet 5.5 | 2 | 10 | 0.10 |
-| Haiku 5.5, prompt up to 100k | 0.10 | 0.50 | 0.01 |
-| Haiku 5.5, prompt above 100k | 0.50 | 2.50 | 0.05 |
-| gpt-6.2-astra | 8 | 40 | 0.40 |
-| gpt-6.2-sol, gpt-6.1-sol | 2 | 10 | 0.10 |
-| gpt-6.1-terra | 1 | 5 | 0.05 |
-| gpt-6-luna | 0.10 | 0.50 | 0.01 |
+The seed rates live in the code price table (`skills/optimax/scripts/usage_cost.py`). They are not published in the docs.
 
 ### 6.5 Compiled-config manifest
 
