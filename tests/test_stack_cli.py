@@ -2531,6 +2531,19 @@ class TomlRefusalBeforeSideEffectsTests(NoTomlCase):
         result = self.js("wire", "--tools", "all", "--yes", "--platform", "both")[1]
         self.assertEqual(shlex.split(result["rerun"])[0], "python3.11")
 
+    def test_the_message_says_to_install_python_first_when_no_new_python_is_on_path(self):
+        """P4a-R1-11: the printed python3.11 may not exist; the message must not pretend it does."""
+        self.codex_stack()
+        result = self.js("wire", "--tools", "all", "--yes", "--platform", "both")[1]
+        error = result["error"]
+        self.assertIn("Install Python 3.11 or newer first", error)
+        self.assertLess(error.index("Install Python 3.11 or newer first"), error.index(result["rerun"]))
+        self.assertNotIn("is best", error)
+        self.fake_python("python3.12")
+        error = self.js("wire", "--tools", "all", "--yes", "--platform", "both")[1]["error"]
+        self.assertNotIn("Install Python", error)
+        self.assertIn(str(self.bin / "python3.12"), error)
+
     def test_dry_run_refuses_too_and_writes_nothing(self):
         self.codex_stack()
         before = self.snapshot()

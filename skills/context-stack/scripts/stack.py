@@ -74,12 +74,16 @@ class TomlRequired(UsageError):
 TOML_PYTHONS = ("python3.13", "python3.12", "python3.11")
 
 
-def toml_rerun_command(c):
-    """The same command line under the first of python3.13, 3.12, 3.11 found on PATH (shell-quoted, with -I)."""
+def toml_python(c):
+    """The first of python3.13, 3.12, 3.11 found on PATH, or None."""
     path = (c.env or {}).get("PATH", "")
-    python = next((found for found in (rt.find_on_path(name, path) for name in TOML_PYTHONS) if found),
-                  TOML_PYTHONS[-1])
-    argv = [python, "-I", os.path.abspath(__file__)] + list(c.argv)
+    return next((p for p in (rt.find_on_path(name, path) for name in TOML_PYTHONS) if p), None)
+
+
+def toml_rerun_command(c):
+    """The same command line under the first of python3.13, 3.12, 3.11 found on PATH (shell-quoted, with -I);
+    python3.11 when none is found (that Python then still has to be installed)."""
+    argv = [toml_python(c) or TOML_PYTHONS[-1], "-I", os.path.abspath(__file__)] + list(c.argv)
     return " ".join(shlex.quote(part) for part in argv)
 
 
@@ -87,11 +91,12 @@ def require_toml(c, reasons):
     """Refuse, before any side effect, a command whose steps need TOML on a Python without ``tomllib``."""
     if not reasons or stack_toml.available():
         return
-    rerun = toml_rerun_command(c)
+    rerun, found = toml_rerun_command(c), toml_python(c)
+    advice = ("Re-run it with a newer Python (python3.13, 3.12 or 3.11 on PATH is best): %s" % rerun if found else
+              "No Python 3.11 or newer was found on PATH. Install Python 3.11 or newer first, then re-run it: %s" % rerun)
     raise TomlRequired(
         "%s needs Python 3.11+ for %s, and this is Python %s, which has no TOML reader. Nothing was changed or "
-        "recorded. Re-run it with a newer Python (python3.13, 3.12 or 3.11 on PATH is best): %s"
-        % (c.args.command, " and ".join(reasons), ".".join(str(n) for n in sys.version_info[:3]), rerun),
+        "recorded. %s" % (c.args.command, " and ".join(reasons), ".".join(str(n) for n in sys.version_info[:3]), advice),
         {"requires": "python>=3.11", "rerun": rerun})
 
 
