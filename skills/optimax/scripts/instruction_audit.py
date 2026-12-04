@@ -140,8 +140,8 @@ def audit_instructions(platform=None, context=None):
     configured = os.environ.get("CODEX_HOME", "")
     if configured.strip():
         codex_home = _resolved(configured)
-    else:
-        codex_home = None if home is None else home / ".codex"
+    else:  # a symlinked ~/.codex (dotfiles) is followed, as the working directory is
+        codex_home = None if home is None else _resolved(str(home / ".codex"))
     platforms = {platform} if platform else {"codex", "claude"}
     gaps = ["Discovered files are current bytes, not proof of instructions loaded in this session; host must review applicability, priority and conversation.",
             "Host instruction inventory, settings, imports and managed instructions may be incomplete; pattern matches are potential conflicts only."]
@@ -176,10 +176,12 @@ def audit_instructions(platform=None, context=None):
             for name in ("AGENTS.override.md", "AGENTS.md", *context.get("codex_fallback_names", [])):
                 add(directory / name, "codex_ancestor", directory)
     if "claude" in platforms:
-        if home is None:
+        # A symlinked ~/.claude (dotfiles) is followed, as the working directory is: the host reads through it too.
+        claude_home = None if home is None else _resolved(str(home / ".claude"))
+        if claude_home is None:
             gaps.append("Home directory could not be determined; the global Claude candidate was skipped.")
         else:
-            add(home / ".claude" / "CLAUDE.md", "claude_global", home / ".claude")
+            add(claude_home / "CLAUDE.md", "claude_global", claude_home)
         for directory in ancestors:
             for name in ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"):
                 add(directory / name, "claude_ancestor", directory)

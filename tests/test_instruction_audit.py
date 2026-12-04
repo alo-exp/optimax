@@ -116,7 +116,9 @@ class InstructionAuditTests(unittest.TestCase):
         self.assertEqual(candidate["read_status"], "size_limit")
         self.assertIn("Candidate exceeded the codex_max_bytes limit of 50000 bytes: " + str(source), audit["coverage"]["gaps"])
 
-    def test_claude_global_directory_symlink_cannot_escape_home(self):
+    def test_p3_c2r1_02_a_symlinked_claude_directory_is_followed_like_the_working_directory(self):
+        # The host reads ~/.claude/CLAUDE.md through a symlinked ~/.claude (a dotfiles checkout), so the audit resolves
+        # the directory the way it resolves the working directory and reads the same file.
         from instruction_audit import audit_instructions
         home = self.root / "home"
         home.mkdir()
@@ -126,9 +128,26 @@ class InstructionAuditTests(unittest.TestCase):
         (home / ".claude").symlink_to(outside, target_is_directory=True)
         with patch("instruction_audit.Path.home", return_value=home), patch("os.getcwd", return_value=str(home)):
             audit = audit_instructions("claude")
+        target = str(outside.resolve() / "CLAUDE.md")
         candidate = next(x for x in audit["candidates"] if x["scope"] == "claude_global")
-        self.assertEqual(candidate["read_status"], "unsafe_symlink")
-        self.assertFalse(any(x["scope"] == "claude_global" for x in audit["findings"]))
+        self.assertEqual((candidate["path"], candidate["read_status"]), (target, "read"))
+        self.assertTrue(any(x["scope"] == "claude_global" and x["path"] == target for x in audit["findings"]))
+
+    def test_p3_c2r1_02_a_symlinked_codex_directory_is_followed_like_the_working_directory(self):
+        from instruction_audit import audit_instructions
+        home = self.root / "home"
+        home.mkdir()
+        outside = self.root / "codex-dotfiles"
+        outside.mkdir()
+        (outside / "AGENTS.md").write_text("All subagents must use Sol model.\n", encoding="utf-8")
+        (home / ".codex").symlink_to(outside, target_is_directory=True)
+        with patch("instruction_audit.Path.home", return_value=home), patch("os.getcwd", return_value=str(home)), \
+             patch.dict(os.environ, {"CODEX_HOME": ""}):
+            audit = audit_instructions("codex")
+        target = str(outside.resolve() / "AGENTS.md")
+        candidate = next(x for x in audit["candidates"] if x["scope"] == "codex_global" and x["path"].endswith("/AGENTS.md"))
+        self.assertEqual((candidate["path"], candidate["read_status"]), (target, "read"))
+        self.assertTrue(any(x["path"] == target for x in audit["findings"]))
 
     def test_no_nofollow_never_reads_replaced_symlink_target(self):
         from instruction_audit import audit_instructions
