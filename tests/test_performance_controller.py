@@ -1062,7 +1062,7 @@ class AssessErrorTests(ControllerCase):
         self.assert_one_clean_line(done)
         self.assertIn("error: assess needs effective_model_id, effective_effort and execution_id from the helper's "
                       "receipt: python3 -I -B ", done.stderr)
-        self.assertIn("receipt.py codex --parent-thread s1 --task-name /root/ox_%s_" % self.run["run_id"][:12],
+        self.assertIn("receipt.py codex --parent-thread=s1 --task-name /root/ox_%s_" % self.run["run_id"][:12],
                       done.stderr)
         self.assertEqual(self.ledger(self.root, "u1").read_bytes(), before)
 
@@ -1078,7 +1078,7 @@ class AssessErrorTests(ControllerCase):
         done = self.assess_without("effective_model_id", "execution_id", run=claude)
         self.assert_one_clean_line(done)
         self.assertIn("assess needs effective_model_id and execution_id from the helper's receipt: ", done.stderr)
-        self.assertIn("receipt.py claude --agent-id <agentId> --session-id s1", done.stderr)
+        self.assertIn("receipt.py claude --agent-id <agentId> --session-id=s1", done.stderr)
         self.assertNotIn("codex", done.stderr)
 
     def test_an_invalid_receipt_field_is_reported_like_a_missing_one(self):

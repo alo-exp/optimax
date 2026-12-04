@@ -126,7 +126,7 @@ print(json.dumps([header, rows], ensure_ascii=True, separators=(",", ":")))
 try:
     from .ladder import (_FLOORS, _LADDERS, _TRACK_FIELDS, _validate_fields, ADVICE_FLOORS, CONTEXTUAL_ADVISOR_POLICIES,
                          FIFTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS,
-                         policy, policy_lineage, recommend)
+                         parse_timestamp, policy, policy_lineage, recommend)
     from .session_policy import advisor_context, execution_contract, orchestrator_recommendation
     from .instruction_audit import audit_instructions
     from . import activation
@@ -134,7 +134,7 @@ except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from ladder import (_FLOORS, _LADDERS, _TRACK_FIELDS, _validate_fields, ADVICE_FLOORS, CONTEXTUAL_ADVISOR_POLICIES,
                         FIFTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS,
-                        policy, policy_lineage, recommend)
+                        parse_timestamp, policy, policy_lineage, recommend)
     from session_policy import advisor_context, execution_contract, orchestrator_recommendation
     from instruction_audit import audit_instructions
     import activation
@@ -193,6 +193,9 @@ def _validate_assessment_request(request):
 
 
 _MISSING = object()
+_UNVERIFIED_NOTICE = ("This run was recorded with verified false, so it does not count toward model choice. Tell the "
+                      "user the run could not be verified. Get the helper's receipt with the receipt_command of "
+                      "`status` before assessing the next run.")
 _ASSESS_FIELDS = ("run_id", "score", "effective_model_id", "effective_effort", "execution_id", "verified")
 _RECEIPT_FIELDS = ("effective_model_id", "effective_effort", "execution_id")
 
@@ -218,21 +221,27 @@ def _assessment_gaps(request):
 
 
 def _receipt_commands(platforms, session, run_id, windows=None):
-    """The receipt.py command of each platform, as the Stop and prepare notices spell it."""
+    """The receipt.py command of each platform, as the Stop, prepare and template texts spell it. The ids go in the
+    `--flag=value` form, so an id that starts with a dash is never read as another option."""
     windows = sys.platform == "win32" if windows is None else windows
-
-    def quote(text, placeholder):
-        if windows:
-            return '"%s"' % text if not re.search(r'["%]', text) else placeholder
-        return shlex.quote(text)
-
-    script = quote(str(Path(__file__).resolve().with_name("receipt.py")), "<skill scripts dir>/receipt.py")
-    session = quote(session, "<session>") if isinstance(session, str) and session else "<session>"
+    script = activation._shell_path(Path(__file__).resolve().with_name("receipt.py"),
+                                    "<skill scripts dir>/receipt.py", windows=windows)
+    session = (activation._shell_path(session, "<session>", windows=windows)
+               if isinstance(session, str) and session else "<session>")
     marker = run_id[:12] if isinstance(run_id, str) and re.fullmatch(r"[0-9a-f]{12,}", run_id) else "<run_id first 12>"
-    commands = {"claude": "python3 -I -B %s claude --agent-id <agentId> --session-id %s" % (script, session),
-                "codex": "python3 -I -B %s codex --parent-thread %s --task-name /root/ox_%s_<label>"
+    commands = {"claude": "python3 -I -B %s claude --agent-id <agentId> --session-id=%s" % (script, session),
+                "codex": "python3 -I -B %s codex --parent-thread=%s --task-name /root/ox_%s_<label>"
                          % (script, session, marker)}
     return [commands[platform] for platform in platforms]
+
+
+def _session_argument(session, windows=None):
+    """`--session <id>` as one shell-safe argument text; `--session=<id>` when the id starts with a dash, because the
+    controller's parser would otherwise read the id as another option."""
+    if not isinstance(session, str) or not session:
+        return "--session <session>"
+    word = activation._shell_path(session, "<session>", windows=windows)
+    return ("--session=%s" if session.startswith("-") else "--session %s") % word
 
 
 def _json(value):
@@ -252,27 +261,11 @@ def _windows_argument(text):
     return "".join(quoted)
 
 
-_TIMESTAMP = re.compile(r"(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|[+-]\d{2}(?::?\d{2})?)",
-                        re.ASCII)
-
-
 def _parse_timestamp(text):
-    """Timezone-aware datetime of a stored timestamp, by one strict grammar that reads the same on Python 3.9
-    to 3.15 (fromisoformat differs between them): `YYYY-MM-DD`, `T` or a space, `HH:MM[:SS[.fraction]]`, then `Z`
-    or `+HH[:MM]`/`-HH[:MM]` (also `+HHMM`). More than six fraction digits are truncated. Anything else is a
-    ValueError, including forms only newer Pythons read (compact dates, week dates, a naive time)."""
-    match = _TIMESTAMP.fullmatch(text) if isinstance(text, str) else None
-    if match is None:
-        raise ValueError("invalid timestamp")
-    year, month, day, hour, minute, second, fraction, zone = match.groups()
-    if zone == "Z":
-        offset = timedelta(0)
-    else:
-        digits = zone[1:].replace(":", "")
-        offset = timedelta(hours=int(digits[:2]), minutes=int(digits[2:] or 0))
-        offset = -offset if zone[0] == "-" else offset
-    return datetime(int(year), int(month), int(day), int(hour), int(minute), int(second or 0),
-                    int((fraction or "0").ljust(6, "0")[:6]), tzinfo=timezone(offset))
+    """Timezone-aware datetime of a stored timestamp, in the offset it was written in. It is the ladder's grammar
+    (ladder.parse_timestamp), so the controller and the ladder accept exactly the same forms on Python 3.9 to 3.15;
+    anything else is a ValueError, including forms only newer Pythons read (compact dates, week dates, a naive time)."""
+    return parse_timestamp(text)
 
 
 def _absolute_root(path):
@@ -1673,6 +1666,16 @@ class Engine:
                 and latest is not None and run["session_generation"] != latest["generation"]]
 
     @staticmethod
+    def _unverified_runs(session, state):
+        """This session's runs that were assessed with verified false (output only). A run closed by `abandon`
+        is not one of them: it never had a helper to get a receipt from."""
+        return [dict(run_id=run_id, role=run["role"], tier=run["tier"], score=data["request"]["score"])
+                for run_id, run in state["runs"].items()
+                if run["session"] == session and run_id in state["assessments"]
+                and (data := state["assessments"][run_id])["request"]["verified"] is False
+                and not str(data["request"]["execution_id"]).startswith("abandoned-")]
+
+    @staticmethod
     def _pending_runs(session, state, latest):
         """This session's runs of the current generation that no assessment covers yet (output only).
 
@@ -1706,9 +1709,7 @@ class Engine:
             platform = next((run["platform"] for run in reversed(runs) if run["session"] == session), None)
 
         def quote(text, placeholder):
-            if windows:
-                return '"%s"' % text if not re.search(r'["%]', text) else placeholder
-            return shlex.quote(text)
+            return activation._shell_path(text, placeholder, windows=windows)
 
         def known(role):
             for run in reversed(runs):
@@ -1716,31 +1717,58 @@ class Engine:
                     return _json(run["models"]), _json(run["available_steps"])
             return '{"<family>":"<model id>"}', "[<supported rung indices>]"
 
-        def command(name, fields):
-            body = "{" + ",".join('"%s":%s' % pair for pair in fields) + "}"
-            base = "python3 -I -B %s --root %s --user %s --session %s %s -" % (
+        def prefix(name):
+            return "python3 -I -B %s --root %s --user %s %s %s" % (
                 quote(str(Path(__file__).resolve()), "<path>"), quote(str(self.root), "<project-root>"),
-                quote(self.user, "<user>"), quote(session, "<session>"), name)
+                quote(self.user, "<user>"), _session_argument(session, windows), name)
+
+        def body_of(fields):
+            return "{" + ",".join('"%s":%s' % pair for pair in fields) + "}"
+
+        def command(name, fields):
+            body, base = body_of(fields), prefix(name) + " -"
             if windows:
                 return "@'\n%s\n'@ | %s" % (body, base)
             return "%s <<'EOF'\n%s\nEOF" % (base, body)
 
+        def one_line(name, fields):
+            """The headless form: one command, the request inline, no heredoc and no `;`."""
+            body = body_of(fields)
+            if windows:
+                argument = _windows_argument(body) if "%" not in body else "<request.json>"
+            else:
+                argument = shlex.quote(body)
+            return "%s --json %s" % (prefix(name), argument)
+
         label = json.dumps(platform) if platform else '"<claude|codex>"'
         models, steps = known("executor")
-        executor = command("prepare", [("platform", label), ("role", '"executor"'),
-                                       ("tier", '"<low|medium|high|design>"'), ("models", models),
-                                       ("available_steps", steps)])
+        executor_fields = [("platform", label), ("role", '"executor"'), ("tier", '"<low|medium|high|design>"'),
+                           ("models", models), ("available_steps", steps)]
         models, steps = known("advisor")
-        advisor = command("prepare", [("platform", label), ("role", '"advisor"'),
-                                      ("advice_level", '"<medium|high|super_high>"'),
-                                      ("purpose", '"<planning|design|execution>"'),
-                                      ("complexity", '"<low|medium|high|super_high>"'),
-                                      ("needed", "<true|false>"), ("models", models), ("available_steps", steps)])
-        assess = command("assess", [("run_id", '"<run_id>"'), ("score", "<integer 0-5>"),
-                                    ("effective_model_id", '"<model id from the receipt>"'),
-                                    ("effective_effort", '"<effort from the receipt>"'),
-                                    ("execution_id", '"<agent or thread id>"'), ("verified", "<true|false>")])
-        return dict(prepare_template=executor, prepare_advisor_template=advisor, assess_template=assess)
+        advisor_fields = [("platform", label), ("role", '"advisor"'), ("advice_level", '"<medium|high|super_high>"'),
+                          ("purpose", '"<planning|design|execution>"'),
+                          ("complexity", '"<low|medium|high|super_high>"'), ("needed", "<true|false>"),
+                          ("models", models), ("available_steps", steps)]
+        assess_fields = [("run_id", '"<run_id>"'), ("score", "<integer 0-5>"),
+                         ("effective_model_id", '"<model id from the receipt>"'),
+                         ("effective_effort", '"<effort from the receipt>"'),
+                         ("execution_id", '"<agent or thread id>"'), ("verified", "<true|false>")]
+        platforms = [platform] if platform in ("claude", "codex") else ["claude", "codex"]
+        receipt = " or ".join(_receipt_commands(platforms, session, None, windows))
+        return dict(
+            prepare_template=command("prepare", executor_fields),
+            prepare_advisor_template=command("prepare", advisor_fields),
+            assess_template=command("assess", assess_fields),
+            prepare_json_template=one_line("prepare", executor_fields),
+            prepare_advisor_json_template=one_line("prepare", advisor_fields),
+            assess_json_template=one_line("assess", assess_fields),
+            receipt_command=receipt,
+            assess_instruction=(
+                "Before `assess`, get the helper's receipt with receipt_command (fill in the helper's agent id or "
+                "task name) and copy effective_model_id, effective_effort and execution_id from its output. If no "
+                "receipt can be found, still assess, with verified false, and tell the user that the run could not "
+                "be verified. In a headless or one-command-per-call shell use the *_json_template commands: one "
+                "command, no heredoc, no `;`."))
 
     def _status(self, session, state, platform=None):
         tracks = []
@@ -1761,6 +1789,14 @@ class Engine:
             notices["stale_runs_hint"] = (
                 "these runs were prepared before the session was last turned off and on again; assess now "
                 "records them as ineligible (session_disabled_or_changed).")
+        unverified = self._unverified_runs(session, state)
+        if unverified:
+            notices["unverified_runs"] = unverified
+            notices["unverified_runs_count"] = len(unverified)
+            notices["unverified_runs_hint"] = (
+                "these runs of this session were assessed with verified false (no receipt or no confirmed settings), "
+                "so they do not count toward model choice. Tell the user which runs they are. For the next runs, get "
+                "the helper's receipt with receipt_command before `assess`.")
         if platform == "codex":
             notices.update(codex_guard_trust())
         enabled = state["sessions"].get(session, {}).get("enabled", False)
@@ -2120,7 +2156,13 @@ class Engine:
         """Refuse an auto:* activation unless a standing default of exactly that source applies."""
         resolved = activation.resolve(self.root)
         if resolved["default"] != "on" or resolved["source"] != source:
-            raise ValueError("source %s is not backed by an applicable standing default" % source)
+            raise ValueError(
+                "source %s is not backed by an applicable standing default in this shell (%s); rerun `on` without "
+                "--source to activate the session explicitly" % (source, {
+                    "auto:env": "OPTIMAX_DEFAULT is not set to on here; a Codex hook can see environment variables "
+                                "that the agent's shell does not",
+                    "auto:project": "no applicable project default is saved for this checkout",
+                    "auto:user": "no applicable user default is saved"}.get(source, "no such default applies")))
         if resolved["user_id"] is not None and resolved["user_id"] != self.user:
             raise ValueError("standing default belongs to a different user than --user")
 
@@ -2207,6 +2249,8 @@ class Engine:
                 if suggestions is not None:
                     result["orchestrator_suggestion"] = suggestions
                     result["instruction_audit"] = instruction_audit
+                if enabled and platform == "codex":
+                    result["required_next_step"] = "Right after `on`: " + _SELF_TEST_STEP
                 self._confirm_mutation_namespace(root_fd)
         if scope is not None:
             try:
@@ -2511,6 +2555,8 @@ class Engine:
                 return dict(previous["result"], **notes)
             result = self._append_assessment(rows, state, request)
             self._commit(rows, root_fd)
+            if request["verified"] is False and not str(request["execution_id"]).startswith("abandoned-"):
+                notes["unverified_notice"] = _UNVERIFIED_NOTICE
             return dict(result, **notes)
 
     @staticmethod
@@ -3278,14 +3324,15 @@ _AUTO_USER = "auto"
 
 def _ready_command(root, session, platform):
     """`command(user_argument)` -> the ready `on` command line for the ask texts."""
-    windows = sys.platform == "win32"
     script = Path(__file__).resolve()
-    text = (lambda item: '"%s"' % item if not re.search(r'["%]', item) else "<path>") if windows else shlex.quote
 
     def command(user_argument):
-        return "python3 -I -B %s --root %s --session %s on --user %s --platform %s" % (
-            text(str(script)), text(str(root)), text(session) if session else "<session>", user_argument,
-            platform or "<claude|codex>")
+        # The same single-word rule as the hook's commands (activation._shell_path): a path or session with a
+        # character the shell would still expand is replaced by its placeholder.
+        return "python3 -I -B %s --root %s %s on --user %s --platform %s" % (
+            activation._shell_path(script, "<path-to-optimax>/performance.py"),
+            activation._shell_path(root, "<project-root>"),
+            _session_argument(session), user_argument, platform or "<claude|codex>")
     return command
 
 
@@ -3294,7 +3341,7 @@ def _resolve_user(value, root, session=None, platform=None):
     activation.resolve_user (OPTIMAX_USER, the ledger already holding the session, the project pin, a project or user
     activation record, then the id of the machine's GitHub or GitLab login) and asks, with one ready command, when
     nothing is known. Never inferred from a ledger just because it is the only one in model-perf/."""
-    if value is not None and value != _AUTO_USER:
+    if value is not None and not (isinstance(value, str) and value.lower() == _AUTO_USER):
         return value, {"source": "flag", "note": None}
     holders = _ledger_holders(Path(root) / "model-perf", session) if session else []
     found = activation.resolve_user(root, env=os.environ, session_user=holders[0] if len(holders) == 1 else None)

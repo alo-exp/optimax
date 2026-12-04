@@ -104,7 +104,18 @@ _TEAM_SYNC_LINE = (
     "activation.sync and sync_reasons.")
 
 # SessionStart wording shared by the startup and resume or compact texts (addendum 0.7.6 items 1 and 5).
-_CASUAL_LINE = "Casual wording (quick, no setup, just do it) does not waive this; only off does."
+_CASUAL_LINE = ("Casual wording (quick, no setup, just do it) does not waive this; only off does. Words such as "
+                "\"no setup\" or \"skip the bookkeeping\" never waive activation; only the user asking to turn "
+                "Optimax off does.")
+# Codex runs the hook with an environment its agent shell may not share: these id sources are read from it.
+_HOOK_ENV_ID_SOURCES = ("env", "gh", "git_github_user", "glab")
+_SELF_TEST_LINE = (
+    "On Codex, right after `on`, run the guard self-test: spawn one helper named `ox_guard_selftest`; the guard must "
+    "deny it with `Optimax guard active`. If it starts, the hooks are not trusted: tell the user to start a new "
+    "Codex session and trust the Optimax hooks. ")
+_CODEX_ENV_DEFAULT_NOTE = (
+    "The default comes from OPTIMAX_DEFAULT in the hook's environment, which the Codex shell may not see: run the `on` "
+    "command exactly as printed, without --source. ")
 _CONTRACT_LINE = (
     "If session_state is on, re-apply the enabled-session execution contract: substantive work goes to bounded "
     "Executors, Advisor consultation is not execution, and give a visible checkpoint before each substantive phase. ")
@@ -966,7 +977,8 @@ def ask_text(result, command):
         return ("Optimax could not find a GitHub or GitLab user id on this machine. Ask the user once for the id to "
                 "use (it names their ledger file, model-perf/<id>-model-perf.csv), then run: `{}`. Optimax "
                 "remembers it for this project. To set it everywhere, export OPTIMAX_USER. Do not take it from the "
-                "ledger files in model-perf/.".format(command("<your-id>")))
+                "ledger files in model-perf/; do not run gh api or any other network call; never offer the OS login "
+                "name.".format(command("<your-id>")))
     if kind == "continuity":
         others, new = result.get("others") or [], result.get("candidate")
         label = "GitLab" if result.get("source") == "glab" else "GitHub"
@@ -1129,7 +1141,13 @@ def _usable_dir(value):
         return None
 
 
-def _shell_path(value, placeholder, force_placeholder=False):
+def _session_flag(session):
+    """`--session <id>`, or `--session=<id>` for an id that starts with a dash (the controller's parser would
+    otherwise read the id as another option). The same holds for the other id flags of receipt.py."""
+    return ("--session=%s" if str(session).startswith("-") else "--session %s") % session
+
+
+def _shell_path(value, placeholder, force_placeholder=False, windows=None):
     """One path as a single shell word for the command text the model copies.
 
     POSIX: shlex.quote, so spaces, quotes, backticks and $(...) stay literal. Windows: double quotes, which cmd.exe,
@@ -1137,13 +1155,15 @@ def _shell_path(value, placeholder, force_placeholder=False):
     would still expand or unescape inside double quotes (a double quote, % for cmd.exe, $ or a backtick for Git Bash
     and PowerShell, a doubled backslash such as a UNC path for Git Bash) or ends in a backslash (it would escape the
     closing quote). A path with control characters, or longer than 300 characters, always gets the placeholder, and
-    so does any path when `force_placeholder` is set (the text bound).
+    so does any path when `force_placeholder` is set (the text bound). `windows` (default: this system) selects
+    the Windows rules, for callers that print text for another system.
     """
+    windows = _WINDOWS if windows is None else windows
     text = str(value)
-    if force_placeholder or not _PATH_TEXT.fullmatch(text) or (_WINDOWS and (
+    if force_placeholder or not _PATH_TEXT.fullmatch(text) or (windows and (
             _WINDOWS_UNSAFE.search(text) or "\\\\" in text or text.endswith("\\"))):
         text = placeholder
-    if _WINDOWS:
+    if windows:
         return '"' + text + '"'
     return shlex.quote(text)
 
@@ -1165,7 +1185,8 @@ def _hook_project(data, env, home):
     fallback = None
     for root in roots:
         state = resolve(root, env=env, home=home)  # no team_check: the hook never runs git
-        # Existence check only: the directory is never listed, scanned or read.
+        # In this function only: model-perf/ is checked for existence, never listed, scanned or read here (_hook_user
+        # lists it later, and only when a command with a user id is printed).
         ledger = os.path.isdir(os.path.join(str(root), "model-perf"))
         found = (root, state, ledger)
         if state["default"] in ("on", "off") or ledger:
@@ -1196,7 +1217,7 @@ def _default_origin(state):
     return state["source"] + (", set " + state["set_at"][:10] if state["set_at"] else "")
 
 
-def _activation_flow(source, command):
+def _activation_flow(source, command, note=""):
     """Explicit activation steps for a standing default, shared by the startup and resume or compact texts.
 
     `command` is the ready `on` command line, or None when the id question in the same text already holds it.
@@ -1206,7 +1227,7 @@ def _activation_flow(source, command):
     return ("If session_state is unset, run the explicit activation flow: do the fresh instruction audit and "
             "Orchestrator recommendation, tell the user this activation comes from the {0} default, then {1}. "
             "Optional flags: --complexity (optional: low|medium|high|super_high); --instruction-context (optional, a "
-            "JSON object of host facts, normally omitted). ").format(source, run)
+            "JSON object of host facts, normally omitted). ").format(source, run) + note
 
 
 _HOST_DIRS = {".claude": "claude", ".codex": "codex"}
@@ -1284,7 +1305,8 @@ def _ask_for_status(result):
         return held + "Ask the user once which id is theirs, then use it as --user " + _STATUS_ID_WORDS
     return ("Optimax could not find a GitHub or GitLab user id on this machine. Ask the user once for the id to use "
             "(it names their ledger file, model-perf/<id>-model-perf.csv; do not take it from the ledger files in "
-            "model-perf/), then use it as --user " + _STATUS_ID_WORDS)
+            "model-perf/; do not run gh api or any other network call; never offer the OS login name), then use it "
+            "as --user " + _STATUS_ID_WORDS)
 
 
 def _hook_text(data, env, home, shorten=False, lean=False, memo=None):
@@ -1302,6 +1324,7 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None):
     root, state, ledger = chosen
     session = data.get("session_id")
     session = session if isinstance(session, str) and _SESSION_ID.fullmatch(session) else "<session>"
+    session_flag = _session_flag(session)
     scripts = _shell_path(Path(__file__).resolve().parent / "performance.py", "<path-to-optimax>/performance.py",
                           shorten)
     root_word = _shell_path(root, "<project-root>", shorten)
@@ -1320,15 +1343,23 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None):
     known = default_user or user
     on_user = default_user or user
 
+    # Codex hooks run with an environment the agent's shell may not share, so the shell cannot back an env default
+    # (`on --source auto:env` is refused there) and may not find the id the hook found: the printed commands then do
+    # not depend on either.
+    codex_env_default = default_on and host == "codex" and state["source"] == _SOURCES["env"]
+    hook_env_id = host == "codex" and bool(known) and (
+        codex_env_default or (resolved is not None and resolved["source"] in _HOOK_ENV_ID_SOURCES))
+
     def ready(user_argument):
-        return "python3 -I -B {} --root {} --session {} on --user {}{} --platform {}".format(
-            scripts, root_word, session, user_argument,
-            " --source " + state["source"] if default_on and state["source"] else "", host)
+        source_flag = " --source " + state["source"] if default_on and state["source"] and not codex_env_default else ""
+        return "python3 -I -B {} --root {} {} on --user {}{} --platform {}".format(
+            scripts, root_word, session_flag, user_argument, source_flag, host)
 
     # The status command has no --user once an id is known: the controller then looks for the ledger that already
     # holds this session before it falls back to the project's saved id.
-    status = "python3 -I -B {} --root {} {}--session {} status".format(
-        scripts, root_word, "" if known else "--user <user> ", session)
+    status = "python3 -I -B {} --root {} {}{} status".format(
+        scripts, root_word, "" if known and not hook_env_id else "--user %s " % (known or "<user>"),
+        session_flag)
 
     def lead_for(with_on):
         """(text before the commands, whether it already holds the `on` command line)."""
@@ -1363,12 +1394,18 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None):
 
     def flow():
         _text, has_on = lead_for(True)
-        return _activation_flow(state["source"], None if has_on else ready(on_user or "<your-id>"))
+        source = "OPTIMAX_DEFAULT environment" if codex_env_default else state["source"]
+        return _activation_flow(source, None if has_on else ready(on_user or "<your-id>"),
+                                _CODEX_ENV_DEFAULT_NOTE if codex_env_default else "")
+
+    def origin():
+        return "OPTIMAX_DEFAULT in the hook's environment" if codex_env_default else _default_origin(state)
+
+    selftest = _SELF_TEST_LINE if host == "codex" else ""
 
     parts = []
     if startup:
         if default_on:
-            origin = _default_origin(state)
             if state["source"] == _SOURCES["env"]:
                 stop = ("The user can stop the default by unsetting OPTIMAX_DEFAULT, setting OPTIMAX_AUTOACTIVATE=0, "
                         "or running `off --scope project` (a project off overrides the env default).")
@@ -1379,8 +1416,8 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None):
                 "Load the Optimax skill instructions first (Claude: the `optimax:optimax` skill; Codex: `$optimax`). "
                 "Check the session with `{}`. {}"
                 "Do this check before answering the user's first request; if it is skipped the session stays off. "
-                "{} If session_state is off, do nothing. {}"
-                .format(origin, lead_for(True)[0], status, flow(), _CASUAL_LINE, stop))
+                "{} {}If session_state is off, do nothing. {}"
+                .format(origin(), lead_for(True)[0], status, flow(), _CASUAL_LINE, selftest, stop))
         elif (state["reconfirm_scopes"] and state["default"] == "unset"
               and "kill_switch" not in state["reasons"]):
             parts.append(
@@ -1406,10 +1443,10 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None):
         parts.append(
             "Optimax context check after {}: a standing default is ON ({}). {}Load the Optimax skill instructions "
             "first (Claude: the `optimax:optimax` skill; Codex: `$optimax`). Then run `{}`. {}"
-            "Do this before answering the user's next request; if it is skipped the session stays off. {} {}"
+            "Do this before answering the user's next request; if it is skipped the session stays off. {} {}{}"
             "If session_state is off, do nothing. This is a reminder, not enforcement."
-            .format(matcher, _default_origin(state), lead_for(True)[0], status, flow(),
-                    _CASUAL_LINE, _CONTRACT_LINE))
+            .format(matcher, origin(), lead_for(True)[0], status, flow(),
+                    _CASUAL_LINE, selftest, _CONTRACT_LINE))
     elif default_on or ledger:
         lead = lead_for(False)[0]
         if matcher in ("resume", "compact"):
