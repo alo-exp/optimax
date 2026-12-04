@@ -117,6 +117,7 @@ spawns, and it does nothing on a host that has not trusted the hook. Opt out wit
 OPTIMAX_AUTOACTIVATE=0. Standard library only; Python 3.9 or newer.
 """
 import csv
+import datetime
 import io
 import json
 import os
@@ -601,12 +602,13 @@ def _read_ledger(path):
 class _Scan(object):
     """What one pass over a ledger found."""
 
-    __slots__ = ("current", "launches", "assessed", "abandoned", "damaged", "bad_line", "mentioned", "bound",
+    __slots__ = ("current", "launches", "launched", "assessed", "abandoned", "damaged", "bad_line", "mentioned", "bound",
                  "executions")
 
     def __init__(self):
         self.current = None       # the last parseable session row of this session
         self.launches = {}        # run id -> launch data (this session's, plus the wanted marker run ids)
+        self.launched = {}        # run id -> the launch row's timestamp text (what the Codex receipt window starts from)
         self.assessed = set()     # every assessed run id (an abandoned run is closed by an assessment row too)
         self.abandoned = set()    # the run ids among them that `abandon` closed (execution id `abandoned-<run_id>`)
         self.damaged = False      # a row the controller would refuse was seen
@@ -646,6 +648,7 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
         result.flag(1, bool(mine.search(text)))
         return result
     kind, ident, data_at = header.index("event_type"), header.index("run_id"), header.index("data")
+    stamp_at = header.index("timestamp")
     sequence_at = header.index("sequence") if "sequence" in header else None
     if "�" in text:
         result.flag(None, False)
@@ -695,6 +698,7 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
                     result.flag(reader.line_num, True)
                     continue
                 result.launches[row[ident]] = data
+                result.launched[row[ident]] = row[stamp_at]
         elif event == "assessment":
             result.assessed.add(row[ident])
             if "abandoned-" + row[ident] in raw:
@@ -1454,6 +1458,19 @@ def _pending(holder):
             and (generation is None or data.get("session_generation") == generation)]
 
 
+def _since_flag(stamp):
+    """` --since <launch time minus one day>` (ISO 8601 UTC with Z) for the Codex receipt command, "" when the launch row's
+    time cannot be read. receipt.py scans only today and yesterday without it, so an older run would not be found."""
+    try:
+        launched = datetime.datetime.fromisoformat(stamp)
+        if launched.tzinfo is None:
+            return ""
+        earlier = launched.astimezone(datetime.timezone.utc) - datetime.timedelta(days=1)
+    except (TypeError, ValueError, OverflowError):
+        return ""
+    return " --since " + earlier.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _stop_reason(root, session, here, holder, pending, host, windows=None):
     windows = os.name == "nt" if windows is None else windows
     base = _base_command(_shown_root(holder, root), holder.session or session, here, _user_of(holder.path), windows)
@@ -1471,8 +1488,9 @@ def _stop_reason(root, session, here, holder, pending, host, windows=None):
     for run_id, data in shown:
         platform = data.get("platform") if data.get("platform") in ("claude", "codex") else host
         if platform == "codex":
-            command = "python3 -I -B {} codex {} --task-name /root/ox_{}[_<label>]".format(
-                receipt_script, _flag("--parent-thread", session_id, windows), run_id[:12])
+            command = "python3 -I -B {} codex {} --task-name /root/ox_{}[_<label>]{}".format(
+                receipt_script, _flag("--parent-thread", session_id, windows), run_id[:12],
+                _since_flag(holder.scan.launched.get(run_id)))
         else:
             command = "python3 -I -B {} claude --agent-id <agentId> {}".format(
                 receipt_script, _flag("--session-id", session_id, windows))

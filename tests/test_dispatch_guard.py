@@ -2205,9 +2205,55 @@ class StopHookTests(GuardCase):
         self.engine_.set_enabled(SESSION, True, platform="codex")
         run = self.prepare_codex(self.engine_)
         reason = self.block(self.fixture("codex-stop", session_id=SESSION))
-        receipt = "python3 -I -B {} codex --parent-thread {} --task-name /root/{}[_<label>]".format(
-            shlex.quote(str(SCRIPTS / "receipt.py")), SESSION, run["task_name_marker"])
+        since = self.launch_since(run["run_id"])
+        receipt = "python3 -I -B {} codex --parent-thread {} --task-name /root/{}[_<label>] --since {}".format(
+            shlex.quote(str(SCRIPTS / "receipt.py")), SESSION, run["task_name_marker"], since)
         self.assertIn(receipt, reason.splitlines())
+
+    def set_launch_time(self, run_id, stamp):
+        with self.ledger().open(newline="", encoding="utf-8") as stream:
+            rows = list(csv.reader(stream))
+        for row in rows[1:]:
+            if row[3] == "launch" and row[8] == run_id:
+                row[2] = stamp
+        with self.ledger().open("w", newline="", encoding="utf-8") as stream:
+            csv.writer(stream).writerows(rows)
+
+    def launch_since(self, run_id):
+        """The expected `--since` value for a run: its launch row time minus one day, as UTC with a Z."""
+        import datetime
+        with self.ledger().open(newline="", encoding="utf-8") as stream:
+            stamp = next(row[2] for row in csv.reader(stream) if row[3] == "launch" and row[8] == run_id)
+        launched = datetime.datetime.fromisoformat(stamp).astimezone(datetime.timezone.utc)
+        return (launched - datetime.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def test_codex_receipt_command_looks_back_from_the_launch_time(self):
+        # P1-C2R1-02: receipt.py scans today and yesterday by default, so a run launched days ago needs --since.
+        self.engine_.set_enabled(SESSION, False)
+        self.engine_.set_enabled(SESSION, True, platform="codex")
+        old = self.prepare_codex(self.engine_)
+        self.set_launch_time(old["run_id"], "2026-12-01T10:20:30.123456+00:00")
+        reason = self.block(self.fixture("codex-stop", session_id=SESSION))
+        line = next(line for line in reason.splitlines() if " codex --parent-thread" in line)
+        self.assertTrue(line.endswith("--task-name /root/{}[_<label>] --since 2026-11-30T10:20:30Z".format(
+            old["task_name_marker"])), line)
+        # an offset time is printed as UTC
+        self.set_launch_time(old["run_id"], "2026-12-01T01:00:00+05:00")
+        reason = self.block(self.fixture("codex-stop", session_id=SESSION))
+        self.assertIn("--since 2026-11-29T20:00:00Z", reason)
+
+    def test_claude_receipt_command_needs_no_window(self):
+        self.prepare(self.engine_)
+        self.assertNotIn("--since", self.block(self.stop()))
+
+    def test_unreadable_launch_time_leaves_the_since_flag_out(self):
+        self.engine_.set_enabled(SESSION, False)
+        self.engine_.set_enabled(SESSION, True, platform="codex")
+        run = self.prepare_codex(self.engine_)
+        self.set_launch_time(run["run_id"], "not a time")
+        reason = self.block(self.fixture("codex-stop", session_id=SESSION))
+        line = next(line for line in reason.splitlines() if " codex --parent-thread" in line)
+        self.assertTrue(line.endswith("--task-name /root/{}[_<label>]".format(run["task_name_marker"])), line)
 
     def test_background_subagents_still_running_skip_the_block(self):
         self.prepare(self.engine_)
