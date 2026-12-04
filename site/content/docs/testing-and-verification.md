@@ -41,7 +41,7 @@ Run it from the repository root with `python3 -B -m unittest discover -s tests`.
 | `test_no_bytecode.py` | 3 | Entry scripts never write bytecode into the plugin directory: each sets `sys.dont_write_bytecode` before importing a sibling module |
 | `test_python_floor.py` | 10 | The kernel scripts parse and run on the Python 3.9 floor: a feature-version parse, an AST deny-list of 3.10-only library calls and syntax, and a smoke run under a real 3.9 interpreter when one is present |
 | `test_windows_locking.py` | 17 | Portable regressions for Windows lock selection, errors and cleanup |
-| `test_optimax_packaging.py` | 31 | Archive contents, manifests, versions against the changelog, three hooks, no root `plugin.json`, determinism |
+| `test_optimax_packaging.py` | 31 | Archive contents, manifests, versions against the changelog, four hooks, no root `plugin.json`, determinism |
 | `test_release_safety.py` | 21 | Failure safety for archive building and promotion: rollback, interruption, symlinks, foreign files |
 | `test_stack_cli.py` | 240 | The `stack.py` CLI against temporary homes, fake binaries and fake MCP servers |
 | `test_stack_hosts.py` | 143 | Claude and Codex host planners and the atomic applier |
@@ -59,6 +59,18 @@ Limits of this suite:
 - It qualifies the code paths it exercises, not a host's behaviour. Static instruction tests do not prove a host follows the skill.
 - Windows is covered only by portable regression tests run on POSIX. Native Windows installation and execution are untested.
 - Passing tests on one machine do not establish published catalog resolution or a persistent host installation.
+
+### Skipped tests
+
+A skipped test is not counted as passing. Some tests skip, rather than fail, when the host lacks something they need. The reasons are the ones the test files give:
+
+- Python version: the `-P` flag and `PYTHONSAFEPATH` tests need Python 3.11 or newer. The tests that run the frozen 0.7.5 controller need Python 3.10 or newer, because that controller calls `Path.stat(follow_symlinks=)`. The test that runs the controller under `/usr/bin/python3` skips when that interpreter is absent.
+- Windows: tests that need POSIX permission bits, owner ids, `/bin/sh` or a fake `git` shell script skip where `os.name == "nt"`. File locks (`flock`), directory fsync, hard-link publication, moves of a pinned directory, directory symlinks, FIFOs and `O_NONBLOCK` are POSIX only, so they skip on Windows as well.
+- Tools: tests that need `git` skip when it is not on `PATH`. A test that needs a FIFO or `os.getuid` skips where the platform lacks it.
+- Symlinks: tests that need a symlink skip when the account cannot create one.
+- Filesystem case: the case-sensitive and case-insensitive checks skip the case test that does not apply to the disk they run on.
+- Checkout: the cross-version tests compare against released controller commits. A shallow or partial checkout without those commits skips the comparison.
+- Speed: the guard's timing test skips on a machine that is too slow to time a tiny ledger run.
 
 ## The website suites
 

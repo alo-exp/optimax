@@ -44,7 +44,7 @@ $context-stack
 Your agent then runs the command line tool, `stack.py`, from the installed plugin. You can also run it yourself. Set a variable to its path, replacing `<plugin dir>` with the folder your host installed the plugin into:
 
 ```sh
-S=<plugin dir>/skills/context-stack/scripts/stack.py
+S="<plugin dir>/skills/context-stack/scripts/stack.py"
 python3 -I "$S" status
 ```
 

@@ -39,6 +39,18 @@ def read(path):
     return (ROOT / path).read_text(encoding="utf-8")
 
 
+GUARD_SCRIPT = "skills/optimax/scripts/dispatch_guard.py"
+HOOK_SCRIPT = "skills/optimax/scripts/activation.py"
+
+
+def code_seconds(relative, name):
+    """A timing constant as the docs must quote it, read from the shipped script (never hard-coded here)."""
+    match = re.search(rf"^{name} = ([\d.]+)", read(relative), re.M)
+    if match is None:
+        raise AssertionError(f"{relative} no longer defines {name}")
+    return f"{float(match.group(1)):.1f}"
+
+
 class DocTestCase(unittest.TestCase):
     def assertDocHas(self, text, needle, label):
         # A short message: the default assertIn message would print the whole document.
@@ -231,16 +243,51 @@ class ChangelogDocTests(DocTestCase):
             # guard
             "marker", "exactly one", "`sendmessage`", "`followup_task`", "nested", "anchored", "rule 2",
             "controller_error", "platform", "more than one ledger", "damaged", "shell-safe", "stdin", "base directory",
-            "256", "2.5", "ox_guard_selftest", "python 3.9",
+            "256", f"{code_seconds(GUARD_SCRIPT, '_SCAN_SECONDS')} seconds", "ox_guard_selftest", "python 3.9",
             # controller
             "primary checkout", "stray_ledger", "--exact-root", "--allow-second-user", "doctor", "--repair",
-            "`off` always", "optimax_lock_timeout", "waiting for the project lock", "snapshot date",
+            "`off` works on a damaged ledger", "optimax_lock_timeout", "waiting for the project lock", "snapshot date",
             "assessed_from_other_session", "pending_runs", "stale_runs", "pending_runs_now_ineligible", "abandon",
             "--json", "prepare_template", "assess_template", "guard_trust",
             # receipt
             "coordinator", "second handback", "/root/",
             # hooks
             "statusmessage", "stop hook", "stop:0:0",
+        ), "the newest CHANGELOG section")
+
+    def test_newest_section_states_each_batch_three_change(self):
+        # 0.7.6 batch 3: each user-visible change from packages S1 to S9 is a plain sentence in the section.
+        text = normal(self.section())
+        self.assertDocHasAll(text, (
+            # S1: guard, controller and receipt
+            "windows device name", "whose run was abandoned", "from the list above",
+            "assess the run with `verified` false", "a reader thread does the blocking read",
+            "before it opens a ledger", 'fork_turns "none"', "letter case", "names the missing family",
+            "family by family", "strips the mark", "about 1.4 seconds", "fails on the merge path", "as `replaced`",
+            "git -c <root> restore", "by the rule the hook uses", "the `_<label>` part as optional",
+            "reports every bad field", "the two commands that fix it", "not as a raw open error",
+            # S7: review stack line and review-session checks
+            "review stack line", "optimax-stack: graphify=", "review subagent", "or `signatures` mode",
+            "optimax_guard=0",
+            # S3: hooks, activation and other scripts
+            "keeps the codex self-test line", "name the skill as `$optimax`", "`off --scope user` leaves it alone",
+            "up to 64 characters", "reported as `not_directory`",
+            # S6: review-ladder clean-pass rule
+            "never reset a streak", "completion needs every confirmed finding",
+            # S4a, S4b and S8, S9: context stack
+            "withdrawn again when the change it gates did not happen", "`all` mixed with other names is refused",
+            "`optimax_stack_handshake_timeout` is a usage error", "keeps its consent when the write fails",
+            "carry a legacy manifest over", "are expanded and resolved before the check", "scratch home folder",
+            "every python child that the context stack starts", "install one first",
+            "quoted for `cmd.exe` on windows", "look-alike inside a multi-line toml string",
+            "beside the user and project findings", "the lean-ctx config was not changed", "`<redacted>`",
+            "secret-looking command-line options", "withheld when the editor cannot redact it",
+            "such as an `optimax_<tool>_command` override", "command is unavailable", "drift messages hide",
+            "hooks-trust check reports all four", "makes the context mode state unknown",
+            "`receipts.json` is backed up", "a `projects` list that is not a list", "wins over a recorded command",
+            "are not duplicates", "collapse to one", "is replaced, not followed", "get unique names",
+            "consent updates are locked", "restarts a changed or unhealthy service",
+            "matches only its exact script", "whose path has spaces",
         ), "the newest CHANGELOG section")
 
     def test_newest_section_states_the_controller_error_removal(self):
@@ -252,7 +299,8 @@ class ChangelogDocTests(DocTestCase):
         self.assertDocHas(text, "known limits.", "the newest CHANGELOG section")
         limits = text.split("known limits.", 1)[1]
         self.assertDocHasAll(limits, (
-            "self-implementation", "no model", "256 ledgers", "2.5 seconds", "new session", "stop:0:0", "daemon",
+            "self-implementation", "no model", "256 ledgers", f"{code_seconds(GUARD_SCRIPT, '_SCAN_SECONDS')} seconds",
+            "new session", "stop:0:0", "daemon",
             "optimax_user",
         ), "the Known limits list")
 
@@ -284,6 +332,15 @@ class InstallDocTests(DocTestCase):
             "ox_guard_selftest", "optimax guard active",
             "optimax_user", "stable id", "daemon", "--user",
         ), "INSTALL.md")
+
+    def test_the_context_stack_path_variable_is_quoted(self):
+        # 0.7.6 MAC-C1 (INSTALL.md:85): a plugin folder with a space in its path must still reach the script.
+        quoted = 'S="<plugin dir>/skills/context-stack/scripts/stack.py"'
+        for name in ("INSTALL.md", "site/content/help/context-stack.md", "site/content/help/upgrading-from-0-6.md",
+                     "site/content/docs/context-stack.md"):
+            with self.subTest(doc=name):
+                self.assertDocHas(read(name), quoted, name)
+                self.assertDocLacks(read(name), "\nS=<plugin dir>", name)
 
     def test_install_documents_the_permission_rule_for_noninteractive_claude(self):
         text = read("INSTALL.md")
@@ -334,6 +391,8 @@ class SkillDocTests(DocTestCase):
             "proceed and disclose", "do not ask the user",
         ), "SKILL.md")
         self.assertDocHas(self.text, "a low task with no plan needs no advisor", "SKILL.md")
+        # 0.7.6 MAC-C1 CL-018: the lowest Advisor rung has no lower effort, so the replacement stays on that rung.
+        self.assertDocHasAll(self.text, ("at the lowest rung of the advisor ladder", "same rung"), "SKILL.md")
 
     def test_behaviour_rules(self):
         self.assertDocHasAll(self.text, (
@@ -364,8 +423,17 @@ class ReferenceDocTests(DocTestCase):
             "exactly `optimax-run: <run_id>`", "code fence", "more than one", "ox_guard_selftest",
             "no model or effort fallback", "agent_type", "`worker`", "followup_task", "send_message",
             "the stop hook", "stop_hook_active", "nested", "base directory", "claude_project_dir",
-            "256", "2.5 seconds", "fails open",
+            "256", f"{code_seconds(GUARD_SCRIPT, '_SCAN_SECONDS')} seconds", "fails open",
         ), "calculator.md")
+
+    def test_the_step_rule_names_the_advisor_policies_the_ladder_code_accepts(self):
+        # 0.7.6 MAC-C1 CL-032: ladder.py accepts an actual step for every contextual Advisor policy, v3 through the current one.
+        ladder = read("skills/optimax/scripts/ladder.py")
+        lowest = re.search(r'^THIRD_POLICY_VERSION = "optimal-ultra-ladder-v(\d+)"', ladder, re.M)
+        current = re.search(r'^POLICY_VERSION = "optimal-ultra-ladder-v(\d+)"', ladder, re.M)
+        self.assertTrue(lowest and current, "ladder.py no longer defines the policy versions")
+        text = normal(read("skills/optimax/references/calculator.md"))
+        self.assertDocHas(text, f"for a v{lowest.group(1)} to v{current.group(1)} advisor", "calculator.md")
 
     def test_platforms_documents_the_076_host_contract(self):
         text = normal(read("skills/optimax/references/platforms.md"))
@@ -375,7 +443,7 @@ class ReferenceDocTests(DocTestCase):
             "no model", "optimax_user", "daemon", "claude -p", "bash(python3 -i -b",
         ), "platforms.md")
 
-    def test_references_describe_all_three_hooks(self):
+    def test_references_describe_the_stop_hook(self):
         for name in ("skills/optimax/references/policy.md", "skills/optimax/references/native-modes.md",
                      "skills/optimax/references/parallel-execution.md"):
             text = normal(read(name))
@@ -457,6 +525,15 @@ class TestingPageCountDocTests(DocTestCase):
         for stale in ("1178", "pytest", "per-file run for 0.7.5", "were not refreshed"):
             self.assertDocLacks(text, stale, TESTING_PAGE)
 
+    def test_the_page_states_when_the_python_suite_skips_a_test(self):
+        # 0.7.6 P5-R1-03: the counts stay as they are until release; the page says which tests skip, and when.
+        text = normal(read(TESTING_PAGE))
+        self.assertDocHas(text, "### skipped tests", TESTING_PAGE)
+        self.assertDocHasAll(text, (
+            "python 3.11", "python 3.10", "posix", "`os.name == \"nt\"`", "`git`", "`/usr/bin/python3`",
+            "symlinks", "case-sensitive", "case-insensitive", "fifo", "too slow to time", "not counted",
+        ), TESTING_PAGE)
+
     def test_the_rows_sum_to_the_dated_total(self):
         text = read(TESTING_PAGE)
         total = TESTING_TOTAL.search(text)
@@ -533,6 +610,9 @@ class NoOtherProductDocTests(DocTestCase):
     # Built from fragments, so this file never spells the names it forbids.
     OTHER_PRODUCT = re.compile("sil" + "ver" + r"[\s_-]?" + "bul" + "let", re.IGNORECASE)
     HYPHENATED_NAME = re.compile("exo" + "-kernel", re.IGNORECASE)
+    # One word of the name on its own is refused too (the word has no other use in the tracked files).
+    LONE_FRAGMENT = re.compile(r"\b" + "sil" + "ver" + r"\b", re.IGNORECASE)
+    PATTERNS = (OTHER_PRODUCT, LONE_FRAGMENT, HYPHENATED_NAME)
 
     @staticmethod
     def tracked_text_files():
@@ -554,12 +634,19 @@ class NoOtherProductDocTests(DocTestCase):
             except UnicodeDecodeError:
                 continue
 
+    def test_a_lone_word_of_the_forbidden_name_is_refused_as_the_full_name_is(self):
+        # 0.7.6 P5-R1-01: a partial literal such as one word of the name is an offence too.
+        lone = "Sil" + "ver"
+        sample = f'assertNotIn("{lone}", text)'
+        self.assertTrue(any(pattern.search(sample) for pattern in self.PATTERNS),
+                        "a lone word of the forbidden name passes the repo-wide check")
+
     def test_no_tracked_text_file_names_another_product_or_the_hyphenated_name(self):
         offenders = []
         checked = 0
         for name, text in self.tracked_text_files():
             checked += 1
-            for pattern in (self.OTHER_PRODUCT, self.HYPHENATED_NAME):
+            for pattern in self.PATTERNS:
                 for match in pattern.finditer(text):
                     line = text.count("\n", 0, match.start()) + 1
                     offenders.append(f"{name}:{line}: {match.group(0)}")
@@ -588,7 +675,7 @@ class StaleClaimDocTests(DocTestCase):
             for stale in ("the only hook shipped", "only hook shipped is", "the only hook that ships"):
                 with self.subTest(doc=str(path.relative_to(ROOT)), phrase=stale):
                     self.assertDocLacks(text, stale, str(path.relative_to(ROOT)))
-        self.assertDocHas(self.owned_text("skills/optimax/references/calculator.md"), "three read-only hooks",
+        self.assertDocHas(self.owned_text("skills/optimax/references/calculator.md"), "four read-only hooks",
                           "calculator.md")
 
     def test_no_doc_says_the_hook_only_checks_the_model_perf_folder_exists(self):
@@ -607,11 +694,17 @@ class StaleClaimDocTests(DocTestCase):
             with self.subTest(doc=name):
                 self.assertDocHasAll(self.owned_text(name), ("file name", "never opens"), name)
 
-    def test_the_homepage_steps_trust_all_three_hooks_and_name_the_guard_exception(self):
+    def test_the_homepage_steps_trust_all_four_hooks_and_name_the_guard_exception(self):
         text = normal(read("site/src/index.html"))
         self.assertDocLacks(text, "after trusting the hook with /hooks", "index.html")
-        self.assertDocHasAll(text, ("trust the three optimax hooks", "start a new session",
+        self.assertDocHasAll(text, ("trust the four optimax hooks", "start a new session",
                                     "except that a trusted dispatch guard"), "index.html")
+
+    def test_the_upgrade_page_does_not_say_codex_keeps_trust_across_a_plugin_upgrade(self):
+        # 0.7.6 MAC-C1 CL-020: Codex resets hook trust on every plugin upgrade, even when the hook file is unchanged.
+        text = self.owned_text("site/content/help/upgrading-from-0-6.md")
+        self.assertDocLacks(text, "so its earlier trust stays valid", "upgrading-from-0-6.md")
+        self.assertDocHas(text, "resets hook trust", "upgrading-from-0-6.md")
 
     def test_context_stack_pages_name_the_stop_hook_trust_key(self):
         for name in ("site/content/docs/context-stack.md", "site/content/help/context-stack.md"):
@@ -735,7 +828,7 @@ class DevCommandDocTests(DocTestCase):
 
 
 class CountDocTests(DocTestCase):
-    """0.7.6 P5-10/P5-11: no page but the testing page states a suite count, and the testing page says three hooks."""
+    """0.7.6 P5-10/P5-11: no page but the testing page states a suite count, and the testing page says four hooks."""
 
     COUNT = re.compile(r"\b\d{1,3}(?:,\d{3})+ tests\b|\b\d{3,} tests\b")
 
@@ -744,10 +837,112 @@ class CountDocTests(DocTestCase):
                      "site/content/docs/website.md", "skills/optimax/SKILL.md"):
             self.assertIsNone(self.COUNT.search(read(name)), f"{name} states a suite count; point to the testing page")
 
-    def test_the_testing_page_describes_three_hooks(self):
+    def test_the_testing_page_describes_four_hooks(self):
         text = normal(read(TESTING_PAGE))
         self.assertDocLacks(text, "both hooks", TESTING_PAGE)
-        self.assertDocHas(text, "three hooks", TESTING_PAGE)
+        self.assertDocLacks(text, "three hooks", TESTING_PAGE)
+        self.assertDocHas(text, "four hooks", TESTING_PAGE)
+
+
+class HookCountDocTests(DocTestCase):
+    """0.7.6 batch 3: Optimax ships four hooks (SessionStart, PreToolUse, UserPromptSubmit and Stop). Every doc that
+    counts them says four, names the four Codex trust keys, and says what the review prompt check does."""
+
+    # "three hooks", "three read-only hooks", "all three Optimax hooks"; not "three-day-old snapshot ... hook routing".
+    THREE_HOOKS = re.compile(r"\bthree\s+(?:(?:read-only|optimax|codex|plugin|new|all|the|of)\s+)*hooks?\b",
+                             re.IGNORECASE)
+
+    def test_no_current_doc_says_three_hooks(self):
+        paths = [*OWNED_DOCS, *sorted((ROOT / "docs").rglob("*.md")), *sorted((ROOT / "site/src").glob("*.html"))]
+        offenders = []
+        for path in paths:
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if self.THREE_HOOKS.search(line):
+                    offenders.append(f"{path.relative_to(ROOT)}:{number}: {line.strip()[:120]}")
+        self.assertEqual(offenders, [], "docs still count three hooks:\n" + "\n".join(offenders))
+
+    def test_the_newest_section_upgrade_step_two_lists_all_four_codex_trust_keys(self):
+        step = ChangelogDocTests().section().split("\n2. ", 1)[1].split("\n3. ", 1)[0]
+        for key in CODEX_KEYS:
+            self.assertDocHas(step, key, "the 0.7.6 upgrade step 2")
+
+    def test_the_readme_and_the_hosts_page_list_all_four_codex_trust_keys(self):
+        for name in ("README.md", "site/content/docs/hosts-and-native-modes.md"):
+            for key in CODEX_KEYS:
+                self.assertDocHas(read(name), key, name)
+
+    def test_the_install_guide_says_what_the_review_prompt_check_blocks_and_that_it_is_unconfirmed_on_codex(self):
+        text = read("INSTALL.md")
+        self.assertDocHasAll(text, ("`UserPromptSubmit`", "`optimax-stack:`", "not confirmed live"), "INSTALL.md")
+
+
+TIMING_PAGES = ("skills/optimax/references/calculator.md", "site/content/help/troubleshooting.md",
+                "site/content/help/limits.md", "site/content/help/your-data.md",
+                "site/content/docs/ledger-and-controller.md")
+
+
+class TimingDocTests(DocTestCase):
+    """0.7.6 batch 3 (P5-R1-02, P1-R1-02): the seconds the docs give for the guard and the hook are the seconds the
+    code uses. The numbers come from the scripts, so a changed constant fails here until the docs follow."""
+
+    def test_every_guard_scan_figure_is_the_scan_constant(self):
+        scan = f"{code_seconds(GUARD_SCRIPT, '_SCAN_SECONDS')} seconds"
+        for name in TIMING_PAGES:
+            with self.subTest(doc=name):
+                text = normal(read(name))
+                self.assertDocHas(text, "256", name)
+                self.assertDocHas(text, scan, name)
+                self.assertDocLacks(text, "2.5 seconds", name)
+
+    def test_the_guard_stdin_deadline_is_the_guard_constant(self):
+        deadline = f"{code_seconds(GUARD_SCRIPT, '_STDIN_DEADLINE')} second"
+        text = normal(read("skills/optimax/references/calculator.md"))
+        self.assertDocHas(text, f"{deadline} deadline", "calculator.md")
+        self.assertDocLacks(text, "3.5 second deadline", "calculator.md")
+
+    def test_the_newest_section_gives_the_guard_and_hook_limits_as_the_code_has_them(self):
+        section = normal(ChangelogDocTests().section())
+        guard_stdin = f"{code_seconds(GUARD_SCRIPT, '_STDIN_DEADLINE')} second"
+        hook_stdin = f"{code_seconds(HOOK_SCRIPT, '_STDIN_DEADLINE')} second"
+        scan = f"{code_seconds(GUARD_SCRIPT, '_SCAN_SECONDS')} seconds"
+        self.assertDocHasAll(section, (guard_stdin, hook_stdin, scan, f"256 ledgers or {scan}"),
+                             "the newest CHANGELOG section")
+        self.assertDocLacks(section, "2.5 seconds", "the newest CHANGELOG section")
+        self.assertDocLacks(section, "same 3.5 second limit as the guard", "the newest CHANGELOG section")
+
+
+class SyncNoLedgerDocTests(DocTestCase):
+    """0.7.6 MAC-C1 CL-013: with no ledger yet, sync and reconcile change nothing and exit 0 with `no_ledger`; the
+    session_not_on refusal is for a ledger that does not show the session on."""
+
+    def test_the_calculator_says_no_ledger_exits_zero_and_is_not_session_not_on(self):
+        text = normal(read("skills/optimax/references/calculator.md"))
+        self.assertDocHas(text, "with no ledger yet, `sync` and `reconcile` change nothing and return the reason `no_ledger` with exit 0, not `session_not_on`",
+                          "calculator.md")
+
+    def test_the_policy_and_team_sync_pages_keep_the_no_ledger_case(self):
+        for name in ("skills/optimax/references/policy.md", "site/content/docs/team-sync.md"):
+            self.assertDocHas(normal(read(name)), "no ledger yet", name)
+
+
+class ReceiptFailureDocTests(DocTestCase):
+    """0.7.6 MAC-C1 CL-015: when no receipt can be found, the run is still assessed, with verified false. The
+    controller's assess_instruction says so, and no page may say the run is left unassessed."""
+
+    PAGES = ("skills/optimax/SKILL.md", "skills/optimax/references/platforms.md", "skills/optimax/references/calculator.md",
+             "README.md", "site/content/docs/hosts-and-native-modes.md")
+
+    def test_no_page_leaves_a_run_without_a_receipt_unassessed(self):
+        for name in self.PAGES:
+            text = normal(read(name))
+            with self.subTest(doc=name):
+                self.assertDocLacks(text, "requested-only attribution and do not assess", name)
+                self.assertDocLacks(text, "requested only and is not assessed", name)
+                self.assertDocHas(text, "`verified` false", name)
+
+    def test_the_controller_instruction_says_the_same_as_the_pages(self):
+        script = read("skills/optimax/scripts/performance.py")
+        self.assertDocHas(script, "still assess, with verified false", "performance.py assess_instruction")
 
 
 class RoadmapDocTests(DocTestCase):
@@ -763,9 +958,11 @@ class RoadmapDocTests(DocTestCase):
         self.assertEqual(self.plan_rows(read("site/content/docs/roadmap.md")), plan)
         self.assertIn(("0.8", "Routing that is never skipped silently"), plan)
 
-    def test_the_roadmap_says_the_plan_starts_after_0_7_5_and_cites_the_decision_range(self):
+    def test_the_roadmap_plans_0_8_onward_from_the_0_7_5_baseline_and_cites_the_decision_range(self):
+        # 0.7.6 P5-R1-04: 0.7.6 is shipped, so the plan is for 0.8 and later, measured against the 0.7.5 baseline.
         text = read("site/content/docs/roadmap.md")
-        self.assertDocHas(normal(text), "version after v0.7.5", "roadmap.md")
+        self.assertDocHasAll(normal(text), ("0.8 and the releases after it", "v0.7.5 baseline"), "roadmap.md")
+        self.assertDocLacks(normal(text), "version after v0.7.5", "roadmap.md")
         plan = read("docs/next/architecture-and-design.md")
         highest = re.search(r"Decisions D1 to D(\d+) are recorded", plan)
         self.assertIsNotNone(highest, "the plan must state its decision range")
@@ -780,6 +977,11 @@ class RoadmapDocTests(DocTestCase):
 
 class PlanDocTests(DocTestCase):
     """0.7.6 P4-20: the design plan does not claim that the shipped Stop hook runs git."""
+
+    def test_the_plan_header_names_0_8_as_its_first_release(self):
+        header = normal(read("docs/next/architecture-and-design.md").splitlines()[2])
+        self.assertDocHas(header, "design for 0.8 and later releases", "architecture-and-design.md")
+        self.assertDocLacks(header, "after v0.7.5", "architecture-and-design.md")
 
     def test_the_plan_does_not_say_the_stop_hook_runs_git_status(self):
         text = normal(read("docs/next/architecture-and-design.md"))
@@ -799,10 +1001,6 @@ class ReadmeHeadlineTests(DocTestCase):
         self.assertIsNotNone(h1)
         headline = re.sub(r"<[^>]+>", "", h1.group(1)).replace("&nbsp;", " ")
         self.assertEqual(normal(tagline.group(1)).rstrip("."), normal(headline))
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class Release076RepairDocTests(DocTestCase):
@@ -901,6 +1099,24 @@ class Release076RepairDocTests(DocTestCase):
             text = normal(path.read_text(encoding="utf-8"))
             self.assertDocLacks(text, "`off` always works", str(path.relative_to(ROOT)))
 
+    def test_the_newest_changelog_section_does_not_say_off_always_works(self):
+        # 0.7.6 CL-016: off cuts a torn tail first and refuses a mangled header, so "always" overclaims.
+        text = normal(ChangelogDocTests().section())
+        self.assertDocLacks(text, "`off` always works", "the newest CHANGELOG section")
+        self.assertDocHas(text, "header is intact", "the newest CHANGELOG section")
+
+    def test_the_readme_states_the_review_stack_line_and_the_review_session_checks(self):
+        self.assertDocHasAll(normal(read("README.md")), (
+            "optimax-stack: graphify=", "a separate reviewer session", "agentmemory calls",
+            "`signatures` views", "not checked at a codex spawn",
+        ), "README.md")
+
+    def test_the_guard_limits_page_says_the_review_checks_are_unconfirmed_on_codex(self):
+        self.assertDocHasAll(normal(read("site/content/help/limits.md")), (
+            "have their claude code payload shapes confirmed live",
+            "not checked at a codex spawn",
+        ), "site/content/help/limits.md")
+
     def test_no_doc_says_the_stop_entry_or_the_headless_rule_is_untested(self):
         for path in OWNED_DOCS:
             text = normal(path.read_text(encoding="utf-8"))
@@ -928,3 +1144,7 @@ class Release076RepairDocTests(DocTestCase):
             "`build_release.py`", "`path` entries only", "`session_disabled_or_changed`",
         ), "the newest CHANGELOG section")
         self.assertDocLacks(text, "no behavior change in the context stack", "the newest CHANGELOG section")
+
+
+if __name__ == "__main__":
+    unittest.main()

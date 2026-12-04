@@ -74,7 +74,7 @@ The message can also say that the run ID is unknown in this ledger, that it belo
 
 The guard has limits:
 
-- It allows the dispatch whenever it is unsure. That includes a missing, unreadable or very large ledger, a session that is not on, and a scan of more than 256 ledgers or more than 2.5 seconds.
+- It allows the dispatch whenever it is unsure. That includes a missing, unreadable or very large ledger, a session that is not on, and a scan of more than 256 ledgers or more than 1.5 seconds.
 - It does nothing until the host has trusted the hook. See [the hook does not load in Codex](#the-hook-does-not-load-in-codex).
 - It cannot tell when one run ID is used for two dispatches, and it cannot stop the orchestrator from doing helper work itself.
 - On Claude Code the guard cannot bind a helper's role or tier at dispatch. It checks the call's `model` and `effort` only when the call carries them. The receipt you submit at `assess` is the backstop.

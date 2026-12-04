@@ -25,7 +25,7 @@ An evidence review found that shell-output compression gives no net billed-cost 
 Set the path to the stack tool first, replacing `<plugin dir>` with the folder your host installed the plugin into (or ask your agent to run these with `/optimax:context-stack` or `$context-stack`):
 
 ```sh
-S=<plugin dir>/skills/context-stack/scripts/stack.py
+S="<plugin dir>/skills/context-stack/scripts/stack.py"
 ```
 
 1. **Update the plugin** to 0.7.0 and [check the version](install.md#check-the-installed-version).
@@ -63,7 +63,7 @@ S=<plugin dir>/skills/context-stack/scripts/stack.py
 
    Expected result: it exits 0 and reports no retired wiring.
 
-6. **Trust the hooks and restart.** In Codex, open `/hooks` and trust the changed `~/.codex/hooks.json` (`retire` removes RTK's Codex hook and Context Mode's six Codex hooks, and `wire` removes LeanCTX's Codex hooks). Codex skips changed hooks silently until you trust them. Then start a new Claude Code or Codex session. Optimax's own hook file is unchanged in 0.7.0, so its earlier trust stays valid.
+6. **Trust the hooks and restart.** In Codex, open `/hooks` and trust the changed `~/.codex/hooks.json` (`retire` removes RTK's Codex hook and Context Mode's six Codex hooks, and `wire` removes LeanCTX's Codex hooks). Codex skips changed hooks silently until you trust them. Then start a new Claude Code or Codex session. Optimax's own hook file is unchanged in 0.7.0. Codex still resets hook trust when the plugin version changes, so after upgrading the Optimax plugin on Codex, trust its hooks again at the "Hooks need review" prompt ([install guide](install.md)).
 
 7. **Optional: remove the leftovers.** `retire` prints how. Typically: `npm uninstall -g context-mode`, and `brew uninstall rtk` or `cargo uninstall rtk` (or delete the binary), plus the `~/.context-mode` data folder and RTK's data folder if you no longer want them. `~/.claude/RTK.md` and an `@RTK.md` line in `CLAUDE.md`, written by `rtk init`, are reported and left alone, so remove them yourself if you wish.
 

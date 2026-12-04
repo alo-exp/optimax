@@ -1,6 +1,6 @@
 # Optimax product vision
 
-*Plan for the version after v0.7.5, first written 2026-12-02; revised 2026-12-04 (kernel re-scope). Optimax is the minimal kernel for general AI work: process, context and memory, with per-run usage attribution. Work patterns moved to a workflow layer ([workflow-layer-backlog.md](workflow-layer-backlog.md)), and solutions are built on top of that layer. Decisions D1 to D31 are recorded: D1 to D15 and D17 to D20 on 2026-12-02 (D16 was made by the Orchestrator), with amendments on 2026-12-03 and 2026-12-04, and D21 to D31 from the owner's cards of 2026-12-03 and 2026-12-04. The research is the deep research report (project files, 2026-12-03). Optimax is made by [Ālo Labs](https://alolabs.dev).*
+*Plan for 0.8 and later releases, written against the v0.7.5 baseline; first written 2026-12-02; revised 2026-12-04 (kernel re-scope). Optimax is the minimal kernel for general AI work: process, context and memory, with per-run usage attribution. Work patterns moved to a workflow layer ([workflow-layer-backlog.md](workflow-layer-backlog.md)), and solutions are built on top of that layer. Decisions D1 to D31 are recorded: D1 to D15 and D17 to D20 on 2026-12-02 (D16 was made by the Orchestrator), with amendments on 2026-12-03 and 2026-12-04, and D21 to D31 from the owner's cards of 2026-12-03 and 2026-12-04. The research is the deep research report (project files, 2026-12-03). Optimax is made by [Ālo Labs](https://alolabs.dev).*
 
 ## Summary
 
