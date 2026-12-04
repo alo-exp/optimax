@@ -133,6 +133,8 @@ try:
     from .session_policy import advisor_context, execution_contract, orchestrator_recommendation
     from .instruction_audit import audit_instructions
     from . import activation
+    from . import settings_check
+    from . import usage_cost
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from ladder import (_FLOORS, _LADDERS, _TRACK_FIELDS, _validate_fields, ADVICE_FLOORS, CONTEXTUAL_ADVISOR_POLICIES,
@@ -141,6 +143,8 @@ except ImportError:
     from session_policy import advisor_context, execution_contract, orchestrator_recommendation
     from instruction_audit import audit_instructions
     import activation
+    import settings_check
+    import usage_cost
 
 SCHEMA_VERSION = "2"
 _REPLACE_ATTEMPTS, _REPLACE_PAUSE = 8, 0.05  # about 1.4 s of waiting in all
@@ -332,6 +336,198 @@ def _absolute_root(path):
         return posixpath.normpath(path) == path
     drive = re.match(r"[A-Za-z]:\\", path) or re.match(r"\\\\[^\\]+\\[^\\]+", path)
     return drive is not None and ntpath.normpath(path) == path
+
+
+# ---------------------------------------------------------------- 0.7.7 run usage, budgets and the wave gate
+# Per-run usage lives in a local sidecar beside the activation record (`.git/optimax/` in a git checkout, else
+# `.optimax/`, ignored there), keyed by run_id. It is never committed and never part of the ledger, whose event
+# types and columns are closed.
+USAGE_SIDECAR = "usage.local.jsonl"
+USAGE_GITIGNORE_LINE = "usage*.jsonl"
+USAGE_SCAN_LIMIT = 2 << 20  # status and budgets read at most this much of the sidecar, tail first
+# (turns, tokens) per executor tier; "advisor" is every Advisor run. One table, also in references/calculator.md.
+# A tier missing here uses "high": a business_doc run from before policy v6 (business_doc merged into design, whose
+# budget equals high). "super_high" is an Advisor level, not an Executor tier, so prepare never asks for its row; it
+# stays because references/calculator.md and the doc tests publish this exact table.
+TIER_BUDGETS = {"low": (40, 1_500_000), "medium": (80, 4_000_000), "high": (120, 8_000_000),
+                "super_high": (160, 12_000_000), "design": (120, 8_000_000), "advisor": (40, 2_000_000)}
+BUDGET_MIN_OBSERVATIONS = 5
+AGENT_MAX_TURNS = 200  # the maxTurns of every Optimax role agent (agents/*.md): no turn budget may exceed it
+OVER_BUDGET_TOKENS = 1.5
+WAVE_SIZE = 50
+BRIEF_BUDGET_LINE = ("Turn budget: %d turns (~%s tokens). At about 80%% of it, stop and write a handoff report "
+                     "(done, not done, next step).")
+
+
+def usage_sidecar_path(root):
+    return activation._project_layout(root)[0] / USAGE_SIDECAR
+
+
+def _read_usage_tail(path, limit=USAGE_SCAN_LIMIT):
+    """(records, scan) from the last `limit` bytes of the sidecar; a cut first line is dropped (a window that starts
+    right after a newline has no cut line)."""
+    scan = {"bytes_read": 0, "truncated": False, "records": 0}
+    try:
+        with open(path, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                return [], scan
+            size = info.st_size
+            start = max(0, size - limit)
+            stream.seek(max(0, start - 1))
+            whole = start == 0 or stream.read(1) == b"\n"
+            data = stream.read(limit)
+    except OSError:
+        return [], scan
+    scan.update(bytes_read=len(data), truncated=start > 0)
+    lines = data.split(b"\n")
+    if not whole:
+        lines = lines[1:]
+    records = []
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line.decode("utf-8", errors="replace"))
+        except ValueError:
+            continue
+        if isinstance(record, dict) and record.get("schema") == usage_cost.SCHEMA:
+            records.append(record)
+    scan["records"] = len(records)
+    return records, scan
+
+
+def _total_tokens(record):
+    tokens = record.get("tokens")
+    if not isinstance(tokens, dict):
+        return 0
+    return sum(value for value in tokens.values() if type(value) is int and value > 0)
+
+
+def _p75(values):
+    ordered = sorted(values)
+    return ordered[max(0, -(-3 * len(ordered) // 4) - 1)]
+
+
+def _budget_key(role, tier):
+    return "advisor" if role == "advisor" else tier
+
+
+def _token_text(tokens):
+    if tokens >= 1_000_000:
+        return ("%.1f" % (tokens / 1e6)).rstrip("0").rstrip(".") + "M"
+    return "%dk" % round(tokens / 1e3)
+
+
+def run_budget(platform, role, tier, records):
+    """Turn and token budget of a run: the tier default, or the p75 of at least BUDGET_MIN_OBSERVATIONS measured
+    (status ok) sidecar runs of the same platform, role and tier, clamped to 0.5x..2x the default."""
+    turns, tokens = TIER_BUDGETS.get(_budget_key(role, tier), TIER_BUDGETS["high"])  # see TIER_BUDGETS
+    same = [record for record in records
+            if record.get("status") == "ok" and record.get("platform") == platform and record.get("role") == role
+            and record.get("tier") == tier and type(record.get("requests")) is int and record["requests"] > 0]
+    budget = {"turn_budget": turns, "token_budget": tokens, "budget_source": "tier_default"}
+    if len(same) >= BUDGET_MIN_OBSERVATIONS:
+        budget = {"turn_budget": min(AGENT_MAX_TURNS, 2 * turns, max(turns // 2, _p75([r["requests"] for r in same]))),
+                  "token_budget": min(2 * tokens, max(tokens // 2, _p75([_total_tokens(r) for r in same]))),
+                  "budget_source": "p75", "budget_observations": len(same)}
+    budget["brief_budget_line"] = BRIEF_BUDGET_LINE % (budget["turn_budget"], _token_text(budget["token_budget"]))
+    return budget
+
+
+def _usage_records(root, before=None):
+    """Sidecar observations for budgets; any trouble reads as none (tier defaults). With `before` (a run's launch row
+    timestamp) only observations recorded earlier count, so assess recomputes the budget prepare briefed."""
+    try:
+        records = _read_usage_tail(usage_sidecar_path(root))[0]
+        if before is None:
+            return records
+        launched = _parse_timestamp(before)
+    except Exception:  # noqa: BLE001 - budgets fail open to the tier defaults
+        return []
+    kept = []
+    for record in records:
+        try:
+            if _parse_timestamp(record.get("recorded_at")) < launched:
+                kept.append(record)
+        except (TypeError, ValueError):
+            continue  # no readable time: not provably before the launch
+    return kept
+
+
+def _over_budget(summary, budget):
+    """True/False once requests were measured; None (unknown) for a resumed, missing or unreadable transcript."""
+    if not summary.get("requests"):
+        return None
+    return (summary["requests"] > budget["turn_budget"]
+            or _total_tokens(summary) > OVER_BUDGET_TOKENS * budget["token_budget"])
+
+
+def _usage_window():
+    return {"runs": 0, "requests": 0, "tokens": dict.fromkeys(usage_cost.TOKEN_NAMES, 0), "cost_usd": 0,
+            "unknown_runs": 0, "top_runs": []}
+
+
+def _usage_summary(root, session, now=None):
+    """`status` usage: this session's and the project's sidecar totals for today (UTC) and the last 7 days."""
+    path = usage_sidecar_path(root)
+    records, scan = _read_usage_tail(path)
+    now = now or datetime.now(timezone.utc)
+    week_start = now - timedelta(days=7)
+    windows = {scope: {"today": _usage_window(), "last_7_days": _usage_window()} for scope in ("session", "project")}
+    for record in records:
+        try:
+            when = parse_timestamp(record.get("recorded_at"))
+        except (TypeError, ValueError):
+            continue
+        when = when.astimezone(timezone.utc)
+        names = [name for name, test in (("today", when.date() == now.date()), ("last_7_days", when >= week_start))
+                 if test]
+        scopes = ["project"] + (["session"] if record.get("session") == session else [])
+        for scope in scopes:
+            for name in names:
+                window = windows[scope][name]
+                window["runs"] += 1
+                if type(record.get("requests")) is int:
+                    window["requests"] += record["requests"]
+                tokens = record.get("tokens") if isinstance(record.get("tokens"), dict) else {}
+                for token in usage_cost.TOKEN_NAMES:
+                    if type(tokens.get(token)) is int:
+                        window["tokens"][token] += tokens[token]
+                cost = record.get("cost_usd")
+                if record.get("status") == "ok" and isinstance(cost, (int, float)) and not isinstance(cost, bool):
+                    window["cost_usd"] += cost
+                    window["top_runs"].append({key: record.get(key) for key in
+                                               ("run_id", "cost_usd", "platform", "role", "tier", "model_id",
+                                                "requests", "recorded_at")})
+                else:
+                    window["unknown_runs"] += 1
+    for scope in windows.values():
+        for window in scope.values():
+            window["cost_usd"] = round(window["cost_usd"], 6)
+            window["top_runs"] = sorted(window["top_runs"], key=lambda item: -item["cost_usd"])[:5]
+    return dict(windows, sidecar=str(path), scan=scan, price_table=usage_cost.PRICE_TABLE_VERSION,
+                note="list-price equivalent of the recorded tokens, not a bill; cost_usd leaves out unknown_runs")
+
+
+def _wave_refusal(session, run, wave, records):
+    """The one-line refusal of the launch that reaches a wave of WAVE_SIZE, with the session's estimate."""
+    tokens, usd, unpriced = 0, 0.0, 0
+    for item in wave + [run]:
+        budget = run_budget(item["platform"], item["role"], item.get("tier"), records)["token_budget"]
+        tokens += budget
+        cost = usage_cost.estimate_cost(item.get("model_id"), budget) if item["platform"] == "claude" else None
+        if cost is None:
+            unpriced += 1
+        else:
+            usd += cost
+    return ("prepare refused: this would be launch %d of session %s (generation %s), a wave of %d; %d runs prepared "
+            "so far. Estimate for this session's %d runs with this one: %d tokens of token budgets, about $%.2f "
+            "list-price equivalent for the Claude runs (%d runs unpriced; usage_cost %s, an estimate, not a bill). "
+            "Ask the user with the host's question UI whether to go on, then rerun prepare with \"wave_ok\": true "
+            "in the request. Nothing was recorded."
+            % (len(wave) + 1, session, run["session_generation"], WAVE_SIZE, len(wave), len(wave) + 1, tokens, usd,
+               unpriced, usage_cost.PRICE_TABLE_VERSION))
 
 
 class LedgerError(ValueError):
@@ -1915,13 +2111,28 @@ class Engine:
                     session_state="unset" if latest is None else ("on" if latest["enabled"] else "off"),
                     source=self._reported_source(latest),
                     activation=activation.resolve(self.root, team_check=team_committed),
+                    stack_auto_install=_auto_install_status(self.root),
                     session=session, user_id=self.user, root=str(self.root), ledger=str(self.path),
                     policy_version=state["policy_version"], tracks=tracks,
                     pending_migrations=[dict(platform=key[0], role=key[1], tier=key[2],
                                              from_epoch=track["epoch"], from_step=track["step"])
                                         for key, track in sorted(state["retired"].items(),
                                                                  key=lambda item: tuple(map(str, item[0])))],
-                    execution_contract=execution_contract(state["sessions"].get(session, {}).get("enabled", False)))
+                    execution_contract=execution_contract(state["sessions"].get(session, {}).get("enabled", False)),
+                    usage=self._status_usage(session), settings=self._status_settings())
+
+    def _status_settings(self):
+        """The read-only Claude Code settings findings (settings_check) for this project; fails open to []."""
+        try:
+            return settings_check.check(os.environ, Path.home(), self.root)
+        except Exception:  # noqa: BLE001 - the settings section never fails status
+            return []
+
+    def _status_usage(self, session):
+        try:
+            return _usage_summary(self.root, session)
+        except Exception as error:  # noqa: BLE001 - the usage section never fails status
+            return {"error": " ".join(("%s: %s" % (type(error).__name__, error)).split())[:300]}
 
     def relocate(self, from_root):
         """Record an explicitly verified project move without rewriting history."""
@@ -2385,7 +2596,7 @@ class Engine:
 
     def set_enabled(self, session, enabled, platform=None, complexity=None, native_context=None,
                     instruction_context=None, source="explicit", scope=None, sync=False,
-                    allow_second_user=False):
+                    allow_second_user=False, auto_install=None):
         """Turn Optimax on or off for a session.
 
         `source` records how the session was enabled ("explicit" or a backed "auto:*" default).
@@ -2393,6 +2604,9 @@ class Engine:
         write. A repeated state change is idempotent: no new ledger row is written, and the
         reported `source` stays that of the existing session event. `sync=True` (the retired
         `--sync` flag) is refused before any write: sync is enabled per project by team.json.
+        `auto_install` True (on only) saves the local `stack_auto_install` preference for `scope`, else for the user;
+        False clears it for `scope`, or for both scopes without one. None leaves it alone. The preference is never
+        written to team.json or any committed file.
         """
         _session_id(session)
         if type(enabled) is not bool:
@@ -2405,8 +2619,14 @@ class Engine:
             raise ValueError("scope must be project or user")
         if sync is not False:
             raise ValueError(SYNC_FLAG_RETIRED)
+        if auto_install is not None and type(auto_install) is not bool:
+            raise ValueError("auto_install must be a boolean")
+        if auto_install and not enabled:
+            raise ValueError("--auto-install is only valid for on")
         if scope is not None:
             activation.check_target(self.root, scope)  # fail before any ledger write
+        if auto_install:
+            activation.check_stack_auto_install(self.root, scope or "user")
         if source != "explicit":
             self._require_backed_source(source, session)
         if native_context is not None and (not enabled or platform is None):
@@ -2486,6 +2706,14 @@ class Engine:
                 except (OSError, ValueError) as error:
                     result["sync_consent_error"] = " ".join(str(error).splitlines())[:300]
             result["activation"] = activation.resolve(self.root, team_check=team_committed)
+        if auto_install is not None:
+            try:
+                scopes = (scope,) if scope is not None else ("user",) if auto_install else SCOPES
+                result["stack_auto_install_saved"] = [
+                    activation.write_stack_auto_install(self.root, item, auto_install) for item in scopes]
+            except (OSError, ValueError) as error:
+                result["stack_auto_install_error"] = " ".join(str(error).splitlines())[:300]
+            result["stack_auto_install"] = _auto_install_status(self.root)
         return result
 
     def _transition_payload(self, platform, role, tier, step, models, available, reason, previous,
@@ -2541,11 +2769,17 @@ class Engine:
 
     def prepare(self, session, platform, role, tier=None, models=None, available_steps=None,
                 mode="direct", advice_level=None, purpose=None, complexity=None, needed=False,
-                allow_model_revert=False):
-        """Reserve settings; purpose/complexity optionally enforce consultation policy."""
+                allow_model_revert=False, wave_ok=False):
+        """Reserve settings; purpose/complexity optionally enforce consultation policy.
+
+        The output adds the run's `turn_budget`, `token_budget` and `brief_budget_line` (output only, never stored).
+        The launch that would make this session generation's count reach a multiple of WAVE_SIZE is refused
+        unless `wave_ok` is true (the user approved the estimate it prints)."""
         _session_id(session)
         if type(allow_model_revert) is not bool:
             raise ValueError("allow_model_revert must be a boolean")
+        if type(wave_ok) is not bool:
+            raise ValueError("wave_ok must be a boolean")
         if platform not in ("codex", "claude") or role not in ("executor", "advisor"):
             raise ValueError("invalid platform or role")
         consultation = None
@@ -2643,6 +2877,12 @@ class Engine:
                        policy_version=state["policy_version"])
             if consultation is not None:
                 run["consultation"] = consultation
+            records = _usage_records(self.root)
+            budget = run_budget(platform, role, tier, records)
+            wave = [item for item in state["runs"].values()
+                    if item.get("session") == session and item.get("session_generation") == run["session_generation"]]
+            if (len(wave) + 1) % WAVE_SIZE == 0 and not wave_ok:
+                raise ValueError(_wave_refusal(session, run, wave, records))
             self._append(rows, "launch", run)
             self._commit(rows, root_fd)
             # Not stored in the ledger: what the PreToolUse dispatch guard reads. Codex hides the brief from hooks,
@@ -2654,7 +2894,7 @@ class Engine:
             pending = self._pending_runs(session, written, session_state)
             extra["receipt_command"] = _receipt_commands([platform], session, run["run_id"],
                                                          launched=written["launched"][run["run_id"]])[0]
-            return dict(run, brief_marker="optimax-run: " + run["run_id"], pending_runs=pending, **extra)
+            return dict(run, brief_marker="optimax-run: " + run["run_id"], pending_runs=pending, **budget, **extra)
 
     @staticmethod
     def _refuse_model_revert(rows, track, models):
@@ -2726,8 +2966,13 @@ class Engine:
         return exclusions
 
     def assess(self, run_id=_MISSING, score=_MISSING, effective_model_id=_MISSING, effective_effort=_MISSING,
-               execution_id=_MISSING, verified=_MISSING, session=None, platform_hint=None):
+               execution_id=_MISSING, verified=_MISSING, session=None, platform_hint=None, usage=None):
         """Record the trusted host's review and actual execution receipt.
+
+        `usage` (optional) is the receipt's `source_path` (the helper transcript, or a Pi session file). A newly
+        recorded assessment then appends one observation to the local usage sidecar and the output gains
+        `usage_observation`. Capture fails open: it never blocks or fails the assessment, and nothing of it
+        enters the ledger.
 
         verified=True attests independent review provenance, which this engine
         cannot inspect. Substituted, unverified, disabled or cached executions
@@ -2785,7 +3030,38 @@ class Engine:
             self._commit(rows, root_fd)
             if request["verified"] is False and request["execution_id"] != "abandoned-" + run_id:
                 notes["unverified_notice"] = _UNVERIFIED_NOTICE
-            return dict(result, **notes)
+        if usage is not None:
+            notes["usage_observation"] = self._capture_usage(run, usage, state["launched"].get(run_id))
+        return dict(result, **notes)
+
+    def _capture_usage(self, run, usage, launched=None):
+        """Append the run's usage observation to the sidecar; any failure is reported, never raised. The budget counts
+        only observations recorded before the run's launch row (`launched`), the ones prepare briefed it from. When
+        `.optimax/.gitignore` cannot be made to ignore the sidecar, nothing is written (status `not_recorded`)."""
+        path = usage_sidecar_path(self.root)
+        try:
+            if not isinstance(usage, str) or not usage:
+                raise ValueError("usage must be the receipt's source_path, a non-empty string")
+            summary = usage_cost.summarize_usage_file(usage, run["platform"])
+            budget = run_budget(run["platform"], run["role"], run.get("tier"), _usage_records(self.root, launched))
+            record = usage_cost.observation_record(
+                run["run_id"], summary, source=summary.get("source"), platform=run["platform"], role=run["role"],
+                tier=run.get("tier"), model_id=run["model_id"], effort=run["effort"], session=run["session"],
+                session_generation=run["session_generation"], recorded_at=_now(),
+                turn_budget=budget["turn_budget"], token_budget=budget["token_budget"],
+                over_budget=_over_budget(summary, budget))
+            if path.parent.name == ".optimax":
+                path.parent.mkdir(parents=True, exist_ok=True)
+                warning = activation._ensure_gitignore(path.parent, USAGE_GITIGNORE_LINE)
+                if warning:
+                    return {"status": "not_recorded", "reason": warning, "sidecar": str(path)}
+            usage_cost.append_sidecar(path, record)
+        except Exception as error:  # noqa: BLE001 - usage capture must never fail an assessment
+            return {"status": "error", "error": " ".join(("%s: %s" % (type(error).__name__, error)).split())[:300],
+                    "sidecar": str(path)}
+        return {"status": record["status"], "reason": record["reason"], "cost_usd": record["cost_usd"],
+                "requests": record["requests"], "over_budget": record["over_budget"],
+                "turn_budget": record["turn_budget"], "token_budget": record["token_budget"], "sidecar": str(path)}
 
     @staticmethod
     def _assessed_summary(run_id, previous):
@@ -3697,6 +3973,12 @@ def _request_object(arguments):
     return request
 
 
+def _auto_install_status(root):
+    """The effective stack auto-install consent for `status` and `on`: enabled, and whether it comes from the
+    environment, a saved local preference (with its scope) or nothing."""
+    return activation.stack_auto_install(root)
+
+
 def main(argv=None):
     parser = _Parser(description=__doc__)
     parser.add_argument("--root", required=True)
@@ -3712,6 +3994,11 @@ def main(argv=None):
     parser.add_argument("--scope", choices=SCOPES, help="with on/off: also save a standing default for this scope")
     parser.add_argument("--source", choices=SESSION_SOURCES,
                         help="with on: how the session was enabled (auto:* requires a matching standing default)")
+    parser.add_argument("--auto-install", action="store_true",
+                        help="with on: save the local preference that lets SessionStart start the pinned context-stack "
+                             "installer (user scope, or --scope project); never written to team.json")
+    parser.add_argument("--no-auto-install", action="store_true",
+                        help="with on or off: clear the saved auto-install preference (both scopes, or --scope)")
     parser.add_argument("--sync", action="store_true",
                         help="retired in 0.6.0 and refused: commit .optimax/team.json with \"sync\": \"on\" instead")
     parser.add_argument("--push", action="store_true",
@@ -3750,6 +4037,12 @@ def main(argv=None):
             raise ValueError("--scope is only valid for on and off")
         if arguments.source is not None and command != "on":
             raise ValueError("--source is only valid for on")
+        if arguments.auto_install and command != "on":
+            raise ValueError("--auto-install is only valid for on")
+        if arguments.no_auto_install and command not in ("on", "off"):
+            raise ValueError("--no-auto-install is only valid for on and off")
+        if arguments.auto_install and arguments.no_auto_install:
+            raise ValueError("--auto-install and --no-auto-install cannot be combined")
         if arguments.allow_second_user and command not in ("on", "off"):
             raise ValueError("--allow-second-user is only valid for on and off")
         if arguments.repair and command != "doctor":
@@ -3793,7 +4086,9 @@ def main(argv=None):
                                               platform=arguments.platform, complexity=arguments.complexity,
                                               native_context=native_context, instruction_context=instruction_context,
                                               source=arguments.source or "explicit", scope=arguments.scope,
-                                              sync=arguments.sync, allow_second_user=arguments.allow_second_user))
+                                              sync=arguments.sync, allow_second_user=arguments.allow_second_user,
+                                              auto_install=True if arguments.auto_install
+                                              else False if arguments.no_auto_install else None))
         elif command == "abandon":
             if arguments.request is None:
                 raise ValueError("abandon requires a run_id: abandon <run_id> [--reason TEXT]")

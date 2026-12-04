@@ -443,7 +443,7 @@ class ReservationThroughGuardTests(unittest.TestCase):
         run = engine.prepare("claude-session", "claude", "executor", tier="low", models=CLAUDE_MODELS,
                              available_steps=list(range(8)))
         prepared = adapter.prepare_dispatch(run, "Do the assigned work.", "claude-agent", claude_live_capabilities())
-        tool_input = dict(prepared["arguments"], description="Executor work", subagent_type="general-purpose")
+        tool_input = dict(prepared["arguments"], description="Executor work", subagent_type="optimax:optimax-executor-haiku")
         allowed = self.guard("Agent", "claude-session", tool_input)
         self.assertEqual((allowed.returncode, allowed.stdout.strip(), allowed.stderr), (0, "", ""))
         # Control: without its marker line the same dispatch is denied, so the allowance above is not vacuous.

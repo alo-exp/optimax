@@ -29,7 +29,7 @@ OLD_SHA256 = {
     "session_policy.py": "5c27796808ae207d4c351f4dec230dd1e52e61e09d5ac5041e6f968b0350f90c",
 }
 # Output-only keys 0.7.6 adds to status/on/off; nothing below is stored in a ledger.
-OUTPUT_ONLY = {"root", "root_normalized_from", "stray_ledger", "pending_runs_now_ineligible", "pending_runs_hint",
+OUTPUT_ONLY = {"stack_auto_install", "stack_auto_install_saved", "stack_auto_install_error", "root", "root_normalized_from", "stray_ledger", "pending_runs_now_ineligible", "pending_runs_hint",
                "stale_runs", "stale_runs_hint", "guard_trust", "guard_trust_instruction", "guard_self_test",
                "assessed_from_other_session", "reported_model_id", "reported_effort", "reported_model_ids",
                "pending_runs", "prepare_template", "prepare_advisor_template", "assess_template",
@@ -37,7 +37,11 @@ OUTPUT_ONLY = {"root", "root_normalized_from", "stray_ledger", "pending_runs_now
                # batch 2 (R9c): output-only again
                "prepare_json_template", "prepare_advisor_json_template", "assess_json_template", "receipt_command",
                "assess_instruction", "unverified_runs", "unverified_runs_count", "unverified_runs_hint",
-               "unverified_notice", "required_next_step"}
+               "unverified_notice", "required_next_step",
+               # 0.7.7 W4/W5: the local usage sidecar summary, never ledger state
+               "usage",
+               # 0.7.7: the read-only Claude Code settings findings (settings_check), never ledger state
+               "settings"}
 MODELS = {"terra": "terra-v1", "sol": "sol-v1"}
 ALIAS_MODELS = {"terra": "OpenAI/Terra-V1-20261101", "sol": " SOL-V1 "}
 GIT_ENV = dict(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.test", GIT_COMMITTER_NAME="t",

@@ -205,6 +205,131 @@ class ActivationControllerTests(unittest.TestCase):
         self.assertEqual(result["activation_default"]["scope"], "project")
         self.assertEqual(result["source"], "explicit")
 
+    # --- stack auto-install (0.7.7 W3) -------------------------------------
+    # A local preference `stack_auto_install` next to the activation preference; never team.json or a committed file.
+
+    def user_stack_pref(self):
+        return self.user_prefs.parent / "activation-stack.json"
+
+    def project_stack_pref(self):
+        return self.root / ".optimax" / "activation-stack.local.json"
+
+    def test_on_auto_install_saves_a_user_pref_and_reports_its_source(self):
+        result = self.ok("on", "--auto-install", "--platform", "claude")
+        self.assertEqual(result["session_state"], "on")
+        self.assertEqual(result["stack_auto_install"], {"enabled": True, "source": "pref", "scope": "user"})
+        saved = json.loads(self.user_stack_pref().read_text(encoding="utf-8"))
+        self.assertIs(saved["stack_auto_install"], True)
+        self.assertEqual(saved["schema"], 1)
+        self.assertFalse(self.user_prefs.exists())  # no standing default without --scope
+        self.assertFalse(self.project_stack_pref().exists())
+        self.assertFalse((self.root / ".optimax" / "team.json").exists())
+        status = self.ok("status")
+        self.assertEqual(status["stack_auto_install"], {"enabled": True, "source": "pref", "scope": "user"})
+
+    def test_on_auto_install_with_scope_project_is_local_and_never_committed(self):
+        result = self.ok("on", "--auto-install", "--scope", "project")
+        self.assertEqual(result["stack_auto_install"], {"enabled": True, "source": "pref", "scope": "project"})
+        self.assertTrue(self.project_stack_pref().is_file())
+        self.assertFalse(self.user_stack_pref().exists())
+        self.assertFalse((self.root / ".optimax" / "team.json").exists())
+        ignore = (self.root / ".optimax" / ".gitignore").read_text(encoding="utf-8")
+        self.assertIn(activation.GITIGNORE_LINE, ignore.splitlines())
+        self.assertEqual(result["activation_default"]["default"], "on")  # --scope still saves the standing default as before
+
+    def test_in_a_git_checkout_the_project_pref_lives_inside_dot_git(self):
+        (self.root / ".git").mkdir()
+        self.ok("on", "--auto-install", "--scope", "project")
+        self.assertTrue((self.root / ".git" / "optimax" / "activation-stack.local.json").is_file())
+        self.assertFalse((self.root / ".optimax" / "team.json").exists())
+
+    def test_a_pref_is_never_written_to_team_json_even_when_one_exists(self):
+        team = self.root / ".optimax" / "team.json"
+        team.parent.mkdir()
+        team.write_text('{"schema": 1, "suggest": "on"}\n', encoding="utf-8")
+        before = team.read_bytes()
+        self.ok("on", "--auto-install", "--scope", "project")
+        self.ok("on", "--auto-install")
+        self.assertEqual(team.read_bytes(), before)
+
+    def test_no_auto_install_clears_the_pref_on_on_and_off(self):
+        self.ok("on", "--auto-install")
+        self.ok("on", "--no-auto-install")
+        self.assertFalse(self.user_stack_pref().exists())
+        self.assertEqual(self.ok("status")["stack_auto_install"], {"enabled": False, "source": "off", "scope": None})
+        self.ok("on", "--auto-install")
+        result = self.ok("off", "--no-auto-install")
+        self.assertEqual(result["session_state"], "off")
+        self.assertFalse(self.user_stack_pref().exists())
+        self.assertEqual(result["stack_auto_install"]["source"], "off")
+
+    def test_no_auto_install_without_scope_clears_both_scopes_and_with_scope_only_that_one(self):
+        self.ok("on", "--auto-install")
+        self.ok("on", "--auto-install", "--scope", "project")
+        self.ok("on", "--no-auto-install", "--scope", "project")
+        self.assertFalse(self.project_stack_pref().exists())
+        self.assertTrue(self.user_stack_pref().exists())
+        self.assertEqual(self.ok("status")["stack_auto_install"]["scope"], "user")
+        self.ok("on", "--auto-install", "--scope", "project")
+        self.ok("off", "--no-auto-install")
+        self.assertFalse(self.project_stack_pref().exists())
+        self.assertFalse(self.user_stack_pref().exists())
+
+    def test_clearing_a_pref_that_is_not_there_is_not_an_error(self):
+        result = self.ok("on", "--no-auto-install")
+        self.assertEqual(result["stack_auto_install"]["source"], "off")
+
+    def test_the_flags_are_checked_before_any_write(self):
+        before = self.ledger_bytes()
+        for arguments in (("off", "--auto-install"), ("on", "--auto-install", "--no-auto-install"),
+                          ("status", "--auto-install"), ("status", "--no-auto-install"),
+                          ("prepare", "--auto-install")):
+            with self.subTest(arguments=arguments):
+                result = self.run_cli(*arguments)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("auto-install", result.stderr)
+        self.assertEqual(self.ledger_bytes(), before)
+        self.assertFalse(self.user_stack_pref().exists())
+
+    def test_an_unusable_target_fails_before_the_ledger_is_touched(self):
+        self.user_stack_pref().parent.mkdir(parents=True)
+        self.user_stack_pref().mkdir()  # a directory where the pref file belongs
+        result = self.run_cli("on", "--auto-install")
+        self.assertEqual(result.returncode, 1)
+        self.assertIsNone(self.ledger_bytes())
+
+    def test_status_reports_the_env_source_and_env_zero_beats_the_pref(self):
+        self.ok("on", "--auto-install")
+        env = dict(self.env, OPTIMAX_STACK_AUTO_INSTALL="1")
+        self.assertEqual(self.ok("status", env=env)["stack_auto_install"],
+                         {"enabled": True, "source": "env", "scope": None})
+        env = dict(self.env, OPTIMAX_STACK_AUTO_INSTALL="0")
+        self.assertEqual(self.ok("status", env=env)["stack_auto_install"],
+                         {"enabled": False, "source": "env", "scope": None})
+        env = dict(self.env, OPTIMAX_STACK_AUTO_INSTALL="1")
+        self.user_stack_pref().unlink()
+        self.assertEqual(self.ok("status", env=env)["stack_auto_install"]["source"], "env")
+        self.assertEqual(self.ok("status")["stack_auto_install"], {"enabled": False, "source": "off", "scope": None})
+
+    def test_a_pref_copied_from_another_project_does_not_apply(self):
+        self.ok("on", "--auto-install", "--scope", "project")
+        saved = json.loads(self.project_stack_pref().read_text(encoding="utf-8"))
+        saved["root"] = str(self.root / "elsewhere")
+        self.project_stack_pref().write_text(json.dumps(saved), encoding="utf-8")
+        self.assertEqual(self.ok("status")["stack_auto_install"]["source"], "off")
+
+    def test_an_on_without_the_flag_leaves_a_saved_pref_alone(self):
+        self.ok("on", "--auto-install")
+        self.ok("off")
+        self.ok("on")
+        self.assertTrue(self.user_stack_pref().exists())
+
+    def test_the_saved_pref_does_not_disturb_the_standing_default_records(self):
+        self.ok("on", "--auto-install", "--scope", "user")
+        record = json.loads(self.user_prefs.read_text(encoding="utf-8"))
+        self.assertEqual(set(record), {"schema", "user_id", "default", "scope", "policy_version", "set_at", "set_by"})
+        self.assertEqual(activation.resolve(self.root)["default"], "on")
+
     # --- idempotence -------------------------------------------------------
 
     def test_auto_source_refused_when_session_already_has_any_state(self):

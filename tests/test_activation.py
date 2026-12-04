@@ -1231,6 +1231,244 @@ class StackReminderTests(Sandbox):
                     self.assertIsNone(self.line())
                 target.unlink()
 
+    # --- CLI surface (0.7.7 W2): the manifest may carry `surface` and `cli_routing`
+
+    CLI_LINE = ("Optimax context CLIs: graphify: `/u/graphify query \"<q>\"`; leanctx: `/u/lean-ctx read <f> -m map`, "
+                "exact host Read before any edit.")
+
+    def context(self, source="startup", env=None):
+        out = self.hook({"hook_event_name": "SessionStart", "source": source, "session_id": "s1",
+                         "cwd": str(self.root)}, env=self.env if env is None else env)
+        return out["hookSpecificOutput"]["additionalContext"] if out else None
+
+    def put_cli_manifest(self, routing=None, surface="cli", **extra):
+        def mutate(body):
+            if surface is not None:
+                body["surface"] = surface
+            if routing is not None:
+                body["cli_routing"] = routing
+            body.update(extra)
+        self.put_manifest(mutate)
+
+    def test_a_cli_surface_manifest_emits_its_routing_line_instead_of_the_mcp_line(self):
+        self.put_cli_manifest(self.CLI_LINE)
+        self.put_consent()
+        for source in ("startup", "clear", "resume", "compact"):
+            with self.subTest(source=source):
+                text = self.context(source)
+                self.assertIn(self.CLI_LINE, text)
+                self.assertNotIn("Optimax context stack is wired here", text)
+                self.assertNotIn("ctx_url_read", text)
+
+    def test_the_cli_routing_line_still_needs_wire_consent(self):
+        self.put_cli_manifest(self.CLI_LINE)
+        self.assertIsNone(self.context())
+        self.put_consent({"graphify": {"install": "granted"}})
+        self.assertIsNone(self.context())
+
+    def test_surface_mcp_or_absent_keeps_the_mcp_line(self):
+        self.put_consent()
+        for surface in ("mcp", None):
+            with self.subTest(surface=surface):
+                self.put_cli_manifest(self.CLI_LINE, surface=surface)  # a stray cli_routing is ignored off the cli surface
+                text = self.context()
+                self.assertIn("Optimax context stack is wired here", text)
+                self.assertNotIn(self.CLI_LINE, text)
+
+    def test_a_cli_surface_without_a_routing_line_gives_no_line(self):
+        self.put_consent()
+        self.put_cli_manifest(None)
+        self.assertIsNone(self.context())
+
+    def test_a_bad_cli_routing_value_fails_closed_to_silence(self):
+        self.put_consent()
+        bad = ("x" * 40, "Optimax context CLIs:" + "x" * 400, "Optimax context CLIs: a\nb", "Optimax context CLIs: a\x1b[0m",
+               "Optimax context CLIs: a\x7f", "Optimax context CLIs: a\x00", "", " ", 5, None, ["Optimax context CLIs: a"],
+               {"a": 1}, True)
+        for value in bad:
+            with self.subTest(value=repr(value)[:50]):
+                self.put_cli_manifest(None, cli_routing=value)
+                self.assertIsNone(self.context())
+        self.put_cli_manifest("Optimax context CLIs:" + "x" * 379)  # exactly 400 characters passes
+        self.assertIn("Optimax context CLIs:", self.context())
+        self.put_cli_manifest("Optimax context CLIs:" + "x" * 380)
+        self.assertIsNone(self.context())
+
+    def test_an_unknown_surface_value_is_not_the_cli_surface(self):
+        self.put_consent()
+        for surface in ("CLI", "shell", 5, None, ["cli"]):
+            with self.subTest(surface=surface):
+                self.put_cli_manifest(self.CLI_LINE, surface=surface)
+                text = self.context()
+                self.assertTrue(text is None or self.CLI_LINE not in text, text)
+
+    def test_a_legacy_manifest_never_takes_the_cli_surface(self):
+        self.put_consent()
+        self.put_legacy(lambda body: body.update(surface="cli", cli_routing=self.CLI_LINE))
+        text = self.context()
+        self.assertIn("Optimax context stack is wired here", text)
+        self.assertNotIn(self.CLI_LINE, text)
+
+    def test_a_cli_manifest_passes_the_structural_check_and_drops_with_the_stack_line(self):
+        self.assertTrue(activation._stack_manifest_ok(dict(self.new_manifest(), surface="cli", cli_routing=self.CLI_LINE)))
+        self.put_cli_manifest(self.CLI_LINE)
+        self.put_consent()
+        with patch.object(activation, "HOOK_CONTEXT_LIMIT", 20):
+            self.assertIsNone(self.context())
+
+    # --- auto-install (0.7.7 W3): one line, only with consent and a missing tool; the hook never spawns
+
+    def stack_bin(self, *names, sub="bin", state=None):
+        directory = (state or self.home / ".optimax" / "stack") / sub
+        directory.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            path = directory / name
+            path.write_text("#!/bin/sh\n", encoding="utf-8")
+            path.chmod(0o755)
+        return directory
+
+    def path_env(self, *names, **extra):
+        pathdir = self.home / "pathbin"
+        pathdir.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            (pathdir / name).write_text("#!/bin/sh\n", encoding="utf-8")
+            (pathdir / name).chmod(0o755)
+        return dict(self.env, PATH=str(pathdir), **extra)
+
+    def user_pref(self, enabled=True):
+        activation.write_stack_auto_install(self.root, "user", enabled, env=self.env, home=self.home)
+
+    def ensure_command(self):
+        return "OPTIMAX_STACK_AUTO_INSTALL=1 python3 -I -B %s ensure --background" % shlex.quote(str(SCRIPTS.parents[1] / "context-stack" / "scripts" / "stack_ensure.py"))
+
+    def test_the_install_line_appears_with_env_consent_and_a_missing_tool(self):
+        env = self.path_env(OPTIMAX_STACK_AUTO_INSTALL="1")
+        text = self.context(env=env)
+        self.assertIn(self.ensure_command(), text)
+        self.assertIn("background", text)
+        self.assertEqual(text.count("stack_ensure.py"), 1)
+
+    def test_the_install_line_appears_with_the_local_pref(self):
+        self.user_pref()
+        self.assertIn(self.ensure_command(), self.context(env=self.path_env()))
+
+    def test_the_install_line_needs_no_manifest_or_wire_consent(self):
+        env = self.path_env(OPTIMAX_STACK_AUTO_INSTALL="1")
+        self.assertFalse(self.manifest_file().exists())
+        self.assertIn("ensure --background", self.context(env=env))
+
+    def test_no_consent_means_no_install_line(self):
+        self.assertIsNone(self.context(env=self.path_env()))
+        self.put_manifest()
+        self.put_consent()
+        self.assertNotIn("stack_ensure", self.context(env=self.path_env()))
+
+    def test_env_zero_beats_the_pref_and_any_falsy_word_counts(self):
+        self.user_pref()
+        for value in ("0", "false", "no", "off", " 0 "):
+            with self.subTest(value=value):
+                self.assertIsNone(self.context(env=self.path_env(OPTIMAX_STACK_AUTO_INSTALL=value)))
+        self.assertIn("stack_ensure", self.context(env=self.path_env(OPTIMAX_STACK_AUTO_INSTALL="")))
+
+    def test_the_kill_switch_removes_the_install_line(self):
+        env = self.path_env(OPTIMAX_STACK_AUTO_INSTALL="1", OPTIMAX_AUTOACTIVATE="0")
+        self.assertIsNone(self.context(env=env))
+
+    def test_no_line_when_every_tool_is_present(self):
+        self.stack_bin("graphify", "agentmemory", "lean-ctx")
+        self.assertIsNone(self.context(env=self.path_env(OPTIMAX_STACK_AUTO_INSTALL="1")))
+
+    def test_tools_found_on_path_or_in_the_stack_bin_or_node_modules_bin_count_as_present(self):
+        env = self.path_env("graphify", OPTIMAX_STACK_AUTO_INSTALL="1")  # agentmemory and lean-ctx still missing
+        self.assertIn("ensure --background", self.context(env=env))
+        self.stack_bin("agentmemory")
+        self.stack_bin("lean-ctx", sub="node_modules/.bin")
+        self.assertIsNone(self.context(env=env))
+
+    def test_one_missing_tool_is_enough_and_a_non_executable_file_is_missing(self):
+        self.stack_bin("graphify", "agentmemory")
+        (self.home / ".optimax" / "stack" / "bin" / "lean-ctx").write_text("x", encoding="utf-8")  # mode 0644
+        if os.name != "nt":
+            self.assertIn("ensure --background", self.context(env=self.path_env(OPTIMAX_STACK_AUTO_INSTALL="1")))
+
+    def test_optimax_stack_home_moves_the_bin_dir(self):
+        elsewhere = self.home / "elsewhere"
+        self.stack_bin("graphify", "agentmemory", "lean-ctx")  # the default location is complete, the override is empty
+        env = self.path_env(OPTIMAX_STACK_AUTO_INSTALL="1", OPTIMAX_STACK_HOME=str(elsewhere))
+        self.assertIn("ensure --background", self.context(env=env))
+        self.stack_bin("graphify", "agentmemory", "lean-ctx", state=elsewhere)
+        self.assertIsNone(self.context(env=env))
+
+    def test_relative_path_entries_never_count_as_present(self):
+        (self.root / "bin").mkdir()
+        for name in ("graphify", "agentmemory", "lean-ctx"):
+            (self.root / "bin" / name).write_text("x", encoding="utf-8")
+            (self.root / "bin" / name).chmod(0o755)
+        env = dict(self.env, PATH="bin", OPTIMAX_STACK_AUTO_INSTALL="1")
+        self.assertIn("ensure --background", self.context(env=env))
+
+    def test_the_install_line_joins_the_stack_line_and_the_default_text_within_budget(self):
+        self.put_manifest()
+        self.put_consent()
+        self.put(self.project_file(), record("on", user="alice"))
+        text = self.context(env=self.path_env(OPTIMAX_STACK_AUTO_INSTALL="1"))
+        self.assertIn("standing default is ON", text)
+        self.assertIn("Optimax context stack is wired here", text)
+        self.assertIn("ensure --background", text)
+        self.assertLessEqual(len(text), activation.HOOK_CONTEXT_LIMIT)
+
+    def test_a_project_pref_applies_only_to_its_own_project(self):
+        activation.write_stack_auto_install(self.root, "project", True, env=self.env, home=self.home)
+        self.assertIn("ensure --background", self.context(env=self.path_env()))
+        other = self.base / "other"
+        other.mkdir()
+        out = self.hook({"hook_event_name": "SessionStart", "source": "startup", "cwd": str(other)},
+                        env={"CLAUDE_PROJECT_DIR": str(other), "PATH": str(self.home / "pathbin")})
+        self.assertIsNone(out)
+
+    def test_the_install_line_quotes_a_plugin_path_with_spaces(self):
+        line = activation._stack_install_line(shorten=False, plugin=Path("/a b/p/skills/optimax/scripts"))
+        self.assertIn("OPTIMAX_STACK_AUTO_INSTALL=1 python3 -I -B '/a b/p/skills/context-stack/scripts/stack_ensure.py' ensure --background", line)
+        short = activation._stack_install_line(shorten=True, plugin=Path("/a b/p/skills/optimax/scripts"))
+        self.assertNotIn("/a b", short)
+        self.assertIn("ensure --background", short)
+        self.assertIn("OPTIMAX_STACK_AUTO_INSTALL=1 python3 -I -B", short)
+
+    def test_the_install_line_names_its_own_consent_when_only_the_pref_is_set(self):
+        # stack_ensure reads the env var and its own record, never the local pref, so the line must carry the env var
+        self.user_pref()
+        self.assertIn("OPTIMAX_STACK_AUTO_INSTALL=1 python3 -I -B", self.context(env=self.path_env()))
+
+    def test_windows_gets_no_install_line_because_stack_ensure_is_unsupported_there(self):
+        # stack_ensure returns windows_unsupported, so the line would ask for a run that does nothing
+        env = self.path_env(OPTIMAX_STACK_AUTO_INSTALL="1")
+        self.assertIn("ensure --background", self.context(env=env))
+        with patch.object(activation, "_WINDOWS", True):
+            text = self.context(env=env)
+        self.assertTrue(text is None or "ensure --background" not in text, text)
+
+    def test_a_relative_optimax_stack_home_is_ignored(self):
+        # a relative override would be judged against whatever directory the hook runs in: use the default instead
+        self.stack_bin("graphify", "agentmemory", "lean-ctx")
+        env = self.path_env(OPTIMAX_STACK_AUTO_INSTALL="1", OPTIMAX_STACK_HOME="relative/stack")
+        self.assertIsNone(self.context(env=env))
+        self.assertEqual(activation._stack_state_dir({"OPTIMAX_STACK_HOME": "relative/stack"}, self.home),
+                         self.home / ".optimax" / "stack")
+        self.assertEqual(activation._stack_state_dir({"OPTIMAX_STACK_HOME": str(self.home / "s")}, self.home),
+                         self.home / "s")
+
+    def test_the_hook_never_spawns_or_writes_for_the_install_line(self):
+        self.user_pref()
+        env = self.path_env()
+        before = snapshot(self.base)
+        with patch("subprocess.Popen", side_effect=AssertionError("spawned")), \
+                patch("subprocess.run", side_effect=AssertionError("spawned")), \
+                patch("os.system", side_effect=AssertionError("spawned")), \
+                patch("socket.socket", side_effect=AssertionError("network")):
+            for source in ("startup", "clear", "resume", "compact"):
+                self.assertIn("ensure --background", self.context(source, env=env))
+        self.assertEqual(snapshot(self.base), before)
+
     def test_fifo_files_never_block(self):
         if not hasattr(os, "mkfifo"):
             self.skipTest("no mkfifo")
@@ -1942,8 +2180,9 @@ class ReleaseFixTests(Sandbox):
         primary, worktree = make_worktree(self.base)
         activation.write_default(primary, "project", "alice", True, env={}, home=self.home, now=NOW)
         text = self.text(self.payload(cwd=str(worktree)), env={"CLAUDE_PROJECT_DIR": str(worktree)})
-        # The status and the on command each name the root; both name the primary checkout, once each.
-        self.assertEqual(re.findall(r"--root (\S+)", text), [shlex.quote(str(primary))] * 2)
+        # The status command, the on command and the settings-check command each name the root; all three name the
+        # primary checkout, once each.
+        self.assertEqual(re.findall(r"--root ([^\s`]+)", text), [shlex.quote(str(primary))] * 3)
 
     # --- the SessionStart wording follows the payload source
 
@@ -2073,11 +2312,126 @@ class ReleaseFixTests(Sandbox):
         self.assertEqual(session["matcher"], "startup|resume|clear|compact")
         self.assertEqual(session["hooks"][0].get("statusMessage"), "Optimax: loading activation context")
         stop = config["hooks"]["Stop"][0]
-        self.assertEqual(guard["matcher"], "^(Agent|Task|SendMessage)$|spawn_agent$|followup_task$|send_message$|^mcp__.*(agentmemory|lean[-_]?ctx)")
+        self.assertEqual(guard["matcher"], "^(Agent|Task|SendMessage)$|spawn_agent$|followup_task$|send_message$|^mcp__.*(agentmemory|lean[-_]?ctx)|^Bash$")
         self.assertEqual(guard["hooks"][0].get("statusMessage"), "Optimax: checking helper dispatch")
         self.assertNotIn("matcher", stop)  # a Stop hook has no tool to match
         self.assertEqual(stop["hooks"][0].get("statusMessage"), "Optimax: checking pending helper runs")
         self.assertEqual(stop["hooks"][0]["command"], guard["hooks"][0]["command"])  # one script, dispatched on the event
+
+
+# 0.7.7 W6: the SessionStart settings-check line (activation.py through settings_check.py). The shared vector comes
+# from test_settings_check, so the hook line and the checker cannot drift.
+from test_settings_check import GOOD, VECTOR  # noqa: E402
+
+PREFIX = "Optimax settings check: "
+CHECKER = str(SCRIPTS / "settings_check.py")
+
+
+class SettingsLineTests(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.env = {"CLAUDE_PROJECT_DIR": str(self.root)}
+
+    def default_on(self):
+        activation.write_default(self.root, "project", "alice", True, env={}, home=self.home, now=NOW)
+
+    def payload(self, source="startup"):
+        return {"hook_event_name": "SessionStart", "source": source, "session_id": "sess-123", "cwd": str(self.root)}
+
+    def text(self, source="startup"):
+        out = activation.hook_output(self.payload(source), env=self.env, home=self.home)
+        return None if out is None else out["hookSpecificOutput"]["additionalContext"]
+
+    def settings_line(self, text):
+        lines = [line for line in (text or "").splitlines() if line.startswith(PREFIX)]
+        self.assertLessEqual(len(lines), 1)
+        return lines[0] if lines else None
+
+    def good_settings(self):
+        self.put(self.home / ".claude/settings.json", GOOD)
+        self.put(self.home / ".claude/agents/general-purpose.md", "---\nname: general-purpose\n---\n")
+
+    def test_default_on_with_nothing_configured_adds_one_line_with_the_command(self):
+        self.default_on()
+        for source in ("startup", "resume", "compact"):
+            with self.subTest(source=source):
+                line = self.settings_line(self.text(source))
+                self.assertIsNotNone(line)
+                self.assertTrue(line.startswith(PREFIX + "6 cost settings differ from recommended (subagentPromptCacheTtl,"),
+                                line)
+                self.assertIn("run `python3 -I -B {} --root {}` for the fixes".format(
+                    shlex.quote(CHECKER), shlex.quote(str(self.root))), line)
+
+    def test_no_line_when_settings_are_good(self):
+        self.default_on()
+        self.good_settings()
+        text = self.text()
+        self.assertIsNotNone(text)
+        self.assertIsNone(self.settings_line(text))
+
+    def test_no_line_when_optimax_is_not_on(self):
+        self.assertIsNone(self.text())  # no default, no ledger: no output at all
+        (self.root / "model-perf").mkdir()
+        self.assertIsNone(self.settings_line(self.text("startup")))  # a ledger alone does not turn a new session on
+        activation.write_default(self.root, "project", "alice", False, env={}, home=self.home, now=NOW)
+        for source in ("startup", "resume"):
+            self.assertIsNone(self.settings_line(self.text(source)))
+
+    def test_a_ledger_on_resume_gets_the_line(self):
+        (self.root / "model-perf").mkdir()
+        self.assertIsNotNone(self.settings_line(self.text("resume")))
+
+    def test_kill_switch_means_no_line(self):
+        self.default_on()
+        self.env["OPTIMAX_AUTOACTIVATE"] = "0"
+        self.assertIsNone(self.settings_line(self.text()))
+
+    def test_the_shared_vector_names_the_same_keys(self):
+        self.default_on()
+        self.put(self.home / ".claude/agents/general-purpose.md", "x")
+        paths = (self.home / ".claude/settings.json", self.root / ".claude/settings.json",
+                 self.root / ".claude/settings.local.json")
+        for user, project, local, env, flagged in VECTOR:
+            with self.subTest(user=user, project=project, local=local, env=env):
+                for path, data in zip(paths, (user, project, local)):
+                    if path.exists():
+                        path.unlink()
+                    if data:
+                        self.put(path, data)
+                self.env = dict({"CLAUDE_PROJECT_DIR": str(self.root)}, **env)
+                line = self.settings_line(self.text())
+                if not flagged:
+                    self.assertIsNone(line)
+                    continue
+                named = line.split("(", 1)[1].split(")", 1)[0].split(", ")
+                self.assertEqual(set(named), flagged)
+
+    def test_the_line_is_dropped_first_when_the_text_is_too_long(self):
+        self.default_on()
+        full = self.text()
+        line = self.settings_line(full)
+        without = full.replace("\n" + line, "")
+        with patch.object(activation, "HOOK_CONTEXT_LIMIT", len(full) - 1):
+            text = self.text()
+        self.assertEqual(text, without)  # nothing else changed: paths stay real, every other line stays
+        self.assertIn(str(SCRIPTS / "performance.py"), text)
+
+    def test_a_broken_checker_never_breaks_the_hook(self):
+        self.default_on()
+        baseline = self.text()
+        import settings_check
+        with patch.object(settings_check, "check", side_effect=RuntimeError("boom")):
+            text = self.text()
+        self.assertIsNotNone(text)
+        self.assertIsNone(self.settings_line(text))
+        self.assertEqual(text, baseline.replace("\n" + self.settings_line(baseline), ""))
+
+    def test_the_hook_still_writes_nothing(self):
+        self.default_on()
+        self.put(self.home / ".claude/settings.json", {"subagentPromptCacheTtl": "1h"})
+        before = snapshot(self.base)
+        self.assertIsNotNone(self.settings_line(self.text()))
+        self.assertEqual(snapshot(self.base), before)
 
 
 if __name__ == "__main__":

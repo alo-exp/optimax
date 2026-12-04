@@ -14,7 +14,7 @@ Optimax installs as a plugin from the Ālo Labs marketplace, the [agent-plugins 
 - Python 3.9 or newer must be available as `python3`. The hooks and the controller scripts run with it. Only the context stack tool needs Python 3.11 or newer, and only to edit Codex and LeanCTX TOML files. On an older Python those commands refuse before they record anything and print the exact command to re-run (the `rerun` key with `--json`) under `python3.13`, `3.12` or `3.11`.
 - Load only one copy of Optimax. Do not keep a second standalone copy next to the plugin.
 - A sandbox that cannot write your host configuration or skill directory cannot complete a global installation. Run the install commands in a host session that is allowed to.
-- Routing relies on per-helper model and effort controls. The Claude Code documentation states that per-invocation effort needs version 2.1.292 or later, and Haiku 5.5 needs 2.1.293 or later. Optimax does not update your client for you.
+- Routing relies on per-helper model and effort controls. The Claude Code documentation states that per-invocation effort needs version 2.1.292 or later, and Haiku 5.5 needs 2.1.293 or later. The Optimax role agents set `autoCompactWindow`, which needs Claude Code 2.1.296 or later; older versions ignore it. Optimax does not update your client for you.
 
 ## Claude Code
 

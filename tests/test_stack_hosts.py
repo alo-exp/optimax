@@ -1742,6 +1742,120 @@ class BatchFiveLeanCtxFoldTests(HostCase):
             folded = entry in self.FOLDED
             self.assertEqual("[mcp_servers.lean-ctx]" not in after, folded, entry)
 
+# ===================================================================== removing Optimax-owned MCP entries
+@needs_toml
+class RemoveMcpTests(HostCase):
+    NAMES = ("graphify", "agentmemory", "leanctx")
+
+    def wire_entries(self):
+        """Project all three entries on both hosts and apply them, so receipts exist."""
+        entries = {n: ENTRIES[n] for n in self.NAMES}
+        changes = sh.plan_all(entries, self.home, self.env, with_rtk=False, remove_conflicting_hooks=False)
+        result = sh.apply(changes, self.env, self.home)
+        self.assertTrue(result.ok, result.errors)
+
+    def test_removes_the_entries_optimax_wrote_and_their_receipts_on_both_hosts(self):
+        self.put(self.claude_json, {"numStartups": 3, "mcpServers": {"mine": {"command": "x"}}})
+        self.put(self.codex_toml, '# mine\nmodel = "gpt-5"\n')
+        self.wire_entries()
+        changes = sh.plan_remove_mcp(self.NAMES, self.home, self.env)
+        result = sh.apply(changes, self.env, self.home)
+        self.assertTrue(result.ok, result.errors)
+        data = self.jread(self.claude_json)
+        self.assertEqual(data["mcpServers"], {"mine": {"command": "x"}})
+        self.assertEqual(data["numStartups"], 3)
+        if tomllib:
+            self.assertNotIn("mcp_servers", tomllib.loads(self.codex_toml.read_text()))
+        self.assertIn('model = "gpt-5"', self.codex_toml.read_text())
+        projections = sh.load_receipts(self.env, self.home)["projections"]
+        self.assertEqual(projections, {"claude": {}, "codex": {}})
+
+    def test_an_entry_the_user_owns_is_never_removed(self):
+        mine = {"command": "/mine/graphify-mcp", "args": ["--custom"]}
+        self.put(self.claude_json, {"mcpServers": {"graphify": mine}})  # no receipt: the user wrote it
+        changes = sh.plan_remove_mcp(("graphify",), self.home, self.env, hosts=("claude",))
+        self.assertEqual([c for c in changes if c.changes_file], [])
+        self.assertEqual(self.jread(self.claude_json)["mcpServers"], {"graphify": mine})
+
+    def test_an_entry_edited_since_optimax_wrote_it_is_left_and_reported(self):
+        self.wire_entries()
+        data = self.jread(self.claude_json)
+        data["mcpServers"]["graphify"]["args"] = ["--edited"]
+        self.put(self.claude_json, data)
+        changes = sh.plan_remove_mcp(("graphify", "leanctx"), self.home, self.env, hosts=("claude",))
+        change = self.only([c for c in changes if c.changes_file])
+        after = self.written(change)["mcpServers"]
+        self.assertIn("graphify", after)
+        self.assertNotIn("leanctx", after)
+        self.assertIn("agentmemory", after)  # not named: untouched
+        self.assertTrue([c for c in changes if c.kind in ("info", "drift") and "graphify" in c.description])
+
+    def test_p4_1_an_entry_with_a_user_added_key_is_left_on_claude(self):
+        self.wire_entries()
+        data = self.jread(self.claude_json)
+        data["mcpServers"]["graphify"]["timeout"] = 30
+        self.put(self.claude_json, data)
+        changes = sh.plan_remove_mcp(("graphify", "leanctx"), self.home, self.env, hosts=("claude",))
+        after = self.written(self.only([c for c in changes if c.changes_file]))["mcpServers"]
+        self.assertEqual(after["graphify"].get("timeout"), 30)
+        self.assertNotIn("leanctx", after)
+        self.assertTrue([c for c in changes if c.kind == "info" and "graphify" in c.description])
+
+    def test_p4_1_an_entry_with_a_user_added_key_is_left_on_codex(self):
+        self.wire_entries()
+        text = self.codex_toml.read_text()
+        self.assertIn("[mcp_servers.graphify]\n", text)
+        self.put(self.codex_toml, text.replace("[mcp_servers.graphify]\n",
+                                               "[mcp_servers.graphify]\nstartup_timeout_sec = 30\n", 1))
+        changes = sh.plan_remove_mcp(("graphify", "leanctx"), self.home, self.env, hosts=("codex",))
+        result = sh.apply(changes, self.env, self.home)
+        self.assertTrue(result.ok, result.errors)
+        text = self.codex_toml.read_text()
+        self.assertIn("[mcp_servers.graphify]", text)
+        self.assertIn("startup_timeout_sec = 30", text)
+        self.assertNotIn("[mcp_servers.leanctx]", text)
+
+    def test_p4_4_missing_host_configs_still_drop_the_stale_receipts(self):
+        self.wire_entries()
+        self.claude_json.unlink()
+        self.codex_toml.unlink()
+        changes = sh.plan_remove_mcp(self.NAMES, self.home, self.env)
+        result = sh.apply(changes, self.env, self.home)
+        self.assertTrue(result.ok, result.errors)
+        self.assertFalse(self.claude_json.exists())
+        self.assertFalse(self.codex_toml.exists())
+        self.assertEqual(sh.load_receipts(self.env, self.home)["projections"], {"claude": {}, "codex": {}})
+
+    def test_agentmemorys_own_connect_entry_is_not_removed(self):
+        self.put(self.claude_json, {"mcpServers": {"agentmemory": {"command": "npx", "args": ["-y", "@agentmemory/mcp"]}}})
+        changes = sh.plan_remove_mcp(("agentmemory",), self.home, self.env, hosts=("claude",))
+        self.assertEqual([c for c in changes if c.changes_file], [])
+
+    def test_other_names_and_only_the_requested_hosts_are_touched(self):
+        self.wire_entries()
+        before_codex = self.codex_toml.read_text() if self.codex_toml.exists() else None
+        changes = sh.plan_remove_mcp(("leanctx",), self.home, self.env, hosts=("claude",))
+        result = sh.apply(changes, self.env, self.home)
+        self.assertTrue(result.ok, result.errors)
+        self.assertEqual(set(self.jread(self.claude_json)["mcpServers"]), {"graphify", "agentmemory"})
+        self.assertEqual(self.codex_toml.read_text() if self.codex_toml.exists() else None, before_codex)
+
+    def test_nothing_to_remove_plans_nothing(self):
+        self.assertEqual(sh.plan_remove_mcp(self.NAMES, self.home, self.env), [])
+
+    def test_unparsable_claude_json_is_blocked_not_overwritten(self):
+        self.put(self.claude_json, "{not json")
+        changes = sh.plan_remove_mcp(self.NAMES, self.home, self.env, hosts=("claude",))
+        self.assertEqual([c.kind for c in changes], ["blocked"])
+
+    def test_plan_all_adds_removals_after_projection_in_one_chain(self):
+        self.wire_entries()
+        changes = sh.plan_all({}, self.home, self.env, with_rtk=False, remove_conflicting_hooks=False,
+                              remove_mcp=self.NAMES)
+        result = sh.apply(changes, self.env, self.home)
+        self.assertTrue(result.ok, result.errors)
+        self.assertEqual(self.jread(self.claude_json).get("mcpServers", {}), {})
+
 
 if __name__ == "__main__":
     unittest.main()

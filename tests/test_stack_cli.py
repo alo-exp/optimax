@@ -4398,5 +4398,470 @@ class DiffRedactionUnitTests(unittest.TestCase):
                          "--- a/home/u/.agentmemory/.env\n+++ b/home/u/.agentmemory/.env\n@@ -1 +1 @@\n-X=1\n+X=2\n")
 
 
+# ===================================================================== CLI surface (0.7.7)
+class CliSurfaceTests(StackCase):
+    def wire_cli(self, *extra, platform="both"):
+        return self.js("wire", "--tools", "all", "--yes", "--platform", platform, "--surface", "cli",
+                       "--opt-in", self.OPT_INS, *extra)
+
+    def lean_cli_binaries(self):
+        """The plain CLIs the cli surface routes to (the fake graphify-mcp is the MCP launcher, not the CLI)."""
+        for name in ("graphify", "lean-ctx", "agentmemory"):
+            self.assertTrue((self.bin / name).exists(), name)
+
+    def mcp_names(self):
+        servers = self.jread(self.claude_json).get("mcpServers", {}) if self.claude_json.exists() else {}
+        found = {"claude": set(servers)}
+        if self.codex_toml.exists() and tomllib:
+            found["codex"] = set(tomllib.loads(self.codex_toml.read_text()).get("mcp_servers", {}))
+        return found
+
+    # ---- wire --surface
+    @needs_toml
+    def test_the_default_wire_records_no_surface_keys(self):
+        self.full_stack()
+        code, result = self.wire_all(opt_ins=False)
+        self.assertEqual(code, 0, result)
+        manifest = self.jread(self.manifest)
+        self.assertNotIn("surface", manifest)
+        self.assertNotIn("cli_routing", manifest)
+        self.assertEqual(rt.surface_of(manifest), "mcp")
+
+    @needs_toml
+    def test_wire_surface_cli_records_the_surface_and_routing_and_adds_no_mcp_entries(self):
+        self.full_stack()
+        self.lean_cli_binaries()
+        code, result = self.wire_cli()
+        self.assertEqual(code, 0, result)
+        manifest = self.jread(self.manifest)
+        self.assertEqual(manifest["surface"], "cli")
+        routing = manifest["cli_routing"]
+        self.assertTrue(routing.startswith("Optimax context CLIs:"))
+        self.assertLessEqual(len(routing), 400)
+        self.assertIn(str(self.bin / "graphify"), routing)
+        self.assertIn(str(self.bin / "lean-ctx"), routing)
+        self.assertIn(str(Path(stack.__file__).resolve()), routing)  # agentmemory recall runs through stack.py
+        self.assertEqual(rt.validate(manifest, require_commands=True, env=self.env)["errors"], [])
+        self.assertEqual(manifest["schema"], rt.MANIFEST_SCHEMA)
+        self.assertEqual(self.mcp_names().get("claude"), set())
+        self.assertEqual(self.mcp_names().get("codex", set()), set())
+        self.assertFalse((self.home / ".agentmemory-connected-claude-code").exists())  # `connect` registers an MCP server
+        self.assertEqual(self.jread(self.claude_json)["numStartups"], 3)
+        consent = self.jread(self.consent)
+        for tool in rt.ACTIVE_TOOLS:
+            self.assertEqual(consent["tools"][tool]["wire"]["decision"], "granted")
+
+    @needs_toml
+    def test_wire_surface_cli_does_not_start_an_mcp_handshake(self):
+        self.full_stack()
+        self.lean_cli_binaries()
+        with mock.patch.object(stack, "probe_mcp", side_effect=AssertionError("no MCP handshake under cli")):
+            code, result = self.wire_cli()
+        self.assertEqual(code, 0, result)
+
+    @needs_toml
+    def test_wire_surface_cli_needs_consent_like_any_wire(self):
+        self.full_stack()
+        before = self.snapshot()
+        code, result = self.js("wire", "--tools", "all", "--platform", "both", "--surface", "cli")
+        self.assertEqual(code, 2)
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse(self.manifest.read_text().find('"surface"') >= 0)
+
+    @needs_toml
+    def test_wire_surface_cli_dry_run_changes_nothing(self):
+        self.full_stack()
+        before = self.snapshot()
+        code, result = self.js("wire", "--tools", "all", "--platform", "both", "--surface", "cli", "--dry-run")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.snapshot(), before)
+
+    @needs_toml
+    def test_wire_surface_mcp_restores_mcp_and_drops_the_routing(self):
+        self.full_stack()
+        self.lean_cli_binaries()
+        self.assertEqual(self.wire_cli()[0], 0)
+        code, result = self.js("wire", "--tools", "all", "--yes", "--platform", "both", "--surface", "mcp")
+        self.assertEqual(code, 0, result)
+        manifest = self.jread(self.manifest)
+        self.assertNotIn("surface", manifest)
+        self.assertNotIn("cli_routing", manifest)
+        self.assertEqual(set(self.jread(self.claude_json)["mcpServers"]), {"graphify", "agentmemory", "leanctx"})
+
+    @needs_toml
+    def test_bare_wire_keeps_the_recorded_cli_surface(self):
+        self.full_stack()
+        self.lean_cli_binaries()
+        self.assertEqual(self.wire_cli()[0], 0)
+        code, result = self.js("wire", "--tools", "all", "--yes", "--platform", "both", "--opt-in", self.OPT_INS)
+        self.assertEqual(code, 0, result)
+        manifest = self.jread(self.manifest)
+        self.assertEqual(manifest["surface"], "cli")
+        self.assertTrue(manifest["cli_routing"].startswith("Optimax context CLIs:"))
+        self.assertEqual(self.mcp_names().get("claude", set()), set())
+
+    @needs_toml
+    def test_bare_wire_remove_mcp_is_allowed_on_a_recorded_cli_surface(self):
+        self.full_stack()
+        self.lean_cli_binaries()
+        self.assertEqual(self.wire_cli()[0], 0)
+        code, result = self.js("wire", "--tools", "all", "--yes", "--platform", "both", "--opt-in", self.OPT_INS,
+                               "--remove-mcp")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.jread(self.manifest)["surface"], "cli")
+
+    @needs_toml
+    def test_remove_mcp_removes_only_the_entries_optimax_wrote_on_both_hosts(self):
+        self.full_stack()
+        self.lean_cli_binaries()
+        self.assertEqual(self.wire_all(opt_ins=False)[0], 0)
+        claude = self.jread(self.claude_json)
+        claude["mcpServers"]["mine"] = {"command": "/mine/server"}
+        self.put(self.claude_json, claude)
+        self.put(self.codex_toml, self.codex_toml.read_text() + '\n[mcp_servers.mine]\ncommand = "/mine/server"\n')
+        code, result = self.wire_cli("--remove-mcp")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.mcp_names(), {"claude": {"mine"}, "codex": {"mine"}})
+        self.assertEqual(self.jread(self.claude_json)["numStartups"], 3)
+        receipts = stack.hosts_mod.load_receipts(self.env, self.home)["projections"]
+        self.assertEqual(receipts, {"claude": {}, "codex": {}})
+        self.assertTrue(result["backups"])  # the atomic applier backed the host files up first
+
+    @needs_toml
+    def test_remove_mcp_leaves_an_entry_the_user_edited(self):
+        self.full_stack()
+        self.lean_cli_binaries()
+        self.assertEqual(self.wire_all(opt_ins=False)[0], 0)
+        claude = self.jread(self.claude_json)
+        claude["mcpServers"]["graphify"]["args"] = ["--mine"]
+        self.put(self.claude_json, claude)
+        code, result = self.wire_cli("--remove-mcp", "--platform", "claude")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(set(self.jread(self.claude_json)["mcpServers"]), {"graphify"})
+        self.assertTrue(any("graphify" in n and "left" in n for n in result["notes"]), result["notes"])
+
+    @needs_toml
+    def test_p4_3_remove_mcp_keeps_an_entry_whose_cli_does_not_resolve(self):
+        self.full_stack()
+        self.lean_cli_binaries()
+        self.assertEqual(self.wire_all(opt_ins=False)[0], 0)
+        with mock.patch.object(stack, "cli_paths", lambda c, tools=None: {
+                t: (None if t == "leanctx" else str(self.bin / stack.CLI_BINARIES[t]))
+                for t in stack.CLI_BINARIES if tools is None or t in tools}):
+            code, result = self.wire_cli("--remove-mcp")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.mcp_names(), {"claude": {"leanctx"}, "codex": {"leanctx"}})
+        self.assertTrue(any("leanctx" in n and "--remove-mcp" in n for n in result["notes"]), result["notes"])
+
+    @needs_toml
+    def test_without_remove_mcp_existing_entries_stay_and_are_reported(self):
+        self.full_stack()
+        self.lean_cli_binaries()
+        self.assertEqual(self.wire_all(opt_ins=False)[0], 0)
+        code, result = self.wire_cli()
+        self.assertEqual(code, 0, result)
+        self.assertEqual(set(self.jread(self.claude_json)["mcpServers"]), {"graphify", "agentmemory", "leanctx"})
+        self.assertTrue(any("--remove-mcp" in n for n in result["notes"]), result["notes"])
+
+    def test_remove_mcp_needs_the_cli_surface(self):
+        self.full_stack()
+        for argv in (("wire", "--tools", "all", "--yes", "--remove-mcp"),
+                     ("wire", "--tools", "all", "--yes", "--surface", "mcp", "--remove-mcp")):
+            code, result = self.js(*argv)
+            self.assertEqual(code, 2, result)
+            self.assertIn("--remove-mcp", result["error"])
+
+    def test_the_surface_flags_belong_to_wire_only(self):
+        code, _out, err = self.cli("status", "--surface", "cli")
+        self.assertEqual(code, 2)
+
+    @needs_toml
+    def test_repair_keeps_the_recorded_surface(self):
+        self.full_stack()
+        self.lean_cli_binaries()
+        self.assertEqual(self.wire_cli("--remove-mcp")[0], 0)
+        code, result = self.js("repair", "--tools", "all", "--yes", "--platform", "both", "--opt-in", self.OPT_INS)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.jread(self.manifest)["surface"], "cli")
+        self.assertEqual(self.mcp_names().get("claude"), set())
+
+    # ---- status and verify
+    @needs_toml
+    def test_status_reports_the_surface(self):
+        self.assertEqual(self.js("status")[1]["surface"], "mcp")
+        self.full_stack()
+        self.lean_cli_binaries()
+        self.assertEqual(self.wire_cli()[0], 0)
+        result = self.js("status")[1]
+        self.assertEqual(result["surface"], "cli")
+        self.assertTrue(result["cli_routing"].startswith("Optimax context CLIs:"))
+        code, out, _ = self.cli("status")
+        self.assertIn("surface: cli", out)
+
+    @needs_toml
+    def test_verify_under_cli_checks_cli_resolution_not_mcp_handshakes(self):
+        self.full_stack()
+        self.lean_cli_binaries()
+        self.assertEqual(self.wire_cli("--remove-mcp")[0], 0)
+        with mock.patch.object(stack, "probe_mcp", side_effect=AssertionError("no MCP handshake under cli")):
+            code, result = self.js("verify")
+        failing = [c for c in result["checks"] if c["status"] == "fail"]
+        self.assertEqual((code, failing), (0, []), failing)
+        ids = {c["id"] for c in result["checks"]}
+        self.assertEqual(self.check(result, "surface")["status"], "pass")
+        self.assertIn("cli", self.check(result, "surface")["message"])
+        for tool in rt.ACTIVE_TOOLS:
+            self.assertEqual(self.check(result, "cli:%s" % tool)["status"], "pass")
+        self.assertFalse({"mcp:graphify", "mcp:agentmemory", "mcp:leanctx", "mcp-overlap"} & ids, ids)
+        self.assertEqual(self.check(result, "claude-mcp")["status"], "pass")
+
+    @needs_toml
+    def test_verify_under_cli_fails_when_a_cli_does_not_resolve(self):
+        self.full_stack()
+        self.lean_cli_binaries()
+        self.assertEqual(self.wire_cli("--remove-mcp")[0], 0)
+        (self.bin / "lean-ctx").unlink()
+        code, result = self.js("verify")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.check(result, "cli:leanctx")["status"], "fail")
+        self.assertEqual(self.check(result, "cli:graphify")["status"], "pass")
+
+    @needs_toml
+    def test_verify_under_cli_warns_about_mcp_entries_that_remain(self):
+        self.full_stack()
+        self.lean_cli_binaries()
+        self.assertEqual(self.wire_all(opt_ins=False)[0], 0)
+        self.assertEqual(self.wire_cli()[0], 0)
+        code, result = self.js("verify")
+        self.assertEqual(self.check(result, "claude-mcp")["status"], "warn")
+        self.assertIn("--remove-mcp", self.check(result, "claude-mcp")["message"])
+        self.assertEqual(self.check(result, "codex-mcp")["status"], "warn")
+
+    def test_verify_without_a_surface_key_still_runs_the_mcp_checks(self):
+        self.full_stack()
+        code, result = self.js("verify")
+        ids = {c["id"] for c in result["checks"]}
+        self.assertIn("mcp:graphify", ids)
+        self.assertNotIn("cli:graphify", ids)
+
+
+class EnsureCommandTests(StackCase):
+    def runner(self):
+        calls = []
+
+        def run(argv, env=None, timeout=None, cwd=None):
+            calls.append(list(argv))
+            return 1, "", "boom"
+        return calls, run
+
+    def test_without_consent_nothing_is_installed_and_the_exit_is_zero(self):
+        calls, run = self.runner()
+        code, result = self.js("ensure", overrides={"ensure_runner": run})
+        self.assertEqual(code, 0)
+        self.assertEqual(result["reason"], "no_consent")
+        self.assertFalse(result["ok"])
+        self.assertEqual(calls, [])
+
+    def test_human_summary_names_the_reason(self):
+        code, out, err = self.cli("ensure")
+        self.assertEqual(code, 0)
+        self.assertIn("optimax stack ensure: no_consent", out)
+
+    def test_the_env_flag_is_consent_and_installs_run_through_the_runner(self):
+        calls, run = self.runner()
+        code, result = self.js("ensure", "--tools", "leanctx", env={"OPTIMAX_STACK_AUTO_INSTALL": "1"},
+                               overrides={"ensure_runner": run})
+        self.assertEqual(code, 0)
+        self.assertNotEqual(result["reason"], "no_consent")
+        self.assertEqual(result["command"], "ensure")
+
+    def test_a_recorded_consent_is_honoured_and_present_tools_are_left_alone(self):
+        self.fake_tools()
+        stack.stack_ensure.record_consent("test", home=self.home, env=self.env)
+        calls, run = self.runner()
+        code, result = self.js("ensure", overrides={"ensure_runner": run})
+        self.assertEqual(code, 0)
+        self.assertEqual(result["reason"], "nothing_to_do")
+        self.assertEqual(sorted(result["present"]), ["agentmemory", "graphify", "leanctx"])
+        self.assertEqual(calls, [])
+
+    def test_an_unknown_tool_is_a_summary_not_an_error(self):
+        code, result = self.js("ensure", "--tools", "nonsense")
+        self.assertEqual(code, 0)
+        self.assertEqual(result["reason"], "unknown_tool")
+
+    def test_background_without_consent_spawns_nothing(self):
+        spawned = []
+        code, result = self.js("ensure", "--background", overrides={"ensure_spawner": lambda *a, **k: spawned.append(a)})
+        self.assertEqual(code, 0)
+        self.assertFalse(result["spawned"])
+        self.assertEqual(spawned, [])
+
+    def test_background_with_consent_and_missing_tools_spawns_one_detached_ensure(self):
+        stack.stack_ensure.record_consent("test", home=self.home, env=self.env)
+        spawned = []
+        code, result = self.js("ensure", "--background", overrides={
+            "ensure_spawner": lambda argv, env=None, out_path=None: spawned.append(list(argv))})
+        self.assertEqual(code, 0)
+        self.assertTrue(result["spawned"])
+        self.assertEqual(len(spawned), 1)
+        self.assertIn("ensure", spawned[0])
+        self.assertIn("--background", spawned[0])
+
+    def test_an_internal_error_is_still_exit_zero(self):
+        stack.stack_ensure.record_consent("test", home=self.home, env=self.env)
+
+        def boom(*a, **k):
+            raise RuntimeError("kaboom")
+        with mock.patch.object(stack.stack_ensure, "ensure", side_effect=boom):
+            code, result = self.js("ensure")
+        self.assertEqual(code, 0)
+        self.assertEqual(result["reason"], "error")
+
+
+class RecallCommandTests(StackCase):
+    class Response:
+        def __init__(self, payload):
+            self.payload = payload
+
+        def read(self, amt=-1):
+            body = self.payload if isinstance(self.payload, bytes) else json.dumps(self.payload).encode()
+            self.payload = b"" if amt is None or amt < 0 else body[amt:]
+            return body if amt is None or amt < 0 else body[:amt]
+
+        def close(self):
+            pass
+
+    def opener(self, payload, seen=None):
+        def open_(request, timeout):
+            if seen is not None:
+                seen.append((request.full_url, json.loads(request.data), timeout))
+            return self.Response(payload)
+        return open_
+
+    def test_prints_the_hits_from_the_loopback_server(self):
+        seen = []
+        payload = {"results": [{"title": "Deploy notes", "content": "use blue-green"}, {"content": "second hit"}]}
+        code, out, err = self.cli("recall", "how", "do", "we", "deploy", "--limit", "2",
+                                  overrides={"recall_opener": self.opener(payload, seen)})
+        self.assertEqual(code, 0)
+        self.assertIn("Deploy notes", out)
+        self.assertIn("second hit", out)
+        url, body, _timeout = seen[0]
+        self.assertTrue(url.startswith("http://localhost:3111/") or url.startswith("http://127.0.0.1:3111/"), url)
+        self.assertEqual(body, {"query": "how do we deploy", "limit": 2})
+
+    def test_json_output_carries_the_results(self):
+        payload = {"results": [{"content": "x"}]}
+        code, result = self.js("recall", "q", overrides={"recall_opener": self.opener(payload)})
+        self.assertEqual(code, 0)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["results"], payload)
+        self.assertEqual(result["command"], "recall")
+
+    def test_an_offline_server_is_one_unavailable_line_and_exit_zero(self):
+        def refuse(request, timeout):
+            raise ConnectionRefusedError("down")
+        code, out, err = self.cli("recall", "q", overrides={"recall_opener": refuse})
+        self.assertEqual(code, 0)
+        self.assertEqual(len(out.strip().splitlines()), 1)
+        self.assertIn("unavailable", out)
+        self.assertIn("memory_offline", out)
+
+    def test_a_non_loopback_url_is_refused_without_a_request(self):
+        seen = []
+        code, result = self.js("recall", "q", env={"AGENTMEMORY_URL": "http://example.com:3111"},
+                               overrides={"recall_opener": self.opener({}, seen)})
+        self.assertEqual(code, 0)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["reason"], "non_loopback")
+        self.assertEqual(seen, [])
+
+    def test_the_url_recorded_in_the_manifest_is_used_when_the_environment_has_none(self):
+        self.full_stack()
+        seen = []
+        code, out, _ = self.cli("recall", "q", overrides={"recall_opener": self.opener({"results": []}, seen)})
+        self.assertEqual(code, 0)
+        self.assertTrue(seen[0][0].startswith(self.health_url), seen)
+
+    def test_an_empty_query_is_unavailable_not_a_traceback(self):
+        code, out, _ = self.cli("recall")
+        self.assertEqual(code, 0)
+        self.assertIn("unavailable", out)
+
+    def test_the_limit_is_clamped(self):
+        seen = []
+        self.cli("recall", "q", "--limit", "9999", overrides={"recall_opener": self.opener({}, seen)})
+        self.assertLessEqual(seen[0][1]["limit"], 50)
+        seen.clear()
+        self.cli("recall", "q", "--limit", "0", overrides={"recall_opener": self.opener({}, seen)})
+        self.assertGreaterEqual(seen[0][1]["limit"], 1)
+
+    def test_a_bad_body_is_unavailable(self):
+        code, out, _ = self.cli("recall", "q", overrides={"recall_opener": self.opener(b"<html>")})
+        self.assertEqual(code, 0)
+        self.assertIn("bad_response", out)
+
+
+class CliSurfaceDocsTests(unittest.TestCase):
+    """The skill documents the cli surface, its flags and the review rule (a contract the docs cannot silently lose)."""
+    ROOT = Path(__file__).resolve().parents[1] / "skills" / "context-stack"
+
+    def text(self, name):
+        return (self.ROOT / name).read_text(encoding="utf-8")
+
+    def test_skill_documents_the_surface_flags_and_new_commands(self):
+        skill = self.text("SKILL.md")
+        for needle in ("--surface cli", "--surface mcp", "--remove-mcp", "stack.py ensure", "stack.py recall",
+                       "OPTIMAX_STACK_AUTO_INSTALL", "optimax-context-stack/v1", "cli_routing"):
+            self.assertIn(needle, skill)
+
+    def test_routing_gives_the_cli_route_for_each_job(self):
+        routing = self.text("references/routing.md")
+        for needle in ("graphify query", "affected", "explain", "lean-ctx read", "-m map", "stack.py recall",
+                       "--surface cli"):
+            self.assertIn(needle, routing)
+
+    def test_the_review_rule_is_stated_in_both_documents(self):
+        for name in ("SKILL.md", "references/routing.md"):
+            text = self.text(name)
+            self.assertIn("review-ladder", text, name)
+            marker = text.index("review-ladder")
+            window = text[max(0, marker - 600): marker + 900]
+            for needle in ("map", "signatures", "agentmemory", "exact"):
+                self.assertIn(needle, window, (name, needle))
+
+    def test_p4_5_the_exit_0_promise_of_ensure_and_recall_covers_runtime_outcomes_only(self):
+        helps = [a.help for a in stack.build_parser()._subparsers._group_actions[0]._choices_actions
+                 if a.dest in ("ensure", "recall")]
+        self.assertEqual(len(helps), 2)
+        for text in [self.text("SKILL.md")] + helps:
+            self.assertNotIn("always exits 0", text.lower())
+        self.assertIn("bad arguments are a usage error (exit 2)", self.text("SKILL.md"))
+
+    def test_p5b_5_routing_gives_a_staleness_step_agents_can_perform(self):
+        routing = self.text("references/routing.md")
+        self.assertNotIn(".head", routing)  # graphify writes no HEAD sidecar
+        self.assertIn("graphify update .", routing)
+        self.assertFalse(hasattr(stack.stack_cli_surface, "graph_stale"))  # no check without a production caller
+
+    def test_x1_skill_states_the_upgrade_order_the_auto_install_command_and_the_consent_sources(self):
+        skill = self.text("SKILL.md")
+        self.assertIn("performance.py --root <project-root> --session <session> on --user <user> "
+                      "--platform claude|codex --auto-install", skill)
+        self.assertNotIn("`performance.py on --auto-install`", skill)
+        self.assertIn("Upgrade Optimax on every host (Claude and Codex) before `wire --surface cli`", skill)
+        self.assertIn("`stack_ensure.py consent --record <source>`", skill)
+        self.assertIn("the SessionStart install line reads only the environment variable and the "
+                      "`on --auto-install` preference", skill)
+
+    def test_the_documented_wire_flags_exist_in_the_parser(self):
+        parser = stack.build_parser()
+        args = parser.parse_args(["wire", "--surface", "cli", "--remove-mcp", "--tools", "all"])
+        self.assertEqual((args.surface, args.remove_mcp), ("cli", True))
+        self.assertEqual(parser.parse_args(["recall", "a", "b", "--limit", "3"]).query, ["a", "b"])
+        self.assertTrue(parser.parse_args(["ensure", "--background"]).background)
+
+
 if __name__ == "__main__":
     unittest.main()

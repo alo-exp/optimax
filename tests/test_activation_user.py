@@ -1198,6 +1198,15 @@ class WindowsReadTests(base.Sandbox):
 class ContextBoundTests(HookSandbox):
     """P5-14: the hook text is bounded in code, with paths as long as the checkout and project allow."""
 
+    def setUp(self):
+        super().setUp()
+        # 0.7.7: the settings-check line is the first to go (test_activation_settings); these cases pin the path and
+        # context-stack steps of the ladder, so the home here has the recommended settings and no such line.
+        self.put(self.home / ".claude" / "settings.json", {
+            "subagentPromptCacheTtl": "5m", "autoCompactWindow": 200000, "bashOutputMaxChars": 10000,
+            "skillListingBudgetFraction": 0.005, "skillListingMaxDescChars": 300})
+        self.put(self.home / ".claude" / "agents" / "general-purpose.md", "---\nname: general-purpose\n---\n")
+
     def long_root(self):
         root = self.base
         while len(str(root)) < 240:

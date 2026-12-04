@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Optimax context stack CLI: status, plan, install, update, wire, verify, doctor, repair, retire, migrate.
+"""Optimax context stack CLI: status, plan, install, update, wire, verify, doctor, repair, retire, migrate, ensure, recall.
 
 Three tools are active (Graphify, agentmemory, LeanCTX). RTK and Context Mode are retired since 0.7.0: a legacy
 manifest's entries for them are kept under ``retired``, ``retire`` unwires them and no other command installs, wires
@@ -35,6 +35,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:  # `python3 -I` does not put the script directory on sys.path
     sys.path.insert(0, HERE)
 
+import stack_cli_surface  # noqa: E402
+import stack_ensure  # noqa: E402
 import stack_hosts as hosts_mod  # noqa: E402
 import stack_install as si  # noqa: E402
 import stack_probe  # noqa: E402
@@ -45,11 +47,15 @@ from stack_redact import REDACTED, mask_args  # noqa: E402,F401
 
 VERSION = "0.7.6"
 EXIT_OK, EXIT_FAIL, EXIT_REFUSED = 0, 1, 2
-COMMANDS = ("status", "plan", "install", "update", "wire", "verify", "doctor", "repair", "retire", "migrate")
+COMMANDS = ("status", "plan", "install", "update", "wire", "verify", "doctor", "repair", "retire", "migrate",
+            "ensure", "recall")
 RETIRE_TOOLS_ARG = "rtk,context_mode"
 ALL_TOOLS = tuple(rt.ACTIVE_TOOLS) + tuple(rt.RETIRED_TOOLS)  # every tool a command may name (retired ones are refused)
 COMMANDS_ON_ACTIVE_TOOLS = ("plan", "install", "update", "wire", "verify", "doctor", "repair", "migrate")
 MCP_TOOLS = rt.MCP_TOOLS
+CLI_BINARIES = {"graphify": "graphify", "leanctx": "lean-ctx", "agentmemory": "agentmemory"}  # the CLIs the cli surface routes to
+STACK_PY = os.path.abspath(__file__)
+RECALL_LIMIT_MAX = 50
 GATES = ("disable_cm_plugin", "remove_conflicting_hooks", "repair_tool_config", "service", "project_files")
 LEAN_LIST_KEYS = ("excluded_commands", "disabled_tools", "execute_allowed_languages")
 # `ctx_execute` runs python/javascript only after a LeanCTX MCP approval prompt that neither Claude Code nor Codex can
@@ -122,8 +128,10 @@ def toml_reasons(c, view, command):
     else:
         tools = []
     if command in ("wire", "repair", "install", "update") and tools:
-        if "codex" in c.hosts:
-            reasons.append("writing the Codex MCP entries in %s" % hosts_mod.codex_config_path(c.home, c.env))
+        cli = wire_surface(c) == "cli"
+        if "codex" in c.hosts and (not cli or getattr(c.args, "remove_mcp", False)):  # the cli surface writes no MCP entry
+            reasons.append("%s the Codex MCP entries in %s" % ("removing" if cli else "writing",
+                                                               hosts_mod.codex_config_path(c.home, c.env)))
         if "leanctx" in tools and (view.opt("repair_tool_config") or view.opt(LEANCTX_EXECUTE_GATE)):
             reasons.append("reading and editing lean-ctx's %s" % hosts_mod.leanctx_config_path(c.home, c.env))
     if command == "retire" and "context_mode" in c.tools and "codex" in c.hosts:
@@ -462,7 +470,8 @@ class Controller:
             raise UsageError("--opt-in and --opt-out both name %s" % ", ".join(sorted(set(self.opt_ins) & set(self.opt_outs))))
         self.licenses = parse_licenses(args.accept_license)
         self.tools_explicit = args.tools is not None
-        self.tools = parse_tools(args.tools, args.command) or list(rt.ACTIVE_TOOLS)
+        # `ensure` hands its --tools text to stack_ensure, which answers an unknown name with a summary (exit 0)
+        self.tools = (parse_tools(args.tools, args.command) if args.command != "ensure" else None) or list(rt.ACTIVE_TOOLS)
         self.hosts = self._hosts()
         self.project = Path(os.path.abspath(args.project)) if getattr(args, "project", None) else None
         passthrough = {k: v for k, v in self.overrides.items()
@@ -571,6 +580,43 @@ class Controller:
 
     def say(self, text=""):
         self.out.write(text + "\n")
+
+
+def wire_surface(c):
+    """The surface this command wires: ``wire --surface`` names it; a bare ``wire`` and every other command that
+    re-wires (repair, the update re-wire) keep the recorded one (a fresh install records mcp)."""
+    explicit = getattr(c.args, "surface", None) if c.args.command == "wire" else None
+    return explicit or rt.surface_of(c.manifest())
+
+
+def cli_paths(c, tools=None):
+    """Absolute path of each context CLI that resolves for this user (None when it does not): the resolution the
+    SessionStart routing line uses, which refuses binaries planted in the repository or the working directory."""
+    root = c.project_dir()
+    extra = [str(c.ctx.stack_home / sub) for sub in ("bin", os.path.join("node_modules", ".bin"))]
+    return {tool: stack_cli_surface.resolve_tool(binary, c.env, project_root=root, extra_dirs=extra)
+            for tool, binary in CLI_BINARIES.items() if tools is None or tool in tools}
+
+
+def cli_routing_for(c, tools):
+    """The one routing line for the tools in ``tools`` that resolve, or None when none does."""
+    return stack_cli_surface.routing_line(cli_paths(c, tools), STACK_PY)
+
+
+def registered_mcp(c, names):
+    """{host: [names]} of the given MCP entry names still registered in the user-level host configs."""
+    found = {}
+    if "claude" in c.hosts:
+        servers = (read_json(hosts_mod.claude_json_path(c.home, c.env)) or {}).get("mcpServers")
+        present = [n for n in names if isinstance(servers, dict) and n in servers]
+        if present:
+            found["claude"] = present
+    if "codex" in c.hosts:
+        tables = stack_probe._codex_names(read_text(hosts_mod.codex_config_path(c.home, c.env)) or "")
+        present = [n for n in names if n in tables]
+        if present:
+            found["codex"] = present
+    return found
 
 
 def project_refusal(c, root):
@@ -1236,6 +1282,9 @@ class Wire:
         self.cm_registered = False  # Context Mode still registered with some host, or unknown (its overlap rules stay live)
         self.cm_state = "absent"    # registered | absent | unknown
         self.base_url = si.AGENTMEMORY_BASE_URL
+        self.surface = "mcp"
+        self.routing = None
+        self.remove_mcp = []      # MCP names whose Optimax-owned entries the cli surface removes
 
 
 def _finals(changes):
@@ -1264,7 +1313,7 @@ def plan_hosts(c, view, w, flags):
         w.entries, c.home, c.env, hosts=c.hosts, host_entries=w.host_entries, adopt=bool(c.args.adopt),
         disable_cm_plugin=flags.get("disable_cm_plugin", False), with_rtk=w.with_rtk,
         remove_conflicting_hooks=flags.get("remove_conflicting_hooks", False),
-        leanctx_disabled_tools=None, leanctx_config=False)
+        leanctx_disabled_tools=None, leanctx_config=False, remove_mcp=w.remove_mcp)
 
 
 def build_wire(c, view, post_install=True):
@@ -1284,7 +1333,15 @@ def build_wire(c, view, post_install=True):
         return w
     versions = {t: v["version"] for t, v in c.versions(rt.ACTIVE_TOOLS, manifest0).items() if v["ok"]}
     token = rt.manifest_hash(c.env, c.home)
-    w.payload, w.changed = rt.plan_manifest(w.env2, c.home, versions=versions)
+    w.surface = wire_surface(c)
+    surface_args = {}
+    if w.surface == "cli":
+        covered = [t for t in rt.ACTIVE_TOOLS if t in w.wire_tools or si.granted(t, "wire", c.home, c.env)]
+        w.routing = cli_routing_for(c, covered)
+        surface_args = {"surface": "cli", "cli_routing": w.routing}
+    elif c.args.command == "wire":
+        surface_args = {"surface": "mcp"}  # an mcp wire (--surface mcp, or a recorded mcp surface) drops the cli keys
+    w.payload, w.changed = rt.plan_manifest(w.env2, c.home, versions=versions, **surface_args)
     w.token = token
     path = rt.manifest_path(w.env2, c.home)
     w.before_text, w.after_text = read_text(path), encode_manifest(w.payload)
@@ -1293,21 +1350,23 @@ def build_wire(c, view, post_install=True):
                         "description": "%s the Optimax context-stack manifest (optimax-context-stack/v1)" %
                                        ("update" if w.before_text else "create"),
                         "diff": unified(w.before_text, w.after_text, path)})
-    # MCP handshakes (needed to compute lean-ctx disabled tools)
-    probe = [t for t in MCP_TOOLS if t in w.wire_tools]
+    # MCP handshakes (needed to compute lean-ctx disabled tools); the cli surface registers no MCP server, so it has none
+    probe = [t for t in MCP_TOOLS if t in w.wire_tools] if w.surface == "mcp" else []
     w.cm_state = hosts_mod.context_mode_state(c.home, c.env)
     # unknown (a config that could hold Context Mode cannot be read) is treated as still registered: never shrink
     w.cm_registered = w.cm_state != "absent"
-    if "leanctx" in w.wire_tools:
+    if "leanctx" in w.wire_tools and w.surface == "mcp":
         # Context Mode's tool list matters only while it is still registered (not yet retired): then LeanCTX must not
         # expose the names it serves
         wanted = ("context_mode", "agentmemory") if w.cm_registered else ("agentmemory",)
         probe += [t for t in wanted if t not in probe and
                   resolve_cmd(rt.launch_spec(w.payload, t)["command"], c.env)]
     w.cm_major = major_of(versions.get("context_mode") or recorded_entry(manifest0, "context_mode").get("version"))
-    w.handshakes = probe_mcp(c, w.payload, probe, w.cm_major)
+    w.handshakes = probe_mcp(c, w.payload, probe, w.cm_major) if probe else {}
     lean = w.handshakes.get("leanctx")
-    if lean and lean["ok"]:
+    if w.surface == "cli":
+        pass
+    elif lean and lean["ok"]:
         got = stack_probe.leanctx_disabled_tools(lean["tools"], (w.handshakes.get("context_mode") or {}).get("tools", []),
                                                  (w.handshakes.get("agentmemory") or {}).get("tools", []),
                                                  cm_active=w.cm_registered)
@@ -1321,6 +1380,25 @@ def build_wire(c, view, post_install=True):
         w.notes.append("lean-ctx MCP handshake failed (%s): disabled_tools cannot be computed" % (lean or {}).get("error"))
     # host planning
     wired_names = {rt.MCP_NAMES[t] for t in MCP_TOOLS if t in w.wire_tools}
+    if w.surface == "cli":
+        # the cli surface adds no MCP entry; --remove-mcp takes away the ones Optimax itself projected earlier
+        wired_names = set()
+        names = [rt.MCP_NAMES[t] for t in rt.ACTIVE_TOOLS if t in w.wire_tools]
+        if getattr(c.args, "remove_mcp", False):
+            # an MCP entry goes only when its CLI resolves, so no tool is left without a route
+            active = [t for t in rt.ACTIVE_TOOLS if t in w.wire_tools]
+            paths = cli_paths(c, active)
+            w.remove_mcp = [rt.MCP_NAMES[t] for t in active if paths.get(t)]
+            kept = [rt.MCP_NAMES[t] for t in active if not paths.get(t)]
+            if kept:
+                w.notes.append("--remove-mcp kept the MCP entries of tools whose CLI does not resolve (%s); install "
+                               "the CLI and re-run to remove them" % ", ".join(kept))
+        else:
+            left = registered_mcp(c, names)
+            if left:
+                w.notes.append("MCP entries stay registered (%s) and keep costing tool-schema tokens; re-run with "
+                               "--remove-mcp to remove the ones Optimax wrote" %
+                               "; ".join("%s: %s" % (h, ", ".join(n)) for h, n in sorted(left.items())))
     w.entries = {n: e for n, e in rt.mcp_entries(w.payload).items() if n in wired_names}
     w.host_entries = {h: {n: e for n, e in rt.mcp_entries(w.payload, host=h, cm_major=w.cm_major).items()
                           if n in wired_names} for h in ("claude", "codex")}
@@ -1420,6 +1498,8 @@ def build_wire(c, view, post_install=True):
     if post_install:
         done = load_post_install(c)
         for tool in ("graphify", "agentmemory"):
+            if tool == "agentmemory" and w.surface == "cli":
+                continue  # `agentmemory connect` registers an MCP server; the cli surface reaches it by recall instead
             if tool in w.wire_tools:
                 plan = si.post_install_plan(tool, c.hosts, c.ctx)
                 steps = [s for s in plan.steps if " ".join(s.argv) not in done]
@@ -1518,7 +1598,7 @@ def save_post_install(c, done):
 
 
 def wire_view_result(c, w):
-    return {"items": w.items, "blocked": None, "skipped_tools": w.skipped,
+    return {"surface": w.surface, "cli_routing": w.routing, "items": w.items, "blocked": None, "skipped_tools": w.skipped,
             "handshakes": handshake_summary(w.handshakes), "disabled_tools": w.disabled, "notes": w.notes,
             "errors": list(w.errors), "drift": list(w.drift), "pending_opt_ins": sorted(w.pending_gates)}
 
@@ -1616,7 +1696,7 @@ def execute_wire(c, view, w, post_install=True):
                 result["applied"].append(env_res["path"])
                 result["notes"].append(env_res.get("note", ""))
     # 4. host files, planned fresh after the host commands above
-    if w.entries or w.with_rtk or view.opt("remove_conflicting_hooks"):
+    if w.entries or w.remove_mcp or w.with_rtk or view.opt("remove_conflicting_hooks"):
         gate_flags = {g: view.opt(g) for g in ("disable_cm_plugin", "remove_conflicting_hooks")}
         changes = plan_hosts(c, view, w, gate_flags)
         for change in changes:
@@ -1726,6 +1806,8 @@ def execute_wire(c, view, w, post_install=True):
 
 
 def cmd_wire(c, repair=False):
+    if getattr(c.args, "remove_mcp", False) and wire_surface(c) != "cli":
+        raise UsageError("--remove-mcp removes MCP entries for the cli surface: use it with `wire --surface cli`")
     if not c.hosts:
         raise UsageError("no Claude Code or Codex configuration directory found under %s; pass --platform "
                          "claude|codex|both" % c.home)
@@ -1912,6 +1994,10 @@ def run_verify(c):
         else:
             add("manifest", "pass", "manifest valid (%s)" % path)
         payload = manifest
+    surface = rt.surface_of(payload if manifest else None)
+    cli = surface == "cli"
+    add("surface", "pass", "context surface: %s%s" % (
+        surface, " (the stack is reached through its CLIs; no MCP handshake is run)" if cli else " (MCP servers)"))
     # binaries and versions
     versions = c.versions(tools, manifest or None)
     for tool in tools:
@@ -1920,14 +2006,25 @@ def run_verify(c):
             add("tool:%s" % tool, "pass", "%s %s (%s)" % (tool, info["version"], info["path"]))
         else:
             add("tool:%s" % tool, "fail", "%s: %s" % (tool, info["error"]))
-    # MCP handshakes
-    mcp_tools = [t for t in MCP_TOOLS if t in tools]
+    if cli:
+        paths = cli_paths(c, tools)
+        for tool in tools:
+            path = paths.get(tool)
+            add("cli:%s" % tool, "pass" if path else "fail",
+                "%s CLI resolves to %s" % (CLI_BINARIES[tool], path) if path else
+                "the %s CLI does not resolve on PATH or in ~/.optimax/stack/bin (the session reaches %s through it)"
+                % (CLI_BINARIES[tool], tool), path=path)
+        if not (manifest or {}).get("cli_routing"):
+            add("cli-routing", "warn", "the manifest records no cli_routing line, so SessionStart cannot name the CLIs; "
+                "re-run `stack.py wire --surface cli --yes`")
+    # MCP handshakes (none under the cli surface)
+    mcp_tools = [t for t in MCP_TOOLS if t in tools] if not cli else []
     lean_cfg_text, lean_cfg, lean_cfg_err = leanctx_state(c) if "leanctx" in tools else (None, {}, None)
     disabled_cfg = set(as_list((lean_cfg or {}).get("disabled_tools"))) | set(
         as_list(c.env.get("LEAN_CTX_DISABLED_TOOLS")))
     cm_version = (versions.get("context_mode") or {}).get("version") if "context_mode" in versions else None
     cm_major = major_of(cm_version or recorded_entry(payload, "context_mode").get("version"))
-    probes = probe_mcp(c, payload, mcp_tools, cm_major)
+    probes = probe_mcp(c, payload, mcp_tools, cm_major) if mcp_tools else {}
     exposed = {}
     for tool in mcp_tools:
         got = probes[tool]
@@ -2008,12 +2105,18 @@ def run_verify(c):
     if "claude" in c.hosts:
         servers = (claude_json or {}).get("mcpServers") if isinstance((claude_json or {}).get("mcpServers"), dict) else {}
         want = rt.mcp_entries(payload, host="claude", cm_major=cm_major)
+        left = registered_mcp(c, [rt.MCP_NAMES[t] for t in tools if t in MCP_TOOLS]) if cli else {}
         missing = [rt.MCP_NAMES[t] for t in mcp_tools if rt.MCP_NAMES[t] not in servers]
         differ = [rt.MCP_NAMES[t] for t in mcp_tools if rt.MCP_NAMES[t] in servers and
                   not hosts_mod.native_connect_entry(rt.MCP_NAMES[t], servers[rt.MCP_NAMES[t]]) and
                   hosts_mod._view(servers[rt.MCP_NAMES[t]], ("command", "args", "env")) !=
                   hosts_mod._view(want[rt.MCP_NAMES[t]], ("command", "args", "env"))]
-        if missing:
+        if cli:
+            add("claude-mcp", "warn" if "claude" in left else "pass",
+                ("~/.claude.json still registers MCP servers (%s) that cost tool-schema tokens under the cli surface; "
+                 "run `stack.py wire --surface cli --remove-mcp --yes`" % ", ".join(left["claude"]))
+                if "claude" in left else "no Optimax MCP server is registered in ~/.claude.json (cli surface)")
+        elif missing:
             add("claude-mcp", "fail", "~/.claude.json mcpServers is missing: " + ", ".join(missing))
         elif differ:
             add("claude-mcp", "warn", "~/.claude.json entries differ from the manifest: " + ", ".join(differ))
@@ -2034,8 +2137,15 @@ def run_verify(c):
     if "codex" in c.hosts:
         names = stack_probe._codex_names(codex_text)
         missing = [rt.MCP_NAMES[t] for t in mcp_tools if rt.MCP_NAMES[t] not in names]
-        add("codex-mcp", "fail" if missing else "pass", ("~/.codex/config.toml is missing: " + ", ".join(missing))
-            if missing else "all selected MCP servers are registered in ~/.codex/config.toml")
+        if cli:
+            left_codex = registered_mcp(c, [rt.MCP_NAMES[t] for t in tools if t in MCP_TOOLS]).get("codex")
+            add("codex-mcp", "warn" if left_codex else "pass",
+                ("~/.codex/config.toml still registers MCP servers (%s) that cost tool-schema tokens under the cli "
+                 "surface; run `stack.py wire --surface cli --remove-mcp --yes`" % ", ".join(left_codex)) if left_codex
+                else "no Optimax MCP server is registered in ~/.codex/config.toml (cli surface)")
+        else:
+            add("codex-mcp", "fail" if missing else "pass", ("~/.codex/config.toml is missing: " + ", ".join(missing))
+                if missing else "all selected MCP servers are registered in ~/.codex/config.toml")
         hooks = read_json(hosts_mod.codex_hooks_path(c.home, c.env))
         events = _hook_events(hooks or {})
         bad = _find_hooks(events, hosts_mod.CODEX_REMOVE)
@@ -2437,11 +2547,80 @@ def cmd_status(c):
                     "tools": {t: {cap: si.granted(t, cap, c.home, c.env) for cap in si.CAPABILITIES} for t in ALL_TOOLS},
                     "opt_ins": {n: si.opted_in(n, c.home, c.env) for n in si.OPT_INS},
                     "licenses": {n: si.license_accepted(n, c.home, c.env) for n in store["licenses"]}},
+        "surface": rt.surface_of(manifest), "cli_routing": (manifest or {}).get("cli_routing"),
         "active_tools": list(rt.ACTIVE_TOOLS), "retired_tools": list(rt.RETIRED_TOOLS),
         "versions": c.versions(c.tools if c.tools_explicit else list(ALL_TOOLS), manifest or None),
         "installs": installs.get("tools", {}),
     }
     return result, EXIT_OK
+
+
+# =========================================================================== ensure and recall
+
+def cmd_ensure(c):
+    """Install the missing, consented context tools (the 0.7.7 auto-install), or start that detached.
+
+    A thin delegation to stack_ensure: it installs nothing without recorded consent or OPTIMAX_STACK_AUTO_INSTALL=1,
+    and every runtime outcome exits 0 with a summary (a problem is a reason in the summary, never a failure of this
+    command); argparse still rejects bad arguments with exit 2."""
+    ov = c.overrides
+    try:
+        if getattr(c.args, "background", False):
+            spawned = stack_ensure.spawn_background(
+                c.env, home=c.home, spawner=ov.get("ensure_spawner"), which=ov.get("ensure_which"),
+                now=ov.get("ensure_now"), pid_alive=ov.get("ensure_pid_alive"))
+            result = {"ok": True, "reason": "spawned" if spawned else "nothing_to_spawn", "spawned": bool(spawned)}
+        else:
+            result = stack_ensure.ensure(
+                c.args.tools or "all", env=c.env, home=c.home, runner=ov.get("ensure_runner"),
+                which=ov.get("ensure_which"), now=ov.get("ensure_now"), pid_alive=ov.get("ensure_pid_alive"))
+    except Exception as exc:  # never a traceback and never a failing exit
+        result = {"ok": False, "reason": "error", "message": "%s: %s" % (type(exc).__name__, exc)}
+    result = dict(result)
+    result["command"] = "ensure"
+    return result, EXIT_OK
+
+
+def recall_lines(results, limit):
+    """At most ``limit`` one-line hits from an agentmemory search body (its exact shape is not assumed)."""
+    items = results
+    if isinstance(results, dict):
+        items = next((results[k] for k in ("results", "memories", "items", "hits", "data") if isinstance(results.get(k), list)),
+                     [results])
+    if not isinstance(items, list):
+        items = [items]
+    lines = []
+    for item in items[:limit]:
+        text = None
+        if isinstance(item, dict):
+            parts = [str(item[k]) for k in ("title", "summary", "content", "text", "observation") if item.get(k)]
+            text = ": ".join(parts) if parts else json.dumps(item, sort_keys=True, default=str)
+        elif item is not None:
+            text = str(item)
+        if text:
+            lines.append(" ".join(text.split())[:400])
+    return lines
+
+
+def cmd_recall(c):
+    """Search agentmemory over loopback only; a hit list, or one `unavailable` line. Every runtime outcome exits 0
+    (argparse still rejects bad arguments with exit 2)."""
+    query = " ".join(getattr(c.args, "query", None) or []).strip()
+    limit = max(1, min(RECALL_LIMIT_MAX, getattr(c.args, "limit", None) or 5))
+    if not query:
+        return {"command": "recall", "ok": False, "reason": "empty_query", "limit": limit}, EXIT_OK
+    env = dict(c.env)
+    if not env.get("AGENTMEMORY_URL"):  # the URL the manifest records for agentmemory, as the MCP server would use
+        recorded = _dict(_dict(_dict(c.manifest().get("tools")).get("agentmemory")).get("env")).get("AGENTMEMORY_URL")
+        if isinstance(recorded, str) and recorded.strip():
+            env["AGENTMEMORY_URL"] = recorded.strip()
+    try:
+        got = stack_cli_surface.recall(query, env, limit=limit, opener=c.overrides.get("recall_opener"))
+    except Exception as exc:  # never a traceback
+        got = {"ok": False, "reason": "error", "detail": "%s: %s" % (type(exc).__name__, exc)}
+    got = dict(got)
+    got.update(command="recall", limit=limit)
+    return got, EXIT_OK
 
 
 def cmd_plan(c):
@@ -2513,6 +2692,7 @@ def render(c, result, code):
         c.say("home: %s   hosts: %s" % (result["home"], ", ".join(result["hosts"]) or "none detected"))
         m = result["manifest"]
         c.say("manifest: %s (%s)" % (m["path"], "valid" if m["valid"] else "present but invalid" if m["exists"] else "absent"))
+        c.say("surface: %s" % result["surface"] + (" - %s" % result["cli_routing"] if result.get("cli_routing") else ""))
         for warning in m.get("warnings") or []:
             c.say("  warning: " + warning)
         for tool, info in result["versions"].items():
@@ -2526,6 +2706,18 @@ def render(c, result, code):
             c.say("migration pending: run `stack.py migrate` to write the context-stack manifest")
     elif name == "migrate":
         c.say(result["message"])
+    elif name == "ensure":
+        c.say(stack_ensure.format_summary(result) if "spawned" not in result else
+              "optimax stack ensure: %s" % result["reason"])
+    elif name == "recall":
+        if not result.get("ok"):
+            c.say("agentmemory recall unavailable: %s" % result.get("reason"))
+        else:
+            lines = recall_lines(result.get("results"), result["limit"])
+            for line in lines:
+                c.say("- " + line)
+            if not lines:
+                c.say("agentmemory recall: no matching memories")
     elif name == "plan":
         for entry in result["install"]:
             c.say("[%s %s] %s" % (entry.get("action", ""), entry["status"], entry["tool"]))
@@ -2669,8 +2861,24 @@ def build_parser():
              "doctor": "verify plus the repair plan", "repair": "re-converge under existing consent",
              "retire": "unwire the retired tools (rtk, context_mode) and revoke their consent",
              "migrate": "write the context-stack manifest from a legacy manifest (--dry-run to preview)"}
+    helps.update(ensure="install the missing context tools (consent or OPTIMAX_STACK_AUTO_INSTALL=1; every runtime "
+                        "outcome exits 0)",
+                 recall="search agentmemory over loopback and print the hits (every runtime outcome exits 0)")
     for name in COMMANDS:
-        common(sub.add_parser(name, help=helps[name]), False)
+        sp = sub.add_parser(name, help=helps[name])
+        common(sp, False)
+        if name == "wire":
+            sp.add_argument("--surface", choices=rt.SURFACES, default=None,
+                            help="how the session reaches the tools: cli (plain CLIs through Bash, no MCP schemas) or "
+                                 "mcp (MCP servers; the default until a surface is recorded)")
+            sp.add_argument("--remove-mcp", action="store_true", default=False,
+                            help="with --surface cli, also remove the MCP entries Optimax itself wrote (never yours)")
+        elif name == "ensure":
+            sp.add_argument("--background", action="store_true", default=False,
+                            help="start the install detached (it covers every consented tool; --tools is not used)")
+        elif name == "recall":
+            sp.add_argument("query", nargs="*", help="what to search the memory for")
+            sp.add_argument("--limit", type=int, default=5, help="at most this many hits (1 to %d)" % RECALL_LIMIT_MAX)
     return parser
 
 
@@ -2688,6 +2896,7 @@ def main(argv=None, env=None, stdout=None, stderr=None, stdin_isatty=None, input
         c.argv = list(sys.argv[1:] if argv is None else argv)
         handlers = {"status": cmd_status, "plan": cmd_plan, "verify": cmd_verify, "doctor": cmd_doctor,
                     "repair": cmd_repair, "wire": cmd_wire, "retire": cmd_retire, "migrate": cmd_migrate,
+                    "ensure": cmd_ensure, "recall": cmd_recall,
                     "install": lambda ctl: cmd_install(ctl, "install"), "update": lambda ctl: cmd_install(ctl, "update")}
         if args.command in COMMANDS_ON_ACTIVE_TOOLS:
             c.refuse_retired()

@@ -521,6 +521,22 @@ class MirroredMessageDocTests(DocTestCase):
             self.assertDocHasAll(normal(read(name)), ("but this agent call asks for", "pass model: <family>",
                                                        "backstop"), name)
 
+    def test_claude_role_agent_deny_is_documented(self):
+        # 0.7.7 W1: a prepared Claude helper runs on an Optimax role agent with the launch row's model and effort.
+        self.assertDocHasAll(normal(read("skills/optimax/SKILL.md")), (
+            "`subagent_type`", "optimax:optimax-executor-haiku", "optimax:optimax-advisor",
+            "pass `model` and `effort` from the `prepare` output", "every brief states a turn budget",
+        ), "SKILL.md")
+        for name in ("skills/optimax/references/calculator.md", "skills/optimax/references/platforms.md",
+                     "site/content/help/limits.md", "site/content/help/troubleshooting.md"):
+            self.assertDocHasAll(normal(read(name)), (
+                "but this agent call uses", "use subagent_type: optimax:optimax-executor with model: <family>",
+                "but this agent call to optimax:optimax-executor omits model and effort",
+                "compacts at 150k and haiku costs 5x above 100k", "is the haiku variant",
+            ), name)
+        self.assertDocHas(normal(read("skills/optimax/SKILL.md")), "for other agent types an absent field allows",
+                          "SKILL.md")
+
     def test_codex_foreign_marker_denies_are_documented(self):
         for name in ("skills/optimax/references/platforms.md", "site/content/help/troubleshooting.md"):
             self.assertDocHasAll(normal(read(name)), ("prepared for claude, not codex",
@@ -887,6 +903,28 @@ class DevCommandDocTests(DocTestCase):
     def test_the_readme_test_command_is_the_no_bytecode_form(self):
         self.assertDocHas(read("README.md"), "python3 -B -m unittest discover -s tests", "README.md")
         self.assertDocHas(read("README.md"), "python3 -I -B build_release.py --output dist", "README.md")
+
+
+class StackSurfaceDocTests(DocTestCase):
+    """0.7.7 W2/W3: SKILL.md tells the cli routing line, auto-install and the Bash review rule, with the real flags and keys."""
+
+    def test_skill_documents_the_cli_surface_auto_install_and_bash_review_rule(self):
+        text = re.sub(r"\s+", " ", read("skills/optimax/SKILL.md"))
+        self.assertDocHasAll(text, ("`surface: cli`", "`Optimax context CLIs:`", "`on --auto-install`", "`--no-auto-install`",
+                                    "`stack_auto_install`", "`OPTIMAX_STACK_AUTO_INSTALL=1`", "never `.optimax/team.json`",
+                                    "stack_ensure.py ensure --background", "The hook itself never starts anything",
+                                    "a `Bash` command that runs the agentmemory CLI", "`-m map` or `-m signatures`",
+                                    "`lean-ctx read <file> -m full`"), "SKILL.md")
+
+    def test_the_documented_flags_exist_in_the_controller(self):
+        script = read("skills/optimax/scripts/performance.py")
+        for option in ("--auto-install", "--no-auto-install"):
+            self.assertDocHas(script, option, "performance.py")
+
+    def test_the_matcher_docs_say_bash_is_in_the_guard(self):
+        for name in ("skills/optimax/references/calculator.md", "skills/optimax/references/platforms.md"):
+            text = re.sub(r"\s+", " ", read(name))
+            self.assertDocHasAll(text, ("|^Bash$`", "since 0.7.7", "every other `Bash` command is allowed"), name)
 
 
 class CountDocTests(DocTestCase):
@@ -1344,11 +1382,14 @@ class PreToolUseMatcherDocTests(DocTestCase):
         found, mismatches = set(), []
         for path in self.scanned_files():
             label = str(path.relative_to(ROOT))
-            for quoted in self.QUOTED.findall(path.read_text(encoding="utf-8")):
+            if label == "CHANGELOG.md":
+                continue  # historical release notes keep the matcher of the release they shipped in
+            text = path.read_text(encoding="utf-8")
+            for quoted in self.QUOTED.findall(text):
                 found.add(label)
                 if quoted != shipped:
                     mismatches.append(f"{label}: {quoted}")
-        self.assertTrue({"CHANGELOG.md", "skills/optimax/references/calculator.md",
+        self.assertTrue({"docs/next/0.7.7-changelog-draft.md", "skills/optimax/references/calculator.md",
                          "skills/optimax/references/platforms.md",
                          "site/content/docs/hosts-and-native-modes.md"} <= found,
                         "the scan no longer finds the known quotes")
@@ -1416,3 +1457,35 @@ class Batch4DocTests(DocTestCase):
                     "is marked `(value changed)` in a diff",
                     "the drift report lists `hidden values differ: env key` without printing the value",
                 ), path)
+
+
+class UsageBudgetDocTests(DocTestCase):
+    """0.7.7 W4/W5: budgets, the wave gate, usage capture and the brief rules, in SKILL.md and calculator.md."""
+
+    def test_skill_brief_rules(self):
+        self.assertDocHasAll(normal(read("skills/optimax/SKILL.md")), (
+            "`brief_budget_line`", "turn budget: n turns (~x tokens). at about 80% of it, stop and write a handoff "
+            "report (done, not done, next step).",
+            "haiku about 60k tokens of material per partition", "other models about 120k",
+            "5x above 100k prompt tokens", "about 23k tokens below",
+            "batch independent read-only tool calls into one message",
+            "polled at most every 4 minutes", "\"wave_ok\": true", "multiple of 50", "question ui",
+            "the receipt's `source_path` as `usage`",
+        ), "SKILL.md")
+
+    def test_calculator_documents_prepare_keys_and_the_sidecar(self):
+        self.assertDocHasAll(normal(read("skills/optimax/references/calculator.md")), (
+            "`turn_budget`", "`token_budget`", "`budget_source`", "`brief_budget_line`", "`wave_ok`",
+            "`usage_observation`", ".git/optimax/usage.local.jsonl", ".optimax/usage.local.jsonl",
+            "`usage*.jsonl`", "`over_budget`", "at most 2 mib of the sidecar, tail first",
+            "`low` 40 turns and 1.5m tokens", "`medium` 80 and 4m", "`high` 120 and 8m", "`super_high` 160 and 12m",
+            "every advisor run 40 and 2m", "never 0",
+        ), "calculator.md")
+
+    def test_documented_tier_budgets_match_the_controller(self):
+        sys.path.insert(0, str(ROOT / "skills/optimax/scripts"))
+        import performance
+        self.assertEqual(performance.TIER_BUDGETS, {
+            "low": (40, 1_500_000), "medium": (80, 4_000_000), "high": (120, 8_000_000),
+            "super_high": (160, 12_000_000), "design": (120, 8_000_000), "advisor": (40, 2_000_000)})
+        self.assertEqual(performance.WAVE_SIZE, 50)

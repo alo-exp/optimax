@@ -37,6 +37,19 @@ dispatch. A Claude call that carries its own `model` (an alias or a full id) nam
 model, or an `effort` that differs from the run's, is denied with the model and effort to pass instead; an absent or
 unrecognised value allows. The receipt check at `assess` is the backstop.
 
+Role agents (0.7.7): a prepared Claude dispatch (a valid marker of this session) whose `subagent_type` is an Optimax role
+agent (`optimax-executor`, `optimax-executor-haiku`, `optimax-reviewer`, `optimax-reviewer-haiku`, `optimax-advisor`, with or
+without the `optimax:` prefix) is denied when the call omits `model` or `effort` or they differ from the launch row (the
+text prints the row's model and effort), when the agent belongs to another role than the launch row's `role` (an advisor
+run on `optimax-executor`, an executor run on `optimax-reviewer` or `optimax-advisor`; the text names the right agent),
+when a Haiku launch runs on a standard role agent, and when a non-Haiku launch runs on a `-haiku` agent. The advisor has
+no `-haiku` variant, so a Haiku advisor row (never prepared: every Claude Advisor ladder is Opus or Fable) is allowed on
+`optimax-advisor`. A prepared dispatch with `subagent_type` `general-purpose`, `claude` or none is denied with the
+matching agent named (the launch row's `role` picks executor, reviewer or advisor; a Haiku launch gets the `-haiku`
+variant), but only when `<plugin root>/agents/<name>.md` exists (the root is four levels above this file), so a skill-only
+install keeps the 0.7.6 behaviour. Other types, an unreadable `subagent_type`, a launch row without a Claude family, an
+effort or a known role, and any internal error allow; the `unscored (...)` escapes are unchanged.
+
 Ledgers: the guard looks at every ledger under `model-perf/` that holds the session (named users first, then
 the newest files, at most 256 files and 1.5 seconds; the stdin wait is a separate 2.0 seconds, both inside the 5 s hook timeout), and at the project root named by `CLAUDE_PROJECT_DIR`
 then the payload `cwd` (primary checkout of each); on Codex only the payload `cwd` is used while it is
@@ -110,6 +123,13 @@ read up to the 2 MiB text limit. A `UserPromptSubmit` whose transcript is the lo
 (the brief is hidden at dispatch and no prompt event arrives), while the tool-call denials above still apply. That
 child check is kept for a Codex that does fire the event.
 
+Context-size nudge (0.7.7): a `UserPromptSubmit` that is not blocked, in a session that is on in a ledger, gets one
+`additionalContext` line (`{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ...}}`,
+never a block) when the session's context (input + cache read + cache write of the latest main-thread assistant record)
+crossed OPTIMAX_CONTEXT_NUDGE (default 200000; 0 turns it off) since the turn before, or when the latest record is over
+an hour old with more than 100000 tokens of context. Only the last 256 KiB of the transcript are read, and the ledgers
+only when the line would fire. Codex transcripts carry no such records, so it stays quiet there.
+
 Standing default: a session that no ledger holds, in a project whose standing default is ON with a recorded user id
 and no kill switch, was never activated. A ledger the guard could not read (unreadable, linked, oversize, a header that
 is not the controller's, a scan that ran out of files or time) counts as having seen the session, so that case allows.
@@ -179,6 +199,14 @@ _UNSCORED = re.compile(r"unscored[ \t]*\((review|research|native|controller-erro
 _READ_ONLY_TYPES = frozenset(("explore", "plan", "claude-code-guide", "web-fetch"))
 _CLAUDE_FAMILIES = ("haiku", "sonnet", "opus", "fable")
 _SHOWN_CHARS = 80
+_AGENT_PREFIX = "optimax:"
+_ROLE_AGENTS = frozenset(("optimax-executor", "optimax-executor-haiku", "optimax-reviewer", "optimax-reviewer-haiku",
+                          "optimax-advisor"))
+# The role agent each launch-row role runs on. `prepare` writes only executor and advisor rows; the reviewer entry is
+# kept on purpose (not reachable from prepare) so a hand-written or future reviewer row maps the same way in the named
+# and the generic branch of `_agent_problem` instead of failing open in one and not the other.
+_LAUNCH_ROLE_AGENTS = {"executor": "optimax-executor", "reviewer": "optimax-reviewer", "advisor": "optimax-advisor"}
+_GENERIC_TYPES = frozenset(("general-purpose", "claude"))
 _READ_ONLY_TEXT = "Explore, Plan, claude-code-guide, web-fetch"
 _TASK_TOKEN = re.compile(r"ox_([0-9a-f]{12})(?:_[A-Za-z0-9_-]{1,64})?")
 _TASK_UNSCORED = re.compile(r"ox_unscored_(review|research)(?:_[a-z0-9_]{1,48})?")
@@ -200,6 +228,17 @@ _PENDING_SHOWN = 4
 _STOP_FIRST_LINE = "Optimax Stop hook: expected policy stop, not a crash."
 _UNSET_LINE = ("A standing default is ON but this session was never activated. Run this (then prepare the helper), or "
                "opt this session out:")
+
+
+# Context-size nudge (0.7.7 W6) on UserPromptSubmit: one additionalContext line, never a block.
+_NUDGE_TAIL = 256 * 1024  # bytes read from the end of the transcript, whatever its size
+_NUDGE_DEFAULT = 200000  # total context (input + cache read + cache write) that triggers the line on crossing
+_NUDGE_IDLE_SECONDS = 3600
+_NUDGE_IDLE_CONTEXT = 100000
+_NUDGE_LINE = ("Optimax: this session's context is ~{}k tokens. Compact now (/compact) or hand off to a fresh session "
+               "with a short handoff note; long contexts multiply cost per turn.")
+_NUDGE_STAMP = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})?")
+_USAGE_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 
 
 class _Allow(Exception):
@@ -1188,6 +1227,9 @@ def _marker_problem(value, launches, assessed, generation, session, host, fields
     if value in assessed:
         return ("assessed", value)
     if host == "claude":
+        agent = _agent_problem(value, launch, fields)
+        if agent:
+            return ("agent", agent)
         asked = _asked_mismatch(value, launch, fields)
         if asked:
             return ("asked", asked)
@@ -1211,6 +1253,99 @@ def _effort_key(value):
 
 def _shown(text):
     return text if len(text) <= _SHOWN_CHARS else text[:_SHOWN_CHARS - 3] + "..."
+
+
+def _role_agent(fields):
+    """The Optimax role agent name (no `optimax:` prefix) a call's `subagent_type` names, else None."""
+    subagent = fields.get("subagent_type")
+    if not isinstance(subagent, str):
+        return None
+    name = subagent.strip().casefold()
+    name = name[len(_AGENT_PREFIX):] if name.startswith(_AGENT_PREFIX) else name
+    return name if name in _ROLE_AGENTS else None
+
+
+def _generic_type(fields):
+    """How a call names no role agent: `subagent_type X` for general-purpose or claude, `no subagent_type` for none."""
+    if "subagent_type" not in fields or fields["subagent_type"] is None:
+        return "no subagent_type"
+    subagent = fields["subagent_type"]
+    if not isinstance(subagent, str):
+        return None  # unreadable: any doubt allows
+    if not subagent.strip():
+        return "no subagent_type"
+    return "subagent_type " + _shown(subagent.strip()) if subagent.strip().casefold() in _GENERIC_TYPES else None
+
+
+def _plugin_has(name):
+    """True when this plugin ships agents/<name>.md (the plugin root is found from the guard's own location)."""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    try:
+        return stat.S_ISREG(os.stat(os.path.join(root, "agents", name + ".md")).st_mode)
+    except OSError:
+        return False
+
+
+def _agent_problem(run_id, launch, fields):
+    """The deny line when a prepared Claude dispatch is not on the matching Optimax role agent with the launch row's
+    model and effort, else None. Any doubt (a launch row without a readable family or effort or role, an unreadable
+    `subagent_type`, an unexpected error) allows: the `_asked_mismatch` check and the receipt check at assess follow."""
+    try:
+        model_id, effort, family = launch.get("model_id"), launch.get("effort"), launch.get("family")
+        family = family if isinstance(family, str) and family else (
+            _claude_family(model_id) if isinstance(model_id, str) else None)
+        family = family.casefold() if family else None
+        if not (family in _CLAUDE_FAMILIES and isinstance(effort, str) and effort.strip()):
+            return None
+        prepared = "Marker run %s was prepared for %s" % (
+            run_id, " ".join(str(item) for item in (model_id, effort) if isinstance(item, str) and item))
+        haiku = family == "haiku"
+        named = _role_agent(fields)
+        role = launch.get("role") if isinstance(launch.get("role"), str) else ""
+        role_base = _LAUNCH_ROLE_AGENTS.get(role)
+        wanted = None if role_base is None else (
+            role_base + "-haiku" if haiku and role_base != "optimax-advisor" else role_base)
+        if named is None:
+            generic = _generic_type(fields)
+            if generic is None or wanted is None:
+                return None
+            if not _plugin_has(wanted):
+                return None  # a skill-only install: keep the 0.7.6 behaviour
+            return "%s, but this Agent call uses %s. Use subagent_type: %s%s with model: %s and effort: %s, or prepare a " \
+                   "new run." % (prepared, generic, _AGENT_PREFIX, wanted, family, effort)
+        base = named[:-len("-haiku")] if named.endswith("-haiku") else named
+        if role_base is not None and base != role_base:
+            return "%s for the %s role, but this Agent call uses %s. Use subagent_type: %s%s with model: %s and effort: " \
+                   "%s, or prepare a new run." % (prepared, role, _shown(fields["subagent_type"].strip()), _AGENT_PREFIX,
+                                                 wanted, family, effort)
+        if base != "optimax-advisor" and haiku != named.endswith("-haiku"):
+            wanted = base + "-haiku" if haiku else base
+            why = ("%s%s compacts at 150k and Haiku costs 5x above 100k" % (_AGENT_PREFIX, named) if haiku else
+                   "%s%s is the Haiku variant" % (_AGENT_PREFIX, named))
+            return "%s, but %s. Use subagent_type: %s%s, or prepare a new run." % (prepared, why, _AGENT_PREFIX, wanted)
+        model, level = fields.get("model"), fields.get("effort")
+        asks = []
+        if not (isinstance(model, str) and model.strip()):
+            asks.append(("omits model", None))
+        elif _claude_family(model) != family:
+            asks.append(("asks for model " + _shown(model.strip()), "model " + _shown(model.strip())))
+        if not (isinstance(level, str) and level.strip()):
+            asks.append(("omits effort", None))
+        elif _effort_key(level) != _effort_key(effort):
+            asks.append(("asks for effort " + _shown(level.strip()), "effort " + _shown(level.strip())))
+        if not asks:
+            return None
+        if len(asks) == 2 and asks[0][1] is None and asks[1][1] is None:
+            text = "omits model and effort"
+        elif len(asks) == 2 and asks[0][1] and asks[1][1]:
+            text = "asks for %s and %s" % (asks[0][1], asks[1][1])
+        else:
+            text = " and ".join(item[0] for item in asks)
+        shown = _shown(str(fields.get("subagent_type")).strip())
+        return "%s, but this Agent call to %s %s. Pass model: %s and effort: %s, or prepare a new run." % (
+            prepared, shown, text, family, effort)
+    except Exception:
+        return None
 
 
 def _asked_mismatch(run_id, launch, fields):
@@ -1339,7 +1474,7 @@ def _problem_line(problem, host, ledger, base, nested):
         return _CONTROLLER_LINE.format(off=base + " off", doctor=doctor)
     if problem[0] == "edit":
         return "This agent type can edit files: prepare it, or use a read-only agent type (%s)." % _READ_ONLY_TEXT
-    if problem[0] == "asked":
+    if problem[0] in ("asked", "agent"):
         return problem[1]
     if problem[0] in _PROBLEMS:
         return _PROBLEMS[problem[0]]
@@ -1786,10 +1921,161 @@ def _prompt_transcript(payload, env=None):
     return path
 
 
+# Bash parity (0.7.7). Only a command that names one of these words can be a stack call; every other command is
+# allowed before any file is read (the guard now runs on every Bash command).
+_BASH_WORDS = ("lean-ctx", "agentmemory", ":3111", "stack.py")
+_BASH_LIMIT = 100000
+_BASH_DEPTH = 3
+_SHELL_OPERATORS = frozenset((";", "&&", "||", "|", "|&", "&", "(", ")", "{", "}", "\n"))
+_PUNCTUATION = frozenset(";&|(){}<>")
+_SEPARATORS = frozenset(";&|(){}")
+_SHELL_KEYWORDS = frozenset(("do", "then", "else", "elif", "if", "while", "until", "!", "time", "exec", "command", "builtin"))
+_WRAPPERS = frozenset(("env", "sudo", "doas", "nohup", "nice", "ionice", "timeout", "stdbuf", "setsid", "xargs"))
+_RUNNERS = frozenset(("npx", "bunx", "pnpx", "uvx", "pipx", "pnpm", "yarn", "npm", "bun", "uv"))
+_RUNNER_WORDS = frozenset(("dlx", "exec", "x", "run", "tool"))
+_SHELLS = frozenset(("bash", "sh", "zsh", "dash", "ksh", "ash"))
+_NET_TOOLS = frozenset(("curl", "wget", "http", "https", "xh", "httpie", "node", "nodejs", "deno", "bun", "ruby", "perl", "php",
+                        "nc", "ncat", "netcat", "socat", "pwsh", "powershell", "iwr", "irm", "invoke-webrequest",
+                        "invoke-restmethod"))
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+_PYTHON = re.compile(r"(?:python|pypy)[0-9.]*|py")
+_DURATION = re.compile(r"[0-9.]+[smhd]?")
+_AGENTMEMORY_URL = re.compile(r"(?:127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0):3111/agentmemory", re.IGNORECASE)
+_SHELL_FLAGS = re.compile(r"-[A-Za-z]*c[A-Za-z]*")
+_SPLIT_FALLBACK = re.compile(r"[;&|(){}`\n]+")
+
+
+def _program_name(token):
+    """A command word as a bare program name: no directory, no Windows suffix, lower case."""
+    name = token.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    for suffix in (".exe", ".cmd", ".bat", ".ps1"):
+        if name.endswith(suffix):
+            return name[:-len(suffix)]
+    return name
+
+
+def _command_segments(command):
+    """The simple commands of a shell command line, each a list of words. A line shlex cannot read is split roughly."""
+    text = command.replace("\n", " ; ").replace("`", " ; ")
+    try:
+        lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        words = list(lexer)
+    except ValueError:
+        return [part.split() for part in _SPLIT_FALLBACK.split(text) if part.split()]
+    segments, current = [], []
+    for word in words:
+        if word in _SHELL_OPERATORS or (word and set(word) <= _PUNCTUATION):
+            if word in _SHELL_OPERATORS or set(word) & _SEPARATORS:
+                if current:
+                    segments.append(current)
+                current = []
+            continue  # a bare redirection (> or >>) is not a word of the command
+        current.append(word)
+    if current:
+        segments.append(current)
+    return segments
+
+
+def _program(words):
+    """(program, rest) of one simple command: the words after leading assignments, wrappers and shell keywords. A
+    package runner (npx, pnpm dlx, uvx ...) yields the package it runs, as a bare name."""
+    index = 0
+    while index < len(words):
+        word = words[index]
+        name = _program_name(word)
+        if _ASSIGNMENT.match(word) or name in _SHELL_KEYWORDS:
+            index += 1
+        elif name in _WRAPPERS:
+            index += 1
+            while index < len(words) and (words[index].startswith("-") or _DURATION.fullmatch(words[index])
+                                          or _ASSIGNMENT.match(words[index])):
+                index += 1
+        else:
+            break
+    if index >= len(words):
+        return "", []
+    name = _program_name(words[index])
+    if name in _RUNNERS:
+        look = index + 1
+        while look < len(words) and (words[look].startswith("-") or words[look].lower() in _RUNNER_WORDS):
+            look += 1
+        if look < len(words) and name in ("npx", "bunx", "pnpx", "uvx", "pipx", "pnpm", "yarn", "npm", "bun", "uv"):
+            package = words[look].lower()
+            if package.startswith("@") and "/" in package:
+                package = package.split("/", 1)[1]
+            package = package.split("@", 1)[0]
+            if package in ("agentmemory", "lean-ctx"):
+                return package, words[look + 1:]
+        return name, words[index + 1:]
+    return name, words[index + 1:]
+
+
+def _compressed_flag(words):
+    """True when a lean-ctx command line asks for a map or signatures view: -m or --mode with that value (as the next
+    word, after `=`, or glued to -m), in any case."""
+    for position, word in enumerate(words):
+        value = None
+        if word in ("-m", "--mode"):
+            value = words[position + 1] if position + 1 < len(words) else None
+        elif word.startswith("--mode="):
+            value = word[len("--mode="):]
+        elif word.startswith("-m") and not word.startswith("--") and len(word) > 2:
+            value = word[2:].lstrip("=")
+        if isinstance(value, str) and value.strip().casefold() in _COMPRESSED_MODES:
+            return True
+    return False
+
+
+def _bash_kind(command, depth=0):
+    """`agentmemory` or `leanctx` when the command line invokes that tool (the CLI, its loopback HTTP API, stack.py's
+    recall, or lean-ctx with a map or signatures mode), else None. Text that only mentions the tool is no call."""
+    kind = None
+    for words in _command_segments(command):
+        program, rest = _program(words)
+        if not program:
+            continue
+        if program == "agentmemory":
+            return "agentmemory"
+        if program == "lean-ctx":
+            kind = kind or ("leanctx" if _compressed_flag(rest) else None)
+        elif program in _SHELLS and depth < _BASH_DEPTH:
+            for position, word in enumerate(rest[:-1]):
+                if _SHELL_FLAGS.fullmatch(word):
+                    found = _bash_kind(rest[position + 1], depth + 1)
+                    if found == "agentmemory":
+                        return found
+                    kind = kind or found
+                    break
+        elif program in _NET_TOOLS or _PYTHON.fullmatch(program):
+            if _AGENTMEMORY_URL.search(" ".join(rest)):
+                return "agentmemory"
+            if _PYTHON.fullmatch(program):
+                scripts = [item for item in rest if not item.startswith("-")]
+                if scripts and _program_name(scripts[0]) == "stack.py" and "recall" in scripts[1:]:
+                    return "agentmemory"  # stack.py recall asks the local agentmemory server
+        elif program == "stack.py" and "recall" in rest:
+            return "agentmemory"
+    return kind
+
+
+def _bash_stack_tool(payload):
+    """The stack tool a Bash command calls, else None. The cheap word test comes first: it reads no file."""
+    fields = payload.get("tool_input")
+    command = fields.get("command") if isinstance(fields, dict) else None
+    if not isinstance(command, str) or not any(word in command for word in _BASH_WORDS):
+        return None
+    return _bash_kind(command[:_BASH_LIMIT])
+
+
 def _stack_tool(payload):
-    """`agentmemory` for any tool of that MCP server, `leanctx` for a LeanCTX call whose `mode` is a compressed view
-    (map or signatures), else None. MCP tools are named mcp__<server>__<tool> on both hosts."""
+    """`agentmemory` for any tool of that MCP server (or a Bash command that calls it), `leanctx` for a LeanCTX call
+    whose `mode` is a compressed view (map or signatures; a Bash `lean-ctx -m map` too), else None. MCP tools are named
+    mcp__<server>__<tool> on both hosts."""
     name = payload.get("tool_name")
+    if name == "Bash":
+        return _bash_stack_tool(payload)
     if not isinstance(name, str) or not name.startswith("mcp__"):
         return None
     server = re.sub(r"[^a-z0-9]", "", name[len("mcp__"):].partition("__")[0].lower())
@@ -1868,13 +2154,177 @@ def _decide_stop(payload, env):
     raise _Allow
 
 
+def _nudge_threshold(env):
+    """The crossing threshold: OPTIMAX_CONTEXT_NUDGE (an integer; 0 turns the nudge off), else the default."""
+    raw = str(env.get("OPTIMAX_CONTEXT_NUDGE", "")).strip()
+    if not raw:
+        return _NUDGE_DEFAULT
+    try:
+        value = int(raw)
+    except ValueError:
+        return _NUDGE_DEFAULT
+    if value == 0:
+        raise _Allow
+    return value if value > 0 else _NUDGE_DEFAULT
+
+
+def _read_tail(path, limit):
+    """(the last `limit` bytes of a regular file that is not a symbolic link, whether that is the whole file); _Allow
+    on any doubt."""
+    if not isinstance(path, str) or not path or "\x00" in path or not os.path.isabs(path):
+        raise _Allow
+    flags = (os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0) | getattr(os, "O_CLOEXEC", 0)
+             | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+    try:
+        if stat.S_ISLNK(os.lstat(path).st_mode):
+            raise _Allow
+        descriptor = os.open(path, flags)
+    except (OSError, ValueError):
+        raise _Allow from None
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
+            raise _Allow
+        start = max(0, info.st_size - limit)
+        os.lseek(descriptor, start, os.SEEK_SET)
+        chunks, total = [], 0
+        while total < limit:
+            chunk = os.read(descriptor, min(65536, limit - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+    except OSError:
+        raise _Allow from None
+    finally:
+        os.close(descriptor)
+    return b"".join(chunks), start == 0
+
+
+def _stamp_seconds(value):
+    """Epoch seconds of an ISO 8601 timestamp (Z, an offset, or none for UTC), or None."""
+    import calendar
+    match = _NUDGE_STAMP.fullmatch(value) if isinstance(value, str) else None
+    if not match:
+        return None
+    try:
+        seconds = calendar.timegm(time.strptime(match.group(1), "%Y-%m-%dT%H:%M:%S"))
+    except ValueError:
+        return None
+    offset = match.group(2)
+    if offset and offset != "Z":
+        sign = 1 if offset[0] == "+" else -1
+        seconds -= sign * (int(offset[1:3]) * 3600 + int(offset[4:6]) * 60)
+    return seconds
+
+
+def _usage_total(entry):
+    """Total context of a main-thread assistant record (input + cache read + cache write), or None."""
+    if entry.get("type") != "assistant" or entry.get("isSidechain") is True:
+        return None
+    message = entry.get("message")
+    usage = message.get("usage") if isinstance(message, dict) else None
+    if not isinstance(usage, dict):
+        return None
+    total = 0
+    for key in _USAGE_KEYS:
+        value = usage.get(key, 0)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            return None
+        total += value
+    return total or None
+
+
+def _context_records(data, whole):
+    """The transcript tail as [("prompt",) | ("usage", total, epoch seconds or None)], in file order."""
+    lines = data.split(b"\n")
+    if not whole:
+        lines = lines[1:]  # the first line is probably cut
+    records = []
+    for raw in lines:
+        if b'"assistant"' not in raw and b'"user"' not in raw:
+            continue
+        try:
+            entry = json.loads(raw)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(entry, dict) or entry.get("isSidechain") is True:
+            continue
+        total = _usage_total(entry)
+        if total is not None:
+            records.append(("usage", total, _stamp_seconds(entry.get("timestamp"))))
+        elif entry.get("type") == "user" and _entry_prompt(entry) is not None:
+            records.append(("prompt",))
+    return records
+
+
+def _nudge_total(records, whole, threshold, now):
+    """The latest context total when the nudge should fire, else None.
+
+    Crossing: the latest assistant record is at or over the threshold and the last record of the turn before it was
+    under (the first turn of a whole transcript counts from 0). When the tail holds only the latest turn, its first
+    record stands in for the turn before; when it holds nothing to compare, the nudge stays quiet. Idle: the latest
+    record is over an hour old and over the idle context size."""
+    latest, previous, earliest, boundary = None, None, None, False
+    for record in reversed(records):
+        if latest is None:
+            if record[0] == "usage":
+                latest = record
+            continue
+        if not boundary:
+            if record[0] == "prompt":
+                boundary = True
+            else:
+                earliest = record
+            continue
+        if record[0] == "usage":
+            previous = record[1]
+            break
+    if latest is None:
+        return None
+    if previous is None:
+        previous = (0 if boundary and whole else earliest[1] if earliest is not None else 0 if whole else None)
+    total, seconds = latest[1], latest[2]
+    if previous is not None and previous < threshold <= total:
+        return total
+    if seconds is not None and now - seconds > _NUDGE_IDLE_SECONDS and total > _NUDGE_IDLE_CONTEXT:
+        return total
+    return None
+
+
+def _decide_nudge(payload, env):
+    """The context-size line for a UserPromptSubmit in an `on` session, or raises _Allow.
+
+    The cheap checks come first (kill switches, the threshold, a bounded tail read of the transcript); the ledgers are
+    read only when the line would fire, so a plain prompt never waits for the ledger scan."""
+    _switched_off(env)
+    if not isinstance(payload, dict) or payload.get("hook_event_name") != "UserPromptSubmit" or _is_nested(payload):
+        raise _Allow
+    threshold = _nudge_threshold(env)
+    data, whole = _read_tail(payload.get("transcript_path"), _NUDGE_TAIL)
+    total = _nudge_total(_context_records(data, whole), whole, threshold, time.time())
+    if total is None:
+        raise _Allow
+    request = _request(payload, env)
+    _root, on, _roots, _seen = _survey(request, env)
+    if not on:
+        raise _Allow
+    return _NUDGE_LINE.format(int(round(total / 1000.0)))
+
+
 def _output(payload, env):
-    """The hook's JSON output, or raises _Allow: a Stop block, or a PreToolUse deny."""
+    """The hook's JSON output, or raises _Allow: a Stop block, a PreToolUse deny, a UserPromptSubmit block (a review
+    prompt without its stack line) or else its context-size line (additionalContext, never a block)."""
     event = payload.get("hook_event_name") if isinstance(payload, dict) else None
     if event == "Stop":
         return {"decision": "block", "reason": _decide_stop(payload, env)}
     if event == "UserPromptSubmit":
-        return {"decision": "block", "reason": _decide_prompt(payload, env)}
+        try:
+            return {"decision": "block", "reason": _decide_prompt(payload, env)}
+        except _Allow:
+            pass
+        return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+                                       "additionalContext": _decide_nudge(payload, env)}}
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                    "permissionDecisionReason": _decide(payload, env)}}
 

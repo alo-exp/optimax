@@ -26,13 +26,14 @@ FILES = (
     'scripts/ladder.py', 'scripts/performance.py',
     'scripts/session_policy.py', 'scripts/native_dispatch.py', 'scripts/work_breakdown.py',
     'scripts/instruction_audit.py', 'scripts/activation.py', 'scripts/identity.py', 'scripts/dispatch_guard.py',
-    'scripts/receipt.py',
+    'scripts/receipt.py', 'scripts/usage_cost.py', 'scripts/settings_check.py',
 )
 REVIEW_LADDER_FILES = ('SKILL.md', 'agents/openai.yaml', 'references/report-template.md')
 CONTEXT_STACK_FILES = (
     'SKILL.md', 'agents/openai.yaml', 'references/routing.md',
     'scripts/__init__.py', 'scripts/stack.py', 'scripts/stack_runtime.py', 'scripts/stack_toml.py',
     'scripts/stack_hosts.py', 'scripts/stack_probe.py', 'scripts/stack_install.py', 'scripts/stack_redact.py',
+    'scripts/stack_pins.py', 'scripts/stack_cli_surface.py', 'scripts/stack_ensure.py',
 )
 # Never add a root `plugin.json` (the agent-plugins.org portable manifest). Codex prefers a root
 # plugin.json over `.codex-plugin/plugin.json` and then ignores both hooks/hooks.json and the hooks
@@ -40,6 +41,10 @@ CONTEXT_STACK_FILES = (
 MANIFESTS = ('.codex-plugin/plugin.json', '.claude-plugin/plugin.json')
 # Other root-level release entries (auto-discovered by the hosts; not referenced from manifests).
 ROOT_FILES = ('hooks/hooks.json',)
+# The Optimax role agents: Claude Code auto-discovers `agents/` at the plugin root, beside `.claude-plugin/`. The dispatch
+# guard looks for these files next to `skills/` before it steers a prepared helper to them.
+AGENT_FILES = tuple('agents/%s.md' % name for name in (
+    'optimax-executor', 'optimax-executor-haiku', 'optimax-reviewer', 'optimax-reviewer-haiku', 'optimax-advisor'))
 
 
 def read_safe(root, relative):
@@ -112,7 +117,7 @@ def build(output):
     _validate_skill_frontmatter(context_stack['skills/context-stack/SKILL.md'].decode('utf-8'), 'context-stack')
     license_data = read_safe(ROOT, 'LICENSE')
     manifests = {name: read_safe(ROOT, name) for name in MANIFESTS}
-    root_files = {name: read_safe(ROOT, name) for name in ROOT_FILES}
+    root_files = {name: read_safe(ROOT, name) for name in (*ROOT_FILES, *AGENT_FILES)}
     for data in manifests.values():
         if json.loads(data)['name'] != 'optimax':
             raise ValueError('invalid manifest name')

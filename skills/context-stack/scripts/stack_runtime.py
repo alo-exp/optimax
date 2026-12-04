@@ -37,6 +37,10 @@ MANIFEST_TOOLS = ACTIVE_TOOLS
 TOOLS = ACTIVE_TOOLS  # historical name: the manifest's tools
 # No longer managed: `stack.py retire` unwires them; a legacy manifest's entries survive under `retired`.
 RETIRED_TOOLS = ("context_mode", "rtk")
+SURFACES = ("cli", "mcp")          # optional manifest key ``surface``; absent means "mcp"
+ROUTING_PREFIX = "Optimax context CLIs:"
+ROUTING_CAP = 400                  # optional manifest key ``cli_routing`` (only with surface "cli")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 MCP_TOOLS = ("graphify", "agentmemory", "context_mode", "leanctx")
 MCP_NAMES = {"graphify": "graphify", "agentmemory": "agentmemory", "context_mode": "context-mode",
              "leanctx": "leanctx"}
@@ -472,14 +476,26 @@ def _migration_source(env: Optional[Mapping[str, str]], home: Optional[Any],
     return {}, None
 
 
+def surface_of(payload: Any) -> str:
+    """The manifest's context surface: ``cli`` or ``mcp`` (the default when the optional key is absent or unusable)."""
+    value = payload.get("surface") if isinstance(payload, dict) else None
+    return value if value in SURFACES else "mcp"
+
+
 def plan_manifest(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None,
                   reselect: bool = False, versions: Optional[Mapping[str, Any]] = None,
-                  platform_name: Optional[str] = None) -> Tuple[Dict[str, Any], bool]:
+                  platform_name: Optional[str] = None, surface: Optional[str] = None,
+                  cli_routing: Optional[str] = None) -> Tuple[Dict[str, Any], bool]:
     """Compute the canonical manifest without writing.  Returns ``(payload, changed)``.
+
+    ``surface`` None keeps the recorded surface (and its ``cli_routing``); ``"mcp"`` drops both keys; ``"cli"``
+    records the surface and, when given, ``cli_routing``.
 
     With no current manifest, the plan is seeded in memory from a legacy (then prototype) manifest: active tool
     entries are carried over, Context Mode and RTK entries go under ``retired`` and a ``migration`` marker is
     set.  A current manifest always wins; an unusable legacy one is ignored."""
+    if surface is not None and surface not in SURFACES:
+        raise ValueError("surface must be cli or mcp")
     path = manifest_path(env, home, platform_name)
     existing = _read_json(path)
     migration = None  # type: Optional[Dict[str, Any]]
@@ -507,6 +523,12 @@ def plan_manifest(env: Optional[Mapping[str, str]] = None, home: Optional[Any] =
         payload["retired"] = retired
     if migration:
         payload["migration"] = migration
+    kept = surface_of(existing) if surface is None else surface
+    if kept == "cli":
+        payload["surface"] = "cli"
+        routing = cli_routing if surface is not None else existing.get("cli_routing")
+        if isinstance(routing, str) and routing:
+            payload["cli_routing"] = routing
     return payload, (existing != payload or not path.is_file())
 
 
@@ -573,6 +595,7 @@ def validate(payload: Mapping[str, Any], require_commands: bool = False,
         for host in HOST_PROJECTIONS:
             if not isinstance(hosts.get(host), dict):
                 errors.append("missing host projection: {}".format(host))
+    _surface_errors(payload, errors)
     rules = payload.get("coordination")
     if not isinstance(rules, dict):
         errors.append("coordination rules are missing")
@@ -581,6 +604,25 @@ def validate(payload: Mapping[str, Any], require_commands: bool = False,
             errors.append("one-global-instance rule is missing")
     return {"valid": not errors, "errors": errors, "warnings": warnings,
             "platform": platform_name or sys.platform, "tools": len(tools)}
+
+
+def _surface_errors(payload: Mapping[str, Any], errors: List[str]) -> None:
+    """The optional ``surface`` and ``cli_routing`` keys (absent is fine; a 0.7.6 reader ignores both)."""
+    if "surface" in payload and payload["surface"] not in SURFACES:
+        errors.append("surface must be cli or mcp")
+    if "cli_routing" not in payload:
+        return
+    routing = payload["cli_routing"]
+    if payload.get("surface") != "cli":
+        errors.append("cli_routing is only allowed when surface is cli")
+    if not isinstance(routing, str):
+        errors.append("cli_routing must be a string")
+    elif not routing.startswith(ROUTING_PREFIX):
+        errors.append("cli_routing must start with {}".format(ROUTING_PREFIX))
+    elif len(routing) > ROUTING_CAP:
+        errors.append("cli_routing is longer than {} characters".format(ROUTING_CAP))
+    elif _CONTROL.search(routing):
+        errors.append("cli_routing contains control characters")
 
 
 # ---------------------------------------------------------------- writing

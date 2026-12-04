@@ -76,7 +76,7 @@ class OptimaxPackagingTests(unittest.TestCase):
         builder = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(builder)
         review_files = ('SKILL.md', 'agents/openai.yaml', 'references/report-template.md')
-        for relative in ('LICENSE', *builder.MANIFESTS, *builder.ROOT_FILES,
+        for relative in ('LICENSE', *builder.MANIFESTS, *builder.ROOT_FILES, *builder.AGENT_FILES,
                          *('skills/optimax/' + name for name in builder.FILES),
                          *('skills/review-ladder/' + name for name in review_files),
                          *('skills/context-stack/' + name for name in builder.CONTEXT_STACK_FILES)):
@@ -203,7 +203,7 @@ class OptimaxPackagingTests(unittest.TestCase):
                 expected_context = {'skills/context-stack/' + name for name in builder.CONTEXT_STACK_FILES}
                 self.assertEqual({name for name in plugin.namelist() if name.startswith('skills/context-stack/')},
                                  expected_context)
-                expected_plugin = {'LICENSE', *builder.MANIFESTS, *builder.ROOT_FILES,
+                expected_plugin = {'LICENSE', *builder.MANIFESTS, *builder.ROOT_FILES, *builder.AGENT_FILES,
                                    *('skills/optimax/' + name for name in builder.FILES), *expected_review,
                                    *expected_context}
                 self.assertEqual(set(plugin.namelist()), expected_plugin)
@@ -212,6 +212,38 @@ class OptimaxPackagingTests(unittest.TestCase):
                 self.assertEqual(json.loads(plugin.read('.codex-plugin/plugin.json'))['skills'], './skills/')
                 self.assertIn(b'name: review-ladder', plugin.read('skills/review-ladder/SKILL.md'))
                 self.assertFalse(any(b'DISPOSABLE PRIVATE SENTINEL' in plugin.read(name) for name in plugin.namelist()))
+
+    def test_plugin_ships_the_role_agents_at_the_plugin_root(self):
+        names = ('optimax-executor', 'optimax-executor-haiku', 'optimax-reviewer', 'optimax-reviewer-haiku',
+                 'optimax-advisor')
+        expected = tuple('agents/%s.md' % name for name in names)
+        builder = ReleaseDocAndListTests.load_builder(self)
+        self.assertEqual(tuple(builder.AGENT_FILES), expected)
+        with tempfile.TemporaryDirectory() as tmp:
+            build = subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'build_release.py'), '--output', tmp],
+                                   capture_output=True, text=True, timeout=300)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            with zipfile.ZipFile(Path(tmp) / 'optimax-plugin.zip') as plugin:
+                members = set(plugin.namelist())
+                self.assertIn('.claude-plugin/plugin.json', members)  # the agents sit beside the manifest's folder
+                self.assertEqual({name for name in members if name.startswith('agents/')}, set(expected))
+                for relative in expected:
+                    self.assertEqual(plugin.read(relative), (ROOT / relative).read_bytes())
+
+    def test_a_missing_role_agent_fails_before_publication(self):
+        names = ('optimax-executor', 'optimax-executor-haiku', 'optimax-reviewer', 'optimax-reviewer-haiku',
+                 'optimax-advisor')
+        for name in names:
+            with self.subTest(agent=name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve() / 'source'
+                builder, _ = self.release_fixture(root)
+                (root / ('agents/%s.md' % name)).unlink()
+                output = Path(tmp) / 'output'
+                output.mkdir()  # the output exists, so only the missing agent can keep the archive away
+                with patch.object(builder, 'ROOT', root), patch.object(builder, 'RUNTIME', root / 'skills/optimax'):
+                    with self.assertRaisesRegex(ValueError, name):
+                        builder.build(output)
+                self.assertFalse((output / 'optimax-plugin.zip').exists())
 
     def test_review_ladder_unsafe_or_missing_sources_fail_before_publication(self):
         for relative in ('skills/review-ladder/SKILL.md', 'skills/review-ladder/agents/openai.yaml',
@@ -297,7 +329,8 @@ class OptimaxPackagingTests(unittest.TestCase):
         self.assertEqual(set(builder.CONTEXT_STACK_FILES), {
             'SKILL.md', 'agents/openai.yaml', 'references/routing.md', 'scripts/__init__.py', 'scripts/stack.py',
             'scripts/stack_runtime.py', 'scripts/stack_toml.py', 'scripts/stack_hosts.py', 'scripts/stack_probe.py',
-            'scripts/stack_install.py', 'scripts/stack_redact.py'})
+            'scripts/stack_install.py', 'scripts/stack_redact.py', 'scripts/stack_pins.py',
+            'scripts/stack_cli_surface.py', 'scripts/stack_ensure.py'})
         on_disk = {p.relative_to(ROOT / 'skills/context-stack').as_posix()
                    for p in (ROOT / 'skills/context-stack').rglob('*') if p.is_file() and '__pycache__' not in p.parts}
         self.assertEqual(on_disk, set(builder.CONTEXT_STACK_FILES))
@@ -377,7 +410,7 @@ class OptimaxPackagingTests(unittest.TestCase):
                                         'statusMessage': 'Optimax: loading activation context'})
                 guards = config['hooks']['PreToolUse']
                 self.assertEqual(len(guards), 1)
-                self.assertEqual(guards[0]['matcher'], '^(Agent|Task|SendMessage)$|spawn_agent$|followup_task$|send_message$|^mcp__.*(agentmemory|lean[-_]?ctx)')
+                self.assertEqual(guards[0]['matcher'], '^(Agent|Task|SendMessage)$|spawn_agent$|followup_task$|send_message$|^mcp__.*(agentmemory|lean[-_]?ctx)|^Bash$')
                 self.assertEqual(guards[0]['hooks'], [{'type': 'command', 'command': guard_command, 'timeout': 5,
                                                        'statusMessage': 'Optimax: checking helper dispatch'}])
                 prompts = config['hooks']['UserPromptSubmit']
@@ -404,10 +437,11 @@ class OptimaxPackagingTests(unittest.TestCase):
     def test_dispatch_guard_matcher_matches_host_tool_names(self):
         matcher = re.compile(json.loads((ROOT / 'hooks/hooks.json').read_text(encoding='utf-8'))['hooks']['PreToolUse'][0]['matcher'])
         for name in ('Agent', 'Task', 'SendMessage', 'spawn_agent', 'collaborationspawn_agent', 'mcp__codex__spawn_agent',
-                     'followup_task', 'collaborationfollowup_task', 'send_message', 'collaborationsend_message'):
+                     'followup_task', 'collaborationfollowup_task', 'send_message', 'collaborationsend_message', 'Bash', 'mcp__agentmemory__memory_save',
+                     'mcp__plugin_lean-ctx_lean-ctx__ctx_read'):
             with self.subTest(name=name):
                 self.assertIsNotNone(matcher.search(name))
-        for name in ('TaskCreate', 'TaskUpdate', 'AgentTool', 'Bash', 'wait_agent', 'SendMessageTool', 'send_input',
+        for name in ('TaskCreate', 'TaskUpdate', 'AgentTool', 'BashOutput', 'KillBash', 'wait_agent', 'SendMessageTool', 'send_input',
                      'collaborationwait_agent', 'collaborationinterrupt_agent', 'collaborationlist_agents'):
             with self.subTest(name=name):
                 self.assertIsNone(matcher.search(name))
@@ -465,6 +499,30 @@ class OptimaxPackagingTests(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertIn('Optimax user id: packaged (from the GitHub CLI login)', done.stdout)
             self.assertEqual(done.stderr, '')
+
+    def test_release_archives_include_the_settings_check_and_the_shipped_hook_prints_its_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / 'out'
+            build = subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            with zipfile.ZipFile(output / 'optimax-plugin.zip') as z:
+                self.assertEqual(z.read('skills/optimax/scripts/settings_check.py'), (RUNTIME / 'scripts/settings_check.py').read_bytes())
+                extracted = Path(tmp) / 'plugin'
+                z.extractall(extracted)
+            project, home = Path(tmp) / 'project', Path(tmp) / 'home'
+            for directory in (project, home):
+                directory.mkdir()
+            payload = json.dumps({'hook_event_name': 'SessionStart', 'source': 'startup', 'session_id': 's1', 'cwd': str(project)})
+            env = {'PATH': os.environ.get('PATH', ''), 'HOME': str(home), 'OPTIMAX_DEFAULT': 'on', 'OPTIMAX_USER': 'alice',
+                   'CLAUDE_PROJECT_DIR': str(project), 'GIT_CONFIG_GLOBAL': os.devnull}
+            done = subprocess.run([sys.executable, '-I', '-B', str(extracted / 'skills/optimax/scripts/activation.py'), 'hook'],
+                                  input=payload, capture_output=True, text=True, env=env, timeout=30)
+            self.assertEqual((done.returncode, done.stderr), (0, ''))
+            context = json.loads(done.stdout)['hookSpecificOutput']['additionalContext']
+            self.assertRegex(context, r'Optimax settings check: \d+ cost settings differ from recommended')
+            self.assertIn('--root %s`' % project, context)
+            self.assertIn(str(extracted / 'skills/optimax/scripts/settings_check.py'), context)
+            self.assertFalse(list(extracted.rglob('__pycache__')))
 
     def test_release_archives_include_receipt_finder(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -534,6 +592,11 @@ class ReleaseDocAndListTests(unittest.TestCase):
             with zipfile.ZipFile(Path(tmp) / 'optimax-plugin.zip') as plugin:
                 members = len(plugin.namelist())
         self.assertEqual(int(stated.group(1)), members, 'releasing.md must count the built archive members')
+
+    def test_the_releasing_page_names_the_role_agent_files(self):
+        page = (ROOT / 'site/content/docs/releasing.md').read_text(encoding='utf-8')
+        for relative in self.load_builder().AGENT_FILES:
+            self.assertIn('`%s`' % relative.split('/')[-1], page, relative)
 
     def test_the_releasing_and_architecture_pages_name_the_stack_redact_module(self):
         releasing = (ROOT / 'site/content/docs/releasing.md').read_text(encoding='utf-8')

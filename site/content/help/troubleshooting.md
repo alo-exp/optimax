@@ -51,7 +51,9 @@ On Claude Code, the brief needs one of these lines. The line must be exactly the
 - `optimax-run: <run_id>`, for a run that `prepare` reserved for this helper in this session. `prepare` returns the line as `brief_marker`.
 - `optimax-run: unscored (review|research|native)`, for a helper outside adaptive scoring. `controller-error` is no longer an escape on Claude Code (0.7.6): a brief with it is denied, and the deny prints the `off` and `doctor` commands. Pick the category that fits. `research` and `native` are accepted only for read-only agent types (Explore, Plan, claude-code-guide and web-fetch). An edit-capable agent type must be prepared.
 
-The Agent call's own `model` and `effort` are checked when the call carries them. A `model` of another family is denied with `Marker run <id> was prepared for <model id> <effort>, but this Agent call asks for <model>. Pass model: <family> (and effort: <effort>) or prepare a new run.`, and an `effort` that differs is denied with `Marker run <id> was prepared for <model id> <effort>, but this Agent call asks for effort <effort>. Pass effort: <effort> (and model: <family>) or prepare a new run.` An absent field allows. A call that picks its model only through a pinned agent type is not read, and the receipt at `assess` is the backstop.
+The Agent call's own `model` and `effort` are checked when the call carries them. A `model` of another family is denied with `Marker run <id> was prepared for <model id> <effort>, but this Agent call asks for <model>. Pass model: <family> (and effort: <effort>) or prepare a new run.`, and an `effort` that differs is denied with `Marker run <id> was prepared for <model id> <effort>, but this Agent call asks for effort <effort>. Pass effort: <effort> (and model: <family>) or prepare a new run.` For other agent types an absent field allows. On a plugin install that ships the role agents (`agents/<name>.md` beside `skills/`), a prepared Claude helper must run on the matching Optimax role agent. A `general-purpose`, `claude` or untyped call is denied with `Marker run <id> was prepared for <model id> <effort>, but this Agent call uses subagent_type general-purpose. Use subagent_type: optimax:optimax-executor with model: <family> and effort: <effort>, or prepare a new run.` (an Advisor run names `optimax:optimax-advisor`, a reviewer run `optimax:optimax-reviewer`, and a Haiku launch the `-haiku` variant of the Executor or reviewer). A role agent called without `model` or `effort`, or with different ones, is denied with the launch row's settings, for example `Marker run <id> was prepared for <model id> <effort>, but this Agent call to optimax:optimax-executor omits model and effort. Pass model: <family> and effort: <effort>, or prepare a new run.` A Haiku launch on a standard role agent is denied (`..., but optimax:optimax-executor compacts at 150k and Haiku costs 5x above 100k. Use subagent_type: optimax:optimax-executor-haiku, or prepare a new run.`), and so is a non-Haiku launch on a `-haiku` agent (`..., but optimax:optimax-executor-haiku is the Haiku variant. Use subagent_type: optimax:optimax-executor, or prepare a new run.`). Without the role-agent file in the plugin the generic-type rule stays off, so a skill-only install is not blocked. The `unscored (...)` escapes are unchanged. A call that picks its model only through a pinned agent type is not read, and the receipt at `assess` is the backstop.
+
+The role agents list only the context stack's own MCP servers in their tools (`mcp__graphify__*` and `mcp__leanctx__*`, plus `mcp__agentmemory__*` for the Executors), so they do not see your other MCP servers. To give a role agent another MCP server, copy its file to `~/.claude/agents/` with the same name and add the server's `mcp__<server>__*` entry to its `tools` line: a user-level agent file with the same name overrides the plugin's. The role agents set `autoCompactWindow`, which needs Claude Code 2.1.296 or later; older versions ignore it.
 
 On Codex, the brief is encrypted to hooks, so the guard reads the task name instead. The last `/`-segment of the task name must be one of these:
 
@@ -92,6 +94,29 @@ This is the `Stop` hook, added in 0.7.6. While the session is on, it blocks a st
 - Say that a helper is still running.
 
 The hook does not block a second time. It does not block while a background subagent is running, when the sender is a nested helper, or when the ledger is damaged. Codex honours a `Stop` block (confirmed live, December 2026), but its `Stop` payload has no key that says a helper is still running, so there the message ends with: if a helper is still running, wait for it to finish, then get its receipt and assess it.
+
+## Optimax says cost settings differ from recommended
+
+Symptom: a session starts with `Optimax settings check: <n> cost settings differ from recommended (...)`.
+
+Since 0.7.7, while Optimax is on, the startup hook checks a few Claude Code settings that drive cost and names the ones that differ. It reads your user settings, then the project's `.claude/settings.json` and `.claude/settings.local.json`, and the environment, the same way Claude Code layers them. It never changes them. The line comes back every session until the settings are fixed.
+
+| Setting | Recommended | Why |
+| --- | --- | --- |
+| `subagentPromptCacheTtl` | `5m` | Subagent 1h cache writes cost 2x input (1.6x a 5-minute write); 5m nets about 3%. Your main thread keeps its 1h cache, and Optimax never suggests 5m for `promptCacheTtl` |
+| `autoCompactWindow` | 200000 or less | Compaction fires about 23k below the value, so 200000 compacts near 177k |
+| `bashOutputMaxChars` | 10000 (flagged over 15000) | Every Bash output stays in context for the rest of the session |
+| `skillListingBudgetFraction` | 0.005 | The skill listing is sent with every request |
+| `skillListingMaxDescChars` | 300 | Long skill descriptions are sent with every request |
+| `~/.claude/agents/general-purpose.md` | present | Without it a generic subagent gets every tool and an 80k+ token prefix |
+
+What to do: run the command the line prints, `python3 -I -B <plugin>/skills/optimax/scripts/settings_check.py --root <project>`. It prints each finding as JSON with a one-line fix. Fixes write your user settings only: a settings fix keeps a `.bak` copy of your user settings the first time (a later fix keeps that first copy) and sets that one key. When the value comes from the project's `.claude/settings.json` or `.claude/settings.local.json`, or from the `env` block of a settings file, the finding has no command, only a note that names the file and the key (or the `env` entry to remove). The agent fix creates the file only when it is absent. Run the fixes you want yourself; Optimax never runs them. A value that comes from `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in your environment is fixed in your environment instead. `bashOutputMaxChars` is read from your settings files only; `BASH_MAX_OUTPUT_LENGTH` does not change it.
+
+## Optimax says this session's context is large
+
+Symptom: after a prompt, the model is told `Optimax: this session's context is ~<N>k tokens. Compact now (/compact) or hand off to a fresh session with a short handoff note; long contexts multiply cost per turn.`
+
+Since 0.7.7, in a session that is on, the prompt hook adds this line once, when the context crosses 200000 tokens, and when you come back after more than an hour with over 100000 tokens of context. It is a reminder, never a block. Every turn re-sends the whole context, so a long session costs more per turn. Run `/compact`, or ask for a short handoff note and start a fresh session. Set `OPTIMAX_CONTEXT_NUDGE` to another token count to move the threshold, or to `0` to turn the line off.
 
 ## A damaged ledger
 
