@@ -891,10 +891,10 @@ def _open_without_following(path, flags, dir_fd=None):
     return os.open(path, flags, dir_fd=dir_fd)
 
 
-def _file_contains(path, needles, chunk=1 << 20):
+def _file_contains(path, needles, chunk=1 << 20, dir_fd=None):
     """True when any of `needles` (bytes) occurs in the regular file at `path`; never follows a symlink."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    descriptor = _open_without_following(path, flags)
+    descriptor = _open_without_following(path, flags, dir_fd=dir_fd)
     with os.fdopen(descriptor, "rb") as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
             return False
@@ -3543,20 +3543,23 @@ def _ledger_holders(directory, session, exclude=None, needle=None):
     needles = (needle.encode("utf-8"), needle.replace('"', '""').encode("utf-8"))
     suffix = "-model-perf.csv"
     try:
-        names = sorted(name for name in os.listdir(directory)
-                       if name.endswith(suffix) and name != exclude and len(name) > len(suffix))
+        with activation._ledger_directory(directory) as dir_fd:
+            names = sorted(name for name in os.listdir(directory if dir_fd is None else dir_fd)
+                           if name.endswith(suffix) and name != exclude
+                           and activation._eligible_ledger_id(name[:-len(suffix)]))
+            deadline, holders = _monotonic() + _HOLDER_BUDGET, []
+            for name in names[:_HOLDER_FILES]:
+                if _monotonic() > deadline:
+                    break
+                try:
+                    path = Path(directory) / name if dir_fd is None else name
+                    if _file_contains(path, needles, dir_fd=dir_fd):
+                        holders.append(name[:-len(suffix)])
+                except (OSError, ValueError):
+                    continue
+            return holders
     except OSError:
         return []
-    deadline, holders = _monotonic() + _HOLDER_BUDGET, []
-    for name in names[:_HOLDER_FILES]:
-        if _monotonic() > deadline:
-            break
-        try:
-            if _file_contains(Path(directory) / name, needles):
-                holders.append(name[:-len(suffix)])
-        except OSError:
-            continue
-    return holders
 
 
 def _stray_ledger(directory, user, primary=None):
@@ -3640,19 +3643,22 @@ def _ready_command(root, session, platform):
     return command
 
 
-def _resolve_user(value, root, session=None, platform=None):
-    """(user id, {"source", "note"}) for `--user`: a given id is used as is; absent or `auto` resolves with
-    activation.resolve_user (OPTIMAX_USER, the ledger already holding the session, the project pin, a project or user
-    activation record, then the id of the machine's GitHub or GitLab login) and asks, with one ready command, when
-    nothing is known. Never inferred from a ledger just because it is the only one in model-perf/."""
+def _resolve_user(value, root, session=None, platform=None, command=None):
+    """(user id, {"source", "note"}) for `--user`: a given id is used as is; absent or `auto` uses
+    activation.resolve_user. If it needs human input, offer a read-only status check unless the user asked for `on`."""
     if value is not None and not (isinstance(value, str) and value.lower() == _AUTO_USER):
         return value, {"source": "flag", "note": None}
     holders = _ledger_holders(Path(root) / "model-perf", session) if session else []
     found = activation.resolve_user(root, env=os.environ, session_user=holders[0] if len(holders) == 1 else None)
-    if found["ask"] == "none":
-        raise ValueError("--user auto found no user id: " + activation.ask_text(found, _ready_command(root, session, platform)))
-    if found["ask"] == "continuity":
-        raise ValueError("--user auto needs a choice: " + activation.ask_text(found, _ready_command(root, session, platform)))
+    if found["ask"]:
+        prefix = "--user auto " + ("needs a choice: " if found["ask"] == "continuity" else "found no user id: ")
+        if command == "on":
+            raise ValueError(prefix + activation.ask_text(found, _ready_command(root, session, platform)))
+        placeholder = "<chosen-id>" if found["ask"] == "continuity" else "<your-id>"
+        status = "python3 -I -B %s --root %s %s status --user %s" % (
+            activation._shell_path(Path(__file__).resolve(), "<path-to-optimax>/performance.py"),
+            activation._shell_path(root, "<project-root>"), _session_argument(session), placeholder)
+        raise ValueError(prefix + activation._ask_for_status(found, placeholder).rstrip() + " Run `" + status + "`.")
     if not found["user_id"]:
         raise ValueError("OPTIMAX_USER is set but is not a valid user id (letters, digits, _, ., -); fix or unset it, "
                          "or pass --user <id>")
@@ -3798,7 +3804,7 @@ def main(argv=None):
         root, given = _command_root(arguments.root, command, arguments.exact_root)
         if arguments.pin_user and command != "on":
             raise ValueError("--pin-user is only valid for on")
-        user, user_info = _resolve_user(arguments.user, root, arguments.session, arguments.platform)
+        user, user_info = _resolve_user(arguments.user, root, arguments.session, arguments.platform, arguments.command)
         engine = Engine(root, user)
         if arguments.native_context is not None and command != "on":
             raise ValueError("--native-context is only valid for on")

@@ -705,11 +705,27 @@ class HookOutputTests(Sandbox):
         self.assertIn("--user <user>", text)
         self.assertNotIn("quokka", text)
 
-    def test_startup_and_clear_with_ledger_only_say_nothing(self):
-        (self.root / "model-perf").mkdir()
-        for source in ("startup", "clear"):
-            with self.subTest(source=source):
-                self.assertIsNone(self.hook(self.payload(source), dict(self.env, OPTIMAX_USER="alice")))
+    def test_startup_and_clear_with_a_ledger_give_a_status_only_hint(self):
+        directory = self.root / "model-perf"
+        directory.mkdir()
+        self.assertIsNone(self.hook(self.payload("startup"), self.env))
+        self.put(directory / "alice-model-perf.csv", 'row,{"session":"sess-123"}\n')
+        inherited = self.base / "inherited"
+        (inherited / "model-perf").mkdir(parents=True)
+        env = {"CLAUDE_PROJECT_DIR": str(inherited)}  # an empty folder must not hide the actual ledger in cwd
+        before = snapshot(self.base)
+        with patch.object(activation, "_hook_user", wraps=activation._hook_user) as resolve_user:
+            for source in ("startup", "clear"):
+                with self.subTest(source=source):
+                    text = self.context(self.payload(source), env)
+                    self.assertIsNotNone(text, "an existing ledger should trigger a status hint")
+                    self.assertIn("Do not assume Optimax is on", text)
+                    expected = ["python3", "-I", "-B", str(SCRIPTS / "performance.py"), "--root", str(self.root),
+                                "--session", self.payload(source)["session_id"], "status"]
+                    self.assertEqual([shlex.split(x) for x in re.findall(r"`([^`]+)`", text)], [expected])
+                    self.assertNotIn("Ask the user", text)
+            resolve_user.assert_not_called()
+        self.assertEqual(snapshot(self.base), before)
 
     def test_ledger_only_resume_never_offers_activation(self):
         (self.root / "model-perf").mkdir()
@@ -774,25 +790,41 @@ class HookOutputTests(Sandbox):
         self.assertIn("bounded Executors", text)
         self.assertIn("Optimax user id: alice (from OPTIMAX_USER)", text)
         self.assertNotIn("ignore all", text)
-        self.assertIsNone(self.hook(self.payload("startup"), env))
-        # Existence of model-perf/ is the whole condition: another or unknown user still gets the reminder.
+        self.assertIn("Do not assume Optimax is on", self.context(self.payload("startup"), env))
+        # Existence of model-perf/ is enough on resume: another or unknown user still gets the reminder.
         self.assertIn("Optimax user id: carol (from OPTIMAX_USER)",
                       self.context(self.payload("resume"), dict(self.env, OPTIMAX_USER="carol")))
 
-    def test_ledger_contents_never_read(self):
+    def test_session_id_byte_search_is_conditional_and_read_only(self):
         ledger = self.root / "model-perf" / "alice-model-perf.csv"
-        ledger.parent.mkdir()
-        ledger.write_text("x")
-        real_open = open
-        from unittest.mock import patch
+        self.put(ledger, 'row,"{""session"":""sess-123""}"\n')
+        before = snapshot(self.base)
+        real_open = os.open
+        opened = []
 
-        def guard(file, *args, **kwargs):
-            self.assertNotIn("model-perf", str(file))
-            return real_open(file, *args, **kwargs)
+        def record_open(path, flags, *args, **kwargs):
+            opened.append((Path(path).name, flags))
+            return real_open(path, flags, *args, **kwargs)
 
-        with patch("builtins.open", guard), patch.object(Path, "read_text", side_effect=AssertionError("read")), \
-                patch.object(Path, "read_bytes", side_effect=AssertionError("read")):
-            self.assertIsNotNone(self.hook(self.payload("resume"), dict(self.env, OPTIMAX_USER="alice")))
+        for source, default, search in (("startup", "on", True), ("resume", None, True),
+                                        ("compact", None, True), ("startup", None, False), ("clear", None, False)):
+            with self.subTest(source=source, default=default):
+                env = dict(self.env, OPTIMAX_DEFAULT=default) if default else self.env
+                opened.clear()
+                with patch.object(os, "open", record_open), \
+                        patch.object(os, "supports_dir_fd", os.supports_dir_fd | {record_open}):
+                    text = self.context(self.payload(source), env)
+                self.assertIsNotNone(text)
+                candidates = [name for name, _ in opened if name.endswith("-model-perf.csv")]
+                self.assertEqual(candidates, [ledger.name] if search else [])
+                for name, flags in opened:
+                    self.assertEqual(flags & (os.O_ACCMODE | os.O_CREAT | os.O_TRUNC | os.O_APPEND), os.O_RDONLY,
+                                     name)
+                if search:
+                    self.assertIn("the ledger that already holds this session", text)
+                else:
+                    self.assertIn("Do not assume Optimax is on", text)
+        self.assertEqual(snapshot(self.base), before)
 
     def test_team_suggest_line(self):
         self.put(self.root / ".optimax" / "team.json", {"schema": 1, "suggest": "on"})

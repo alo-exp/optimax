@@ -231,9 +231,23 @@ class AskTests(UserCase):
                 self.assertFalse((self.root / "model-perf").exists())
                 self.assertIsNone(self.pinned())
 
-    def test_no_platform_leaves_the_platform_a_placeholder(self):
-        done = self.run_user("s9", "status")
-        self.assertIn("on --user <your-id> --platform <claude|codex>", done.stderr)
+    def test_unresolved_status_points_back_to_status_without_activating(self):
+        self.good("s1", "on", user="bob")
+        self.pin_file().unlink()
+        ledger = self.root / "model-perf" / "bob-model-perf.csv"
+        before = ledger.read_bytes()
+        for login, placeholder in ((None, "<your-id>"), ("alice", "<chosen-id>")):
+            with self.subTest(login=login):
+                if login:
+                    self.gh_user(login)
+                done = self.run_user("s9", "status")
+                self.assertEqual(done.returncode, 1)
+                self.assertIn("--session s9 status --user " + placeholder, done.stderr)
+                self.assertIn("Ask the user once", done.stderr)
+                self.assertNotIn(" on --user", done.stderr)
+                self.assertEqual(ledger.read_bytes(), before)
+                self.assertEqual(list(ledger.parent.glob("*.csv")), [ledger])
+                self.assertIsNone(self.pinned())
 
     def test_an_existing_ledger_is_never_adopted_or_named_when_no_id_is_detected(self):
         self.good("s1", "on", user="dave")
