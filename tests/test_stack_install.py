@@ -146,9 +146,9 @@ class PlanTableTests(Base):
         plan = si.plan_install("graphify", self.ctx())
         self.assertIsNone(plan.blocked)
         argvs = self.commands(plan)
-        self.assertEqual(argvs[0], ["uv", "tool", "install", "--upgrade", "graphifyy[mcp]"])
-        self.assertIn(["pipx", "upgrade", "graphifyy"], argvs)
-        self.assertIn(["pipx", "install", "graphifyy[mcp]"], argvs)
+        self.assertEqual(argvs[0], [str(self.bin / "uv"), "tool", "install", "--upgrade", "graphifyy[mcp]"])
+        self.assertIn([str(self.bin / "pipx"), "upgrade", "graphifyy"], argvs)
+        self.assertIn([str(self.bin / "pipx"), "install", "graphifyy[mcp]"], argvs)
         self.assertEqual(plan.requires["tools"], {"graphify": ["install"]})
 
     def test_graphify_without_uv_or_pipx_is_blocked_with_reason(self):
@@ -159,7 +159,7 @@ class PlanTableTests(Base):
         self.exe("npm"); self.exe("node")
         ok = si.plan_install("agentmemory", self.ctx(runner=self.fake_node("v20.11.0")))
         self.assertIsNone(ok.blocked)
-        self.assertEqual(self.commands(ok)[0], ["npm", "install", "-g", "@agentmemory/agentmemory@latest"])
+        self.assertEqual(self.commands(ok)[0], [str(self.bin / "npm"), "install", "-g", "@agentmemory/agentmemory@latest"])
         old = si.plan_install("agentmemory", self.ctx(runner=self.fake_node("v18.19.0")))
         self.assertIn("Node", old.blocked)
 
@@ -167,7 +167,7 @@ class PlanTableTests(Base):
         self.exe("npm"); self.exe("node")
         plan = si.plan_install("context_mode", self.ctx(runner=self.fake_node("v24.15.0")))
         self.assertIsNone(plan.blocked)
-        self.assertEqual(self.commands(plan)[0], ["npm", "install", "-g", "context-mode@latest"])
+        self.assertEqual(self.commands(plan)[0], [str(self.bin / "npm"), "install", "-g", "context-mode@latest"])
         self.assertEqual([s.action for s in plan.steps if s.kind == "action"], ["verify_tool"])
         self.assertEqual(plan.requires["licenses"], ["context-mode=Elastic-2.0"])
         self.assertEqual(plan.requires["tools"], {"context_mode": ["install"]})
@@ -213,21 +213,21 @@ class PlanTableTests(Base):
     def test_leanctx_per_platform(self):
         self.exe("brew"); self.exe("cargo")
         darwin = si.plan_install("leanctx", self.ctx(platform="darwin"))
-        self.assertEqual(self.commands(darwin), [["brew", "upgrade", "lean-ctx"],
-                                                 ["brew", "install", "yvgude/lean-ctx/lean-ctx"]])
+        self.assertEqual(self.commands(darwin), [[str(self.bin / "brew"), "upgrade", "lean-ctx"],
+                                                 [str(self.bin / "brew"), "install", "yvgude/lean-ctx/lean-ctx"]])
         self.assertEqual([s.alt for s in darwin.steps if s.kind == "command"], ["upgrade", "install"])
         linux = si.plan_install("leanctx", self.ctx(platform="linux"))
-        self.assertEqual(self.commands(linux)[0], ["cargo", "install", "--locked", "lean-ctx"])
+        self.assertEqual(self.commands(linux)[0], [str(self.bin / "cargo"), "install", "--locked", "lean-ctx"])
         self.assertGreaterEqual(linux.steps[0].timeout, 1800)
 
     def test_leanctx_darwin_without_brew_uses_cargo_and_linux_falls_back_to_npm_bin(self):
         self.exe("cargo")
         self.assertEqual(self.commands(si.plan_install("leanctx", self.ctx(platform="darwin")))[0][:2],
-                         ["cargo", "install"])
+                         [str(self.bin / "cargo"), "install"])
         (self.bin / "cargo").unlink()
         self.exe("npm")
         linux = si.plan_install("leanctx", self.ctx(platform="linux"))
-        self.assertEqual(self.commands(linux)[0], ["npm", "install", "-g", "lean-ctx-bin@latest"])
+        self.assertEqual(self.commands(linux)[0], [str(self.bin / "npm"), "install", "-g", "lean-ctx-bin@latest"])
         self.assertTrue(any("GitHub" in n for n in linux.notes))
         (self.bin / "npm").unlink()
         self.assertIn("cargo", si.plan_install("leanctx", self.ctx(platform="linux")).blocked)
@@ -235,25 +235,25 @@ class PlanTableTests(Base):
     def test_rtk_darwin_brew_chain(self):
         self.exe("brew")
         plan = si.plan_install("rtk", self.ctx(platform="darwin"))
-        self.assertEqual(self.commands(plan), [["brew", "upgrade", "rtk"], ["brew", "tap", "rtk-ai/rtk"],
-                                               ["brew", "install", "rtk"]])
+        self.assertEqual(self.commands(plan), [[str(self.bin / "brew"), "upgrade", "rtk"], [str(self.bin / "brew"), "tap", "rtk-ai/rtk"],
+                                               [str(self.bin / "brew"), "install", "rtk"]])
         self.assertEqual([s.alt for s in plan.steps if s.kind == "command"], ["upgrade", "tap", "tap"])
 
     def test_rtk_linux_cargo_names_the_rtk_package_and_newest_release_tag(self):
         self.exe("cargo"); self.exe("git")
         refs = ("a1\trefs/tags/v1.2.9\nb2\trefs/tags/v1.3.0\nc3\trefs/tags/v1.10.0-rc1\n"
                 "d4\trefs/tags/v1.3.0-beta\ne5\trefs/tags/nightly\nf6\trefs/tags/v1.9.0\n")
-        runner = FakeRunner({("git", "ls-remote"): (0, refs, "")})
+        runner = FakeRunner({(str(self.bin / "git"), "ls-remote"): (0, refs, "")})
         plan = si.plan_install("rtk", self.ctx(runner=runner))
-        self.assertEqual(runner.argvs, [["git", "ls-remote", "--tags", "--refs", "https://github.com/rtk-ai/rtk"]])
+        self.assertEqual(runner.argvs, [[str(self.bin / "git"), "ls-remote", "--tags", "--refs", "https://github.com/rtk-ai/rtk"]])
         self.assertEqual(self.commands(plan)[0],
-                         ["cargo", "install", "--locked", "--git", "https://github.com/rtk-ai/rtk",
+                         [str(self.bin / "cargo"), "install", "--locked", "--git", "https://github.com/rtk-ai/rtk",
                           "--tag", "v1.9.0", "rtk"])
         self.assertEqual(plan.resolved["tag"], "v1.9.0")
 
     def test_rtk_falls_back_to_builtin_tag_when_lookup_fails(self):
         self.exe("cargo"); self.exe("git")
-        runner = FakeRunner({("git", "ls-remote"): (128, "", "fatal: unable to access")})
+        runner = FakeRunner({(str(self.bin / "git"), "ls-remote"): (128, "", "fatal: unable to access")})
         plan = si.plan_install("rtk", self.ctx(runner=runner))
         self.assertEqual(self.commands(plan)[0][-2:], ["v1.3.0", "rtk"])
         self.assertTrue(any("fallback" in n for n in plan.notes))
@@ -266,7 +266,7 @@ class PlanTableTests(Base):
     def test_every_plan_is_free_of_pipe_to_shell_and_repo_supplied_commands(self):
         for name in ("brew", "cargo", "npm", "uv", "pipx", "git", "node"):
             self.exe(name)
-        runner = FakeRunner({("node", "--version"): (0, "v24.16.0", ""), ("git", "ls-remote"): (1, "", "")})
+        runner = FakeRunner({("node", "--version"): (0, "v24.16.0", ""), (str(self.bin / "git"), "ls-remote"): (1, "", "")})
         for platform in ("darwin", "linux"):
             for tool in si.TOOLS:
                 plan = si.plan_install(tool, self.ctx(platform=platform, runner=runner))
@@ -766,7 +766,7 @@ class ServiceTests(Base):
 
     def test_systemd_service_is_not_restarted_when_unit_unchanged_and_healthy(self):
         self.exe("systemctl")
-        runner = FakeRunner({("systemctl", "--user", "show-environment"): (0, "X=1", "")})
+        runner = FakeRunner({(str(self.bin / "systemctl"), "--user", "show-environment"): (0, "X=1", "")})
         first = si.plan_service(self.ctx(platform="linux", runner=runner))
         write = self.steps(first, "write_file")[0]
         Path(write.params["path"]).parent.mkdir(parents=True, exist_ok=True)
@@ -776,30 +776,30 @@ class ServiceTests(Base):
 
     def test_cl034_systemd_changed_unit_is_restarted_even_when_the_server_is_healthy(self):
         self.exe("systemctl")
-        runner = FakeRunner({("systemctl", "--user", "show-environment"): (0, "X=1", "")})
+        runner = FakeRunner({(str(self.bin / "systemctl"), "--user", "show-environment"): (0, "X=1", "")})
         unit = self.home / ".config/systemd/user/agentmemory.service"
         unit.parent.mkdir(parents=True)
         unit.write_text("[Service]\nExecStart=/old/node /old/agentmemory\n")
         plan = si.plan_service(self.ctx(platform="linux", runner=runner, opener=lambda u, t: (200, "{}")))
         argvs = [s.argv for s in plan.steps if s.kind == "command"]
-        self.assertIn(["systemctl", "--user", "restart", "agentmemory.service"], argvs)
-        self.assertLess(argvs.index(["systemctl", "--user", "daemon-reload"]),
-                        argvs.index(["systemctl", "--user", "restart", "agentmemory.service"]))
+        self.assertIn([str(self.bin / "systemctl"), "--user", "restart", "agentmemory.service"], argvs)
+        self.assertLess(argvs.index([str(self.bin / "systemctl"), "--user", "daemon-reload"]),
+                        argvs.index([str(self.bin / "systemctl"), "--user", "restart", "agentmemory.service"]))
 
     def test_cl034_systemd_unchanged_unit_with_an_unhealthy_server_is_restarted(self):
         self.exe("systemctl")
-        runner = FakeRunner({("systemctl", "--user", "show-environment"): (0, "X=1", "")})
+        runner = FakeRunner({(str(self.bin / "systemctl"), "--user", "show-environment"): (0, "X=1", "")})
         first = si.plan_service(self.ctx(platform="linux", runner=runner))
         write = self.steps(first, "write_file")[0]
         Path(write.params["path"]).parent.mkdir(parents=True, exist_ok=True)
         Path(write.params["path"]).write_text(write.params["content"])
         plan = si.plan_service(self.ctx(platform="linux", runner=runner, opener=lambda u, t: (503, "{}")))
         argvs = [s.argv for s in plan.steps if s.kind == "command"]
-        self.assertIn(["systemctl", "--user", "restart", "agentmemory.service"], argvs)
+        self.assertIn([str(self.bin / "systemctl"), "--user", "restart", "agentmemory.service"], argvs)
 
     def test_cl034_systemd_unchanged_healthy_unit_is_left_running(self):
         self.exe("systemctl")
-        runner = FakeRunner({("systemctl", "--user", "show-environment"): (0, "X=1", "")})
+        runner = FakeRunner({(str(self.bin / "systemctl"), "--user", "show-environment"): (0, "X=1", "")})
         first = si.plan_service(self.ctx(platform="linux", runner=runner))
         write = self.steps(first, "write_file")[0]
         Path(write.params["path"]).parent.mkdir(parents=True, exist_ok=True)
@@ -809,16 +809,16 @@ class ServiceTests(Base):
 
     def test_systemd_user_unit_when_available(self):
         self.exe("systemctl")
-        runner = FakeRunner({("systemctl", "--user", "show-environment"): (0, "X=1", "")})
+        runner = FakeRunner({(str(self.bin / "systemctl"), "--user", "show-environment"): (0, "X=1", "")})
         plan = si.plan_service(self.ctx(platform="linux", runner=runner))
         write = self.steps(plan, "write_file")[0]
         self.assertEqual(write.params["path"], str(self.home / ".config/systemd/user/agentmemory.service"))
         self.assertIn("ExecStart=%s " % (self.prefix / "bin/node"), write.params["content"])
         self.assertIn("Restart=on-failure", write.params["content"])
         argvs = [s.argv for s in plan.steps if s.kind == "command"]
-        self.assertEqual(argvs, [["systemctl", "--user", "daemon-reload"],
-                                 ["systemctl", "--user", "enable", "--now", "agentmemory.service"],
-                                 ["systemctl", "--user", "restart", "agentmemory.service"]])
+        self.assertEqual(argvs, [[str(self.bin / "systemctl"), "--user", "daemon-reload"],
+                                 [str(self.bin / "systemctl"), "--user", "enable", "--now", "agentmemory.service"],
+                                 [str(self.bin / "systemctl"), "--user", "restart", "agentmemory.service"]])
 
     def test_nohup_fallback_with_pidfile_and_log(self):
         runner = FakeRunner(default=(1, "", "no systemd"))
@@ -892,7 +892,7 @@ class ServiceTests(Base):
 
     def test_systemd_unit_gets_a_configured_worker_bin_dir(self):
         self.exe("systemctl")
-        runner = FakeRunner({("systemctl", "--user", "show-environment"): (0, "X=1", "")})
+        runner = FakeRunner({(str(self.bin / "systemctl"), "--user", "show-environment"): (0, "X=1", "")})
         env = {"PATH": self.env["PATH"], "AGENTMEMORY_WORKER_BIN_DIR": "/opt/am/workers"}
         plan = si.plan_service(self.ctx(platform="linux", runner=runner, env=env))
         content = self.steps(plan, "write_file")[0].params["content"]
@@ -902,7 +902,7 @@ class ServiceTests(Base):
         spaced = Path(self.tmp.name) / "node 100%" / "bin"
         self.exe("node", directory=spaced)
         self.exe("systemctl")
-        runner = FakeRunner({("systemctl", "--user", "show-environment"): (0, "X=1", "")})
+        runner = FakeRunner({(str(self.bin / "systemctl"), "--user", "show-environment"): (0, "X=1", "")})
         env = {"PATH": os.pathsep.join([str(spaced), str(self.prefix / "bin"), str(self.bin)])}
         plan = si.plan_service(self.ctx(platform="linux", runner=runner, env=env))
         content = self.steps(plan, "write_file")[0].params["content"]
@@ -948,13 +948,13 @@ class ServiceTests(Base):
     def test_write_file_action_creates_unit_file(self):
         si.opt_in(["service"], "t", home=self.home, env={})
         self.exe("systemctl")
-        runner = FakeRunner({("systemctl", "--user", "show-environment"): (0, "", "")})
+        runner = FakeRunner({(str(self.bin / "systemctl"), "--user", "show-environment"): (0, "", "")})
         ctx = self.ctx(platform="linux", runner=runner, opener=lambda u, t: (200, "{}"))
         result = si.run_plan(si.plan_service(ctx), dry_run=False, ctx=ctx)
         self.assertTrue(result["ok"], result)
         unit = self.home / ".config/systemd/user/agentmemory.service"
         self.assertIn("[Service]", unit.read_text())
-        self.assertIn(["systemctl", "--user", "enable", "--now", "agentmemory.service"], runner.argvs)
+        self.assertIn([str(self.bin / "systemctl"), "--user", "enable", "--now", "agentmemory.service"], runner.argvs)
 
     def test_blocked_without_node_or_agentmemory(self):
         ctx = self.ctx(env={"PATH": str(self.bin)})
@@ -1115,6 +1115,17 @@ class BatchThreeInstallTests(Base):
         si.apply_agentmemory_env(self.ctx())
         data = self.env_file().read_bytes()
         self.assertEqual(data, ("A=1\n" + self.BLOCK + "B=2\n").replace("\n", "\r\n").encode())
+
+    def test_bom_first_legacy_env_block_is_replaced_in_place_and_idempotent(self):
+        si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})
+        old = "\r\n".join((self.OLD_BLOCK.splitlines()[0], "AGENTMEMORY_INJECT_CONTEXT=false",
+                           self.OLD_BLOCK.splitlines()[-1], "USER_VALUE=mine", ""))
+        self.put_bytes(self.env_file(), ("\ufeff" + old).encode("utf-8"))
+        expected = "\ufeff" + (self.BLOCK + "USER_VALUE=mine\n").replace("\n", "\r\n")
+        result = si.apply_agentmemory_env(self.ctx())
+        self.assertEqual(result["action"], "replace")
+        self.assertEqual(self.env_file().read_bytes(), expected.encode("utf-8"))
+        self.assertEqual(si.plan_agentmemory_env(self.ctx())["action"], "unchanged")
 
     def test_p4b_r1_09_a_crlf_env_file_stays_crlf_when_the_block_is_appended(self):
         si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})

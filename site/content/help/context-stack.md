@@ -23,7 +23,7 @@ Two operating rules you will notice: a compressed or summarized view is a map, n
 
 ## Before you start
 
-- Python 3.9 or newer. Python 3.11 or newer is needed to read Codex and LeanCTX TOML files. On an older Python a command that needs them refuses before it records consent or changes anything, and prints the exact command to re-run under `python3.13`, `3.12` or `3.11` found on `PATH`; with `--json` that command is the `rerun` key.
+- Python 3.9 or newer. Python 3.11 or newer is needed to read Codex and LeanCTX TOML files. On an older Python a command that needs them refuses before it records consent or changes anything, and prints the exact command to re-run under `python3.13`, `3.12` or `3.11` found on `PATH`; with `--json` that command is the `rerun` key. On Windows, if it cannot be safely pasted into `cmd.exe`, use the argv array with a launcher that does not invoke a shell (`rerun_argv` with `--json`, with `rerun` set to `null`).
 - `uv` or `pipx` for Graphify, Node 20 or newer with `npm` for agentmemory, and Homebrew or `cargo` for LeanCTX.
 - Two things you should know before saying yes. Graphify indexing of documentation and other non-code files may call an LLM API (the code-only index does not). LeanCTX sends pseudonymous product telemetry by default. The `telemetry_off` opt-in runs `lean-ctx telemetry off`.
 
@@ -83,7 +83,7 @@ python3 -I "$S" status
 
    Expected result: `verify` exits 0. Do not treat the stack as wired until it does.
 
-6. **Finish in your host.** Start a new Claude Code or Codex session. In Codex, if wiring changed `~/.codex/hooks.json`, open `/hooks` and trust the updated hooks. Codex trusts hooks by content hash and silently skips changed ones, and `verify` cannot see trust state. Optimax's own hooks, the `SessionStart` hook, the dispatch guard and the `stop` hook, also need re-trusting after every Optimax upgrade (see [install](install.md#trust-the-hooks-in-codex)).
+6. **Finish in your host.** Start a new Claude Code or Codex session. In Codex, if wiring changed `~/.codex/hooks.json`, open `/hooks` and trust the updated hooks. Codex trusts hooks by content hash and silently skips changed ones, and `verify` cannot see trust state. After every Optimax upgrade, re-trust all four plugin hooks: `SessionStart`, the `PreToolUse` dispatch guard, the `UserPromptSubmit` review prompt check, and the `Stop` hook. See [Trust the hooks in Codex](install.md#trust-the-hooks-in-codex).
 
 ### The opt-ins
 
@@ -99,9 +99,9 @@ Each is a separate yes:
 | `service` | Starts the agentmemory server |
 | `project_files` | Adds an agentmemory block to `.gitignore` and builds a Graphify index in the project. It is recorded for one git repository root (the project you name with `--project`) and never reaches another directory; the home directory and a directory without `.git` are refused with an error, and a fresh opt-in there is not kept |
 
-You can withdraw an opt-in later with `--opt-out` and a name on `wire` or `repair` (for example `--opt-out leanctx_execute_languages`): it stops the opt-in applying to later runs and changes no file.
+Use `--opt-out` to withdraw an opt-in: `wire --opt-out NAME --yes` (or use `repair` instead of `wire`). This is withdrawal-only: it updates `consent.json` so the opt-in no longer applies, without running wiring or undoing previous configuration changes. Use `--dry-run` to preview the withdrawal. Run any wiring or new opt-in separately.
 
-Without a terminal, a command that changes things prints the plan and exits with status 2 unless you give `--yes`. Mutating commands need an explicit `--tools` list, so a bare `--yes` can never consent to everything. Host file writes are skipped when the `CI` environment variable is `true` or `OPTIMAX_STACK_SKIP_HOST=1` is set. Use `--platform claude|codex|both` to pick hosts; by default every host whose folder (`~/.claude`, `~/.codex`) exists is used.
+Without a terminal, a command that changes things prints the plan and exits with status 2 unless you give `--yes`. `install`, `update`, `wire`, `repair` and `retire` need an explicit `--tools` list even with stored consent, except for withdrawal-only `--opt-out`, which needs no tools. Host file writes are skipped when the `CI` environment variable is `true` or `OPTIMAX_STACK_SKIP_HOST=1` is set. Use `--platform claude|codex|both` to pick hosts; by default every host whose folder (`~/.claude`, `~/.codex`) exists is used.
 
 ## Let ctx_execute run Python and JavaScript
 
