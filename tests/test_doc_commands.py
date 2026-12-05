@@ -776,6 +776,18 @@ class StaleClaimDocTests(DocTestCase):
         self.assertDocLacks(normal(read("site/content/docs/context-stack.md")),
                             "the verify codex note names only", "context-stack.md")
 
+    def test_context_stack_retrust_instructions_name_every_plugin_hook(self):
+        events = json.loads(read("hooks/hooks.json"))["hooks"]
+        for name in ("site/content/docs/context-stack.md", "site/content/help/context-stack.md",
+                     "skills/context-stack/SKILL.md", "skills/context-stack/references/routing.md"):
+            with self.subTest(name=name):
+                text = normal(read(name))
+                self.assertDocHasAll(text, tuple("`%s`" % event.lower() for event in events), name)
+                self.assertDocHas(text, "`pretooluse` dispatch guard", name)
+        text = read("site/content/docs/context-stack.md")
+        for event in events:
+            self.assertIn(hook_key(event), text)
+
     def test_the_guard_opt_out_turns_off_the_stop_hook_too(self):
         readme = self.owned_text("README.md")
         self.assertDocLacks(readme, "turns off the dispatch guard only", "README.md")

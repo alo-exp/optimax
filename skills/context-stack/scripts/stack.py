@@ -91,12 +91,22 @@ def toml_python(c):
 
 
 def toml_rerun_command(c):
-    """The same command line under the first of python3.13, 3.12, 3.11 found on PATH (shell-quoted, with -I);
-    python3.11 when none is found (that Python then still has to be installed)."""
+    """The shell command, or exact argv if a safe cmd.exe line cannot be supplied."""
     argv = [toml_python(c) or TOML_PYTHONS[-1], "-I", os.path.abspath(__file__)] + list(c.argv)
-    if _is_windows():  # cmd.exe does not know POSIX single quotes
-        return subprocess.list2cmdline(argv)
-    return " ".join(shlex.quote(part) for part in argv)
+    if not _is_windows():
+        return " ".join(shlex.quote(part) for part in argv)
+    # cmd.exe can expand % and ! even inside quotes; CRT escapes for embedded quotes don't protect shell operators.
+    if any(re.search(r'[%!"\x00-\x08\x0a-\x1f]', part) for part in argv):
+        return argv
+    quoted = []
+    for part in argv:
+        crt = subprocess.list2cmdline([part])
+        if not crt.startswith('"') and any(ch in part for ch in "&|<>^()"):
+            # Force cmd.exe quotes, doubling trailing backslashes so the CRT sees the closing quote.
+            crt = '"' + part + "\\" * (len(part) - len(part.rstrip("\\"))) + '"'
+        quoted.append(crt)
+    line = " ".join(quoted)
+    return line if len(line.encode("utf-16-le")) // 2 <= 8191 else argv
 
 
 def require_toml(c, reasons):
@@ -104,12 +114,19 @@ def require_toml(c, reasons):
     if not reasons or stack_toml.available():
         return
     rerun, found = toml_rerun_command(c), toml_python(c)
-    advice = ("Re-run it with a newer Python (python3.13, 3.12 or 3.11 on PATH is best): %s" % rerun if found else
-              "No Python 3.11 or newer was found on PATH. Install Python 3.11 or newer first, then re-run it: %s" % rerun)
+    extra = {"requires": "python>=3.11", "rerun": rerun}
+    advice = ("Re-run it with a newer Python (python3.13, 3.12 or 3.11 on PATH is best)" if found else
+              "No Python 3.11 or newer was found on PATH. Install Python 3.11 or newer first, then re-run it")
+    if isinstance(rerun, list):
+        extra.update(rerun=None, rerun_argv=rerun)
+        advice += " using this argv array (pass it to a launcher without a shell; do not paste it into cmd.exe): "
+        advice += json.dumps(rerun)
+    else:
+        advice += ": " + rerun
     raise TomlRequired(
         "%s needs Python 3.11+ for %s, and this is Python %s, which has no TOML reader. Nothing was changed or "
         "recorded. %s" % (c.args.command, " and ".join(reasons), ".".join(str(n) for n in sys.version_info[:3]), advice),
-        {"requires": "python>=3.11", "rerun": rerun})
+        extra)
 
 
 def toml_reasons(c, view, command):
@@ -468,8 +485,8 @@ class Controller:
         self.opt_outs = parse_opt_ins(args.opt_out)
         if self.opt_outs and args.command not in ("wire", "repair"):
             raise UsageError("--opt-out applies to wire and repair only")
-        if set(self.opt_ins) & set(self.opt_outs):
-            raise UsageError("--opt-in and --opt-out both name %s" % ", ".join(sorted(set(self.opt_ins) & set(self.opt_outs))))
+        if self.opt_outs and (self.opt_ins or args.accept_license or args.adopt):
+            raise UsageError("--opt-out is withdrawal-only; do not combine it with --opt-in, --accept-license or --adopt")
         self.licenses = parse_licenses(args.accept_license)
         self.tools_explicit = args.tools is not None
         self.tools = parse_tools(args.tools, args.command) or list(rt.ACTIVE_TOOLS)
@@ -620,14 +637,10 @@ class View:
         return si.granted(tool, cap, self.c.home, self.c.env) or cap in self.p_tools.get(tool, ())
 
     def opt(self, name):
-        if name in self.c.opt_outs:  # withdrawn by this command: nothing it gates runs
-            return False
         return si.opted_in(name, self.c.home, self.c.env) or name in self.p_opts
 
     def project(self, root):
         """True when the project_files opt-in covers ``root``: given with this command, or recorded for it earlier."""
-        if "project_files" in self.c.opt_outs:
-            return False
         if "project_files" in self.p_opts:
             return True
         return si.opted_in_for(root, self.c.home, self.c.env)
@@ -763,7 +776,8 @@ def handshake_summary(handshakes):
 
 def lean_literal(key, value):
     if key in LEAN_LIST_KEYS:
-        return "[" + ", ".join(json.dumps(v) for v in value.split(",") if v) + "]"
+        values = [v for v in value.split(",") if v] if isinstance(value, str) else value
+        return stack_toml.render_value(values)
     if value in ("true", "false"):
         return value
     if re.fullmatch(r"-?\d+", value):
@@ -772,19 +786,15 @@ def lean_literal(key, value):
 
 
 _HEADER = re.compile(r"^\s*\[(?!\[)(.+?)\]\s*(#.*)?$")
-_KEY_PART = re.compile(r"""\s*(?:"([^"]*)"|'([^']*)'|([A-Za-z0-9_-]+))\s*(?:\.|$)""")
 
 
 def _key_parts(dotted):
-    """The names in a TOML dotted key; a quoted name equals the same bare name (``["setup"]`` is ``[setup]``)."""
-    parts, pos = [], 0
-    while pos < len(dotted):
-        match = _KEY_PART.match(dotted, pos)
-        if not match:
-            return [dotted.strip()]
-        parts.append(next(g for g in match.groups() if g is not None))
-        pos = match.end()
-    return parts
+    """Compare decoded TOML table names, including escaped quoted names."""
+    try:
+        parts, end = stack_toml._parse_key(dotted, 0)
+    except stack_toml._ScanError:
+        return None
+    return parts if end == len(dotted) else None
 
 
 def _continuation_lines(lines):
@@ -861,15 +871,20 @@ def _set_toml_key(lines, table, key, literal, eol):
         start = anchor + 1
         nxt = [i for i in headers if i > anchor]
         end = nxt[0] if nxt else len(lines)
-    pattern = re.compile(r"^(\s*(?:%s|\"%s\"|'%s')\s*=\s*)(.*)$" % ((re.escape(key),) * 3))
     last = anchor
     for i in range(start, end):
-        match = None if inside[i] else pattern.match(lines[i][0])
-        if match:
-            rest = match.group(2).strip()
+        body = lines[i][0]
+        parts, end_key = (), 0
+        if not inside[i]:
+            try:
+                parts, end_key = stack_toml._parse_key(body, 0)
+            except stack_toml._ScanError:
+                pass
+        if parts == (key,) and body[end_key:end_key + 1] == "=":
+            vstart = stack_toml._skip_ws(body, end_key + 1)
+            rest = body[vstart:]
             if rest.startswith('"""') or rest.startswith("'''") or (rest.startswith("[") and "]" not in rest):
                 raise ValueError("%s is a multi-line value; cannot edit it structurally" % key)
-            body, vstart = lines[i][0], match.start(2)
             try:
                 vend = stack_toml._scan_value(body, vstart)
             except stack_toml._ScanError:
@@ -960,8 +975,9 @@ def plan_leanctx_execute_languages(c):
     if not missing:
         return None
     try:
-        after = edit_leanctx_text(text, [(LEANCTX_EXECUTE_KEY, ",".join(current + missing))])
-    except ValueError as exc:
+        after = edit_leanctx_text(text, [(LEANCTX_EXECUTE_KEY, current + missing)])
+        stack_toml.loads(after)  # refuse invalid output before it can reach the writer
+    except (ValueError, stack_toml.TomlEditError) as exc:
         return hosts_mod.Change(path, "blocked: lean-ctx config: %s" % exc, text, text, kind="blocked", host="leanctx")
     return hosts_mod.Change(path, "let LeanCTX ctx_execute run %s without an approval prompt (%s = [...])" % (
         " and ".join(missing), LEANCTX_EXECUTE_KEY), text, after, host="leanctx")
@@ -1025,13 +1041,9 @@ def disclosures_for(c, tools=None):
     return out
 
 
-def resolve_tools_for_mutation(c, cap):
-    """Mutating commands must name tools; without --tools they act on tools that already hold consent."""
-    if c.tools_explicit:
-        return
-    c.tools = [t for t in rt.ACTIVE_TOOLS if si.granted(t, cap, c.home, c.env)]
-    if not c.tools:
-        raise UsageError("pass --tools LIST|all: no tool holds %s consent yet" % cap)
+def require_explicit_tools(c):
+    if not c.tools_explicit:
+        raise UsageError("pass --tools LIST|all: name the tools to change, even with stored consent")
 
 
 def approve(c, view, plan_result, source_label):
@@ -1158,7 +1170,7 @@ def rewire_after_tool_change(c):
 
 
 def cmd_install(c, action):
-    resolve_tools_for_mutation(c, "install")
+    require_explicit_tools(c)
     view = c.view(("install",))
     if not c.args.dry_run:
         require_toml(c, toml_reasons(c, view, action))
@@ -1243,7 +1255,6 @@ class Wire:
         self.eff_changes = []
         self.leanctx_cmd = None
         self.leanctx_cfg = []     # command Changes (effective, gated)
-        self.leanctx_blocked = None
         self.instruction_plans = []  # lean-ctx rules block removals in CLAUDE.md / AGENTS.md (opt-in)
         self.post_plans = []
         self.env_plan = None
@@ -1291,6 +1302,9 @@ def plan_hosts(c, view, w, flags):
 
 def build_wire(c, view, post_install=True):
     w = Wire()
+    if view.project_refused:  # the opt-in was given for a root that cannot take it
+        w.errors.append("project files not changed and the project_files opt-in not recorded: %s" % view.project_refused)
+        w.failed_gates.add("project_files")
     for tool in c.tools:
         if not view.tool(tool, "wire"):
             w.skipped[tool] = "no wire consent"
@@ -1399,7 +1413,9 @@ def build_wire(c, view, post_install=True):
                 w.leanctx_cfg.append(change)
                 w.items.append(_command_item(change.argv, change.description, "repair_tool_config", granted))
             elif change.kind == "blocked":
-                w.leanctx_blocked = change.description
+                if granted:
+                    w.errors.append(change.description)
+                    w.failed_gates.add("repair_tool_config")
                 w.items.append({"id": "blocked:leanctx-config", "kind": "blocked", "gate": "repair_tool_config",
                                 "granted": granted, "path": str(change.path), "description": change.description,
                                 "diff": ""})
@@ -1486,10 +1502,7 @@ def build_wire(c, view, post_install=True):
                 w.pending_gates.append("service")
     # project files (opt-in, for one repository root)
     project = c.project_dir()
-    if view.project_refused:  # the opt-in was given with this command for a root that cannot take it: a failure
-        w.errors.append("project files not changed and the project_files opt-in not recorded: %s" % view.project_refused)
-        w.failed_gates.add("project_files")
-    elif c.project is not None or view.project(project):
+    if not view.project_refused and (c.project is not None or view.project(project)):
         refusal = project_refusal(c, project)
         granted = view.project(project)
         if refusal and granted:  # granted earlier for this root, which no longer qualifies: report it, keep the grant
@@ -1673,12 +1686,9 @@ def execute_wire(c, view, w, post_install=True):
         if applied.errors or any(ch.kind == "blocked" for ch in changes):
             failed.update(g for g, on in gate_flags.items() if on)
     # 5. lean-ctx config (opt-in)
-    if view.opt("repair_tool_config") and "leanctx" in w.wire_tools:
+    if view.opt("repair_tool_config") and w.leanctx_cfg and "repair_tool_config" not in w.failed_gates:
         errors_before = len(result["errors"])
-        if w.leanctx_blocked:
-            result["errors"].append(w.leanctx_blocked)
-        elif w.leanctx_cfg:
-            run_leanctx_config(c, w, result)
+        run_leanctx_config(c, w, result)
         if len(result["errors"]) > errors_before:
             failed.add("repair_tool_config")
     # 5b. lean-ctx rules block in CLAUDE.md / AGENTS.md (opt-in; balanced markers only, backed up)
@@ -1763,12 +1773,32 @@ def execute_wire(c, view, w, post_install=True):
     return result
 
 
+def cmd_withdraw(c):
+    command = c.args.command
+    changes = ["withdraw opt-in: " + name for name in c.opt_outs if si.opted_in(name, c.home, c.env)]
+    result = {"command": command, "ok": True, "withdrawal_only": True, "consent_changes": changes,
+              "notes": ["Withdrawal only updates consent.json; earlier configuration changes are not undone."]}
+    if c.args.dry_run:
+        return dict(result, dry_run=True), EXIT_OK
+    refusal = approve(c, None, result, "withdraw opt-ins")
+    if refusal:
+        return refusal
+    source = "stack.py %s %s" % (command, "--yes" if c.args.yes else "(interactive)")
+    withdrawn = opt_out(c, c.opt_outs, source)
+    result["opt_ins_withdrawn"] = withdrawn
+    result["notes"].append("withdrew opt-in %s: it no longer applies to wire or repair" % ", ".join(withdrawn)
+                           if withdrawn else "none of the named opt-ins was granted")
+    return result, EXIT_OK
+
+
 def cmd_wire(c, repair=False):
+    if c.opt_outs:
+        return cmd_withdraw(c)
     if not c.hosts:
         raise UsageError("no Claude Code or Codex configuration directory found under %s; pass --platform "
                          "claude|codex|both" % c.home)
-    resolve_tools_for_mutation(c, "wire")
-    caps = ("wire", "install") if repair and c.tools_explicit else ("wire",)
+    require_explicit_tools(c)
+    caps = ("wire", "install") if repair else ("wire",)
     view = c.view(caps)
     require_toml(c, toml_reasons(c, view, "repair" if repair else "wire"))
     w = build_wire(c, view, post_install=not repair)
@@ -1786,11 +1816,6 @@ def cmd_wire(c, repair=False):
     source = "stack.py %s %s" % (result["command"], "--yes" if c.args.yes else "(interactive)")
     record_consent(c, view, source)
     result["consent_recorded"], result["consent_needed"] = result["consent_needed"], []
-    withdrawn = opt_out(c, c.opt_outs, source)
-    if withdrawn:
-        result["opt_ins_withdrawn"] = withdrawn
-        result["notes"].append("withdrew opt-in %s: it no longer applies to wire or repair; files already changed "
-                               "stay as they are" % ", ".join(withdrawn))
     pre = {"installs": []}
     rollback_source = "stack.py %s: the gated change failed" % result["command"]
     try:
@@ -1989,7 +2014,7 @@ def run_verify(c):
         server = got["server"] or {}
         add("mcp:%s" % name, "pass", "%s: %d tools%s" % (name, len(names), " (%s %s)" % (
             server.get("name"), server.get("version")) if server.get("name") else ""), tools=names)
-    guarded = [t for t in ("leanctx", "context_mode", "agentmemory") if t in exposed]
+    guarded = list(exposed)  # every selected MCP server whose handshake succeeded
     if len(guarded) >= 2:
         overlap = {}
         for i, a in enumerate(guarded):
@@ -2269,7 +2294,7 @@ def cmd_doctor(c):
 
 def cmd_repair(c):
     result, code = cmd_wire(c, repair=True)
-    if c.args.dry_run or code == EXIT_REFUSED:
+    if c.args.dry_run or code == EXIT_REFUSED or result.get("withdrawal_only"):
         return result, code
     verdict = run_verify(c)
     result["verify"] = {"ok": verdict["ok"], "summary": verdict["summary"],
@@ -2557,7 +2582,7 @@ def render_items(c, items):
             c.say("  $ %s%s" % (" ".join(item["argv"]), gate))
         else:
             c.say("  [%s] %s: %s%s" % (item["kind"], item.get("path") or "", item["description"], gate))
-        for line in (item.get("diff") or "").splitlines()[:60]:
+        for line in (item.get("diff") or "").splitlines():
             c.say("      " + line)
 
 
@@ -2650,8 +2675,11 @@ def render(c, result, code):
             c.say(result["next"])
     elif name in ("wire", "repair"):
         if not c.plan_shown:
-            render_items(c, result.get("items", []))
-            show_tail(c, result)
+            if result.get("withdrawal_only") and "opt_ins_withdrawn" not in result:
+                show_plan(c, result)
+            else:
+                render_items(c, result.get("items", []))
+                show_tail(c, result)
         for path in result.get("applied", []):
             c.say("wrote %s" % path)
         for tool, reason in result.get("skipped_tools", {}).items():
@@ -2708,7 +2736,8 @@ def build_parser():
         p.add_argument("--platform", choices=("claude", "codex", "both"), default=d(None),
                        help="host(s) to act on (default: every host whose config dir exists)")
         p.add_argument("--tools", default=d(None), help="comma list of graphify,agentmemory,leanctx, or all "
-                       "(retire takes rtk,context_mode)")
+                       "(retire takes rtk,context_mode); required for install, update, wire, repair and retire "
+                       "except for withdrawal-only --opt-out")
         p.add_argument("--yes", action="store_true", default=d(False), help="consent to the shown plan and record it")
         p.add_argument("--dry-run", action="store_true", default=d(False), help="show the plan only")
         p.add_argument("--accept-license", action="append", default=d([]), metavar="NAME=ID",
@@ -2716,7 +2745,8 @@ def build_parser():
         p.add_argument("--opt-in", action="append", default=d([]), metavar="LIST",
                        help="comma list of: " + ", ".join(si.OPT_INS))
         p.add_argument("--opt-out", action="append", default=d([]), metavar="LIST",
-                       help="wire/repair: withdraw these stored opt-ins (changes no file; they stop applying)")
+                       help="wire/repair: withdrawal-only (no --tools needed); update consent.json without wiring or "
+                            "undoing prior changes; use separately from --opt-in, --accept-license and --adopt")
         p.add_argument("--force", action="store_true", default=d(False), help=argparse.SUPPRESS)  # inert; accepted for one release
         p.add_argument("--adopt", action="store_true", default=d(False), help="overwrite MCP entries that drifted")
         p.add_argument("--project", default=d(None), help="project root for project_files opt-in (default: cwd)")

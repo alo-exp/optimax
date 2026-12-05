@@ -1280,6 +1280,8 @@ def _find_blocks(lines):
     blocks, open_name, start = [], None, None
     for index, line in enumerate(lines):
         text = line.rstrip("\r\n")
+        if index == 0:
+            text = text.removeprefix("\ufeff")
         begin, end = _MARK_BEGIN.match(text), _MARK_END.match(text)
         if end and open_name is not None and end.group(1) == open_name:
             blocks.append((open_name, start, index))
@@ -1345,6 +1347,8 @@ def plan_agentmemory_env(ctx=None):
         for _, start, end in ours:
             new_lines += lines[index:start]
             if start == first_start:
+                if start == 0 and original.startswith("\ufeff"):
+                    new_lines.append("\ufeff")
                 new_lines += block if wanted else []
             index = end + 1
         new_lines += lines[index:]

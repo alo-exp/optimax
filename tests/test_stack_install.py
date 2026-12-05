@@ -1116,6 +1116,17 @@ class BatchThreeInstallTests(Base):
         data = self.env_file().read_bytes()
         self.assertEqual(data, ("A=1\n" + self.BLOCK + "B=2\n").replace("\n", "\r\n").encode())
 
+    def test_bom_first_legacy_env_block_is_replaced_in_place_and_idempotent(self):
+        si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})
+        old = "\r\n".join((self.OLD_BLOCK.splitlines()[0], "AGENTMEMORY_INJECT_CONTEXT=false",
+                           self.OLD_BLOCK.splitlines()[-1], "USER_VALUE=mine", ""))
+        self.put_bytes(self.env_file(), ("\ufeff" + old).encode("utf-8"))
+        expected = "\ufeff" + (self.BLOCK + "USER_VALUE=mine\n").replace("\n", "\r\n")
+        result = si.apply_agentmemory_env(self.ctx())
+        self.assertEqual(result["action"], "replace")
+        self.assertEqual(self.env_file().read_bytes(), expected.encode("utf-8"))
+        self.assertEqual(si.plan_agentmemory_env(self.ctx())["action"], "unchanged")
+
     def test_p4b_r1_09_a_crlf_env_file_stays_crlf_when_the_block_is_appended(self):
         si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})
         self.put_bytes(self.env_file(), b"A=1\r\nB=2")
