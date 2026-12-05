@@ -425,14 +425,15 @@ def _read_ledger_csv(stream):
         raise ValueError("invalid isolated ledger CSV response")
     return tuple(payload[0]), _Rows(payload[1])
 
-def _write_ledger_csv(stream, rows):
+def _write_ledger_csv(stream, rows, *, write_header=True):
     # The parser counts decoded characters, excluding CSV quoting and encoding.
     field_limit = _CSV_FIELD_LIMIT
     for field in FIELDS:
         if len(field) > field_limit:
             raise ValueError(f"CSV header field {field} exceeds parser field limit {field_limit}")
     writer = csv.DictWriter(stream, fieldnames=FIELDS)
-    writer.writeheader()
+    if write_header:
+        writer.writeheader()
     for row in rows:
         serialized = dict(row, data=_json(row["data"]))
         for field in FIELDS:
@@ -890,10 +891,10 @@ def _open_without_following(path, flags, dir_fd=None):
     return os.open(path, flags, dir_fd=dir_fd)
 
 
-def _file_contains(path, needles, chunk=1 << 20):
+def _file_contains(path, needles, chunk=1 << 20, dir_fd=None):
     """True when any of `needles` (bytes) occurs in the regular file at `path`; never follows a symlink."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    descriptor = _open_without_following(path, flags)
+    descriptor = _open_without_following(path, flags, dir_fd=dir_fd)
     with os.fdopen(descriptor, "rb") as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
             return False
@@ -1262,8 +1263,9 @@ class Engine:
                                                            _shell_word(self.root), self.user, " ".join(flags))
 
     def _restore_command(self):
-        """`git restore` for the ledger, anchored at the project root so it works from any directory."""
-        return "git -C %s restore -- %s" % (_shell_word(self.root), self._relative_ledger())
+        """Restore from HEAD (not the index), anchored at the project root."""
+        return "git -C %s restore --source=HEAD --worktree -- %s" % (
+            _shell_word(self.root), self._relative_ledger())
 
     def _relocate_command(self, bound):
         """The complete relocate command for a ledger recorded at `bound`: one line, quoted for this system."""
@@ -2080,9 +2082,10 @@ class Engine:
             return sequence, reason
         return None
 
-    def _inspect(self, payload):
+    def _inspect(self, payload, parsed=None):
         """Read-only diagnosis of ledger bytes: row counts, the first bad row and the valid prefix."""
-        parsed = self._parse_leniently(payload)
+        if parsed is None:
+            parsed = self._parse_leniently(payload)
         header, rows, ends = parsed["header"], parsed["rows"], parsed["ends"]
         found = []  # (sequence or 0, line, reason)
         usable = rows
@@ -2099,7 +2102,15 @@ class Engine:
                     found.append((index, _start_line(ends, parsed["first"], index), "invalid UTF-8 bytes"))
                     usable = rows[:index - 1]
                     break
-            damage = self._first_damage(header, usable)
+            # A case variant is an identity hint, not an earlier bad row masking physical damage.
+            owner = rows[0].get("user_id") if rows else None
+            checker = self
+            if found and isinstance(owner, str) and owner != self.user and owner.casefold() == self.user.casefold():
+                try:
+                    checker = Engine(self.root, owner)
+                except ValueError:
+                    pass
+            damage = checker._first_damage(header, usable)
             if damage is not None:
                 sequence, reason = damage
                 found.append((sequence or 0, _start_line(ends, parsed["first"], sequence)
@@ -2225,9 +2236,8 @@ class Engine:
         return None
 
     def _off_impossible(self, error):
-        """The error when `off` cannot be appended to the ledger (its header is not the current one): it names
-        `doctor --repair`, then `off`, and ends with the read-only doctor command."""
-        tracked, valid = self._head_copy()
+        """Explain how to recover a ledger without a supported header before retrying `off`."""
+        _, valid = self._head_copy()
         way = ("the committed copy is valid: restore it with `%s` and run `off` again"
                % self._restore_command()) if valid else (
             "run `doctor --repair` (%s) and then `off` again; if --repair finds no row to keep, restore the file "
@@ -2236,59 +2246,56 @@ class Engine:
             "unsupported or corrupt ledger header (ledger %s). `off` cannot be recorded in this ledger: %s. Or "
             "diagnose it, read-only: %s" % (self.path, way, self.doctor_command()))
 
-    def _event_bytes(self, sequence, user, event_type, data):
-        """One well-formed ledger row (CSV text, CRLF) for `user`; the data is the already built event data."""
-        event = dict(schema_version=SCHEMA_VERSION, sequence=str(sequence), timestamp=_now(), event_type=event_type,
-                     user_id=user, **_projection(data), data=_json(data))
+    def _event_bytes(self, sequence, user, event_type, data, header=FIELDS):
+        """One CSV row for `user`, also usable for the append-only damaged-first-row exception."""
+        event = dict(schema_version=SCHEMA_VERSION if header == FIELDS else "1", sequence=str(sequence),
+                     timestamp=_now(), event_type=event_type, user_id=user, **_projection(data), data=_json(data))
         buffer = io.StringIO(newline="")
-        csv.DictWriter(buffer, fieldnames=FIELDS).writerow(event)
+        csv.DictWriter(buffer, fieldnames=header, extrasaction="ignore").writerow(event)
         return buffer.getvalue().encode("utf-8")
 
     def _lenient_off(self, access, session, error):
-        """Turn `session` off in a ledger that no longer validates, so the guard can always be stopped.
-
-        Needs the exact current header line. Exactly one well-formed session-off row is appended (a missing final
-        newline is added first). When a row does not validate (or the CSV itself stops parsing: a torn tail, a stray
-        quote) and the session was not already off in the rows before it, the file is first cut before that row, the
-        longer file being saved as <ledger>.corrupt-<time>, so `doctor --repair` cannot drop the off row; only a
-        damaged first row is kept as it is. A ledger with a header and no rows gets its metadata row too.
-        The row carries the user spelling the ledger already holds when that differs only in case (a
-        case-insensitive volume); another user's ledger is refused. Nothing else is read as state or rewritten, and
-        an already-off session appends nothing.
-        """
-        payload = self._read_ledger_bytes(access)
-        if payload is None:
+        """Back up and repair recoverable damage, then record `off` only if the retained state needs it."""
+        original = self._read_ledger_bytes(access)
+        if original is None:
             raise self._off_impossible(error)
+        bom = original.startswith(_BOM)
+        payload = original[len(_BOM):] if bom else original
         header_line = ",".join(FIELDS).encode("ascii")
-        original, fresh, bom = payload, False, payload.startswith(b"\xef\xbb\xbf")
-        if bom:
-            payload = payload[3:]  # a byte order mark in front of the header is dropped, the original saved
-        if not payload.strip() or (len(payload.strip()) < len(header_line) and header_line.startswith(payload.strip())):
-            # Nothing but whitespace, or a header cut short: no row can be lost, so start the ledger over.
-            payload, fresh = header_line + b"\r\n", True
+        stripped = payload.strip()
+        fresh = not stripped or (len(stripped) < len(header_line) and header_line.startswith(stripped))
+        if fresh:
+            payload = header_line + b"\r\n"
         parsed = self._parse_leniently(payload)
-        if parsed["header"] != FIELDS:
+        header, rows = parsed["header"], parsed["rows"]
+        if header not in (FIELDS, LEGACY_FIELDS):
             raise self._off_impossible(error)
-        rows = parsed["rows"]
-        bad = None  # index of the first row that does not validate
-        if rows:
-            damage = self._first_damage(parsed["header"], rows)
-            if damage is not None and damage[0] and damage[0] <= len(rows):
-                bad = damage[0] - 1
-        # A row that does not validate is cut together with everything after it (the longer file is saved first): an off
-        # row appended after the damage would be dropped again by `doctor --repair`. Only a damaged first row has no
-        # valid prefix to cut back to; there the off row is appended to the unchanged bytes.
-        cut_bad = bad is not None and bad >= 1
         owner = self.user
-        if rows and isinstance(rows[0].get("user_id"), str) and rows[0]["user_id"] != self.user:
+        if rows and isinstance(rows[0].get("user_id"), str):
             owner = rows[0]["user_id"]
             if owner.casefold() != self.user.casefold():
                 raise LedgerError("ledger %s holds rows recorded for user %s, not %s; nothing was written: rerun "
                                   "with --user %s" % (self.path, owner, self.user, owner))
+        checker = self if owner == self.user else Engine(self.root, owner)
+        found = checker._inspect(payload, parsed)
+        bad = found["first_bad"]
+        cut = bad is not None and found["valid_rows"] > 0
+        kept = payload
+        if cut:
+            rows = rows[:found["valid_rows"]]
+            kept = found["keep_bytes"]
+        elif parsed["failure"] is not None:
+            # With no valid prefix, keep parseable records as-is. An unterminated CSV record
+            # must still be removed or it can swallow the appended off event.
+            end = parsed["ends"][-1] if rows else parsed["first"]
+            kept = "".join(parsed["lines"][:end]).encode("utf-8", "surrogateescape")
+            fresh = not rows
         latest = None
         for index, row in enumerate(rows):
-            if (cut_bad and index >= bad) or index == bad or row.get("event_type") != "session":
-                continue  # only rows that validate, before the first bad one, tell the state
+            # Without a recoverable prefix, keep the first row as-is and recognize later off rows
+            # (including an earlier lenient append) so repeat off is still idempotent.
+            if (not cut and bad and index + 1 == bad["sequence"]) or row.get("event_type") != "session":
+                continue
             try:
                 data = json.loads(row["data"])
             except (TypeError, ValueError, RecursionError):
@@ -2296,70 +2303,54 @@ class Engine:
             if isinstance(data, dict) and data.get("session") == session and type(data.get("enabled")) is bool:
                 latest = data["enabled"]
         changed = latest is not False
+        repair = cut or bom or fresh or kept != payload
         backup = None
-        cut = False
         written = original
-        if changed:
-            kept = payload
-            if cut_bad:
-                rows = rows[:bad]
-                kept = "".join(parsed["lines"][:parsed["ends"][bad - 1]]).encode("utf-8", "surrogateescape")
-            elif parsed["failure"] is not None:
-                ends = parsed["ends"]
-                kept = "".join(parsed["lines"][:ends[-1] if ends else 1]).encode("utf-8", "surrogateescape")
-            if (parsed["failure"] is not None or cut_bad or bom or fresh) and original.strip():
-                backup = self._write_backup(access, original)
-            separator = b"" if kept.endswith((b"\n", b"\r")) else b"\r\n"
-            # a sequence too long to be a row number (an int() of thousands of digits is refused) is not comparable
-            numbers = [int(row["sequence"]) for row in rows
-                       if isinstance(row.get("sequence"), str) and re.fullmatch(r"[0-9]{1,18}", row["sequence"])]
-            sequence = max(numbers + [len(rows)])
-            added = b""
-            if not rows:
-                sequence += 1
-                added += self._event_bytes(sequence, owner, "metadata", {
-                    "root": str(self.root), "user_id": owner, "policy_version": POLICY_VERSION})
+        if changed or repair:
             data = dict(session=session, enabled=False, generation=uuid.uuid4().hex, source="explicit")
-            added += self._event_bytes(sequence + 1, owner, "session", data)
-            cut = len(kept) < len(payload)
-            written = kept + separator + added
+            if header == LEGACY_FIELDS and (not rows or cut or bad is None):
+                # Upgrade only on a write and in the same atomic replacement, not by first writing an off to v1.
+                normalized = checker._validate_rows_raw(header, [dict(row) for row in rows])[0] if rows else []
+                checker._initialize(normalized)
+                if changed:
+                    checker._append(normalized, "session", data)
+                buffer = io.StringIO(newline="")
+                _write_ledger_csv(buffer, normalized)
+                written = buffer.getvalue().encode("utf-8")
+            else:
+                written = kept
+                if changed:
+                    if not written.endswith((b"\n", b"\r")):
+                        written += b"\r\n"
+                    numbers = [int(row["sequence"]) for row in rows if isinstance(row.get("sequence"), str)
+                               and re.fullmatch(r"[0-9]{1,18}", row["sequence"])]
+                    sequence = max(numbers + [len(rows)])
+                    if not rows:
+                        sequence += 1
+                        written += self._event_bytes(sequence, owner, "metadata", {
+                            "root": str(self.root), "user_id": owner, "policy_version": POLICY_VERSION}, header)
+                    written += self._event_bytes(sequence + 1, owner, "session", data, header)
+            if repair and original:
+                backup = self._write_backup(access, original)
             self._replace_ledger_bytes(access, written)
-        elif bom:
-            # The session is already off, but the byte order mark is the fault `off` is said to drop: rewrite the
-            # file without it (the original is saved) and keep every row.
-            backup = self._write_backup(access, original)
-            written = payload
-            self._replace_ledger_bytes(access, written)
-        # Only a byte order mark or an empty file was the fault, and it is gone: nothing was cut and the written bytes
-        # validate, so the ledger is not reported as damaged. A cut at the first row that did not validate leaves a
-        # ledger that loads: it says so and names the saved copy. Anything else stays "damaged" (a CSV tail that could
-        # not be read, or damage that stays).
-        cut_rows = changed and cut_bad
-        mended = ((bom or fresh) and not cut or cut_rows) and self._inspect(written)["first_bad"] is None
+        healthy = (changed or repair) and checker._inspect(written)["first_bad"] is None
         result = dict(enabled=False, session_state="off", session=session, user_id=self.user, root=str(self.root),
-                      ledger=str(self.path), changed=changed, ledger_damaged=not mended, ledger_error=str(error),
-                      hint="the session is off, but this ledger is damaged and other commands still fail: see "
-                           "the doctor command at the end of ledger_error")
-        if mended and cut_rows:
-            result.update(ledger_backup=str(backup), hint=(
-                "the session is off. Row %d of the ledger did not validate, so the file now ends before it plus the "
-                "off row; the longer original is saved as %s. Run status to see that the ledger loads"
-                % (bad + 1, backup.name)))
-        elif mended:
-            what = ("a byte order mark in front of the header was dropped" if bom else
-                    "the ledger file was empty or held only part of its header, so it was started over")
+                      ledger=str(self.path), changed=changed, ledger_damaged=not healthy, ledger_repaired=healthy,
+                      ledger_error=str(error), hint="the session is off, but this ledger is damaged and other commands "
+                      "still fail: see the doctor command at the end of ledger_error")
+        if healthy:
+            if cut:
+                what = "Row %d of the ledger did not validate, so the damaged tail was cut" % bad["sequence"]
+            elif fresh or not rows:
+                what = "The ledger had no usable records, so it was started over"
+            elif bom:
+                what = "A byte order mark in front of the header was dropped"
+            else:
+                what = "The ledger is now readable"
             result["hint"] = "the session is off. %s%s. Run status to see that the ledger loads" % (
-                what[0].upper() + what[1:], "; the original is saved as " + backup.name if backup is not None else "")
-            if backup is not None:
-                result["ledger_backup"] = str(backup)
-        elif backup is not None and not cut:
-            result.update(ledger_backup=str(backup), hint=(
-                result["hint"] + "; the original, before its byte order mark was dropped, is saved as " + backup.name))
-        elif backup is not None:
-            result.update(ledger_backup=str(backup), hint=(
-                "the session is off. The ledger could not be read past its last parseable row, so the file now ends "
-                "there plus the off row; the longer original is saved as %s. Run status to see whether the "
-                "ledger loads, or doctor to diagnose it" % backup.name))
+                what, " and an off row was recorded" if changed else "")
+        if backup is not None:
+            result.update(ledger_backup=str(backup), hint=result["hint"] + "; the original is saved as " + backup.name)
         return result
 
     def _other_holders(self, session):
@@ -2546,7 +2537,7 @@ class Engine:
             return dict(changed=changed, policy_version=POLICY_VERSION)
 
     def prepare(self, session, platform, role, tier=None, models=None, available_steps=None,
-                mode="direct", advice_level=None, purpose=None, complexity=None, needed=False,
+                mode="direct", advice_level=None, purpose=None, complexity=None, needed=_MISSING,
                 allow_model_revert=False):
         """Reserve settings; purpose/complexity optionally enforce consultation policy."""
         _session_id(session)
@@ -2554,12 +2545,16 @@ class Engine:
             raise ValueError("allow_model_revert must be a boolean")
         if platform not in ("codex", "claude") or role not in ("executor", "advisor"):
             raise ValueError("invalid platform or role")
+        if needed is _MISSING:
+            needed = False
+        elif type(needed) is not bool:
+            raise ValueError("needed must be a boolean")
+        elif role != "advisor":
+            raise ValueError("needed is only valid for an Advisor")
         consultation = None
         if role == "advisor":
             if tier is not None:
                 raise ValueError("advisor has no complexity tier; omit it or use null")
-            if type(needed) is not bool:
-                raise ValueError("needed must be a boolean")
             if purpose is None and (complexity is not None or needed):
                 raise ValueError("purpose is required when supplying Advisor task context")
             if advice_level is not None and (not isinstance(advice_level, str) or advice_level not in ADVICE_FLOORS):
@@ -2584,7 +2579,7 @@ class Engine:
             if tier == "business_doc":
                 raise ValueError("business_doc merged into design in policy v6; use tier design "
                                  "(session_policy.executor_tier routes business documents)")
-            if advice_level is not None or purpose is not None or complexity is not None or needed:
+            if advice_level is not None or purpose is not None or complexity is not None:
                 raise ValueError("consultation context is Advisor-only")
         _validate_mode(platform, mode)
         ladder = _LADDERS[(platform, role)]
@@ -3164,7 +3159,7 @@ class Engine:
                 bound = row["data"]["to_root"]
         return bound
 
-    def _reconcile_locked(self, access, ours, base, session, write_ours=False, check_binding=True):
+    def _reconcile_locked(self, access, ours, base, session, write_ours=False, check_binding=True, base_bytes=None):
         """Rewrite the ledger as base + replayed suffix, atomically, under the held lock.
 
         With check_binding, refuse (without writing) a result that would not load before it
@@ -3186,17 +3181,21 @@ class Engine:
         if check_binding and self._bound_root(merged) != str(self.root) and not self._git_bound(merged):
             raise ValueError("the reconciled ledger is bound to another checkout and would not load until it "
                              "is committed; run sync, which commits it, instead of reconcile")
-        self._commit(merged, access)
+        header = re.split(br"[\r\n]", base_bytes, maxsplit=1)[0] if base_bytes is not None else b""
+        if report["changed"] and access.ledger_present and tuple(next(csv.reader([header.decode("utf-8")]))) == FIELDS:
+            # Keep the validated same-schema blob intact, including its JSON spelling and line endings.
+            suffix = io.StringIO(newline="")
+            _write_ledger_csv(suffix, merged[len(base):], write_header=False)
+            extra = suffix.getvalue().encode("utf-8")
+            separator = b"\r\n" if extra and not base_bytes.endswith((b"\n", b"\r")) else b""
+            self._replace_ledger_bytes(access, base_bytes + separator + extra)
+        else:
+            self._commit(merged, access)  # schema 1 must be upgraded as a whole on a write
         report["rows"] = len(merged)
         return report
 
-    def _repository(self, network=False, sleep=None):
-        """Return (facts, refusal reason, detail) for the git checkout at PROJECTROOT.
-
-        `local_default` comes from refs/remotes/origin/HEAD; with `network`, the remote is
-        always asked as well (`remote_default`, from `git ls-remote --symref origin HEAD`),
-        because a local origin/HEAD can be stale.
-        """
+    def _repository(self):
+        """Return local checkout facts (or a refusal), without contacting the remote."""
         top = _git(self.root, "rev-parse", "--show-toplevel")
         if top.returncode != 0:
             return None, "not_git_repository", _detail(top.stderr)
@@ -3214,20 +3213,17 @@ class Engine:
         prefix = "refs/remotes/origin/"
         local_default = local.text()[len(prefix):] if (local.returncode == 0
                                                        and local.text().startswith(prefix)) else None
-        remote_default, remote_detail = None, None
-        if network:
-            remote, _ = self._network(sleep or time.sleep, "ls-remote", "--symref", "origin", "HEAD")
-            for line in remote.text().splitlines() if remote.returncode == 0 else ():
-                match = re.fullmatch(r"ref: refs/heads/(\S+)\s+HEAD", line.strip())
-                if match:
-                    remote_default = match.group(1)
-                    break
-            if remote_default is None:
-                remote_detail = _detail(remote.stderr) or "the remote did not report its default branch"
         merging = _git(self.root, "rev-parse", "-q", "--verify", "MERGE_HEAD").returncode == 0
-        return dict(branch=branch_name or None,
-                    local_default=local_default or None, remote_default=remote_default,
-                    remote_detail=remote_detail, merging=merging), None, None
+        return dict(branch=branch_name or None, local_default=local_default or None, merging=merging), None, None
+
+    def _remote_default(self, sleep):
+        # The local origin/HEAD can be stale. Only ask the remote after the session gate.
+        remote, _ = self._network(sleep, "ls-remote", "--symref", "origin", "HEAD")
+        for line in remote.text().splitlines() if remote.returncode == 0 else ():
+            match = re.fullmatch(r"ref: refs/heads/(\S+)\s+HEAD", line.strip())
+            if match:
+                return match.group(1), None
+        return None, _detail(remote.stderr) or "the remote did not report its default branch"
 
     def _ref_ledger(self, ref):
         """Ledger bytes at `ref`, or None when that revision has no ledger at this path."""
@@ -3251,20 +3247,37 @@ class Engine:
                 return done, attempts
             sleep(delay)
 
-    def _index_entry(self):
-        """The ledger's current index entry (`git ls-files -s` bytes), to restore it on failure."""
-        listed = _git(self.root, "ls-files", "-s", "--", self._relative_ledger())
-        return listed.stdout if listed.returncode == 0 else None
+    def _index_entry(self, merging=False):
+        """Capture mode, object ID and stage for this path, or refuse if Git reports other flags."""
+        relative = self._relative_ledger().encode("utf-8")
+        listed = _git(self.root, "-c", "core.fsmonitor=false", "ls-files", "--stage", "--debug", "-z", "--",
+                      self._relative_ledger())
+        if listed.returncode != 0:
+            raise ValueError("cannot inspect the ledger's index entry: " + _detail(listed.stderr))
+        entry, pending = b"", listed.stdout
+        while pending:
+            row, _, debug = pending.partition(b"\0")
+            fields = re.fullmatch(rb"[0-7]{6} ([0-9a-f]{40}|[0-9a-f]{64}) ([0-3])\t" + re.escape(relative), row)
+            flags = re.match(rb"(?:  [^\n]+\n){4}  size: [0-9]+\tflags: ([0-9a-fA-F]+)\n", debug)
+            if fields is None or flags is None:
+                raise ValueError("cannot read the ledger's index entry and flags")
+            stage = int(fields[2])
+            if int(flags[1], 16) != stage << 12 or bool(stage) != merging:
+                raise ValueError("the ledger has an index state sync cannot restore; review it and retry")
+            entry += row + b"\0"
+            pending = debug[flags.end():]
+        return entry
 
     def _restore_index(self, entry):
-        """Put the ledger's index entry back exactly as it was; touches no other path."""
+        """Restore only the ledger's mode, blob and stages; never replace the whole index."""
         relative = self._relative_ledger()
-        if entry is None:
-            return False
-        if entry.strip():
-            return _git(self.root, "update-index", "--index-info", stdin=entry,
+        if not entry:
+            return _git(self.root, "update-index", "--force-remove", "--", relative,
                         timeout=_GIT_INDEX_TIMEOUT).returncode == 0
-        return _git(self.root, "update-index", "--force-remove", "--", relative,
+        # Remove the current entry before reinstalling its saved stage(s).
+        oid = entry.split(b" ", 2)[1]
+        remove = b"0 " + b"0" * len(oid) + b"\t" + relative.encode("utf-8") + b"\0"
+        return _git(self.root, "update-index", "-z", "--index-info", stdin=remove + entry,
                     timeout=_GIT_INDEX_TIMEOUT).returncode == 0
 
     def _session_on(self, rows, session):
@@ -3296,11 +3309,6 @@ class Engine:
         repo, why, detail = self._repository()
         if repo is None:
             return dict(result, reasons=[why], detail=detail)
-        if repo["local_default"] is None:
-            return dict(result, reasons=["default_branch_unknown"],
-                        detail="run `git remote set-head origin --auto`")
-        ref = "refs/remotes/origin/" + repo["local_default"]
-        result["ref"] = ref
         with self._locked() as access:
             try:
                 ours = self._load(access)
@@ -3311,12 +3319,16 @@ class Engine:
                 return dict(result, status="no_ledger", reasons=["no_ledger"])
             if not self._session_on(ours, session):
                 return dict(result, reasons=["session_not_on"])
+            if repo["local_default"] is None:
+                return dict(result, reasons=["default_branch_unknown"], detail="run `git remote set-head origin --auto`")
+            ref = "refs/remotes/origin/" + repo["local_default"]
+            result["ref"] = ref
             try:
                 blob = self._ref_ledger(ref)
                 if blob is None:
                     return dict(result, status="ours_stands", reasons=["no_default_ledger"])
                 base, _ = self._parse_ledger_bytes(blob)
-                report = self._reconcile_locked(access, ours, base, session)
+                report = self._reconcile_locked(access, ours, base, session, base_bytes=blob)
                 if report["changed"]:
                     self._load(access)
             except ValueError as error:
@@ -3331,8 +3343,9 @@ class Engine:
         another path. Refuses on a detached HEAD, the remote default branch (the local
         origin/HEAD and, with push, the remote's own answer), main, master, trunk,
         release/* and OPTIMAX_SYNC_PROTECTED globs, and with `session_not_on` unless `session`
-        is on in the ledger (during a merge, in our side of the conflicted ledger). On any
-        failure after it changed the ledger or its index entry, both are restored. `requested_root` is set when
+        is on in the ledger (during a merge, in stage 2). A local staging or commit failure rolls back
+        the original working bytes and any changes to this ledger's index entry only. After a successful commit,
+        a failed push leaves the local commit in place. `requested_root` is set when
         the CLI moved a plain subdirectory to its primary checkout: sync commits the checkout it runs in, so it
         refuses (`root_not_primary_checkout`) rather than act on the primary's branch.
         """
@@ -3360,69 +3373,74 @@ class Engine:
 
         if requested_root is not None:
             return refuse("root_not_primary_checkout", ROOT_NOT_PRIMARY % self.root)
-        repo, why, detail = self._repository(network=push, sleep=sleep)
+        repo, why, detail = self._repository()
         if repo is None:
             return refuse(why, detail)
         result["branch"] = repo["branch"]
         if repo["branch"] is None:
             return refuse("detached_head")
-        for default in (repo["local_default"], repo["remote_default"]):
-            protected = _protected_reason(repo["branch"], default, env)
-            if protected:
-                return refuse(protected)
+        protected = _protected_reason(repo["branch"], repo["local_default"], env)
+        if protected:
+            return refuse(protected)
         overridden = _hooks_overridden(self.root)
         if overridden:
             return refuse("hooks_overridden", overridden)
-        if push and repo["remote_default"] is None:
-            return refuse("default_branch_unknown", repo["remote_detail"])
-        if not push and repo["local_default"] is None:
-            return refuse("default_branch_unknown", "origin/HEAD is unset; run `git remote set-head origin --auto`")
-        default = repo["remote_default"] if push else repo["local_default"]
-        result["default_branch"] = default
-        if _git(self.root, "cat-file", "-e", "HEAD:" + relative).returncode != 0:
-            result["publication_notice"] = PUBLICATION_NOTICE
-        if repo["merging"]:
-            return self._sync_merge(result, default, session, refuse)
-        # Only an on session syncs. Checked before any fetch, and again under the commit lock.
-        with self._locked() as access:
-            try:
-                current = self._load(access)
-                self._state(current)
-            except ValueError as error:
-                return refuse("ledger_invalid", error)
-            if current and not self._session_on(current, session):
-                return refuse("session_not_on")
-        fetched = False
-        if push:
-            fetch, attempts = self._network(sleep, "fetch", "origin",
-                                            "+refs/heads/%s:refs/remotes/origin/%s" % (default, default))
-            result["fetch_attempts"] = attempts
-            if fetch.returncode == 0:
-                fetched = True
+
+        def resolve_default():
+            if push:
+                default, detail = self._remote_default(sleep)
+                if default is None:
+                    return None, refuse("default_branch_unknown", detail)
+                protected = _protected_reason(repo["branch"], default, env)
+                if protected:
+                    return None, refuse(protected)
             else:
-                result["reasons"].append("fetch_failed")
-                result["detail"] = _detail(fetch.stderr)
+                default = repo["local_default"]
+                if default is None:
+                    return None, refuse("default_branch_unknown", "origin/HEAD is unset; run `git remote set-head origin --auto`")
+            result["default_branch"] = default
+            if _git(self.root, "cat-file", "-e", "HEAD:" + relative).returncode != 0:
+                result["publication_notice"] = PUBLICATION_NOTICE
+            return default, None
+
+        if repo["merging"]:
+            return self._sync_merge(result, session, refuse, resolve_default)
+        # Keep the session gate and fetch/reconcile/stage sequence under the same ledger lock.
         with self._locked() as access:
             try:
                 rows = self._load(access)
-                self._state(rows)
+                on = self._session_on(rows, session)
             except ValueError as error:
                 return refuse("ledger_invalid", error)
             if not rows:
-                result["status"] = "nothing_to_commit"
-                result["reasons"].append("no_ledger")
-                return result
-            if not self._session_on(rows, session):
+                return refuse("no_ledger", status="nothing_to_commit")
+            if not on:
                 return refuse("session_not_on")
-            entry = self._index_entry()
+            try:
+                entry = self._index_entry()
+            except ValueError as error:
+                return refuse("index_not_restorable", error)
+            default, refusal = resolve_default()
+            if refusal is not None:
+                return refusal
+            fetched = False
+            if push:
+                fetch, attempts = self._network(sleep, "fetch", "origin",
+                                                "+refs/heads/%s:refs/remotes/origin/%s" % (default, default))
+                result["fetch_attempts"] = attempts
+                fetched = fetch.returncode == 0
+                if not fetched:
+                    result["reasons"].append("fetch_failed")
+                    result["detail"] = _detail(fetch.stderr)
+            original = None
             rewritten = False
 
-            def fail(why, detail, status="commit_failed"):
+            def fail(why, detail):
                 # Restore exactly what this call changed: the working ledger and its index entry.
                 if rewritten:
-                    self._commit(rows, access)
+                    self._replace_ledger_bytes(access, original)
                 result["restored"] = self._restore_index(entry)
-                return refuse(why, detail, status=status)
+                return refuse(why, detail, status="commit_failed")
 
             if fetched:
                 try:
@@ -3431,11 +3449,14 @@ class Engine:
                         result["reconcile"] = dict(changed=False, base_rows=0)
                     else:
                         base, _ = self._parse_ledger_bytes(blob)
+                        original = self._read_ledger_bytes(access)
+                        if original is None:
+                            raise ValueError("ledger disappeared before reconciliation")
                         result["reconcile"] = self._reconcile_locked(access, rows, base, session,
-                                                                     check_binding=False)
+                                                                     check_binding=False, base_bytes=blob)
                         rewritten = result["reconcile"]["changed"]
                 except ValueError as error:
-                    return fail("reconcile_failed", error, status="refused")
+                    return refuse("reconcile_failed", error)
             add = _git(self.root, "add", "-f", "--", relative, timeout=_GIT_INDEX_TIMEOUT)
             if add.returncode != 0:
                 return fail("add_failed", add.stderr)
@@ -3472,48 +3493,49 @@ class Engine:
                             else "nothing_to_commit")
         return result
 
-    def _sync_merge(self, result, default, session, refuse):
+    def _sync_merge(self, result, session, refuse, resolve_default):
         """During a merge of the default branch, resolve a conflicted ledger (main wins, replay ours)."""
         relative = self._relative_ledger()
         if not _git(self.root, "ls-files", "-u", "--", relative).text():
             return refuse("merge_in_progress", "finish the merge with git commit, then run sync again")
-        merge_head = _git(self.root, "rev-parse", "-q", "--verify", "MERGE_HEAD^{commit}")
-        default_head = _git(self.root, "rev-parse", "-q", "--verify",
-                            "refs/remotes/origin/%s^{commit}" % default)
-        if merge_head.returncode != 0 or merge_head.text() != default_head.text():
-            return refuse("merge_not_default_branch",
-                          "only a merge of origin/%s is resolved automatically" % default)
-        ours_blob = _git(self.root, "cat-file", "blob", ":2:" + relative, timeout=_GIT_INDEX_TIMEOUT)
-        theirs_blob = _git(self.root, "cat-file", "blob", ":3:" + relative, timeout=_GIT_INDEX_TIMEOUT)
-        if ours_blob.returncode != 0 or theirs_blob.returncode != 0:
-            return refuse("merge_ledger_deleted", "the ledger was deleted on one side of the merge")
         with self._locked() as access:
+            ours_blob = _git(self.root, "cat-file", "blob", ":2:" + relative, timeout=_GIT_INDEX_TIMEOUT)
+            theirs_blob = _git(self.root, "cat-file", "blob", ":3:" + relative, timeout=_GIT_INDEX_TIMEOUT)
+            if ours_blob.returncode != 0 or theirs_blob.returncode != 0:
+                return refuse("merge_ledger_deleted", "the ledger was deleted on one side of the merge")
             try:
                 ours, _ = self._parse_ledger_bytes(ours_blob.stdout)
+                on = self._session_on(ours, session)
                 base, _ = self._parse_ledger_bytes(theirs_blob.stdout)
             except ValueError as error:
                 return refuse("ledger_invalid", error)
-            # The working ledger holds conflict markers, so the session is read from our side.
-            if not self._session_on(ours, session):
+            # Conflict markers are not authoritative: only stage 2 can allow sync for this session.
+            if not on:
                 return refuse("session_not_on")
-            if access.directory_present:
-                directory = access.directory_fd
-                try:
-                    os.stat(self.path.name if directory is not None else self.path,
-                            dir_fd=directory, follow_symlinks=False)
-                    access.ledger_present = True
-                except FileNotFoundError:
-                    pass
-            conflicted, entry = self._read_ledger_bytes(access), self._index_entry()
             try:
-                result["reconcile"] = self._reconcile_locked(access, ours, base, session, write_ours=True)
+                entry = self._index_entry(merging=True)
+            except ValueError as error:
+                return refuse("index_not_restorable", error)
+            default, refusal = resolve_default()
+            if refusal is not None:
+                return refusal
+            merge_head = _git(self.root, "rev-parse", "-q", "--verify", "MERGE_HEAD^{commit}")
+            default_head = _git(self.root, "rev-parse", "-q", "--verify",
+                                "refs/remotes/origin/%s^{commit}" % default)
+            if merge_head.returncode != 0 or merge_head.text() != default_head.text():
+                return refuse("merge_not_default_branch", "only a merge of origin/%s is resolved automatically" % default)
+            try:
+                conflicted = self._read_ledger_bytes(access)
+                if conflicted is None:
+                    raise ValueError("working ledger is missing; restore the conflicted file before syncing")
+                result["reconcile"] = self._reconcile_locked(access, ours, base, session, write_ours=True,
+                                                              base_bytes=theirs_blob.stdout)
             except ValueError as error:
                 return refuse("reconcile_failed", error)
             add = _git(self.root, "add", "-f", "--", relative, timeout=_GIT_INDEX_TIMEOUT)
             if add.returncode != 0:
                 # Restore exactly what this call changed: the conflicted working ledger and its index entry.
-                if conflicted is not None:
-                    self._replace_ledger_bytes(access, conflicted)
+                self._replace_ledger_bytes(access, conflicted)
                 result["restored"] = self._restore_index(entry)
                 return refuse("add_failed", add.stderr, status="commit_failed")
             self._load(access)
@@ -3553,20 +3575,23 @@ def _ledger_holders(directory, session, exclude=None, needle=None):
     needles = (needle.encode("utf-8"), needle.replace('"', '""').encode("utf-8"))
     suffix = "-model-perf.csv"
     try:
-        names = sorted(name for name in os.listdir(directory)
-                       if name.endswith(suffix) and name != exclude and len(name) > len(suffix))
+        with activation._ledger_directory(directory) as dir_fd:
+            names = sorted(name for name in os.listdir(directory if dir_fd is None else dir_fd)
+                           if name.endswith(suffix) and name != exclude
+                           and activation._eligible_ledger_id(name[:-len(suffix)]))
+            deadline, holders = _monotonic() + _HOLDER_BUDGET, []
+            for name in names[:_HOLDER_FILES]:
+                if _monotonic() > deadline:
+                    break
+                try:
+                    path = Path(directory) / name if dir_fd is None else name
+                    if _file_contains(path, needles, dir_fd=dir_fd):
+                        holders.append(name[:-len(suffix)])
+                except (OSError, ValueError):
+                    continue
+            return holders
     except OSError:
         return []
-    deadline, holders = _monotonic() + _HOLDER_BUDGET, []
-    for name in names[:_HOLDER_FILES]:
-        if _monotonic() > deadline:
-            break
-        try:
-            if _file_contains(Path(directory) / name, needles):
-                holders.append(name[:-len(suffix)])
-        except OSError:
-            continue
-    return holders
 
 
 def _stray_ledger(directory, user, primary=None):
@@ -3650,19 +3675,22 @@ def _ready_command(root, session, platform):
     return command
 
 
-def _resolve_user(value, root, session=None, platform=None):
-    """(user id, {"source", "note"}) for `--user`: a given id is used as is; absent or `auto` resolves with
-    activation.resolve_user (OPTIMAX_USER, the ledger already holding the session, the project pin, a project or user
-    activation record, then the id of the machine's GitHub or GitLab login) and asks, with one ready command, when
-    nothing is known. Never inferred from a ledger just because it is the only one in model-perf/."""
+def _resolve_user(value, root, session=None, platform=None, command=None):
+    """(user id, {"source", "note"}) for `--user`: a given id is used as is; absent or `auto` uses
+    activation.resolve_user. If it needs human input, offer a read-only status check unless the user asked for `on`."""
     if value is not None and not (isinstance(value, str) and value.lower() == _AUTO_USER):
         return value, {"source": "flag", "note": None}
     holders = _ledger_holders(Path(root) / "model-perf", session) if session else []
     found = activation.resolve_user(root, env=os.environ, session_user=holders[0] if len(holders) == 1 else None)
-    if found["ask"] == "none":
-        raise ValueError("--user auto found no user id: " + activation.ask_text(found, _ready_command(root, session, platform)))
-    if found["ask"] == "continuity":
-        raise ValueError("--user auto needs a choice: " + activation.ask_text(found, _ready_command(root, session, platform)))
+    if found["ask"]:
+        prefix = "--user auto " + ("needs a choice: " if found["ask"] == "continuity" else "found no user id: ")
+        if command == "on":
+            raise ValueError(prefix + activation.ask_text(found, _ready_command(root, session, platform)))
+        placeholder = "<chosen-id>" if found["ask"] == "continuity" else "<your-id>"
+        status = "python3 -I -B %s --root %s %s status --user %s" % (
+            activation._shell_path(Path(__file__).resolve(), "<path-to-optimax>/performance.py"),
+            activation._shell_path(root, "<project-root>"), _session_argument(session), placeholder)
+        raise ValueError(prefix + activation._ask_for_status(found, placeholder).rstrip() + " Run `" + status + "`.")
     if not found["user_id"]:
         raise ValueError("OPTIMAX_USER is set but is not a valid user id (letters, digits, _, ., -); fix or unset it, "
                          "or pass --user <id>")
@@ -3808,7 +3836,7 @@ def main(argv=None):
         root, given = _command_root(arguments.root, command, arguments.exact_root)
         if arguments.pin_user and command != "on":
             raise ValueError("--pin-user is only valid for on")
-        user, user_info = _resolve_user(arguments.user, root, arguments.session, arguments.platform)
+        user, user_info = _resolve_user(arguments.user, root, arguments.session, arguments.platform, arguments.command)
         engine = Engine(root, user)
         if arguments.native_context is not None and command != "on":
             raise ValueError("--native-context is only valid for on")

@@ -16,6 +16,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/context-stack/scripts"
 sys.path.insert(0, str(SCRIPTS))
 import stack_probe
+import stack_hosts
+import stack_toml
 
 FAKE_SERVER = textwrap.dedent('''
     import json, os, subprocess, sys, time
@@ -504,7 +506,7 @@ class DuplicateRegistrationTests(unittest.TestCase):
 
     def test_no_duplicates_for_clean_setup(self):
         claude = {"mcpServers": {"graphify": {"command": "g"}, "leanctx": {"command": "l"}}}
-        self.assertEqual(stack_probe.duplicate_registrations(claude, {}, {}, ""), [])
+        self.assertEqual(stack_probe.duplicate_registrations(claude, {}, {}, {}), [])
 
     def test_legacy_lean_ctx_alias_alongside_leanctx(self):
         claude = {"mcpServers": {"leanctx": {"command": "l"}, "lean-ctx": {"command": "l"}}}
@@ -517,39 +519,39 @@ class DuplicateRegistrationTests(unittest.TestCase):
                                  "context-mode": {"command": "c"}, "user-context-mode": {"command": "c"}}}
         found = stack_probe.duplicate_registrations(claude, None, None, None)
         self.assertEqual(self.kinds(found), [("context_mode", "alias"), ("leanctx", "alias")])
-        toml = '[mcp_servers."lean-ctx-standalone"]\ncommand = "l"\n\n[mcp_servers.leanctx]\ncommand = "l"\n'
-        self.assertEqual(self.kinds(stack_probe.duplicate_registrations({}, None, None, toml)), [("leanctx", "alias")])
+        servers = {"lean-ctx-standalone": {"command": "l"}, "leanctx": {"command": "l"}}
+        self.assertEqual(self.kinds(stack_probe.duplicate_registrations({}, None, None, servers)), [("leanctx", "alias")])
 
     def test_leanctx_claude_plugin_and_mcp_entry(self):
         claude = {"mcpServers": {"leanctx": {"command": "l"}}}
-        found = stack_probe.duplicate_registrations(claude, {"enabledPlugins": {"lean-ctx@lean-ctx": True}}, {}, "")
+        found = stack_probe.duplicate_registrations(claude, {"enabledPlugins": {"lean-ctx@lean-ctx": True}}, {}, {})
         self.assertEqual(self.kinds(found), [("leanctx", "plugin")])
         self.assertEqual(stack_probe.duplicate_registrations(
-            claude, {"enabledPlugins": {"lean-ctx@lean-ctx": False}}, {}, ""), [])
+            claude, {"enabledPlugins": {"lean-ctx@lean-ctx": False}}, {}, {}), [])
 
     def test_same_server_in_user_and_project_scopes(self):
         claude = {"mcpServers": {"agentmemory": {}},
                   "projects": {"/work/a": {"mcpServers": {"agentmemory": {}}}}}
         project = {"mcpServers": {"agentmemory": {}}}
-        found = stack_probe.duplicate_registrations(claude, {}, project, "")
+        found = stack_probe.duplicate_registrations(claude, {}, project, {})
         self.assertEqual(self.kinds(found), [("agentmemory", "scope")])
         self.assertEqual(len(found[0]["locations"]), 3)
 
     def test_context_mode_plugin_and_mcp_entry(self):
         claude = {"mcpServers": {"context-mode": {"command": "c"}}}
         settings = {"enabledPlugins": {"context-mode@context-mode": True}}
-        found = stack_probe.duplicate_registrations(claude, settings, {}, "")
+        found = stack_probe.duplicate_registrations(claude, settings, {}, {})
         self.assertEqual(self.kinds(found), [("context_mode", "plugin")])
 
     def test_disabled_plugin_is_not_a_duplicate(self):
         claude = {"mcpServers": {"context-mode": {"command": "c"}}}
         settings = {"enabledPlugins": {"context-mode@context-mode": False}}
-        self.assertEqual(stack_probe.duplicate_registrations(claude, settings, {}, ""), [])
+        self.assertEqual(stack_probe.duplicate_registrations(claude, settings, {}, {}), [])
 
     def test_codex_tables_are_a_separate_host(self):
         claude = {"mcpServers": {"graphify": {}}}
-        toml = '[mcp_servers.graphify]\ncommand = "g"\n\n[mcp_servers."lean-ctx"]\ncommand = "l"\n\n[mcp_servers.leanctx.env]\nA = "1"\n'
-        found = stack_probe.duplicate_registrations(claude, {}, {}, toml)
+        servers = {"graphify": {"command": "g"}, "lean-ctx": {"command": "l"}, "leanctx": {"env": {"A": "1"}}}
+        found = stack_probe.duplicate_registrations(claude, {}, {}, servers)
         self.assertEqual(self.kinds(found), [("leanctx", "alias")])
         self.assertEqual(found[0]["host"], "codex")
 
@@ -631,38 +633,58 @@ class BatchThreeProbeTests(unittest.TestCase):
     def test_p4b_r1_07_a_projects_list_in_claude_json_is_tolerated(self):
         for projects in ([], ["a", "b"], [{"mcpServers": {"leanctx": {}}}], "x", 3):
             claude = {"mcpServers": {"leanctx": {"command": "l"}}, "projects": projects}
-            self.assertEqual(stack_probe.duplicate_registrations(claude, None, None, ""), [], projects)
+            self.assertEqual(stack_probe.duplicate_registrations(claude, None, None, {}), [], projects)
 
     def test_p4b_r1_07_a_project_body_that_is_not_an_object_is_skipped(self):
         claude = {"projects": {"/p": ["not", "an", "object"], "/q": {"mcpServers": ["x"]}}}
-        self.assertEqual(stack_probe.duplicate_registrations(claude, None, None, ""), [])
+        self.assertEqual(stack_probe.duplicate_registrations(claude, None, None, {}), [])
 
     def test_p4b_r1_07_other_shapes_of_the_json_documents_are_tolerated(self):
-        self.assertEqual(stack_probe.duplicate_registrations([], [], [], ""), [])
-        self.assertEqual(stack_probe.duplicate_registrations({"enabledPlugins": []}, {"enabledPlugins": ["x"]}, None, ""), [])
+        self.assertEqual(stack_probe.duplicate_registrations([], [], [], {}), [])
+        self.assertEqual(stack_probe.duplicate_registrations({"enabledPlugins": []}, {"enabledPlugins": ["x"]}, None, {}), [])
+
+    def read_codex_servers(self, text):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text(text)
+            return stack_hosts.read_codex_servers(path)
+
+    def parsed_codex_servers(self, text, names):
+        servers, error = self.read_codex_servers(text)
+        if stack_toml.available():
+            self.assertIsNone(error, text)
+            self.assertEqual(list(servers), names, text)
+        else:
+            self.assertIn("tomllib is unavailable", error)
+            self.assertEqual(servers, {})
+        return servers
 
     def test_cl041_a_header_line_inside_a_multi_line_toml_string_is_not_a_registration(self):
         toml = ('[mcp_servers.leanctx]\ncommand = "l"\n\n[notes]\ntext = """\n[mcp_servers.lean-ctx]\n"""\n'
                 "other = \'\'\'\n[mcp_servers.lean-ctx-standalone]\n\'\'\'\n")
-        self.assertEqual(stack_probe.duplicate_registrations({}, None, None, toml), [])
+        servers = self.parsed_codex_servers(toml, ["leanctx"])
+        self.assertEqual(stack_probe.duplicate_registrations({}, None, None, servers), [])
 
     def test_cl041_real_headers_around_a_multi_line_string_still_count(self):
         toml = ('[mcp_servers.leanctx]\ncommand = "l"\n\n[notes]\ntext = """\n[x]\n"""\n\n'
                 '[mcp_servers.lean-ctx]\ncommand = "l"\n')
-        found = stack_probe.duplicate_registrations({}, None, None, toml)
-        self.assertEqual([(d["tool"], d["kind"]) for d in found], [("leanctx", "alias")])
+        servers = self.parsed_codex_servers(toml, ["leanctx", "lean-ctx"])
+        found = stack_probe.duplicate_registrations({}, None, None, servers)
+        self.assertEqual([(d["tool"], d["kind"]) for d in found], [("leanctx", "alias")] if stack_toml.available() else [])
 
     def test_p4b_c2r1_02_a_multi_line_string_may_end_with_up_to_two_extra_quotes(self):
         for body in ('k = """a""""\n', 'k = """a"""""\n', "k = '''a''''\n", "k = '''a'''''\n"):
-            self.assertEqual(stack_probe._codex_names(body + "[mcp_servers.x]\ncommand = \"c\"\n"), ["x"], body)
+            self.parsed_codex_servers(body + "[mcp_servers.x]\ncommand = \"c\"\n", ["x"])
 
-    def test_p4b_c2r1_02_an_unterminated_one_line_string_stops_at_the_newline(self):
+    def test_an_unterminated_one_line_string_invalidates_codex_registration_evidence(self):
         for body in ('k = "abc\n', "k = 'abc\n", 'k = "abc\\\n'):
-            self.assertEqual(stack_probe._codex_names(body + "[mcp_servers.x]\ncommand = \"c\"\n"), ["x"], body)
+            servers, error = self.read_codex_servers(body + "[mcp_servers.x]\ncommand = \"c\"\n")
+            self.assertEqual(servers, {}, body)
+            self.assertIn("not valid TOML" if stack_toml.available() else "tomllib is unavailable", error)
 
     def test_p4b_c2r1_02_a_header_inside_a_string_that_ends_with_extra_quotes_is_still_text(self):
         toml = 'k = """\n[mcp_servers.y]\na""""\n[mcp_servers.x]\n'
-        self.assertEqual(stack_probe._codex_names(toml), ["x"])
+        self.parsed_codex_servers(toml, ["x"])
 
     def test_p4b_r1_10_a_wrapper_entry_path_with_a_space_resolves_whole(self):
         with tempfile.TemporaryDirectory() as tmp:

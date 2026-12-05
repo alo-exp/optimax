@@ -228,8 +228,8 @@ class CrossVersionTests(CrossVersionBase):
             with self.assertRaisesRegex(unittest.SkipTest, r"v0\.7\.4.*not run"):
                 self.test_new_form_abandon_replays_under_074_and_075()
 
-    def test_new_form_abandon_replays_under_074_and_075(self):
-        # Read the actual local release tag and use the frozen 0.7.5 fixture.
+    def release_074(self):
+        # Read the actual local release tag without switching the worktree; skip, never fail, when it is absent.
         tag = "refs/tags/v0.7.4"
         probe = subprocess.run(["git", "-C", str(HERE), "show-ref", "--verify", "--quiet", tag], capture_output=True)
         if probe.returncode == 1:
@@ -241,6 +241,10 @@ class CrossVersionTests(CrossVersionBase):
             content = subprocess.run(["git", "-C", str(HERE), "show", tag + ":skills/optimax/scripts/" + name],
                                      check=True, capture_output=True).stdout
             (release / name).write_bytes(content)
+        return release / "performance.py"
+
+    def test_new_form_abandon_replays_under_074_and_075(self):
+        release = self.release_074()
         root, user, session = self.repo, "alice", "s1"
         self.ok(NEW, root, user, session, "on")
         scored = self.ok(NEW, root, user, session, "prepare", request=self.prepare_request())
@@ -268,7 +272,7 @@ with engine._locked() as access:
     print(json.dumps(engine._reconcile_locked(access, engine._load(access),
                                              engine._parse_ledger_bytes(sys.stdin.buffer.read())[0], sys.argv[4])))
 """
-        for script in (release / "performance.py", OLD):
+        for script in (release, OLD):
             with self.subTest(release=script.parent.name):
                 old = self.ok(script, root, user, session, "status")
                 self.assertEqual(self.plain(old), self.plain(status))
@@ -417,6 +421,29 @@ with engine._locked() as access:
         self.assertTrue(self.ok(NEW, self.repo, "erin", "es2", "doctor")["healthy"])
         self.assertSameState(self.repo, "erin", "es1")
         self.assertSameState(self.repo, "erin", "es2")
+
+        # Upgrade a legacy ledger after a torn tail; both older releases must still replay its history.
+        self.ok(OLD, self.repo, "dave", "s2", "on")
+        run = self.ok(OLD, self.repo, "dave", "s2", "prepare", request=self.prepare_request())
+        self.ok(OLD, self.repo, "dave", "s2", "assess", request=self.assess_request(run))
+        legacy_path = self.repo / "model-perf" / "dave-model-perf.csv"
+        current = self.records(legacy_path)
+        tier = current[0].index("tier")
+        legacy = [row[:tier] + row[tier + 1:] for row in current]
+        for row in legacy[1:]:
+            row[0] = "1"
+        buffer = io.StringIO(newline="")
+        csv.writer(buffer).writerows(legacy)
+        legacy_path.write_bytes(buffer.getvalue().encode("utf-8") + b'1,9,"torn')
+        self.ok(NEW, self.repo, "dave", "s2", "off")
+        self.assertEqual(self.records(legacy_path)[:-1], current)
+        new = self.ok(NEW, self.repo, "dave", "s2", "status")
+        self.assertEqual(new["session_state"], "off")
+        self.assertEqual(new["tracks"][0]["window_run_ids"], [run["run_id"]])
+        for script in (self.release_074(), OLD):
+            with self.subTest(release=script.parent.name):
+                old = self.ok(script, self.repo, "dave", "s2", "status")
+                self.assertEqual(self.plain(old), self.plain(new))
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 These tests read documents only. They show what the docs say, not that a host follows it.
 """
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import ast
 import json
 import os
 from pathlib import Path
@@ -418,14 +419,14 @@ class SkillDocTests(DocTestCase):
         self.assertDocHasAll(self.text, ("agent tool", "`model` and `effort`", "general-purpose"), "SKILL.md")
 
     def test_advisor_stall_policy(self):
-        self.assertDocHasAll(self.text, (
-            "advisor stall", "3 minutes", "6 minutes at xhigh", "interrupt", "abandon",
-            "one replacement at the next lower effort", "never two advisors for one consultation",
-            "proceed and disclose", "do not ask the user",
+        stall = normal(read("skills/optimax/SKILL.md").split("**Advisor stall policy.**", 1)[1].split("\n\n", 1)[0])
+        self.assertDocHasAll(stall, (
+            "3 minutes", "6 minutes at xhigh", "interrupt", "abandon", "at most one replacement",
+            "controller-selected rung", "same consultation floor", "never two advisors at once",
+            "report the blocker", "continue independent authorized work", "leave the dependent plan/design unfinalized",
         ), "SKILL.md")
+        self.assertDocLacks(stall, "next lower effort", "SKILL.md")
         self.assertDocHas(self.text, "a low task with no plan needs no advisor", "SKILL.md")
-        # 0.7.6 MAC-C1 CL-018: the lowest Advisor rung has no lower effort, so the replacement stays on that rung.
-        self.assertDocHasAll(self.text, ("at the lowest rung of the advisor ladder", "same rung"), "SKILL.md")
 
     def test_behaviour_rules(self):
         self.assertDocHasAll(self.text, (
@@ -554,9 +555,9 @@ class MirroredMessageDocTests(DocTestCase):
 
 
 TESTING_PAGE = "site/content/docs/testing-and-verification.md"
-# One row per test file and a collection total that the rows sum to.
+# One row per test file and the current collection total that the rows sum to.
 TESTING_ROW = re.compile(r"^\| `(test_\w+\.py)` \| (\d+) \|", re.MULTILINE)
-TESTING_TOTAL = re.compile(r"The current suite collects ([\d,]+) tests")
+TESTING_TOTAL = re.compile(r"The current source tree collects ([\d,]+) tests")
 
 
 def collected_counts():
@@ -594,7 +595,7 @@ class TestingPageCountDocTests(DocTestCase):
     def test_the_rows_sum_to_the_collection_total(self):
         text = read(TESTING_PAGE)
         total = TESTING_TOTAL.search(text)
-        self.assertTrue(total, "the page must state 'The current suite collects N tests'")
+        self.assertTrue(total, "the page must state 'The current source tree collects N tests'")
         rows = sum(int(count) for _, count in TESTING_ROW.findall(text))
         self.assertEqual(rows, int(total.group(1).replace(",", "")))
 
@@ -606,7 +607,7 @@ class TestingPageCountDocTests(DocTestCase):
         differing = {name: (rows.get(name), counts[name]) for name in counts if rows.get(name) != counts[name]}
         self.assertEqual(differing, {}, "rows that differ from unittest.TestLoader (page, collected)")
 
-    def test_the_documented_total_is_the_count_unittest_collects_for_the_suite(self):
+    def test_the_collection_total_is_the_count_unittest_collects_for_the_suite(self):
         counts, _ = collected_counts()
         total = TESTING_TOTAL.search(read(TESTING_PAGE))
         self.assertTrue(total, "the page must state the collection total")
@@ -758,12 +759,11 @@ class StaleClaimDocTests(DocTestCase):
                 with self.subTest(doc=str(path.relative_to(ROOT)), phrase=phrase):
                     self.assertDocLacks(text, phrase, str(path.relative_to(ROOT)))
 
-    def test_every_hook_description_of_model_perf_names_the_file_name_listing(self):
-        for name in ("skills/optimax/SKILL.md", "INSTALL.md", "skills/optimax/references/policy.md",
-                     "site/content/docs/ledger-and-controller.md", "site/content/help/session-controls.md",
-                     "site/content/help/your-data.md"):
-            with self.subTest(doc=name):
-                self.assertDocHasAll(self.owned_text(name), ("file name", "never opens"), name)
+    def test_hook_module_documents_the_conditional_read_only_session_id_search(self):
+        path = "skills/optimax/scripts/activation.py"
+        module_doc = ast.get_docstring(ast.parse(read(path)))
+        self.assertDocHasAll(normal(module_doc), ("read-only byte search", "session id", "no standing default",
+                                                  "without opening a ledger"), path)
 
     def test_the_homepage_steps_trust_all_four_hooks_and_name_the_guard_exception(self):
         text = normal(read("site/src/index.html"))
@@ -784,6 +784,18 @@ class StaleClaimDocTests(DocTestCase):
         self.assertDocHas(normal(read("site/content/docs/context-stack.md")), "stop:0:0", "context-stack.md")
         self.assertDocLacks(normal(read("site/content/docs/context-stack.md")),
                             "the verify codex note names only", "context-stack.md")
+
+    def test_context_stack_retrust_instructions_name_every_plugin_hook(self):
+        events = json.loads(read("hooks/hooks.json"))["hooks"]
+        for name in ("site/content/docs/context-stack.md", "site/content/help/context-stack.md",
+                     "skills/context-stack/SKILL.md", "skills/context-stack/references/routing.md"):
+            with self.subTest(name=name):
+                text = normal(read(name))
+                self.assertDocHasAll(text, tuple("`%s`" % event.lower() for event in events), name)
+                self.assertDocHas(text, "`pretooluse` dispatch guard", name)
+        text = read("site/content/docs/context-stack.md")
+        for event in events:
+            self.assertIn(hook_key(event), text)
 
     def test_the_guard_opt_out_turns_off_the_stop_hook_too(self):
         readme = self.owned_text("README.md")
@@ -1079,7 +1091,8 @@ class Release076RepairDocTests(DocTestCase):
     NEEDLES = {
         "skills/optimax/references/calculator.md": (
             # off on a damaged ledger
-            "`ledger_backup`", "`<ledger>.corrupt-<time>`", "git restore -- <ledger>",
+            "`ledger_backup`", "`<ledger>.corrupt-<time>`",
+            normal("git -C <root> restore --source=HEAD --worktree -- <ledger>"),
             "cuts the file before the first row that does not validate", "`doctor --repair` itself refuses",
             # output keys
             "`linked_worktree_note`", "`hooks_trust`", "`receipt_command`", "`assess_instruction`",

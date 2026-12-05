@@ -429,6 +429,9 @@ def _claude_receipt(agent_id, path):
 def _parse_time(value, label):
     try:
         text = value[:-1] + "+00:00" if value.endswith(("Z", "z")) else value
+        # Python 3.9's fromisoformat accepts only three or six fractional-second digits.
+        text = re.sub(r"^(\d{4}-\d{2}-\d{2}.\d{2}:\d{2}:\d{2})[.,]([0-9]+)",
+                      lambda match: match[1] + "." + match[2][:6].ljust(6, "0"), text)
         parsed = datetime.datetime.fromisoformat(text)
     except (AttributeError, TypeError, ValueError):
         _fail("invalid_argument", f"{label} must be an ISO 8601 timestamp")

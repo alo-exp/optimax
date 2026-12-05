@@ -300,6 +300,19 @@ class DetectedUserTests(UserSandbox):
         found = self.who()
         self.assertEqual((found["user_id"], found["source"], found["ask"], found["note"]), ("alice", "gh", None, None))
 
+    def test_detected_login_settles_the_id_unless_real_unsynced_history_needs_a_choice(self):
+        self.ledger("AuTo")  # not another user's history, despite the legacy filename
+        self.assertEqual((self.who()["user_id"], self.who()["ask"]), (None, "none"))
+        self.gh_user("alice")
+        found = self.who()
+        self.assertEqual((found["user_id"], found["ask"]), ("alice", None))
+        self.ledger("bob")
+        found = self.who()
+        self.assertEqual((found["user_id"], found["ask"], found["others"]), (None, "continuity", ["bob"]))
+        self.ledger("Alice")
+        found = self.who()
+        self.assertEqual((found["user_id"], found["ask"]), ("Alice", None))
+
     def test_an_empty_model_perf_directory_is_still_a_fresh_project(self):
         (self.root / "model-perf").mkdir()
         self.gh_user("alice")
@@ -437,7 +450,20 @@ class DetectedUserTests(UserSandbox):
             self.assertEqual(self.who()["ask"], "continuity")
 
 
-class AskTextTests(UserSandbox):
+class IdentityPromptDiscoveryTests(unittest.TestCase):
+    def test_all_five_direct_identity_prompt_cases_are_discoverable(self):
+        suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+        discovered = {case._testMethodName for group in suite for case in group}
+        self.assertLessEqual({
+            "test_none_text_asks_once_and_names_the_ready_command",
+            "test_none_text_never_names_an_existing_ledger",
+            "test_continuity_text_offers_both_choices",
+            "test_continuity_text_with_several_ledgers_asks_which_is_theirs",
+            "test_nothing_to_ask_is_no_text",
+        }, discovered)
+
+
+class DirectAskTextTests(UserSandbox):
     def command(self, user):
         return "ON --user " + user
 
@@ -889,6 +915,26 @@ class SessionHolderUserTests(HookSandbox):
         self.assertNotIn("user id: auto", text)
         self.assertNotIn("already recorded under", text)
 
+    def test_reserved_legacy_holders_do_not_steal_the_real_holders_slot(self):
+        import performance
+        from _legacy_holder import write_legacy_holder
+
+        activation.write_pin(self.root, "bob", now=NOW)
+        write_legacy_holder(self.root, "carol", "sess-123")
+        for user in ("auto", "AUTO", "Auto"):
+            with self.subTest(user=user):
+                reserved = write_legacy_holder(self.root, user, "sess-123")
+                try:
+                    with patch.object(activation, "_HOLDER_FILES", 1), patch.object(performance, "_HOLDER_FILES", 1):
+                        status, on = self.printed(self.text())
+                        self.assertNotIn("--user", status)
+                        self.assertNotIn("--user", on)
+                        self.assertEqual(performance._ledger_holders(reserved.parent, "sess-123"), ["carol"])
+                    self.assertEqual(self.run_command(status)["user"], "carol")
+                    self.assertEqual(self.run_command(on)["user"], "carol")  # also checks second-user refusal
+                finally:
+                    reserved.unlink()
+
     def test_the_hook_scan_finds_the_same_ledgers_as_the_controller(self):
         # Parity with performance._ledger_holders, file by file: plain and CSV-quoted keys, a longer session id, a
         # reserved name, a directory, a non-ledger and a symbolic link (where the system has them).
@@ -905,8 +951,33 @@ class SessionHolderUserTests(HookSandbox):
         except (OSError, NotImplementedError):
             pass  # no symbolic links here: the other files still decide
         expected = performance._ledger_holders(directory, "sess-123")
-        self.assertEqual(expected, ["auto", "carol", "dana"])
+        self.assertEqual(expected, ["carol", "dana"])
         self.assertEqual(activation.session_holders(self.root, "sess-123"), expected)
+        with patch.object(os, "O_NOFOLLOW", 0, create=True):
+            self.assertEqual(activation.session_holders(self.root, "sess-123"), expected)
+            self.assertEqual(performance._ledger_holders(directory, "sess-123"), expected)
+
+    def test_neither_holder_scan_follows_a_directory_or_ledger_link(self):
+        import performance
+        external = self.base / "external"
+        target = external / "carol-model-perf.csv"
+        self.put(target, 'row,{"session":"sess-123"}\n')
+        directory = self.root / "model-perf"
+        for location in ("directory", "leaf"):
+            with self.subTest(link=location):
+                if location == "directory":
+                    link = directory
+                    link.symlink_to(external, target_is_directory=True)
+                else:
+                    directory.mkdir()
+                    link = directory / target.name
+                    link.symlink_to(target)
+                try:
+                    self.assertEqual(activation.session_holders(self.root, "sess-123"), [])
+                    self.assertEqual(performance._ledger_holders(directory, "sess-123"), [])
+                    self.assertNotIn("already recorded under carol", self.text())
+                finally:
+                    link.unlink()
 
     def test_a_session_key_split_across_reads_is_still_found(self):
         needle = '"session":"sess-123"'

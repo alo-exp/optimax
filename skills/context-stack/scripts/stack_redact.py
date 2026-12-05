@@ -29,7 +29,7 @@ def _mask_pair(value, found):
         return value
     match = _SECRET_PAIR.match(value)
     if not match:
-        return value
+        return _mask_url_text(value, found)
     found.append(match.group(2))
     return match.group(1) + REDACTED
 

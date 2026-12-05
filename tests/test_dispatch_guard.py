@@ -1537,6 +1537,47 @@ class UserIdHintTests(GuardCase):
         self.assertIn("--user alpha", reason)
         self.assertNotIn("Session also recorded", reason)
 
+    def test_reserved_ids_never_select_a_ledger_or_use_the_scan_budget(self):
+        import dispatch_guard
+        from unittest.mock import patch
+        from _legacy_holder import write_legacy_holder
+
+        def write_old(user, enabled, stamp):
+            path = write_legacy_holder(self.root, user, SESSION, enabled=enabled)
+            os.utime(path, (stamp, stamp))
+
+        write_old("alice", True, 1_700_000_000)
+        for user in ("auto", "AUTO", "Auto"):
+            with self.subTest(user=user):
+                write_old(user, False, 1_800_000_000)
+                try:
+                    with patch.object(dispatch_guard, "_SCAN_FILES", 1):
+                        try:
+                            reason = dispatch_guard._decide(self.payload(), dict(self.env, OPTIMAX_USER=user))
+                        except dispatch_guard._Allow:
+                            self.fail("The reserved id hid the enabled holder")
+                    self.assertIn("--user alice", reason)
+                    self.assertNotIn("Session also recorded", reason)
+                finally:
+                    self.ledger(user).unlink()
+
+    def test_legacy_reserved_pin_or_saved_default_never_names_the_guard_ledger(self):
+        import activation
+        from unittest.mock import patch
+        self.two_holders()
+        self.write_ledger("AUTO", [self.session_entry(enabled=False)])
+        activation.write_pin(self.root, "zeta")
+        pin = self.root / ".optimax" / activation.PROJECT_PIN
+        record = json.loads(pin.read_text(encoding="utf-8"))
+        record["user_id"] = "AUTO"
+        pin.write_text(json.dumps(record), encoding="utf-8")
+        self.assertIn("--user alpha", self.denial(self.payload()))
+        self.assertNotIn("AUTO-model-perf.csv", self.denial(self.payload()))
+        with patch.object(activation, "resolve", return_value=dict(default="on", user_id="AUTO", source="auto:project")):
+            import dispatch_guard
+            with self.assertRaises(dispatch_guard._Allow):
+                dispatch_guard._unset_default([str(self.root)], self.env, activation)
+
     def test_a_pin_naming_a_ledger_that_does_not_hold_the_session_selects_nothing(self):
         import activation
         self.two_holders()
@@ -3005,6 +3046,22 @@ class PreSweepGuardTests(GuardCase):
                 self.assertAllowed(self.stop_payload(host))
 
     # ------------------------------------------------------------------ PX-01
+    def test_torn_first_session_row_is_damage_not_never_activated(self):
+        self.default_on()
+        path = self.write_ledger("alice", [self.session_entry(enabled=False)])
+        self.assertSpawnAndStopAllowed()
+        intact = path.read_bytes().rstrip(b"\r\n")
+        self.assertTrue(intact.endswith(b'"'))
+        path.write_bytes(intact[:-1])
+        for host, data in self.spawn_payloads():
+            with self.subTest(spawn=host):
+                reason = self.denial(data)
+                self.assertNotIn("never activated", reason)
+                self.assertIn("doctor", reason)
+        for host in ("claude", "codex"):
+            with self.subTest(stop=host):
+                self.assertAllowed(self.stop_payload(host))
+
     def test_px01_baseline_unset_session_is_still_denied(self):
         self.default_on()
         for host, data in self.spawn_payloads():
@@ -3540,10 +3597,11 @@ class BatchThreeGuardTests(GuardCase):
     # ------------------------------------------------------------ P1-R1-01
     def test_user_ids_whose_part_before_the_first_dot_is_a_device_name_are_refused(self):
         import dispatch_guard
-        for bad in ("aux.smith", "con.x", "nul.tar", "com1.5", "lpt1.2", "com0", "lpt0", "COM0.x", "Prn.a.b", "AUX"):
+        for bad in ("aux.smith", "con.x", "nul.tar", "com1.5", "lpt1.2", "com0", "lpt0", "COM0.x", "Prn.a.b", "AUX",
+                    "auto", "AUTO", "Auto"):
             with self.subTest(user=bad):
                 self.assertEqual(dispatch_guard._ledger_paths(str(self.root), [bad]), [])
-        for good in ("alice", "auxiliary", "console.x", "alice.con", "com10", "a.com1", "auto", "bob.smith"):
+        for good in ("alice", "auxiliary", "console.x", "alice.con", "com10", "a.com1", "bob.smith"):
             with self.subTest(user=good):
                 self.assertEqual([path for path, _ in dispatch_guard._ledger_paths(str(self.root), [good])],
                                  [str(self.root / "model-perf" / (good + "-model-perf.csv"))])

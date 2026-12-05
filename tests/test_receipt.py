@@ -546,6 +546,18 @@ class CodexReceiptTests(ReceiptTestCase):
         self.assertError(self.codex(PARENT_A, "--since", "2026-12-02T17:00:00Z", "--now", "2026-12-09T00:00:00Z", tz="UTC"),
                          2, "not_found")
 
+    def test_fractional_cutoffs_and_rollout_times_are_compared_at_microsecond_precision(self):
+        path = self.sessions / CHILD_A_REL
+        records = read_records(path)
+        records[0]["payload"]["timestamp"] = "2026-12-02T16:53:08.1234Z"
+        write_records(path, records)
+        for cutoff in ("2026-12-02T16:53:08.1Z", "2026-12-02T17:53:08,123400001+01:00"):
+            with self.subTest(cutoff=cutoff):
+                code, out, err = self.codex(PARENT_A, "--since", cutoff, tz="UTC")
+                self.assertEqual(code, 0, err)
+                self.assertEqual(out["execution_id"], CHILD_A)
+        self.assertError(self.codex(PARENT_A, "--since", "2026-12-02T16:53:08.12341Z", tz="UTC"), 2, "not_found")
+
     def test_unrelated_or_foreign_files_do_not_break_search(self):
         folder = self.sessions / "2026/12/03"
         (folder / "rollout-2026-12-03T00-00-00-junk.jsonl").write_text("not json\n")

@@ -286,8 +286,8 @@ def _read_stdin(limit=_STDIN_LIMIT, deadline=_STDIN_DEADLINE):
 
 
 def _safe_user(value):
-    """A user id the guard names a ledger file after: the id grammar, and no Windows device name before its first dot."""
-    return (isinstance(value, str) and _SAFE_ID.fullmatch(value) is not None
+    """A ledger id, not a Windows device name or the reserved resolution request `auto`."""
+    return (isinstance(value, str) and _SAFE_ID.fullmatch(value) is not None and value.lower() != "auto"
             and value.partition(".")[0].lower() not in _DEVICES)
 
 
@@ -684,7 +684,8 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
     copied name of another session's run can be told from one that is in no ledger.
     """
     csv.field_size_limit(_LEDGER_LIMIT)
-    reader = csv.reader(io.StringIO(text, newline=""), strict=True)  # as the controller reads it: a cut quote is damage
+    stream = io.StringIO(text, newline="")
+    reader = csv.reader(stream, strict=True)  # as the controller reads it: a cut quote is damage
     try:
         header = next(reader, None)
     except csv.Error:
@@ -705,13 +706,15 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
         result.flag(None, False)
     index, errors = 0, 0
     while True:
+        start = stream.tell()
         try:
             row = next(reader)
         except StopIteration:
             break
         except csv.Error:
             errors += 1
-            result.flag(reader.line_num, False)
+            # The strict reader may have consumed several physical lines without returning any fields.
+            result.flag(reader.line_num, bool(mine.search(text, start, stream.tell())))
             if errors > 100:
                 break
             continue
@@ -807,7 +810,8 @@ def _ledger_paths(root, users, unreadable=None):
                 named.append(path)
     out = [(path, True) for path in named]
     try:
-        names = sorted(name for name in os.listdir(directory) if name.endswith("-model-perf.csv"))
+        names = sorted(name for name in os.listdir(directory)
+                       if name.endswith("-model-perf.csv") and _user_of(name).lower() != "auto")
     except OSError:
         note(directory)
         return out
