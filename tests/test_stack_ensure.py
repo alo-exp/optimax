@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import stat
 import sys
@@ -711,7 +712,7 @@ def blocked_runner():
 
 
 class VenvRunner(FakeRunner):
-    """uv/pipx stand-in whose venv is NOT relocatable: the entry script's shebang names the venv python by
+    """uv/pipx stand-in whose venv is NOT relocatable: the entry script invokes the venv python by
     absolute install path and bin/<name> is an absolute symlink to the script, like real uv/pipx. Verify
     calls are really executed, so a moved tree genuinely fails."""
 
@@ -738,10 +739,14 @@ class VenvRunner(FakeRunner):
             home = Path(env["UV_TOOL_DIR"] if program == "uv" else env["PIPX_HOME"])
             bindir = Path(env["UV_TOOL_BIN_DIR"] if program == "uv" else env["PIPX_BIN_DIR"])
             venv_bin = home / "graphifyy" / "bin"
-            self._exe(venv_bin / "python", "#!/bin/sh\nexit 0\n")
+            venv_bin.mkdir(parents=True, exist_ok=True)
+            python = venv_bin / "python"
+            python.symlink_to(sys.executable)
+            # Use the installers' shell trampoline so spaces or long paths don't break the shebang.
+            script = "#!/bin/sh\n'''exec' %s \"$0\" \"$@\"\n' '''\nprint('graphify')\n" % shlex.quote(str(python))
             bindir.mkdir(parents=True, exist_ok=True)
             for name in ("graphify", "graphify-mcp"):
-                self._exe(venv_bin / name, "#!%s\nprint('graphify')\n" % (venv_bin / "python"))
+                self._exe(venv_bin / name, script)
                 os.symlink(str(venv_bin / name), str(bindir / name))
         else:
             super()._install(program, argv, env)

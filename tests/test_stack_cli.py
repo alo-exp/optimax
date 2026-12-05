@@ -313,9 +313,10 @@ LEGACY_CODEX_TOML = (
 
 class StackCase(unittest.TestCase):
     CM_EVENTS = ("PreToolUse", "PostToolUse", "PreCompact", "SessionStart", "Stop", "UserPromptSubmit")
+    TEMP_PARENT = None
 
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(dir=self.TEMP_PARENT)
         self.addCleanup(self._tmp.cleanup)
         self.base = Path(self._tmp.name).resolve()
         self.home = self.base / "home"
@@ -4401,6 +4402,8 @@ class DiffRedactionUnitTests(unittest.TestCase):
 
 # ===================================================================== CLI surface (0.7.7)
 class CliSurfaceTests(StackCase):
+    TEMP_PARENT = "/tmp"  # Keep the starting routes short before the cap test lengthens two of them.
+
     def wire_cli(self, *extra, platform="both", env=None):
         return self.js("wire", "--tools", "all", "--yes", "--platform", platform, "--surface", "cli",
                        "--opt-in", self.OPT_INS, *extra, env=env)
@@ -4662,6 +4665,7 @@ class CliSurfaceTests(StackCase):
         routing = self.jread(self.manifest)["cli_routing"]
         self.assertIn("graphify:", routing)
         self.assertNotIn("leanctx:", routing)  # the 400-character cap dropped it
+        self.assertIn("agentmemory:", routing)
         self.assertEqual(self.mcp_names(), {"claude": {"leanctx"}, "codex": {"leanctx"}})
         self.assertTrue(any("leanctx" in n and "routing line" in n for n in result["notes"]), result["notes"])
 
@@ -4795,6 +4799,8 @@ class CliSurfaceTests(StackCase):
 
 class EnsureLayoutWireTests(StackCase):
     """F2-1: tools that `ensure` linked into <stack_home>/bin (off PATH) are visible to wire, verify and status."""
+
+    TEMP_PARENT = "/tmp"  # Give all three routes room under the cap, regardless of TMPDIR.
 
     def ensure_layout(self, stack_home=None):
         bin_dir = (stack_home or self.home / ".optimax" / "stack") / "bin"

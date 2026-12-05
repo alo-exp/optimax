@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 from unittest.mock import patch
 import subprocess
@@ -531,8 +532,8 @@ class OptimaxPackagingTests(unittest.TestCase):
             self.assertEqual((done.returncode, done.stderr), (0, ''))
             context = json.loads(done.stdout)['hookSpecificOutput']['additionalContext']
             self.assertRegex(context, r'Optimax settings check: \d+ cost settings differ from recommended')
-            self.assertIn('--root %s`' % project, context)
-            self.assertIn(str(extracted / 'skills/optimax/scripts/settings_check.py'), context)
+            script = (extracted / 'skills/optimax/scripts/settings_check.py').resolve()
+            self.assertIn('%s --root %s`' % (shlex.quote(str(script)), shlex.quote(str(project.resolve()))), context)
             self.assertFalse(list(extracted.rglob('__pycache__')))
 
     def test_release_archives_include_receipt_finder(self):
