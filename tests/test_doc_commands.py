@@ -3,6 +3,7 @@
 These tests read documents only. They show what the docs say, not that a host follows it.
 """
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import ast
 import json
 import os
 from pathlib import Path
@@ -750,12 +751,11 @@ class StaleClaimDocTests(DocTestCase):
                 with self.subTest(doc=str(path.relative_to(ROOT)), phrase=phrase):
                     self.assertDocLacks(text, phrase, str(path.relative_to(ROOT)))
 
-    def test_every_hook_description_of_model_perf_names_the_file_name_listing(self):
-        for name in ("skills/optimax/SKILL.md", "INSTALL.md", "skills/optimax/references/policy.md",
-                     "site/content/docs/ledger-and-controller.md", "site/content/help/session-controls.md",
-                     "site/content/help/your-data.md"):
-            with self.subTest(doc=name):
-                self.assertDocHasAll(self.owned_text(name), ("file name", "never opens"), name)
+    def test_hook_module_documents_the_conditional_read_only_session_id_search(self):
+        path = "skills/optimax/scripts/activation.py"
+        module_doc = ast.get_docstring(ast.parse(read(path)))
+        self.assertDocHasAll(normal(module_doc), ("read-only byte search", "session id", "no standing default",
+                                                  "without opening a ledger"), path)
 
     def test_the_homepage_steps_trust_all_four_hooks_and_name_the_guard_exception(self):
         text = normal(read("site/src/index.html"))

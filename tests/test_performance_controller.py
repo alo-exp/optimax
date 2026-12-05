@@ -1667,7 +1667,7 @@ class UserAutoTests(ControllerCase):
                 self.assertEqual(sorted(os.listdir(self.root / "model-perf")), before)
 
     def test_no_id_gives_one_ready_command_and_says_what_the_id_is(self):
-        for command, platform in (("on", "codex"), ("status", "codex"), ("on", "claude")):
+        for command, platform in (("on", "codex"), ("status", "codex"), ("prepare", "codex"), ("on", "claude")):
             with self.subTest(command=command, platform=platform):
                 done = self.cli(self.root, "auto", "s9", "--platform", platform, command)
                 self.assertEqual(done.returncode, 1)
@@ -1675,14 +1675,16 @@ class UserAutoTests(ControllerCase):
                 self.assertEqual(len(lines), 1, done.stderr)
                 self.assertTrue(lines[0].startswith("error: --user auto found no user id"))
                 self.assertIn("python3 -I -B ", lines[0])
-                self.assertIn("performance.py --root %s --session s9 on --user <your-id> --platform %s"
-                              % (shlex.quote(str(self.root)), platform), lines[0])
+                remedy = ("on --user <your-id> --platform " + platform if command == "on"
+                          else "status --user <your-id>")
+                self.assertIn("performance.py --root %s --session s9 %s"
+                              % (shlex.quote(str(self.root)), remedy), lines[0])
                 self.assertIn("it names their ledger file, model-perf/<id>-model-perf.csv", lines[0])
                 self.assertIn("Ask the user once", lines[0])
                 self.assertFalse((self.root / "model-perf").exists())
 
-    def test_no_id_and_no_platform_leaves_the_platform_a_placeholder(self):
-        done = self.cli(self.root, "auto", "s9", "status")
+    def test_no_id_for_on_without_a_platform_leaves_the_platform_a_placeholder(self):
+        done = self.cli(self.root, "auto", "s9", "on")
         self.assertIn("on --user <your-id> --platform <claude|codex>", done.stderr)
 
 

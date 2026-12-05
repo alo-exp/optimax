@@ -20,7 +20,7 @@ Run it from the repository root with `python3 -B -m unittest discover -s tests`.
 | `test_performance_crossversion.py` | 10 | 0.7.6 ledgers replayed by the frozen 0.7.5 controller, and the reverse, including a mixed ledger written by both; new abandon rows also replay under 0.7.4 |
 | `test_performance_pending.py` | 6 | Pending reservations: status, prepare and off report this session's unassessed launches, derived from existing rows with no new event type |
 | `test_identity.py` | 73 | The automatic user id detector: GitHub CLI, global git `github.user` and GitLab CLI config files read from fixtures, host choice, hostile and oversized files, the scrubbed git child process and its timeout, and the shared safe-id pattern |
-| `test_activation_user.py` | 161 | The user id resolution in the activation module: precedence, the project pin file, matching against existing ledgers, the one-time question, the `SessionStart` hook text and the guard's read-only hint |
+| `test_activation_user.py` | 170 | The user id resolution in the activation module: precedence, the project pin file, matching against existing ledgers, the one-time question, the `SessionStart` hook text and the guard's read-only hint |
 | `test_performance_user.py` | 59 | The controller's automatic user id: `--user` optional, `user` and `user_source` output, pin writing and `--pin-user`, the ask errors, and that no id is stored in the ledger |
 | `test_activation.py` | 171 | The read-only preference resolver and `SessionStart` hook: precedence, consent records, ownership and root binding, the team file |
 | `test_dispatch_guard.py` | 408 | The read-only `PreToolUse` dispatch guard: denials and allowances, marker parsing, fail-open paths, and that it writes nothing |
@@ -33,7 +33,7 @@ Run it from the repository root with `python3 -B -m unittest discover -s tests`.
 | `test_session_policy.py` | 13 | Orchestrator recommendation, consultation gate and execution contract helpers |
 | `test_work_breakdown.py` | 55 | The readiness and execution-checkpoint validator |
 | `test_native_dispatch.py` | 32 | Dispatch argument preparation, fail-closed capability checks and receipt validation |
-| `test_receipt.py` | 88 | The receipt finder, tested against sanitised copies of real Claude Code and Codex host records, plus the Pi `pi-preflight` check and the gateway-attested `pi` report against synthetic Pi sessions, `models.json` files and gateway logs |
+| `test_receipt.py` | 89 | The receipt finder, tested against sanitised copies of real Claude Code and Codex host records, plus the Pi `pi-preflight` check and the gateway-attested `pi` report against synthetic Pi sessions, `models.json` files and gateway logs |
 | `test_receipt_docs.py` | 14 | Packaged instruction contracts for receipts, the Pi gateway section and trusted ids; the module says these do not prove host compliance |
 | `test_review_contracts.py` | 30 | Packaged instruction-contract regressions; the module says these do not prove host compliance |
 | `test_isolated_mode.py` | 5 | Scripts run under `-I`, `-P` and `PYTHONSAFEPATH=1` from any working directory |

@@ -3,11 +3,11 @@
 A preference file holds only consent metadata (who set a default, on or off, at which
 scope, under which activation policy version). It never holds scores, transitions or
 session state and is not a learning store. Defaults are written only by
-`performance.py on|off --scope project|user`; the `hook` command never writes anything and never enables a session:
-it only emits fixed-template context that tells the model to run the normal explicit `on` flow. It reads a ledger
-only to find the one that already holds the session (a bounded search of the file contents, the controller's own test,
-and only when a command with a user id is printed), lists the file names only to match a detected id, and never
-keeps what it reads. Standard library only; this module imports one sibling, `identity`
+`performance.py on|off --scope project|user`; the `hook` command never writes anything and never enables a session.
+When a standing default is on or a resume/compact needs a status reminder, it can make a read-only byte search
+for the session ID in up to 256 candidate ledgers, checking the time budget between files. On startup or clear
+with a ledger but no standing default, it prints a status hint without opening a ledger or resolving the user ID.
+It never keeps what it reads. Standard library only; this module imports one sibling, `identity`
 (the GitHub, GitLab and git configuration reader), lazily inside `resolve_user`.
 
 User id (0.7.6): `resolve_user` answers "which user id?" for the controller, the hook and the guard in one order: the
@@ -34,6 +34,7 @@ with read-only git; without it a team "sync": "on" reports `team_unverified` and
 other git use is the id lookup in `resolve_user` (one `git config --global --includes --get github.user`
 with a scrubbed environment and a short timeout), which the guard switches off (`allow_git=False`).
 """
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
 import os
@@ -138,6 +139,10 @@ def _safe_id(value):
 def _is_auto(value):
     """`auto`, in any letter case, asks for resolution; it is never a user id."""
     return isinstance(value, str) and value.strip().lower() == "auto"
+
+
+def _eligible_ledger_id(value):
+    return _safe_id(value) and not _is_auto(value)
 
 
 def _read_small(path, limit, owned=False, nofollow=False):
@@ -875,11 +880,11 @@ def _record_user(root, env, home):
     pref_dir, binding = _project_layout(root)
     scratch = []
     project = _load_layer(pref_dir / PROJECT_PREFS, "project", None, scratch, binding)
-    if project["user_id"]:
+    if project["user_id"] and not _is_auto(project["user_id"]):
         return project["user_id"], "project_record"
     user_path, _reason = _user_path(env, home)
     found = _load_layer(user_path, "user", None, scratch)["user_id"]
-    return (found, "user_record") if found else (None, None)
+    return (found, "user_record") if found and not _is_auto(found) else (None, None)
 
 
 def _ledger_ids(root):
@@ -893,15 +898,32 @@ def _ledger_ids(root):
         return []
     found = [name[:-len(_LEDGER_SUFFIX)] for name in names
              if name.endswith(_LEDGER_SUFFIX) and len(name) > len(_LEDGER_SUFFIX)]
-    return sorted(item for item in found if _safe_id(item))[:_LEDGER_LISTING_LIMIT]
+    return sorted(item for item in found if _eligible_ledger_id(item))[:_LEDGER_LISTING_LIMIT]
 
 
-def _file_holds(path, needles, chunk=1 << 20):
+@contextmanager
+def _ledger_directory(directory):
+    """Use a directory fd where available so a replaced directory can't redirect a holder scan."""
+    if not stat.S_ISDIR(os.lstat(directory).st_mode):
+        raise NotADirectoryError(directory)
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    if nofollow and os.listdir in os.supports_fd and os.open in os.supports_dir_fd:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | nofollow)
+        try:
+            yield fd
+        finally:
+            os.close(fd)
+    else:
+        yield None
+
+
+def _file_holds(path, needles, chunk=1 << 20, dir_fd=None):
     """True when one of `needles` (bytes) occurs in the regular file at `path`; a symbolic link is never followed."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     if not getattr(os, "O_NOFOLLOW", 0) and os.path.islink(path):
         raise ValueError("symbolic link")
-    with os.fdopen(os.open(path, flags), "rb") as stream:
+    descriptor = os.open(path, flags) if dir_fd is None else os.open(path, flags, dir_fd=dir_fd)
+    with os.fdopen(descriptor, "rb") as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
             return False
         keep, tail = max(len(item) for item in needles) - 1, b""
@@ -929,20 +951,22 @@ def session_holders(root, session):
         needle = ('"session":' + json.dumps(session)).encode("utf-8")
         needles = (needle, needle.replace(b'"', b'""'))
         directory = os.path.join(str(root), "model-perf")
-        names = sorted(name for name in os.listdir(directory)
-                       if name.endswith(_LEDGER_SUFFIX) and len(name) > len(_LEDGER_SUFFIX))
+        with _ledger_directory(directory) as dir_fd:
+            names = sorted(name for name in os.listdir(directory if dir_fd is None else dir_fd)
+                           if name.endswith(_LEDGER_SUFFIX) and _eligible_ledger_id(name[:-len(_LEDGER_SUFFIX)]))
+            deadline, holders = time.monotonic() + _HOLDER_BUDGET, []
+            for name in names[:_HOLDER_FILES]:
+                if time.monotonic() > deadline:
+                    break
+                try:
+                    path = os.path.join(directory, name) if dir_fd is None else name
+                    if _file_holds(path, needles, dir_fd=dir_fd):
+                        holders.append(name[:-len(_LEDGER_SUFFIX)])
+                except (OSError, ValueError):
+                    continue
+            return holders
     except Exception:
         return []
-    deadline, holders = time.monotonic() + _HOLDER_BUDGET, []
-    for name in names[:_HOLDER_FILES]:
-        if time.monotonic() > deadline:
-            break
-        try:
-            if _file_holds(os.path.join(directory, name), needles):
-                holders.append(name[:-len(_LEDGER_SUFFIX)])
-        except Exception:
-            continue
-    return holders
 
 
 def _sync_expected(root, env, home):
@@ -962,7 +986,7 @@ def resolve_user(root, env=None, home=None, explicit=None, session_user=None, al
     """Who is the user for `root`? Never raises, never writes, never uses the network or the OS user name.
 
     `auto`, in any letter case, as the flag, as OPTIMAX_USER or as the ledger holding the session means "resolve": it is
-    never a user id.
+    never a user id, and a legacy ledger with that name is not evidence of another user's history.
 
     Order (`source`): the `--user` flag (`flag`), OPTIMAX_USER (`env`), the ledger already holding this session
     (`session_user`, `session_ledger`), the project pin (`pin`), a valid project record then user record
@@ -1000,7 +1024,7 @@ def resolve_user(root, env=None, home=None, explicit=None, session_user=None, al
     if _safe_id(session_user) and not _is_auto(session_user):
         return result(session_user, "session_ledger")
     pinned = read_pin(root)
-    if pinned:
+    if pinned and not _is_auto(pinned):
         return result(pinned, "pin")
     recorded, source = _record_user(root, env, home)
     if recorded:
@@ -1234,6 +1258,26 @@ def _shell_path(value, placeholder, force_placeholder=False, windows=None):
     return shlex.quote(text)
 
 
+def _has_ledger(directory):
+    """Check for a regular ledger by name and metadata only, without opening any ledger file."""
+    try:
+        with _ledger_directory(directory) as dir_fd:
+            with os.scandir(directory if dir_fd is None else dir_fd) as entries:
+                for entry in entries:
+                    name = entry.name
+                    if not name.endswith(_LEDGER_SUFFIX) or not _eligible_ledger_id(name[:-len(_LEDGER_SUFFIX)]):
+                        continue
+                    try:
+                        path = directory / name if dir_fd is None else name
+                        if stat.S_ISREG(os.lstat(path, dir_fd=dir_fd).st_mode):
+                            return True
+                    except OSError:
+                        continue
+            return False
+    except OSError:
+        return False
+
+
 def _hook_project(data, env, home):
     """The project the SessionStart hook describes: the candidates of _hook_bases, deduplicated.
 
@@ -1249,11 +1293,17 @@ def _hook_project(data, env, home):
         if root not in roots:
             roots.append(root)
     fallback = None
+    startup = data.get("source") in ("startup", "clear")
     for root in roots:
-        state = resolve(root, env=env, home=home)  # no team_check, the only git use here; _hook_user may run one bounded `git config` later
-        # In this function only: model-perf/ is checked for existence, never listed, scanned or read here (_hook_user
-        # lists and searches it later, and only when a command with a user id is printed).
-        ledger = os.path.isdir(os.path.join(str(root), "model-perf"))
+        state = resolve(root, env=env, home=home)  # no team_check; _hook_user may run one bounded `git config` later
+        directory = root / "model-perf"
+        try:
+            ledger = stat.S_ISDIR(os.lstat(directory).st_mode)
+        except OSError:
+            ledger = False
+        # The startup hint needs a real ledger, not just an empty folder. Check names and metadata, never bytes.
+        if startup and ledger and state["default"] == "unset":
+            ledger = _has_ledger(directory)
         found = (root, state, ledger)
         if state["default"] in ("on", "off") or ledger:
             return found
@@ -1370,8 +1420,9 @@ def _hook_bases(data, env):
 _STATUS_ID_WORDS = "in place of <user> in the status command. "
 
 
-def _ask_for_status(result):
-    """The one-time question when no `on` command may be offered (no standing default): only the id for `status`."""
+def _ask_for_status(result, placeholder="<user>"):
+    """The one-time question when no `on` command may be offered: only the id for `status`."""
+    instruction = _STATUS_ID_WORDS.replace("<user>", placeholder)
     if result.get("ask") == "continuity":
         others, new = result.get("others") or [], result.get("candidate")
         label = "GitLab" if result.get("source") == "glab" else "GitHub"
@@ -1379,11 +1430,11 @@ def _ask_for_status(result):
             held = "This project has a ledger for {} and your {} id is {}. ".format(others[0], label, new)
         else:
             held = "This project has ledgers for {} and your {} id is {}. ".format(", ".join(others), label, new)
-        return held + "Ask the user once which id is theirs, then use it as --user " + _STATUS_ID_WORDS
+        return held + "Ask the user once which id is theirs, then use it as --user " + instruction
     return ("Optimax could not find a GitHub or GitLab user id on this machine. Ask the user once for the id to use "
             "(it names their ledger file, model-perf/<id>-model-perf.csv; do not take it from the ledger files in "
             "model-perf/; do not run gh api or any other network call; never offer the OS login name), then use it "
-            "as --user " + _STATUS_ID_WORDS)
+            "as --user " + instruction)
 
 
 def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=False):
@@ -1542,6 +1593,9 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=Fals
         if not parts and state["suggest"] and state["default"] == "unset" and "kill_switch" not in state["reasons"]:
             parts.append("Optimax: this project suggests a standing default. Optimax stays off unless the user "
                          "chooses; they may run `{} on --scope project`.".format(invoke))
+        if state["default"] == "unset" and ledger:
+            parts.append("Optimax: Do not assume Optimax is on. Check this session with `python3 -I -B {} --root {} "
+                         "{} status`.".format(scripts, root_word, session_flag))
         if (state["team_sync"] == "on" and (default_on or ledger) and "kill_switch" not in state["reasons"]
                 and str(env.get("OPTIMAX_SYNC", "")).strip().lower() not in _SYNC_OFF_VALUES):
             parts.append(_TEAM_SYNC_LINE)
