@@ -411,14 +411,14 @@ class SkillDocTests(DocTestCase):
         self.assertDocHasAll(self.text, ("agent tool", "`model` and `effort`", "general-purpose"), "SKILL.md")
 
     def test_advisor_stall_policy(self):
-        self.assertDocHasAll(self.text, (
-            "advisor stall", "3 minutes", "6 minutes at xhigh", "interrupt", "abandon",
-            "one replacement at the next lower effort", "never two advisors for one consultation",
-            "proceed and disclose", "do not ask the user",
+        stall = normal(read("skills/optimax/SKILL.md").split("**Advisor stall policy.**", 1)[1].split("\n\n", 1)[0])
+        self.assertDocHasAll(stall, (
+            "3 minutes", "6 minutes at xhigh", "interrupt", "abandon", "at most one replacement",
+            "controller-selected rung", "same consultation floor", "never two advisors at once",
+            "report the blocker", "continue independent authorized work", "leave the dependent plan/design unfinalized",
         ), "SKILL.md")
+        self.assertDocLacks(stall, "next lower effort", "SKILL.md")
         self.assertDocHas(self.text, "a low task with no plan needs no advisor", "SKILL.md")
-        # 0.7.6 MAC-C1 CL-018: the lowest Advisor rung has no lower effort, so the replacement stays on that rung.
-        self.assertDocHasAll(self.text, ("at the lowest rung of the advisor ladder", "same rung"), "SKILL.md")
 
     def test_behaviour_rules(self):
         self.assertDocHasAll(self.text, (
@@ -1087,7 +1087,8 @@ class Release076RepairDocTests(DocTestCase):
     NEEDLES = {
         "skills/optimax/references/calculator.md": (
             # off on a damaged ledger
-            "`ledger_backup`", "`<ledger>.corrupt-<time>`", "git restore -- <ledger>",
+            "`ledger_backup`", "`<ledger>.corrupt-<time>`",
+            normal("git -C <root> restore --source=HEAD --worktree -- <ledger>"),
             "cuts the file before the first row that does not validate", "`doctor --repair` itself refuses",
             # output keys
             "`linked_worktree_note`", "`hooks_trust`", "`receipt_command`", "`assess_instruction`",
