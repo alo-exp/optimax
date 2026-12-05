@@ -199,7 +199,7 @@ def prepare_dispatch(reservation, brief, route, capabilities):
     else:
         fence += "Provide read-only advice; no implementation, no mutations, and no recursive Advisor consultation."
     budget_line = reservation.get("brief_budget_line")
-    if isinstance(budget_line, str) and budget_line and "Turn budget:" not in brief:
+    if isinstance(budget_line, str) and budget_line and budget_line not in brief.splitlines():
         brief += "\n" + budget_line
     body = ("Execution reservation (preserve for the execution receipt):\n"
             + json.dumps(provenance, sort_keys=True) + "\n\n" + fence + "\n\nTask brief:\n" + brief)

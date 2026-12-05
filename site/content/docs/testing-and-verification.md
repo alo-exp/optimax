@@ -10,7 +10,7 @@ Optimax separates four kinds of evidence, and so should every claim about it: a 
 
 ## The Python suite
 
-Run it from the repository root with `python3 -B -m unittest discover -s tests`. On 4 December 2026, a run of the full suite on Linux with Python 3.13.18 ran 3,394 tests with none failing, skipped tests included, against the 0.7.7 source tree. The suite uses temporary directories, fake binaries, fake MCP servers and real temporary git repositories, and its stack tests run against temporary homes.
+Run it from the repository root with `python3 -B -m unittest discover -s tests`. On 4 December 2026, a run of the full suite on Linux with Python 3.13.18 ran 3,395 tests with none failing, skipped tests included, against the 0.7.7 source tree. The suite uses temporary directories, fake binaries, fake MCP servers and real temporary git repositories, and its stack tests run against temporary homes.
 
 | File | Tests | What it covers |
 | --- | --- | --- |
@@ -47,7 +47,7 @@ Run it from the repository root with `python3 -B -m unittest discover -s tests`.
 | `test_windows_locking.py` | 17 | Portable regressions for Windows lock selection, errors and cleanup |
 | `test_optimax_packaging.py` | 38 | Archive contents, manifests, versions against the changelog, five hooks, no root `plugin.json`, determinism |
 | `test_release_safety.py` | 21 | Failure safety for archive building and promotion: rollback, interruption, symlinks, foreign files |
-| `test_stack_cli.py` | 403 | The `stack.py` CLI against temporary homes, fake binaries and fake MCP servers |
+| `test_stack_cli.py` | 404 | The `stack.py` CLI against temporary homes, fake binaries and fake MCP servers |
 | `test_stack_cli_surface.py` | 47 | The context CLI surface: trusted tool resolution, the `SessionStart` routing line, and loopback-only agentmemory recall |
 | `test_stack_hosts.py` | 197 | Claude and Codex host planners and the atomic applier |
 | `test_stack_install.py` | 130 | The consent store, install plans, services and project files |

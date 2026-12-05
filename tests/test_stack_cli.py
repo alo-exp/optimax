@@ -4706,6 +4706,23 @@ class CliSurfaceTests(StackCase):
         self.assertNotIn("graphify:", self.jread(self.manifest)["cli_routing"])
         self.assertEqual(self.mcp_names(), {"claude": {"graphify"}})
 
+    @needs_toml
+    def test_tl3_1_missing_mcp_launcher_refuses_cli_rewire(self):
+        self.fake_tools(("graphify", "lean-ctx"))
+        self.hosts()
+        self.put(self.codex_toml, "# keep this config\n")
+        args = ("wire", "--tools", "graphify,leanctx", "--yes", "--platform", "both", "--surface", "cli")
+        self.assertEqual(self.js(*args, "--remove-mcp")[0], 0)
+        self.assertIn("graphify:", self.jread(self.manifest)["cli_routing"])
+        self.assertEqual(self.mcp_names(), {"claude": set(), "codex": set()})
+        (self.bin / "graphify").unlink()
+        before = self.snapshot()
+        code, result = self.js(*args)
+        self.assertEqual(code, 1, result)
+        self.assertTrue(any("the MCP launcher for graphify does not resolve" in note and
+                            "install it or shorten the CLI paths" in note for note in result["notes"]), result)
+        self.assertEqual(self.snapshot(), before)
+
     def test_tl2_2_does_not_restore_mcp_without_wire_consent(self):
         self.fake_tools(("graphify", "graphify-mcp", "lean-ctx"))
         self.hosts(codex=False)

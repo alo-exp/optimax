@@ -110,12 +110,19 @@ class DispatchTests(unittest.TestCase):
         budget_line = ("Turn budget: 40 turns (~1.5M tokens). At about 80% of it, "
                        "stop and write a handoff report (done, not done, next step).")
         brief = "Do the assigned work."
-        budgeted_brief = brief + "\nTurn budget: 20 turns."
+        budgeted_brief = brief + "\n" + budget_line
+        prose = brief + '\nDo not copy the "Turn budget:" label into the report.'
+        different_budget = brief + "\nTurn budget: 20 turns."
+        quoted_budget = brief + '\nExample: "' + budget_line + '"'
         for platform, route, field in (("codex", "codex-spawn", "message"),
                                        ("claude", "claude-agent", "prompt")):
             for case, extra, original, expected in (
-                ("append", {"brief_budget_line": budget_line}, brief, brief + "\n" + budget_line),
-                ("preserve", {"brief_budget_line": budget_line}, budgeted_brief, budgeted_brief),
+                ("append", {"brief_budget_line": budget_line}, brief, budgeted_brief),
+                ("label in prose", {"brief_budget_line": budget_line}, prose, prose + "\n" + budget_line),
+                ("different line", {"brief_budget_line": budget_line}, different_budget,
+                 different_budget + "\n" + budget_line),
+                ("quote in prose", {"brief_budget_line": budget_line}, quoted_budget, quoted_budget + "\n" + budget_line),
+                ("exact line", {"brief_budget_line": budget_line}, budgeted_brief, budgeted_brief),
                 ("no reservation budget", {}, brief, brief),
             ):
                 with self.subTest(route=route, case=case):

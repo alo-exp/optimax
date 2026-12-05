@@ -284,7 +284,8 @@ class ChangelogDocTests(DocTestCase):
             "an identical re-assess can add a missed usage observation",
             "over-budget runs at their measured values", "pi runs' measured tokens",
             "no longer needs the tool's mcp launcher", "keeps every tool routed",
-            "native dispatch adds `brief_budget_line` to the task brief",
+            "native dispatch adds `brief_budget_line` to the task brief when `prepare` supplied it and the brief "
+            "does not already contain that exact line.",
             # context stack
             "`wire --surface cli`", "`--remove-mcp`", "`ensure`", "`recall`", "`on --auto-install`",
             "per-host back-off", "24-hour per-tool failure back-off", "a new pin table resets", "256 kib",
@@ -1931,8 +1932,11 @@ class TL2DocTests(DocTestCase):
             with self.subTest(doc=name):
                 self.assertDocHas(normal(read(name)), normal(
                     "If a later CLI wire drops a previously routed tool because its CLI no longer resolves or the "
-                    "400-character line cannot fit it, Optimax restores its missing MCP entry and names the tool. "
-                    "If it cannot register the fallback, the recorded CLI routing stays unchanged."
+                    "400-character line cannot fit it, Optimax restores its missing MCP entry and names the tool, "
+                    "but only if its MCP launcher resolves. If the launcher does not resolve, Optimax refuses the "
+                    "wire, names the tool, and leaves the manifest, CLI routing, and host files unchanged. Install "
+                    "the launcher or shorten the CLI paths. Other fallback registration failures also leave the "
+                    "recorded CLI routing unchanged."
                 ), name)
 
     def test_background_ensure_documents_both_skip_reasons(self):
@@ -1973,7 +1977,8 @@ class TL2DocTests(DocTestCase):
         self.assertDocHasAll(text, (
             "an identical re-assess can add a missed usage observation unless the run already has `ok` usage or "
             "measured pi usage. budgets and status count only the last observation per run.",
-            "a later cli wire restores a missing mcp entry for a tool it drops from the routing line",
+            "a later cli wire restores a missing mcp entry for a tool it drops from the routing line only when "
+            "its mcp launcher resolves; otherwise the wire is refused and nothing changes",
             'with no `--platform`, the section still appears and marks itself with `"applies_to": "claude"`',
             "non-regular settings paths such as fifos are skipped",
             "malformed claude token counts leave usage `unknown`",

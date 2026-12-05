@@ -1384,6 +1384,12 @@ def plan_cli_fallback(c, view, w, previous):
     elif w.fallback and hosts_mod.ci_active(c.env):
         w.blocked = refuse_route_loss(w, "CI or OPTIMAX_STACK_SKIP_HOST disables host writes")
     elif w.fallback:
+        for name in w.fallback:
+            tool = dropped[name]
+            if not resolve_cmd(rt.launch_spec(w.payload, tool)["command"], c.env):
+                w.blocked = refuse_route_loss(w, "the MCP launcher for %s does not resolve; "
+                                              "install it or shorten the CLI paths" % tool)
+                return
         w.host_entries = {h: {n: e for n, e in rt.mcp_entries(w.payload, host=h).items() if n in missing[h]}
                           for h in c.hosts}
 
