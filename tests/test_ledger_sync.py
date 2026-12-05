@@ -255,6 +255,7 @@ class LedgerSyncTests(unittest.TestCase):
         # team.json never enables activation, even with sync on.
         self.assertEqual((status["default"], status["source"], status["suggest"]), ("unset", None, False))
         self.assertEqual(engine.status("session-t")["session_state"], "unset")
+        self.assert_no_network_for_inactive_sync(path, engine)
         self.work(engine, "session-t")
         # Team sync only matters for a session that is on: an unset or off session is refused.
         start = self.head(path)
@@ -262,8 +263,10 @@ class LedgerSyncTests(unittest.TestCase):
             if session == "session-off":
                 engine.set_enabled(session, False)
             with self.subTest(session=session):
-                for result in (self.sync(engine, session, push=True), engine.reconcile(session)):
-                    self.assertEqual((result["status"], result["reasons"]), ("refused", ["session_not_on"]))
+                with patch.object(engine, "_network", wraps=engine._network) as network:
+                    for result in (self.sync(engine, session, push=True), engine.reconcile(session)):
+                        self.assertEqual((result["status"], result["reasons"]), ("refused", ["session_not_on"]))
+                    network.assert_not_called()
         self.assertEqual(self.head(path), start)
         output = io.StringIO()
         with patch("sys.stdout", output):
@@ -527,6 +530,27 @@ class LedgerSyncTests(unittest.TestCase):
 
     # ---------------------------------------------------------------- pushing
 
+    def assert_no_network_for_inactive_sync(self, path, engine):
+        upstream = self.clone("advanced", "main")
+        git(upstream, "commit", "-qm", "advance origin", "--allow-empty")
+        git(upstream, "push", "-q", "origin", "main")
+        refs = git(path, "show-ref").stdout
+        with patch.object(engine, "_network", wraps=engine._network) as network:
+            result = self.sync(engine, "session-t", push=True)
+        self.assertEqual(git(path, "show-ref").stdout, refs)
+        network.assert_not_called()
+        self.assertEqual(result["reasons"], ["no_ledger"])
+        self.assertFalse(engine.path.exists())
+        git(path, "remote", "set-head", "origin", "-d")
+        git(path, "remote", "set-url", "origin", str(self.base / "missing-origin"))
+        output = io.StringIO()
+        with patch("sys.stdout", output):
+            code = performance.main(["--root", str(path), "--user", USER, "--session", "session-t", "sync", "--push"])
+        self.assertEqual((code, json.loads(output.getvalue())["reasons"]), (0, ["no_ledger"]))
+        self.assertEqual(engine.reconcile("session-t")["reasons"], ["no_ledger"])
+        git(path, "remote", "set-url", "origin", str(self.origin))
+        git(path, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+
     def test_push_updates_only_the_current_non_default_branch(self):
         path = self.clone("pusher", "thread-p")
         engine = Engine(path, USER)
@@ -577,10 +601,17 @@ class LedgerSyncTests(unittest.TestCase):
         hook.chmod(0o755)
         self.sleeps.clear()
         self.work(engine, "session-f2", label="again")
+        pre_push_head = self.head(path)
+        remote_head = git(self.origin, "rev-parse", "refs/heads/thread-f").stdout
         rejected = self.sync(engine, "session-f2", push=True)
         self.assertEqual((rejected["status"], rejected["reasons"], rejected["push_attempts"], rejected["committed"]),
                          ("push_failed", ["push_rejected"], 1, True))
         self.assertIn("push refused by hook", rejected["detail"])
+        self.assertEqual(self.head(path), rejected["commit"])
+        self.assertNotEqual(self.head(path), pre_push_head)
+        self.assertEqual(git(self.origin, "rev-parse", "refs/heads/thread-f").stdout, remote_head)
+        self.assertNotIn("restored", rejected)
+        self.assertIn("a failed push leaves the local commit in place", Engine.sync.__doc__)
         self.assertEqual(self.sleeps, [])
         hook.unlink()
         failures["push"] = 99
@@ -597,9 +628,14 @@ class LedgerSyncTests(unittest.TestCase):
         thread_b = self.clone("thread-b", "thread-b")  # cloned before A's ledger reached main
         engine_a, engine_b = Engine(thread_a, USER), Engine(thread_b, USER)
         self.work(engine_a, "session-a", pairs=2, label="a")
+        engine_a.path.write_bytes(engine_a.path.read_bytes().replace(b"\r\n", b"\n").rstrip(b"\n"))
         self.assertEqual(self.sync(engine_a, "session-a", push=True)["status"], "pushed")
         self.merge_to_main(thread_a, "thread-a")
-        main_rows = rows_of(self.origin_ledger("refs/heads/main"))
+        base = subprocess.run(["git", "-C", str(self.origin), "cat-file", "blob", "refs/heads/main:" + LEDGER],
+                              capture_output=True, check=True).stdout
+        self.assertIn(b"\n", base)
+        self.assertNotIn(b"\r\n", base)
+        main_rows = rows_of(base.decode("utf-8"))
 
         # B: one pair on the track A also started (same rung and model, another epoch), two on its own
         # track, one unverified.
@@ -618,8 +654,8 @@ class LedgerSyncTests(unittest.TestCase):
         self.assertEqual(report["kept_pending"], 1)  # the current session's in-flight reservation survives
 
         merged = rows_of(self.ledger_text(thread_b))
-        self.assertEqual(merged[:len(main_rows)], main_rows)  # main's rows come first, byte-identical
-        self.assertTrue(self.ledger_text(thread_b).startswith(self.origin_ledger("refs/heads/main")))
+        self.assertEqual(merged[:len(main_rows)], main_rows)
+        self.assertEqual(engine_b.path.read_bytes()[:len(base)], base)  # exact Git blob, even without a final newline
         self.assertEqual([row["sequence"] for row in merged], [str(i) for i in range(1, len(merged) + 1)])
         status = engine_b.status("session-b")  # the result loads
         self.assertTrue(status["enabled"])
@@ -652,8 +688,10 @@ class LedgerSyncTests(unittest.TestCase):
         conflicted = git(thread_b, "merge", "--no-edit", "origin/main", check=False)
         self.assertNotEqual(conflicted.returncode, 0)
         self.assertIn(LEDGER, git(thread_b, "diff", "--name-only", "--diff-filter=U").stdout)
-        # During the merge the session is read from our side of the conflict: an unknown session is refused.
-        stranger = self.sync(engine_b, "session-unknown", push=True)
+        # During the merge the session is read from stage 2, before any network command.
+        with patch.object(engine_b, "_network", wraps=engine_b._network) as network:
+            stranger = self.sync(engine_b, "session-unknown", push=True)
+            network.assert_not_called()
         self.assertEqual((stranger["status"], stranger["reasons"]), ("refused", ["session_not_on"]))
         self.assertIn(LEDGER, git(thread_b, "diff", "--name-only", "--diff-filter=U").stdout)
         resolved = self.sync(engine_b, "session-b", push=True)
@@ -708,20 +746,24 @@ class LedgerSyncTests(unittest.TestCase):
         git(thread_b, "fetch", "-q", "origin")
         self.assertNotEqual(git(thread_b, "merge", "--no-edit", "origin/main", check=False).returncode, 0)
         before = (thread_b / LEDGER).read_bytes()
-        unmerged = git(thread_b, "ls-files", "-u").stdout
+        unmerged = git(thread_b, "ls-files", "--stage").stdout
         self.assertIn(b"<<<<<<<", before)
         real = performance._git
 
         def refuse_add(root, *args, **kwargs):
+            result = real(root, *args, **kwargs)
             if args and args[0] == "add":
-                return performance._GitResult(1, b"", "fatal: unable to write index")
-            return real(root, *args, **kwargs)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(git(thread_b, "ls-files", "-u", "--", LEDGER).stdout, "")
+                return performance._GitResult(1, b"", "staging failed after updating the ledger entry")
+            return result
 
         with patch.object(performance, "_git", side_effect=refuse_add):
             failed = self.sync(engine_b, "session-b", push=True)
-        self.assertEqual((failed["status"], failed["reasons"]), ("commit_failed", ["add_failed"]))
+        self.assertEqual((failed["status"], failed["reasons"], failed["restored"]),
+                         ("commit_failed", ["add_failed"], True))
         self.assertEqual((thread_b / LEDGER).read_bytes(), before, "the working ledger is as it was before sync")
-        self.assertEqual(git(thread_b, "ls-files", "-u").stdout, unmerged)
+        self.assertEqual(git(thread_b, "ls-files", "--stage").stdout, unmerged)
         resolved = self.sync(engine_b, "session-b", push=True)  # and a later sync still resolves the conflict
         self.assertEqual(resolved["status"], "merge_resolved")
 
@@ -854,15 +896,43 @@ class LedgerSyncTests(unittest.TestCase):
         hook = thread_b / ".git" / "hooks" / "pre-commit"
         hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
         hook.chmod(0o755)
-        before = self.ledger_text(thread_b)
+        before = engine.path.read_bytes().replace(b"\r\n", b"\n")
+        engine.path.write_bytes(before)
+        head = self.head(thread_b)
         result = self.sync(engine, "session-b", push=True)  # reconcile rewrites, then the commit is rejected
-        self.assertEqual((result["status"], result["reasons"], result["restored"]),
-                         ("commit_failed", ["commit_failed"], True))
+        self.assertEqual((result["status"], result["reasons"], result["restored"], result["committed"]),
+                         ("commit_failed", ["commit_failed"], True, False))
+        self.assertEqual(self.head(thread_b), head)
         self.assertTrue(result["reconcile"]["changed"])
-        self.assertEqual(self.ledger_text(thread_b), before)
+        with self.subTest(rollback="raw worktree bytes"):
+            self.assertEqual(engine.path.read_bytes(), before)
         self.assertEqual(git(thread_b, "ls-files", "--", LEDGER).stdout, "")  # never staged before: still not
         self.assertEqual(git(thread_b, "diff", "--cached", "--name-only").stdout, "")
         engine.status("session-b")
+        # Exercise flagged entries independently of the rollback assertion above.
+        engine.path.write_bytes(before)
+        # An index entry with flags is refused rather than being staged or incorrectly restored.
+        (thread_b / "unrelated").write_text("staged separately\n", encoding="utf-8")
+        git(thread_b, "add", "unrelated")
+        git(thread_b, "add", "-N", "-f", LEDGER)
+        for flag in (None, "--assume-unchanged", "--skip-worktree"):
+            with self.subTest(flag=flag):
+                if flag:
+                    git(thread_b, "add", "-f", LEDGER)
+                    git(thread_b, "update-index", flag, "--", LEDGER)
+                index = git(thread_b, "ls-files", "--stage", "--debug").stdout
+                cached = git(thread_b, "diff", "--cached", "--binary").stdout
+                start = self.head(thread_b)
+                refused = self.sync(engine, "session-b", push=True)
+                self.assertEqual(git(thread_b, "ls-files", "--stage", "--debug").stdout, index)
+                self.assertEqual(git(thread_b, "diff", "--cached", "--binary").stdout, cached)
+                self.assertEqual(self.head(thread_b), start)
+                self.assertEqual(engine.path.read_bytes(), before)
+                self.assertEqual((refused["status"], refused["reasons"]), ("refused", ["index_not_restorable"]))
+                self.assertNotIn("reconcile", refused)
+            if flag:
+                git(thread_b, "update-index", flag.replace("--", "--no-", 1), "--", LEDGER)
+        git(thread_b, "update-index", "--force-remove", "--", LEDGER)
         # A previously staged entry is put back exactly as it was.
         git(thread_b, "add", "-f", LEDGER)
         staged = git(thread_b, "ls-files", "-s", "--", LEDGER).stdout

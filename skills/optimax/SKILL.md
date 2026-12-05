@@ -74,7 +74,7 @@ Send a bounded, read-only brief containing the objective, constraints, raw evide
 
 The Orchestrator independently checks the advice, resolves disagreements, and owns the decision. Do not blindly follow the Advisor or let it approve itself. An Advisor does not implement its own recommendation in that advisory run. If no eligible Advisor can be invoked, report the exact capability or access blocker, continue independent authorized work, and leave the dependent plan/design unfinalized unless the user explicitly grants an exception. Do not imply that a skill can create missing model-selection capabilities.
 
-**Advisor stall policy.** Wait at most 3 minutes with no output from an Advisor (6 minutes at xhigh). Then interrupt it, `abandon` its run and prepare one replacement at the next lower effort. At the lowest rung of the Advisor Ladder (Claude Opus Medium, Codex Sol XHigh) there is no lower effort, so the replacement is prepared at the same rung. Never two Advisors for one consultation. If the replacement also stalls, proceed and disclose it. Do not ask the user.
+**Advisor stall policy.** Wait at most 3 minutes with no output from an Advisor (6 minutes at xhigh). Then interrupt it, `abandon` its run and prepare at most one replacement at the controller-selected rung, with the same consultation floor. Never two Advisors at once. If no eligible replacement can run or it also stalls, report the blocker, continue independent authorized work, and leave the dependent plan/design unfinalized unless the user explicitly grants an exception.
 
 ### Fable rungs: cost and native advisor caveat
 

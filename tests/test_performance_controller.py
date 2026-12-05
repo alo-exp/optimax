@@ -560,7 +560,7 @@ class DoctorTests(DamagedLedgerCase):
         result = self.ok(repo, "u1", "sA", "doctor")
         self.assertTrue(result["git_tracked"])
         self.assertTrue(result["head_copy_valid"])
-        restore = "git -C %s restore -- model-perf/u1-model-perf.csv" % shlex.quote(str(repo.resolve()))
+        restore = "git -C %s restore --source=HEAD --worktree -- model-perf/u1-model-perf.csv" % shlex.quote(str(repo.resolve()))
         self.assertEqual(result["restore_command"], restore)
         refused = self.cli(repo, "u1", "sA", "--repair", "doctor")
         self.assertEqual(refused.returncode, 1)
@@ -687,7 +687,14 @@ class LenientOffTests(DamagedLedgerCase):
 
     def test_other_commands_stay_refused_when_the_first_row_is_the_damage(self):
         self.break_first_row()
-        self.ok(self.root, "u1", "sA", "off")
+        kept = self.path.read_bytes()
+        damaged = kept + b'2,6,"torn'
+        self.path.write_bytes(damaged)
+        result = self.ok(self.root, "u1", "sA", "off")
+        self.assertTrue(result["ledger_damaged"], "the first row is still corrupt")
+        self.assertEqual(Path(result["ledger_backup"]).read_bytes(), damaged)
+        self.assertTrue(self.path.read_bytes().startswith(kept))
+        self.assertEqual(json.loads(self.last_record()[-1])["enabled"], False)
         self.assertEqual(self.cli(self.root, "u1", "sA", "status").returncode, 1)
         on = self.cli(self.root, "u1", "sA", "on")
         self.assertEqual(on.returncode, 1)
@@ -1526,6 +1533,17 @@ class RequestInputTests(ControllerCase):
         self.assertTrue(json.loads(done.stdout)["eligible"])
 
     def test_prepare_and_assess_accept_inline_json(self):
+        ledger = self.ledger(self.root, "u1")
+        before = ledger.read_bytes()
+        for needed, message in ((0, "needed must be a boolean"), (None, "needed must be a boolean"),
+                                (False, "needed is only valid for an Advisor"),
+                                (True, "needed is only valid for an Advisor")):
+            with self.subTest(needed=needed):
+                bad = self.cli(self.root, "u1", "s1", "prepare", "--json",
+                               json.dumps(self.prepare_request(needed=needed)))
+                self.assertEqual(bad.returncode, 1, bad.stdout)
+                self.assertIn(message, bad.stderr)
+                self.assertEqual(ledger.read_bytes(), before)
         done = self.cli(self.root, "u1", "s1", "prepare", "--json", json.dumps(self.prepare_request()))
         self.assertEqual(done.returncode, 0, done.stderr)
         run = json.loads(done.stdout)
@@ -1926,23 +1944,20 @@ class LenientOffRepairTests(DamagedLedgerCase):
     def last_rows(self):
         return read_records(self.path)
 
-    def assert_off_recorded(self, result):
-        self.assertTrue(result["ledger_damaged"])
-        self.assertEqual(result["session_state"], "off")
-        self.assertFalse(result["enabled"])
-
     def test_off_works_on_a_torn_tail_inside_a_quoted_field_and_keeps_a_copy_of_every_byte(self):
         torn = self.good[:-40]  # cut inside the launch row's quoted data field
         self.path.write_bytes(torn)
-        done = self.cli(self.root, "u1", "sA", "off")
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assert_off_recorded(json.loads(done.stdout))
+        result = self.ok(self.root, "u1", "sA", "off")
+        self.assertEqual((result["session_state"], result["enabled"]), ("off", False))
+        self.assertFalse(result["ledger_damaged"])
+        self.assertTrue(result["ledger_repaired"])
         backups = [name for name in os.listdir(self.root / "model-perf") if ".corrupt-" in name]
         self.assertEqual(len(backups), 1)
         self.assertEqual((self.root / "model-perf" / backups[0]).read_bytes(), torn, "the damaged bytes are kept")
         status = self.ok(self.root, "u1", "sA", "status")
         self.assertEqual(status["session_state"], "off")
         self.assertEqual(self.ok(self.root, "u1", "sB", "status")["session_state"], "on")
+        self.check_torn_legacy_ledger()
 
     def test_off_on_a_torn_tail_is_idempotent_and_the_second_call_writes_nothing(self):
         self.path.write_bytes(self.good[:-40])
@@ -1958,10 +1973,15 @@ class LenientOffRepairTests(DamagedLedgerCase):
         lines[3] = lines[3].replace(b"sB", b"s\xff")
         damaged = b"\r\n".join(lines)
         self.path.write_bytes(damaged)
-        done = self.cli(self.root, "u1", "sA", "off")
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assert_off_recorded(json.loads(done.stdout))
-        self.assertTrue(self.path.read_bytes().startswith(damaged), "append-only: the damaged bytes stay")
+        report = self.ok(self.root, "u1", "sA", "doctor")
+        self.assertEqual((report["first_bad"]["sequence"], report["first_bad"]["reason"]), (3, "invalid UTF-8 bytes"))
+        result = self.ok(self.root, "u1", "sA", "off")
+        self.assertEqual((result["session_state"], result["enabled"]), ("off", False))
+        self.assertFalse(result["ledger_damaged"])
+        self.assertEqual(Path(result["ledger_backup"]).read_bytes(), damaged)
+        self.assertTrue(self.path.read_bytes().startswith(b"\r\n".join(lines[:3]) + b"\r\n"))
+        self.assertTrue(self.ok(self.root, "u1", "sA", "doctor", "--repair")["healthy"])
+        self.assertEqual(self.ok(self.root, "u1", "sA", "status")["session_state"], "off")
 
     def test_off_works_on_a_header_only_ledger_and_leaves_a_healthy_one(self):
         header = self.good.split(b"\r\n")[0] + b"\r\n"
@@ -1996,6 +2016,37 @@ class LenientOffRepairTests(DamagedLedgerCase):
         self.assertIn("and then `off`", message)
         self.assertTrue(done.stderr.strip().endswith(self.doctor_command()), done.stderr)
         self.assertEqual(self.path.read_bytes(), damaged)
+
+    def check_torn_legacy_ledger(self):
+        for tracked in (False, True):
+            with self.subTest(tracked=tracked):
+                repo = self.repo("legacy with history") if tracked else self.root
+                engine = Engine(repo, "u1")
+                engine.set_enabled("legacy-session", True)
+                records = read_records(engine.path)
+                tier = records[0].index("tier")
+                legacy = [row[:tier] + row[tier + 1:] for row in records]
+                for row in legacy[1:]:
+                    row[0] = "1"
+                write_records(engine.path, legacy)
+                healthy = engine.path.read_bytes()
+                self.assertEqual(self.ok(repo, "u1", "legacy-session", "status")["session_state"], "on")
+                self.assertEqual(engine.path.read_bytes(), healthy)
+                if tracked:
+                    git(repo, "add", "-f", str(engine.path))
+                    git(repo, "commit", "-qm", "legacy ledger")
+                damaged = healthy + b'1,3,"torn'
+                engine.path.write_bytes(damaged)
+                self.assertEqual(self.ok(repo, "u1", "sA", "doctor")["valid_prefix_rows"], len(legacy) - 1)
+                prefs = self.base / "prefs.json"
+                result = self.ok(repo, "u1", "legacy-session", "off", env={"OPTIMAX_PREFS_PATH": str(prefs)})
+                self.assertFalse(prefs.exists())
+                self.assertFalse(result["ledger_damaged"])
+                self.assertEqual(Path(result["ledger_backup"]).read_bytes(), damaged)
+                repaired = read_records(engine.path)
+                self.assertEqual(repaired[:-1], records)
+                self.assertEqual(repaired[-1][0], "2")
+                self.assertEqual(self.ok(repo, "u1", "legacy-session", "status")["session_state"], "off")
 
     def test_an_empty_file_or_a_cut_header_starts_a_fresh_ledger_with_off_recorded(self):
         for content in (b"", b"\r\n", self.good[:20], self.good.split(b"\r\n")[0][:-1]):
@@ -2051,8 +2102,8 @@ class LenientOffRepairTests(DamagedLedgerCase):
         path.write_bytes(path.read_bytes().replace(b"event_type", b"kind", 1))
         done = self.cli(repo, "u1", "sA", "off")
         self.assertEqual(done.returncode, 1)
-        self.assertIn("git -C %s restore -- model-perf/u1-model-perf.csv" % shlex.quote(str(repo.resolve())),
-                      done.stderr)
+        self.assertIn("git -C %s restore --source=HEAD --worktree -- model-perf/u1-model-perf.csv"
+                      % shlex.quote(str(repo.resolve())), done.stderr)
         self.assertNotIn("--repair", done.stderr.split("Or diagnose")[0])
 
 
@@ -2090,8 +2141,11 @@ class CaseVariantUserTests(ControllerCase):
         return engine
 
     def test_off_adopts_the_spelling_the_ledger_already_holds(self):
+        damaged = self.path.read_bytes()
         result = self.case_folded("U1").set_enabled("s1", False)
-        self.assertTrue(result["ledger_damaged"])
+        self.assertFalse(result["ledger_damaged"])
+        self.assertEqual(Path(result["ledger_backup"]).read_bytes(), damaged)
+        self.assertEqual(Engine(self.root, "u1").status("s1")["session_state"], "off")
         last = read_records(self.path)[-1]
         self.assertEqual(last[4], "u1", "the appended row carries the owner's spelling")
         self.assertEqual(json.loads(last[-1])["enabled"], False)
@@ -2998,7 +3052,7 @@ class TrackedDamagedLedger(ControllerCase):
 
     def setUp(self):
         super().setUp()
-        self.root = self.repo()
+        self.root = self.repo("checkout with spaces")
         engine = Engine(self.root, "u1")
         engine.set_enabled("sA", True)
         self.path = engine.path
@@ -3021,22 +3075,34 @@ class TrackedDamagedLedger(ControllerCase):
         self.assertTrue(report["git_tracked"])
         self.assertFalse(report["head_copy_valid"])
 
-    def test_the_restore_command_works_from_any_directory(self):
-        report = Engine(self.root, "u1").doctor()
-        command = report["restore_command"]
-        self.assertIn("-C", command)
+    def assert_restores_head(self, command, staged):
         outside = self.base / "elsewhere"
         outside.mkdir()
         done = subprocess.run(shlex.split(command), cwd=outside, capture_output=True, text=True,
-                              env=dict(os.environ, **{"GIT_CONFIG_GLOBAL": os.devnull}))
+                              env=dict(os.environ, **GIT_ENV))
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.path.read_bytes(), self.good)
+        self.assertEqual(git(self.root, "ls-files", "-s", "--", str(self.path)), staged)
+        self.assertEqual(shlex.split(command), ["git", "-C", str(self.root), "restore", "--source=HEAD",
+                                               "--worktree", "--", "model-perf/u1-model-perf.csv"])
+
+    def stage_distinct_copy(self):
+        self.path.write_bytes(b"staged, not committed\n")
+        git(self.root, "add", "-f", str(self.path))
+        self.path.write_bytes(b"damaged worktree header\n")
+        return git(self.root, "ls-files", "-s", "--", str(self.path))
+
+    def test_the_restore_command_works_from_any_directory(self):
+        staged = self.stage_distinct_copy()
+        report = Engine(self.root, "u1").doctor()
+        self.assertTrue(report["head_copy_valid"])
+        self.assert_restores_head(report["restore_command"], staged)
 
     def test_the_restore_hint_in_the_off_refusal_is_root_anchored_too(self):
-        self.path.write_bytes(b"not a ledger\n")
+        staged = self.stage_distinct_copy()
         done = self.cli(self.root, "u1", "sA", "off")
         self.assertEqual(done.returncode, 1)
-        self.assertIn("git -C %s restore -- model-perf/u1-model-perf.csv" % shlex.quote(str(self.root)), done.stderr)
+        self.assert_restores_head(done.stderr.split("restore it with `", 1)[1].split("`", 1)[0], staged)
 
 
 class WindowsQuoting(ControllerCase):
@@ -3188,7 +3254,61 @@ class LenientOffReadsValidatedRowsOnly(DamagedLedgerCase):
         text = out.getvalue().encode("utf-8")
         self.path.write_bytes(self.good + (text if trailing_newline else text.rstrip(b"\r\n")))
 
-    def test_an_invalid_unterminated_last_row_that_says_off_is_cut_and_the_off_survives_repair(self):
+    def check_bad_on_row_after_an_off_prefix_with_guard(self):
+        self.ok(self.root, "u1", "sA", "off")
+        prefix = self.path.read_bytes()
+        self.ok(self.root, "u1", "sA", "on")
+        self.ok(self.root, "u1", "sA", "prepare", request=self.prepare_request())
+        valid_on = self.path.read_bytes()
+        records = read_records(self.path)
+        self.assertEqual(records[-2][3], "session")
+        records[-2][1] = "bad-sequence"
+        write_records(self.path, records)
+        damaged = self.path.read_bytes()
+        self.assertTrue(damaged.startswith(prefix))
+        env = {k: v for k, v in self.env.items() if not k.startswith(("OPTIMAX_", "CODEX_", "CLAUDE_"))}
+        env.update(OPTIMAX_USER="u1", OPTIMAX_PREFS_PATH=str(self.base / "prefs.json"))
+        guard = [sys.executable, "-I", "-B", str(SCRIPT.with_name("dispatch_guard.py"))]
+
+        def run_guard(event, **fields):
+            payload = dict(fields, cwd=str(self.root), session_id="sA", hook_event_name=event)
+            done = subprocess.run(guard, input=json.dumps(payload), text=True, capture_output=True,
+                                  env=env, timeout=30)
+            self.assertEqual((done.returncode, done.stderr), (0, ""))
+            return done.stdout
+
+        def dispatch():
+            return run_guard("PreToolUse", tool_name="Agent", tool_input={"prompt": "do the work",
+                             "subagent_type": "general-purpose", "model": "haiku"})
+
+        # Check hook delivery with an on ledger independent of how the guard handles a bad row.
+        self.path.write_bytes(valid_on)
+        self.assertEqual(json.loads(dispatch())["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertEqual(json.loads(run_guard("Stop", stop_hook_active=False))["decision"], "block")
+        self.path.write_bytes(damaged)
+        result = self.ok(self.root, "u1", "sA", "off", env=env)
+        self.assertFalse(result["ledger_damaged"], "the bad on row must be removed even without a state change")
+        self.assertFalse(result["changed"])
+        self.assertTrue(result["ledger_repaired"])
+        backup = Path(result["ledger_backup"])
+        self.assertEqual(backup.read_bytes(), damaged)
+        self.assertEqual(self.path.read_bytes(), prefix)
+        self.assertEqual(self.ok(self.root, "u1", "sA", "status")["session_state"], "off")
+        self.assertEqual(dispatch(), "")
+        self.assertEqual(run_guard("Stop", stop_hook_active=False), "")
+        mtime = self.path.stat().st_mtime_ns
+        repeat = self.ok(self.root, "u1", "sA", "off")
+        self.assertEqual(repeat["session_state"], "off")
+        self.assertEqual(self.path.read_bytes(), prefix)
+        self.assertEqual(self.path.stat().st_mtime_ns, mtime)
+        self.assertEqual(list(self.path.parent.glob("*.corrupt-*")), [backup])
+        self.assertFalse(Path(env["OPTIMAX_PREFS_PATH"]).exists())
+        backup.unlink()
+
+    def test_off_repairs_damage_after_a_validated_prefix(self):
+        with self.subTest(damage="bad on row after off"):
+            self.check_bad_on_row_after_an_off_prefix_with_guard()
+        self.path.write_bytes(self.good)
         self.invalid_off_row(trailing_newline=False)
         damaged = self.path.read_bytes()
         done = self.cli(self.root, "u1", "sA", "off")
@@ -3294,11 +3414,13 @@ class LenientOffWording(DamagedLedgerCase):
         self.assertIn("started over", result["hint"])
         self.assertEqual(self.ok(self.root, "u1", "sA", "status")["session_state"], "off")
 
-    def test_a_real_cut_still_says_so_and_stays_damaged(self):
+    def test_a_csv_cut_says_which_row_was_removed_and_leaves_a_healthy_ledger(self):
         self.path.write_bytes(self.good[:-40])
         result = self.ok(self.root, "u1", "sA", "off")
-        self.assertIs(result["ledger_damaged"], True)
-        self.assertIn("could not be read past its last parseable row", result["hint"])
+        self.assertIs(result["ledger_damaged"], False)
+        self.assertIn("Row %d" % (len(read_records_good(self.good)) - 1), result["hint"])
+        self.assertIn(Path(result["ledger_backup"]).name, result["hint"])
+        self.assertTrue(self.ok(self.root, "u1", "sA", "doctor")["healthy"])
 
     def test_damage_that_stays_is_still_reported_as_damaged(self):
         records = read_records(self.path)
@@ -3348,12 +3470,19 @@ class UserSpellingWithDamage(DamagedLedgerCase):
         self.assertNotIn("ledger holds user U1, not u1", done.stderr.split("sequence 3")[0])
 
     def test_doctor_reports_the_damage_row_and_still_names_the_owner(self):
-        report = self.ok(self.root, "u1", "sA", "doctor")
-        self.assertFalse(report["healthy"])
-        self.assertEqual(report["first_bad"]["sequence"], 3)
-        self.assertEqual(report["ledger_user"], "U1")
-        self.assertIn("rerun with --user U1", report["hint"])
-        self.assertNotIn("Nothing is wrong", report["hint"])
+        invalid_time = self.path.read_bytes()
+        invalid_utf8 = invalid_time.replace(b"not-a-time", b"2026-12-04T10:00:00+00:00").replace(b"sB", b"s\xff")
+        for damaged in (invalid_time, invalid_utf8):
+            with self.subTest(utf8=damaged == invalid_utf8):
+                self.path.write_bytes(damaged)
+                report = self.ok(self.root, "u1", "sA", "doctor")
+                self.assertFalse(report["healthy"])
+                self.assertEqual(report["first_bad"]["sequence"], 3)
+                self.assertEqual(report["ledger_user"], "U1")
+                self.assertIn("rerun with --user U1", report["hint"])
+                self.assertNotIn("Nothing is wrong", report["hint"])
+                if damaged == invalid_utf8:
+                    self.assertEqual(report["first_bad"]["reason"], "invalid UTF-8 bytes")
 
     def test_doctor_under_the_owner_spelling_reports_the_same_damage(self):
         self.path.rename(self.path.with_name("U1-model-perf.csv"))
