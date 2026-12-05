@@ -516,17 +516,21 @@ def _link_bins(sh, tool, staged):
     final = sh / "tools" / tool
     bin_dir = sh / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    targets = {}
+    for name in staged:
+        try:
+            targets[name] = os.readlink(str(bin_dir / name))
+        except FileNotFoundError:
+            targets[name] = None
+        # Any other error (including a non-symlink destination) stops before any bin is replaced.
     previous = {}
     for name, rel in staged.items():
         link = bin_dir / name
-        try:
-            previous[name] = os.readlink(str(link))
-        except OSError:
-            previous[name] = None
         temp = bin_dir / (".%s.%s" % (name, secrets.token_hex(4)))
         try:
             os.symlink(str(final / rel), str(temp))
             os.replace(str(temp), str(link))
+            previous[name] = targets[name]
         except OSError:
             if os.path.lexists(str(temp)):
                 try:

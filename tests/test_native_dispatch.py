@@ -449,8 +449,34 @@ class RoleAgentArgumentTests(unittest.TestCase):
             with self.subTest(role=role, family=family):
                 self.assertEqual(self.prepare(role, family)["subagent_type"], agent)
 
-    def test_a_static_subagent_type_is_kept(self):
-        self.assertEqual(self.prepare(subagent_type="general-purpose")["subagent_type"], "general-purpose")
+    def test_conflicting_static_subagent_type_is_refused_with_the_matching_agent(self):
+        for role, family, expected, conflicts in (
+            ("executor", "opus", "optimax:optimax-executor",
+             ("general-purpose", "claude", "", "  ", None, "optimax:optimax-executor-haiku")),
+            ("executor", "haiku", "optimax:optimax-executor-haiku",
+             ("optimax:optimax-advisor", "optimax-executor")),
+            ("advisor", "opus", "optimax:optimax-advisor",
+             ("optimax:optimax-executor", "optimax-reviewer", " Optimax:Optimax-Reviewer-Haiku ")),
+        ):
+            for agent in conflicts:
+                with self.subTest(role=role, family=family, agent=agent), self.assertRaisesRegex(ValueError, expected):
+                    self.prepare(role, family, subagent_type=agent)
+
+    def test_a_matching_static_subagent_type_is_kept(self):
+        for role, family, agent in (("executor", "opus", "optimax:optimax-executor"),
+                                    ("executor", "haiku", "optimax-executor-haiku"),
+                                    ("advisor", "opus", "optimax:optimax-advisor")):
+            with self.subTest(role=role, family=family):
+                self.assertEqual(self.prepare(role, family, subagent_type=agent)["subagent_type"], agent)
+
+    def test_an_unrelated_static_subagent_type_is_kept(self):
+        self.assertEqual(self.prepare(subagent_type="custom-review")["subagent_type"], "custom-review")
+
+    def test_static_subagent_type_is_kept_without_the_matching_agent_file(self):
+        with mock.patch.object(adapter, "_plugin_has", return_value=False):
+            for agent in ("general-purpose", "optimax:optimax-advisor"):
+                with self.subTest(agent=agent):
+                    self.assertEqual(self.prepare(subagent_type=agent)["subagent_type"], agent)
 
     def test_no_subagent_type_without_the_agent_file_or_the_schema_field(self):
         with mock.patch.object(adapter, "_plugin_has", return_value=False):

@@ -1905,3 +1905,81 @@ class UsageBudgetDocTests(DocTestCase):
             "low": (40, 1_500_000), "medium": (80, 4_000_000), "high": (120, 8_000_000),
             "super_high": (160, 12_000_000), "design": (120, 8_000_000), "advisor": (40, 2_000_000)})
         self.assertEqual(performance.WAVE_SIZE, 50)
+
+
+class TL2DocTests(DocTestCase):
+    """0.7.7 second review pass: lock the user-visible repairs in the release docs."""
+
+    def test_reassess_and_last_observation_are_documented(self):
+        calculator = "skills/optimax/references/calculator.md"
+        self.assertDocHasAll(normal(read(calculator)), (
+            "an identical retry with `usage` appends an observation unless the run already has one with "
+            "`status` `ok` or measured pi usage",
+            "budgets and `status` usage count only the last observation per `run_id`",
+        ), calculator)
+        page = "site/content/help/your-data.md"
+        text = normal(read(page))
+        self.assertDocHasAll(text, (
+            "an observation is appended",
+            "a retry can append another observation until usage is measured. budgets and status count only the "
+            "last observation per run.",
+        ), page)
+        self.assertDocLacks(text, "one line per run is appended", page)
+
+    def test_a_later_cli_wire_documents_restoring_the_mcp_fallback(self):
+        for name in ("skills/context-stack/SKILL.md", "skills/context-stack/references/routing.md"):
+            with self.subTest(doc=name):
+                self.assertDocHas(normal(read(name)), normal(
+                    "If a later CLI wire drops a previously routed tool because its CLI no longer resolves or the "
+                    "400-character line cannot fit it, Optimax restores its missing MCP entry and names the tool. "
+                    "If it cannot register the fallback, the recorded CLI routing stays unchanged."
+                ), name)
+
+    def test_background_ensure_documents_both_skip_reasons(self):
+        name = "skills/context-stack/SKILL.md"
+        self.assertDocHas(normal(read(name)), normal(
+            "Without effective consent, `--background` reports `no_consent`; with consent, if no consented tool "
+            "is missing or all are backed off, it reports `nothing_to_spawn`."
+        ), name)
+
+    def test_calculator_names_the_claude_platform_in_status(self):
+        name = "skills/optimax/references/calculator.md"
+        self.assertDocHasAll(normal(read(name)), (
+            "--platform claude status", '"applies_to": "claude"',
+        ), name)
+
+    def test_troubleshooting_explains_the_status_settings_scope(self):
+        name = "site/content/help/troubleshooting.md"
+        self.assertDocHasAll(normal(read(name)), (
+            'with no `--platform` or with `--platform claude`, `status` labels its `settings` section with '
+            '`"applies_to": "claude"`',
+            '`--platform codex` omits the section',
+        ), name)
+
+    def test_native_dispatch_docs_mirror_the_static_type_rule(self):
+        rule = normal(
+            "When the matching role-agent file exists, a matching static `subagent_type` is accepted. "
+            "A generic static `subagent_type` (`general-purpose`, `claude`, or an empty value) or a different "
+            "Optimax role agent (including the wrong Haiku variant) raises `ValueError` during preparation and "
+            "names the matching agent."
+        )
+        for name in ("skills/optimax/references/native-modes.md", "site/content/docs/hosts-and-native-modes.md"):
+            with self.subTest(doc=name):
+                self.assertDocHas(normal(read(name)), rule, name)
+
+    def test_the_release_notes_list_the_second_review_repairs(self):
+        name = "the 0.7.7 CHANGELOG section"
+        text = normal(release_section("0.7.7"))
+        self.assertDocHasAll(text, (
+            "an identical re-assess can add a missed usage observation unless the run already has `ok` usage or "
+            "measured pi usage. budgets and status count only the last observation per run.",
+            "a later cli wire restores a missing mcp entry for a tool it drops from the routing line",
+            'with no `--platform`, the section still appears and marks itself with `"applies_to": "claude"`',
+            "non-regular settings paths such as fifos are skipped",
+            "malformed claude token counts leave usage `unknown`",
+            "stack rollback preserves regular bin files",
+            "recall keeps its deadline even if the server trickles bytes",
+            "`ensure --background` reports `no_consent` without effective consent",
+            "native dispatch preparation rejects a generic or wrong-role `subagent_type`",
+        ), name)
+        self.assertDocLacks(text, "appends one observation per run", name)

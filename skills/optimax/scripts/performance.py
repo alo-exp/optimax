@@ -405,8 +405,8 @@ def _read_usage_tail(path, limit=USAGE_SCAN_LIMIT):
     return records, scan
 
 
-def _has_usage_observation(path, run_id):
-    """Check the whole sidecar on replay: the run may be older than the budget/status tail."""
+def _has_measured_usage(path, run_id):
+    """Check the whole sidecar on replay: a measured observation may be older than the budget/status tail."""
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     try:
         fd = _open_without_following(path, flags | getattr(os, "O_NOFOLLOW", 0))
@@ -422,7 +422,8 @@ def _has_usage_observation(path, run_id):
                 except ValueError:
                     continue
                 if (isinstance(record, dict) and record.get("schema") == usage_cost.SCHEMA
-                        and record.get("run_id") == run_id):
+                        and record.get("run_id") == run_id
+                        and (record.get("status") == "ok" or _measured_usage(record))):
                     return True
         return False
     finally:
@@ -492,7 +493,7 @@ def _usage_records(root, before=None):
     try:
         records = _read_usage_tail(usage_sidecar_path(root))[0]
         if before is None:
-            return records
+            return usage_cost.latest_observations(records)
         launched = _parse_timestamp(before)
     except Exception:  # noqa: BLE001 - budgets fail open to the tier defaults
         return []
@@ -503,7 +504,7 @@ def _usage_records(root, before=None):
                 kept.append(record)
         except (TypeError, ValueError):
             continue  # no readable time: not provably before the launch
-    return kept
+    return usage_cost.latest_observations(kept)
 
 
 def _over_budget(summary, budget):
@@ -526,7 +527,7 @@ def _usage_summary(root, session, now=None):
     now = now or datetime.now(timezone.utc)
     week_start = now - timedelta(days=7)
     windows = {scope: {"today": _usage_window(), "last_7_days": _usage_window()} for scope in ("session", "project")}
-    for record in records:
+    for record in usage_cost.latest_observations(records):
         try:
             when = parse_timestamp(record.get("recorded_at"))
         except (TypeError, ValueError):
@@ -2189,7 +2190,8 @@ class Engine:
             summary = settings_check.summary_line(findings, script, root)
         except Exception:  # noqa: BLE001 - the settings section never fails status
             keys, summary = [], None
-        return {"keys": keys, "summary": summary, "command": "python3 -I -B %s --root %s" % (script, root)}
+        return {"applies_to": "claude", "keys": keys, "summary": summary,
+                "command": "python3 -I -B %s --root %s" % (script, root)}
 
     def _status_usage(self, session):
         try:
@@ -3033,7 +3035,7 @@ class Engine:
         """Record the trusted host's review and actual execution receipt.
 
         `usage` (optional) is the receipt's `source_path` (the helper transcript, or a Pi session file). A new
-        assessment or an identical retry without an observation appends one to the local usage sidecar and reports
+        assessment or an identical retry without measured usage appends an observation to the local sidecar and reports
         `usage_observation`. Capture errors never fail the assessment, and no usage enters the ledger.
 
         verified=True attests independent review provenance, which this engine
@@ -3100,13 +3102,13 @@ class Engine:
         return dict(result, **notes)
 
     def _capture_usage(self, run, usage, launched=None, replay=False):
-        """Append usage under the project lock, returning None if already captured. Failures are reported, not raised.
+        """Append usage under the project lock, returning None if already measured. Failures are reported, not raised.
         The budget counts only observations before the launch. If `.optimax/.gitignore` cannot be made to ignore the
         sidecar, nothing is written (status `not_recorded`)."""
         path = None
         try:
             path = usage_sidecar_path(self.root)  # ValueError for a symlinked sidecar directory: reported below
-            if replay and _has_usage_observation(path, run["run_id"]):
+            if replay and _has_measured_usage(path, run["run_id"]):
                 return None
             if not isinstance(usage, str) or not usage:
                 raise ValueError("usage must be the receipt's source_path, a non-empty string")

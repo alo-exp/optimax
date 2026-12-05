@@ -1241,6 +1241,29 @@ class SpawnTests(Base):
 
 
 class LinkBinsTests(Base):
+    def test_regular_bin_is_preserved_even_if_a_later_link_would_fail(self):
+        bin_dir = self.sh / "bin"
+        bin_dir.mkdir(parents=True)
+        graphify = bin_dir / "graphify"
+        graphify.write_bytes(b"user file")
+        original_inode = graphify.stat().st_ino
+        real_replace = os.replace
+
+        def flaky(src, dst):
+            if Path(dst) == bin_dir / "graphify-mcp":
+                raise OSError("disk full")
+            return real_replace(src, dst)
+
+        with mock.patch.object(se.os, "replace", side_effect=flaky) as replace:
+            with self.assertRaises(OSError):
+                se._link_bins(self.sh, "graphify", {"graphify": "bin/graphify", "graphify-mcp": "bin/graphify-mcp"})
+        self.assertTrue(graphify.is_file())
+        self.assertFalse(graphify.is_symlink())
+        self.assertEqual(graphify.read_bytes(), b"user file")
+        self.assertEqual(graphify.stat().st_ino, original_inode)
+        replace.assert_not_called()
+        self.assertEqual(list(bin_dir.iterdir()), [graphify])
+
     def test_partial_link_failure_restores_links_already_replaced(self):
         bin_dir = self.sh / "bin"
         bin_dir.mkdir(parents=True)

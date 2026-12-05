@@ -64,18 +64,25 @@ def _non_finite(usage):
     return any(isinstance(value, float) and not math.isfinite(value) for value in values)
 
 
+def _token_count(usage, field):
+    value = usage.get(field, 0)
+    if type(value) not in (int, float) or value < 0:
+        raise ValueError(f"{field} is not a non-negative token count")
+    return int(value)
+
+
 def _tokens_from_usage(usage):
-    total_write = _int(usage.get("cache_creation_input_tokens"))
+    total_write = _token_count(usage, "cache_creation_input_tokens")
     split = usage.get("cache_creation")
     if isinstance(split, dict):
-        w5 = _int(split.get("ephemeral_5m_input_tokens"))
-        w1 = _int(split.get("ephemeral_1h_input_tokens"))
+        w5 = _token_count(split, "ephemeral_5m_input_tokens")
+        w1 = _token_count(split, "ephemeral_1h_input_tokens")
         w5 += max(0, total_write - w5 - w1)    # unattributed remainder is the 5m default
     else:
         w5, w1 = total_write, 0
-    return {"input": _int(usage.get("input_tokens")), "cache_write_5m": w5, "cache_write_1h": w1,
-            "cache_read": _int(usage.get("cache_read_input_tokens")),
-            "output": _int(usage.get("output_tokens"))}
+    return {"input": _token_count(usage, "input_tokens"), "cache_write_5m": w5, "cache_write_1h": w1,
+            "cache_read": _token_count(usage, "cache_read_input_tokens"),
+            "output": _token_count(usage, "output_tokens")}
 
 
 def _request_cost(key, tokens):
@@ -162,7 +169,10 @@ def summarize_claude_transcript(path, max_bytes=DEFAULT_MAX_BYTES):
         if _non_finite(usage):
             return _unknown("a usage value is not a finite number")
         norm = normalize_model(message.get("model") if isinstance(message.get("model"), str) else None)
-        tokens = _tokens_from_usage(usage)
+        try:
+            tokens = _tokens_from_usage(usage)
+        except ValueError as error:
+            return _unknown(str(error))
         key = price_key(norm)
         entry = models.setdefault(norm, {"requests": 0, "tokens": _zero_tokens(),
                                          "cost_usd": 0.0 if key else None})
@@ -293,8 +303,23 @@ def append_sidecar(path, record):
         os.close(fd)
 
 
+def latest_observations(records):
+    """Keep the last observation per run_id, in sidecar order (records without a string ID are left alone)."""
+    seen = set()
+    latest = []
+    for record in reversed(records):
+        run_id = record.get("run_id")
+        if isinstance(run_id, str):
+            if run_id in seen:
+                continue
+            seen.add(run_id)
+        latest.append(record)
+    latest.reverse()
+    return latest
+
+
 def read_sidecar(path):
-    """Parsed records in order; unparsable lines (e.g. a truncated tail) are skipped."""
+    """Latest parsed observations in order; unparsable lines (e.g. a truncated tail) are skipped."""
     try:
         text = Path(path).read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -309,4 +334,4 @@ def read_sidecar(path):
             continue
         if isinstance(record, dict):
             records.append(record)
-    return records
+    return latest_observations(records)

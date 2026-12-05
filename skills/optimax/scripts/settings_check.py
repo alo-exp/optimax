@@ -76,8 +76,9 @@ class _Unreadable(Exception):
 
 def _read_settings(path):
     """The JSON object in `path`; {} when the file does not exist; _Unreadable on any other doubt."""
+    nonblock = getattr(os, "O_NONBLOCK", 0)  # a FIFO must not block before the regular-file check
     try:
-        with open(path, "rb") as stream:
+        with open(path, "rb", opener=lambda name, flags: os.open(name, flags | nonblock)) as stream:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                 raise _Unreadable
             raw = stream.read(SETTINGS_LIMIT + 1)

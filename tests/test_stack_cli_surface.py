@@ -1,10 +1,13 @@
 """Qualification for the context CLI surface: trusted tool resolution, the SessionStart routing line,
-and loopback-only agentmemory recall. Stdlib unittest; no sockets, no subprocesses."""
+and loopback-only agentmemory recall. Stdlib unittest; no external servers or subprocesses."""
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 import urllib.error
@@ -400,6 +403,42 @@ class RecallTests(unittest.TestCase):
         with mock.patch("time.monotonic", side_effect=lambda: next(ticks) * 0.25):
             result = cs.recall("q", {}, timeout=1.0, opener=lambda request, timeout: DripResponse())
         self.assertEqual(result, {"ok": False, "reason": "memory_offline"})
+
+    def test_p5b_1_recall_times_out_while_a_real_response_drips_bytes(self):
+        stop = threading.Event()
+        sent = threading.Event()
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(200)
+                self.send_header("Content-Length", str(128 * 1024))
+                self.end_headers()
+                try:
+                    for _ in range(150):  # finite even against a client stuck in a large buffered read
+                        self.wfile.write(b" ")
+                        sent.set()
+                        if stop.wait(0.02):
+                            break
+                except (BrokenPipeError, ConnectionResetError):
+                    pass  # the client abandoned the body
+
+            def log_message(self, *args):
+                pass
+
+        with HTTPServer(("127.0.0.1", 0), Handler) as server:
+            thread = threading.Thread(target=server.handle_request, daemon=True)
+            thread.start()
+            try:
+                started = time.monotonic()
+                result = cs.recall("q", {"AGENTMEMORY_URL": "http://127.0.0.1:%d" % server.server_port}, timeout=0.4)
+                elapsed = time.monotonic() - started
+            finally:
+                stop.set()
+                thread.join(timeout=2)
+        self.assertTrue(sent.is_set(), "the test server never sent a body")
+        self.assertEqual(result, {"ok": False, "reason": "memory_offline"})
+        self.assertLess(elapsed, 1.5)
 
     def test_p5b_6_a_body_over_one_mib_is_refused(self):
         big = b"[" + b"0," * (1024 * 1024 // 2) + b"0]"  # valid JSON, just over 1 MiB

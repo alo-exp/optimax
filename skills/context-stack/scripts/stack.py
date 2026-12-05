@@ -129,7 +129,7 @@ def toml_reasons(c, view, command):
         tools = []
     if command in ("wire", "repair", "install", "update") and tools:
         cli = wire_surface(c) == "cli"
-        if "codex" in c.hosts and (not cli or getattr(c.args, "remove_mcp", False)):  # the cli surface writes no MCP entry
+        if "codex" in c.hosts and (not cli or getattr(c.args, "remove_mcp", False)):
             reasons.append("%s the Codex MCP entries in %s" % ("removing" if cli else "writing",
                                                                hosts_mod.codex_config_path(c.home, c.env)))
         if "leanctx" in tools and (view.opt("repair_tool_config") or view.opt(LEANCTX_EXECUTE_GATE)):
@@ -634,16 +634,21 @@ def stale_routing_warning(c, manifest):
             "`stack.py wire --yes` (a bare wire keeps the cli surface) to rewrite it")
 
 
-def registered_mcp(c, names):
+def registered_mcp(c, names, hosts=None):
     """{host: [names]} of the given MCP entry names still registered in the user-level host configs."""
     found = {}
-    if "claude" in c.hosts:
+    hosts = c.hosts if hosts is None else hosts
+    if "claude" in hosts:
         servers = (read_json(hosts_mod.claude_json_path(c.home, c.env)) or {}).get("mcpServers")
         present = [n for n in names if isinstance(servers, dict) and n in servers]
         if present:
             found["claude"] = present
-    if "codex" in c.hosts:
-        tables = stack_probe._codex_names(read_text(hosts_mod.codex_config_path(c.home, c.env)) or "")
+    if "codex" in hosts:
+        text = read_text(hosts_mod.codex_config_path(c.home, c.env)) or ""
+        try:
+            tables = stack_toml.list_servers(text)
+        except stack_toml.TomlEditError:
+            tables = stack_probe._codex_names(text)
         present = [n for n in names if n in tables]
         if present:
             found["codex"] = present
@@ -1315,7 +1320,8 @@ class Wire:
         self.cm_state = "absent"    # registered | absent | unknown
         self.base_url = si.AGENTMEMORY_BASE_URL
         self.surface = "mcp"
-        self.switching = []       # recorded CLI routes that must survive until MCP is registered
+        self.switching = []       # routes to switch from CLI to the MCP surface
+        self.fallback = []        # MCP names to restore before dropping their CLI routes
         self.routing = None
         self.routed = []          # the tools the routing line names
         self.remove_mcp = []      # MCP names whose Optimax-owned entries the cli surface removes
@@ -1352,6 +1358,34 @@ def plan_hosts(c, view, w, flags):
 
 def refuse_mcp_switch(tools, reason):
     return "cannot switch routed tools (%s) to MCP: %s. CLI routing is unchanged" % (", ".join(tools), reason)
+
+
+def refuse_route_loss(w, reason):
+    if w.switching:
+        return refuse_mcp_switch(w.switching, reason)
+    return "cannot restore MCP fallback for %s: %s. CLI routing is unchanged" % (", ".join(w.fallback), reason)
+
+
+def plan_cli_fallback(c, view, w, previous):
+    dropped = {rt.MCP_NAMES[t]: t for t in previous if t not in w.routed}
+    if not dropped:
+        return
+    # The manifest is shared. Restore missing routes on each host without replacing an existing entry.
+    hosts = list(dict.fromkeys(c.hosts + c.detected_hosts()))
+    present = registered_mcp(c, dropped, hosts)
+    missing = {h: [n for n in dropped if n not in present.get(h, ())] for h in hosts}
+    w.fallback = [n for n in dropped if any(n in missing[h] for h in hosts)]
+    omitted = [h for h in hosts if h not in c.hosts and missing[h]]
+    unconsented = [n for n in w.fallback if not view.tool(dropped[n], "wire")]
+    if unconsented:
+        w.blocked = refuse_route_loss(w, "wire consent is missing for %s" % ", ".join(unconsented))
+    elif omitted:
+        w.blocked = refuse_route_loss(w, "include the hosts missing the MCP entries: %s" % ", ".join(omitted))
+    elif w.fallback and hosts_mod.ci_active(c.env):
+        w.blocked = refuse_route_loss(w, "CI or OPTIMAX_STACK_SKIP_HOST disables host writes")
+    elif w.fallback:
+        w.host_entries = {h: {n: e for n, e in rt.mcp_entries(w.payload, host=h).items() if n in missing[h]}
+                          for h in c.hosts}
 
 
 def build_wire(c, view, post_install=True):
@@ -1407,7 +1441,7 @@ def build_wire(c, view, post_install=True):
                         "description": "%s the Optimax context-stack manifest (optimax-context-stack/v1)" %
                                        ("update" if w.before_text else "create"),
                         "diff": unified(w.before_text, w.after_text, path)})
-    # MCP handshakes (needed to compute lean-ctx disabled tools); the cli surface registers no MCP server, so it has none
+    # Only the MCP surface runs handshakes to compute lean-ctx disabled tools.
     probe = [t for t in MCP_TOOLS if t in w.wire_tools] if w.surface == "mcp" else []
     w.cm_state = hosts_mod.context_mode_state(c.home, c.env)
     # unknown (a config that could hold Context Mode cannot be read) is treated as still registered: never shrink
@@ -1438,15 +1472,27 @@ def build_wire(c, view, post_install=True):
     # host planning
     wired_names = {rt.MCP_NAMES[t] for t in MCP_TOOLS if t in w.wire_tools}
     if w.surface == "cli":
-        # the cli surface adds no MCP entry; --remove-mcp takes away the ones Optimax itself projected earlier
         wired_names = set()
+        previous = recorded_cli_tools(manifest0)
+        plan_cli_fallback(c, view, w, previous)
+        if w.blocked:
+            w.items = []
+            return w
         names = [rt.MCP_NAMES[t] for t in rt.ACTIVE_TOOLS if t in w.wire_tools]
         if getattr(c.args, "remove_mcp", False):
             # an MCP entry goes only when the recorded routing line names its tool, so no tool is left without a
             # route: a CLI that does not resolve, or one the 400-character cap dropped, keeps its MCP entry
             active = [t for t in rt.ACTIVE_TOOLS if t in w.wire_tools]
             paths = cli_paths(c, active)
-            w.remove_mcp = [rt.MCP_NAMES[t] for t in active if t in w.routed]
+            removable = [t for t in active if t in w.routed]
+            if w.fallback:
+                # These entries cannot go until the manifest actually advertises their replacement routes.
+                deferred = [rt.MCP_NAMES[t] for t in removable if t not in previous]
+                removable = [t for t in removable if t in previous]
+                if deferred:
+                    w.notes.append("--remove-mcp kept newly routed entries (%s) during MCP fallback; rerun to remove them"
+                                   % ", ".join(deferred))
+            w.remove_mcp = [rt.MCP_NAMES[t] for t in removable]
             kept = [rt.MCP_NAMES[t] for t in active if not paths.get(t)]
             dropped = [rt.MCP_NAMES[t] for t in active if paths.get(t) and t not in w.routed]
             if kept:
@@ -1463,19 +1509,23 @@ def build_wire(c, view, post_install=True):
                                "--remove-mcp to remove the ones Optimax wrote" %
                                "; ".join("%s: %s" % (h, ", ".join(n)) for h, n in sorted(left.items())))
     w.entries = {n: e for n, e in rt.mcp_entries(w.payload).items() if n in wired_names}
-    w.host_entries = {h: {n: e for n, e in rt.mcp_entries(w.payload, host=h, cm_major=w.cm_major).items()
-                          if n in wired_names} for h in ("claude", "codex")}
+    if w.surface == "mcp":
+        w.host_entries = {h: {n: e for n, e in rt.mcp_entries(w.payload, host=h, cm_major=w.cm_major).items()
+                              if n in wired_names} for h in ("claude", "codex")}
     w.with_rtk = False  # RTK is retired: wire never adds its hook
     base = plan_hosts(c, view, w, {})
     gate_flags = {g: view.opt(g) for g in ("disable_cm_plugin", "remove_conflicting_hooks")}
     effective = plan_hosts(c, view, w, gate_flags) if any(gate_flags.values()) else base
     w.eff_changes = effective
-    if w.switching:
+    if w.switching or w.fallback:
         problem = next((ch.description for ch in effective if ch.kind in ("blocked", "drift")), None)
         if problem:
-            w.blocked = refuse_mcp_switch(w.switching, problem)
+            w.blocked = refuse_route_loss(w, problem)
             w.items = []
             return w
+        if w.fallback:
+            w.notes.append("routing line dropped %s; wire will restore the missing Optimax MCP entries" %
+                           ", ".join(w.fallback))
     base_finals = _finals(base)
     for change in base:
         if change.kind == "write" and change.changes_file:
@@ -1733,9 +1783,12 @@ def execute_wire(c, view, w, post_install=True):
               "host_writes_skipped": False}
     failed = set()  # opt-ins whose gated step failed: an opt-in is not kept for a change that did not happen
     ci = hosts_mod.ci_active(c.env)
-    # 1. shared manifest, except on a switch: keep the CLI routing until host registration succeeds
+    # 1. shared manifest, except when dropping CLI routes that need MCP registration first
     result["manifest"] = {"path": str(rt.manifest_path(w.env2, c.home)), "changed": False}
-    if not w.switching and not apply_wire_manifest(c, w, result):
+    if w.blocked:
+        result["errors"].append(w.blocked)
+        return result
+    if not (w.switching or w.fallback) and not apply_wire_manifest(c, w, result):
         result["failed_opt_ins"] = sorted(si.OPT_INS)  # nothing after the manifest ran: no opt-in is kept for it
         return result
     # 2. each tool's own host commands (first wiring only)
@@ -1774,7 +1827,7 @@ def execute_wire(c, view, w, post_install=True):
                 result["notes"].append(env_res.get("note", ""))
     # 4. host files, planned fresh after the host commands above
     gate_flags = {g: view.opt(g) for g in ("disable_cm_plugin", "remove_conflicting_hooks")}
-    if w.entries or w.remove_mcp or w.with_rtk or gate_flags["remove_conflicting_hooks"]:
+    if w.entries or w.fallback or w.remove_mcp or w.with_rtk or gate_flags["remove_conflicting_hooks"]:
         changes = plan_hosts(c, view, w, gate_flags)
         for change in changes:
             if change.kind == "drift" and change.description not in result["drift"]:
@@ -1791,11 +1844,11 @@ def execute_wire(c, view, w, post_install=True):
         result["notes"].extend(n for n in applied.notes if n not in result["notes"])
         if applied.errors or any(ch.kind == "blocked" for ch in changes):
             failed.update(g for g, on in gate_flags.items() if on)
-    if w.switching:
+    if w.switching or w.fallback:
         registered = not (result["errors"] or result["drift"] or result["host_writes_skipped"])
         if not registered or not apply_wire_manifest(c, w, result):
             reason = "host registration did not complete" if not registered else "the manifest could not be written"
-            note = refuse_mcp_switch(w.switching, reason)
+            note = refuse_route_loss(w, reason)
             result["notes"].append(note)
             result["errors"].append(note)
             host_gates = {g for g, on in gate_flags.items() if on}
@@ -1903,6 +1956,8 @@ def cmd_wire(c, repair=False):
     view = c.view(caps)
     require_toml(c, toml_reasons(c, view, "repair" if repair else "wire"))
     w = build_wire(c, view, post_install=not repair)
+    if w.fallback and w.host_entries.get("codex"):
+        require_toml(c, ["restoring the Codex MCP entries in %s" % hosts_mod.codex_config_path(c.home, c.env)])
     result = {"command": "repair" if repair else "wire", "ok": True, "hosts": c.hosts, "tools": c.tools,
               "consent_needed": view.needed(), "disclosures": disclosures_for(c), **wire_view_result(c, w)}
     if w.blocked:
@@ -2667,10 +2722,14 @@ def cmd_ensure(c):
                          % ", ".join(stack_ensure.stack_pins.ALLOWED_TOOLS))
     try:
         if getattr(c.args, "background", False):
-            spawned = stack_ensure.spawn_background(
-                c.env, home=c.home, spawner=ov.get("ensure_spawner"), which=ov.get("ensure_which"),
-                now=ov.get("ensure_now"), pid_alive=ov.get("ensure_pid_alive"))
-            result = {"ok": True, "reason": "spawned" if spawned else "nothing_to_spawn", "spawned": bool(spawned)}
+            grant = stack_ensure.consent(c.env, c.home)
+            if not grant["ok"]:
+                result = {"ok": False, "reason": "no_consent", "notice": grant["notice"], "spawned": False}
+            else:
+                spawned = stack_ensure.spawn_background(
+                    c.env, home=c.home, spawner=ov.get("ensure_spawner"), which=ov.get("ensure_which"),
+                    now=ov.get("ensure_now"), pid_alive=ov.get("ensure_pid_alive"))
+                result = {"ok": True, "reason": "spawned" if spawned else "nothing_to_spawn", "spawned": bool(spawned)}
         else:
             result = stack_ensure.ensure(
                 c.args.tools or "all", env=c.env, home=c.home, runner=ov.get("ensure_runner"),

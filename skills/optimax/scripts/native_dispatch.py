@@ -110,6 +110,20 @@ def _role_agent(identity):
     return "optimax:" + name if _plugin_has(name) else None
 
 
+def _conflicts_with_role_agent(value, agent):
+    """Recognize generic and Optimax role types the dispatch guard would deny."""
+    if value is None:
+        return True
+    if not isinstance(value, str):
+        return False
+    name = value.strip().casefold()
+    if name in ("", "general-purpose", "claude"):
+        return True
+    name = name.removeprefix("optimax:")
+    return name in ("optimax-executor", "optimax-executor-haiku", "optimax-reviewer",
+                    "optimax-reviewer-haiku", "optimax-advisor") and "optimax:" + name != agent
+
+
 def _brief_marker(reservation, identity):
     """The exact marker line that the dispatch guard reads from a Claude brief for this run."""
     expected = "optimax-run: " + identity["run_id"]
@@ -207,9 +221,12 @@ def prepare_dispatch(reservation, brief, route, capabilities):
     if route == "claude-agent":
         # The dispatch guard reads the marker from the first line of a Claude prompt; a Codex brief is encrypted to hooks.
         prompt = _brief_marker(reservation, identity) + "\n" + body
-        agent = _role_agent(identity) if "subagent_type" in allowed and "subagent_type" not in static else None
-        if agent:  # the guard denies a prepared helper that is not on its role agent (plugin installs only)
-            arguments["subagent_type"] = agent
+        agent = _role_agent(identity) if "subagent_type" in allowed else None
+        if agent:
+            if "subagent_type" not in static:
+                arguments["subagent_type"] = agent
+            elif _conflicts_with_role_agent(static["subagent_type"], agent):
+                raise _error("static subagent_type conflicts with the prepared role; use " + agent)
     arguments[mapping["prompt"]] = prompt
     if route == "codex-spawn":
         arguments["fork_turns"] = "none"

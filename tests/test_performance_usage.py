@@ -163,6 +163,16 @@ class BudgetTest(Base):
         self.assertEqual((run["turn_budget"], run["token_budget"]), (130, 12_000_000))
         self.assertEqual(run["brief_budget_line"], LINE % (130, "12M"))
 
+    def test_budget_uses_only_the_last_observation_per_run(self):
+        self.seed([observation("r0", 12_000_000, 190)] +
+                  [observation("r%d" % n, 8_000_000, 60 + n * 10) for n in range(1, 4)])
+        self.seed([observation("r0", 8_000_000, 65)])
+        self.assertEqual(self.prepare()["budget_source"], "tier_default")
+
+        self.seed([observation("r4", 8_000_000, 100)])
+        run = self.prepare()
+        self.assertEqual((run["budget_source"], run["budget_observations"], run["turn_budget"]), ("p75", 5, 90))
+
     def test_measured_pi_runs_inform_p75_without_a_cost(self):
         receipt = self.root / "pi.jsonl"
         records = [{"type": "session"}] + [
@@ -362,6 +372,44 @@ class CaptureTest(Base):
         [record] = self.records()
         self.assertEqual((record["run_id"], record["requests"]), (run["run_id"], 3))
 
+    def test_replayed_assess_retries_an_unknown_observation(self):
+        run = self.prepare()
+        path = self.root / "t.jsonl"
+        original = self.assess(run, usage=str(path))
+        ledger = self.engine.path.read_bytes()
+        self.assertEqual(original["usage_observation"]["status"], "unknown")
+
+        result = self.assess(run, usage=str(transcript(path, requests=3)))
+
+        self.assertEqual(result.get("usage_observation", {}).get("status"), "ok")
+        self.assertEqual(self.engine.path.read_bytes(), ledger)
+        raw = [json.loads(line) for line in self.sidecar.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([r["status"] for r in raw], ["unknown", "ok"])
+        [record] = self.records()
+        self.assertEqual((record["run_id"], record["requests"]), (run["run_id"], 3))
+        usage = self.engine.status("s1")["usage"]["session"]["last_7_days"]
+        self.assertEqual((usage["runs"], usage["requests"], usage["unknown_runs"]), (1, 3, 0))
+
+    def test_replayed_assess_skips_only_measured_pi_usage(self):
+        path = self.root / "pi.jsonl"
+        for tokens in (0, 100):
+            with self.subTest(tokens=tokens):
+                run = self.prepare()
+                records = [{"type": "session"}, {"type": "message", "message": {
+                    "role": "assistant", "usage": {"input": tokens}}}]
+                path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+                first = self.assess(run, usage=str(path))["usage_observation"]
+                self.assertEqual((first["status"], first["reason"]), ("unknown", usage_cost.PI_REASON))
+                before = self.sidecar.read_bytes()
+
+                result = self.assess(run, usage=str(transcript(self.root / "t.jsonl")))
+
+                if tokens:
+                    self.assertNotIn("usage_observation", result)
+                    self.assertEqual(self.sidecar.read_bytes(), before)
+                else:
+                    self.assertEqual(result.get("usage_observation", {}).get("status"), "ok")
+
     def test_replayed_assess_records_once(self):
         run = self.prepare()
         path = str(transcript(self.root / "t.jsonl"))
@@ -461,11 +509,13 @@ class StatusSettingsTest(Base):
         self.assertEqual((settings["keys"], settings["summary"]), ([], None))
 
     def test_the_settings_section_is_omitted_on_codex_only(self):
-        # F3-3/F1-1: Claude Code settings findings mean nothing on Codex; without --platform they stay (as 0.7.6).
         with patch.object(settings_check, "check", return_value=self.FINDINGS) as check:
             self.assertNotIn("settings", self.engine.status("s1", "codex"))
             check.assert_not_called()
-            self.assertEqual(self.engine.status("s1")["settings"]["keys"], ["k", "j"])
+            settings = self.engine.status("s1")["settings"]
+            self.assertEqual(settings["keys"], ["k", "j"])
+            self.assertEqual(settings.get("applies_to"), "claude")
+            self.assertEqual(self.engine.status("s1", "claude")["settings"], settings)
 
     def test_status_settings_fails_open_to_no_keys(self):
         with patch.object(settings_check, "check", side_effect=RuntimeError("boom")):
@@ -518,6 +568,17 @@ class StatusUsageTest(Base):
         self.assertEqual([r["run_id"] for r in week["top_runs"]], ["b", "e", "a"])
         self.assertEqual(usage["session"]["last_7_days"]["runs"], 3)
         self.assertEqual(usage["price_table"], usage_cost.PRICE_TABLE_VERSION)
+
+    def test_status_uses_only_the_last_observation_per_run(self):
+        self.seed([observation("a", 1000, 7, cost=8.0), observation("a", 2000, 3, cost=1.0)])
+
+        usage = self.engine.status("s1")["usage"]
+        for scope in ("project", "session"):
+            with self.subTest(scope=scope):
+                window = usage[scope]["last_7_days"]
+                self.assertEqual((window["runs"], window["requests"], window["tokens"]["cache_read"],
+                                  window["cost_usd"]), (1, 3, 2000, 1.0))
+                self.assertEqual([r["run_id"] for r in window["top_runs"]], ["a"])
 
     def test_top_runs_hold_at_most_five(self):
         self.seed([observation("r%d" % n, 10, 1, cost=float(n)) for n in range(8)])

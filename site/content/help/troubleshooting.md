@@ -103,6 +103,8 @@ Symptom: a session starts with `Optimax settings check: <n> cost settings differ
 
 Since 0.7.7, when a standing default is on, or on resume or compact when a ledger exists, the startup hook checks a few Claude Code settings that drive cost and names the ones that differ. It reads your user settings, then the project's `.claude/settings.json` and `.claude/settings.local.json`, and the environment, the same way Claude Code layers them. It never changes them. The line comes back every session until the settings are fixed.
 
+With no `--platform` or with `--platform claude`, `status` labels its `settings` section with `"applies_to": "claude"`. That section applies only to Claude Code; `--platform codex` omits the section.
+
 | Setting | Recommended | Why |
 | --- | --- | --- |
 | `subagentPromptCacheTtl` | `5m` | Subagent 1h cache writes cost 2x input (1.6x a 5-minute write); 5m nets about 3%. Your main thread keeps its 1h cache, and Optimax never suggests 5m for `promptCacheTtl` |

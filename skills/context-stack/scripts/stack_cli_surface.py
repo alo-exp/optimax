@@ -217,16 +217,19 @@ def _read_body(response, deadline, cap=RECALL_BODY_CAP):
     """Read the body in chunks; past ``deadline`` (time.monotonic) raise TimeoutError, past ``cap`` bytes refuse it."""
     chunks, size = [], 0
     try:
-        while True:
-            if time.monotonic() > deadline:
-                raise TimeoutError("recall exceeded its total deadline")
-            chunk = response.read(_CHUNK)
+        # HTTPResponse.read waits to fill the buffer; read1 returns available bytes so a drip cannot hide the deadline.
+        read = getattr(response, "read1", None) or response.read
+        while time.monotonic() <= deadline:
+            chunk = read(_CHUNK)
             if not chunk:
-                return b"".join(chunks)
+                if time.monotonic() <= deadline:
+                    return b"".join(chunks)
+                break
             size += len(chunk)
             if size > cap:
                 raise _BodyTooLarge("recall reply exceeds %d bytes" % cap)
             chunks.append(chunk)
+        raise TimeoutError("recall exceeded its total deadline")
     finally:
         closer = getattr(response, "close", None)
         if callable(closer):

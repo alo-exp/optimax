@@ -47,7 +47,7 @@ The context-stack auto-install consent (0.7.7, `on --auto-install`) is a separat
 
 ## Run usage
 
-Since 0.7.7, `assess` can record what a helper run used. When the assessment carries the receipt's `source_path` as `usage`, one line per run is appended to a local sidecar:
+Since 0.7.7, `assess` can record what a helper run used. When the assessment carries the receipt's `source_path` as `usage`, an observation is appended to a local sidecar:
 
 ```text
 <project root>/.git/optimax/usage.local.jsonl     (in a git checkout)
@@ -56,6 +56,7 @@ Since 0.7.7, `assess` can record what a helper run used. When the assessment car
 
 - Each line holds the run id, the session and its generation, the platform, role, tier, model and effort, the request count, the token counts by kind, a list-price cost estimate, the run's turn and token budgets, `over_budget`, a status and reason, and the time it was recorded. It holds no prompt, brief, code or file content.
 - The file is created with mode 0600. Inside `.git/` git never transmits it. Outside git the folder gets a `usage*.jsonl` git-ignore line, and when that line cannot be written nothing is recorded (`not_recorded`). The sidecar is never committed, never synced and never part of the ledger.
+- A retry can append another observation until usage is measured. Budgets and status count only the last observation per run.
 - `status` reads at most the last 2 MiB of it for its usage section, and `prepare` reads it to size turn budgets.
 
 

@@ -4670,6 +4670,83 @@ class CliSurfaceTests(StackCase):
         self.assertTrue(any("leanctx" in n and "routing line" in n for n in result["notes"]), result["notes"])
 
     @needs_toml
+    def test_tl2_2_rewire_restores_mcp_for_a_dropped_cli_route(self):
+        self.fake_tools()
+        self.hosts()
+        self.assertEqual(self.wire_all(opt_ins=False)[0], 0)
+        deep = self.base / ("a" * 200) / ("b" * 200)
+        # Neither the checkout location nor macOS' default temp path should consume the routing budget.
+        with mock.patch.object(stack, "STACK_PY", "/opt/stack.py"):
+            self.assertEqual(self.wire_cli("--remove-mcp")[0], 0)
+            initial = self.jread(self.manifest)["cli_routing"]
+            for tool in ("graphify", "leanctx", "agentmemory"):
+                self.assertIn(tool + ":", initial)
+            self.assertEqual(self.mcp_names(), {"claude": set(), "codex": set()})
+            write_exe(deep / "lean-ctx", STASH_SOURCES["lean-ctx"])
+            (self.bin / "lean-ctx").unlink()
+            code, result = self.wire_cli(env={"PATH": str(deep) + os.pathsep + str(self.bin)})
+        self.assertEqual(code, 0, result)
+        routing = self.jread(self.manifest)["cli_routing"]
+        self.assertNotIn("leanctx:", routing)
+        self.assertIn("graphify:", routing)
+        self.assertIn("agentmemory:", routing)
+        self.assertEqual(self.mcp_names(), {"claude": {"leanctx"}, "codex": {"leanctx"}})
+        receipts = stack.hosts_mod.load_receipts(self.env, self.home)["projections"]
+        self.assertEqual({host: set(entries) for host, entries in receipts.items()}, self.mcp_names())
+        self.assertTrue(any("leanctx" in note and "MCP" in note for note in result["notes"]), result["notes"])
+
+    def test_tl2_2_restores_mcp_when_a_previously_routed_cli_no_longer_resolves(self):
+        self.fake_tools(("graphify", "graphify-mcp", "lean-ctx"))
+        self.hosts(codex=False)
+        args = ("wire", "--tools", "graphify,leanctx", "--yes", "--platform", "claude", "--surface", "cli")
+        self.assertEqual(self.js(*args, "--remove-mcp")[0], 0)
+        (self.bin / "graphify").unlink()
+        code, result = self.js(*args, "--remove-mcp")
+        self.assertEqual(code, 0, result)
+        self.assertNotIn("graphify:", self.jread(self.manifest)["cli_routing"])
+        self.assertEqual(self.mcp_names(), {"claude": {"graphify"}})
+
+    def test_tl2_2_does_not_restore_mcp_without_wire_consent(self):
+        self.fake_tools(("graphify", "graphify-mcp", "lean-ctx"))
+        self.hosts(codex=False)
+        args = ("wire", "--yes", "--platform", "claude", "--surface", "cli")
+        self.assertEqual(self.js(*args, "--tools", "graphify,leanctx", "--remove-mcp")[0], 0)
+        stack.si.revoke(["graphify"], ["wire"], "test", self.home, self.env)
+        before = self.snapshot()
+        code, result = self.js(*args, "--tools", "leanctx")
+        self.assertEqual(code, 1, result)
+        self.assertTrue(any("graphify" in note and "consent" in note for note in result["notes"]), result)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_tl2_2_mcp_write_failure_keeps_the_previous_cli_routing(self):
+        self.fake_tools(("graphify", "graphify-mcp", "lean-ctx"))
+        self.hosts(codex=False)
+        args = ("wire", "--tools", "graphify,leanctx", "--yes", "--platform", "claude", "--surface", "cli")
+        self.assertEqual(self.js(*args, "--remove-mcp")[0], 0)
+        previous = self.manifest.read_bytes()
+        (self.bin / "graphify").unlink()
+        applied = stack.hosts_mod.ApplyResult()
+        applied.errors.append("fake host write failure")
+        with mock.patch.object(stack.hosts_mod, "apply", return_value=applied):
+            code, result = self.js(*args)
+        self.assertEqual(self.manifest.read_bytes(), previous)
+        self.assertEqual(code, 1, result)
+
+    @needs_toml
+    def test_tl2_2_codex_fallback_refuses_before_writes_without_tomllib(self):
+        self.fake_tools(("graphify", "graphify-mcp", "lean-ctx"))
+        self.hosts()
+        args = ("wire", "--tools", "graphify,leanctx", "--yes", "--platform", "both", "--surface", "cli")
+        self.assertEqual(self.js(*args, "--remove-mcp")[0], 0)
+        (self.bin / "graphify").unlink()
+        before = self.snapshot()
+        with mock.patch.object(stack_toml, "tomllib", None):
+            code, result = self.js(*args)
+        self.assertEqual(code, 2, result)
+        self.assertIn("Python 3.11+", result["error"])
+        self.assertEqual(self.snapshot(), before)
+
+    @needs_toml
     def test_without_remove_mcp_existing_entries_stay_and_are_reported(self):
         self.full_stack()
         self.lean_cli_binaries()
@@ -4912,8 +4989,29 @@ class EnsureCommandTests(StackCase):
         spawned = []
         code, result = self.js("ensure", "--background", overrides={"ensure_spawner": lambda *a, **k: spawned.append(a)})
         self.assertEqual(code, 0)
+        self.assertEqual(result["reason"], "no_consent")
         self.assertFalse(result["spawned"])
         self.assertEqual(spawned, [])
+
+    def test_background_with_consent_but_no_eligible_tools_has_nothing_to_spawn(self):
+        self.fake_tools()
+        se = stack.stack_ensure
+        se.record_consent("test", home=self.home, env=self.env)
+        self.put(self.manifest.parent / se.STATE_FILE, {
+            "failed": {tool: {"pins_hash": se.stack_pins.pins_hash(), "retry_after": "2099-01-01T00:00:00Z"}
+                       for tool in rt.ACTIVE_TOOLS}})
+        spawned = []
+        for present in (True, False):
+            with self.subTest(present=present):
+                if not present:
+                    for binary in ("graphify", "agentmemory", "lean-ctx"):
+                        (self.bin / binary).unlink()
+                code, result = self.js("ensure", "--background", overrides={
+                    "ensure_spawner": lambda *a, **k: spawned.append(a)})
+                self.assertEqual(code, 0)
+                self.assertEqual(result["reason"], "nothing_to_spawn")
+                self.assertFalse(result["spawned"])
+                self.assertEqual(spawned, [])
 
     def test_background_with_consent_and_missing_tools_spawns_one_detached_ensure(self):
         stack.stack_ensure.record_consent("test", home=self.home, env=self.env)
@@ -5047,6 +5145,17 @@ class CliSurfaceDocsTests(unittest.TestCase):
                 self.assertRegex(text, r"`graphify-mcp`[^.\n]*only[^.\n]*MCP")
                 self.assertRegex(text, r"`--surface mcp`[^.\n]*every tool in the recorded routing line")
                 self.assertIn("keeps CLI routing unchanged", text)
+
+    def test_tl2_2_documents_the_mcp_fallback_on_cli_rewire(self):
+        for name in ("SKILL.md", "references/routing.md"):
+            with self.subTest(name=name):
+                self.assertIn("a later CLI wire drops a previously routed tool", self.text(name))
+                self.assertIn("restores its missing MCP entry", self.text(name))
+
+    def test_x1_2_documents_the_background_no_spawn_reasons(self):
+        skill = self.text("SKILL.md")
+        self.assertIn("Without effective consent, `--background` reports `no_consent`", skill)
+        self.assertIn("if no consented tool is missing or all are backed off, it reports `nothing_to_spawn`", skill)
 
     def test_the_review_rule_is_stated_in_both_documents(self):
         for name in ("SKILL.md", "references/routing.md"):

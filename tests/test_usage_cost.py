@@ -244,6 +244,19 @@ class SummaryTest(FixtureCase):
                 self.assertIsNone(result["cost_usd"])
         self.assertEqual(usage_cost._int(float("inf")), 0)
 
+    def test_an_invalid_token_count_is_unknown(self):
+        for field in ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
+                      "ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"):
+            for value in (None, -0.5, True, "5"):
+                with self.subTest(field=field, value=value):
+                    record = assistant("m1", inp=10, out=5)
+                    usage = record["message"]["usage"]
+                    counts = usage.setdefault("cache_creation", {}) if field.startswith("ephemeral_") else usage
+                    counts[field] = value
+                    result = usage_cost.summarize_claude_transcript(self.write([prompt(), record]))
+                    self.assertEqual(result["status"], "unknown")
+                    self.assertIsNone(result["cost_usd"])
+
     def test_oversize_file_is_unknown(self):
         path = self.write([prompt(), assistant("a", inp=10)])
         s = usage_cost.summarize_claude_transcript(path, max_bytes=10)
@@ -289,6 +302,11 @@ class SidecarTest(FixtureCase):
             fh.write('{"run_i')
         usage_cost.append_sidecar(sidecar, {"run_id": "c"})
         self.assertEqual([r["run_id"] for r in usage_cost.read_sidecar(sidecar)], ["a", "c"])
+
+    def test_read_sidecar_uses_only_the_last_observation_per_run(self):
+        path = self.write([{"run_id": "a", "status": "ok"}, {"run_id": "b"},
+                           {"run_id": "a", "status": "unknown"}], name="observations.jsonl")
+        self.assertEqual(usage_cost.read_sidecar(path), [{"run_id": "b"}, {"run_id": "a", "status": "unknown"}])
 
     def test_a_new_sidecar_is_private_to_its_owner(self):
         path = self.dir / "sub" / "usage.local.jsonl"

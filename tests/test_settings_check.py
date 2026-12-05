@@ -359,6 +359,20 @@ class MainTests(SettingsCase):
         self.assertEqual(sorted(str(p) for p in Path(self.temp.name).rglob("*")), before)
         self.assertEqual(list((SCRIPTS / "__pycache__").glob("settings_check*")) if (SCRIPTS / "__pycache__").exists() else [], [])
 
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "os.mkfifo is unavailable")
+    def test_a_settings_fifo_fails_open_without_blocking(self):
+        self.agent()
+        os.mkfifo(self.root / ".claude/settings.json")
+        env = {key: value for key, value in os.environ.items() if not key.startswith(("CLAUDE_", "OPTIMAX_"))}
+        env["HOME"] = str(self.home)
+        try:
+            result = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), "--root", str(self.root)], env=env,
+                                    capture_output=True, text=True, timeout=5)
+        except subprocess.TimeoutExpired:
+            self.fail("settings check blocked on a FIFO with no writer")
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(json.loads(result.stdout)["findings"], [])
+
     def test_main_never_prints_json_infinity(self):
         self.layers(user=GOOD)
         env = {key: value for key, value in os.environ.items() if not key.startswith(("CLAUDE_", "OPTIMAX_"))}
