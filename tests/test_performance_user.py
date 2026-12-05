@@ -216,6 +216,13 @@ class AutomaticIdTests(UserCase):
 
 class AskTests(UserCase):
     def test_no_id_is_one_error_line_that_asks_once_and_gives_the_ready_command(self):
+        with self.subTest(option="--user help"):
+            done = self.run_user("s9", "--help")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            user_help = " ".join(done.stdout.partition("\n  --user ")[2].split("\n  --", 1)[0].split())
+            self.assertNotIn("asks only when none exists", user_help)
+            for phrase in ("no id is found", "conflicts with an unsynced ledger", "git times out", "GitLab is skipped"):
+                self.assertIn(phrase, user_help)
         for platform in ("codex", "claude"):
             with self.subTest(platform=platform):
                 done = self.run_user("s9", "--platform", platform, "on")

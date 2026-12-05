@@ -3790,9 +3790,10 @@ def main(argv=None):
     parser = _Parser(description=__doc__)
     parser.add_argument("--root", required=True)
     parser.add_argument("--user", default=None,
-                        help="the ledger's user id; optional: without it (or `auto`) Optimax uses OPTIMAX_USER, the "
-                             "project's saved id, an activation record, or your GitHub or GitLab login, and asks only "
-                             "when none exists")
+                        help="the ledger's user id; omit it or pass `auto` to use OPTIMAX_USER, the session's ledger, "
+                             "a saved id, or a local GitHub or GitLab login. Optimax may ask if no id is found or a "
+                             "detected id conflicts with an unsynced ledger; if git times out, GitLab is skipped and "
+                             "any question says 'git was too slow'.")
     parser.add_argument("--session")  # required by every command except doctor (checked below)
     parser.add_argument("--platform", choices=("claude", "codex"))
     parser.add_argument("--complexity", choices=("low", "medium", "high", "super_high"))
