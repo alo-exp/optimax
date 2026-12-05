@@ -306,12 +306,13 @@ def _git_environment(env, home):
     return child
 
 
-def git_github_user(env, home, timeout=1.0):
+def git_github_user(env, home, timeout=5.0):
     """(value|None, reason|None) of `git config --global --includes --get github.user`, run from the home directory.
 
     `--global` on purpose: a repository's own config is untrusted input and could name a teammate. The working
     directory is the home directory, so `includeIf gitdir:` cannot change the answer per project. One short-lived
-    process, stdin closed, no prompt, killed with its children at `timeout`. user.email and user.name are never read.
+    process, stdin closed, no prompt, killed with its children at `timeout` (5 seconds by default).
+    user.email and user.name are never read.
     Reasons: `no_home`, `git_unavailable`, `git_timeout`, `git_failed` (exit 1 means the key is not set: silent).
     """
     if home is None or not os.path.isdir(str(home)):
@@ -375,13 +376,14 @@ def _home_dir(home):
         return None
 
 
-def detect(env=None, home=None, allow_git=True, git_timeout=1.0):
+def detect(env=None, home=None, allow_git=True, git_timeout=5.0):
     """The ids this machine's own version-control tooling names, in order: {"candidates": [(id, source)], "reasons": []}.
 
     Order: the GitHub CLI's active login, its other accounts, `git config --global github.user`, the GitLab CLI login.
-    Ids are lowercased and must be safe ledger names (unsafe ones are skipped with `unsafe_detected_id`); the same id
-    from two sources is listed once. `allow_git=False` never starts a process (the dispatch guard). Never raises, never
-    uses the network, never reads user.email, user.name or the operating-system user name.
+    Git has 5 seconds by default. On `git_timeout`, detection still lists the available candidates; the resolver
+    must not use a lower-ranked source. Ids are lowercased and must be safe ledger names (unsafe ones are skipped
+    with `unsafe_detected_id`); the same id from two sources is listed once. `allow_git=False` never starts a process
+    (the dispatch guard). Never raises, never uses the network, never reads user.email, user.name or the OS user name.
     """
     env = os.environ if env is None else env
     home = _home_dir(home)

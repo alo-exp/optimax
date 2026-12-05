@@ -13,9 +13,10 @@ It never keeps what it reads. Standard library only; this module imports one sib
 User id (0.7.6): `resolve_user` answers "which user id?" for the controller, the hook and the guard in one order: the
 `--user` flag, `OPTIMAX_USER`, the ledger already holding the session, the project pin (`identity.json` beside the
 project preference, written only by `performance.py on`), a project or user record, then the id of this machine's
-GitHub CLI login, `git config --global github.user` or GitLab CLI login, else ask. It never uses the operating-system
-user name, `user.email` or `user.name`, never uses the network, and never adopts a ledger merely because it is the
-only one in `model-perf/`. `resolve()` (the standing default) is unchanged.
+GitHub CLI login, `git config --global github.user` or GitLab CLI login, else ask. A git timeout rules out the
+GitLab CLI fallback. It never uses the operating-system user name, `user.email` or `user.name`, never uses the
+network, and never adopts a ledger merely because it is the only one in `model-perf/`. `resolve()` (the standing
+default) is unchanged.
 
 Precedence of defaults (an explicit session on/off, checked by the model through
 `performance.py status`, outranks all of these): kill switch (`OPTIMAX_AUTOACTIVATE=0`)
@@ -32,7 +33,8 @@ Ledger git sync (0.6.0) is enabled per project only: a `PROJECTROOT/.optimax/tea
 never runs git here: the caller (performance.py) supplies `team_check`, which verifies the commit
 with read-only git; without it a team "sync": "on" reports `team_unverified` and stays off. The only
 other git use is the id lookup in `resolve_user` (one `git config --global --includes --get github.user`
-with a scrubbed environment and a short timeout), which the guard switches off (`allow_git=False`).
+with a scrubbed environment and a 5-second timeout by default, 0.5 seconds in SessionStart), which the guard
+switches off (`allow_git=False`).
 """
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -983,7 +985,7 @@ def _others_note(others):
             "--user <that-id> --pin-user." % ", ".join(others))
 
 
-def resolve_user(root, env=None, home=None, explicit=None, session_user=None, allow_git=True, git_timeout=1.0):
+def resolve_user(root, env=None, home=None, explicit=None, session_user=None, allow_git=True, git_timeout=5.0):
     """Who is the user for `root`? Never raises, never writes, never uses the network or the OS user name.
 
     `auto`, in any letter case, as the flag, as OPTIMAX_USER or as the ledger holding the session means "resolve": it is
@@ -995,7 +997,9 @@ def resolve_user(root, env=None, home=None, explicit=None, session_user=None, al
     or the GitLab CLI (`gh`, `git_github_user`, `glab`), else ask (`none`). A ledger is never adopted because it is
     the only file in model-perf/: a detected id continues an existing ledger only when the names match (case
     insensitively, the ledger's spelling wins), and with other un-synced ledgers present and no match the result
-    is `ask="continuity"` (see `_continuity_policy`). `allow_git=False` (the guard) never starts a process.
+    is `ask="continuity"` (see `_continuity_policy`). If git times out (5 seconds by default), ignore lower-ranked
+    candidates before matching ledgers and ask if no GitHub CLI candidate remains. `allow_git=False` (the guard)
+    never starts a process.
 
     Returns dict(user_id, source, note, ask, others, reasons, candidate): `ask` is None, "none" or "continuity",
     `others` the other ledger ids (at most five), `candidate` the detected id behind a continuity question.
@@ -1033,6 +1037,9 @@ def resolve_user(root, env=None, home=None, explicit=None, session_user=None, al
     found = _identity().detect(env, _home(home), allow_git, git_timeout)
     reasons.extend(found["reasons"])
     candidates = found["candidates"]
+    if "git_timeout" in reasons:
+        # A lower-ranked login cannot win just because git was slow, even if it matches an existing ledger.
+        candidates = [(name, origin) for name, origin in candidates if origin == "gh"]
     if not candidates:
         return result(None, "none", ask="none")  # model-perf/ is not even listed: nothing to match against
     ledgers = _ledger_ids(root)
@@ -1058,6 +1065,15 @@ def resolve_user(root, env=None, home=None, explicit=None, session_user=None, al
     return result(None, origin, ask="continuity", others=shown, candidate=name)
 
 
+def _git_timeout_text(result):
+    return ("Optimax could not resolve your user id: git was too slow to read `github.user`. "
+            if "git_timeout" in result.get("reasons", ()) else "")
+
+
+def _missing_user_text(result):
+    return _git_timeout_text(result) or "Optimax could not find a GitHub or GitLab user id on this machine. "
+
+
 def ask_text(result, command):
     """The one-time question for a `resolve_user` result with `ask` set, else None.
 
@@ -1065,20 +1081,21 @@ def ask_text(result, command):
     """
     kind = result.get("ask")
     if kind == "none":
-        return ("Optimax could not find a GitHub or GitLab user id on this machine. Ask the user once for the id to "
-                "use (it names their ledger file, model-perf/<id>-model-perf.csv), then run: `{}`. Optimax "
+        return (_missing_user_text(result) + "Ask the user once for the id to use (it names their ledger file, "
+                "model-perf/<id>-model-perf.csv), then run: `{}`. Optimax "
                 "remembers it for this project. To set it everywhere, export OPTIMAX_USER. Do not take it from the "
                 "ledger files in model-perf/; do not run gh api or any other network call; never offer the OS login "
                 "name.".format(command("<your-id>")))
     if kind == "continuity":
         others, new = result.get("others") or [], result.get("candidate")
         label = "GitLab" if result.get("source") == "glab" else "GitHub"
+        timeout = _git_timeout_text(result)
         if len(others) == 1:
-            return ("This project has a ledger for {old} and your {label} id is {new}. Ask the user once which to "
+            return timeout + ("This project has a ledger for {old} and your {label} id is {new}. Ask the user once which to "
                     "use, then run one of: `{keep}` (continue the existing history) or `{fresh}` (start a new "
                     "ledger). Optimax remembers the choice for this project.").format(
                         old=others[0], label=label, new=new, keep=command(others[0]), fresh=command(new))
-        return ("This project has ledgers for {old} and your {label} id is {new}. Ask the user once which ledger "
+        return timeout + ("This project has ledgers for {old} and your {label} id is {new}. Ask the user once which ledger "
                 "is theirs, or whether to start a new one, then run one of: `{keep}` (continue that history) or "
                 "`{fresh}` (start a new ledger). Optimax remembers the choice for this project.").format(
                     old=", ".join(others), label=label, new=new, keep=command("<chosen-id>"), fresh=command(new))
@@ -1318,7 +1335,7 @@ _SOURCE_WORDS = {"gh": "the GitHub CLI login", "git_github_user": "git config gi
                  "project_record": "this project's saved id", "user_record": "your preferences",
                  "env": "OPTIMAX_USER", "session_ledger": "the ledger that already holds this session",
                  "flag": "--user"}
-_HOOK_GIT_TIMEOUT = 0.5  # seconds the hook allows `git config` (a slow git then reads as no id)
+_HOOK_GIT_TIMEOUT = 0.5  # seconds the hook allows `git config`; a timeout rules out lower-ranked logins
 
 
 def _hook_user(root, env, home, session=None):
@@ -1431,11 +1448,12 @@ def _ask_for_status(result, placeholder="<user>"):
             held = "This project has a ledger for {} and your {} id is {}. ".format(others[0], label, new)
         else:
             held = "This project has ledgers for {} and your {} id is {}. ".format(", ".join(others), label, new)
-        return held + "Ask the user once which id is theirs, then use it as --user " + instruction
-    return ("Optimax could not find a GitHub or GitLab user id on this machine. Ask the user once for the id to use "
-            "(it names their ledger file, model-perf/<id>-model-perf.csv; do not take it from the ledger files in "
-            "model-perf/; do not run gh api or any other network call; never offer the OS login name), then use it "
-            "as --user " + instruction)
+        return _git_timeout_text(result) + held + "Ask the user once which id is theirs, then use it as --user " + instruction
+    override = "To set it everywhere, export OPTIMAX_USER. " if "git_timeout" in result.get("reasons", ()) else ""
+    return (_missing_user_text(result) + "Ask the user once for the id to use (it names their ledger file, "
+            "model-perf/<id>-model-perf.csv; do not take it from the ledger files in model-perf/; do not run gh api "
+            "or any other network call; never offer the OS login name), then use it as --user " + instruction
+            + override)
 
 
 def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=False):
