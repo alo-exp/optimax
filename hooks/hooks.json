@@ -14,9 +14,21 @@
         ]
       }
     ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/activation.py\" subagent-hook",
+            "timeout": 5,
+            "statusMessage": "Optimax: loading helper context"
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
-        "matcher": "^(Agent|Task|SendMessage)$|spawn_agent$|followup_task$|send_message$|^mcp__.*(agentmemory|lean[-_]?ctx)",
+        "matcher": "^(Agent|Task|SendMessage)$|spawn_agent$|followup_task$|send_message$|^mcp__.*(agentmemory|lean[-_]?ctx)|^Bash$",
         "hooks": [
           {
             "type": "command",

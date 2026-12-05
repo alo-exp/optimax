@@ -469,8 +469,13 @@ class Context:
         return _default_spawn(argv, self._child_env(env), log_path, cwd=cwd)
 
     def extra_bin_dirs(self):
-        return [self.home / ".cargo" / "bin", self.home / ".local" / "bin",
+        """User bin dirs, then the ones `stack_ensure` links into (<stack_home>/bin and its node_modules/.bin)."""
+        dirs = [self.home / ".cargo" / "bin", self.home / ".local" / "bin",
                 self.home / ".local" / "share" / "optimax" / "bin"]
+        sh = self.stack_home
+        if sh.is_absolute():  # a relative OPTIMAX_STACK_HOME would depend on the working directory
+            dirs += [sh / "bin", sh / "node_modules" / ".bin"]
+        return dirs
 
     def which(self, name):
         """Absolute path of an executable on PATH or in the usual user bin dirs; else None."""

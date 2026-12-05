@@ -338,7 +338,7 @@ def _view(entry: Optional[Mapping[str, Any]], keys: Iterable[str]) -> Dict[str, 
         return out
     for key in keys:
         if key in entry and not (key == "env" and not entry[key]):
-            out[key] = json.loads(json.dumps(entry[key]))
+            out[key] = json.loads(json.dumps(entry[key], default=str))  # a TOML date or time compares as text
     return out
 
 
@@ -1273,14 +1273,103 @@ def plan_leanctx_instruction_blocks(targets: Iterable[Tuple[str, Any]]) -> List[
 
 # ---------------------------------------------------------------- orchestration
 
+# ---------------------------------------------------------------- removing Optimax-owned MCP entries
+
+def _owned_entry(current: Any, recorded: Any) -> bool:
+    """True only when ``current`` is exactly the projection Optimax last wrote (its receipt): nothing edited since.
+    The comparison covers the keys of both sides, so a key the user added (a timeout, say) makes the entry theirs."""
+    if not isinstance(current, Mapping) or not isinstance(recorded, Mapping):
+        return False
+    keys = _managed_keys(current, recorded)
+    return _view(current, keys) == _view(recorded, keys)
+
+
+def _not_removed(path: Any, host: str, label: str, name: str, why: str, text: Optional[str]) -> Change:
+    return Change(path, "info: left {}.{} in place: {}".format(label, name, why), text, text, kind="info", host=host)
+
+
+def plan_remove_mcp(names: Iterable[str], home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None,
+                    hosts: Sequence[str] = ("claude", "codex"), pending: Optional[Mapping[str, str]] = None) -> List[Change]:
+    """Remove the MCP entries Optimax itself projected for ``names`` (graphify, agentmemory, leanctx) from the host
+    configs, and their receipts. An entry is Optimax-owned only when its receipt exists and the entry still equals
+    it; anything else (user-written, edited since, or the tool's own ``connect`` entry) is left and reported."""
+    names = list(names)
+    changes = []  # type: List[Change]
+    if "claude" in hosts:
+        path = claude_json_path(home, env)
+        data, text, blocked = _json_object(path, "claude", pending)
+        if blocked is not None:
+            if text is not None or path.exists():
+                changes.append(blocked)
+        else:
+            recorded = load_receipts(env, home)["projections"]["claude"]
+            servers = data.get("mcpServers")
+            if servers is not None and not isinstance(servers, dict):
+                changes.append(_blocked(path, "claude", "mcpServers in {} is not an object".format(path), text))
+            else:
+                servers = servers or {}
+                new_servers = copy.deepcopy(servers)
+                notes, receipts, infos = [], [], []  # type: List[str], list, List[Change]
+                for name in names:
+                    if name not in servers:
+                        if name in recorded:
+                            receipts.append(("claude", name, None))  # the entry is already gone: drop its receipt
+                    elif _owned_entry(servers[name], recorded.get(name)):
+                        del new_servers[name]
+                        notes.append("remove mcpServers.{}".format(name))
+                        receipts.append(("claude", name, None))
+                    else:
+                        infos.append(_not_removed(path, "claude", "mcpServers", name, "Optimax did not write it as it is "
+                                                  "now (user-owned or edited since)", text))
+                if notes or receipts:
+                    new = copy.deepcopy(data)
+                    new["mcpServers"] = new_servers
+                    after = _dump_json(new, text) if notes else text
+                    changes.append(Change(path, "; ".join(notes) or "drop stale MCP receipts", text, after,
+                                          host="claude", receipts=receipts))
+                changes.extend(infos)
+    if "codex" in hosts:
+        path = codex_config_path(home, env)
+        try:
+            original = _read_text(path, pending)
+        except ValueError as exc:
+            return changes + [_blocked(path, "codex", str(exc), None)]
+        recorded = load_receipts(env, home)["projections"]["codex"]
+        if original or recorded:  # a missing config still drops the receipts of the entries it no longer holds
+            text2 = original or ""
+            notes, receipts, infos = [], [], []
+            try:
+                for name in names:
+                    current = stack_toml.get_server(text2, name)
+                    if current is None:
+                        if name in recorded:
+                            receipts.append(("codex", name, None))
+                    elif _owned_entry(current, recorded.get(name)):
+                        text2 = stack_toml.remove_server(text2, name)
+                        notes.append("remove [mcp_servers.{}]".format(name))
+                        receipts.append(("codex", name, None))
+                    else:
+                        infos.append(_not_removed(path, "codex", "[mcp_servers", name + "]", "Optimax did not write it "
+                                                  "as it is now (user-owned or edited since)", original))
+            except stack_toml.TomlEditError as exc:
+                return changes + [_blocked(path, "codex", "{}: {}".format(path, exc), original)]
+            if notes or receipts:
+                changes.append(Change(path, "; ".join(notes) or "drop stale MCP receipts", original,
+                                      text2 if notes else original, host="codex", receipts=receipts))
+            changes.extend(infos)
+    return changes
+
+
 def plan_all(entries: Mapping[str, Mapping[str, Any]], home: Optional[Any] = None,
              env: Optional[Mapping[str, str]] = None, hosts: Sequence[str] = ("claude", "codex"),
              adopt: bool = False, disable_cm_plugin: bool = False,
              with_rtk: bool = True, remove_conflicting_hooks: bool = True,
              leanctx_disabled_tools: Optional[Iterable[str]] = None,
              leanctx_config: bool = False,
-             host_entries: Optional[Mapping[str, Mapping[str, Mapping[str, Any]]]] = None) -> List[Change]:
-    """Plan every host change in dependency order."""
+             host_entries: Optional[Mapping[str, Mapping[str, Mapping[str, Any]]]] = None,
+             remove_mcp: Optional[Iterable[str]] = None) -> List[Change]:
+    """Plan every host change in dependency order. ``remove_mcp`` names the tools whose Optimax-owned MCP entries
+    are removed (the CLI surface), planned after the projections so the chain stays consistent."""
     pending = {}  # type: Dict[str, str]
     changes = []  # type: List[Change]
 
@@ -1293,11 +1382,15 @@ def plan_all(entries: Mapping[str, Mapping[str, Any]], home: Optional[Any] = Non
     if "claude" in hosts:
         mcp_changes = plan_claude_mcp((host_entries or {}).get("claude", entries), home, env, adopt, pending)
         collect(mcp_changes)
+        if remove_mcp:
+            collect(plan_remove_mcp(remove_mcp, home, env, ("claude",), pending))
         collect(plan_claude_hooks(home, env, pending, ensure_rtk=with_rtk, remove_leanctx=remove_conflicting_hooks))
         collect(plan_claude_plugin(home, env, disable_cm_plugin, None, pending,
                                    drifting=[c.name for c in mcp_changes if c.kind == "drift" and c.name]))
     if "codex" in hosts:
         collect(plan_codex_mcp((host_entries or {}).get("codex", entries), home, env, adopt, pending))
+        if remove_mcp:
+            collect(plan_remove_mcp(remove_mcp, home, env, ("codex",), pending))
         collect(plan_codex_hooks(home, env, pending, ensure_rtk=with_rtk, remove_leanctx=remove_conflicting_hooks))
     if leanctx_config:
         collect(plan_leanctx_config(home, env, leanctx_disabled_tools))
@@ -1357,7 +1450,14 @@ def apply(changes: Iterable[Change], env: Optional[Mapping[str, str]] = None, ho
         return result
     ordered = []  # type: List[Tuple[str, List[Change]]]
     index = {}  # type: Dict[str, int]
+    pending_receipts = []  # type: list
+    changes = list(changes)
     for change in changes:
+        if change.kind == "write" and change.before is None and change.after is None and change.receipts:
+            # a receipts-only change for a config that does not exist (stale receipts): nothing to write
+            if not dry_run and not Path(str(change.path)).exists():
+                pending_receipts.extend(change.receipts)
+            continue
         if change.kind != "write" or change.after is None:
             continue
         key = str(change.path)
@@ -1366,7 +1466,6 @@ def apply(changes: Iterable[Change], env: Optional[Mapping[str, str]] = None, ho
             ordered.append((key, []))
         ordered[index[key]][1].append(change)
     backup_root = None  # type: Optional[Path]
-    pending_receipts = []  # type: list
     for key, chain in ordered:
         path = Path(key)
         try:

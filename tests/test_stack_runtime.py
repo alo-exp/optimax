@@ -815,5 +815,121 @@ class BatchThreeRuntimeTests(SandboxCase):
                          {"AGENTMEMORY_URL": "http://localhost:9", "X": "1"})
 
 
+ROUTING = "Optimax context CLIs: graphify: `/b/graphify`; leanctx: `/b/lean-ctx`."
+
+
+def structural_check_0_7_6(payload):
+    """A frozen copy of the Optimax 0.7.6 SessionStart structural check (activation._stack_manifest_ok): a 0.7.6
+    reader must keep accepting a manifest that carries the optional surface keys."""
+    expected = {"graphify": ("graphify-mcp", "stdio"), "agentmemory": ("agentmemory", "stdio"),
+                "leanctx": ("lean-ctx", "stdio")}
+    aliases = {"agentmemory": ("cli",)}
+    if not isinstance(payload, dict) or payload.get("schema") != "optimax-context-stack/v1" \
+            or payload.get("scope") != "user-global" or not isinstance(payload.get("tools"), dict):
+        return False
+    for tool, (name, transport) in expected.items():
+        value = payload["tools"].get(tool)
+        if not isinstance(value, dict) or not isinstance(value.get("command"), str):
+            return False
+        base = Path(value["command"].replace("\\", "/")).name.lower()
+        if base != name and base not in aliases.get(tool, ()):
+            return False
+        identity = value.get("identity")
+        if (value.get("transport") != transport or not isinstance(value.get("args"), list)
+                or not isinstance(value.get("env"), dict) or not isinstance(value.get("capabilities"), list)
+                or not isinstance(identity, dict) or identity.get("name") != tool or not identity.get("package")):
+            return False
+    hosts = payload.get("hosts")
+    if not isinstance(hosts, dict) or not all(isinstance(hosts.get(h), dict) for h in ("claude", "codex", "opencode", "pi")):
+        return False
+    rules = payload.get("coordination")
+    return isinstance(rules, dict) and rules.get("one_global_instance_per_tool") is True
+
+
+class SurfaceKeysTests(SandboxCase):
+    def base(self):
+        payload, _ = rt.plan_manifest(self.env, self.home)
+        return payload
+
+    def test_manifests_without_the_keys_stay_valid_and_mean_mcp(self):
+        payload = self.base()
+        self.assertTrue(rt.validate(payload)["valid"])
+        self.assertEqual(rt.surface_of(payload), "mcp")
+
+    def test_cli_and_mcp_surfaces_validate(self):
+        payload = self.base()
+        payload["surface"] = "cli"
+        payload["cli_routing"] = ROUTING
+        self.assertEqual(rt.validate(payload)["errors"], [])
+        self.assertEqual(rt.surface_of(payload), "cli")
+        payload = self.base()
+        payload["surface"] = "mcp"
+        self.assertEqual(rt.validate(payload)["errors"], [])
+
+    def test_a_cli_surface_without_routing_is_valid(self):
+        payload = self.base()
+        payload["surface"] = "cli"
+        self.assertEqual(rt.validate(payload)["errors"], [])
+
+    def test_bad_values_are_rejected(self):
+        for surface in ("CLI", "http", "", None, 1, ["cli"]):
+            payload = self.base()
+            payload["surface"] = surface
+            self.assertIn("surface must be cli or mcp", " | ".join(rt.validate(payload)["errors"]), surface)
+        bad = (("x" * 10, "must start with"), (ROUTING + "x" * 400, "400"), (ROUTING + "\nrm -rf", "control"),
+               (ROUTING + "\x07", "control"), (5, "string"), (["Optimax context CLIs:"], "string"), ("", "must start with"))
+        for routing, needle in bad:
+            payload = self.base()
+            payload["surface"] = "cli"
+            payload["cli_routing"] = routing
+            errors = " | ".join(rt.validate(payload)["errors"])
+            self.assertIn("cli_routing", errors, routing)
+            self.assertIn(needle, errors, routing)
+
+    def test_routing_exactly_at_the_cap_is_accepted(self):
+        payload = self.base()
+        payload["surface"] = "cli"
+        payload["cli_routing"] = ROUTING + "x" * (400 - len(ROUTING))
+        self.assertEqual(len(payload["cli_routing"]), 400)
+        self.assertEqual(rt.validate(payload)["errors"], [])
+
+    def test_routing_is_refused_unless_the_surface_is_cli(self):
+        for surface in (None, "mcp"):
+            payload = self.base()
+            if surface:
+                payload["surface"] = surface
+            payload["cli_routing"] = ROUTING
+            self.assertIn("cli_routing is only allowed when surface is cli", " | ".join(rt.validate(payload)["errors"]))
+
+    def test_plan_manifest_records_and_preserves_the_surface(self):
+        rt.ensure_manifest(self.env, self.home)
+        payload, changed = rt.plan_manifest(self.env, self.home, surface="cli", cli_routing=ROUTING)
+        self.assertTrue(changed)
+        self.assertEqual((payload["surface"], payload["cli_routing"]), ("cli", ROUTING))
+        rt.write_manifest(payload, rt.manifest_hash(self.env, self.home), self.env, self.home)
+        again, changed = rt.plan_manifest(self.env, self.home)  # surface not named: the recorded one is kept
+        self.assertFalse(changed)
+        self.assertEqual(again["surface"], "cli")
+        dropped, changed = rt.plan_manifest(self.env, self.home, surface="mcp")
+        self.assertTrue(changed)
+        self.assertNotIn("surface", dropped)
+        self.assertNotIn("cli_routing", dropped)
+        self.assertEqual(rt.validate(dropped)["errors"], [])
+
+    def test_plan_manifest_refuses_an_unknown_surface(self):
+        with self.assertRaises(ValueError):
+            rt.plan_manifest(self.env, self.home, surface="http")
+
+    def test_a_0_7_6_reader_still_accepts_a_manifest_that_carries_the_keys(self):
+        payload = self.base()
+        self.assertTrue(structural_check_0_7_6(payload))
+        payload["surface"] = "cli"
+        payload["cli_routing"] = ROUTING
+        self.assertTrue(structural_check_0_7_6(payload))
+        self.assertTrue(rt.validate(payload)["valid"])
+        self.assertEqual(payload["schema"], "optimax-context-stack/v1")
+        self.assertFalse(structural_check_0_7_6({}))  # the frozen copy is not vacuous
+
+
 if __name__ == "__main__":
     unittest.main()

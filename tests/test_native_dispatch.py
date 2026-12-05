@@ -46,6 +46,13 @@ def claude_live_capabilities():
                 supported_efforts=["high", "xhigh", "max", "medium"])
 
 
+def claude_agent_capabilities():
+    """The live Agent tool schema with its `subagent_type` field, which names the Optimax role agent (F1-5)."""
+    result = claude_live_capabilities()
+    result["allowed_arguments"] = result["allowed_arguments"] + ["subagent_type", "description"]
+    return result
+
+
 def codex_live_capabilities():
     return dict(schema_verified=True, tool="collaboration.spawn_agent",
                 allowed_arguments=["model", "reasoning_effort", "message", "fork_turns", "task_name"],
@@ -98,6 +105,24 @@ class DispatchTests(unittest.TestCase):
         for text in (RUN_ID, "epoch-7", "executor", "Fix the exact brief.\nKeep tests."):
             self.assertIn(text, result["arguments"]["message"])
         self.assertEqual(result["provenance"]["requested_model_id"], "codex-exact-v1")
+
+    def test_reservation_budget_line_fills_only_missing_brief_budget(self):
+        budget_line = ("Turn budget: 40 turns (~1.5M tokens). At about 80% of it, "
+                       "stop and write a handoff report (done, not done, next step).")
+        brief = "Do the assigned work."
+        budgeted_brief = brief + "\nTurn budget: 20 turns."
+        for platform, route, field in (("codex", "codex-spawn", "message"),
+                                       ("claude", "claude-agent", "prompt")):
+            for case, extra, original, expected in (
+                ("append", {"brief_budget_line": budget_line}, brief, brief + "\n" + budget_line),
+                ("preserve", {"brief_budget_line": budget_line}, budgeted_brief, budgeted_brief),
+                ("no reservation budget", {}, brief, brief),
+            ):
+                with self.subTest(route=route, case=case):
+                    result = adapter.prepare_dispatch(reservation(platform) | extra, original, route,
+                                                      capabilities(platform))
+                    prompt = result["arguments"][field]
+                    self.assertEqual(prompt.partition("\n\nTask brief:\n")[2], expected)
 
     def test_supported_requested_controls_allow_dispatch_without_effective_evidence(self):
         for platform, route in (("codex", "codex-spawn"), ("claude", "claude-agent")):
@@ -404,6 +429,69 @@ class DispatchTests(unittest.TestCase):
             self.assertNotIn("Traceback", done.stderr)
 
 
+class RoleAgentArgumentTests(unittest.TestCase):
+    """F1-5 (0.7.7 final review): on a plugin install that ships agents/*.md, the claude-agent route names the role
+    agent, so the guard allows the adapter's output unmodified."""
+
+    def prepare(self, role="executor", family="opus", capabilities=None, **static):
+        run = dict(reservation("claude"), role=role, family=family, model_id=family + "-test")
+        c = capabilities or claude_agent_capabilities()
+        if static:
+            c["static_arguments"] = static
+        return adapter.prepare_dispatch(run, "Do it.", "claude-agent", c)["arguments"]
+
+    def test_the_role_and_family_name_the_role_agent(self):
+        for role, family, agent in (("executor", "opus", "optimax:optimax-executor"),
+                                    ("executor", "sonnet", "optimax:optimax-executor"),
+                                    ("executor", "haiku", "optimax:optimax-executor-haiku"),
+                                    ("advisor", "opus", "optimax:optimax-advisor"),
+                                    ("advisor", "haiku", "optimax:optimax-advisor")):
+            with self.subTest(role=role, family=family):
+                self.assertEqual(self.prepare(role, family)["subagent_type"], agent)
+
+    def test_conflicting_static_subagent_type_is_refused_with_the_matching_agent(self):
+        for role, family, expected, conflicts in (
+            ("executor", "opus", "optimax:optimax-executor",
+             ("general-purpose", "claude", "", "  ", None, "optimax:optimax-executor-haiku")),
+            ("executor", "haiku", "optimax:optimax-executor-haiku",
+             ("optimax:optimax-advisor", "optimax-executor")),
+            ("advisor", "opus", "optimax:optimax-advisor",
+             ("optimax:optimax-executor", "optimax-reviewer", " Optimax:Optimax-Reviewer-Haiku ")),
+        ):
+            for agent in conflicts:
+                with self.subTest(role=role, family=family, agent=agent), self.assertRaisesRegex(ValueError, expected):
+                    self.prepare(role, family, subagent_type=agent)
+
+    def test_a_matching_static_subagent_type_is_kept(self):
+        for role, family, agent in (("executor", "opus", "optimax:optimax-executor"),
+                                    ("executor", "haiku", "optimax-executor-haiku"),
+                                    ("advisor", "opus", "optimax:optimax-advisor")):
+            with self.subTest(role=role, family=family):
+                self.assertEqual(self.prepare(role, family, subagent_type=agent)["subagent_type"], agent)
+
+    def test_an_unrelated_static_subagent_type_is_kept(self):
+        self.assertEqual(self.prepare(subagent_type="custom-review")["subagent_type"], "custom-review")
+
+    def test_static_subagent_type_is_kept_without_the_matching_agent_file(self):
+        with mock.patch.object(adapter, "_plugin_has", return_value=False):
+            for agent in ("general-purpose", "optimax:optimax-advisor"):
+                with self.subTest(agent=agent):
+                    self.assertEqual(self.prepare(subagent_type=agent)["subagent_type"], agent)
+
+    def test_no_subagent_type_without_the_agent_file_or_the_schema_field(self):
+        with mock.patch.object(adapter, "_plugin_has", return_value=False):
+            self.assertNotIn("subagent_type", self.prepare())
+        self.assertNotIn("subagent_type", self.prepare(capabilities=claude_live_capabilities()))
+
+    def test_the_plugin_check_finds_the_shipped_agents(self):
+        self.assertTrue(adapter._plugin_has("optimax-executor-haiku"))
+        self.assertFalse(adapter._plugin_has("optimax-missing"))
+
+    def test_codex_arguments_carry_no_subagent_type(self):
+        result = adapter.prepare_dispatch(reservation(), "Do it.", "codex-spawn", capabilities())
+        self.assertNotIn("subagent_type", result["arguments"])
+
+
 class ReservationThroughGuardTests(unittest.TestCase):
     """Real `prepare` reservations go through the adapter, then unchanged through the real dispatch guard."""
 
@@ -442,8 +530,9 @@ class ReservationThroughGuardTests(unittest.TestCase):
         engine.set_enabled("claude-session", True, platform="claude")
         run = engine.prepare("claude-session", "claude", "executor", tier="low", models=CLAUDE_MODELS,
                              available_steps=list(range(8)))
-        prepared = adapter.prepare_dispatch(run, "Do the assigned work.", "claude-agent", claude_live_capabilities())
-        tool_input = dict(prepared["arguments"], description="Executor work", subagent_type="general-purpose")
+        prepared = adapter.prepare_dispatch(run, "Do the assigned work.", "claude-agent", claude_agent_capabilities())
+        tool_input = prepared["arguments"]  # F1-5: the adapter's output, unmodified
+        self.assertEqual(tool_input["subagent_type"], "optimax:optimax-executor-haiku")
         allowed = self.guard("Agent", "claude-session", tool_input)
         self.assertEqual((allowed.returncode, allowed.stdout.strip(), allowed.stderr), (0, "", ""))
         # Control: without its marker line the same dispatch is denied, so the allowance above is not vacuous.

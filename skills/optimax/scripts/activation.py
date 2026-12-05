@@ -3,7 +3,8 @@
 A preference file holds only consent metadata (who set a default, on or off, at which
 scope, under which activation policy version). It never holds scores, transitions or
 session state and is not a learning store. Defaults are written only by
-`performance.py on|off --scope project|user`; the `hook` command never writes anything and never enables a session:
+`performance.py on|off --scope project|user`; the `hook` command (and `subagent-hook`, the SubagentStart hook that
+gives a helper the context stack line) never writes anything and never enables a session:
 it only emits fixed-template context that tells the model to run the normal explicit `on` flow. It reads a ledger
 only to find the one that already holds the session (a bounded search of the file contents, the controller's own test,
 and only when a command with a user id is printed), lists the file names only to match a detected id, and never
@@ -95,6 +96,17 @@ _STACK_SUFFIXES = (".exe", ".cmd", ".ps1", ".bat", ".mjs")
 _STACK_HOST_PARTS = (".claude", ".codex", ".pi")
 _STACK_HOSTS = ("claude", "codex", "opencode", "pi")
 _STACK_ACTIVE = ("graphify", "agentmemory", "leanctx")  # wire consent for a retired tool (rtk, context_mode) is ignored
+_STACK_SURFACES = ("cli", "mcp")  # optional manifest key `surface`; absent means mcp
+_STACK_CLI_PREFIX = "Optimax context CLIs:"
+_STACK_CLI_LIMIT = 400
+_STACK_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_STACK_BINARIES = ("graphify", "agentmemory", "lean-ctx")  # the binaries of _STACK_ACTIVE, as the pin table names them
+_STACK_BIN_SUBDIRS = ("bin", os.path.join("node_modules", ".bin"))
+_AUTO_INSTALL_ON = ("1", "true", "yes", "on")
+_AUTO_INSTALL_OFF = ("0", "false", "no", "off")
+AUTO_INSTALL_PROJECT = "activation-stack.local.json"  # matches GITIGNORE_LINE; lives beside the project preference
+AUTO_INSTALL_USER = "activation-stack.json"  # beside the user preference file
+_AUTO_INSTALL_KEYS = frozenset(("schema", "stack_auto_install", "set_at"))
 _STACK_LINE = (
     "Optimax context stack is wired here; route by job: orient with Graphify first (graph), agentmemory for "
     "memory, LeanCTX for reads, AST, sandbox execution, search and web fetch (ctx_url_read, never curl or wget a "
@@ -793,6 +805,35 @@ def _identity():
     return identity
 
 
+def _settings_check():
+    """The sibling `settings_check` module (pure, standard library only), imported like `identity`."""
+    try:
+        from . import settings_check
+        return settings_check
+    except ImportError:
+        pass
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import settings_check
+    return settings_check
+
+
+def _settings_line(root, env, home, shorten):
+    """The one settings-check line (0.7.7 W6), or "" when every checked setting is as recommended. Never raises: the
+    checker reads at most three small settings files and one agent file, writes nothing and prints only the command
+    that lists the fixes."""
+    try:
+        checker = _settings_check()
+        findings = checker.check(env, _home(home), root)
+        script = _shell_path(Path(__file__).resolve().parent / "settings_check.py",
+                             "<path-to-optimax>/settings_check.py", shorten)
+        # --root: run from a subdirectory with no CLAUDE_PROJECT_DIR, the command still reads the project layers
+        return checker.summary_line(findings, script, _shell_path(root, "<project-root>", shorten)) or ""
+    except Exception:
+        return ""
+
+
 def _pin_path(root):
     """(path of the project pin, binding), or (None, None) when the preference directory cannot be trusted."""
     pref_dir, binding = _project_layout(root)
@@ -1071,8 +1112,17 @@ def _env_text(env, name):
 
 
 def _stack_state_dir(env, base):
+    """$OPTIMAX_STACK_HOME (with ~ expanded) or ~/.optimax/stack. A relative override is ignored: it would be judged
+    against whatever directory the hook happens to run in."""
     override = _env_text(env, "OPTIMAX_STACK_HOME")
-    return Path(override).expanduser() if override else base / ".optimax" / "stack"
+    if override:
+        try:
+            path = Path(override).expanduser()
+        except (RuntimeError, KeyError, ValueError):
+            path = None
+        if path is not None and path.is_absolute():
+            return path
+    return base / ".optimax" / "stack"
 
 
 def _stack_manifest_path(env, base):
@@ -1187,12 +1237,188 @@ def _stack_line(env, home):
         if base is None:
             return None
         status, payload = _read_json(str(_stack_manifest_path(env, base)), _STACK_MANIFEST_LIMIT)
+        line = _STACK_LINE
         if status == "missing":
             status, payload = _read_json(str(_legacy_stack_manifest_path(env, base)), _STACK_MANIFEST_LIMIT)
-            usable = status == "ok" and _legacy_stack_manifest_ok(payload)
+            usable = status == "ok" and _legacy_stack_manifest_ok(payload)  # a legacy manifest is always the MCP surface
         else:
             usable = status == "ok" and _stack_manifest_ok(payload)
-        return _STACK_LINE if usable and _stack_wire_consented(env, base) else None
+            if usable and payload.get("surface") == "cli":
+                line = _stack_cli_routing(payload.get("cli_routing"))
+        return line if usable and line and _stack_wire_consented(env, base) else None
+    except Exception:
+        return None
+
+
+def _stack_cli_routing(value):
+    """The manifest's `cli_routing` text when it is a one-line string of at most 400 characters that starts with
+    `Optimax context CLIs:` and holds no control character, else None (the caller then prints nothing)."""
+    if (type(value) is str and value.startswith(_STACK_CLI_PREFIX) and len(value) <= _STACK_CLI_LIMIT
+            and not _STACK_CONTROL.search(value)):
+        return value
+    return None
+
+
+# ---- auto-install consent (0.7.7 W3): a local pref or the environment, never team.json or any committed file
+
+def _auto_install_path(root, scope, env, home):
+    if scope == "project":
+        return _project_target(root).parent / AUTO_INSTALL_PROJECT
+    prefs, reason = _user_path(env, home)
+    if prefs is None or reason:
+        raise ValueError("OPTIMAX_PREFS_PATH must be an absolute path or a home directory must exist")
+    target = prefs.parent / AUTO_INSTALL_USER
+    if os.path.normcase(str(target)) == os.path.normcase(str(prefs)):
+        raise ValueError("OPTIMAX_PREFS_PATH must not be named %s" % AUTO_INSTALL_USER)
+    return target
+
+
+def _auto_install_pref(root, scope, env, home):
+    """True when a valid local auto-install preference is saved for `scope`. Read-only; any doubt is False."""
+    try:
+        path = _auto_install_path(root, scope, env, home)
+        status, data = _read_json(str(path), _PREF_LIMIT, owned=True)
+        if status != "ok" or not isinstance(data, dict) or data.get("stack_auto_install") is not True:
+            return False
+        keys = set(_AUTO_INSTALL_KEYS)
+        if scope == "project":
+            _, binding = _project_layout(root)
+            keys |= {"root"} | ({"root_id"} if binding["root_id"] is not None else set())
+        if set(data) != keys or type(data.get("schema")) is not int or data["schema"] != 1 \
+                or not _valid_set_at(data.get("set_at")):
+            return False
+        if scope == "project" and (data["root"] != binding["root"] or (
+                binding["root_id"] is not None and data["root_id"] != binding["root_id"])):
+            return False
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def stack_auto_install(root, env=None, home=None):
+    """The effective auto-install consent: {"enabled", "source", "scope"}.
+
+    `source` is "env" (OPTIMAX_STACK_AUTO_INSTALL set to a recognised word: 1/true/yes/on enable, 0/false/no/off
+    disable and beat any saved pref), "pref" (a local project or user preference, scope in `scope`) or "off".
+    OPTIMAX_AUTOACTIVATE=0 switches it off. Read-only; never raises.
+    """
+    env = os.environ if env is None else env
+    off = dict(enabled=False, source="off", scope=None)
+    try:
+        if str(env.get("OPTIMAX_AUTOACTIVATE", "")).strip().lower() in _KILL_VALUES:
+            return dict(off, reason="kill_switch")
+        flag = _env_text(env, "OPTIMAX_STACK_AUTO_INSTALL").lower()
+        if flag in _AUTO_INSTALL_OFF:
+            return dict(enabled=False, source="env", scope=None)
+        if flag in _AUTO_INSTALL_ON:
+            return dict(enabled=True, source="env", scope=None)
+        for scope in _SCOPES:
+            if root is not None or scope == "user":
+                if _auto_install_pref(root, scope, env, home):
+                    return dict(enabled=True, source="pref", scope=scope)
+    except Exception:
+        pass
+    return off
+
+
+def check_stack_auto_install(root, scope, env=None, home=None):
+    """Validate, without writing, that the auto-install preference can be saved for `scope`; raises ValueError."""
+    env = os.environ if env is None else env
+    _check_scope(scope)
+    if scope == "project" and not primary_root(root).is_dir():
+        raise ValueError("root must be an existing project directory")
+    path = _auto_install_path(root, scope, env, home)
+    if path.is_dir() or (path.parent.exists() and not path.parent.is_dir()):
+        raise ValueError("auto-install preference path is not usable")
+    return path
+
+
+def write_stack_auto_install(root, scope, enabled, env=None, home=None, now=None):
+    """Save (enabled) or clear (not enabled) the local auto-install preference for `scope`.
+
+    The file is `activation-stack.local.json` beside the project preference (inside `.git/optimax/` of a git checkout,
+    so git never transmits it) or `activation-stack.json` beside the user preference. It is never written to
+    `.optimax/team.json`. Outside git, saving project consent raises ValueError if `.gitignore` cannot be updated
+    to ignore it. Returns {"scope", "stack_auto_install", "path"}; clearing a preference that is not there is not
+    an error.
+    """
+    env = os.environ if env is None else env
+    path = check_stack_auto_install(root, scope, env, home)
+    if not enabled:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        return dict(scope=scope, stack_auto_install=False, path=str(path))
+    record = {"schema": 1, "stack_auto_install": True, "set_at": _timestamp(now)}
+    if scope == "project":
+        _, binding = _project_layout(root)
+        record["root"] = binding["root"]
+        if binding["root_id"] is not None:
+            record["root_id"] = binding["root_id"]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            warning = _ensure_gitignore(path.parent)
+            if warning:
+                raise ValueError(warning)
+    _atomic_write(path, json.dumps(record, indent=2, sort_keys=True) + "\n", mode=0o600)
+    return dict(scope=scope, stack_auto_install=True, path=str(path))
+
+
+def _stack_bin_present(name, directories):
+    """True when a regular file `name` (with a Windows suffix there) with an execute bit is in one of `directories`.
+    One stat call per candidate."""
+    suffixes = ("",) + (_STACK_SUFFIXES if _WINDOWS else ())
+    for directory in directories:
+        for suffix in suffixes:
+            try:
+                mode = os.stat(os.path.join(directory, name + suffix)).st_mode
+            except (OSError, ValueError):
+                continue
+            if stat.S_ISREG(mode) and (_WINDOWS or mode & 0o111):
+                return True
+    return False
+
+
+def _stack_missing_tools(env, base):
+    """The context-stack binaries found neither in the stack home's bin directories nor on PATH. Stat calls only."""
+    state = _stack_state_dir(env, base)
+    directories = [str(state / sub) for sub in _STACK_BIN_SUBDIRS]
+    directories += [entry for entry in _env_text(env, "PATH").split(os.pathsep) if entry and os.path.isabs(entry)]
+    return [name for name in _STACK_BINARIES if not _stack_bin_present(name, directories)]
+
+
+def _stack_install_line(shorten=False, plugin=None):
+    """The one line that tells the session to start the pinned installer; the hook itself never starts anything.
+
+    The text names its own consent (`OPTIMAX_STACK_AUTO_INSTALL=1`): stack_ensure reads only that variable and its
+    own record, never the local pref, and the hook has already checked the pref. Windows never gets the line
+    (_stack_install_text), because stack_ensure returns windows_unsupported there.
+    """
+    here = Path(__file__).resolve().parent if plugin is None else Path(plugin)
+    script = _shell_path(here.parent.parent / "context-stack" / "scripts" / "stack_ensure.py",
+                         "<path-to-stack_ensure.py>", shorten)
+    consent = "OPTIMAX_STACK_AUTO_INSTALL=1 "
+    text = ("Optimax context stack: auto-install is on and a context tool is missing. Start "
+            "`{}python3 -I -B {} ensure --background` as a background shell command (it installs only pinned tools, "
+            "backs off for 24 hours after a failure, and never blocks the task); do not wait for it.")
+    return text.format(consent, script)
+
+
+def _stack_install_text(data, env, home, chosen, shorten):
+    """The install line, or None: only with auto-install consent and a missing tool. Never raises, never spawns."""
+    try:
+        base = _home(home)
+        if base is None or _WINDOWS:  # stack_ensure returns windows_unsupported: a line would ask for a no-op run
+            return None
+        root = chosen[0] if chosen else None
+        if root is None:
+            for candidate in _hook_bases(data, env):
+                if candidate is not None:
+                    root = primary_root(candidate)
+                    break
+        if not stack_auto_install(root, env, home)["enabled"] or not _stack_missing_tools(env, base):
+            return None
+        return _stack_install_line(shorten)
     except Exception:
         return None
 
@@ -1386,10 +1612,11 @@ def _ask_for_status(result):
             "as --user " + _STATUS_ID_WORDS)
 
 
-def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=False):
+def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=False, quiet=False):
     """The SessionStart text (see `hook_output` for the options).
 
-    `shorten` replaces every path by its placeholder, `lean` leaves out the context-stack line, `memo` (a dict)
+    `shorten` replaces every path by its placeholder, `lean` leaves out the context-stack line, `quiet` leaves out the
+    settings-check line, `memo` (a dict)
     keeps the resolved user id between calls so a second pass never starts git again, and `fixed` returns the short
     fixed text (with the Codex lines that must survive) instead of the full one.
     """
@@ -1397,6 +1624,9 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=Fals
     startup = matcher in ("startup", "clear")
     stack = "" if lean else _stack_line(env, home)
     chosen = _hook_project(data, env, home)
+    if not lean:
+        # The install line needs no manifest (nothing is installed yet): consent and a missing tool are its only gates.
+        stack = "\n".join(line for line in (stack, _stack_install_text(data, env, home, chosen, shorten)) if line)
     if chosen is None:
         return stack
     root, state, ledger = chosen
@@ -1565,6 +1795,16 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=Fals
                      "not enforcement.".format(check, _CONTRACT_LINE))
     if stack:
         parts.append(stack)
+    # 0.7.7 W6: while Optimax is on (a standing default, or a ledger after resume or compact), one line names the cost
+    # settings that differ from the recommended values, every session until they are fixed. It is the first to go.
+    # A standing default that is off keeps the line away. The settings are Claude Code's, so only a payload that is
+    # Claude's gets the line (F3-3): never Codex, never a host the payload cannot tell.
+    if (parts and not quiet and host == "claude"
+            and (default_on or (ledger and not startup and state["default"] != "off"))
+            and "kill_switch" not in state["reasons"]):
+        line = _settings_line(root, env, home, shorten)
+        if line:
+            parts.append(line)
     return "\n".join(parts) or None
 
 
@@ -1579,7 +1819,8 @@ _OVERLONG_TEXT = (
 def hook_output(stdin_obj, env=None, home=None):
     """Return the SessionStart hook JSON object, or None. Never raises, never writes.
 
-    The text is bounded by HOOK_CONTEXT_LIMIT characters whatever the paths and ids: over the bound, the paths become
+    The text is bounded by HOOK_CONTEXT_LIMIT characters whatever the paths and ids: over the bound, the settings-check
+    line is left out first, then the paths become
     their placeholders, then the context-stack line is left out, and a text that is still too long (five 128-character
     ledger ids and a 128-character user id can do it) is replaced by a short fixed text that sends the model to the
     skill's status check. On Codex with a standing default on, the fixed text keeps the guard self-test line (and, for
@@ -1590,7 +1831,8 @@ def hook_output(stdin_obj, env=None, home=None):
         data = stdin_obj if isinstance(stdin_obj, dict) else {}
         memo = {}
         text = None
-        for options in ({}, {"shorten": True}, {"shorten": True, "lean": True}):
+        for options in ({}, {"quiet": True}, {"shorten": True, "quiet": True},
+                        {"shorten": True, "lean": True, "quiet": True}):
             text = _hook_text(data, env, home, memo=memo, **options)
             if not text or len(text) <= HOOK_CONTEXT_LIMIT:
                 break
@@ -1601,6 +1843,29 @@ def hook_output(stdin_obj, env=None, home=None):
         if not text:
             return None
         return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}
+    except Exception:
+        return None
+
+
+def subagent_hook_output(stdin_obj, env=None, home=None):
+    """Return the SubagentStart hook JSON object (Claude Code and Codex), or None. Never raises, never writes, starts nothing.
+
+    A helper gets the context stack line the main thread got at SessionStart: `_stack_line` for this user (the
+    manifest's `cli_routing` on the cli surface, else the MCP line), with the same gates, a usable manifest plus
+    recorded wire consent. Those gates are what "on" means here: the line is the user-global stack's routing, which
+    SessionStart prints whatever the Optimax session state, so a helper gets it exactly when its parent did, and no
+    ledger is read. Codex fires SubagentStart too (codex-rs hooks: the same `hookSpecificOutput` shape, with
+    `hookEventName` "SubagentStart" and `additionalContext`), so a Codex helper gets the same line. Another event and a
+    payload that is not an object get nothing.
+    """
+    try:
+        env = os.environ if env is None else env
+        if not isinstance(stdin_obj, dict) or stdin_obj.get("hook_event_name", "SubagentStart") != "SubagentStart":
+            return None
+        line = _stack_line(env, home)
+        if not line:
+            return None
+        return {"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": line}}
     except Exception:
         return None
 
@@ -1692,9 +1957,9 @@ def _read_descriptor_payload(descriptor, limit, deadline):
             return value
 
 
-def _run_hook():
+def _run_hook(build=None):
     try:
-        output = hook_output(_read_stdin())
+        output = (build or hook_output)(_read_stdin())
         if output is not None:
             sys.stdout.write(json.dumps(output) + "\n")
             sys.stdout.flush()
@@ -1719,6 +1984,8 @@ def _parser():
     clear_parser.add_argument("--root", required=True)
     clear_parser.add_argument("--scope", choices=_SCOPES, required=True)
     commands.add_parser("hook", help="SessionStart hook: reads hook JSON on stdin, always exits 0, writes nothing")
+    commands.add_parser("subagent-hook", help="SubagentStart hook (Claude Code and Codex): prints the context stack line for a "
+                        "helper; reads hook JSON on stdin, always exits 0, writes nothing")
     return parser
 
 
@@ -1726,9 +1993,13 @@ def main(argv=None):
     arguments = sys.argv[1:] if argv is None else list(argv)
     if arguments[:1] == ["hook"] and not {"-h", "--help"} & set(arguments):
         return _run_hook()
+    if arguments[:1] == ["subagent-hook"] and not {"-h", "--help"} & set(arguments):
+        return _run_hook(subagent_hook_output)
     parsed = _parser().parse_args(arguments)
     if parsed.command == "hook":
         return _run_hook()
+    if parsed.command == "subagent-hook":
+        return _run_hook(subagent_hook_output)
     try:
         if not Path(parsed.root).is_dir():
             raise ValueError("root must be an existing project directory")

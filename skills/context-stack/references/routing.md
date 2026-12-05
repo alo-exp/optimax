@@ -17,6 +17,25 @@ RTK (shell-output compression) and Context Mode (sandbox, search, fetch) were pa
 
 The overlap between LeanCTX and the other tools is resolved by `disabled_tools` in `~/.config/lean-ctx/config.toml`, computed from live MCP tool lists rather than a hard-coded list. `stack.py verify` fails when a LeanCTX shell tool is exposed or any tool name is exposed by two servers, and warns when host settings (`disabledTools`, `disabled_tools`, `LEAN_CTX_DISABLED_TOOLS`, `LEANCTX_DISABLE_SANDBOX_MCP`, `LEANCTX_DISABLE_FETCH_MCP`, `LEANCTX_DISABLE_FTS`, `LEANCTX_PRIMARY_FTS=context_mode`) still hide LeanCTX's execute, search or fetch tools.
 
+## CLI routing (surface `cli`)
+
+When the manifest records `"surface": "cli"` (`stack.py wire --surface cli`, optionally with `--remove-mcp`), use the CLIs named in the routing line through Bash. Without `--remove-mcp`, the old entries stay registered. `--remove-mcp` removes only Optimax-owned MCP entries for tools the recorded routing line names, so a tool the 400-character line leaves out keeps its entry. If a later CLI wire drops a previously routed tool because its CLI no longer resolves or the 400-character line cannot fit it, Optimax restores its missing MCP entry and names the tool. If it cannot register the fallback, the recorded CLI routing stays unchanged. The CLIs are found on PATH and in `~/.optimax/stack/bin` (or `$OPTIMAX_STACK_HOME/bin`) and its `node_modules/.bin`, even off PATH; a CLI is refused when the PATH directory it is found in lies inside the project or the working directory, even as a symlink. The line records the `stack.py` path, which a plugin update changes: `verify` and `status` warn when it is stale, and `stack.py wire --yes` or `stack.py repair` rewrites it. The owners above do not change; only the way in does. SessionStart announces one line, `Optimax context CLIs: ...`, naming the resolved paths. Use those absolute paths.
+
+Graphify can be wired with just the `graphify` CLI; `graphify-mcp` is required only for MCP wiring. Switching back with `--surface mcp` requires every tool in the recorded routing line to be selected and ready for MCP registration on every detected host. If any route cannot be registered, `wire` names the affected tools and keeps CLI routing unchanged.
+
+| Job | CLI route | Notes |
+|---|---|---|
+| Graph, structure, impact | `graphify query "<q>" --graph graphify-out/graph.json`; `graphify affected <file-or-symbol>`; `graphify explain <node>` | Orient here before reading many files. When the graph may be stale (files changed since it was built), run `graphify update . --no-cluster` first (the code-only AST index Optimax itself builds; nothing records which commit a graph was built at, so judge staleness from what changed); when the graph is missing, fall back to `lean-ctx grep`. |
+| Orientation in an unread file | `lean-ctx read <file> -m map` | A map is for orientation only. |
+| Search | `lean-ctx grep <pattern>` | |
+| Reads before an edit | the host Read tool, ranged or whole | Never base an edit on a map or signatures view. |
+| Memory across sessions | `python3 <skill>/scripts/stack.py recall "<query>" [--limit N]` | Loopback only. It prints hits, or one `unavailable` line when the server is down; neither is an error. Saving memory stays with agentmemory's own tools or its CLI. |
+| Sandbox execution, web fetch | the host shell and `lean-ctx` CLI | If LeanCTX's MCP entry has been removed, `ctx_execute` and `ctx_url_read` are unavailable. Keep large output out of context with a redirect and `head`/`tail`. |
+
+Review rule: inside a review-ladder review, never use LeanCTX `-m map` or signatures views or agentmemory recall. A review judges exact bytes, so read with mode `full` or an explicit line range, and let the diff and the files themselves be the evidence.
+
+`stack.py verify` under this surface checks that each CLI resolves (`cli:graphify`, `cli:leanctx`, `cli:agentmemory`) and runs no MCP handshake. If a CLI does not resolve, say so and use the host's own Read and Grep for that job; do not guess a path. `stack.py ensure` installs a missing tool only with recorded consent or `OPTIMAX_STACK_AUTO_INSTALL=1`; it installs only the pinned versions, without integrity hashes (the trust model is in `SKILL.md` under `ensure`).
+
 ## `[BLOCKED]` from `ctx_execute`
 
 `[BLOCKED] ctx_execute runs python code only after the user approves it...` is LeanCTX's approval gate, not a tool failure. LeanCTX asks for approval through an MCP elicitation that neither Claude Code (it does not display it) nor Codex (0.172 rejects its schema) can show, so for `python` and `javascript` the call is refused unless the language is listed in `execute_allowed_languages` in `~/.config/lean-ctx/config.toml`. Do not retry the same call and do not call LeanCTX broken. Do one of these:
@@ -28,7 +47,7 @@ The tradeoff is real and belongs in the user's yes: with the language allowed, c
 
 ## Operating rules
 
-1. **Orient with Graphify first.** Before reading many files or guessing where code lives, query the graph. Fall back to LeanCTX `ctx_search` only when the graph is missing or stale.
+1. **Orient with Graphify first.** Before reading many files or guessing where code lives, query the graph. When the graph may be stale, refresh it with `graphify update . --no-cluster` first. Fall back to LeanCTX `ctx_search` only when the graph is missing.
 2. **Compressed views are never source for edits.** Anything LeanCTX returned in summarized, signature-only or truncated form is a map, not the file. Before editing, re-read the exact bytes of the region you will change with a plain read, and base the edit on that text.
 3. **Never write compression markers.** Lines such as `[lean-ctx: ...]` or a `<name>.plan.md [NNL]` header are tool artifacts. If one appears in text you are about to write, you copied from a compressed view: stop, re-read the real file, redo the edit.
 4. **Long jobs get one PID, one log, one exit marker.** Start a long-running command once, detached, with a single PID file, a single log file and an exit-status marker, then poll those files. Do not start duplicates, do not re-run to "check", and do not stream the whole log into context.
@@ -51,4 +70,4 @@ An agent must show the plan and get the user's explicit yes before install, wire
 
 ## Invocation
 
-Claude Code: `/optimax:context-stack`. Codex: `$context-stack`. The SessionStart hook adds a one-line reminder of this table only when a valid Optimax manifest (or, before migration, the 0.5 to 0.7.2 one) exists and the user has recorded wire consent for Graphify, agentmemory or LeanCTX.
+Claude Code: `/optimax:context-stack`. Codex: `$context-stack`. Under the cli surface the SessionStart hook adds the `cli_routing` line instead. The SessionStart hook adds a one-line reminder of this table only when a valid Optimax manifest (or, before migration, the 0.5 to 0.7.2 one) exists and the user has recorded wire consent for Graphify, agentmemory or LeanCTX.

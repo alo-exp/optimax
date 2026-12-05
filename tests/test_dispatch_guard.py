@@ -39,10 +39,20 @@ STDIN_PREPARE = " prepare - <<'EOF'"  # the request goes on stdin: no shared /tm
 
 
 class GuardCase(unittest.TestCase):
+    # 0.7.7: the guard looks for <plugin root>/agents/optimax-*.md next to its own location. Most cases test the marker
+    # logic for a skill-only install (no agent files); RoleAgent* cases run the repository's own guard instead.
+    role_agents = False
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         base = Path(self.temp.name).resolve()
+        self.guard = GUARD
+        if not self.role_agents:
+            skill_only = base / "skill-only" / "skills" / "optimax"
+            skill_only.mkdir(parents=True)
+            os.symlink(SCRIPTS, skill_only / "scripts", target_is_directory=True)
+            self.guard = skill_only / "scripts" / "dispatch_guard.py"
         self.root = base / "project"
         self.home = base / "home"
         self.root.mkdir()
@@ -147,7 +157,7 @@ class GuardCase(unittest.TestCase):
 
     def run_guard(self, payload, env=None, raw=None):
         stdin = raw if raw is not None else json.dumps(payload)
-        result = subprocess.run([sys.executable, "-I", "-B", str(GUARD)], input=stdin, text=True,
+        result = subprocess.run([sys.executable, "-I", "-B", str(self.guard)], input=stdin, text=True,
                                 capture_output=True, env=env or self.env, timeout=30)
         return result
 
@@ -160,7 +170,7 @@ class GuardCase(unittest.TestCase):
 
     def run_streamed(self, steps, hold=True, limit=15):
         """Feed stdin in timed steps ([(delay_seconds, text)]). Returns (elapsed_since_last_write, result)."""
-        process = subprocess.Popen([sys.executable, "-I", "-B", str(GUARD)], stdin=subprocess.PIPE,
+        process = subprocess.Popen([sys.executable, "-I", "-B", str(self.guard)], stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env)
         try:
             for delay, text in steps:
@@ -317,7 +327,7 @@ class DenyTests(GuardCase):
         reason = self.denial(self.payload())
         self.assertIn("prepare", reason)
         argv = shlex.split(next(line for line in reason.splitlines() if line.endswith(STDIN_PREPARE)))
-        self.assertEqual(argv, ["python3", "-I", "-B", str(PERFORMANCE), "--root", str(self.root), "--user", "alice",
+        self.assertEqual(argv, ["python3", "-I", "-B", str(self.guard.parent / "performance.py"), "--root", str(self.root), "--user", "alice",
                                 "--session", SESSION, "prepare", "-", "<<EOF"])
         self.assertNotIn("/tmp/optimax-request.json", reason)
         self.assertNotIn("cat >", reason)
@@ -559,6 +569,404 @@ class ClaudeModelAndEffortTests(GuardCase):
         self.assertNotIn("asks for", reason)
 
 
+def data_run(case, data):
+    """The prepared run a RoleAgentDispatchTests payload names."""
+    for run in (case.haiku, case.sonnet, case.opus, case.advisor):
+        if run["run_id"] in data["tool_input"]["prompt"]:
+            return run
+    raise AssertionError("no run in the payload")
+
+
+class RoleAgentDispatchTests(GuardCase):
+    """0.7.7 W1: a prepared Claude helper runs on an Optimax role agent, with the launch row's model and effort."""
+
+    role_agents = True
+
+    def setUp(self):
+        super().setUp()
+        self.engine_ = self.enable()
+        self.haiku = self.prepare(self.engine_)  # tier low: haiku, high
+        self.sonnet = self.engine_.prepare(SESSION, "claude", "executor", tier="high", models=MODELS,
+                                           available_steps=STEPS)
+        self.opus = self.engine_.prepare(SESSION, "claude", "executor", tier="design", models=MODELS,
+                                         available_steps=STEPS)
+        self.advisor = self.engine_.prepare(SESSION, "claude", "advisor", None, MODELS, [0, 1, 2, 3])
+        self.assertEqual([r["family"] for r in (self.haiku, self.sonnet, self.opus, self.advisor)],
+                         ["haiku", "sonnet", "opus", "opus"])
+
+    def call(self, run, subagent_type="optimax:optimax-executor", **fields):
+        data = self.payload(brief="Role: executor\noptimax-run: %s\nScope: x" % run["run_id"])
+        data["tool_input"].pop("model", None)
+        if subagent_type is None:
+            data["tool_input"].pop("subagent_type")
+        else:
+            data["tool_input"]["subagent_type"] = subagent_type
+        data["tool_input"].update(fields)
+        return data
+
+    def ready(self, run, subagent_type, **fields):
+        """The dispatch with the launch row's own model alias and effort."""
+        settings = dict(model=run["family"], effort=run["effort"])
+        settings.update(fields)
+        return self.call(run, subagent_type, **{k: v for k, v in settings.items() if v is not None})
+
+    def prepared(self, run):
+        return "Marker run %s was prepared for %s %s" % (run["run_id"], run["model_id"], run["effort"])
+
+    def test_the_right_role_agent_with_the_launch_settings_is_allowed(self):
+        for run, agent in ((self.haiku, "optimax-executor-haiku"), (self.sonnet, "optimax-executor"),
+                           (self.opus, "optimax-executor"), (self.advisor, "optimax-advisor")):
+            for spelling in ("optimax:" + agent, agent, "OPTIMAX:" + agent.upper(), " " + agent + " "):
+                with self.subTest(agent=spelling, family=run["family"]):
+                    self.assertAllowed(self.ready(run, spelling))
+        for asked in ("claude-sonnet-5-5", "Sonnet", "sonnet-test", " sonnet "):  # any spelling of the family
+            with self.subTest(model=asked):
+                self.assertAllowed(self.ready(self.sonnet, "optimax:optimax-executor", model=asked, effort=" High "))
+
+    def test_a_missing_model_or_effort_is_denied_with_the_launch_row_settings(self):
+        agent = "optimax:optimax-executor"
+        cases = (("model", "omits model"), ("effort", "omits effort"))
+        for field, omits in cases:
+            with self.subTest(omitted=field):
+                data = self.ready(self.sonnet, agent, **{field: None})
+                data["tool_input"].pop(field, None)
+                reason = self.denial(data)
+                self.assertIn("%s, but this Agent call to %s %s. Pass model: sonnet and effort: high, or prepare a new "
+                              "run only if the role or tier is wrong." % (self.prepared(self.sonnet), agent, omits), reason.splitlines())
+        reason = self.denial(self.call(self.sonnet))
+        self.assertIn("%s, but this Agent call to %s omits model and effort. Pass model: sonnet and effort: high, or "
+                      "prepare a new run only if the role or tier is wrong." % (self.prepared(self.sonnet), agent), reason.splitlines())
+        for blank in ("", "  ", None, 5, ["sonnet"]):  # an unusable value is as good as none
+            with self.subTest(model=blank):
+                data = self.ready(self.sonnet, agent)
+                data["tool_input"]["model"] = blank
+                self.assertIn("omits model", self.denial(data))
+        for blank in ("", None, 3):
+            with self.subTest(effort=blank):
+                data = self.ready(self.sonnet, agent)
+                data["tool_input"]["effort"] = blank
+                self.assertIn("omits effort", self.denial(data))
+
+    def test_a_model_or_effort_that_differs_from_the_launch_row_is_denied(self):
+        agent = "optimax:optimax-executor"
+        for asked in ("opus", "fable", "haiku", "inherit", "default", "claude-opus-5-5"):
+            with self.subTest(model=asked):
+                reason = self.denial(self.ready(self.sonnet, agent, model=asked))
+                self.assertIn("%s, but this Agent call to %s asks for model %s. Pass model: sonnet and effort: high, "
+                              "or prepare a new run only if the role or tier is wrong." % (self.prepared(self.sonnet), agent, asked), reason.splitlines())
+        for asked in ("low", "medium", "xhigh", "max"):
+            with self.subTest(effort=asked):
+                reason = self.denial(self.ready(self.sonnet, agent, effort=asked))
+                self.assertIn("%s, but this Agent call to %s asks for effort %s. Pass model: sonnet and effort: high, "
+                              "or prepare a new run only if the role or tier is wrong." % (self.prepared(self.sonnet), agent, asked), reason.splitlines())
+        reason = self.denial(self.ready(self.opus, "optimax-executor", model="sonnet", effort="high"))
+        self.assertIn("%s, but this Agent call to optimax-executor asks for model sonnet and effort high. Pass model: "
+                      "opus and effort: medium, or prepare a new run only if the role or tier is wrong." % self.prepared(self.opus),
+                      reason.splitlines())
+
+    def test_the_settings_rules_cover_every_claude_dispatch_tool_and_nested_helpers(self):
+        for tool in CLAUDE_TOOLS:
+            with self.subTest(tool=tool):
+                data = self.call(self.sonnet)
+                data["tool_name"] = tool
+                self.assertIn("omits model and effort", self.denial(data))
+        data = self.call(self.sonnet, agent_id="helper-1")
+        self.assertIn("omits model and effort", self.denial(data))
+
+    def test_a_generic_agent_type_is_denied_and_the_role_agent_is_named(self):
+        for run, agent in ((self.haiku, "optimax:optimax-executor-haiku"), (self.sonnet, "optimax:optimax-executor"),
+                           (self.opus, "optimax:optimax-executor"), (self.advisor, "optimax:optimax-advisor")):
+            for generic, used in (("general-purpose", "subagent_type general-purpose"), ("claude", "subagent_type claude"),
+                                  ("General-Purpose", "subagent_type General-Purpose"), (None, "no subagent_type"),
+                                  ("", "no subagent_type")):
+                with self.subTest(family=run["family"], role=run["role"], generic=generic):
+                    reason = self.denial(self.ready(run, generic))
+                    self.assertIn("%s, but this Agent call uses %s. Use subagent_type: %s with model: %s and effort: "
+                                  "%s, or prepare a new run only if the role or tier is wrong." % (self.prepared(run), used, agent, run["family"],
+                                                                 run["effort"]), reason.splitlines())
+
+    def test_a_generic_type_is_denied_even_when_the_call_has_no_settings(self):
+        reason = self.denial(self.call(self.sonnet, "general-purpose"))
+        self.assertIn("Use subagent_type: optimax:optimax-executor with model: sonnet and effort: high", reason)
+
+    def test_the_reviewer_role_names_the_reviewer_agent(self):
+        for family, agent in (("sonnet", "optimax:optimax-reviewer"), ("haiku", "optimax:optimax-reviewer-haiku")):
+            run = dict(role="reviewer", platform="claude", session=SESSION, session_generation="g" * 32,
+                       family=family, model_id=family + "-test", effort="high", tier="medium")
+            self.write_ledger("alice", [self.session_entry(), ("launch", run, "r" * 32)])
+            data = self.call(dict(run, run_id="r" * 32), "general-purpose")
+            with self.subTest(family=family):
+                self.assertIn("Use subagent_type: %s with model: %s and effort: high" % (agent, family),
+                              self.denial(data))
+
+    def test_other_agent_types_stay_allowed_for_a_prepared_run(self):
+        for other in ("worker", "Bash", "Explore", "some-plugin:other-agent", "optimax-unknown"):
+            with self.subTest(subagent_type=other):
+                self.assertAllowed(self.ready(self.sonnet, other))
+        for odd in (5, ["claude"], {"name": "claude"}):  # unreadable: any doubt allows
+            with self.subTest(subagent_type=odd):
+                self.assertAllowed(self.ready(self.sonnet, odd))
+
+    def test_a_haiku_launch_on_a_standard_role_agent_is_denied(self):
+        reason = self.denial(self.ready(self.haiku, "optimax:optimax-executor"))
+        self.assertIn("%s, but optimax:optimax-executor compacts at 150k and Haiku costs 5x above 100k. Use "
+                      "subagent_type: optimax:optimax-executor-haiku, or prepare a new run only if the role or tier is wrong." % self.prepared(self.haiku),
+                      reason.splitlines())
+        reason = self.denial(self.call(self.haiku, "optimax:optimax-executor"))  # the agent is wrong before the settings
+        self.assertNotIn("omits", reason)
+        self.assertAllowed(self.ready(self.haiku, "optimax:optimax-executor-haiku"))
+
+    def test_a_role_agent_of_another_role_is_denied_and_the_right_agent_is_named(self):
+        for run, agent, wanted in ((self.advisor, "optimax:optimax-executor", "optimax:optimax-advisor"),
+                                   (self.advisor, "optimax-reviewer", "optimax:optimax-advisor"),
+                                   (self.advisor, "optimax-executor-haiku", "optimax:optimax-advisor"),
+                                   (self.sonnet, "optimax:optimax-reviewer", "optimax:optimax-executor"),
+                                   (self.sonnet, "optimax:optimax-advisor", "optimax:optimax-executor"),
+                                   (self.haiku, "optimax-reviewer", "optimax:optimax-executor-haiku"),
+                                   (self.haiku, "optimax:optimax-advisor", "optimax:optimax-executor-haiku")):
+            with self.subTest(role=run["role"], family=run["family"], agent=agent):
+                reason = self.denial(self.ready(run, agent))
+                self.assertIn("%s for the %s role, but this Agent call uses %s. Use subagent_type: %s with model: %s "
+                              "and effort: %s, or prepare a new run only if the role or tier is wrong." % (self.prepared(run), run["role"], agent.strip(),
+                                                                         wanted, run["family"], run["effort"]),
+                              reason.splitlines())
+
+    def test_a_reviewer_launch_row_is_allowed_on_the_reviewer_agent(self):
+        # prepare writes only executor and advisor rows; a reviewer row (hand-written) maps the same way in both branches
+        for family, agent, other in (("sonnet", "optimax:optimax-reviewer", "optimax:optimax-executor"),
+                                     ("haiku", "optimax-reviewer-haiku", "optimax:optimax-executor-haiku")):
+            run = dict(role="reviewer", platform="claude", session=SESSION, session_generation="g" * 32,
+                       family=family, model_id=family + "-test", effort="high", tier="medium")
+            self.write_ledger("alice", [self.session_entry(), ("launch", run, "r" * 32)])
+            run = dict(run, run_id="r" * 32)
+            with self.subTest(family=family):
+                self.assertAllowed(self.ready(run, agent))
+                self.assertIn("Use subagent_type: optimax:optimax-reviewer", self.denial(self.ready(run, other)))
+
+    def test_a_haiku_advisor_launch_is_allowed_on_the_advisor_agent(self):
+        # S4, documented: every Claude Advisor ladder is Opus or Fable, so prepare never makes a Haiku advisor launch;
+        # the advisor has no -haiku variant, so a hand-written Haiku advisor row is allowed on optimax-advisor.
+        run = dict(role="advisor", platform="claude", session=SESSION, session_generation="g" * 32,
+                   family="haiku", model_id="haiku-test", effort="high", tier=None)
+        self.write_ledger("alice", [self.session_entry(), ("launch", run, "r" * 32)])
+        self.assertAllowed(self.ready(dict(run, run_id="r" * 32), "optimax:optimax-advisor"))
+
+    def test_a_non_haiku_launch_on_a_haiku_role_agent_is_denied(self):
+        for run, agent in ((self.sonnet, "optimax:optimax-executor"), (self.opus, "optimax:optimax-executor")):
+            with self.subTest(family=run["family"]):
+                reason = self.denial(self.ready(run, "optimax:optimax-executor-haiku"))
+                self.assertIn("%s, but optimax:optimax-executor-haiku is the Haiku variant. Use subagent_type: %s, or "
+                              "prepare a new run only if the role or tier is wrong." % (self.prepared(run), agent), reason.splitlines())
+
+    def test_an_advisor_launch_on_a_haiku_variant_is_denied(self):
+        reason = self.denial(self.ready(self.advisor, "optimax-executor-haiku"))
+        self.assertIn("Use subagent_type: optimax:optimax-advisor", reason)
+
+    def test_unscored_escapes_are_unchanged(self):
+        brief = "x\noptimax-run: unscored (%s)"
+        for agent in ("general-purpose", None):
+            with self.subTest(agent=agent, category="review"):
+                self.assertAllowed(self.claude_payload(brief % "review", agent))
+        for agent, model in (("optimax:optimax-reviewer", "sonnet"), ("optimax-reviewer-haiku", "haiku"),
+                             ("optimax:optimax-executor", "opus")):  # a role agent carries model and effort (F1-4)
+            with self.subTest(agent=agent, category="review"):
+                data = self.claude_payload(brief % "review", agent)
+                data["tool_input"].update(model=model, effort="high")
+                self.assertAllowed(data)
+        for agent in READ_ONLY_TYPES:
+            self.assertAllowed(self.claude_payload(brief % "research", agent))
+        for category in ("research", "native"):
+            for agent in ("general-purpose", "optimax:optimax-executor", None):
+                with self.subTest(agent=agent, category=category):
+                    data = self.claude_payload(brief % category, agent)
+                    data["tool_input"].update(model="sonnet", effort="high")
+                    self.assertIn("This agent type can edit files", self.denial(data))
+
+    def test_other_marker_problems_keep_their_own_message(self):
+        self.assess(self.sonnet, self.engine_)
+        reason = self.denial(self.call(self.sonnet, "general-purpose"))
+        self.assertIn("is already assessed; prepare a new run.", reason)
+        self.assertNotIn("Use subagent_type", reason)
+
+    def test_the_role_agent_line_comes_first(self):
+        # S4 (0.7.7 final review): the line that names the agent to use is read before the prepare block.
+        for data in (self.ready(self.sonnet, "general-purpose"), self.call(self.sonnet),
+                     self.ready(self.haiku, "optimax:optimax-executor")):
+            lines = self.denial(data).splitlines()
+            with self.subTest(line=lines[1]):
+                self.assertTrue(lines[1].startswith(self.prepared(data_run(self, data))), lines)
+                self.assertTrue(lines[1].endswith(", or prepare a new run only if the role or tier is wrong."), lines)
+        nested = self.call(self.sonnet, agent_id="helper-1")
+        lines = self.denial(nested).splitlines()
+        self.assertTrue(lines[1].startswith(self.prepared(self.sonnet)), lines)
+
+    def test_codex_dispatches_are_unaffected(self):
+        codex = self.enable_codex(session="sess-codex")
+        run = self.prepare_codex(codex, session="sess-codex")
+        data = self.codex_payload(task_name="ox_%s_work" % run["run_id"][:12], session="sess-codex")
+        self.assertAllowed(data)
+
+    def test_a_launch_row_without_usable_settings_fails_open(self):
+        base = dict(role="executor", platform="claude", session=SESSION, session_generation="g" * 32, tier="low")
+        for name, extra in (("no family or model", {}), ("number family", dict(family=3, model_id=4, effort=5)),
+                            ("no role", dict(role=None, family="sonnet", model_id="sonnet-test", effort="high")),
+                            ("odd role", dict(role=["executor"], family="sonnet", model_id="s", effort="high")),
+                            ("odd family", dict(family="gpt", model_id="gpt-6", effort="high"))):
+            row = dict(base, **extra)
+            self.write_ledger("alice", [self.session_entry(), ("launch", row, "r" * 32)])
+            with self.subTest(name):
+                self.assertAllowed(self.call(dict(row, run_id="r" * 32), "general-purpose"))
+
+    def test_an_unexpected_error_in_the_role_rules_fails_open(self):
+        # A launch row whose strings are huge or hostile never raises out of the guard.
+        row = dict(role="executor", platform="claude", session=SESSION, session_generation="g" * 32, tier="low",
+                   family="sonnet", model_id="m" * 100000, effort="\u0000" * 50)
+        self.write_ledger("alice", [self.session_entry(), ("launch", row, "r" * 32)])
+        result = self.run_guard(self.call(dict(row, run_id="r" * 32), "optimax:optimax-executor"))
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+
+
+class UnscoredRoleAgentTests(GuardCase):
+    """F3-4 and F1-4 (0.7.7 final review): an unscored call on an Optimax role agent. The read-only role agents
+    (reviewer, reviewer-haiku, advisor) accept `research` and `native`; every unscored call on a role agent carries
+    `model` and `effort`, and the Haiku pairing applies (the advisor is exempt)."""
+
+    role_agents = True
+    brief = "Review the diff\noptimax-run: unscored (%s)"
+
+    def setUp(self):
+        super().setUp()
+        self.enable()
+
+    def call(self, category, agent, **fields):
+        data = self.claude_payload(self.brief % category, agent)
+        data["tool_input"].pop("model", None)
+        data["tool_input"].update({key: value for key, value in fields.items() if value is not None})
+        return data
+
+    def test_research_and_native_are_allowed_on_the_read_only_role_agents(self):
+        for agent, model in (("reviewer", "sonnet"), ("reviewer-haiku", "haiku"), ("advisor", "opus"),
+                             ("advisor", "haiku")):
+            for spelling in ("optimax:optimax-" + agent, "optimax-" + agent, "OPTIMAX:OPTIMAX-" + agent.upper(),
+                             " optimax-%s " % agent):
+                for category in ("research", "native", "review"):
+                    with self.subTest(agent=spelling, model=model, category=category):
+                        self.assertAllowed(self.call(category, spelling, model=model, effort="high"))
+
+    def test_research_on_an_executor_role_agent_still_needs_a_prepared_run(self):
+        for agent, model in (("optimax:optimax-executor", "sonnet"), ("optimax-executor-haiku", "haiku")):
+            for category in ("research", "native"):
+                with self.subTest(agent=agent, category=category):
+                    self.assertIn("This agent type can edit files",
+                                  self.denial(self.call(category, agent, model=model, effort="high")))
+
+    def test_a_role_agent_without_model_or_effort_is_denied(self):
+        reason = self.denial(self.call("review", "optimax:optimax-reviewer-haiku"))
+        line = ("This unscored Agent call to optimax:optimax-reviewer-haiku omits model and effort, so it would inherit "
+                "the parent's settings. Pass model: haiku and effort: <level>.")
+        self.assertIn(line, reason.splitlines())
+        self.assertEqual(reason.splitlines()[1], line)  # the fix is read first (S4)
+        reason = self.denial(self.call("research", "optimax-reviewer-haiku", effort="low"))
+        self.assertIn("This unscored Agent call to optimax:optimax-reviewer-haiku omits model, so it would inherit the "
+                      "parent's settings. Pass model: haiku and effort: low.", reason.splitlines())
+        reason = self.denial(self.call("review", "optimax:optimax-reviewer", model="sonnet"))
+        self.assertIn("This unscored Agent call to optimax:optimax-reviewer omits effort, so it would inherit the "
+                      "parent's settings. Pass model: sonnet and effort: <level>.", reason.splitlines())
+        reason = self.denial(self.call("review", "optimax:optimax-reviewer"))
+        self.assertIn("This unscored Agent call to optimax:optimax-reviewer omits model and effort, so it would inherit "
+                      "the parent's settings. Pass model: <sonnet|opus|fable> and effort: <level> (a Haiku model uses "
+                      "optimax:optimax-reviewer-haiku).", reason.splitlines())
+        reason = self.denial(self.call("research", "optimax:optimax-advisor"))
+        self.assertIn("This unscored Agent call to optimax:optimax-advisor omits model and effort, so it would inherit "
+                      "the parent's settings. Pass model: <family> and effort: <level>.", reason.splitlines())
+        reason = self.denial(self.call("review", "optimax-executor", model="opus"))
+        self.assertIn("omits effort", reason)
+        for blank in ("", "  ", 5, ["haiku"]):
+            with self.subTest(model=blank):
+                data = self.call("review", "optimax:optimax-reviewer-haiku", effort="high")
+                data["tool_input"]["model"] = blank
+                self.assertIn("omits model", self.denial(data))
+
+    def test_the_haiku_pairing_applies(self):
+        reason = self.denial(self.call("review", "optimax:optimax-reviewer-haiku", model="sonnet", effort="high"))
+        line = ("This unscored Agent call asks for model sonnet, but optimax:optimax-reviewer-haiku is the Haiku "
+                "variant. Use subagent_type: optimax:optimax-reviewer with model: sonnet and effort: high.")
+        self.assertIn(line, reason.splitlines())
+        self.assertEqual(reason.splitlines()[1], line)
+        reason = self.denial(self.call("research", "optimax-reviewer", model="claude-haiku-4-5", effort="low"))
+        self.assertIn("This unscored Agent call asks for model claude-haiku-4-5, but optimax:optimax-reviewer compacts "
+                      "at 150k and Haiku costs 5x above 100k. Use subagent_type: optimax:optimax-reviewer-haiku with "
+                      "model: haiku and effort: low.", reason.splitlines())
+        reason = self.denial(self.call("review", "optimax:optimax-executor", model="haiku", effort="high"))
+        self.assertIn("Use subagent_type: optimax:optimax-executor-haiku with model: haiku and effort: high.", reason)
+        self.assertAllowed(self.call("review", "optimax:optimax-reviewer-haiku", model="haiku", effort="high"))
+        self.assertAllowed(self.call("review", "optimax:optimax-advisor", model="haiku", effort="high"))
+
+    def test_a_model_of_no_claude_family_is_denied(self):
+        for asked in ("inherit", "default"):
+            with self.subTest(model=asked):
+                reason = self.denial(self.call("review", "optimax:optimax-reviewer", model=asked, effort="high"))
+                self.assertIn("This unscored Agent call to optimax:optimax-reviewer asks for model %s, which names no "
+                              "Claude family. Pass model: <sonnet|opus|fable> and effort: high (a Haiku model uses "
+                              "optimax:optimax-reviewer-haiku)." % asked, reason.splitlines())
+
+    def test_other_agent_types_are_unchanged(self):
+        self.assertAllowed(self.call("review", "general-purpose"))
+        self.assertAllowed(self.call("review", None))
+        self.assertAllowed(self.call("review", "some-plugin:reviewer"))
+        self.assertAllowed(self.call("research", "Explore"))
+        for odd in (5, ["optimax-reviewer"]):  # unreadable: any doubt allows the review escape
+            with self.subTest(subagent_type=odd):
+                self.assertAllowed(self.call("review", odd))
+
+
+class SkillOnlyInstallTests(GuardCase):
+    """Without <plugin root>/agents/<name>.md the guard keeps its 0.7.6 behaviour: a skill-only install is not bricked."""
+
+    def setUp(self):
+        super().setUp()
+        self.engine_ = self.enable()
+        self.run_ = self.engine_.prepare(SESSION, "claude", "executor", tier="high", models=MODELS, available_steps=STEPS)
+        self.plugin = Path(self.temp.name).resolve() / "plugin"
+        (self.plugin / "skills" / "optimax").mkdir(parents=True)
+        os.symlink(SCRIPTS, self.plugin / "skills" / "optimax" / "scripts", target_is_directory=True)
+        self.guard = self.plugin / "skills" / "optimax" / "scripts" / "dispatch_guard.py"
+
+    def agent(self, name):
+        (self.plugin / "agents").mkdir(exist_ok=True)
+        (self.plugin / "agents" / (name + ".md")).write_text("---\nname: %s\n---\n" % name, encoding="utf-8")
+
+    def generic(self, subagent_type="general-purpose"):
+        data = self.claude_payload("optimax-run: " + self.run_["run_id"], subagent_type)
+        data["tool_input"].pop("model")
+        return data
+
+    def test_without_the_agent_files_a_generic_type_is_allowed(self):
+        for subagent_type in ("general-purpose", "claude", None):
+            with self.subTest(subagent_type=subagent_type):
+                self.assertAllowed(self.generic(subagent_type))
+
+    def test_only_the_missing_role_agent_is_exempt(self):
+        self.agent("optimax-executor")
+        self.assertIn("optimax:optimax-executor", self.denial(self.generic()))
+        advisor = self.engine_.prepare(SESSION, "claude", "advisor", None, MODELS, [0, 1, 2, 3])
+        data = self.claude_payload("optimax-run: " + advisor["run_id"], "general-purpose")
+        data["tool_input"].pop("model")
+        self.assertAllowed(data)
+        self.agent("optimax-advisor")
+        self.assertIn("optimax:optimax-advisor", self.denial(data))
+
+    def test_the_guard_reads_the_agent_files_next_to_its_own_location(self):
+        self.agent("optimax-executor-haiku")  # a sonnet launch needs the standard agent, which is absent
+        self.assertAllowed(self.generic())
+        self.agent("optimax-executor")
+        self.denial(self.generic())
+
+    def test_a_directory_named_like_the_agent_file_does_not_count(self):
+        (self.plugin / "agents" / "optimax-executor.md").mkdir(parents=True)
+        self.assertAllowed(self.generic())
+
+
 class MarkerGrammarTests(GuardCase):
     """B9: a marker is a line that is exactly `optimax-run: <value>` (see the module docstring)."""
 
@@ -682,7 +1090,8 @@ class ClaudeUnscoredTests(GuardCase):
                 with self.subTest(category=category, subagent_type=subagent_type):
                     reason = self.denial(self.claude_payload("x\noptimax-run: unscored (%s)" % category, subagent_type))
                     self.assertIn("This agent type can edit files: prepare it, or use a read-only agent type "
-                                  "(Explore, Plan, claude-code-guide, web-fetch).", reason)
+                                  "(Explore, Plan, claude-code-guide, web-fetch, optimax:optimax-reviewer, "
+                                  "optimax:optimax-reviewer-haiku, optimax:optimax-advisor).", reason)
 
     def test_research_and_native_allowed_for_read_only_types(self):
         for category in ("research", "native"):
@@ -768,7 +1177,7 @@ class ClaudeUnscoredTests(GuardCase):
         for line in (line for line in reason.splitlines() if line.endswith((STDIN_PREPARE, " off"))):
             argv = shlex.split(line.replace("Stop the guard for this session: ", ""))
             self.assertEqual(argv[4:10], ["--root", str(hostile), "--user", "alice", "--session", SESSION], line)
-            self.assertEqual(argv[3], str(PERFORMANCE))
+            self.assertEqual(argv[3], str(self.guard.parent / "performance.py"))
 
     def test_off_command_is_named_last(self):
         self.assertEqual(self.denial(self.payload()).splitlines()[-1].split(" ")[:5],
@@ -1220,7 +1629,7 @@ class PlatformAndSelfTestTests(GuardCase):
         for name in ("ox_guard_selftest", "/root/ox_guard_selftest"):
             with self.subTest(name=name):
                 reason = self.selftest(self.codex_payload(task_name=name))
-                self.assertIn("Optimax guard active (0.7.6)", reason)
+                self.assertIn("Optimax guard active (0.7.7)", reason)
                 self.assertIn("expected", reason)
                 self.assertIn("self-test", reason)
                 self.assertNotIn("prepare", reason)
@@ -1535,7 +1944,7 @@ class DamagedLedgerTests(GuardCase):
         argv = [shlex.split(line) for line in reason.splitlines() if line.rstrip().endswith((" doctor", " off"))]
         self.assertEqual([item[-1] for item in argv], ["doctor", "off"], reason)
         for item in argv:
-            self.assertEqual(item[:4], ["python3", "-I", "-B", str(PERFORMANCE)])
+            self.assertEqual(item[:4], ["python3", "-I", "-B", str(self.guard.parent / "performance.py")])
             self.assertEqual(item[4:10], ["--root", str(self.root), "--user", "alice", "--session", session])
         self.assertIn("alice-model-perf.csv", reason)
         return reason
@@ -2151,10 +2560,10 @@ class StopHookTests(GuardCase):
         self.assertEqual(lines[1], "1 helper run of this session is prepared but not assessed:")
         self.assertIn("run %s (executor low, haiku-test" % run["run_id"], reason)
         base = "python3 -I -B {} --root {} --user alice --session {}".format(
-            shlex.quote(str(PERFORMANCE)), shlex.quote(str(self.root)), SESSION)
+            shlex.quote(str(self.guard.parent / "performance.py")), shlex.quote(str(self.root)), SESSION)
         self.assertIn(base + " abandon " + run["run_id"], lines)
         receipt = "python3 -I -B {} claude --agent-id <agentId> --session-id {}".format(
-            shlex.quote(str(SCRIPTS / "receipt.py")), SESSION)
+            shlex.quote(str(self.guard.parent / "receipt.py")), SESSION)
         self.assertIn(receipt, lines)
         self.assertIn(base + " assess - <<'EOF'", lines)
         template = lines[lines.index(base + " assess - <<'EOF'") + 1]
@@ -2207,7 +2616,7 @@ class StopHookTests(GuardCase):
         reason = self.block(self.fixture("codex-stop", session_id=SESSION))
         since = self.launch_since(run["run_id"])
         receipt = "python3 -I -B {} codex --parent-thread {} --task-name /root/{} --since {}".format(
-            shlex.quote(str(SCRIPTS / "receipt.py")), SESSION, run["task_name_marker"], since)
+            shlex.quote(str(self.guard.parent / "receipt.py")), SESSION, run["task_name_marker"], since)
         self.assertIn(receipt, reason.splitlines())
 
     def set_launch_time(self, run_id, stamp):
@@ -4298,6 +4707,151 @@ class ReviewToolTests(StackCase):
         self.denial(self.tool_payload("mcp__leanctx__ctx_read", path, tool_input={"mode": "map"}), env=off)
         self.assertAllowed(self.tool_payload("mcp__agentmemory__memory_save", path), env=dict(off, OPTIMAX_GUARD="0"))
 
+    # -------------------------------------------------------------------- Bash parity (0.7.7)
+    # The same review rules reach a Bash command: the agentmemory CLI or its loopback HTTP API, and a lean-ctx
+    # command with a map or signatures view. Ordinary commands, and lean-ctx full or line-range reads, are allowed.
+
+    BASH_AGENTMEMORY = (
+        "agentmemory search 'auth flow'", "/home/u/.optimax/stack/bin/agentmemory recall x", "agentmemory",
+        "cd src && agentmemory status", "AGENTMEMORY_URL=http://x agentmemory search q", "sudo agentmemory serve",
+        "env FOO=1 agentmemory health", "npx agentmemory status", "npx -y @agentmemory/agentmemory@0.9.34 search q",
+        "pnpm dlx agentmemory search q", "bunx agentmemory search q", "echo hi; agentmemory search q",
+        "git status && agentmemory search q | head", "bash -c 'agentmemory search q'", "sh -lc \"cd x && agentmemory q\"",
+        "(agentmemory search q)", "echo $(agentmemory search q)", "timeout 5 agentmemory search q",
+        "curl -s http://127.0.0.1:3111/agentmemory/smart-search -d '{\"query\": \"x\"}'",
+        "curl localhost:3111/agentmemory/health", "wget -qO- http://localhost:3111/agentmemory/livez",
+        "curl -s 'http://[::1]:3111/agentmemory/health'", "http GET 127.0.0.1:3111/agentmemory/health",
+        "python3 -c \"import urllib.request as u; u.urlopen('http://127.0.0.1:3111/agentmemory/health')\"",
+        "cd /x && python3 /p/skills/context-stack/scripts/stack.py recall \"how does auth work\"",
+        "python3 -I -B /p/skills/context-stack/scripts/stack.py recall q --limit 3")
+    BASH_LEANCTX = (
+        "lean-ctx read a.py -m map", "lean-ctx read a.py --mode map", "lean-ctx read a.py -m signatures",
+        "lean-ctx read a.py --mode signatures", "lean-ctx read a.py --mode=signatures", "lean-ctx read a.py -m=map",
+        "lean-ctx read a.py -m MAP", "lean-ctx -m map read a.py", "lean-ctx read -m map a.py b.py",
+        "/home/u/.optimax/stack/bin/lean-ctx read a.py -m map", "cd src && lean-ctx read a.py --mode signatures | head -50",
+        "lean-ctx read a.py -mmap", "lean-ctx read a.py -m  map", "LEANCTX_X=1 lean-ctx read a.py -m map",
+        "for f in a b; do lean-ctx read $f -m map; done", "npx lean-ctx read a.py -m map",
+        "bash -c \"lean-ctx read a.py -m signatures\"", "lean-ctx read 'a b.py' -m map")
+    BASH_ALLOWED = (
+        "ls -la", "git status", "python3 -m unittest discover -s tests", "cat README.md", "grep -rn agentmemory src/",
+        "grep -n 'localhost:3111/agentmemory' docs/api.md", "echo agentmemory", "echo 'lean-ctx read a.py -m map'",
+        "git log --grep 'lean-ctx -m map'", "man lean-ctx", "which lean-ctx agentmemory", "curl -s http://localhost:3000/health",
+        "curl https://example.com/agentmemory/x", "curl http://localhost:3111/other", "ls ~/.optimax/stack/bin/agentmemory",
+        "lean-ctx read a.py -m full", "lean-ctx read a.py --mode full", "lean-ctx read a.py -m lines:10-40",
+        "lean-ctx read a.py --mode lines:1-5", "lean-ctx read a.py", "lean-ctx grep 'pattern' src", "lean-ctx --version",
+        "lean-ctx -c git status", "lean-ctx read a.py -m aggressive", "python3 stack.py status", "python3 /p/stack.py wire --surface cli",
+        "pip install agentmemory-docs", "cat /x/agentmemory.md", "x=1", "", "   ", "lean-ctx read 'map' -m full",
+        "lean-ctx read a.py --mapping", "lean-ctxx read a.py -m map", "xlean-ctx read a.py -m map")
+
+    def bash(self, command, path, **kwargs):
+        return self.tool_payload("Bash", path, tool_input={"command": command}, **kwargs)
+
+    def test_bash_agentmemory_is_denied_in_a_review(self):
+        path = self.claude_main(REVIEW)
+        for command in self.BASH_AGENTMEMORY:
+            with self.subTest(command=command):
+                reason = self.denial(self.bash(command, path))
+                self.assertEqual(reason.splitlines()[0], "Optimax dispatch guard: expected policy stop, not a crash. Do this, then retry:")
+                self.assertIn("agentmemory is off in a review", reason)
+                self.assertLessEqual(len(reason.splitlines()), 6, reason)
+
+    def test_bash_lean_ctx_compressed_views_are_denied_in_a_review(self):
+        path = self.claude_main(REVIEW)
+        for command in self.BASH_LEANCTX:
+            with self.subTest(command=command):
+                reason = self.denial(self.bash(command, path))
+                self.assertIn("compressed LeanCTX view", reason)
+                self.assertIn("full", reason)
+                self.assertIn("exact", reason)
+
+    def test_ordinary_bash_and_exact_lean_ctx_reads_are_allowed_in_a_review(self):
+        path = self.claude_main(REVIEW)
+        for command in self.BASH_ALLOWED:
+            with self.subTest(command=command):
+                self.assertAllowed(self.bash(command, path))
+
+    def test_every_bash_command_is_allowed_outside_a_review(self):
+        path = self.claude_main("fix the bug")
+        for command in self.BASH_AGENTMEMORY + self.BASH_LEANCTX:
+            with self.subTest(command=command):
+                self.assertAllowed(self.bash(command, path))
+
+    def test_bash_review_rules_follow_the_transcript_rules(self):
+        # A subagent is judged by its own first prompt; any doubt about the transcript allows.
+        parent = self.claude_main("root work")
+        self.claude_child("a1", "Review it.\n" + REVIEW)
+        self.claude_child("a2", "Build it.\noptimax-run: abc")
+        command = "agentmemory search q"
+        self.denial(self.bash(command, parent, agent_id="a1"))
+        self.assertAllowed(self.bash(command, parent, agent_id="a2"))
+        self.assertAllowed(self.bash(command, parent, agent_id="a3"))
+        self.assertAllowed(self.bash(command, self.claude_dir / "missing.jsonl"))
+        data = self.bash(command, parent)
+        del data["transcript_path"]
+        self.assertAllowed(data)
+        self.assertAllowed(self.bash(command, self.claude_main(REVIEW)), env=dict(self.env, OPTIMAX_GUARD="0"))
+
+    def test_bash_review_rules_hold_on_codex_and_with_odd_inputs(self):
+        path = self.codex_rollout("Review.\n" + REVIEW)
+        self.enable_codex()
+        self.denial(self.bash("lean-ctx read a.py -m map", path, host="codex"))
+        self.denial(self.bash("agentmemory search q", path, host="codex"))
+        self.assertAllowed(self.bash("lean-ctx read a.py -m full", path, host="codex"))
+        review = self.claude_main(REVIEW)
+        for tool_input in (None, "agentmemory x", ["agentmemory"], {"command": None}, {"command": 5}, {"command": ["agentmemory"]},
+                           {"cmd": "agentmemory x"}, {}):
+            with self.subTest(tool_input=tool_input):
+                data = self.tool_payload("Bash", review, tool_input=tool_input)
+                self.assertAllowed(data)
+        for command in ("agentmemory 'unterminated", "lean-ctx read a -m map \"", "agentmemory" + " x" * 20000):
+            with self.subTest(command=command[:30]):
+                result = self.run_guard(self.bash(command, review))  # never a crash: a deny or an allow
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+
+    def test_a_malformed_command_that_still_names_the_tool_is_denied(self):
+        path = self.claude_main(REVIEW)
+        self.denial(self.bash("agentmemory 'unterminated", path))
+        self.denial(self.bash("lean-ctx read a.py -m map 'unterminated", path))
+
+    def test_the_bash_fast_path_reads_no_file(self):
+        import builtins
+        import importlib
+        import unittest.mock as mock
+        guard = importlib.import_module("dispatch_guard")
+        path = self.claude_main(REVIEW)
+
+        def refuse(*args, **kwargs):
+            raise AssertionError("the fast path touched a file: %r" % (args[:1],))
+
+        for command in ("ls -la", "git status && make test", "python3 -m unittest", "echo hello > out.txt", "", "grep -rn foo src/",
+                        "curl http://localhost:3000/", "cat README.md | head"):
+            payload = self.bash(command, path)
+            with self.subTest(command=command), \
+                    mock.patch.object(guard, "_review_transcript", side_effect=refuse), \
+                    mock.patch.object(guard, "_read_head", side_effect=refuse), \
+                    mock.patch.object(guard, "_activation", side_effect=refuse), \
+                    mock.patch.object(guard, "_request", side_effect=refuse), \
+                    mock.patch.object(builtins, "open", side_effect=refuse), \
+                    mock.patch.object(os, "open", side_effect=refuse), \
+                    mock.patch.object(os, "stat", side_effect=refuse), \
+                    mock.patch.object(os, "lstat", side_effect=refuse), \
+                    mock.patch.object(os, "listdir", side_effect=refuse), \
+                    mock.patch.object(os, "scandir", side_effect=refuse):
+                with self.assertRaises(guard._Allow):
+                    guard._decide(payload, {})
+
+    def test_the_slow_path_does_read_the_transcript_for_a_named_tool(self):
+        import importlib
+        import unittest.mock as mock
+        guard = importlib.import_module("dispatch_guard")
+        path = self.claude_main(REVIEW)
+        with mock.patch.object(guard, "_review_transcript", return_value=True) as reader:
+            for command in ("agentmemory x", "lean-ctx read a -m map", "curl localhost:3111/agentmemory/health",
+                            "python3 stack.py recall q"):
+                reader.reset_mock()
+                self.assertIn("Optimax dispatch guard", guard._decide(self.bash(command, path), {}))
+                reader.assert_called_once()
+
     # -------------------------------------------------------------------- scope and hosts
     def test_the_rule_applies_whatever_the_session_state(self):
         path = self.claude_main(REVIEW)
@@ -4607,15 +5161,15 @@ class ReviewHooksRegistrationTests(unittest.TestCase):
         self.assertEqual((hook["type"], hook["command"], hook["timeout"]), ("command", self.command, 5))
         self.assertTrue(hook["statusMessage"].startswith("Optimax: "))
 
-    def test_the_tool_matcher_reaches_agentmemory_and_leanctx_mcp_tools_and_nothing_wider(self):
+    def test_the_tool_matcher_reaches_agentmemory_and_leanctx_mcp_tools_bash_and_nothing_wider(self):
         matcher = re.compile(self.config["PreToolUse"][0]["matcher"])
         for name in ("mcp__agentmemory__memory_save", "mcp__plugin_agentmemory_agentmemory__memory_recall",
                      "mcp__leanctx__ctx_read", "mcp__lean-ctx__ctx_read", "mcp__plugin_lean-ctx_lean-ctx__ctx_read",
-                     "mcp__lean_ctx__ctx_read", "Agent", "spawn_agent", "followup_task"):
+                     "mcp__lean_ctx__ctx_read", "Agent", "spawn_agent", "followup_task", "Bash"):
             with self.subTest(name=name):
                 self.assertIsNotNone(matcher.search(name))
-        for name in ("mcp__graphify__query", "mcp__github__get_file", "Bash", "Read", "agentmemory", "ctx_read",
-                     "mcp__other__server_tool"):
+        for name in ("mcp__graphify__query", "mcp__github__get_file", "BashOutput", "KillShell", "Read", "agentmemory",
+                     "ctx_read", "mcp__other__server_tool"):
             with self.subTest(name=name):
                 self.assertIsNone(matcher.search(name))
 
@@ -4623,6 +5177,186 @@ class ReviewHooksRegistrationTests(unittest.TestCase):
         for event in ("PreToolUse", "UserPromptSubmit", "Stop"):
             with self.subTest(event=event):
                 self.assertEqual(self.config[event][0]["hooks"][0]["command"], self.command)
+
+
+class ContextNudgeTests(GuardCase):
+    """0.7.7 W6: a UserPromptSubmit in an `on` session whose context just crossed the threshold (or that comes back
+    after an idle hour with a large context) gets one additionalContext line; it is never a block."""
+
+    LINE = ("Optimax: this session's context is ~{}k tokens. Compact now (/compact) or hand off to a fresh session "
+            "with a short handoff note; long contexts multiply cost per turn.")
+
+    def setUp(self):
+        super().setUp()
+        self.enable()
+        self.transcript = self.home / ".claude" / "projects" / "p" / (SESSION + ".jsonl")
+        self.transcript.parent.mkdir(parents=True)
+
+    @staticmethod
+    def stamp(seconds_ago=0):
+        return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - seconds_ago))
+
+    @classmethod
+    def assistant(cls, total, seconds_ago=0, sidechain=False):
+        usage = {"input_tokens": 10, "cache_read_input_tokens": total - 10 - 500, "cache_creation_input_tokens": 500,
+                 "output_tokens": 999}
+        entry = {"type": "assistant", "timestamp": cls.stamp(seconds_ago),
+                 "message": {"role": "assistant", "model": "claude-x", "usage": usage,
+                             "content": [{"type": "text", "text": "ok"}]}}
+        if sidechain:
+            entry["isSidechain"] = True
+        return entry
+
+    @classmethod
+    def user(cls, text="next step", seconds_ago=0):
+        return {"type": "user", "timestamp": cls.stamp(seconds_ago), "message": {"role": "user", "content": text}}
+
+    @classmethod
+    def tool_result(cls):
+        return {"type": "user", "timestamp": cls.stamp(),
+                "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "x"}]}}
+
+    def write(self, entries, prefix=b""):
+        with self.transcript.open("wb") as stream:
+            stream.write(prefix)
+            for entry in entries:
+                stream.write(json.dumps(entry).encode("utf-8") + b"\n")
+
+    def turns(self, *totals):
+        """One prompt and one assistant record per total."""
+        entries = []
+        for total in totals:
+            entries += [self.user(), self.assistant(total)]
+        return entries
+
+    def prompt(self, text="carry on", **extra):
+        data = {"session_id": SESSION, "cwd": str(self.root), "hook_event_name": "UserPromptSubmit",
+                "permission_mode": "default", "prompt": text, "transcript_path": str(self.transcript),
+                "prompt_id": "p-1"}
+        data.update(extra)
+        return data
+
+    def nudge(self, payload=None, env=None):
+        result = self.run_guard(payload or self.prompt(), env=env)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertTrue(result.stdout.strip(), "expected a nudge, but the guard printed nothing")
+        output = json.loads(result.stdout)
+        self.assertEqual(output, {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+                                                         "additionalContext": output["hookSpecificOutput"].get(
+                                                             "additionalContext")}})
+        self.assertNotIn("decision", result.stdout)
+        return output["hookSpecificOutput"]["additionalContext"]
+
+    def test_crossing_the_threshold_between_turns_adds_one_line(self):
+        self.write(self.turns(120000, 150000, 210400))
+        self.assertEqual(self.nudge(), self.LINE.format(210))
+
+    def test_it_fires_once_on_crossing(self):
+        self.write(self.turns(150000, 210000, 230000))
+        self.assertAllowed(self.prompt())
+        self.write(self.turns(100000, 150000))
+        self.assertAllowed(self.prompt())
+
+    def test_a_crossing_inside_one_long_turn_still_fires(self):
+        entries = self.turns(150000) + [self.user(), self.assistant(190000), self.tool_result(),
+                                        self.assistant(205000), self.tool_result(), self.assistant(221000)]
+        self.write(entries)
+        self.assertEqual(self.nudge(), self.LINE.format(221))
+
+    def test_the_prompt_already_in_the_transcript_does_not_hide_the_crossing(self):
+        self.write(self.turns(150000, 210000) + [self.user("carry on")])
+        self.assertEqual(self.nudge(), self.LINE.format(210))
+
+    def test_the_first_turn_of_a_session_counts_from_zero(self):
+        self.write(self.turns(205000))
+        self.assertEqual(self.nudge(), self.LINE.format(205))
+
+    def test_sidechain_and_empty_usage_records_are_ignored(self):
+        self.write(self.turns(150000) + [self.user(), self.assistant(250000, sidechain=True), self.assistant(160000)])
+        self.assertAllowed(self.prompt())
+        synthetic = {"type": "assistant", "timestamp": self.stamp(), "message": {"role": "assistant", "usage": {
+            "input_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}}
+        self.write(self.turns(150000, 210000) + [synthetic])
+        self.assertEqual(self.nudge(), self.LINE.format(210))
+
+    def test_the_threshold_comes_from_optimax_context_nudge(self):
+        self.write(self.turns(90000, 120000))
+        self.assertAllowed(self.prompt())
+        self.assertEqual(self.nudge(env=dict(self.env, OPTIMAX_CONTEXT_NUDGE="100000")), self.LINE.format(120))
+        self.write(self.turns(150000, 210000))
+        for value in ("0", " 0 "):
+            self.assertAllowed(self.prompt(), env=dict(self.env, OPTIMAX_CONTEXT_NUDGE=value))
+        for value in ("lots", "-5", "1e9", ""):
+            with self.subTest(value=value):
+                self.assertEqual(self.nudge(env=dict(self.env, OPTIMAX_CONTEXT_NUDGE=value)), self.LINE.format(210))
+
+    def test_an_idle_hour_with_a_large_context_fires(self):
+        self.write([self.user(seconds_ago=8000), self.assistant(120000, 7990), self.user(seconds_ago=7900),
+                    self.assistant(121000, 7800)])
+        self.assertEqual(self.nudge(), self.LINE.format(121))
+
+    def test_a_short_gap_or_a_small_context_does_not_fire(self):
+        self.write([self.user(seconds_ago=3000), self.assistant(120000, 2990), self.user(seconds_ago=2000),
+                    self.assistant(121000, 1800)])
+        self.assertAllowed(self.prompt())
+        self.write([self.user(seconds_ago=9000), self.assistant(90000, 8990), self.user(seconds_ago=8000),
+                    self.assistant(95000, 7800)])
+        self.assertAllowed(self.prompt())
+
+    def test_only_an_on_session_is_nudged(self):
+        self.write(self.turns(150000, 210000))
+        self.assertAllowed(self.prompt(session_id="another-session"))
+        self.engine().set_enabled(SESSION, False, platform="claude")
+        self.assertAllowed(self.prompt())
+
+    def test_kill_switches_turn_it_off(self):
+        self.write(self.turns(150000, 210000))
+        for name in ("OPTIMAX_GUARD", "OPTIMAX_AUTOACTIVATE"):
+            with self.subTest(name=name):
+                self.assertAllowed(self.prompt(), env=dict(self.env, **{name: "0"}))
+
+    def test_unreadable_transcripts_fail_open(self):
+        self.write(self.turns(150000, 210000))
+        link = self.transcript.parent / "link.jsonl"
+        os.symlink(self.transcript, link)
+        for path in (str(link), "relative.jsonl", str(self.transcript.parent), str(self.home / "missing.jsonl"), 7):
+            with self.subTest(path=path):
+                self.assertAllowed(self.prompt(transcript_path=path))
+        self.transcript.write_bytes(b"\x00garbage\n{not json\n")
+        self.assertAllowed(self.prompt())
+
+    def test_a_review_prompt_without_its_stack_line_is_still_a_block(self):
+        self.write(self.turns(150000, 210000))
+        bad = "optimax-run: unscored (review)\noptimax-stack: graphify=unavailable; leanctx=exact; agentmemory=on\nreview"
+        result = self.run_guard(self.prompt(bad), env=dict(self.env, OPTIMAX_STACK_HOME=str(self.home / "nostack")))
+        output = json.loads(result.stdout)
+        self.assertEqual(set(output), {"decision", "reason"})
+        self.assertEqual(output["decision"], "block")
+
+    def test_a_large_transcript_is_read_from_its_tail_only_and_stays_fast(self):
+        filler = json.dumps(self.assistant(1000)).encode("utf-8") + b"\n"
+        prefix = filler * (40 * 1024 * 1024 // len(filler))  # about 40 MiB of old turns
+        self.write(self.turns(150000, 210000), prefix=prefix)
+        self.assertGreater(self.transcript.stat().st_size, 40 * 1000 * 1000)
+        start = time.monotonic()
+        self.assertEqual(self.nudge(), self.LINE.format(210))
+        self.assertLess(time.monotonic() - start, 3.0)
+
+    def test_a_tail_that_holds_one_turn_compares_inside_that_turn(self):
+        big = {"type": "user", "timestamp": self.stamp(), "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t", "content": "y" * 300000}]}}
+        self.write(self.turns(150000) + [self.user(), self.assistant(160000), big, self.assistant(190000),
+                                         self.tool_result(), self.assistant(215000)])
+        self.assertEqual(self.nudge(), self.LINE.format(215))
+        self.write(self.turns(150000) + [self.user(), self.assistant(205000), big, self.assistant(210000),
+                                         self.tool_result(), self.assistant(215000)])
+        self.assertAllowed(self.prompt())  # crossed before the tail: unknown, so no repeat
+
+    def test_the_nudge_writes_nothing(self):
+        self.write(self.turns(150000, 210000))
+        before = self.tree()
+        self.nudge()
+        self.assertEqual(self.tree(), before)
 
 
 def argv_index(line, flag):

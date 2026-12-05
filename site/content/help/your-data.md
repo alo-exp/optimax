@@ -38,6 +38,28 @@ Standing defaults hold consent metadata only. They never contain scores or sessi
 
 See [session controls](session-controls.md#standing-defaults) for how they apply.
 
+The context-stack auto-install consent (0.7.7, `on --auto-install`) is a separate local file. It is never written to `team.json` or any committed file. Outside a git checkout, Optimax refuses to save project auto-install consent if it cannot ensure that `.optimax/.gitignore` contains the `activation*.json` rule.
+
+| File | What it holds |
+| --- | --- |
+| `activation-stack.local.json` | Your project consent to the auto-install, beside the project default (`.git/optimax/`, or `.optimax/` outside a git checkout, git-ignored there). Mode 0600 |
+| `~/.optimax/activation-stack.json` | Your user consent to the auto-install, beside the user default. Mode 0600 |
+
+## Run usage
+
+Since 0.7.7, `assess` can record what a helper run used. When the assessment carries the receipt's `source_path` as `usage`, an observation is appended to a local sidecar:
+
+```text
+<project root>/.git/optimax/usage.local.jsonl     (in a git checkout)
+<project root>/.optimax/usage.local.jsonl         (outside git)
+```
+
+- Each line holds the run id, the session and its generation, the platform, role, tier, model and effort, the request count, the token counts by kind, a list-price cost estimate, the run's turn and token budgets, `over_budget`, a status and reason, and the time it was recorded. It holds no prompt, brief, code or file content.
+- The file is created with mode 0600. Inside `.git/` git never transmits it. Outside git the folder gets a `usage*.jsonl` git-ignore line, and when that line cannot be written nothing is recorded (`not_recorded`). The sidecar is never committed, never synced and never part of the ledger.
+- A retry can append another observation until usage is measured. Budgets and status count only the last observation per run.
+- `status` reads at most the last 2 MiB of it for its usage section, and `prepare` reads it to size turn budgets.
+
+
 ## Context stack records
 
 The [context stack](context-stack.md) keeps its own records under `~/.optimax/stack/` (the location can be overridden with `OPTIMAX_STACK_HOME`):
@@ -47,6 +69,10 @@ The [context stack](context-stack.md) keeps its own records under `~/.optimax/st
 - `backups/` holds a copy of every host file the stack edited, made before each edit.
 
 - `manifest.json` is the stack manifest, the record of which tools the stack manages. Its schema is `optimax-context-stack/v1`, and the default path is `~/.optimax/stack/manifest.json`.
+- `auto_install.json` records your consent to `stack.py ensure` installing the missing tools, with the hash of the pins table you agreed to (0.7.7). It lapses when the pins table changes.
+- `ensure-state.json` holds the auto-installer's state: the per-host and per-tool failure back-offs.
+- `install-log.jsonl` (`~/.optimax/stack/install-log.jsonl`) logs one line per install attempt: the time, the tool, its pinned version, the channel, the installer command, the outcome, how long it took and where the consent came from. `ensure.out` holds the output of a detached `ensure` run. Both rotate to `.1` at 256 KiB and are written with mode 0600.
+- `bin/` and `node_modules/` hold the tools that `ensure` installed (`~/.optimax/stack/bin`, or `$OPTIMAX_STACK_HOME/bin`).
 
 If you used Optimax 0.5 to 0.7.2, an older manifest (`five-tool-stack/v1`) may exist elsewhere on your machine. Since 0.7.3 Optimax reads it once, carries the three active tools over into its own manifest, and leaves the old file as it is: it is never changed or deleted. Commands that only look, such as `status`, `plan` and `verify`, write nothing and report the migration as pending until the first command that writes.
 
@@ -59,6 +85,13 @@ On Windows, controllers lock a per-project file under `~/.optimax/locks/`. Leave
 The read-only startup hook never opens your ledger. It checks that the `model-perf/` folder exists and lists its file names only to match a detected id's spelling. It also reads your standing default and `team.json`. It writes nothing.
 
 The read-only dispatch guard (added in 0.7.5) runs before each helper dispatch and, since 0.7.6, before each follow-up message to a helper. The read-only `Stop` hook (added in 0.7.6) uses the same script when the host is about to stop. In a session that is on, they read the session, run and assessment rows of the ledgers under `model-perf/` that hold the session, without a lock, to check the run marker in the brief (on Claude Code) or in the task name (on Codex), and to see which runs are still open. They scan at most 256 files and 1.5 seconds, and they write nothing.
+
+Since 0.7.7 the hooks also read these files, and still write nothing:
+
+- **The settings check.** On Claude Code, when a standing default is on, or on resume or compact when a ledger exists, the startup hook reads the Claude settings files: `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`), the project's `.claude/settings.json` and `.claude/settings.local.json`, and checks whether `~/.claude/agents/general-purpose.md` exists. It reads only the cost settings it reports. `status` reads the same files for its `settings` section. Optimax never writes a settings file.
+- **The guard on every Bash call.** The dispatch guard now runs on every `Bash` call. A command that names no context-stack tool is allowed before any file is read. A command that names one (`lean-ctx`, `agentmemory`, its loopback port or `stack.py`) makes the guard read the session's transcript up to its first prompt, to see whether this is a review.
+- **The transcript tail on prompts.** In a session that is on, the `UserPromptSubmit` hook reads at most the last 256 KiB of the session transcript, for the token counts of the latest assistant record and its time. It reads the ledgers only when the context-size line would be added.
+- **The `SubagentStart` hook.** When a helper starts, this hook reads the context-stack manifest (`~/.optimax/stack/manifest.json`) and your recorded wire consent, to give the helper the routing line the main thread got. It reads no ledger.
 
 ## What leaves your machine
 

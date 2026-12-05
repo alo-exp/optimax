@@ -95,6 +95,35 @@ def _argument_schema(route, capabilities):
     return tool, allowed, required, mapping
 
 
+def _plugin_has(name):
+    """True when this plugin ships agents/<name>.md: the dispatch guard's own rule (dispatch_guard._plugin_has)."""
+    try:
+        return (Path(__file__).resolve().parents[3] / "agents" / (name + ".md")).is_file()
+    except (OSError, IndexError):
+        return False
+
+
+def _role_agent(identity):
+    """The `optimax:` role agent a claude-agent dispatch runs on, or None when the plugin does not ship it (F1-5)."""
+    name = "optimax-advisor" if identity["role"] == "advisor" else (
+        "optimax-executor-haiku" if str(identity["family"]).casefold() == "haiku" else "optimax-executor")
+    return "optimax:" + name if _plugin_has(name) else None
+
+
+def _conflicts_with_role_agent(value, agent):
+    """Recognize generic and Optimax role types the dispatch guard would deny."""
+    if value is None:
+        return True
+    if not isinstance(value, str):
+        return False
+    name = value.strip().casefold()
+    if name in ("", "general-purpose", "claude"):
+        return True
+    name = name.removeprefix("optimax:")
+    return name in ("optimax-executor", "optimax-executor-haiku", "optimax-reviewer",
+                    "optimax-reviewer-haiku", "optimax-advisor") and "optimax:" + name != agent
+
+
 def _brief_marker(reservation, identity):
     """The exact marker line that the dispatch guard reads from a Claude brief for this run."""
     expected = "optimax-run: " + identity["run_id"]
@@ -169,6 +198,9 @@ def prepare_dispatch(reservation, brief, route, capabilities):
                   "its marker. Do the assigned task; no Advisor consultation; request scope or replan from root.")
     else:
         fence += "Provide read-only advice; no implementation, no mutations, and no recursive Advisor consultation."
+    budget_line = reservation.get("brief_budget_line")
+    if isinstance(budget_line, str) and budget_line and "Turn budget:" not in brief:
+        brief += "\n" + budget_line
     body = ("Execution reservation (preserve for the execution receipt):\n"
             + json.dumps(provenance, sort_keys=True) + "\n\n" + fence + "\n\nTask brief:\n" + brief)
     static = capabilities.get("static_arguments", {})
@@ -189,6 +221,12 @@ def prepare_dispatch(reservation, brief, route, capabilities):
     if route == "claude-agent":
         # The dispatch guard reads the marker from the first line of a Claude prompt; a Codex brief is encrypted to hooks.
         prompt = _brief_marker(reservation, identity) + "\n" + body
+        agent = _role_agent(identity) if "subagent_type" in allowed else None
+        if agent:
+            if "subagent_type" not in static:
+                arguments["subagent_type"] = agent
+            elif _conflicts_with_role_agent(static["subagent_type"], agent):
+                raise _error("static subagent_type conflicts with the prepared role; use " + agent)
     arguments[mapping["prompt"]] = prompt
     if route == "codex-spawn":
         arguments["fork_turns"] = "none"

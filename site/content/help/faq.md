@@ -76,7 +76,7 @@ See [what has been tested](what-is-optimax.md#what-has-been-tested). Live testin
 
 ### What can Optimax not do?
 
-Optimax cannot force a host to follow its instructions, except for the dispatch guard and the `Stop` hook. The guard denies a helper dispatch with no prepared run marker, and the `Stop` hook blocks a stop once while prepared runs are neither assessed nor abandoned. Both work only where the host has trusted them. Optimax also cannot guarantee that a model is available to your account, or verify what a hidden native worker did. Version 0.7.6 is a prerelease. [What Optimax cannot do](limits.md) explains each limit and what to do about it.
+Optimax cannot force a host to follow its instructions, except for the dispatch guard and the `Stop` hook. The guard denies a helper dispatch with no prepared run marker, and the `Stop` hook blocks a stop once while prepared runs are neither assessed nor abandoned. Both work only where the host has trusted them. Optimax also cannot guarantee that a model is available to your account, or verify what a hidden native worker did. Version 0.7.7 is a prerelease. [What Optimax cannot do](limits.md) explains each limit and what to do about it.
 
 ## Privacy and data
 
