@@ -65,6 +65,228 @@ class DocTestCase(unittest.TestCase):
         self.assertEqual(missing, [], f"{label} lacks: {missing}")
 
 
+class PublicBehaviorDocTests(DocTestCase):
+    def test_team_sync_setup_preserves_unrelated_work(self):
+        team = ".optimax/team.json"
+        for name in ("site/content/docs/team-sync.md", "site/content/help/team-sync.md",
+                     "skills/optimax/references/calculator.md"):
+            text = read(name)
+            with self.subTest(doc=name):
+                setup = next(line for line in text.splitlines() if 'git commit -m "Enable Optimax ledger sync"' in line)
+                self.assertTrue(setup.endswith(f" -- {team}"), f"unscoped consent commit: {setup}")
+                self.assertDocHas(text, f"commits only `{team}`", name)
+                self.assertDocHas(text, 'keep any existing `"suggest"` setting', name)
+                self.assertNotRegex(text, r">\s*\.optimax/team\.json", "setup overwrites the team file")
+
+
+    def test_sync_rollback_ends_at_local_commit(self):
+        for section in ("docs", "help"):
+            name = f"site/content/{section}/team-sync.md"
+            with self.subTest(doc=name):
+                self.assertDocHasAll(normal(read(name)), (
+                    'staging, staged-diff or commit failure', 'working ledger and its index entry',
+                    '`push_failed` with `committed: true`', 'leaves the local commit in place',
+                ), name)
+
+
+    def test_codex_startup_fallback_uses_bundled_activation_path(self):
+        startup = json.loads(read("hooks/hooks.json"))["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        installed = re.search(r'\$\{CLAUDE_PLUGIN_ROOT\}/([^\"]+)', startup).group(1)
+        for name in ("site/content/help/troubleshooting.md", "skills/optimax/references/platforms.md"):
+            self.assertDocHas(read(name), f"python3 -I -B <plugin-root>/{installed} resolve", name)
+
+
+    def test_status_help_separates_session_events_and_defaults(self):
+        name = "site/content/help/troubleshooting.md"
+        text = read(name).split("## Status shows off or unset", 1)[1].split("\n## ", 1)[0]
+        for row in (
+            "| No session event | `on` | `unset` |",
+            "| No session event | `off` | `unset` |",
+            "| Explicit session `off` | `on` | `off` |",
+        ):
+            self.assertDocHas(text, row, name)
+
+
+    def test_public_enforcement_keeps_review_checks_under_autoactivation_switch(self):
+        for name in ("README.md", "INSTALL.md", "site/content/help/limits.md", "site/src/index.html"):
+            text = normal(read(name))
+            with self.subTest(doc=name):
+                self.assertDocHasAll(text, ("review checks stay on", "optimax_autoactivate=0", "optimax_guard=0"), name)
+                self.assertDocLacks(text, "except that a trusted dispatch guard", name)
+                self.assertDocLacks(text, "two narrow checks", name)
+        limits = normal(read("site/content/help/limits.md"))
+        self.assertDocHasAll(limits, ("`userpromptsubmit`", "review child", "compressed views"), "limits.md")
+        for name in ("site/content/docs/architecture.md", "site/content/docs/routing-policy.md"):
+            with self.subTest(doc=name):
+                text = normal(read(name))
+                self.assertDocLacks(text, "the only enforcement-adjacent code", name)
+                self.assertDocHasAll(text, ("`userpromptsubmit`", "review checks stay on"), name)
+
+
+    def test_pages_guides_list_every_workflow_trigger_path(self):
+        workflow = read(".github/workflows/pages.yml").split("\npermissions:", 1)[0]
+        paths = set(re.findall(r"^      - '([^']+)'", workflow, re.M))
+        for name in ("docs/GITHUB-PAGES.md", "site/content/docs/website.md"):
+            with self.subTest(doc=name):
+                trigger = next(line for line in read(name).splitlines() if "runs on changes to" in line)
+                self.assertDocHasAll(trigger, sorted(f"`{path.removesuffix('**')}`" for path in paths), name)
+
+
+    def test_upgrade_target_matches_installed_release(self):
+        version = manifest_version()
+        name = "site/content/help/upgrading-from-0-6.md"
+        text = read(name)
+        self.assertDocHas(text, f"**Update the plugin** to {version}", name)
+        self.assertDocHas(text, "In 0.7.0 both are retired", name)
+        self.assertDocHas(read("site/content/help/install.md"), version, "install.md")
+
+
+    def test_pi_help_describes_preflight_not_gateway_proof(self):
+        name = "site/content/help/troubleshooting.md"
+        text = normal(read(name).split("## The effort was silently dropped", 1)[1].split("\n## ", 1)[0])
+        self.assertDocHasAll(text, (
+            "inherits the provider", "explicit `false`", "unset support is unknown", "`null` hides",
+            "ordinary levels", "`xhigh` and `max` need a string", "does not prove what the gateway received",
+        ), name)
+
+
+    def test_hook_inventories_include_every_bundled_event(self):
+        events = json.loads(read("hooks/hooks.json"))["hooks"]
+        inventories = {
+            "INSTALL.md": "Optimax's own hooks (",
+            "skills/optimax/references/native-modes.md": "The helper installs no hooks;",
+            "skills/optimax/references/platforms.md": "Hooks: Codex supports hooks",
+            "site/content/docs/architecture.md": "The package ships four hooks",
+            "site/content/docs/hosts-and-native-modes.md": "The plugin ships four read-only hooks",
+            "site/content/help/session-controls.md": "The plugin ships four read-only hooks",
+            "site/content/docs/context-stack.md": "re-trust all four plugin hooks:",
+            "site/content/help/context-stack.md": "re-trust all four plugin hooks:",
+        }
+        for name, anchor in inventories.items():
+            with self.subTest(doc=name):
+                paragraph = next(line for line in read(name).splitlines() if anchor in line)
+                self.assertDocHasAll(paragraph, [f"`{event}`" for event in events], name)
+        for name in ("skills/optimax/references/native-modes.md", "skills/optimax/references/platforms.md",
+                     "site/content/help/install.md", "site/content/help/troubleshooting.md"):
+            self.assertDocHas(read(name), "Hooks need review", name)
+
+
+    def test_startup_ledger_access_is_read_only_and_only_when_resolving_identity(self):
+        for name in ("INSTALL.md", "skills/optimax/SKILL.md", "skills/optimax/references/policy.md",
+                     "skills/optimax/references/calculator.md", "site/content/help/your-data.md",
+                     "site/content/help/session-controls.md", "site/content/docs/ledger-and-controller.md"):
+            text = normal(read(name))
+            with self.subTest(doc=name):
+                self.assertDocHasAll(text, ("search candidate ledger bytes", "does not replay", "status-only"), name)
+                self.assertDocLacks(text, "never opens a ledger", name)
+                self.assertDocLacks(text, "never reads ledger contents", name)
+
+    def test_identity_continuity_can_require_a_choice_despite_a_detected_login(self):
+        for name in ("README.md", "site/content/help/install.md", "site/content/help/faq.md",
+                     "site/content/help/troubleshooting.md", "site/content/docs/ledger-and-controller.md"):
+            with self.subTest(doc=name):
+                self.assertDocHasAll(normal(read(name)), ("unsynced", "choose"), name)
+        self.assertDocHas(read("site/content/docs/ledger-and-controller.md"), "`auto-model-perf.csv`", "ledger-and-controller.md")
+
+
+    def test_ledger_recovery_restores_head_only_and_handles_no_valid_rows(self):
+        source = read("skills/optimax/scripts/performance.py").split("def _restore_command(self):", 1)[1]
+        template = re.search(r'return "(git -C .*?)"', source).group(1)
+        command = template % ("<root>", "<ledger>")
+        for name in ("site/content/docs/ledger-and-controller.md", "site/content/help/session-controls.md",
+                     "site/content/help/troubleshooting.md"):
+            with self.subTest(doc=name):
+                self.assertDocHas(read(name), f"`{command}`", name)
+        self.assertDocHasAll(read("site/content/help/troubleshooting.md"), (
+            "`doctor --repair` refuses", "no valid rows to keep", "git history or a backup", "leaves the index unchanged",
+        ), "troubleshooting.md")
+
+
+    def test_install_documents_consent_only_withdrawal(self):
+        for name in ("INSTALL.md", "skills/context-stack/SKILL.md", "site/content/docs/context-stack.md",
+                     "site/content/help/context-stack.md"):
+            with self.subTest(doc=name):
+                self.assertDocHasAll(normal(read(name)), (
+                    "withdrawal-only", "updates `consent.json`", "without running wiring or undoing previous",
+                ), name)
+
+
+    def test_codex_selftest_admission_does_not_diagnose_trust(self):
+        for name in ("site/content/help/install.md", "site/content/help/troubleshooting.md"):
+            with self.subTest(doc=name):
+                self.assertDocHasAll(read(name), (
+                    "only this `PreToolUse` call", "`OPTIMAX_GUARD`", "`OPTIMAX_AUTOACTIVATE`",
+                    "enabled session and project root", "hook delivery before diagnosing trust",
+                ), name)
+        self.assertDocHas(read("site/content/help/install.md"),
+                          "Codex `prepare` reports `guard_trust: unverified`", "install.md")
+
+    def test_stop_guidance_uses_one_line_assess_template(self):
+        for name in ("site/content/docs/ledger-and-controller.md", "site/content/help/troubleshooting.md"):
+            with self.subTest(doc=name):
+                self.assertDocHasAll(read(name), ("one `assess --json` command", "`assess_json_template`",
+                                                "once per Stop chain"), name)
+
+    def test_finished_helper_without_receipt_is_abandoned_not_assessed(self):
+        text = normal(read("site/content/help/troubleshooting.md"))
+        self.assertDocHasAll(text, ("no recoverable receipt", "requested-only attribution", "known helper id",
+                                    "does not cancel a live helper"), "troubleshooting.md")
+        self.assertDocLacks(text, "if no receipt could be found the run is assessed", "troubleshooting.md")
+        self.assertDocHasAll(normal(read("site/content/help/session-controls.md")),
+                             ("no recoverable receipt", "`--agent-id`", "`--task-name`"), "session-controls.md")
+
+    def test_public_followup_guidance_checks_host_completion(self):
+        for name in ("site/content/help/troubleshooting.md", "site/content/help/limits.md"):
+            with self.subTest(doc=name):
+                self.assertDocHasAll(normal(read(name)), ("check host completion before messaging", "steer a live helper",
+                                                        "assess or abandon a finished helper"), name)
+
+    def test_public_denial_guidance_leads_with_cause_and_does_not_offer_off_for_followup(self):
+        text = normal(read("site/content/help/troubleshooting.md"))
+        self.assertDocHasAll(text, ("specific cause immediately after the banner", "reuse that reservation",
+                                    "follow-up denial does not suggest `off`", "files and the previous report"),
+                             "troubleshooting.md")
+
+    def test_codex_spawn_guard_checks_readable_reservation_settings(self):
+        for name in ("site/content/help/troubleshooting.md", "site/content/docs/hosts-and-native-modes.md",
+                     "site/content/docs/ledger-and-controller.md"):
+            with self.subTest(doc=name):
+                self.assertDocHasAll(read(name), ("`reasoning_effort`", "same token"), name)
+
+    def test_assess_refusal_receipt_lookup_uses_launching_session(self):
+        self.assertDocHas(read("site/content/help/troubleshooting.md"),
+                          "uses the launching session, not the session submitting the assessment", "troubleshooting.md")
+
+
+    def test_public_identity_guidance_reports_git_timeout_and_no_gitlab_fallback(self):
+        identity = read("skills/optimax/scripts/identity.py")
+        controller = float(re.search(r"^def detect\(.*git_timeout=([\d.]+)\)", identity, re.M).group(1))
+        hook = code_seconds(HOOK_SCRIPT, "_HOOK_GIT_TIMEOUT")
+        for name in ("site/content/docs/ledger-and-controller.md", "site/content/docs/hosts-and-native-modes.md",
+                     "site/content/help/install.md", "site/content/help/faq.md", "site/content/help/troubleshooting.md"):
+            with self.subTest(doc=name):
+                self.assertDocHasAll(normal(read(name)), (
+                    f"about {controller:g} seconds", f"{hook} seconds", "ignores gitlab candidates",
+                    "git was too slow", "`optimax_user` or pass `--user`",
+                ), name)
+
+
+    def test_team_sync_guides_explain_checkout_and_no_ledger_refusal_boundary(self):
+        calculator = "skills/optimax/references/calculator.md"
+        self.assertDocLacks(read(calculator), "is not synced to that worktree's branch", calculator)
+        for section in ("docs", "help"):
+            name = f"site/content/{section}/team-sync.md"
+            with self.subTest(doc=name):
+                text = normal(read(name))
+                self.assertDocHasAll(text, (
+                    "`root_not_primary_checkout`", "own branch", "`no_ledger`", "does not contact the remote",
+                ), name)
+                self.assertDocLacks(text, "after each successful scored assessment", name)
+        trouble = normal(read("site/content/help/troubleshooting.md"))
+        self.assertDocHasAll(trouble, ("`root_not_primary_checkout`", "`push_rejected`", "local commit remains"),
+                             "troubleshooting.md")
+
+
 class ControllerCommandTests(DocTestCase):
     def test_every_script_call_starts_with_isolated_no_bytecode_flags(self):
         checked = 0
@@ -592,6 +814,14 @@ class TestingPageCountDocTests(DocTestCase):
             "symlinks", "case-sensitive", "case-insensitive", "fifo", "too slow to time", "not counted",
         ), TESTING_PAGE)
 
+    def test_crossversion_skips_distinguish_bundled_fixture_from_local_tag(self):
+        fixture_dir = (ROOT / "tests/fixtures/controller").relative_to(ROOT)
+        self.assertTrue((ROOT / fixture_dir / "v075/performance.py").is_file())
+        self.assertDocHasAll(normal(read(TESTING_PAGE)), (
+            f"`{fixture_dir}/v075/`", "hash-pinned", "no git history",
+            "the frozen 0.7.5 controller need python 3.10 or newer", "local `v0.7.4` tag is absent",
+        ), TESTING_PAGE)
+
     def test_the_rows_sum_to_the_collection_total(self):
         text = read(TESTING_PAGE)
         total = TESTING_TOTAL.search(text)
@@ -673,9 +903,10 @@ class UserIdDocTests(DocTestCase):
         self.assertDocHasAll(text, ("automatic user id", "identity.json", "--pin-user", "activation.py user",
                                     "identity.py", "glab", "not verified"), "the newest CHANGELOG section")
 
-    def test_the_readme_install_section_says_there_is_no_id_to_set(self):
+    def test_the_readme_install_section_explains_automatic_id_and_continuity(self):
         text = normal(read("README.md"))
-        self.assertDocHasAll(text, ("there is no user id to set", "--pin-user"), "README.md")
+        self.assertDocHasAll(text, ("resolves your user id automatically", "unsynced history",
+                                    "continuing an existing ledger", "--pin-user"), "README.md")
 
 
 class NoOtherProductDocTests(DocTestCase):
@@ -765,11 +996,11 @@ class StaleClaimDocTests(DocTestCase):
         self.assertDocHasAll(normal(module_doc), ("read-only byte search", "session id", "no standing default",
                                                   "without opening a ledger"), path)
 
-    def test_the_homepage_steps_trust_all_four_hooks_and_name_the_guard_exception(self):
+    def test_the_homepage_steps_trust_all_four_hooks_and_name_the_enforcement_points(self):
         text = normal(read("site/src/index.html"))
         self.assertDocLacks(text, "after trusting the hook with /hooks", "index.html")
-        self.assertDocHasAll(text, ("trust the four optimax hooks", "start a new session",
-                                    "except that a trusted dispatch guard"), "index.html")
+        self.assertDocHasAll(text, ("trust the four optimax hooks", "start a new session", "helper dispatch and follow-ups",
+                                    "block a stop with open runs", "enforce review rules"), "index.html")
 
     def test_the_upgrade_page_does_not_say_codex_keeps_trust_across_a_plugin_upgrade(self):
         # 0.7.6 MAC-C1 CL-020: Codex resets hook trust on every plugin upgrade, even when the hook file is unchanged.
@@ -1142,12 +1373,12 @@ class Release076RepairDocTests(DocTestCase):
             "`rerun`", "`shell_environment_policy.set`",
         ),
         "site/content/help/troubleshooting.md": (
-            "`ledger_backup`", "git restore", "`session_disabled_or_changed`", "`unverified_runs`",
+            "`ledger_backup`", "restore --source=head --worktree", "`session_disabled_or_changed`", "`unverified_runs`",
             "one command per call", "`shell_environment_policy.set`", "cannot tell a finished helper from a running one",
             "`linked_worktree_note`", "a prefix of the primary checkout's ledger",
         ),
         "site/content/help/session-controls.md": (
-            "`ledger_backup`", "git restore", "never waive activation",
+            "`ledger_backup`", "restore --source=head --worktree", "never waive activation",
         ),
         "site/content/help/limits.md": (
             "`shell_environment_policy.set`", "auto mode can block the instruction-audit reads",

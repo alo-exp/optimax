@@ -12,11 +12,12 @@ Read [what gets published](#what-gets-published) before you turn it on. Sync is 
 
 ## Enable sync for a repository
 
-Sync is enabled per project, never per person, by one committed file. Run this from the project root:
+Sync is enabled per project, never per person, by one committed file. Start in the project root.
+
+Create `.optimax/team.json` with `{"schema":1,"sync":"on"}` if it is missing. If it already exists, set `"sync":"on"` in that file and keep any existing `"suggest"` setting. This command commits only `.optimax/team.json`; unrelated staged changes stay staged.
 
 ```sh
-mkdir -p .optimax && printf '{"schema":1,"sync":"on"}\n' > .optimax/team.json
-git add .optimax/team.json && git commit -m "Enable Optimax ledger sync"
+git add .optimax/team.json && git commit -m "Enable Optimax ledger sync" -- .optimax/team.json
 ```
 
 Rules for the file:
@@ -29,11 +30,11 @@ Rules for the file:
 
 ## When sync acts
 
-Sync acts only in a session that is already on. The team file never turns Optimax on. `OPTIMAX_SYNC=1` on its own no longer enables sync, and `on --scope ... --sync` is refused. Consent files saved by 0.4.0 or 0.5.0 are ignored and reported.
+Sync acts only in a session that is already on. With no ledger it returns `no_ledger` without changing anything. `sync --push` does not contact the remote when the ledger is missing or the session is off. The team file never turns Optimax on. `OPTIMAX_SYNC=1` on its own no longer enables sync, and `on --scope ... --sync` is refused. Consent files saved by 0.4.0 or 0.5.0 are ignored and reported.
 
 In an enabled, on session, the Orchestrator does the following, and you do not run anything yourself:
 
-1. After each successful scored assessment, it runs `sync`, which commits only the ledger file to your thread branch.
+1. After each successful assessment, it runs `sync`, which commits only the ledger file to your thread branch.
 2. Once before its final reply, or before it pushes your own work, it runs `sync --push`.
 
 For reference, these are the commands it runs, from the installed plugin folder, with your project root, your stable user ID and the session ID filled in:
@@ -47,10 +48,10 @@ The hook never runs sync.
 
 ## What sync does and does not do
 
-- It commits only the exact ledger path. Other staged changes stay staged.
-- It never force-pushes and never bypasses your git hooks. If a hook rejects the commit or push, that is reported to you.
+- It commits only the exact ledger path. Other staged changes stay staged. A linked worktree uses its own branch and ledger. Give sync the checkout root, not a subdirectory (`root_not_primary_checkout`).
+- It never force-pushes and never bypasses your git hooks. On staging, staged-diff or commit failure, sync rolls back its changes to the working ledger and its index entry. A rejected push after a successful local commit reports `push_failed` with `committed: true` and leaves the local commit in place.
 - It refuses on a detached HEAD, on the remote's default branch, on `main`, `master`, `trunk` and `release/*`, and on any branch matching the comma-separated globs in `OPTIMAX_SYNC_PROTECTED`.
-- It brings the ledger in line with the default branch before pushing. The default branch wins: its rows stay first and unchanged, and your session's rows are replayed on top through the controller's normal validation. A row that no longer fits the merged history, for example a run for a rung the default branch has since moved away from, is dropped and counted in the report.
+- It fetches the default branch and brings the ledger in line with it before pushing. If the fetch fails, sync can still commit locally but does not push. The default branch wins: its rows stay first and unchanged, and your session's rows are replayed on top through the controller's normal validation. A row that no longer fits the merged history, for example a run for a rung the default branch has since moved away from, is dropped and counted in the report.
 - Network failures are retried a few times. A rejection is returned at once.
 
 ## What gets published
@@ -68,7 +69,7 @@ The first sync that publishes a ledger returns a fixed publication notice saying
 ## Opt out
 
 - **For yourself:** set `OPTIMAX_SYNC=0` in your environment. It beats the team file.
-- **Everything:** `OPTIMAX_AUTOACTIVATE=0` also stops sync.
+- **Auto-activation switch:** `OPTIMAX_AUTOACTIVATE=0` also stops sync.
 - **For the repository:** change the file to `"sync":"off"`, or remove it, and commit that.
 
 ## Check whether sync is enabled

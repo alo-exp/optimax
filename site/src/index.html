@@ -307,7 +307,7 @@
             </div>
           </div>
           <p class="note">First session? The <a class="link" href="{{asset}}help/quick-start/">quick start</a> shows what you will see, and <a class="link" href="{{asset}}help/">Help</a> covers troubleshooting. Cloud sessions and Claude Projects are in <a class="link" href="https://github.com/alo-exp/optimax/blob/main/INSTALL.md">INSTALL.md</a>.</p>
-          <p class="note">Optimax is an early release, so expect changes between versions. It instructs your host and cannot force it to comply, except that a trusted dispatch guard denies a helper dispatch that has no run marker in a session that is on. Read <a class="link" href="{{asset}}help/limits/">what Optimax cannot do</a>.</p>
+          <p class="note">Optimax is an early release, so expect changes between versions. Most instructions rely on your host to follow them. Trusted hooks check helper dispatch and follow-ups, block a stop with open runs, and enforce review rules on supported prompts and tool calls. Read <a class="link" href="{{asset}}help/limits/">what Optimax cannot do</a>.</p>
         </div>
         <div class="b">
           <h3 class="controls-title">Standing defaults and controls</h3>
@@ -316,7 +316,7 @@
             <dt>on --scope user</dt><dd>On for every project you open.</dd>
             <dt>off</dt><dd>Off for this session.</dd>
             <dt>status</dt><dd>Show what applies here and why.</dd>
-            <dt>OPTIMAX_AUTOACTIVATE=0</dt><dd>Kill switch. No default applies while it is set.</dd>
+            <dt>OPTIMAX_AUTOACTIVATE=0</dt><dd>Stops auto-activation, scored dispatch and follow-up checks, Stop blocks, and ledger sync. Review checks stay on unless you set OPTIMAX_GUARD=0.</dd>
           </dl>
         </div>
       </div>

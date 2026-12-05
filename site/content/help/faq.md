@@ -86,7 +86,7 @@ In `model-perf/<your-user-id>-model-perf.csv` inside the project. Keep it privat
 
 ### Where does my user ID come from?
 
-Optimax finds it for you, from your GitHub CLI login, a global git `github.user` or your GitLab CLI login, and remembers it for the project. It reads local files only (no network, no token) and never your git email, git name or OS user name. If it finds none, the agent asks you once. Set `OPTIMAX_USER` to choose a different one. See [install](install.md#your-user-id).
+Optimax finds it for you, from your GitHub CLI login, a global git `github.user` or your GitLab CLI login, and remembers it for the project. It reads local files only (no network, no token) and never your git email, git name or OS user name. If it resolves no ID, the agent asks you once. If the detected login matches no ledger and there is other unsynced history, it may ask you to choose between continuing an existing ledger and starting a new one. The git lookup has about 5 seconds in the controller and 0.5 seconds at `SessionStart`. On a timeout Optimax ignores GitLab candidates. If no ID resolves, the prompt says git was too slow. Set `OPTIMAX_USER` or pass `--user` to supply the ID. See [install](install.md#your-user-id).
 
 ### Who can see my settings?
 

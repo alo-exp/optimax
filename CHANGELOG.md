@@ -281,6 +281,30 @@ Docs.
 - The references, the README, `INSTALL.md` and the website describe the repairs above. `off` on a damaged ledger depends on the header (intact: it works, saves the original and cuts the file before the first row that does not validate; mangled: `doctor --repair` then `off`, or `git restore`). The new output keys are documented: `linked_worktree_note`, `ledger_backup`, `hooks_trust`, `receipt_command`, `assess_instruction`, the three `*_json_template` commands, `unverified_runs` with its count and hint, `unverified_notice` and `required_next_step`. So are the `stray_ledger` prefix rule, the scoped Codex trust and the missing-config rule, the `=` forms for ids that start with a dash, the one timestamp grammar and the `claude -p` guidance (one command per call, no heredoc, no `;`, the one-line `--json` templates). `INSTALL.md` and `platforms.md` now say the headless permission rule was run live in December 2026 and what it does not cover, and that `claude plugin validate` accepts the `Stop` entry. The SKILL says: do not grep the plugin docs or your own transcript; an `on` session is the explicit skill instruction that Codex's `multi_agent_mode` requires; ask for an id with the host's own question interface; run `sync` only when the project has it enabled and at its documented cadence, never right after `on`; tell the user when `assess` returns `session_disabled_or_changed`. One marker per brief now means one distinct marker. The context-stack pages describe the TOML refusal and its `rerun` command, `--opt-out` and the per-repository `project_files`. The testing page lists every test file with its count.
 - `platforms.md` has a new Gateways (Pi, OmniRoute) section: select the effort with `--thinking` on an exact model id, not an effort-suffixed alias; run the preflight before dispatch; a gateway lane is report-only and never learning-eligible; the three receipt levels; Pi's `responseModel` reads `keepalive` behind OmniRoute streaming. `SKILL.md` names the preflight before a Pi or gateway dispatch. The help pages `limits` and `troubleshooting` have an entry each.
 
+- The team-sync setup recipe commits only `.optimax/team.json` and keeps any existing `suggest` setting and unrelated staged changes.
+- The sync guides explain that a rejected push leaves a successful local ledger commit in place; local staging and commit failures roll back only changes to the ledger and its index entry.
+- The Codex startup fallback points to `activation.py` inside the installed skill.
+- Troubleshooting distinguishes the ledger's `session_state` from the standing default in `activation.default`.
+- The public enforcement summary includes the review checks and clarifies that `OPTIMAX_AUTOACTIVATE=0` does not disable them.
+- The testing guide distinguishes the bundled 0.7.5 replay fixture from the local 0.7.4 tag check and explains the Python requirement.
+- The Pages guides include changes to `.claude-plugin/plugin.json` as a build trigger.
+- The upgrade walkthrough for 0.5 and 0.6 users points to 0.7.6, not the release that first retired the old stack tools.
+- Pi troubleshooting separates preflight configuration from gateway evidence and explains when an effort mapping is required.
+- The hook inventories include the `UserPromptSubmit` review prompt check and explain the Codex startup review for untrusted hooks.
+- The startup documentation explains when the hook searches ledger bytes for a session ID, without replaying or writing the ledger.
+- The identity guides explain why a detected login may still require a choice about unsynced history.
+- The ledger recovery guides use `git -C <root> restore --source=HEAD --worktree -- <ledger>` for a validated committed copy and explain what to do when no valid row can be kept.
+- The sync guides distinguish a linked worktree from a plain subdirectory and explain when sync does not contact the remote.
+- `INSTALL.md` explains that `--opt-out` records a consent withdrawal without wiring anything or undoing earlier changes.
+- The Codex self-test guidance checks switches, session, root and event delivery before diagnosing trust, and explains `prepare`'s `unverified` result.
+- The Stop guidance points to the one-line `assess --json` template rather than a heredoc.
+- Troubleshooting explains how to abandon a finished run without a recoverable receipt and why abandoning a run does not cancel a helper.
+- The follow-up guidance tells the lead to check host completion before messaging a helper.
+- The denial guidance explains when to reuse a reservation and that a follow-up denial calls for a new prepared dispatch, not `off`.
+- The Codex dispatch guides explain which spawn settings are compared and how to correct them with the same token.
+- The assessment troubleshooting guide points to the launching session for receipt lookups after a cross-session refusal.
+- The public identity guides give both git timeouts and explain why a timeout rules out GitLab candidates and how to supply the ID.
+
 Review ladder (`skills/review-ladder`):
 
 - The clean-pass rule uses the skill's severity scale: S1 Critical, S2 High, S3 Medium and S4 Low. Only a confirmed blocking finding (S1, S2 or S3) resets a rung's clean streak or stops a pass from being clean. S4 findings keep their IDs and are repaired as one batch after the last rung reaches 2/2, before the final candidate review. They never reset a streak. Completion needs every confirmed finding, S4 included, closed or explicitly deferred by the user.

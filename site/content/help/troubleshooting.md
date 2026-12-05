@@ -25,7 +25,7 @@ Symptom: you set a standing default but new Codex sessions do not start with Opt
 1. **Trust the hooks.** Start a new Codex session. At startup Codex shows a "Hooks need review" prompt. Review the hooks and trust all four Optimax hooks: the `SessionStart` hook (`optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0`), the `PreToolUse` dispatch guard (`optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0`), the `UserPromptSubmit` review prompt check, added in 0.7.6 (`optimax@alo-labs-codex:hooks/hooks.json:user_prompt_submit:0:0`, confirmed live on Codex CLI 0.173.0) and the `Stop` hook, added in 0.7.6 (`optimax@alo-labs-codex:hooks/hooks.json:stop:0:0`). Codex trusts plugin hooks by content hash and plugin version and silently skips ones you have not trusted, so there is no error message. In `/hooks` the Optimax hooks can show as `Unnamed hook`.
 2. **Start a new session after you trust them.** In-session `/hooks` can show a hook as Trusted while the running session still refuses it.
 3. **Re-trust after every upgrade and after any edit.** An Optimax upgrade resets the trust, even when the hook file is unchanged. Editing any plugin file also marks the hooks modified, and Codex then stops running them in an open session. Trust them again and start a new session.
-4. **Run the guard self-test.** After `on`, spawn one helper named `ox_guard_selftest`. The guard denies it with a message that starts `Optimax guard active (0.7.6)`. If the helper starts instead, the hooks are not running.
+4. **Run the guard self-test.** After `on`, spawn one helper named `ox_guard_selftest`. In a guarded on session, expect a denial starting `Optimax guard active (0.7.6)` that names the script that ran. It confirms only this `PreToolUse` call. If the helper starts, check `OPTIMAX_GUARD`, `OPTIMAX_AUTOACTIVATE`, the enabled session and project root, and hook delivery before diagnosing trust.
 5. **Check the version.** Optimax 0.3.0 shipped a root `plugin.json` that made Codex ignore the hook. 0.3.1 and later removed it. Make sure you run 0.3.1 or later, ideally 0.7.6. See [version mismatch](#version-mismatch).
 6. **Check `python3`.** The hook runs `python3`, and it needs Python 3.9 or newer. If your system has none on its path, the hook cannot run.
 7. **Check the sandbox.** In a read-only sandbox the ledger write fails and the session stays off.
@@ -35,10 +35,10 @@ Symptom: you set a standing default but new Codex sessions do not start with Opt
 If it still does not load, add this line to your own `AGENTS.md`. Optimax never writes it for you, and it acts only when `status` shows the session state is unset:
 
 ```text
-At session start, run `python3 -I -B /path/to/optimax/scripts/activation.py resolve --root <project root>`; if `default` is `on`, run the controller `status` and, only if it shows session_state unset, follow the explicit `$optimax on --source <resolved source> --platform codex` flow (instruction audit, recommendation, disclose the source); otherwise do nothing.
+At session start, run `python3 -I -B <plugin-root>/skills/optimax/scripts/activation.py resolve --root <project root>`; if `default` is `on`, run the controller `status` and, only if it shows session_state unset, follow the explicit `$optimax on --source <resolved source> --platform codex` flow (instruction audit, recommendation, disclose the source); otherwise do nothing.
 ```
 
-Replace the path and project root with your own. You can always turn it on by hand with `$optimax on`.
+Replace `<plugin-root>` with the installed plugin folder and `<project root>` with your project folder. You can always turn it on by hand with `$optimax on`.
 
 ## A helper dispatch was denied by Optimax
 
@@ -51,24 +51,24 @@ On Claude Code, the brief needs one of these lines. The line must be exactly the
 - `optimax-run: <run_id>`, for a run that `prepare` reserved for this helper in this session. `prepare` returns the line as `brief_marker`.
 - `optimax-run: unscored (review|research|native)`, for a helper outside adaptive scoring. `controller-error` is no longer an escape on Claude Code (0.7.6): a brief with it is denied, and the deny prints the `off` and `doctor` commands. Pick the category that fits. `research` and `native` are accepted only for read-only agent types (Explore, Plan, claude-code-guide and web-fetch). An edit-capable agent type must be prepared.
 
-The Agent call's own `model` and `effort` are checked when the call carries them. A `model` of another family is denied with `Marker run <id> was prepared for <model id> <effort>, but this Agent call asks for <model>. Pass model: <family> (and effort: <effort>) or prepare a new run.`, and an `effort` that differs is denied with `Marker run <id> was prepared for <model id> <effort>, but this Agent call asks for effort <effort>. Pass effort: <effort> (and model: <family>) or prepare a new run.` An absent field allows. A call that picks its model only through a pinned agent type is not read, and the receipt at `assess` is the backstop.
+The Agent call's own `model` and `effort` are checked when the call carries them. A `model` of another family is denied with `Marker run <id> was prepared for <model id> <effort>, but this Agent call asks for <model>. Pass model: <family> (and effort: <effort>).`, and an `effort` that differs is denied with `Marker run <id> was prepared for <model id> <effort>, but this Agent call asks for effort <effort>. Pass effort: <effort> (and model: <family>).` An absent field allows. A call that picks its model only through a pinned agent type is not read, and the receipt at `assess` is the backstop.
 
 On Codex, the brief is encrypted to hooks, so the guard reads the task name instead. The last `/`-segment of the task name must be one of these:
 
 - The `task_name_marker` that `prepare` returns, which is `ox_` plus the first 12 hex characters of the run ID, with an optional `_label`, for example `ox_1a2b3c4d5e6f_tests`.
 - `ox_unscored_review` or `ox_unscored_research`, with an optional `_label`, for a helper outside adaptive scoring. `ox_unscored_research` is refused for an `agent_type` of `worker`. Codex has no `native` escape and no `controller_error` escape. If the controller is broken, run `off`.
 
-There is no fallback on model and effort: a Codex spawn with no usable task name is denied.
+There is no fallback on model and effort: a Codex spawn with no usable task name is denied. With a valid token, the guard compares readable spawn `model` and `reasoning_effort` values with the reservation. For a mismatch, pass the settings from the denial with the same token. Omitted or unreadable settings are not proof of a match; check the receipt for actual settings.
 
 To fix it:
 
-1. Run `prepare` for the helper in an earlier step, not in the same batch of tool calls as the dispatch. The denial names the `prepare` command and shows it with a stdin heredoc (`prepare - <<'EOF'`), so no temporary file is needed.
+1. Read the specific cause immediately after the banner. If the denial gives a correction for a usable reservation, reuse that reservation. Otherwise run `prepare` in an earlier step, not in the same batch of tool calls as the dispatch. For a fresh reservation the denial gives a `prepare` command, using stdin on POSIX.
 2. Copy the `brief_marker` line from its output into the brief, or name the Codex task with its `task_name_marker`.
 3. Dispatch the helper again.
 
 A helper that starts other helpers is guarded the same way. It must run `prepare` itself and pass the markers on. Its denial text is addressed to a helper and never suggests `off`.
 
-Rework is a new prepared dispatch. A finished helper whose run is assessed gets no follow-up work: from the root, the guard denies a `SendMessage` (Claude Code) or a `followup_task` or `send_message` (Codex) to it, because a continued helper cannot be scored. A message to a helper that is still running is allowed.
+Check host completion before messaging: steer a live helper, or assess or abandon a finished helper before preparing rework. From the root, the guard denies a `SendMessage` (Claude Code) or a `followup_task` or `send_message` (Codex) to a helper whose run is assessed or abandoned, when it can match the target. The follow-up denial does not suggest `off`: give the newly prepared helper the files and the previous report.
 
 The message can also say that the run ID is unknown in this ledger, that it belongs to another session, that it was prepared for claude, not codex (a Codex task name that copies a Claude run), or that it is stale because the session was turned on again after `prepare`. For a stale run, or one that is already assessed, prepare a new run. For a bare marker, add the category. A marker that is not a run ID is refused too. A message that mentions a damaged ledger names `doctor` and `off`: see [a damaged ledger](#a-damaged-ledger).
 
@@ -85,27 +85,27 @@ To turn the guard off, set `OPTIMAX_GUARD=0` in your environment. `false`, `no` 
 
 Symptom: the host tries to end the turn and Optimax blocks the stop once, listing runs that `prepare` reserved.
 
-This is the `Stop` hook, added in 0.7.6. While the session is on, it blocks a stop once if prepared runs are neither assessed nor abandoned. Its message lists up to four runs with the exact commands. For each run, do one of these:
+This is the `Stop` hook, added in 0.7.6. While the session is on, it blocks once per Stop chain if prepared runs are neither assessed nor abandoned. Its message lists up to four runs and gives the receipt, `status` and `abandon` commands. For each run:
 
-- Find the receipt and run `assess` with what it shows. See [session controls](session-controls.md).
-- Run `abandon <run_id> --reason "..."` if the helper never started, was skipped or died. It records the run as unscored.
-- Say that a helper is still running.
+- Once the helper finishes, get its receipt and build one `assess --json` command using `assess_json_template` from `status`. Fill in the run ID, score, verification decision, effective model, effective effort and execution ID. See [session controls](session-controls.md).
+- For any run that will not be scored, use `abandon`. If a finished helper has no recoverable receipt, report requested-only attribution and pass the known helper ID (`--agent-id` on Claude Code or `--task-name` on Codex). Use `--no-helper-id` only if the helper cannot be identified; it cannot block follow-ups by helper ID. Abandon closes the run as unscored and does not cancel a live helper.
+- If a helper is still running, follow the host-specific guidance in the Stop message.
 
-The hook does not block a second time. It does not block while a background subagent is running, when the sender is a nested helper, or when the ledger is damaged. Codex honours a `Stop` block (confirmed live, December 2026), but its `Stop` payload has no key that says a helper is still running, so there the message ends with: if a helper is still running, wait for it to finish, then get its receipt and assess it.
+The hook does not block again in the same Stop chain. It does not block while a background subagent is running, when the sender is a nested helper, or when the ledger is damaged. Codex honours a `Stop` block (confirmed live, December 2026), but its `Stop` payload has no key that says a helper is still running, so there the message ends with: if a helper is still running, wait for it to finish, then get its receipt and assess it.
 
 ## A damaged ledger
 
 Symptom: a controller command stops with an error that names a ledger file, a row, a line and a reason.
 
 1. Run `doctor`. It reads the ledger without a lock, writes nothing, and says whether the ledger is healthy and where the first bad row is.
-2. Run `doctor --repair` to keep the longest valid prefix. It saves a copy of the ledger first, as `<ledger>.corrupt-<time>`. A ledger written by a newer Optimax can look damaged: upgrade instead of repairing.
-3. If you only need the session off, run `off`. It works on a damaged ledger whose header is intact. It saves the original as `ledger_backup` (`<ledger>.corrupt-<time>`), cuts the file before the first row that does not validate (or after the last row that parses, when the end of the file cannot be read), and appends one row. A damaged first row is only appended to. If the header itself is mangled, `off` refuses: run `doctor --repair` and then `off` again, or, when `doctor` says the committed git copy is valid, `git restore -- <ledger>` and run `off` again.
+2. If `doctor` reports a valid committed copy, use the printed `restore_command`: `git -C <root> restore --source=HEAD --worktree -- <ledger>`. It restores from `HEAD` and leaves the index unchanged. `doctor --repair` refuses in this case. Otherwise `doctor --repair` keeps the longest valid prefix after saving the original as `<ledger>.corrupt-<time>`. If there are no valid rows to keep, it refuses without changing the file: move it aside or restore it from git history or a backup. If the ledger came from a newer Optimax, upgrade instead of repairing.
+3. If you only need the session off, run `off`. It works on a damaged ledger whose header is intact. It saves the original as `ledger_backup` (`<ledger>.corrupt-<time>`), cuts the file before the first row that does not validate (or after the last row that parses, when the end of the file cannot be read), and appends one row. A damaged first row is only appended to. An unsupported or corrupt header means `off` cannot be recorded: run `doctor --repair` and then `off` again, or, when `doctor` says the committed git copy is valid, `git -C <root> restore --source=HEAD --worktree -- <ledger>` and run `off` again.
 
 ## The effort was silently dropped through Pi or OmniRoute
 
 Symptom: a helper run with `pi -p --thinking xhigh` shows `thinkingLevel: "high"` in Pi's log, or the gateway's request log has no `effort=` for it.
 
-Cause: Pi sends a reasoning effort only when the model entry in `~/.pi/agent/models.json` has `compat.supportsReasoningEffort: true` (the model entry overrides its provider) and a `thinkingLevelMap` string for the level. An alias whose name ends in `-xhigh` does not set the effort.
+Preflight checks the model in `~/.pi/agent/models.json`. For a level other than `off`, the entry must have `reasoning: true`. The model's `compat.supportsReasoningEffort` overrides the provider's; otherwise the model inherits the provider setting. An explicit `false` blocks the effort; unset support is unknown, not a preflight failure. In `thinkingLevelMap`, `null` hides that level. Ordinary levels use their own name unless mapped to a string; `xhigh` and `max` need a string mapping to opt in. An alias ending in `-xhigh` does not set the effort. Preflight checks configuration; it does not prove what the gateway received. Look for that evidence in the gateway request log.
 
 Fix: run `python3 -I -B <plugin>/skills/optimax/scripts/receipt.py pi-preflight --provider PROVIDER --model MODEL_ID --thinking LEVEL`. Exit 7 names the reason and lists models that can send the effort. Dispatch with the exact model id and `--thinking`, and keep the Pi session so `receipt.py pi` can report it afterwards. Exit 4 from `receipt.py pi` means the effort was not sent or cannot be attributed to this session.
 
@@ -115,12 +115,12 @@ Fix: run `python3 -I -B <plugin>/skills/optimax/scripts/receipt.py pi-preflight 
 - **`root_normalized_from` and `stray_ledger`.** The controller works on the primary checkout, so a subdirectory or a linked worktree is normalised. If `stray_ledger` appears, an earlier run left a ledger at the other path. Rerun `assess` or `abandon` with `--exact-root --root <that path>` to close its runs.
 - **`stray_ledger` for a worktree that carries the committed ledger.** A ledger at the given path that is only a prefix of the primary checkout's ledger holds nothing the primary lacks, so it is not reported. `sync` or `reconcile` run from a linked worktree can add `linked_worktree_note`: the session's ledger lives in the primary checkout, so rerun with `--root` set to it.
 - **A second user is refused.** Another user's ledger in this project already holds this session. Use that user's id, or pass `--allow-second-user` if you mean it.
-- **`--user auto` found no user id.** Optimax found no `OPTIMAX_USER`, no saved project id and no GitHub or GitLab login on this machine (sign in with `gh auth login` or `glab auth login` to give it one). The message says to ask the user for their Optimax user id: it is the name used for their ledger file (`model-perf/<your-id>-model-perf.csv`). Do not take it from the ledger files in `model-perf/`. Once you have the id, run the `on --user <your-id> --platform <claude|codex>` command the message prints; Optimax then remembers it for the project. Optimax never takes the id from a ledger file name.
-- **`--user auto` needs a choice.** The project already has a ledger under another id, and your login is different. Ask once whether to continue that ledger or start a new one, then run the `on --user ...` command the message prints. The choice is remembered. To change the project's saved id later, run `on --pin-user` (with `--user <id>`), or delete `.git/optimax/identity.json` (`.optimax/identity.json` outside a git checkout).
+- **`--user auto` found no user id.** Optimax could not resolve an ID. If no ID resolves after a git timeout, the prompt says git was too slow to read `github.user`. The controller gives git about 5 seconds; `SessionStart` gives it 0.5 seconds. On a timeout the resolver ignores GitLab candidates even if a GitLab ID matches a ledger. Set `OPTIMAX_USER` or pass `--user` with your stable ID, not a guess based on ledger filenames. Ask the user for their Optimax user ID and follow the printed command. An `on` refusal offers `on --user <your-id> --platform <claude|codex>`; a `status` retry remains read-only.
+- **`--user auto` needs a choice.** The detected login matches no ledger and the project has unsynced history under another ID. Choose whether to continue that ledger or start a new one, then run the `on --user ...` command the message prints. The choice is remembered. To change the project's saved id later, run `on --pin-user` (with `--user <id>`), or delete `.git/optimax/identity.json` (`.optimax/identity.json` outside a git checkout).
 - **Wrong user id detected.** Check `activation.py user --root <project>`: it prints the id and where it came from (`user_source`). `OPTIMAX_USER` always wins, and `on --user <id> --pin-user` replaces the saved one. Optimax never uses git `user.email` or `user.name`.
-- **`assess` refuses.** A run that is already assessed is reported first: `run <id> is already assessed (score S, verified true or false, <time>); nothing recorded`. Assessing it again with the same result is accepted and changes nothing; a different result is refused with `nothing recorded` too. A missing receipt field is named with the `receipt.py` command to run: the line lists every missing field and says which of them the receipt supplies. When only receipt fields are missing it reads `assess needs ... from the helper's receipt: <command>`.
-- **A finished helper was not scored.** `assess` with `exclusions` that list `session_disabled_or_changed` means the session was turned off, or off and on again, after the run was prepared: the run is recorded but never scored. Tell the user. If no receipt could be found the run is assessed with `verified` false, `assess` adds `unverified_notice`, and `status` lists the session's runs as `unverified_runs` (with `unverified_runs_count`). They do not count toward model choice. Get the receipt with the `receipt_command` that `status` and `prepare` print before the next `assess`.
-- **A message to a finished helper was allowed.** The guard denies a follow-up only once the helper's run is assessed. A helper that has finished but is not yet assessed looks the same as a running one, so the guard cannot tell a finished helper from a running one and allows the message. Assess or abandon a finished helper promptly.
+- **`assess` refuses.** A run that is already assessed is reported first: `run <id> is already assessed (score S, verified true or false, <time>); nothing recorded`. Assessing it again with the same result is accepted and changes nothing; a different result is refused with `nothing recorded` too. A missing receipt field is named with the `receipt.py` command to run: the line lists every missing field and says which of them the receipt supplies. When only receipt fields are missing it reads `assess needs ... from the helper's receipt: <command>`. The receipt command uses the launching session, not the session submitting the assessment.
+- **A finished helper was not scored.** `assess` with `exclusions` that list `session_disabled_or_changed` means the session was turned off, or off and on again, after the run was prepared: the run is recorded but never scored. Tell the user. A finished helper with no recoverable receipt should be reported with requested-only attribution and closed with `abandon`, not assessed with invented receipt fields. An assessment recorded with `verified` false adds `unverified_notice`; `status` lists these runs as `unverified_runs` (with `unverified_runs_count`). They do not count toward model choice. Use the `receipt_command` from `status` or `prepare` to find the receipt.
+- **A message to a finished helper was allowed.** The guard denies a follow-up when it can match an assessed or abandoned run. Until a run is closed, the guard cannot tell a finished helper from a running one and allows the message. Check host completion before messaging; resuming a finished helper can make its receipt unusable.
 - **Pending run notices.** `pending_runs` lists runs that are not assessed. `pending_runs_now_ineligible` and `stale_runs` list runs prepared before the session was turned off, which `assess` now records as ineligible.
 - **No `OPTIMAX_USER` in a Codex session.** The Codex agent shell inherits the environment of the Codex app-server daemon, not of your terminal. Use the id the hook context names, pass `--user <id>`, or let `on` save the project's id. If the daemon runs with another home folder, it also may not see your `gh` login.
 - **The controller command is denied in `claude -p` or auto mode.** Allow the scripts with a permission rule: see [install](install.md#headless-runs-and-auto-mode). The rule covers one script command per call. A call with a heredoc, a `;` or `&&` is still denied, so use one command per call, with no heredoc, and the one-line `--json` templates (`prepare_json_template`, `assess_json_template`). In auto mode the host can also block the instruction-audit reads; that is a host limit.
@@ -153,9 +153,15 @@ These are the `reasons` you may see in `activation`:
 
 ## Status shows off or unset
 
-- `unset` means nothing has turned the session on and no standing default applies. Run `on`, or set a default.
-- `off` means something turned it off. The usual causes are an `off` you ran earlier in this session (a session `off` always wins), or a project default of `off`, which beats a user default of `on`. Run `on` again to re-enable the session, or `on --scope project` to change the default.
-- Status never turns anything on and never writes.
+`session_state` comes from the latest event for this session in the ledger. Read the resolved standing default separately in `activation.default`:
+
+| Session event | Standing default | `session_state` |
+| --- | --- | --- |
+| No session event | `on` | `unset` |
+| No session event | `off` | `unset` |
+| Explicit session `off` | `on` | `off` |
+
+A standing default is not a session event. If the session says `unset` and you expected it to turn on automatically, check `activation.source` and `activation.reasons`. Run `on` to enable this session, or use `on --scope project` to set a project default. `status` never turns anything on and never writes.
 
 ## Auto-activation is refused
 
@@ -195,7 +201,8 @@ These come back as `disabled` with `sync_disabled` first, then details:
 
 | Reason | Meaning | Fix |
 | --- | --- | --- |
-| `session_not_on` | The session given to sync is not on | Run `on` |
+| `session_not_on` | The session given to sync is not on | Run `on` if you want to enable the session |
+| `root_not_primary_checkout` | The root given is a plain subdirectory, not a checkout root | Use the checkout root named in the error |
 | `detached_head` | Git is on a detached HEAD | Check out a branch |
 | `default_branch` | You are on the remote's default branch | Work on a thread or feature branch |
 | `protected_branch` | The branch is `main`, `master`, `trunk`, `release/*` or matches `OPTIMAX_SYNC_PROTECTED` | Use another branch |
@@ -204,7 +211,7 @@ These come back as `disabled` with `sync_disabled` first, then details:
 | `hooks_overridden` | Hook settings come from a place sync cannot trust (command-line configuration, or a custom global git config file) | Remove that override |
 | `merge_in_progress` | A merge is in progress without a ledger conflict | Finish the merge first |
 | `commit_failed` | A commit hook or the commit itself failed. The hook output is in `detail` | Fix what the hook reports. Sync restores your previous ledger |
-| `push_rejected` | The remote or a push hook rejected the push. It is not retried | Merge the default branch, then run `sync --push` again (see [team sync](team-sync.md#fix-a-pull-request-that-conflicts-in-the-ledger)) |
+| `push_rejected` | The remote or a push hook rejected the push. It is not retried; a successful local commit remains | Read `detail` and fix the rejection before retrying. For a ledger conflict see [team sync](team-sync.md#fix-a-pull-request-that-conflicts-in-the-ledger) |
 
 A status of `nothing_to_commit` simply means the ledger had not changed. `merge_resolved` means sync resolved a ledger conflict for you and you must finish the merge with `git commit --no-edit`. Sync never bypasses hooks and never force-pushes.
 

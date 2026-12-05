@@ -10,7 +10,7 @@ Optimax separates four kinds of evidence, and so should every claim about it: a 
 
 ## The Python suite
 
-Run it from the repository root with `python3 -B -m unittest discover -s tests`. On 4 December 2026, a run of the full suite on Linux with Python 3.13.18 ran 2,774 tests with none failing, skipped tests included, against the 0.7.6 source tree. The current source tree collects 2,840 tests; the table below is a collection count, not a new full-suite run. The suite uses temporary directories, fake binaries, fake MCP servers and real temporary git repositories, and its stack tests run against temporary homes.
+Run it from the repository root with `python3 -B -m unittest discover -s tests`. On 4 December 2026, a run of the full suite on Linux with Python 3.13.18 ran 2,774 tests with none failing, skipped tests included, against the 0.7.6 source tree. The current source tree collects 2,863 tests; the table below is a collection count, not a new full-suite run. The suite uses temporary directories, fake binaries, fake MCP servers and real temporary git repositories, and its stack tests run against temporary homes.
 
 | File | Tests | What it covers |
 | --- | --- | --- |
@@ -24,7 +24,7 @@ Run it from the repository root with `python3 -B -m unittest discover -s tests`.
 | `test_performance_user.py` | 60 | The controller's automatic user id: `--user` optional, `user` and `user_source` output, pin writing and `--pin-user`, the ask errors, and that no id is stored in the ledger |
 | `test_activation.py` | 171 | The read-only preference resolver and `SessionStart` hook: precedence, consent records, ownership and root binding, the team file |
 | `test_dispatch_guard.py` | 421 | The read-only `PreToolUse` dispatch guard: denials and allowances, marker parsing, fail-open paths, and that it writes nothing |
-| `test_doc_commands.py` | 132 | Doc contracts: controller commands and their flags, dispatch-guard text, the changelog, the skill and references, the mirrored messages, and this page's counts. They read documents only, so they show what the docs say, not that a host follows it |
+| `test_doc_commands.py` | 155 | Doc contracts: controller commands and their flags, dispatch-guard text, the changelog, the skill and references, the mirrored messages, and this page's counts. They read documents only, so they show what the docs say, not that a host follows it |
 | `test_policy_v5.py` | 23 | Policy v5 ledgers: v4-to-v5 adoption, Claude track migration, the Design tier, and frozen v4 and v5 replay |
 | `test_policy_v6.py` | 26 | Policy v6 ledgers: `business_doc` merging into `design`, adoption, migration, replay and routing |
 | `test_ladder.py` | 55 | The pure calculator and its CLI: windows, thresholds, floors, capability fallback |
@@ -69,7 +69,7 @@ A skipped test is not counted as passing. Some tests skip, rather than fail, whe
 - Tools: tests that need `git` skip when it is not on `PATH`. A test that needs a FIFO or `os.getuid` skips where the platform lacks it.
 - Symlinks: tests that need a symlink skip when the account cannot create one.
 - Filesystem case: the case-sensitive and case-insensitive checks skip the case test that does not apply to the disk they run on.
-- Checkout: the abandon replay comparison skips with an explicit message when the local `v0.7.4` tag is absent. That skip is not 0.7.4 coverage; the other tests using the frozen 0.7.5 fixture are independent of the tag.
+- Checkout: the 0.7.5 comparisons use the hash-pinned controller fixture in `tests/fixtures/controller/v075/` and need no git history. Only the additional abandon replay comparison with 0.7.4 reads a release tag. It skips with an explicit message when the local `v0.7.4` tag is absent; that skip is not 0.7.4 coverage.
 - Speed: the guard's timing test skips on a machine that is too slow to time a tiny ledger run.
 
 ## The website suites

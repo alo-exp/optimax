@@ -28,7 +28,7 @@ Set the path to the stack tool first, replacing `<plugin dir>` with the folder y
 S="<plugin dir>/skills/context-stack/scripts/stack.py"
 ```
 
-1. **Update the plugin** to 0.7.0 and [check the version](install.md#check-the-installed-version).
+1. **Update the plugin** to 0.7.6 and [check the version](install.md#check-the-installed-version).
 
 2. **Preview.** See every host file difference before anything changes:
 
@@ -63,7 +63,7 @@ S="<plugin dir>/skills/context-stack/scripts/stack.py"
 
    Expected result: it exits 0 and reports no retired wiring.
 
-6. **Trust the hooks and restart.** In Codex, open `/hooks` and trust the changed `~/.codex/hooks.json` (`retire` removes RTK's Codex hook and Context Mode's six Codex hooks, and `wire` removes LeanCTX's Codex hooks). Codex skips changed hooks silently until you trust them. Then start a new Claude Code or Codex session. Optimax's own hook file is unchanged in 0.7.0. Codex still resets hook trust when the plugin version changes, so after upgrading the Optimax plugin on Codex, trust its hooks again at the "Hooks need review" prompt ([install guide](install.md)).
+6. **Trust the hooks and restart.** In Codex, open `/hooks` and trust the changed `~/.codex/hooks.json` (`retire` removes RTK's Codex hook and Context Mode's six Codex hooks, and `wire` removes LeanCTX's Codex hooks). Codex skips changed hooks silently until you trust them. Then start a new Claude Code or Codex session. Codex resets hook trust when the plugin version changes. After upgrading Optimax, trust all four plugin hooks at the "Hooks need review" prompt and start a new session ([install guide](install.md)).
 
 7. **Optional: remove the leftovers.** `retire` prints how. Typically: `npm uninstall -g context-mode`, and `brew uninstall rtk` or `cargo uninstall rtk` (or delete the binary), plus the `~/.context-mode` data folder and RTK's data folder if you no longer want them. `~/.claude/RTK.md` and an `@RTK.md` line in `CLAUDE.md`, written by `rtk init`, are reported and left alone, so remove them yourself if you wish.
 
