@@ -3,6 +3,7 @@
 Read-only and stdlib only. Run as ``python3 -I -B receipt.py HOST ...``:
 
   claude --agent-id ID [--session-id SID] [--projects-dir DIR]
+  claude --run-id RUN --session-id SID [--projects-dir DIR]
       Reads DIR/*/<SID or *>/subagents/agent-<ID>.jsonl (DIR defaults to
       $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects). ID is the agentId the
       Agent tool returned; SID is the parent session id ($CLAUDE_CODE_SESSION_ID
@@ -66,10 +67,10 @@ import sys
 sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
 try:
-    from .run_identity import AGENT_ID as ID_PATTERN, TASK_NAME as TASK_PATTERN, valid_agent_id
+    from .run_identity import AGENT_ID as ID_PATTERN, RUN_ID, TASK_NAME as TASK_PATTERN, valid_agent_id
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from run_identity import AGENT_ID as ID_PATTERN, TASK_NAME as TASK_PATTERN, valid_agent_id
+    from run_identity import AGENT_ID as ID_PATTERN, RUN_ID, TASK_NAME as TASK_PATTERN, valid_agent_id
 # A session or parent-thread id: dispatch_guard._SESSION_ID (its receipt command prints the session as it is), plus "_".
 SESSION_PATTERN = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 SYNTHETIC_MODEL = "<synthetic>"
@@ -298,8 +299,8 @@ def _claude_initial_prompt(path, agent_id, limit=2 * 1024 * 1024):
     return None
 
 
-def claude_agents_for_run(run_id, session_id, projects_dir=None, *, explicit_id=None):
-    """Find agent IDs by the exact dispatch marker in their initial prompt, not by recency."""
+def _claude_transcripts_for_run(run_id, session_id, projects_dir=None, *, explicit_id=None):
+    """Find (agent ID, path) pairs by the exact dispatch marker in their initial prompt, not by recency."""
     _check_session(session_id, "--session-id")
     try:
         from .dispatch_guard import _markers
@@ -337,10 +338,25 @@ def claude_agents_for_run(run_id, session_id, projects_dir=None, *, explicit_id=
                         continue  # malformed or partial transcript is not evidence for an ID
                     markers = set(_markers({"prompt": prompt})) if prompt else set()
                     if markers == {run_id}:
-                        matches.append(agent_id)
+                        matches.append((agent_id, Path(entry.path)))
                     elif agent_id == explicit_id and markers:
                         _fail("conflict", "--agent-id conflicts with the Claude subagent transcript for this run")
     return matches
+
+
+def claude_agents_for_run(run_id, session_id, projects_dir=None, *, explicit_id=None):
+    return [agent for agent, _ in _claude_transcripts_for_run(run_id, session_id, projects_dir, explicit_id=explicit_id)]
+
+
+def find_claude_run(run_id, session_id, projects_dir=None):
+    if not isinstance(run_id, str) or not RUN_ID.fullmatch(run_id):
+        _fail("invalid_argument", f"--run-id must match {RUN_ID.pattern}")
+    matches = _claude_transcripts_for_run(run_id, session_id, projects_dir)
+    if not matches:
+        _fail("not_found", "no initial Claude subagent prompt in this session has the exact run marker")
+    if len(matches) > 1:
+        _fail("ambiguous", "more than one Claude transcript has the exact run marker; pass --agent-id")
+    return _claude_receipt(*matches[0])
 
 
 def find_claude(agent_id, session_id=None, projects_dir=None):
@@ -357,7 +373,10 @@ def find_claude(agent_id, session_id=None, projects_dir=None):
     if len(matches) > 1:
         _fail("ambiguous", "agent id appears in more than one session; pass --session-id",
               candidates=[str(p) for p in matches])
-    path = matches[0]
+    return _claude_receipt(agent_id, matches[0])
+
+
+def _claude_receipt(agent_id, path):
     records, truncated = _read_jsonl(path)
 
     prompts, assistants = [], []
@@ -944,7 +963,9 @@ def _parser():
     parser = _Parser(prog="receipt.py", description="Find a helper run's effective-model receipt in local host records.")
     hosts = parser.add_subparsers(dest="host", parser_class=_Parser)
     claude = hosts.add_parser("claude", help="Claude Code subagent transcript")
-    claude.add_argument("--agent-id", required=True)
+    which_claude = claude.add_mutually_exclusive_group(required=True)
+    which_claude.add_argument("--agent-id")
+    which_claude.add_argument("--run-id")
     claude.add_argument("--session-id")
     claude.add_argument("--projects-dir")
     codex = hosts.add_parser("codex", help="Codex child rollout")
@@ -972,7 +993,10 @@ def main(argv=None):
     try:
         args = _parser().parse_args(argv)
         if args.host == "claude":
-            receipt = find_claude(args.agent_id, args.session_id, args.projects_dir)
+            if args.run_id is not None:
+                receipt = find_claude_run(args.run_id, args.session_id, args.projects_dir)
+            else:
+                receipt = find_claude(args.agent_id, args.session_id, args.projects_dir)
         elif args.host == "codex":
             receipt = find_codex(args.parent_thread, args.task_name, args.since, args.sessions_dir, args.now)
         elif args.host == "pi":

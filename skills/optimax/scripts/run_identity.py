@@ -1,9 +1,22 @@
 """Shared grammar for helper identities recorded by the controller and read by the guard."""
 import re
 
+RUN_ID = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 AGENT_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 TASK_NAME = re.compile(r"^[A-Za-z0-9_./-]+$")
 TASK_TOKEN = re.compile(r"ox_([0-9a-f]{12})(?:_[A-Za-z0-9_-]{1,64})?")
+_MODEL_DATE = re.compile(r"-\d{8}$")
+
+
+def model_key(model_id):
+    """Comparison only: ignore case, vendor prefix, whitespace and a -YYYYMMDD snapshot date."""
+    text = model_id.strip().casefold().rsplit("/", 1)[-1].strip()
+    return _MODEL_DATE.sub("", text)
+
+
+def normalize_effort(value):
+    text = re.sub(r"[^a-z0-9]", "", value.lower())
+    return {"extrahigh": "xhigh", "med": "medium"}.get(text, text)
 
 
 def valid_agent_id(value):

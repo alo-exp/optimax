@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 NEW = HERE.parent / "skills" / "optimax" / "scripts" / "performance.py"
@@ -221,12 +222,23 @@ class CrossVersionTests(CrossVersionBase):
         self.assertIn("already assessed", again.stderr)
         self.assertEqual(self.ok(NEW, root, "fred", "s1", "status")["pending_runs"], [])
 
+    def test_missing_074_tag_is_reported_as_a_skip(self):
+        # The fixture repository has a commit but no release tags. Exercise the real Git lookup.
+        with patch.dict(globals(), {"HERE": self.repo}):
+            with self.assertRaisesRegex(unittest.SkipTest, r"v0\.7\.4.*not run"):
+                self.test_new_form_abandon_replays_under_074_and_075()
+
     def test_new_form_abandon_replays_under_074_and_075(self):
-        # Read the local release tag without switching the worktree, and use the frozen 0.7.5 fixture.
+        # Read the actual local release tag and use the frozen 0.7.5 fixture.
+        tag = "refs/tags/v0.7.4"
+        probe = subprocess.run(["git", "-C", str(HERE), "show-ref", "--verify", "--quiet", tag], capture_output=True)
+        if probe.returncode == 1:
+            self.skipTest("local v0.7.4 tag is unavailable; v0.7.4 replay coverage was not run")
+        probe.check_returncode()
         release = self.base / "v074"
         release.mkdir()
         for name in OLD_SHA256:
-            content = subprocess.run(["git", "-C", str(HERE), "show", "v0.7.4:skills/optimax/scripts/" + name],
+            content = subprocess.run(["git", "-C", str(HERE), "show", tag + ":skills/optimax/scripts/" + name],
                                      check=True, capture_output=True).stdout
             (release / name).write_bytes(content)
         root, user, session = self.repo, "alice", "s1"

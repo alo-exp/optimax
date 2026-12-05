@@ -517,7 +517,7 @@ class PrepareCarriesTheReceiptCommandTests(cc.ControllerCase):
     def test_claude_prepare_names_the_claude_form(self):
         run = self.ok(self.root, "u1", "s1", "prepare", request=dict(
             platform="claude", role="executor", tier="low", models=cc.CLAUDE_MODELS, available_steps=list(range(7))))
-        self.assertIn(" claude --agent-id <agentId> --session-id s1", run["receipt_command"])
+        self.assertIn(" claude --session-id s1 --run-id " + run["run_id"], run["receipt_command"])
 
 
 class UnverifiedAssessmentsAreFlaggedTests(cc.ControllerCase):
@@ -660,6 +660,14 @@ class GuardSelfTestAfterOnTests(cc.ControllerCase):
         self.assertIn("ox_guard_selftest", step)
         self.assertIn("Optimax guard active", step)
         self.assertEqual(on["guard_self_test"]["task_name"], "ox_guard_selftest")
+
+    def test_admitted_self_test_does_not_by_itself_diagnose_trust(self):
+        on = self.ok(self.root, "u1", "s1", "on", "--platform", "codex")
+        for text in (on["required_next_step"], on["guard_self_test"]["instruction"], activation._SELF_TEST_LINE):
+            self.assertIn("PreToolUse", text)
+            for needle in ("OPTIMAX_GUARD", "OPTIMAX_AUTOACTIVATE", "session", "root", "hook delivery"):
+                self.assertIn(needle, text)
+            self.assertNotIn("hooks are not trusted", text)
 
     def test_other_outputs_do_not_carry_it(self):
         self.assertNotIn("required_next_step", self.ok(self.root, "u1", "s1", "on", "--platform", "claude"))

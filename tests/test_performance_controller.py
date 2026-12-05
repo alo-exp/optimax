@@ -1012,6 +1012,22 @@ class CodexGuardTrustTests(ControllerCase):
         self.assertEqual(result["guard_trust"], "unknown")
         self.assertIn("ox_guard_selftest", result["guard_self_test"]["instruction"])
 
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "requires POSIX named pipes")
+    def test_fifo_config_does_not_block_the_output_only_probe(self):
+        os.mkfifo(self.config)
+        command = [sys.executable, "-I", "-B", str(SCRIPT), "--root", str(self.root), "--user", "u1",
+                   "--session", "s1", "--platform", "codex", "status"]
+        try:
+            done = subprocess.run(command, env=dict(os.environ, HOME=str(self.home), **self.env_extra),
+                                  capture_output=True, text=True, timeout=2)
+        except subprocess.TimeoutExpired:
+            self.fail("Codex status blocked on a FIFO config.toml with no writer")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        result = json.loads(done.stdout)
+        self.assertEqual(result["guard_trust"], "unknown")
+        self.assertEqual(set(result["hooks_trust"].values()), {"unknown"})
+        self.assertFalse(self.ledger(self.root, "u1").exists())
+
     def test_codex_home_defaults_to_dot_codex_in_the_home_directory(self):
         (self.home / ".codex").mkdir()
         (self.home / ".codex" / "config.toml").write_text('[hooks.state."%s"]\n' % self.KEY, encoding="utf-8")
@@ -1306,7 +1322,7 @@ class AssessErrorTests(ControllerCase):
         done = self.assess_without("effective_model_id", "execution_id", run=claude)
         self.assert_one_clean_line(done)
         self.assertIn("assess needs effective_model_id and execution_id from the helper's receipt: ", done.stderr)
-        self.assertIn("receipt.py claude --agent-id <agentId> --session-id s1", done.stderr)
+        self.assertIn("receipt.py claude --session-id s1 --run-id " + claude["run_id"], done.stderr)
         self.assertNotIn("codex", done.stderr)
 
     def test_an_invalid_receipt_field_is_reported_like_a_missing_one(self):
@@ -1315,6 +1331,34 @@ class AssessErrorTests(ControllerCase):
                 done = self.cli(self.root, "u1", "s1", "assess", request=self.request(execution_id=value))
                 self.assert_one_clean_line(done)
                 self.assertIn("assess needs execution_id from the helper's receipt: ", done.stderr)
+
+    def test_new_assess_rejects_placeholders_without_closing_or_writing_the_run(self):
+        ledger = self.ledger(self.root, "u1")
+        before = ledger.read_bytes()
+        for field in ("run_id", "effective_model_id", "effective_effort", "execution_id"):
+            for value in ("<from the receipt>", "  &lt;integer 0-5&gt;  "):
+                with self.subTest(field=field, value=value):
+                    done = self.cli(self.root, "u1", "s1", "assess", "--json",
+                                    json.dumps(self.request(**{field: value, "verified": False})))
+                    self.assert_one_clean_line(done)
+                    self.assertIn(field, done.stderr)
+                    self.assertIn("placeholder", done.stderr)
+                    self.assertEqual(ledger.read_bytes(), before)
+                    self.assertEqual(self.ok(self.root, "u1", "s1", "status")["pending_runs"][0]["run_id"],
+                                     self.run["run_id"])
+
+    def test_assess_placeholder_rejection_does_not_change_historical_replay(self):
+        engine = Engine(self.root, "u1")
+        request = self.request(execution_id="<from the receipt>", verified=False)
+        with engine._locked() as access:
+            rows = engine._load(access)
+            engine._append_assessment(rows, engine._state(rows), request)
+            engine._commit(rows, access)
+        ledger = self.ledger(self.root, "u1")
+        before = ledger.read_bytes()
+        self.assertEqual(self.ok(self.root, "u1", "s1", "status")["pending_runs"], [])
+        self.assertEqual(self.ok(self.root, "u1", "s1", "assess", request=request)["exclusions"], ["unverified"])
+        self.assertEqual(ledger.read_bytes(), before)
 
     def test_an_unknown_run_with_missing_fields_still_gets_the_receipt_line(self):
         done = self.cli(self.root, "u1", "s1", "assess", request=dict(run_id="0" * 32, score=3, verified=False))
@@ -1738,6 +1782,13 @@ class TemplateTests(ControllerCase):
             self.assertIn('"%s":' % field, text)
         self.assertIn("receipt", text)
 
+    def test_no_receipt_closeout_uses_abandon_without_fabricated_fields(self):
+        text = self.ok(self.root, "u1", "s1", "on")["assess_instruction"]
+        for needle in ("requested-only attribution", "abandon", "--agent-id", "--task-name",
+                       "--no-helper-id", "cannot block follow-ups"):
+            self.assertIn(needle, text)
+        self.assertNotIn("still assess", text)
+
     def test_known_models_and_steps_of_this_session_are_prefilled_so_only_the_tier_is_left(self):
         self.ok(self.root, "u1", "s1", "on")
         self.ok(self.root, "u1", "s1", "prepare", request=self.prepare_request(), )
@@ -1814,10 +1865,14 @@ class CodexPrepareNoticeTests(ControllerCase):
                 self.assertEqual(result["guard_trust"], state)
                 self.assertEqual(result["guard_trust_notice"], self.NOTICE)
 
-    def test_no_notice_when_an_entry_exists_or_on_claude(self):
+    def test_prepare_reports_unverified_without_a_notice_when_an_entry_exists(self):
         (self.codex_home / "config.toml").write_text('[hooks.state."%s"]\n' % self.KEY, encoding="utf-8")
         result = self.prepare()
-        self.assertNotIn("guard_trust", result)
+        self.assertEqual(result.get("guard_trust"), "unverified")
+        self.assertEqual(result["hooks_trust"], {"pre_tool_use": "unverified", "session_start": "untrusted",
+                                                "stop": "untrusted", "user_prompt_submit": "untrusted"})
+        self.assertIn("user_prompt_submit", result["guard_trust_instruction"])
+        self.assertEqual(result["guard_self_test"]["task_name"], "ox_guard_selftest")
         self.assertNotIn("guard_trust_notice", result)
         (self.codex_home / "config.toml").unlink()
         result = self.prepare("claude")
@@ -3143,6 +3198,17 @@ class ReceiptCommandCarriesSince(ControllerCase):
             self.engine.assess(run["run_id"], 4, "m", "e", verified=True, session="s1")
         self.assertIn("/root/ox_%s %s" % (run["run_id"][:12], self.SINCE), str(caught.exception))
         self.assertNotIn("[_<label>]", str(caught.exception))
+
+    def test_cross_session_refusal_looks_up_the_run_in_its_launch_session(self):
+        for host in ("claude", "codex"):
+            with self.subTest(host=host):
+                run = self.prepare(host)
+                with self.assertRaises(ValueError) as caught:
+                    self.engine.assess(run["run_id"], 4, verified=True, session="s2")
+                flag = "--session-id" if host == "claude" else "--parent-thread"
+                self.assertIn(flag + " s1", str(caught.exception))
+                self.assertIn(run["run_id"] if host == "claude" else run["run_id"][:12], str(caught.exception))
+                self.assertNotIn(flag + " s2", str(caught.exception))
 
     def test_a_command_without_a_known_launch_names_the_form_to_fill_in(self):
         on = self.ok(self.root, "u1", "s9", "on", "--platform", "codex")

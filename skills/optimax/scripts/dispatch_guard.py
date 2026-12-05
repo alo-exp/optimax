@@ -35,7 +35,8 @@ another session (`unknown` is only for a token in no ledger). On Codex a `tool_i
 an object is unreadable and allowed. On Claude it has no readable brief and is denied like a brief without a marker. Role and tier are not in a Claude payload and cannot be bound at
 dispatch. A Claude call that carries its own `model` (an alias or a full id) naming another family than the marker run's
 model, or an `effort` that differs from the run's, is denied with the model and effort to pass instead; an absent or
-unrecognised value allows. The receipt check at `assess` is the backstop.
+unrecognised value allows. After a Codex token matches, readable `tool_input.model` and `reasoning_effort` must
+match the reservation. The parent model does not count. The receipt check at `assess` is the backstop.
 
 Ledgers: the guard looks at every ledger under `model-perf/` that holds the session (named users first, then
 the newest files, at most 256 files and 1.5 seconds; the stdin wait is a separate 2.0 seconds, both inside the 5 s hook timeout), and at the project root named by `CLAUDE_PROJECT_DIR`
@@ -74,11 +75,11 @@ A follow-up to a finished but still unassessed helper is allowed on purpose: the
 unassessed run has none in the ledger, so a finished helper looks exactly like a running one, and denying it would
 block steering of a live helper.
 
-Stop hook: the same script, dispatched on `hook_event_name` "Stop". In an `on` session it blocks once with
-`{"decision": "block", "reason": ...}` while this session and generation still hold prepared runs that are neither
-assessed nor abandoned (up to four are listed with the exact receipt command of each run's host, and the assess and
-abandon commands; on Codex, whose Stop payload has no running-helper key, the last line tells a still running helper's
-lead to wait for it, then get its receipt and assess). It never blocks
+Stop hook: the same script, dispatched on `hook_event_name` "Stop". In an `on` session it blocks once per Stop chain
+with `{"decision": "block", "reason": ...}` while this session and generation still hold prepared runs that are neither
+assessed nor abandoned. Up to four are listed with receipt and abandon commands and a status command for the one-line
+assess template. On Codex, whose Stop payload has no running-helper key, the last line tells the lead to wait for a
+running helper to finish before scoring. It never blocks
 when `stop_hook_active` is set, for a nested sender, or while `background_tasks` lists a subagent that is still
 running; a damaged ledger allows. Every ledger problem allows.
 
@@ -139,10 +140,10 @@ import time
 sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
 try:
-    from .run_identity import TASK_TOKEN as _TASK_TOKEN, abandoned_target
+    from .run_identity import RUN_ID as _RUN_ID, TASK_TOKEN as _TASK_TOKEN, abandoned_target, model_key, normalize_effort
 except ImportError:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from run_identity import TASK_TOKEN as _TASK_TOKEN, abandoned_target
+    from run_identity import RUN_ID as _RUN_ID, TASK_TOKEN as _TASK_TOKEN, abandoned_target, model_key, normalize_effort
 
 _VERSION = "0.7.6"
 _STDIN_LIMIT = 4 * 1024 * 1024
@@ -163,7 +164,6 @@ _DEVICES = frozenset(("con", "prn", "aux", "nul") + tuple("com%d" % n for n in r
 _WINDOWS_UNSAFE = re.compile(r'["%$`]')  # still expanded inside double quotes by cmd.exe, Git Bash or PowerShell
 _PATH_TEXT = re.compile(r"[^\x00-\x1f\x7f]{1,300}")  # control characters and very long paths get a placeholder
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")  # a printed graph path with one of these gets the placeholder instead
-_RUN_ID = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _MARKER_LINE = re.compile(r"optimax-run:[ \t]*(.*)")
 _STACK_LINE = re.compile(r"optimax-stack:[ \t]*(.*)")
 _STACK_KEYS = ("graphify", "leanctx", "agentmemory")
@@ -195,11 +195,6 @@ _SUBAGENT_KEYS = ("agent_id", "subagent_id", "parent_session_id", "parent_thread
 _TEXT_LIMIT = 2 * 1024 * 1024
 _TERMINAL_STATUS = frozenset(("completed", "complete", "done", "failed", "error", "killed", "cancelled", "canceled",
                               "stopped", "finished", "exited"))
-# The assess request the Stop text shows, in the controller's own shape: placeholders for the numeric and boolean
-# fields are unquoted and `verified` is never prefilled (the model reports it after checking the work).
-_ASSESS_TEMPLATE = ('{{"run_id":{run},"score":<integer 0-5>,"effective_model_id":"<from the receipt>",'
-                    '"effective_effort":"<from the receipt>","execution_id":"<from the receipt>",'
-                    '"verified":<true|false>}}')
 _FIRST_LINE = "Optimax dispatch guard: expected policy stop, not a crash. Do this, then retry:"
 _PLACEHOLDER_STEPS = "<ladder step indices available>"
 _PENDING_SHOWN = 4
@@ -1076,9 +1071,10 @@ def _decide(payload, env):
     task = fields.get("task_name")
     task = task if isinstance(task, str) else ""
     if task.rsplit("/", 1)[-1] == _SELFTEST_NAME:
-        return ("Optimax guard active ({}): this denial is the expected result of the guard self-test, not an "
-                "error. No helper was started and nothing needs fixing; tell the user the guard works, then "
-                "carry on.".format(_VERSION))
+        path = os.path.abspath(__file__)
+        shown = "".join(char if char.isprintable() else ascii(char)[1:-1] for char in path)
+        return ("Optimax guard active ({}): expected guard self-test denial for this PreToolUse call. "
+                "No helper was started. Running script: {}".format(_VERSION, shown))
     # Each holder judges against its own session; _judge raises _Allow when any holder accepts the dispatch.
     oversize = host == "claude" and not markers and tool_input is not None and _brief_oversize(tool_input)
     judged = [_judge(holder, holder.session, markers, near_miss, host, fields, oversize) for holder in on]
@@ -1086,11 +1082,13 @@ def _decide(payload, env):
 
 
 def _review_dispatch_check(tool_input, env):
-    """The deny text when a Claude brief with the review marker (alone) has a missing or wrong stack line, else None."""
+    """Deny conflicting markers or an invalid stack line in a Claude review brief, regardless of activation."""
     if tool_input is None:
         return None
-    markers = list(dict.fromkeys(_markers(tool_input)))
-    if len(markers) == 1 and _is_review_value(markers[0]):
+    markers = dict.fromkeys(_markers(tool_input))
+    if any(_is_review_value(value) for value in markers):
+        if len(markers) > 1:
+            return _FIRST_LINE + "\n" + _PROBLEMS["multiple"]
         return _review_stack_denial(tool_input, env, _activation())
     return None
 
@@ -1159,7 +1157,7 @@ def _judge(holder, session, markers, near_miss, host, fields, oversize=False):
     elif near_miss:
         problem = ("near",)
     elif len(markers) > 1:
-        problem = ("multiple",)
+        problem = ("multiple", markers)
     elif markers:
         problem = _marker_problem(markers[0], launches, assessed, generation, session, host, fields)
     if host == "codex":
@@ -1203,7 +1201,7 @@ def _marker_problem(value, launches, assessed, generation, session, host, fields
     if host == "claude":
         asked = _asked_mismatch(value, launch, fields)
         if asked:
-            return ("asked", asked)
+            return ("asked", asked, value)
     raise _Allow
 
 
@@ -1248,7 +1246,7 @@ def _asked_mismatch(run_id, launch, fields):
     elif wrong_effort and family:
         fix += " (and model: %s)" % family
     prepared = " ".join(str(item) for item in (model_id, effort) if isinstance(item, str) and item)
-    return "Marker run %s was prepared for %s, but this Agent call asks for %s. Pass %s or prepare a new run." % (
+    return "Marker run %s was prepared for %s, but this Agent call asks for %s. Pass %s." % (
         run_id, prepared or "another model", asks, fix)
 
 
@@ -1268,7 +1266,7 @@ def _codex_problem(fields, mine, assessed, generation, launches=None):
         if last.startswith("ox_unscored_"):
             return ("label_unscored",)  # a recognisable escape name with a label outside its grammar
         if re.match(r"ox_[0-9a-f]{12}(?![0-9a-f])", last):
-            return ("label_run",)  # a run prefix followed by something that is not `_<label>`
+            return ("label_run", last[3:15])  # a run prefix followed by something that is not `_<label>`
         return None
     prefix = token.group(1)
     matches = [run_id for run_id, _ in mine if run_id.startswith(prefix)]
@@ -1290,6 +1288,18 @@ def _codex_problem(fields, mine, assessed, generation, launches=None):
         return ("stale", prefix)
     if matches[0] in assessed:
         return ("assessed", prefix)
+    wrong, expected = [], []
+    for field, stored, key in (("model", "model_id", model_key),
+                               ("reasoning_effort", "effort", normalize_effort)):
+        asked, reserved = fields.get(field), data.get(stored)
+        if isinstance(reserved, str) and reserved.strip():
+            expected.append("%s: %s" % (field, _shown(reserved.strip())))
+            if (isinstance(asked, str) and asked.strip().isprintable()
+                    and key(asked) and key(asked) != key(reserved)):
+                wrong.append("%s %s" % (field, _shown(asked.strip())))
+    if wrong:
+        return ("asked", "This Codex spawn asks for %s, which differs from its reservation. Pass %s with task_name: %s."
+                % (", ".join(wrong), ", ".join(expected), name), matches[0])
     raise _Allow
 
 
@@ -1422,17 +1432,39 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
                   "`off` again. Tell the user the ledger needs repair."]
         return _finish(host, lines + _other_ledgers(on))
     problem_line = _problem_line(problem, host, ledger, base, nested)
-    prepared = [run_id for run_id, data in _pending(primary) if data.get("platform") != "codex"]
-    if problem and problem[0] == "near" and host == "claude" and not nested and prepared:
-        # The run is already prepared: only the marker line is wrong, so do not repeat the whole prepare block.
-        lines.append("{} A run is already prepared: put this line alone, above any code fence:".format(problem_line))
-        lines += ["optimax-run: " + run_id for run_id in prepared[:_PENDING_SHOWN]]
-        lines.append("Only for a non-implementation helper (reviewer, or read-only research with Explore, Plan, "
-                     "claude-code-guide or web-fetch), use instead: optimax-run: unscored (review|research)")
-        return _finish(host, lines + _other_ledgers(on) + [off])
+    kind = problem[0] if problem else None
+    if problem_line:
+        lines.append(problem_line)
+    if kind == "controller":
+        return _finish(host, lines + _other_ledgers(on))
     escape = (_CODEX_ESCAPE_POINTER if host == "codex" else
               "Only for a non-implementation helper (reviewer, or read-only research with Explore, Plan, "
               "claude-code-guide or web-fetch), use instead: optimax-run: unscored (review|research)")
+    tail = _other_ledgers(on) + ([] if nested else [off])
+    if kind == "asked":
+        if host == "claude":
+            lines += ["Keep this marker alone on its line:", "optimax-run: " + problem[2]]
+        return _finish(host, lines + tail)
+    if host == "claude" and kind in ("near", "oversize", "invalid", "multiple", "unknown"):
+        prepared = [run_id for run_id, data in _pending(primary) if data.get("platform") != "codex"]
+        if kind == "multiple":
+            prepared = [run_id for run_id in prepared if run_id in problem[1]] or prepared
+        if prepared:
+            lines.append("Use your prepared reservation: put this line alone, above any code fence:")
+            lines += ["optimax-run: " + run_id for run_id in prepared[:_PENDING_SHOWN]]
+            return _finish(host, lines + [escape] + tail)
+    if host == "codex" and kind in (None, "label_run", "unknown"):
+        usable = [(run_id, data) for run_id, data in pending
+                  if sum(other.startswith(run_id[:12]) for other, _ in mine) == 1]
+        if kind == "label_run":
+            usable = [item for item in usable if item[0].startswith(problem[1])] or usable
+        if usable:
+            if not problem_line:
+                lines.append("No usable task_name was supplied for this Codex spawn.")
+            for index, (run_id, data) in enumerate(usable[:_PENDING_SHOWN]):
+                lines.append("{} ox_{} (pending: {}).".format(
+                    "Name this task" if index == 0 else "Or", run_id[:12], _describe(data)))
+            return _finish(host, lines + [escape] + tail)
     if nested:
         lines.append("You are a helper inside an Optimax session. Use the `optimax-run:` line (Codex: task name) your "
                      "lead gave you for this sub-helper, or prepare one:")
@@ -1440,24 +1472,10 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
         if host == "codex":
             lines.append("Then name the task `ox_<first 12 of run_id>[_<label>]` (task_name_marker in the prepare output).")
         lines.append("If you cannot run it, stop and report that to your lead.")
-        if problem_line:
-            lines.append(problem_line)
         lines.append(_CODEX_ESCAPE_POINTER if host == "codex" else
                      "Read-only research: use optimax-run: unscored (review|research) with a "
                      "read-only agent type.")
         return _finish(host, lines + _other_ledgers(on))
-    if host == "codex" and pending:
-        for index, (run_id, data) in enumerate(pending[:_PENDING_SHOWN]):
-            lines.append("{} ox_{}[_<label>] (pending: {}){}".format(
-                "Name this task" if index == 0 else "Or", run_id[:12], _describe(data),
-                "; Codex hides the brief from hooks, so the task name is the marker." if index == 0 else ""))
-        if problem_line:
-            lines.append(problem_line)
-        lines.append(escape)
-        if not windows:
-            lines.append("For another run, prepare it first (the request JSON goes on stdin):")
-        lines += _stdin_lines(base, "prepare", _example(host, mine), windows)
-        return _finish(host, lines + _other_ledgers(on) + [off])
     lines += _stdin_lines(base, "prepare", _example(host, mine), windows)
     if host == "codex":
         lines.append("Then name the task `ox_<first 12 of run_id>[_<label>]` (task_name_marker in the prepare output); "
@@ -1465,10 +1483,7 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
     else:
         lines += ["Then put the run_id from its output on its own line in the brief, exactly:", "optimax-run: <run_id>"]
     lines.append('For an advisor run use "role":"advisor" and omit "tier".')
-    if problem_line:
-        lines.append(problem_line)
-    lines.append(escape)
-    return _finish(host, lines + _other_ledgers(on) + [off])
+    return _finish(host, lines + [escape] + tail)
 
 
 def _followup_reason(root, session, here, host, holder, mine, hit, windows=None, abandoned=False):
@@ -1480,22 +1495,26 @@ def _followup_reason(root, session, here, host, holder, mine, hit, windows=None,
              "Helper {} finished run {} and it is assessed.")
     lines = [_FIRST_LINE, state.format(helper, run_id) + " New or fix work is a new prepared dispatch:"]
     lines += _stdin_lines(base, "prepare", _example(host, mine), windows)
-    lines += ["Give the new helper the files and the previous report. If the user asked for the same helper, tell them "
-              "Optimax scores each piece of work separately, or stop the guard for this session:",
-              "{} off".format(base)]
+    lines.append("Give the new helper the files and the previous report. If the user asked for the same helper, tell "
+                 "them Optimax scores each piece of work separately.")
     return "\n".join(lines)
 
 
-def _unset_reason(root, state, session, here, host, windows=None):
-    """Deny text (and Stop reason body) for a session that was never activated under a standing default that is ON."""
+def _unset_reason(root, state, session, here, host, windows=None, *, stop=False):
+    """Deny text for a session that was never activated under a standing default that is ON."""
     windows = os.name == "nt" if windows is None else windows
     base = _base_command(root, session, here, state["user_id"], windows)
     # A Codex hook's OPTIMAX_DEFAULT is not in the agent's shell, which refuses `--source auto:env`: omit the source there
     # (the same remedy the SessionStart hook prints).
-    source = "" if host == "codex" and state["source"] == "auto:env" else " --source " + str(state["source"])
-    return "\n".join([_FIRST_LINE, _UNSET_LINE,
-                       "{} on{} --platform {}".format(base, source, host),
-                       "{} off".format(base)])
+    choices = ("claude", "codex") if stop and host not in ("claude", "codex") else (host,)
+    lines = [_STOP_FIRST_LINE if stop else _FIRST_LINE, _UNSET_LINE]
+    if len(choices) > 1:
+        lines.append("Choose only the activation command for your host.")
+    for platform in choices:
+        source = "" if platform == "codex" and state["source"] == "auto:env" else " --source " + str(state["source"])
+        lines.append("{} on{} --platform {}".format(base, source, platform))
+    lines.append(base + " off")
+    return _stop_commands(lines, windows) if stop else "\n".join(lines)
 
 
 def _other_ledgers(on):
@@ -1598,29 +1617,36 @@ def _stop_reason(root, session, here, holder, pending, host, windows=None):
                 receipt_script, _flag("--parent-thread", session_id, windows), run_id[:12],
                 _since_flag(holder.scan.launched.get(run_id)))
         else:
-            command = "python3 -I -B {} claude --agent-id <agentId> {}".format(
-                receipt_script, _flag("--session-id", session_id, windows))
+            command = "python3 -I -B {} claude {} {}".format(
+                receipt_script, _flag("--session-id", session_id, windows), _flag("--run-id", run_id, windows))
         if command not in commands:
             commands.append(command)
     codex = any(" codex --parent-thread" in command for command in commands)
-    lines.append("For a helper that finished, find its receipt:" if len(commands) == 1 else
-                 "For helpers that finished, find the receipts:")
-    lines += commands
-    if any(" claude --agent-id <agentId>" in command for command in commands):
-        lines.append("Replace <agentId> with the agent id of that helper (its Agent result names it).")
-    lines.append("Then assess it with the receipt's model, effort and execution id and your 0-5 score of its work:")
-    # One run: its id is filled in. Several: the id is a placeholder to take from the list above (a template per run
-    # would make the text too long), so the first run's id is never taken for the others.
-    run = json.dumps(shown[0][0]) if len(shown) == 1 else '"<run_id of the run you are assessing, from the list above>"'
-    lines += _stdin_lines(base, "assess", _ASSESS_TEMPLATE.format(run=run), windows)
-    lines.append("If no receipt can be found, still assess it, with verified false, and tell the user that the run "
-                 "could not be verified.")
-    lines.append("For a helper that never ran or failed, abandon its run instead:")
-    lines += ["{} abandon {}".format(base, run_id) for run_id, _ in shown]
+    lines.append("For a finished helper, get its receipt and build one `assess --json` command with run_id, "
+                 "score (0-5), verified decision, effective_model_id, effective_effort and execution_id. "
+                 "See assess_json_template in status.")
+    lines += commands + [base + " status"]
+    lines.append("No recoverable receipt for a finished helper? Report requested-only attribution; never invent "
+                 "assess fields. For any run that won't be scored, including when the user declines scoring, use "
+                 "abandon. It closes bookkeeping and does not cancel a live helper.")
+    flags = " or ".join(flag for platform, flag in (("claude", "--agent-id"), ("codex", "--task-name"))
+                        if any(" " + platform + " " in command for command in commands))
+    lines.append("Pass the known helper ID ({}). Use --no-helper-id only if no helper can be identified; "
+                 "it cannot block follow-ups by helper ID.".format(flags))
+    lines += ["{} abandon {}".format(base, "-- " + run_id if run_id.startswith("-") else run_id) for run_id, _ in shown]
     # Claude lists its running subagents in the Stop payload, so a stop with one running never gets here; Codex does
     # not, so a Codex helper that is still running is told to wait for itself.
-    lines.append("If a helper is still running, wait for it to finish, then get its receipt and assess it." if codex else
+    lines.append("If a helper is still running, wait for it to finish before scoring." if codex else
                  "If a helper is still running, say so and stop again.")
+    return _stop_commands(lines, windows)
+
+
+def _stop_commands(lines, windows):
+    """Leave unsafe Windows commands out of Stop text rather than printing incomplete commands."""
+    if windows:
+        usable = [line for line in lines if not line.startswith("python3 ") or not re.search(r"<[^>]+>", line)]
+        if len(usable) < len(lines):
+            lines = usable + ["A path could not be safely quoted for this shell; use the actual paths in your command."]
     return "\n".join(lines)
 
 
@@ -1870,8 +1896,7 @@ def _decide_stop(payload, env):
         if seen or request.inherited:
             raise _Allow
         root, state = _unset_default(roots, env, request.activation)
-        body = _unset_reason(root, state, request.session, request.here, host).split("\n")
-        return "\n".join([_STOP_FIRST_LINE] + body[1:])
+        return _unset_reason(root, state, request.session, request.here, host, stop=True)
     for holder in on:
         if holder.scan.damaged:
             continue

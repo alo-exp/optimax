@@ -116,8 +116,9 @@ _CASUAL_LINE = ("Casual wording such as \"quick\", \"no setup\", \"skip the book
 _HOOK_ENV_ID_SOURCES = ("env", "gh", "git_github_user", "glab")
 _SELF_TEST_LINE = (
     "On Codex, right after `on`, run the guard self-test: spawn one helper named `ox_guard_selftest`; the guard must "
-    "deny it with `Optimax guard active`. If it starts, the hooks are not trusted: tell the user to start a new "
-    "Codex session and trust the Optimax hooks. ")
+    "deny it with `Optimax guard active`. That denial confirms only this PreToolUse call. If the helper starts, "
+    "check OPTIMAX_GUARD, OPTIMAX_AUTOACTIVATE, the enabled session and project root, and hook delivery before "
+    "diagnosing trust. If approval is needed, ask the user to approve in a new Codex session. ")
 _CODEX_ENV_DEFAULT_NOTE = (
     "The default comes from OPTIMAX_DEFAULT in the hook's environment, which the Codex shell may not see: run the `on` "
     "command exactly as printed, without --source. ")

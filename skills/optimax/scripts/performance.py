@@ -90,6 +90,7 @@ except ImportError:  # Windows: lock a per-project file in the profile cache
     import msvcrt
 import fnmatch
 import hashlib
+from html import unescape
 import inspect
 import io
 import json
@@ -134,7 +135,7 @@ try:
     from .session_policy import advisor_context, execution_contract, orchestrator_recommendation
     from .instruction_audit import audit_instructions
     from . import activation, receipt
-    from .run_identity import abandoned_target, valid_task_name
+    from .run_identity import RUN_ID, abandoned_target, model_key as _model_key, normalize_effort as _normalize_effort, valid_task_name
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from ladder import (_FLOORS, _LADDERS, _TRACK_FIELDS, _validate_fields, ADVICE_FLOORS, CONTEXTUAL_ADVISOR_POLICIES,
@@ -144,7 +145,7 @@ except ImportError:
     from instruction_audit import audit_instructions
     import activation
     import receipt
-    from run_identity import abandoned_target, valid_task_name
+    from run_identity import RUN_ID, abandoned_target, model_key as _model_key, normalize_effort as _normalize_effort, valid_task_name
 
 SCHEMA_VERSION = "2"
 _REPLACE_ATTEMPTS, _REPLACE_PAUSE = 8, 0.05  # about 1.4 s of waiting in all
@@ -288,7 +289,11 @@ def _receipt_commands(platforms, session, run_id, windows=None, launched=None):
                if isinstance(session, str) and session else "<session>")
     marker = run_id[:12] if isinstance(run_id, str) and re.fullmatch(r"[0-9a-f]{12,}", run_id) else "<run_id first 12>"
     joint = "=" if session.startswith("-") or session.startswith('"-') else " "
-    commands = {"claude": "python3 -I -B %s claude --agent-id <agentId> --session-id%s%s" % (script, joint, session),
+    claude = "--agent-id <agentId> --session-id%s%s" % (joint, session)
+    if isinstance(run_id, str) and RUN_ID.fullmatch(run_id):
+        run_flag = "--run-id=" if run_id.startswith("-") else "--run-id "
+        claude = "--session-id%s%s %s%s" % (joint, session, run_flag, run_id)
+    commands = {"claude": "python3 -I -B %s claude %s" % (script, claude),
                 "codex": "python3 -I -B %s codex --parent-thread%s%s --task-name /root/ox_%s --since %s"
                          % (script, joint, session, marker, _since_text(launched))}
     return [commands[platform] for platform in platforms]
@@ -519,22 +524,6 @@ def _family_model_ids(rows, track, family):
     return ids
 
 
-_MODEL_DATE = re.compile(r"-\d{8}$")
-
-
-def _model_key(model_id):
-    """Comparison key for a model id: stripped, case-folded, without a `vendor/` prefix or a trailing
-    `-YYYYMMDD` snapshot date. Only ever used to recognise the id already stored, never stored itself."""
-    text = model_id.strip().casefold().rsplit("/", 1)[-1].strip()
-    return _MODEL_DATE.sub("", text)
-
-
-def _normalize_effort(value):
-    """Same spelling rules as the dispatch guard: case and punctuation ignored, extrahigh is xhigh, med is medium."""
-    text = re.sub(r"[^a-z0-9]", "", value.lower())
-    return {"extrahigh": "xhigh", "med": "medium"}.get(text, text)
-
-
 _CODEX_HOOK_EVENTS = ("session_start", "pre_tool_use", "stop", "user_prompt_submit")
 _CODEX_HOOK_KEY = re.compile(
     r'^[ \t]*\[?[ \t]*hooks\.state\.[ \t]*"optimax@([^":\n]+):hooks/hooks\.json:(session_start|pre_tool_use|stop|user_prompt_submit):[^"\n]*"',
@@ -546,8 +535,9 @@ GUARD_TRUST_NOTICE = ("Tell the user now. In-session /hooks may show Trusted whi
                       "Codex session and approve in the startup review.")
 _SELF_TEST_STEP = (
     "Required next step, the Codex guard self-test: spawn one helper named `%s` and expect it to be denied "
-    "with a message containing `%s`. If the spawn goes through instead, the Optimax hooks are not trusted "
-    "and helper dispatch is unguarded: tell the user to start a new Codex session and trust the Optimax hooks."
+    "with a message containing `%s`. That denial confirms only this PreToolUse call. If the helper starts, "
+    "check OPTIMAX_GUARD, OPTIMAX_AUTOACTIVATE, the enabled session and project root, and hook delivery "
+    "before diagnosing trust. If approval is needed, ask the user to approve in a new Codex session."
     % (GUARD_SELF_TEST_TASK, GUARD_SELF_TEST_EXPECT))
 
 
@@ -584,10 +574,19 @@ def codex_guard_trust(env=None, script=None):
     try:
         base = Path(env["CODEX_HOME"]) if env.get("CODEX_HOME") else Path.home() / ".codex"
         path = base / "config.toml"
-        with open(path, "rb") as stream:
-            if os.fstat(stream.fileno()).st_size > _CODEX_CONFIG_LIMIT:
+        if not stat.S_ISREG(path.stat().st_mode):
+            raise ValueError("config is not a regular file")
+        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("config is not a regular file")
+            if info.st_size > _CODEX_CONFIG_LIMIT:
                 raise ValueError("larger than %d bytes, not scanned" % _CODEX_CONFIG_LIMIT)
-            text = stream.read(_CODEX_CONFIG_LIMIT + 1).decode("utf-8", "replace")
+            data = stream.read(_CODEX_CONFIG_LIMIT + 1)
+            if len(data) > _CODEX_CONFIG_LIMIT:
+                raise ValueError("larger than %d bytes, not scanned" % _CODEX_CONFIG_LIMIT)
+            text = data.decode("utf-8", "replace")
         listed = set(_CODEX_HOOK_KEY.findall(text))
         entries = {event: any(name == marketplace or marketplace is None for name, kind in listed if kind == event)
                    for event in _CODEX_HOOK_EVENTS}
@@ -1877,9 +1876,12 @@ class Engine:
             receipt_command=receipt,
             assess_instruction=(
                 "Before `assess`, get the helper's receipt with receipt_command (fill in the helper's agent id or "
-                "task name) and copy effective_model_id, effective_effort and execution_id from its output. If no "
-                "receipt can be found, still assess, with verified false, and tell the user that the run could not "
-                "be verified. In a headless or one-command-per-call shell use the *_json_template commands: one "
+                "task name) and copy effective_model_id, effective_effort and execution_id from its output. "
+                "Set verified only after independently checking the work. "
+                "For a finished helper without a recoverable receipt, tell the user: requested-only attribution. "
+                "Use abandon; do not invent assess fields. Pass the known helper ID (--agent-id on Claude or "
+                "--task-name on Codex). Use --no-helper-id only if no helper can be identified; it cannot block "
+                "follow-ups by helper ID. In a headless or one-command-per-call shell use the *_json_template commands: one "
                 "command, no heredoc, no `;`."))
 
     def _status(self, session, state, platform=None):
@@ -2770,6 +2772,13 @@ class Engine:
                 raise self._assessment_refusal(run_id, gaps, invalid, None, None, session, platform_hint) from None
             run = state["runs"].get(run_id) if isinstance(run_id, str) else None
             previous = state["assessments"].get(run_id) if isinstance(run_id, str) else None
+            if previous is None:
+                placeholders = [field for field in ("run_id", *_RECEIPT_FIELDS)
+                                if isinstance(request[field], str)
+                                and re.fullmatch(r"<[^<>]+>", unescape(request[field]).strip())]
+                if placeholders:
+                    detail = "%s must use actual values, not a placeholder" % _names(placeholders)
+                    invalid = ValueError("%s; %s" % (detail, invalid) if invalid else detail)
             if gaps or invalid:
                 raise self._assessment_refusal(run_id, gaps, invalid, run, previous, session, platform_hint, state)
             if run is None:
@@ -2822,7 +2831,8 @@ class Engine:
             return ValueError("assess needs %s in its JSON request (see assess_template in `status`)"
                               % _names(needed))
         launched = state["launched"].get(run_id) if run and state is not None else None
-        commands = " or ".join(_receipt_commands(platforms, session, run_id if run else None, launched=launched))
+        parent = run["session"] if run else session
+        commands = " or ".join(_receipt_commands(platforms, parent, run_id if run else None, launched=launched))
         if len(receipt) == len(needed):
             return ValueError("assess needs %s from the helper's receipt: %s" % (_names(needed), commands))
         return ValueError("assess needs %s; %s come%s from the helper's receipt: %s" % (
@@ -3869,9 +3879,9 @@ def main(argv=None):
             elif command == "prepare":
                 result = _call_with_request(command, engine.prepare, request, session=arguments.session)
                 if result.get("platform") == "codex":
-                    trust = codex_guard_trust()["guard_trust"]
-                    if trust != "unverified":
-                        result = dict(result, guard_trust=trust, guard_trust_notice=GUARD_TRUST_NOTICE)
+                    result.update(codex_guard_trust())
+                    if result["guard_trust"] != "unverified":
+                        result["guard_trust_notice"] = GUARD_TRUST_NOTICE
             elif command == "assess":
                 try:
                     result = _call_with_request(command, engine.assess, request, session=arguments.session,

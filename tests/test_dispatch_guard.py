@@ -359,6 +359,41 @@ class DenyTests(GuardCase):
         run = self.prepare(self.engine_)
         self.denial(self.payload(brief="please do not use optimax-run: %s inline" % run["run_id"]))
 
+    def test_live_marker_repairs_keep_the_reservation_and_controller_recovery_is_separate(self):
+        run = self.prepare(self.engine_)
+        marker = run["brief_marker"]
+        for brief, model, starts, correction in (
+                (marker + "\noptimax-run: " + "01" * 16, "haiku", "Found more than one", marker),
+                (marker, "opus", "Marker run", "Pass model: haiku (and effort: high)"),
+                ("optimax-run: unscored (controller-error)", "haiku", "controller-error is no longer", " doctor`"),
+                ("optimax-run: unscored (controller-error)", None, "controller-error is no longer", " doctor`")):
+            with self.subTest(brief=brief, model=model):
+                call = self.claude_payload(brief + "\n\nReply with the single word ok. Do not touch any file.")
+                if model is not None:
+                    call["tool_input"].update(model=model, effort="high")
+                reason = self.denial(call)
+                self.assertTrue(reason.splitlines()[1].startswith(starts), reason)
+                self.assertIn(correction, reason)
+                self.assertNotIn(STDIN_PREPARE, reason)
+                if starts == "Marker run":
+                    self.assertIn(marker, reason.splitlines())
+                    self.assertNotIn("or prepare a new run", reason)
+
+    def test_repairs_do_not_offer_foreign_stale_or_assessed_reservations(self):
+        stale = self.prepare(self.engine_)
+        self.engine_.set_enabled(SESSION, False)
+        self.engine_.set_enabled(SESSION, True, platform="claude")
+        foreign = self.prepare(self.enable("sess-other"), "sess-other")
+        assessed = self.prepare(self.engine_)
+        self.assess(assessed, self.engine_)
+        open_run = self.prepare(self.engine_)
+        for bad in (stale, foreign, assessed):
+            with self.subTest(bad=bad["run_id"]):
+                reason = self.denial(self.claude_payload(open_run["brief_marker"] + "\n" + bad["brief_marker"]))
+                self.assertIn(open_run["brief_marker"], reason.splitlines())
+                self.assertNotIn(bad["run_id"], reason)
+                self.assertNotIn(STDIN_PREPARE, reason)
+
     def test_all_dispatch_tool_names_denied(self):
         for tool in SPAWN_TOOLS:
             with self.subTest(tool=tool):
@@ -471,7 +506,7 @@ class ClaudeModelAndEffortTests(GuardCase):
 
     def message(self, run, asked, alias, effort):
         return ("Marker run %s was prepared for %s %s, but this Agent call asks for %s. Pass model: %s (and effort: "
-                "%s) or prepare a new run." % (run["run_id"], run["model_id"], run["effort"], asked, alias, effort))
+                "%s)." % (run["run_id"], run["model_id"], run["effort"], asked, alias, effort))
 
     def test_the_live_payload_asking_haiku_is_allowed_for_a_haiku_run_and_denied_for_an_opus_run(self):
         haiku = self.prepare(self.engine_)
@@ -513,7 +548,7 @@ class ClaudeModelAndEffortTests(GuardCase):
             with self.subTest(denied=asked):
                 reason = self.denial(self.call(run, model="haiku", effort=asked))
                 self.assertIn("Marker run %s was prepared for haiku-test high, but this Agent call asks for effort %s. "
-                              "Pass effort: high (and model: haiku) or prepare a new run." % (run["run_id"], asked),
+                              "Pass effort: high (and model: haiku)." % (run["run_id"], asked),
                               reason.splitlines())
         reason = self.denial(self.call(run, effort="low"))  # an effort alone, without a model, is checked too
         self.assertIn("asks for effort low", reason)
@@ -541,14 +576,9 @@ class ClaudeModelAndEffortTests(GuardCase):
             with self.subTest(effort=asked):
                 self.assertAllowed(self.call(run, effort=asked))
 
-    def test_other_markers_and_other_hosts_are_unaffected(self):
+    def test_an_unscored_review_marker_is_unaffected_by_settings(self):
         data = self.claude_payload("x\noptimax-run: unscored (review)\ny", "general-purpose")
         data["tool_input"].update(model="opus", effort="low")
-        self.assertAllowed(data)
-        codex = self.enable_codex()
-        run = self.prepare_codex(codex)
-        data = self.codex_payload(task_name="ox_%s_work" % run["run_id"][:12], model="gpt-6.1-terra", effort="low")
-        data["tool_input"]["model"] = "haiku"  # not a Claude family check on Codex: the task name is the marker
         self.assertAllowed(data)
 
     def test_an_already_assessed_or_foreign_marker_keeps_its_own_message(self):
@@ -738,10 +768,10 @@ class ClaudeUnscoredTests(GuardCase):
         example = json.loads(self.denial(self.claude_payload()).splitlines()[2])
         self.assertEqual(example["available_steps"], STEPS)
 
-    def test_problem_line_sits_between_instructions_and_escape(self):
+    def test_problem_line_immediately_follows_the_banner(self):
         lines = self.denial(self.claude_payload("optimax-run: " + "0" * 32)).splitlines()
         self.assertEqual(len(lines), 10)
-        self.assertEqual(lines[7], "Marker run %s is unknown in model-perf/alice-model-perf.csv; copy the run_id from the "
+        self.assertEqual(lines[1], "Marker run %s is unknown in model-perf/alice-model-perf.csv; copy the run_id from the "
                                    "prepare output exactly." % ("0" * 32))
         self.assertTrue(lines[8].startswith("Only for a non-implementation helper"))
         self.assertTrue(lines[9].startswith("Stop the guard for this session: "))
@@ -814,17 +844,14 @@ class ControllerErrorEscapeTests(GuardCase):
             with self.subTest(subagent_type=subagent_type):
                 self.denial(self.claude_payload("x\noptimax-run: unscored (controller-error)", subagent_type))
 
-    def test_controller_error_deny_is_the_normal_text_plus_one_hint_line(self):
+    def test_controller_error_deny_names_only_the_recovery_commands(self):
         lines = self.denial(self.claude_payload("x\noptimax-run: unscored (controller-error)")).splitlines()
-        self.assertEqual(len(lines), 10, lines)
-        self.assertEqual(sum(line.startswith("controller-error is no longer") for line in lines), 1, lines)
-        self.assertTrue(lines[9].startswith("Stop the guard for this session: python3 -I -B "), lines[9])
-        off = lines[9][len("Stop the guard for this session: "):]
-        self.assertTrue(off.endswith(" --session %s off" % SESSION), off)
-        doctor = off[:-len(" off")] + " doctor"
-        self.assertEqual(lines[7], "controller-error is no longer an escape: if the controller fails, run `%s` for this "
-                                   "session or `%s`" % (off, doctor))
-        self.assertTrue(lines[8].endswith("use instead: optimax-run: unscored (review|research)"), lines[8])
+        self.assertEqual(len(lines), 2, lines)
+        self.assertTrue(lines[1].startswith("controller-error is no longer an escape:"), lines[1])
+        commands = re.findall(r"`([^`]+)`", lines[1])
+        self.assertEqual(len(commands), 2, lines)
+        self.assertTrue(commands[0].endswith(" --session %s off" % SESSION), commands)
+        self.assertEqual(commands[1], commands[0][:-len(" off")] + " doctor")
 
     def test_controller_error_hint_for_a_nested_helper_never_offers_off(self):
         data = self.claude_payload("x\noptimax-run: unscored (controller-error)")
@@ -877,9 +904,37 @@ class CodexAllowDenyTests(GuardCase):
             with self.subTest(name=name):
                 self.assertAllowed(self.codex_payload(task_name=name))
 
-    def test_token_match_does_not_check_model_or_effort(self):
+    def test_valid_token_does_not_excuse_a_wrong_model(self):
         run = self.prepare_codex(self.engine_)
-        self.assertAllowed(self.codex_payload(task_name=self.name_for(run), model="other-model", effort="max"))
+        name = self.name_for(run)
+        reason = self.denial(self.codex_payload(task_name=name, model="sol-test", effort=run["effort"]))
+        self.assertIn("model sol-test", reason.splitlines()[1])
+        self.assertNotIn(STDIN_PREPARE, reason)
+        self.assertIn("model: " + run["model_id"], reason)
+        self.assertIn("reasoning_effort: " + run["effort"], reason)
+        self.assertIn(name, reason)
+
+    def test_valid_token_does_not_excuse_a_wrong_effort(self):
+        run = self.prepare_codex(self.engine_)
+        name = self.name_for(run)
+        reason = self.denial(self.codex_payload(task_name=name, model=run["model_id"], effort="xhigh"))
+        self.assertIn("reasoning_effort xhigh", reason)
+        self.assertIn("reasoning_effort: " + run["effort"], reason)
+        self.assertIn(name, reason)
+
+    def test_normalized_settings_and_unreadable_overrides_allow_with_the_token(self):
+        run = self.prepare_codex(self.engine_, tier="high")
+        name = self.name_for(run)
+        for model, effort in ((" OpenAI/" + run["model_id"].upper() + "-20261201 ",
+                               "Extra-High" if run["effort"] == "xhigh" else run["effort"].upper()),
+                              (None, None), (" ", ""), ({"name": "other"}, ["high"]), (1, False)):
+            with self.subTest(model=model, effort=effort):
+                call = self.codex_payload(task_name=name, model=model, effort=effort, reasoning_effort="max")
+                call["model"] = "other"  # the top-level model describes the parent, not the spawn
+                self.assertAllowed(call)
+        self.denial(self.codex_payload(model=run["model_id"], effort=run["effort"]))
+        result = self.engine_.assess(run["run_id"], 5, "a-host-substitution", run["effort"], "effective-1", True)
+        self.assertIn("receipt_mismatch", result["exclusions"])
 
     def test_token_for_every_codex_tool_name(self):
         run = self.prepare_codex(self.engine_)
@@ -971,7 +1026,7 @@ class CodexAllowDenyTests(GuardCase):
     def test_model_and_effort_match_no_longer_allows(self):
         run = self.prepare_codex(self.engine_)
         reason = self.denial(self.codex_payload(model=run["model_id"], effort=run["effort"]))
-        self.assertIn("ox_%s[_<label>]" % run["run_id"][:12], reason)
+        self.assertIn("Name this task " + run["task_name_marker"] + " (pending:", reason)
         self.denial(self.codex_payload(model="  " + run["model_id"].upper() + " ", effort=run["effort"].upper()))
 
     def test_missing_model_or_effort_no_longer_allows(self):
@@ -1022,7 +1077,7 @@ class CodexAllowDenyTests(GuardCase):
         second = self.prepare_codex(self.engine_)
         self.assess(first, self.engine_, "exec-a")
         reason = self.denial(self.codex_payload(model=second["model_id"], effort=second["effort"]))
-        self.assertIn("ox_%s[_<label>]" % second["run_id"][:12], reason)
+        self.assertIn("Name this task " + second["task_name_marker"] + " (pending:", reason)
         self.assertNotIn(first["run_id"][:12], reason)
 
     def test_claude_dispatch_gets_no_model_fallback(self):
@@ -1054,22 +1109,18 @@ class CodexAllowDenyTests(GuardCase):
     def test_codex_deny_with_pending_runs_names_the_task_to_use(self):
         run = self.prepare_codex(self.engine_)
         lines = self.denial(self.codex_payload(task_name="goodbye")).splitlines()
-        self.assertEqual(lines[1], "Name this task ox_%s[_<label>] (pending: executor low, terra-test low); Codex hides the "
-                                   "brief from hooks, so the task name is the marker." % run["run_id"][:12])
-        self.assertEqual(lines[2], "Read-only review and research helpers are documented in the optimax skill")
-        self.assertEqual(lines[3], "For another run, prepare it first (the request JSON goes on stdin):")
-        self.assertTrue(lines[4].startswith("python3 -I -B ") and lines[4].endswith(STDIN_PREPARE), lines[4])
-        self.assertEqual(json.loads(lines[5])["platform"], "codex")
-        self.assertEqual(lines[6], "EOF")
-        self.assertTrue(lines[7].startswith("Stop the guard for this session: "), lines[7])
-        self.assertEqual(len(lines), 8)
+        self.assertEqual(lines[1], "No usable task_name was supplied for this Codex spawn.")
+        self.assertEqual(lines[2], "Name this task ox_%s (pending: executor low, terra-test low)." % run["run_id"][:12])
+        self.assertEqual(lines[3], "Read-only review and research helpers are documented in the optimax skill")
+        self.assertTrue(lines[4].startswith("Stop the guard for this session: "), lines[4])
+        self.assertEqual(len(lines), 5)
 
     def test_codex_deny_lists_several_pending_runs(self):
         first = self.prepare_codex(self.engine_)
         second = self.prepare_codex(self.engine_)
         lines = self.denial(self.codex_payload(task_name="goodbye")).splitlines()
-        self.assertTrue(lines[1].startswith("Name this task ox_%s[_<label>] (pending:" % first["run_id"][:12]), lines[1])
-        self.assertTrue(lines[2].startswith("Or ox_%s[_<label>] (pending:" % second["run_id"][:12]), lines[2])
+        self.assertTrue(lines[2].startswith("Name this task ox_%s (pending:" % first["run_id"][:12]), lines[2])
+        self.assertTrue(lines[3].startswith("Or ox_%s (pending:" % second["run_id"][:12]), lines[3])
 
     def test_codex_deny_with_problem_line_has_no_brief_marker_text(self):
         run = self.prepare_codex(self.engine_)
@@ -1170,7 +1221,8 @@ class CodexEscapeTests(GuardCase):
                 (self.assertAllowed if allowed else self.denial)(data)
         data = self.fixture("codex-root-token-worker")
         engine = self.enable_codex(data["session_id"])
-        run = self.prepare_codex(engine, data["session_id"])
+        models = dict(CODEX_MODELS, terra=data["tool_input"]["model"])
+        run = engine.prepare(data["session_id"], "codex", "executor", "low", models, list(range(7)))
         data["tool_input"]["task_name"] = "ox_" + run["run_id"][:12]
         self.assertAllowed(data)
         data["tool_input"]["task_name"] = "ox_" + run["run_id"][:12] + "_extra"
@@ -1205,7 +1257,7 @@ class PlatformAndSelfTestTests(GuardCase):
 
     def test_codex_deny_lists_only_codex_runs(self):
         reason = self.denial(self.codex_payload(task_name="worker"))
-        self.assertIn("ox_%s[_<label>]" % self.codex_run["run_id"][:12], reason)
+        self.assertIn("Name this task " + self.codex_run["task_name_marker"] + " (pending:", reason)
         self.assertNotIn(self.claude_run["run_id"][:12], reason)
 
     # ----------------------------------------------------------------- self-test
@@ -1225,6 +1277,21 @@ class PlatformAndSelfTestTests(GuardCase):
                 self.assertIn("self-test", reason)
                 self.assertNotIn("prepare", reason)
                 self.assertLessEqual(len(reason.splitlines()), 3)
+
+    def test_selftest_names_the_running_side_install_not_the_environment(self):
+        folder = self.root.parent / "side install\nwith tab\t"
+        shutil.copytree(SCRIPTS, folder)
+        script = folder / GUARD.name
+        data = self.codex_payload(task_name="ox_guard_selftest")
+        done = subprocess.run([sys.executable, "-I", "-B", str(script)], input=json.dumps(data),
+                              capture_output=True, text=True, env=dict(self.env, CLAUDE_PLUGIN_ROOT="/wrong/install"))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        reason = json.loads(done.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertTrue(reason.startswith("Optimax guard active (0.7.6)"), reason)
+        self.assertIn(str(script).replace("\n", r"\n").replace("\t", r"\t"), reason)
+        self.assertNotIn("/wrong/install", reason)
+        self.assertNotIn("\n", reason)
+        self.assertNotIn("\t", reason)
 
     def test_selftest_is_denied_even_with_a_pending_run_and_any_tool_shape(self):
         self.assertIn("Optimax guard active", self.selftest(self.codex_payload(task_name="ox_guard_selftest",
@@ -1877,10 +1944,9 @@ class FollowUpTests(GuardCase):
         self.assertEqual(json.loads(lines[3])["platform"], "claude")
         self.assertEqual(lines[4], "EOF")
         self.assertEqual(lines[5], "Give the new helper the files and the previous report. If the user asked for the same "
-                                   "helper, tell them Optimax scores each piece of work separately, or stop the guard "
-                                   "for this session:")
-        self.assertTrue(lines[6].startswith("python3 -I -B ") and lines[6].endswith(" --session %s off" % SESSION), lines[6])
-        self.assertEqual(len(lines), 7, reason)
+                                   "helper, tell them Optimax scores each piece of work separately.")
+        self.assertNotIn(" --session %s off" % SESSION, reason)
+        self.assertEqual(len(lines), 6, reason)
         self.assertNotIn("optimax-run:", reason)  # no marker escape: a follow-up is never unscored
         self.assertNotIn("unscored", reason)
 
@@ -1891,7 +1957,10 @@ class FollowUpTests(GuardCase):
                                  "--session", SESSION, "abandon", run["run_id"], "--agent-id", AGENT_ID],
                                 capture_output=True, text=True, env=self.env, timeout=30)
         self.assertEqual(closed.returncode, 0, closed.stderr)
-        self.assertIn("abandoned", self.denial(self.claude_followup()).splitlines()[1])
+        reason = self.denial(self.claude_followup())
+        self.assertIn("abandoned", reason.splitlines()[1])
+        self.assertIn("Give the new helper the files and the previous report.", reason)
+        self.assertNotIn(" --session %s off" % SESSION, reason)
         recipient_only = self.claude_followup()
         del recipient_only["tool_input"]["to"]
         self.assertIn("abandoned", self.denial(recipient_only).splitlines()[1])
@@ -2123,11 +2192,12 @@ class NestedHelperTests(GuardCase):
         self.assertIn(self.helper, self.denial(sneaky))  # WP4 replay: an unprepared name used to be ALLOWED
         # The lead ran `on` and `prepare` under its own thread id: that reservation counts.
         engine.set_enabled(lead, True, platform="codex")
-        run = engine.prepare(lead, "codex", "executor", "low", CODEX_MODELS, list(range(7)))
+        models = dict(CODEX_MODELS, terra=fixture["tool_input"]["model"])
+        run = engine.prepare(lead, "codex", "executor", "low", models, list(range(7)))
         fixture["tool_input"]["task_name"] = run["task_name_marker"]
         self.assertAllowed(fixture)
         # A run reserved under the root's session counts as well.
-        root_run = engine.prepare(fixture["session_id"], "codex", "executor", "low", CODEX_MODELS, list(range(7)))
+        root_run = engine.prepare(fixture["session_id"], "codex", "executor", "low", models, list(range(7)))
         fixture["tool_input"]["task_name"] = "/root/" + root_run["task_name_marker"] + "_tests"
         self.assertAllowed(fixture)
         # ...but an assessed one does not.
@@ -2139,7 +2209,8 @@ class NestedHelperTests(GuardCase):
         lead = fixture["agent_id"]
         engine = self.enable_codex(lead)  # only the lead's thread is on
         self.assertIn(self.helper, self.denial(fixture))
-        run = engine.prepare(lead, "codex", "executor", "low", CODEX_MODELS, list(range(7)))
+        models = dict(CODEX_MODELS, terra=fixture["tool_input"]["model"])
+        run = engine.prepare(lead, "codex", "executor", "low", models, list(range(7)))
         fixture["tool_input"]["task_name"] = run["task_name_marker"]
         self.assertAllowed(fixture)
 
@@ -2191,16 +2262,74 @@ class StopHookTests(GuardCase):
         base = "python3 -I -B {} --root {} --user alice --session {}".format(
             shlex.quote(str(PERFORMANCE)), shlex.quote(str(self.root)), SESSION)
         self.assertIn(base + " abandon " + run["run_id"], lines)
-        receipt = "python3 -I -B {} claude --agent-id <agentId> --session-id {}".format(
-            shlex.quote(str(SCRIPTS / "receipt.py")), SESSION)
-        self.assertIn(receipt, lines)
-        self.assertIn(base + " assess - <<'EOF'", lines)
-        template = lines[lines.index(base + " assess - <<'EOF'") + 1]
-        self.assertTrue(template.startswith('{"run_id":"%s","score":<integer 0-5>,' % run["run_id"]), template)
-        self.assertTrue(template.endswith('"verified":<true|false>}'), template)
-        self.assertEqual(lines[lines.index(base + " assess - <<'EOF'") + 2], "EOF")
-        self.assertEqual(lines[-1], "If a helper is still running, say so and stop again.")
+        self.assertIn("python3 -I -B {} claude --session-id {} --run-id {}".format(
+            shlex.quote(str(SCRIPTS / "receipt.py")), SESSION, run["run_id"]), lines)
+        self.assertIn("assess --json", reason)
+        self.assertNotIn("<<", reason)
+        self.assertNotRegex(reason, r"<[^>]+>")
         self.assertNotIn("hookSpecificOutput", reason)
+
+    def test_pasted_stop_commands_work_for_multiple_runs_on_both_hosts(self):
+        from test_receipt import CHILD_A, CHILD_A_REL, LIVE_AGENT, LIVE_AGENT_REL, read_records, write_records
+
+        self.root = self.root.with_name("project with spaces")
+        self.root.mkdir()
+        scripts = self.root.parent / "scripts with spaces"
+        shutil.copytree(SCRIPTS, scripts)
+        env = dict(self.env, CLAUDE_CONFIG_DIR=str(self.home / "claude config"),
+                   CODEX_HOME=str(self.home / "codex config"))
+        fixture = ROOT / "tests/fixtures/receipt"
+        for host in ("claude", "codex"):
+            with self.subTest(host=host):
+                parent = "session-" + host
+                enable, prepare = ((self.enable, self.prepare) if host == "claude" else
+                                   (self.enable_codex, self.prepare_codex))
+                engine = enable(parent)
+                runs = [prepare(engine, parent) for _ in range(2)]
+                expected = []
+                for i, run in enumerate(runs):
+                    run_id = run["run_id"]
+                    if host == "claude":
+                        expected.append(LIVE_AGENT + str(i))
+                        path = Path(env["CLAUDE_CONFIG_DIR"]) / "projects/p" / parent / "subagents" / (
+                            "agent-" + expected[-1] + ".jsonl")
+                        records = read_records(fixture / "claude/projects" / (LIVE_AGENT_REL + ".jsonl"))
+                        records[0]["message"]["content"] = "optimax-run: " + run_id
+                        for record in records:
+                            if record.get("agentId") == LIVE_AGENT:
+                                record["agentId"] = expected[-1]
+                    else:
+                        expected.append(CHILD_A + str(i))
+                        path = Path(env["CODEX_HOME"]) / "sessions" / CHILD_A_REL.replace(CHILD_A, expected[-1])
+                        records = read_records(fixture / "codex/sessions" / CHILD_A_REL)
+                        meta = records[0]["payload"]
+                        spawn = meta["source"]["subagent"]["thread_spawn"]
+                        name = "/root/" + run["task_name_marker"] + "_label"
+                        meta.update(id=expected[-1], session_id=parent, parent_thread_id=parent, agent_path=name)
+                        spawn.update(parent_thread_id=parent, agent_path=name)
+                        self.set_launch_time(run_id, "2026-12-03T00:00:00+00:00")
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    write_records(path, records)
+                payload = self.stop(session=parent) if host == "claude" else self.fixture("codex-stop", session_id=parent)
+                result = subprocess.run([sys.executable, "-I", "-B", str(scripts / GUARD.name)],
+                                        input=json.dumps(payload), text=True, capture_output=True, env=env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                reason = json.loads(result.stdout)["reason"]
+                commands = [shlex.split(line) for line in reason.splitlines() if line.startswith("python3 ")]
+                self.assertNotIn("<<", reason)
+                self.assertNotRegex(reason, r"<[^>]+>")
+                self.assertEqual(sum(Path(words[3]).name == "receipt.py" for words in commands), len(runs))
+                found = []
+                for words in commands:
+                    self.assertEqual(Path(words[3]).parent, scripts)
+                    if Path(words[3]).name == "receipt.py" and host == "codex":
+                        words += ["--now", "2026-12-04T00:00:00Z"]  # freeze the receipt scanning window
+                    words[0] = sys.executable
+                    done = subprocess.run(words, capture_output=True, text=True, env=env, timeout=10)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    if Path(words[3]).name == "receipt.py":
+                        found.append(json.loads(done.stdout)["execution_id"])
+                self.assertEqual(found, expected)
 
     def test_stop_hook_active_allows_and_other_states_allow(self):
         run = self.prepare(self.engine_)
@@ -2213,6 +2342,19 @@ class StopHookTests(GuardCase):
         second = self.prepare(self.engine_)
         self.engine_.set_enabled(SESSION, False)
         self.assertAllowed(self.stop())  # off
+
+    def test_stop_chain_reminds_compactly_until_a_finished_run_is_abandoned(self):
+        run = self.prepare(self.engine_)
+        first = self.block(self.stop())
+        self.assertIn(run["run_id"], first)
+        self.assertAllowed(self.stop(stop_hook_active=True))
+        reminder = self.block(self.stop())
+        self.assertEqual(reminder, first)  # no remembered state; this is a new chain
+        self.assertLessEqual(len(reminder.splitlines()), 10, reminder)
+        self.assertIn("including when the user declines scoring", reminder)
+        self.assertIn("does not cancel a live helper", reminder)
+        self.engine_.abandon(run["run_id"], agent_id="a123", reason="User declined scoring")
+        self.assertAllowed(self.stop())
 
     def test_abandoned_runs_and_other_sessions_and_generations_are_not_pending(self):
         stale = self.prepare(self.engine_)
@@ -2308,17 +2450,6 @@ class StopHookTests(GuardCase):
             with self.subTest(bad=bad):
                 self.assertEqual(dispatch_guard._since_flag(bad), "")
 
-    def test_the_claude_receipt_command_placeholder_has_a_fill_in_note(self):
-        # PX-C3R1-03: `<agentId>` is a redirect in bash, so the text says to replace it (and the Codex command has none).
-        self.prepare(self.engine_)
-        lines = self.block(self.stop()).splitlines()
-        index = next(i for i, line in enumerate(lines) if " claude --agent-id <agentId>" in line)
-        self.assertEqual(lines[index + 1], "Replace <agentId> with the agent id of that helper (its Agent result names it).")
-        self.engine_.set_enabled(SESSION, False)
-        self.engine_.set_enabled(SESSION, True, platform="codex")
-        self.prepare_codex(self.engine_)
-        self.assertNotIn("<agentId>", self.block(self.fixture("codex-stop", session_id=SESSION)))
-
     def test_claude_receipt_command_needs_no_window(self):
         self.prepare(self.engine_)
         self.assertNotIn("--since", self.block(self.stop()))
@@ -2364,8 +2495,8 @@ class StopHookTests(GuardCase):
         pending = [(run["run_id"], {"role": "executor", "tier": "low", "platform": "claude"})]
         text = dispatch_guard._stop_reason("C:\\proj", "S", "C:\\plug in\\scripts", holder, pending, "claude",
                                            windows=True)
-        self.assertIn("Save this request as request.json:", text)
-        self.assertIn('assess request.json', text)
+        self.assertIn("assess --json", text)
+        self.assertNotRegex(text, r"<[^>]+>")
         self.assertNotIn("<<", text)
         self.assertIn('--root "C:\\proj" --user "alice" --session "%s" abandon %s' % (SESSION, run["run_id"]), text)
 
@@ -2466,12 +2597,14 @@ class StandingDefaultTests(GuardCase):
         data = self.fixture("claude-sendmessage-followup", session_id=SESSION)
         self.assertAllowed(data)
 
-    def test_unset_denials_are_read_only_and_stop_host_is_a_placeholder_when_unknown(self):
+    def test_unset_denials_are_read_only_and_an_unknown_stop_host_offers_concrete_choices(self):
         before = self.tree()
         self.denial(self.payload())
         stop = {"session_id": SESSION, "cwd": str(self.root), "hook_event_name": "Stop", "stop_hook_active": False}
         reason = json.loads(self.run_guard(stop).stdout)["reason"]
-        self.assertIn("--platform <claude|codex>", reason)
+        self.assertNotRegex(reason, r"<[^>]+>")
+        choices = [shlex.split(line)[-2:] for line in self.commands(reason) if "--platform" in line]
+        self.assertEqual(choices, [["--platform", "claude"], ["--platform", "codex"]])
         self.assertEqual(self.tree(), before)
 
     def test_stop_host_follows_codex_home_and_claude_config_dir(self):
@@ -2493,7 +2626,11 @@ class StandingDefaultTests(GuardCase):
         self.assertIn("--source auto:env", reason)
         # without the environment variables the same paths still name no host
         reason = json.loads(self.run_guard(codex, env=dict(env, CODEX_HOME="", CLAUDE_CONFIG_DIR="")).stdout)["reason"]
-        self.assertIn("--platform <claude|codex>", reason)
+        claude_on, codex_on, off = (shlex.split(line) for line in self.commands(reason))
+        self.assertEqual(claude_on[-5:], ["on", "--source", "auto:env", "--platform", "claude"])
+        self.assertEqual(codex_on[-3:], ["on", "--platform", "codex"])
+        self.assertEqual(off[-1], "off")
+        self.assertNotRegex(reason, r"<[^>]+>")
 
     def test_a_null_transcript_stop_under_codex_home_prints_the_codex_form(self):
         # PX-C3R1-04: {"transcript_path": null} is Codex for activation; the guard printed `<claude|codex>` and kept the
@@ -2796,8 +2933,8 @@ class CloudBranchGuardTests(GuardCase):
         second = self.prepare_codex()
         self.assess(first, self.engine_, "exec-a")
         reason = self.denial(self.anonymous(model=second["model_id"], effort=second["effort"]))
-        self.assertIn("ox_%s[_<label>]" % second["run_id"][:12], reason)
-        self.assertNotIn("ox_%s[_<label>]" % first["run_id"][:12], reason)
+        self.assertIn("Name this task " + second["task_name_marker"] + " (pending:", reason)
+        self.assertNotIn(first["task_name_marker"], reason)
         self.assertAllowed(self.codex_payload(task_name=self.name_for(second)))
 
     def test_claude_reservation_never_satisfies_codex_spawn(self):
@@ -3168,16 +3305,12 @@ class PreSweepGuardTests(GuardCase):
         self.assertAllowed(self.codex_payload(task_name="ox_unscored_research_" + "a" * 48))
 
     # ------------------------------------------------------------------ P5-18
-    def test_p518_stop_assess_template_has_the_controller_shape(self):
-        engine = self.enable()
-        run = self.prepare(engine)
+    def test_stop_assess_json_guidance_names_fields_without_prefilling(self):
+        self.prepare(self.enable())
         reason = self.block_stop()
-        lines = reason.splitlines()
-        at = next(index for index, line in enumerate(lines) if line.endswith("assess - <<'EOF'"))
-        template = lines[at + 1]
-        self.assertEqual(template, '{"run_id":"%s","score":<integer 0-5>,"effective_model_id":"<from the receipt>",'
-                                   '"effective_effort":"<from the receipt>","execution_id":"<from the receipt>",'
-                                   '"verified":<true|false>}' % run["run_id"])
+        for field in ("run_id", "score", "effective_model_id", "effective_effort", "execution_id", "verified"):
+            self.assertIn(field, reason)
+        self.assertIn("assess --json", reason)
         self.assertNotIn('"verified":true', reason)
         self.assertNotIn('"score":"', reason)
 
@@ -3206,10 +3339,10 @@ class PreSweepGuardTests(GuardCase):
                 self.enable(session)
                 run = self.prepare(session=session)
                 lines = self.block_for(session)
-                receipt = [line for line in lines if " claude --agent-id " in line]
+                receipt = [line for line in lines if " claude --session-id " in line]
                 self.assertEqual(len(receipt), 1, lines)
                 argv = shlex.split(receipt[0])
-                self.assertEqual(argv[-2:], ["--session-id", session])
+                self.assertEqual(argv[-4:], ["--session-id", session, "--run-id", run["run_id"]])
                 self.ledger().unlink()
 
     def test_px06_codex_receipt_command_quotes_the_parent_thread(self):
@@ -3274,7 +3407,7 @@ class BatchTwoGuardTests(GuardCase):
         engine = self.enable(session)
         self.prepare(engine, session)
         reason = self.stop_reason("claude", session)
-        self.assertIn(" claude --agent-id <agentId> --session-id=%s" % session, reason)
+        self.assertIn(" claude --session-id=%s" % session, reason)
         self.assertIn(" --session=%s abandon " % session, reason)
         self.assertNotIn("--session-id %s" % session, reason)
         self.assertNotIn("--session %s" % session, reason)
@@ -3358,12 +3491,11 @@ class BatchTwoGuardTests(GuardCase):
         self.assertAllowed(self.payload(brief="optimax-run: " + run["run_id"]))
 
     # ------------------------------------------------------------ Stop text per host
-    def test_codex_stop_text_says_to_wait_for_a_running_helper_then_assess(self):
+    def test_codex_stop_text_says_to_wait_for_a_running_helper_then_close_the_run(self):
         engine = self.enable_codex()
         self.prepare_codex(engine)
         reason = self.stop_reason("codex")
-        self.assertEqual(reason.splitlines()[-1], "If a helper is still running, wait for it to finish, then get its "
-                                                  "receipt and assess it.")
+        self.assertEqual(reason.splitlines()[-1], "If a helper is still running, wait for it to finish before scoring.")
         self.assertNotIn("say so and stop again", reason)
 
     def test_claude_stop_text_keeps_the_running_helper_line(self):
@@ -3378,17 +3510,6 @@ class BatchTwoGuardTests(GuardCase):
         for run in runs:
             self.assertTrue(any(" codex --parent-thread %s --task-name /root/%s" % (SESSION, run["task_name_marker"])
                                 in line for line in lines), (run["task_name_marker"], lines))
-
-    def test_stop_text_receipt_commands_are_accepted_by_receipt_py(self):
-        # Every receipt command the Stop text prints parses in receipt.py (placeholders aside): same flags and forms.
-        engine = self.enable()
-        self.prepare(engine)
-        import receipt
-        parser = receipt._parser()
-        reason = self.stop_reason("claude")
-        line = next(item for item in reason.splitlines() if " claude --agent-id " in item)
-        args = shlex.split(line)[4:]
-        self.assertEqual(parser.parse_args(["claude", "--agent-id", "a1"] + args[3:]).session_id, SESSION)
 
     def test_codex_stop_with_a_run_that_names_no_platform_still_blocks_with_a_receipt_command(self):
         gen = "g" * 32
@@ -3501,37 +3622,27 @@ class BatchThreeGuardTests(GuardCase):
         self.assertIn("doctor --repair", root)
 
     # ------------------------------------------------------------ CL-015
-    def test_stop_text_offers_the_unverified_assess_when_no_receipt_is_found(self):
+    def test_stop_text_offers_abandon_when_no_receipt_is_found(self):
         for host, prepare in (("claude", lambda: self.prepare(self.enable())),
                               ("codex", lambda: self.prepare_codex(self.enable_codex()))):
             with self.subTest(host=host):
                 self.ledger().unlink() if self.ledger().exists() else None
                 prepare()
                 lines = self.stop_reason(host).splitlines()
-                at = next(i for i, line in enumerate(lines) if "no receipt can be found" in line)
-                self.assertIn("verified false", lines[at])
-                self.assertIn("tell the user", lines[at])
-                assess = next(i for i, line in enumerate(lines) if " assess - <<" in line)
-                abandon = next(i for i, line in enumerate(lines) if line.startswith("For a helper that never ran"))
-                self.assertTrue(assess < at < abandon, lines)
+                reason = "\n".join(lines)
+                for needle in ("requested-only attribution", "abandon", "--no-helper-id", "cannot block follow-ups"):
+                    self.assertIn(needle, reason)
+                self.assertIn("--agent-id" if host == "claude" else "--task-name", reason)
+                self.assertNotIn("still assess", reason)
 
     # ------------------------------------------------------------ CL-044
-    def test_stop_text_with_several_runs_does_not_hard_code_the_first_run_id_in_the_assess_template(self):
-        for host, make in (("claude", lambda e: self.prepare(e)), ("codex", lambda e: self.prepare_codex(e))):
-            with self.subTest(host=host):
-                if self.ledger().exists():
-                    self.ledger().unlink()
-                engine = self.enable() if host == "claude" else self.enable_codex()
-                runs = [make(engine) for _ in range(3)]
-                reason = self.stop_reason(host)
-                template = next(line for line in reason.splitlines() if line.startswith('{"run_id":'))
-                for run in runs:
-                    self.assertNotIn(run["run_id"], template)  # no run id is taken for the others
-                    self.assertIn("run " + run["run_id"], reason)  # every run stays listed above the template
-                self.assertIn("<run_id", template)
-        self.ledger().unlink()
-        run = self.prepare(self.enable())  # a single run keeps its own id in the template
-        self.assertIn('{"run_id":"%s","score":' % run["run_id"], self.stop_reason("claude"))
+    def test_stop_assessment_guidance_does_not_select_one_of_several_runs(self):
+        runs = [self.prepare(self.enable()) for _ in range(3)]
+        reason = self.stop_reason("claude")
+        instruction = next(line for line in reason.splitlines() if "assess --json" in line)
+        for run in runs:
+            self.assertNotIn(run["run_id"], instruction)
+            self.assertIn("run " + run["run_id"], reason)
 
     # ------------------------------------------------------------ P1-R1-06
     def test_a_user_id_that_starts_with_a_dash_is_printed_in_the_equals_form(self):
@@ -3981,6 +4092,24 @@ class ReviewStackDispatchTests(StackCase):
         self.assertAllowed(self.review(), env=dict(off, OPTIMAX_GUARD="0"))
         # the scored dispatch rules keep both switches
         self.assertAllowed(self.payload(), env=off)
+
+    def test_review_marker_conflicts_and_repetitions_are_checked_without_activation(self):
+        self.manifest()
+        stack = self.line(self.graph())
+        review = "optimax-run: unscored (review)"
+        off = dict(self.env, OPTIMAX_AUTOACTIVATE="0")
+        self.engine().set_enabled(SESSION, False)
+        for ledger in ("off", "absent"):
+            for env in (self.env, off):
+                with self.subTest(ledger=ledger, auto=env.get("OPTIMAX_AUTOACTIVATE")):
+                    conflict = self.claude_payload(review + "\noptimax-run: abcd\n" + stack)
+                    self.assertIn("more than one optimax-run marker", self.denial(conflict, env=env))
+                    repeat = review + "\n" + review
+                    self.assertIn("optimax-stack:", self.denial(self.claude_payload(repeat), env=env))
+                    self.assertAllowed(self.claude_payload(repeat + "\n" + stack), env=env)
+                    self.assertAllowed(conflict, env=dict(env, OPTIMAX_GUARD="0"))
+            if ledger == "off":
+                shutil.rmtree(self.root / "model-perf")
 
     def test_an_off_session_still_follows_the_manifest_rules(self):
         self.engine().set_enabled(SESSION, False)

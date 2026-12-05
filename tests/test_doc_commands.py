@@ -153,6 +153,14 @@ class DispatchGuardDocTests(DocTestCase):
         # The 0.7.5 text said the guard does not check SendMessage; 0.7.6 does.
         self.assertDocLacks(text, "the guard does not check `sendmessage`", "SKILL.md")
 
+    def test_followup_guidance_checks_host_completion_before_messaging(self):
+        for name in ("skills/optimax/SKILL.md", "skills/optimax/references/calculator.md"):
+            text = normal(read(name))
+            with self.subTest(doc=name):
+                for phrase in ("before messaging a helper, check its completion in the host",
+                               "steer a live helper", "assess or abandon a finished helper", "then prepare rework"):
+                    self.assertDocHas(text, phrase, name)
+
     def test_codex_trust_keys_are_the_verified_ones_and_never_likely(self):
         for name in ("INSTALL.md", "skills/optimax/references/platforms.md",
                      "site/content/help/troubleshooting.md", "site/content/help/install.md"):
@@ -260,8 +268,8 @@ class ChangelogDocTests(DocTestCase):
         text = normal(self.section())
         self.assertDocHasAll(text, (
             # S1: guard, controller and receipt
-            "windows device name", "whose run was abandoned", "from the list above",
-            "assess the run with `verified` false", "a reader thread does the blocking read",
+            "windows device name", "whose run was abandoned", "instead of printing a heredoc or placeholder commands",
+            "requested-only attribution and `abandon` with the known helper id", "a reader thread does the blocking read",
             "before it opens a ledger", 'fork_turns "none"', "letter case", "names the missing family",
             "family by family", "strips the mark", "about 1.4 seconds", "fails on the merge path", "as `replaced`",
             "git -c <root> restore", "by the rule the hook uses", "the `_<label>` part as optional",
@@ -991,23 +999,19 @@ class SyncNoLedgerDocTests(DocTestCase):
 
 
 class ReceiptFailureDocTests(DocTestCase):
-    """0.7.6 MAC-C1 CL-015: when no receipt can be found, the run is still assessed, with verified false. The
-    controller's assess_instruction says so, and no page may say the run is left unassessed."""
+    """Close a finished helper without a receipt without inventing an assessment."""
 
     PAGES = ("skills/optimax/SKILL.md", "skills/optimax/references/platforms.md", "skills/optimax/references/calculator.md",
              "README.md", "site/content/docs/hosts-and-native-modes.md")
 
-    def test_no_page_leaves_a_run_without_a_receipt_unassessed(self):
+    def test_pages_close_finished_runs_without_a_receipt_via_abandon(self):
         for name in self.PAGES:
             text = normal(read(name))
             with self.subTest(doc=name):
-                self.assertDocLacks(text, "requested-only attribution and do not assess", name)
-                self.assertDocLacks(text, "requested only and is not assessed", name)
-                self.assertDocHas(text, "`verified` false", name)
-
-    def test_the_controller_instruction_says_the_same_as_the_pages(self):
-        script = read("skills/optimax/scripts/performance.py")
-        self.assertDocHas(script, "still assess, with verified false", "performance.py assess_instruction")
+                self.assertDocHas(text, "requested-only attribution", name)
+                self.assertDocHas(text, "`abandon`", name)
+                for stale in ("still assess", "still `assess`", "still assessed"):
+                    self.assertDocLacks(text, stale, name)
 
 
 class RoadmapDocTests(DocTestCase):
@@ -1088,8 +1092,8 @@ class Release076RepairDocTests(DocTestCase):
             "do not run `gh api` or any other network call",
             # timestamps, follow-ups, stop, assess
             "one timestamp grammar", "a fraction of 1 to 9 digits",
-            "cannot tell a finished helper from a running one", "no marker escape", "last resort",
-            "wait for it to finish, then get its receipt and assess",
+            "cannot tell a finished helper from a running one", "no marker escape",
+            "wait for it to finish before scoring",
             "if `exclusions` lists `session_disabled_or_changed`, tell the user",
             "the same marker line twice is allowed",
             "the hook's environment", "`shell_environment_policy.set`",
@@ -1153,11 +1157,10 @@ class Release076RepairDocTests(DocTestCase):
         for name, needles in self.NEEDLES.items():
             self.assertDocHasAll(normal(read(name)), needles, name)
 
-    def test_follow_up_text_matches_the_guard_which_offers_off_as_a_last_resort(self):
+    def test_follow_up_text_hands_off_the_prior_report_without_suggesting_off(self):
         text = normal(read("skills/optimax/references/calculator.md"))
-        self.assertDocLacks(text, "there is no escape", "calculator.md")
-        script = read("skills/optimax/scripts/dispatch_guard.py")
-        self.assertDocHas(script, "stop the guard for this session", "dispatch_guard.py")
+        self.assertDocHas(text, "give the new helper the files and the previous report", "calculator.md")
+        self.assertDocLacks(text, "prints the `off` command for the session", "calculator.md")
 
     def test_off_is_never_said_to_work_on_every_damaged_ledger(self):
         for path in OWNED_DOCS:

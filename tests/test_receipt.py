@@ -166,6 +166,32 @@ class ClaudeReceiptTests(ReceiptTestCase):
         self.assertEqual(out["record_count"], 9)
         self.assertEqual(Path(out["source_path"]), self.live_path())
 
+    def test_run_lookup_uses_only_the_exact_initial_marker_and_reports_ambiguity(self):
+        run = "a" * 32
+        marker = "optimax-run: " + run
+        def lookup():
+            return self.run_script("claude", "--session-id", LIVE_SESSION, "--run-id", run,
+                                   "--projects-dir", str(self.projects))
+
+        path = self.live_path()
+        lines = path.read_bytes().split(b"\n")
+        first = json.loads(lines[0])
+        first["message"]["content"] = marker + "extra"
+        lines[0] = json.dumps(first).encode()
+        path.write_bytes(b"\n".join(lines))
+        self.assertError(lookup(), 2, "not_found")
+        first["message"]["content"] = marker
+        lines[0] = json.dumps(first).encode()
+        path.write_bytes(b"\n".join(lines))
+        code, out, err = lookup()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["execution_id"], LIVE_AGENT)
+        self.assertEqual(out["source_path"], str(path))
+        alternate = path.with_name("agent-a123.jsonl")
+        first["agentId"] = "a123"
+        alternate.write_text(json.dumps(first) + "\n", encoding="utf-8")
+        self.assertError(lookup(), 3, "ambiguous")
+
     def test_session_id_narrows_and_wrong_session_is_not_found(self):
         code, out, err = self.claude(LIVE_AGENT, "--session-id", LIVE_SESSION)
         self.assertEqual(code, 0, err)
