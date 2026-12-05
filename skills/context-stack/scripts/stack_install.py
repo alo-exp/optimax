@@ -361,8 +361,8 @@ def opted_in_for(root, home=None, env=None):
 def grant_project_root(root, source, home=None, env=None, now=None):
     """Record the ``project_files`` opt-in (when not yet granted) and add ``root`` to the repositories it covers."""
     real = os.path.realpath(str(root))
-    if real in project_roots(home, env) and opted_in("project_files", home, env):
-        return
+    if real in project_roots(home, env):
+        return False
     data = _load_for_update(home, env)
     record = data["opt_ins"].get("project_files")
     if not (isinstance(record, dict) and record.get("decision") == "granted"):
@@ -372,6 +372,24 @@ def grant_project_root(root, source, home=None, env=None, now=None):
     record["roots"] = sorted(set(roots) | {real})
     data["log"].append({"at": _utc_now(now), "action": "opt_in_project", "target": real, "source": source})
     _save(data, home, env)
+    return True
+
+
+@_locked_update
+def withdraw_project_root(root, source, home=None, env=None, revoke_empty=False):
+    """Withdraw just the root granted by the failed command, keeping all other roots."""
+    roots = project_roots(home, env)
+    if root not in roots:
+        return False
+    roots = [item for item in roots if item != root]
+    data = _load_for_update(home, env)
+    data["log"].append({"at": _utc_now(), "action": "opt_out_project", "target": root, "source": source})
+    if not roots and revoke_empty:
+        _record(data, data["opt_ins"], "project_files", "revoked", source, "opt_out", None)
+    else:
+        data["opt_ins"]["project_files"]["roots"] = roots
+    _save(data, home, env)
+    return True
 
 
 @_locked_update
@@ -484,9 +502,7 @@ class Context:
         return None
 
     def program(self, name):
-        """argv[0] to use: the bare name when PATH finds it, an absolute path when only a user bin dir does."""
-        if rt.find_on_path(name, self.env.get("PATH", "")):
-            return name
+        """Bind argv[0] to the absolute executable that passed lookup."""
         return self.which(name)
 
     def node_version(self, program=None):
@@ -593,9 +609,9 @@ def _verify(tool, **extra):
     return _act("verify_tool", params, desc="verify %s and record its resolved version" % tool)
 
 
-def resolve_rtk_tag(runner, env=None):
+def resolve_rtk_tag(runner, env=None, git="git"):
     """Newest strict vX.Y.Z tag of rtk-ai/rtk via `git ls-remote`, or None when unreachable."""
-    rc, out, _ = runner(["git", "ls-remote", "--tags", "--refs", RTK_REPO], env=env, timeout=30)
+    rc, out, _ = runner([git, "ls-remote", "--tags", "--refs", RTK_REPO], env=env, timeout=30)
     if rc != 0:
         return None
     best = None
@@ -728,7 +744,7 @@ def _plan_rtk(plan, ctx):
         plan.steps.append(_cmd([brew, "tap", "rtk-ai/rtk"], group="rtk", alt="tap"))
         plan.steps.append(_cmd([brew, "install", "rtk"], group="rtk", alt="tap"))
     elif cargo and git:
-        tag = resolve_rtk_tag(ctx.runner, env=None)
+        tag = resolve_rtk_tag(ctx.runner, git=git)
         if tag is None:
             tag = RTK_FALLBACK_TAG
             plan.notes.append("could not list rtk tags (git ls-remote failed); using built-in fallback %s" % tag)
@@ -1392,7 +1408,12 @@ def plan_gitignore_block(project_root):
     if not path.exists():
         result["text"] = GITIGNORE_BLOCK
         return result
-    original = _read_lossless(path)
+    try:
+        original = _read_lossless(path)
+    except OSError as exc:
+        result.update(action="refused", reason="could not read %s: %s" % (path, exc))
+        return result
+    result["before"] = original
     eol = "\r\n" if "\r\n" in original else "\n"
     block_text = GITIGNORE_BLOCK.replace("\n", eol)
     lines = original.splitlines(keepends=True)

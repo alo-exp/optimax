@@ -1198,6 +1198,27 @@ class RetireCodexTests(HostCase):
         self.assertEqual(hooks["SessionStart"][1]["hooks"][0]["statusMessage"], "agentmemory: loading session context")
         self.assertEqual(len([c for c in change.description.split(";") if "hook.mjs" in c]), 6)
 
+    @needs_toml
+    def test_retire_removes_launched_scripts_but_keeps_script_references(self):
+        hook = 'node /opt/context-mode/hook.mjs --agent codex'
+        sibling_hooks = ['test -r /opt/context-mode/hook.mjs',
+                         'node /srv/check.mjs /opt/context-mode/hook.mjs',
+                         hook + ' && echo keep']
+        self.put(self.codex_hooks, {"hooks": {"PreToolUse": [group("Bash", hook, *sibling_hooks)]}})
+        self.put(self.codex_toml, '[mcp_servers.actual]\ncommand = "node"\n'
+                 'args = ["/opt/context-mode/server.mjs"]\n\n'
+                 '[mcp_servers.independent]\ncommand = "node"\n'
+                 'args = ["/srv/check.mjs", "/opt/context-mode/server.mjs"]\n\n'
+                 '[mcp_servers.preload]\ncommand = "node"\n'
+                 'args = ["--require", "/opt/context-mode/server.mjs", "/srv/check.mjs"]\n')
+        changes = {c.path: c.after for c in sh.plan_retire_codex(self.home, self.env, ("context_mode",))
+                   if c.kind == "write"}
+        hooks = json.loads(changes[self.codex_hooks])["hooks"].get("PreToolUse", [])
+        with self.subTest(kind="hooks"):
+            self.assertEqual(self.commands(hooks), [sibling_hooks])
+        with self.subTest(kind="servers"):
+            self.assertEqual(set(tomllib.loads(changes[self.codex_toml]).get("mcp_servers", {})), {"independent", "preload"})
+
     def test_a_retrust_note_accompanies_a_hooks_change(self):
         self.put(self.codex_hooks, real_codex_hooks())
         changes = sh.plan_retire_codex(self.home, self.env, self.ALL)
@@ -1707,6 +1728,9 @@ class BatchFiveLeanCtxFoldTests(HostCase):
         {"command": "/usr/bin/lean-ctx", "args": ["mcp"]},
     )
     KEPT = (
+        {"command": "python3", "args": ["/srv/independent/lean-ctx"]},
+        {"command": "npx", "args": ["/srv/independent/lean-ctx"]},
+        {"command": "npx", "args": ["--package", "lean-ctx", "independent"]},
         {"command": "npx", "args": ["-y", "@acme/lean-ctx-bin"]},
         {"command": "npx", "args": ["-y", "@lean-ctx-bin/server"]},
         {"command": "npx", "args": ["-y", "lean-ctx-bin-extra"]},

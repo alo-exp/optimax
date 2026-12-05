@@ -10,7 +10,7 @@ Optimax separates four kinds of evidence, and so should every claim about it: a 
 
 ## The Python suite
 
-Run it from the repository root with `python3 -B -m unittest discover -s tests`. On 4 December 2026, a run of the full suite on Linux with Python 3.13.18 ran 2,774 tests with none failing, skipped tests included, against the 0.7.6 source tree. The suite uses temporary directories, fake binaries, fake MCP servers and real temporary git repositories, and its stack tests run against temporary homes.
+Run it from the repository root with `python3 -B -m unittest discover -s tests`. On 4 December 2026, a run of the full suite on Linux with Python 3.13.18 ran 2,774 tests with none failing, skipped tests included, against the 0.7.6 source tree. The current source tree collects 2,789 tests; the table below is a collection count, not a new full-suite run. The suite uses temporary directories, fake binaries, fake MCP servers and real temporary git repositories, and its stack tests run against temporary homes.
 
 | File | Tests | What it covers |
 | --- | --- | --- |
@@ -43,14 +43,14 @@ Run it from the repository root with `python3 -B -m unittest discover -s tests`.
 | `test_windows_locking.py` | 17 | Portable regressions for Windows lock selection, errors and cleanup |
 | `test_optimax_packaging.py` | 34 | Archive contents, manifests, versions against the changelog, four hooks, no root `plugin.json`, determinism |
 | `test_release_safety.py` | 21 | Failure safety for archive building and promotion: rollback, interruption, symlinks, foreign files |
-| `test_stack_cli.py` | 335 | The `stack.py` CLI against temporary homes, fake binaries and fake MCP servers |
-| `test_stack_hosts.py` | 185 | Claude and Codex host planners and the atomic applier |
+| `test_stack_cli.py` | 349 | The `stack.py` CLI against temporary homes, fake binaries and fake MCP servers |
+| `test_stack_hosts.py` | 186 | Claude and Codex host planners and the atomic applier |
 | `test_stack_install.py` | 130 | The consent store, install plans, services and project files |
 | `test_stack_probe.py` | 61 | MCP handshakes, health, identity, versions and duplicate detection |
 | `test_stack_runtime.py` | 77 | The manifest runtime |
 | `test_stack_toml.py` | 55 | The structural, text-preserving Codex `config.toml` editor |
 
-Each count is the number of tests that `unittest.TestLoader` collects from that file on the same date. Skipped tests are included, subtests are not, and the rows sum to the total above. The table lists every `test_*.py` file in `tests/`.
+Each count is the number of tests that `unittest.TestLoader` collects from that file in the current source tree. Skipped tests are included, subtests are not, and the rows sum to the total above. The table lists every `test_*.py` file in `tests/`.
 
 The suites also cover the current three-tool behaviour and the retirement of the other two. A compatibility fixture, `tests/fixtures/legacy-manifest-v0.6.1.json`, is the 0.6.1 legacy manifest that the migration tests read.
 

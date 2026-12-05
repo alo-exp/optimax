@@ -89,6 +89,7 @@ class Change:
     argv: Optional[List[str]] = None
     receipts: List[Tuple[str, str, Optional[Dict[str, Any]]]] = field(default_factory=list)
     name: Optional[str] = None  # for ``drift``: the MCP entry that was left unchanged
+    plugin_replacements: Dict[str, Tuple[str, Any]] = field(default_factory=dict)
 
     @property
     def changes_file(self) -> bool:
@@ -445,8 +446,18 @@ def native_connect_entry(name: str, current: Any) -> bool:
     return (args[1:] if args[:1] == ["-y"] else args) == ["@agentmemory/mcp"]
 
 
-_LEANCTX_NAMES = ("lean-ctx", "lean-ctx-standalone", "lean-ctx-bin")
-_LEANCTX_VERSIONED = ("lean-ctx@", "lean-ctx-bin@")
+_LEANCTX_BINARIES = ("lean-ctx", "lean-ctx-standalone", "lean-ctx-bin")
+_LEANCTX_PACKAGES = re.compile(r"lean-ctx(?:-bin)?(?:@[^/\\\s]+)?\Z")
+
+
+def _package_operand(args: Sequence[str]) -> str:
+    # Only accept switches whose arity we know, not --package or an arbitrary option value.
+    args = list(args)
+    while args and args[0] in ("-y", "--yes", "-q", "--quiet"):
+        args.pop(0)
+    if args[:1] == ["--"]:
+        args.pop(0)
+    return args[0] if args else ""
 
 
 def _alias_is_tool(canon: str, alias: str, entry: Any) -> bool:
@@ -458,11 +469,8 @@ def _alias_is_tool(canon: str, alias: str, entry: Any) -> bool:
     program = _program_name(entry.get("command"))
     args = [a for a in entry.get("args", []) if isinstance(a, str)] if isinstance(entry.get("args"), list) else []
     if canon == "leanctx":
-        # exactly: the lean-ctx or lean-ctx-standalone binary, lean-ctx@<version>, or the lean-ctx-bin npm package (any
-        # version, what the installer's npm fallback installs); no scoped package and no other lean-ctx-* name
-        first = [a for a in args if not a.startswith("-")][:1]  # a scoped package (@acme/...) is someone else's
-        names = [program] + [os.path.basename(a.replace("\\", "/")).lower() for a in first if not a.startswith("@")]
-        return any(n in _LEANCTX_NAMES or n.startswith(_LEANCTX_VERSIONED) for n in names if n)
+        return program in _LEANCTX_BINARIES or (program in _PACKAGE_RUNNERS
+                and _LEANCTX_PACKAGES.fullmatch(_package_operand(args)) is not None)
     return True
 
 
@@ -533,13 +541,15 @@ def plan_claude_mcp(entries: Mapping[str, Mapping[str, Any]], home: Optional[Any
 
 # ---------------------------------------------------------------- hook identity
 
-def _command_identity(command: Any) -> Tuple[Optional[str], List[str]]:
+def _command_identity(command: Any, strict: bool = False) -> Tuple[Optional[str], List[str]]:
     """(program basename, args) of a hook command; env-var prefixes are ignored."""
     if not isinstance(command, str) or not command.strip():
         return None, []
     try:
         tokens = shlex.split(command, posix=not re.search(r"(^|\s|\")[A-Za-z]:\\", command))
     except ValueError:
+        if strict:
+            return None, []
         tokens = command.split()
     while tokens and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0]):
         tokens.pop(0)
@@ -555,17 +565,12 @@ def _command_identity(command: Any) -> Tuple[Optional[str], List[str]]:
 def _hook_is(hook: Any, program: str, lead: Sequence[str]) -> bool:
     if not isinstance(hook, dict):
         return False
-    if program == "*":  # a script-named hook: some word of the command ends with the script path, exactly
+    if program == "*":  # a script-named hook must actually launch the script
         command = hook.get("command")
-        if not isinstance(command, str):
-            return False
-        command = command.replace("\\", "/")
-        try:
-            words = shlex.split(command)
-        except ValueError:
-            words = command.split()
-        words = [w.strip("\"'") for w in words]
-        return all(any(w == token or w.endswith("/" + token) for w in words) for token in lead)
+        if not isinstance(command, str) or re.search(r"[;&|<>`\r\n()]", command):
+            return False  # leave compound shell commands alone
+        prog, args = _command_identity(command, strict=True)
+        return len(lead) == 1 and _launches_script(prog, args, lead[0])
     prog, args = _command_identity(hook.get("command"))
     return prog == program and tuple(args[:len(lead)]) == tuple(lead)
 
@@ -723,11 +728,14 @@ def plan_claude_plugin(home: Optional[Any] = None, env: Optional[Mapping[str, st
     if not targets:
         return infos
     new = copy.deepcopy(data)
+    replacements = {}
     for key in targets:
         new["enabledPlugins"][key] = False
+        name = "context-mode" if key == CM_PLUGIN else "leanctx"
+        replacements[key] = (name, servers.get(name))
     return [Change(path, "disable Claude plugin{} {} (the shared MCP entries replace {})".format(
         "s" if len(targets) > 1 else "", ", ".join(targets), "them" if len(targets) > 1 else "it"),
-        text, _dump_json(new, text), host="claude")] + infos
+        text, _dump_json(new, text), host="claude", plugin_replacements=replacements)] + infos
 
 
 # ---------------------------------------------------------------- Codex MCP
@@ -861,6 +869,23 @@ def _program_name(command: Any) -> str:
     return program
 
 
+def _launches_script(program: Optional[str], args: Sequence[str], script: str) -> bool:
+    if program not in _SCRIPT_RUNNERS:
+        return False
+    if program == "deno":
+        if not args or args[0] != "run":
+            return False
+        args = args[1:]
+    elif program == "bun" and args[:1] == ["run"]:
+        args = args[1:]
+    if args[:1] == ["--"]:
+        args = args[1:]
+    if not args or not isinstance(args[0], str):
+        return False
+    operand = args[0].strip("\"'").replace("\\", "/")
+    return not operand.startswith("-") and (operand == script or operand.endswith("/" + script))
+
+
 def _is_cm_server(name: Any, entry: Any) -> bool:
     """A server registration that launches Context Mode, whatever its key: its PROGRAM is ``context-mode``, a package
     runner (``npx -y context-mode``) starts that package, or Node runs its ``context-mode/server.mjs``.  An argument
@@ -870,15 +895,15 @@ def _is_cm_server(name: Any, entry: Any) -> bool:
     if not isinstance(entry, Mapping):
         return False
     program = _program_name(entry.get("command"))
-    args = [a for a in entry.get("args", []) if isinstance(a, str)] if isinstance(entry.get("args"), list) else []
     if program == "context-mode":
         return True
+    args = entry.get("args", [])
+    if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        return False
     if program in _PACKAGE_RUNNERS:
-        package = next((a for a in args if not a.startswith("-")), "")
+        package = _package_operand(args)
         return package == "context-mode" or package.startswith("context-mode@")
-    if program in _SCRIPT_RUNNERS:
-        return any(a.replace("\\", "/").endswith("/context-mode/server.mjs") for a in args)
-    return False
+    return _launches_script(program, args, "context-mode/server.mjs")
 
 
 def _retire_hook_specs(table: Mapping[str, Any], tools: Iterable[str]) -> List[Tuple[str, Sequence[str]]]:
@@ -1025,9 +1050,29 @@ def _hook_findings(events: Mapping[str, Any], table: Mapping[str, Any], host: st
     return out
 
 
+def read_codex_servers(path: Path) -> Tuple[Dict[str, Any], Optional[str]]:
+    """Read the decoded server map and distinguish a missing file from an unreadable config."""
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except FileNotFoundError:
+        return {}, None
+    except (OSError, UnicodeDecodeError) as exc:
+        return {}, "cannot read it: {}".format(exc)
+    if not text.strip():
+        return {}, None
+    try:
+        servers = stack_toml.loads(text).get(stack_toml.ROOT, {})
+    except stack_toml.TomlEditError as exc:
+        return {}, str(exc)
+    if not isinstance(servers, dict):
+        return {}, "mcp_servers is not a table"
+    return servers, None
+
+
 def retired_wiring(home: Optional[Any] = None, hosts: Sequence[str] = ("claude", "codex"),
                    project: Optional[Any] = None, unreadable: Optional[List[Dict[str, str]]] = None,
-                   env: Optional[Mapping[str, str]] = None) -> List[Dict[str, Any]]:
+                   env: Optional[Mapping[str, str]] = None,
+                   codex_config: Optional[Tuple[Dict[str, Any], Optional[str]]] = None) -> List[Dict[str, Any]]:
     """Everything that still wires RTK or Context Mode on the selected hosts (read only).
 
     ``scope`` is ``user`` for what Optimax's wiring writes and ``retire`` removes, and ``project`` for registrations
@@ -1080,24 +1125,12 @@ def retired_wiring(home: Optional[Any] = None, hosts: Sequence[str] = ("claude",
     if "codex" in hosts:
         hooks_path, cfg_path = codex_hooks_path(home, env), codex_config_path(home, env)
         found += _hook_findings(_hooks_of(load(hooks_path)), RETIRE_CODEX_HOOKS, "codex", hooks_path)
-        try:
-            text = cfg_path.read_bytes().decode("utf-8")
-        except FileNotFoundError:
-            text = ""
-        except (OSError, UnicodeDecodeError) as exc:
-            text = ""
-            if unreadable is not None:
-                unreadable.append({"path": str(cfg_path), "reason": "cannot read it: {}".format(exc)})
-        if text:
-            try:
-                tables = stack_toml.loads(text).get(stack_toml.ROOT)
-            except stack_toml.TomlEditError as exc:
-                tables = None
-                if unreadable is not None:
-                    unreadable.append({"path": str(cfg_path), "reason": str(exc)})
-            for name, entry in (tables.items() if isinstance(tables, dict) else []):
-                if _is_cm_server(name, entry):
-                    found.append(_finding("context_mode", "codex", "mcp", cfg_path, "mcp_servers.{}".format(name)))
+        tables, problem = codex_config if codex_config is not None else read_codex_servers(cfg_path)
+        if problem and unreadable is not None:
+            unreadable.append({"path": str(cfg_path), "reason": problem})
+        for name, entry in tables.items():
+            if _is_cm_server(name, entry):
+                found.append(_finding("context_mode", "codex", "mcp", cfg_path, "mcp_servers.{}".format(name)))
     return found
 
 
@@ -1107,11 +1140,12 @@ def _hooks_of(data: Mapping[str, Any]) -> Mapping[str, Any]:
     return {k: v for k, v in data.items() if isinstance(v, list)}
 
 
-def context_mode_state(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None) -> str:
+def context_mode_state(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None,
+                       codex_config: Optional[Tuple[Dict[str, Any], Optional[str]]] = None) -> str:
     """``registered`` (Context Mode is wired with some host at user scope, plugin included), ``absent`` or ``unknown``
     (a config file that could hold it cannot be read, and no registration was seen elsewhere)."""
     unreadable = []  # type: List[Dict[str, str]]
-    found = retired_wiring(home, ("claude", "codex"), unreadable=unreadable, env=env)
+    found = retired_wiring(home, ("claude", "codex"), unreadable=unreadable, env=env, codex_config=codex_config)
     if any(f["tool"] == "context_mode" and f["scope"] == "user" for f in found):
         return "registered"
     return "unknown" if unreadable else "absent"
@@ -1385,6 +1419,21 @@ def apply(changes: Iterable[Change], env: Optional[Mapping[str, str]] = None, ho
             result.errors.append("{} changed since it was planned; refusing to overwrite (re-run plan)".format(path))
             continue
         final = chain[-1].after
+        replacements = {key: replacement for change in chain for key, replacement in change.plugin_replacements.items()}
+        if replacements and not dry_run:
+            mcp_path = claude_json_path(home, env)
+            config, _, blocked = _json_object(mcp_path, "claude", None)
+            servers = (config or {}).get("mcpServers")
+            missing = [key for key, (name, entry) in replacements.items()
+                       if blocked or not isinstance(entry, dict) or not isinstance(servers, dict)
+                       or servers.get(name) != entry]
+            if missing:
+                settings = json.loads(final)
+                for plugin in missing:
+                    settings["enabledPlugins"][plugin] = True
+                    result.errors.append("left {} enabled: its shared MCP replacement was not confirmed in {}"
+                                         .format(plugin, mcp_path))
+                final = _dump_json(settings, final)
         needs_write = final != current
         if needs_write and dry_run:
             result.applied.append(key)

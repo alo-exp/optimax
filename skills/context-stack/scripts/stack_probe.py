@@ -414,67 +414,10 @@ def _servers(doc):
     return servers if isinstance(servers, dict) else {}
 
 
-_TOML_HEADER = re.compile(r'^\s*\[\s*mcp_servers\s*\.\s*(?:"([^"]+)"|\'([^\']+)\'|([A-Za-z0-9_\-]+))\s*(?:\.[^\]]*)?\]\s*(?:#.*)?$')
-
-
-def _lines_outside_strings(text):
-    """The lines of a TOML text that begin outside any multi-line string (a ``[table]`` look-alike inside
-    ``\"\"\"...\"\"\"`` or ``'''...'''`` is text, not a table)."""
-    lines, open_quote, i, n = [], None, 0, len(text)
-    start = 0
-    begins_outside = True
-    while i <= n:
-        at_end = i == n
-        ch = "" if at_end else text[i]
-        if open_quote:
-            if ch == "\\" and open_quote == '"""':
-                i += 2
-                continue
-            if not at_end and text.startswith(open_quote, i):
-                run = 3
-                while run < 5 and text.startswith(open_quote[0], i + run):
-                    run += 1  # up to two more quotes before the closing three belong to the string
-                open_quote = None
-                i += run
-                continue
-        elif ch == "#":
-            while i < n and text[i] != "\n":
-                i += 1
-            continue
-        elif ch in "\"'" and not at_end:
-            if text.startswith(ch * 3, i):
-                open_quote = ch * 3
-                i += 3
-                continue
-            j = i + 1  # a one-line string: skip to its closing quote, or stop at the newline (which ends the line)
-            while j < n and text[j] != "\n" and text[j] != ch:
-                j += 2 if (ch == '"' and text[j] == "\\" and text[j + 1:j + 2] != "\n") else 1
-            i = j + 1 if j < n and text[j] == ch else min(j, n)
-            continue
-        if at_end or ch == "\n":
-            if begins_outside and (not at_end or start < n):
-                lines.append(text[start:i])
-            start = i + 1
-            begins_outside = open_quote is None
-        i += 1
-    return lines
-
-
-def _codex_names(toml_text):
-    names = []
-    for line in _lines_outside_strings(toml_text or ""):
-        match = _TOML_HEADER.match(line)
-        if match:
-            name = match.group(1) or match.group(2) or match.group(3)
-            if name not in names:
-                names.append(name)
-    return names
-
-
-def duplicate_registrations(claude_json, settings_json, project_mcp_json, codex_toml_text):
+def duplicate_registrations(claude_json, settings_json, project_mcp_json, codex_servers):
     """Find tools registered more than once on one host.
 
-    Inputs are parsed JSON dicts (or None) and Codex config.toml text. Returns a list of
+    Inputs are parsed Claude documents and a parsed map of Codex registrations. Returns a list of
     {tool, kind, host, names, locations} where kind is `alias` (lean-ctx + leanctx),
     `scope` (user/project/.mcp.json copies) or `plugin` (Context Mode plugin + MCP entry).
     """
@@ -525,8 +468,9 @@ def duplicate_registrations(claude_json, settings_json, project_mcp_json, codex_
     emit("claude", claude_hits, plugin=plugin_on, lean_plugin=lean_plugin_on)
 
     codex_hits = {}
-    for name in _codex_names(codex_toml_text):
-        note(codex_hits, "~/.codex/config.toml", name)
+    for name, entry in (codex_servers or {}).items():
+        if isinstance(entry, dict) and entry.get("enabled") is not False:
+            note(codex_hits, "~/.codex/config.toml", name)
     emit("codex", codex_hits)
     return found
 

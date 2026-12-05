@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
@@ -239,9 +240,9 @@ def _display_text(text, path):
     if not text:
         return text
     name = str(path)
-    if name.endswith(".json") and ('"mcpServers"' in text or '"tools"' in text):
+    if name.endswith(".json"):
         return _json_view(text)
-    if name.endswith(".toml") and "mcp_servers" in text:
+    if name.endswith(".toml"):
         return _toml_view(text)
     return text
 
@@ -424,13 +425,22 @@ def rebase_env(env, home):
                  "CODEX_HOME", "CLAUDE_CONFIG_DIR"):
         value = out.get(name)
         if value:
-            # the runtime strips and expands OPTIMAX_STACK_HOME; judge the directory it will really use
-            where = rt.state_dir({name: value}, home) if name == "OPTIMAX_STACK_HOME" else value
-            # expand "~" (the host code does, against the real HOME) and follow symlinks before judging containment
             try:
+                if name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR"):
+                    override = hosts_mod._override_dir(out, name)
+                    if override is None:
+                        del out[name]
+                        continue
+                    where = override
+                else:
+                    where = rt.state_dir({name: value}, home) if name == "OPTIMAX_STACK_HOME" else value
                 target = os.path.realpath(os.path.expanduser(str(where)))
-                inside = os.path.commonpath([target, os.path.realpath(str(home))]) == os.path.realpath(str(home))
-            except ValueError:
+                root = os.path.realpath(str(home))
+                inside = os.path.commonpath([target, root]) == root
+                if inside and name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR"):
+                    # Pass the checked directory, not the original relative or padded spelling.
+                    out[name] = target if target == target.strip() else target + os.sep + "."
+            except (ValueError, RuntimeError):
                 inside = False
             if not inside:
                 del out[name]
@@ -591,11 +601,6 @@ def project_roots(c):
     return si.project_roots(c.home, c.env)
 
 
-def grant_project_root(c, root, source):
-    """Add ``root`` to the repositories the ``project_files`` opt-in covers (the opt-in itself is recorded separately)."""
-    si.grant_project_root(root, source, c.home, c.env)
-
-
 class View:
     """Stored consent plus what the current command would record (for plans and dry runs)."""
 
@@ -604,6 +609,7 @@ class View:
         self.p_tools = {t: set(caps) for t in tools} if caps else {}
         self.p_opts = set(c.opt_ins) if with_opts else set()
         self.project_refused = None
+        self.new_project_root = None
         if "project_files" in self.p_opts:  # the opt-in is for this project root: a refused root cannot take it
             self.project_refused = project_refusal(c, c.project_dir())
             if self.project_refused:
@@ -664,10 +670,14 @@ def opt_out(c, names, source):
     return si.opt_out(names, source, c.home, c.env)
 
 
-def forget_failed_opt_ins(c, result, failed, source):
-    """An opt-in recorded by this very command is withdrawn again when the change it gates did not happen."""
+def forget_failed_opt_ins(c, view, result, failed, source):
+    """Withdraw only consent added by this command for changes that failed."""
     fresh = {line.split(": ", 1)[1] for line in result.get("consent_recorded", []) if line.startswith("opt-in: ")}
-    gone = opt_out(c, [n for n in failed if n in fresh], source)
+    gone = opt_out(c, [n for n in failed if n in fresh and n != "project_files"], source)
+    if "project_files" in failed and view.new_project_root:
+        if si.withdraw_project_root(view.new_project_root, source, c.home, c.env,
+                                    revoke_empty="project_files" in fresh):
+            gone.append("project_files")
     if gone:
         result["opt_ins_not_kept"] = gone
         result["notes"].append("opt-in %s was not kept because the change it gates failed; fix the cause and run it "
@@ -680,11 +690,13 @@ def record_consent(c, view, source):
         fresh = sorted(cap for cap in caps if not si.granted(tool, cap, c.home, c.env))
         if fresh:
             si.grant([tool], fresh, source, c.home, c.env)
-    fresh_opts = sorted(n for n in view.p_opts if not si.opted_in(n, c.home, c.env))
+    fresh_opts = sorted(n for n in view.p_opts - {"project_files"} if not si.opted_in(n, c.home, c.env))
     if fresh_opts:
         si.opt_in(fresh_opts, source, c.home, c.env)
     if "project_files" in view.p_opts:
-        grant_project_root(c, c.project_dir(), source)
+        root = os.path.realpath(str(c.project_dir()))
+        if si.grant_project_root(root, source, c.home, c.env):
+            view.new_project_root = root
     for spec in c.licenses:
         if not si.license_accepted(spec.partition("=")[0], c.home, c.env):
             si.accept_license(spec, source, c.home, c.env)
@@ -1078,43 +1090,53 @@ def snapshot_files(c):
             snap[str(path)] = Path(path).read_bytes()
         except OSError:
             snap[str(path)] = None
-    stamp = si.utc_now().replace(":", "").replace("-", "")
+    save_tool_snapshot(c, snap)
+    return snap
+
+
+def save_tool_snapshot(c, snap):
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     root = rt.backups_dir(c.env, c.home) / (stamp + "-pre-install")
     for key, data in snap.items():
         if data is not None:
             target = root / hosts_mod._backup_name(Path(key))
             si.atomic_write(target, data.decode("utf-8", "surrogateescape"), mode=0o600, private_dir=True)
     rt.prune_backups(c.env, c.home)  # this copy is written after the consent save pruned; keep the bound
-    return snap
+    return root
 
 
 def snapshot_instruction_files(c):
     snap = {}
     for path in instruction_files(c):
         try:
-            snap[str(path)] = Path(path).read_bytes()
-        except OSError:
+            snap[str(path)] = path.read_bytes()
+        except FileNotFoundError:
             snap[str(path)] = None
     return snap
 
 
-def restore_instruction_files(c, snap):
+def restore_instruction_files(c, snap, errors=None):
     """Updaters (lean-ctx update, brew upgrade) rewrite CLAUDE.md and AGENTS.md; put them back byte for byte."""
     restored = []
     for path in instruction_files(c):
         before = snap.get(str(path))
         try:
-            now = path.read_bytes()
-        except OSError:
-            now = None
-        if now == before:
-            continue
-        if before is None:
-            path.unlink()
-        else:
-            si.atomic_write(path, before.decode("utf-8", "surrogateescape"), mode=path.stat().st_mode & 0o777
-                             if path.exists() else 0o644)
-        restored.append(str(path))
+            try:
+                now = path.read_bytes()
+            except FileNotFoundError:
+                now = None
+            if now == before:
+                continue
+            if before is None:
+                path.unlink()
+            else:
+                si.atomic_write(path, before.decode("utf-8", "surrogateescape"), mode=path.stat().st_mode & 0o777
+                                if path.exists() else 0o644)
+            restored.append(str(path))
+        except OSError as exc:
+            if errors is None:
+                raise
+            errors.append("could not restore instruction file %s: %s" % (path, exc))
     return restored
 
 
@@ -1485,7 +1507,7 @@ def build_wire(c, view, post_install=True):
                 else:
                     w.notes.append("project .gitignore not changed: %s" % plan["reason"])
             elif plan["action"] != "unchanged":
-                before = read_text(plan["path"])
+                before = plan.get("before")
                 w.items.append({"id": "file:%s" % plan["path"], "kind": "file", "gate": "project_files", "granted": granted,
                                 "path": plan["path"], "description": "add the agentmemory managed block to .gitignore",
                                 "diff": unified(before, plan["text"], plan["path"])})
@@ -1589,7 +1611,13 @@ def execute_wire(c, view, w, post_install=True):
         else:
             # Tool commands such as `graphify install` may rewrite CLAUDE.md / AGENTS.md; whatever happens
             # (failure or exception), put the instruction files back byte for byte before going on.
-            snap = snapshot_instruction_files(c)
+            try:
+                snap = snapshot_instruction_files(c)
+                recovery = save_tool_snapshot(c, snap)
+            except OSError as exc:
+                result["errors"].append("instruction snapshot failed; host commands not run: %s" % exc)
+                result["failed_opt_ins"] = sorted(si.OPT_INS)
+                return result
             done = load_post_install(c)
             try:
                 for plan in w.post_plans:
@@ -1599,12 +1627,22 @@ def execute_wire(c, view, w, post_install=True):
                             done.add(" ".join(step.argv))
                     if not res["ok"]:
                         result["errors"].append("%s host command failed: %s" % (plan.tool, res["error"]))
+            except (OSError, RuntimeError) as exc:
+                result["errors"].append("host command failed: %s" % exc)
             finally:
-                save_post_install(c, done)
-                restored = restore_instruction_files(c, snap)
+                restore_errors = []
+                restored = restore_instruction_files(c, snap, errors=restore_errors)
                 if restored:
                     result["instruction_files_restored"] = restored
                     result["notes"].append("a tool command rewrote %s; restored byte for byte" % ", ".join(restored))
+                result["errors"].extend("%s (snapshot: %s)" % (error, recovery) for error in restore_errors)
+                try:
+                    save_post_install(c, done)
+                except OSError as exc:
+                    result["errors"].append("could not save host command receipt %s: %s" % (post_install_path(c), exc))
+            if restore_errors:
+                result["failed_opt_ins"] = sorted(si.OPT_INS)
+                return result
     # 3. agentmemory .env
     if w.env_plan and w.env_plan["action"] not in ("unchanged", "skip-existing"):
         if ci:
@@ -1754,21 +1792,31 @@ def cmd_wire(c, repair=False):
         result["notes"].append("withdrew opt-in %s: it no longer applies to wire or repair; files already changed "
                                "stay as they are" % ", ".join(withdrawn))
     pre = {"installs": []}
-    if repair:
-        missing = [t for t in c.tools if not c.cli_path(t, c.manifest()) and view.tool(t, "install")]
-        for tool in missing:
-            entries = [e for e in install_entries(c, view, "install") if e["tool"] == tool]
-            for entry in entries:
-                if entry["status"] == "planned":
-                    res = si.run_plan(entry["plan"], dry_run=False, ctx=c.ctx)
-                    si.record_install(res, c.ctx)
-                    pre["installs"].append({"tool": tool, "ok": res["ok"], "error": res["error"]})
-        if missing:
-            w = build_wire(c, view, post_install=False)
-    outcome = execute_wire(c, view, w, post_install=not repair)
+    rollback_source = "stack.py %s: the gated change failed" % result["command"]
+    try:
+        if repair:
+            missing = [t for t in c.tools if not c.cli_path(t, c.manifest()) and view.tool(t, "install")]
+            for tool in missing:
+                entries = [e for e in install_entries(c, view, "install") if e["tool"] == tool]
+                for entry in entries:
+                    if entry["status"] == "planned":
+                        res = si.run_plan(entry["plan"], dry_run=False, ctx=c.ctx)
+                        si.record_install(res, c.ctx)
+                        pre["installs"].append({"tool": tool, "ok": res["ok"], "error": res["error"]})
+            if missing:
+                w = build_wire(c, view, post_install=False)
+    except Exception:
+        # Repair has not run any gated writes yet; don't retain their new grants.
+        forget_failed_opt_ins(c, view, result, si.OPT_INS, rollback_source)
+        raise
+    try:
+        outcome = execute_wire(c, view, w, post_install=not repair)
+    except Exception:
+        # Project writes are last. Do not keep a new root grant if that phase did not finish.
+        forget_failed_opt_ins(c, view, result, {"project_files"}, rollback_source)
+        raise
     result.update(outcome)
-    forget_failed_opt_ins(c, result, outcome.get("failed_opt_ins", ()), "stack.py %s: the gated change failed"
-                          % result["command"])
+    forget_failed_opt_ins(c, view, result, outcome.get("failed_opt_ins", ()), rollback_source)
     result["handshakes"] = handshake_summary(w.handshakes)
     result["disabled_tools"] = w.disabled
     result["installs"] = pre["installs"]
@@ -1840,7 +1888,7 @@ def _env_hides(env, where):
     return out
 
 
-def leanctx_hidden_by_host(c, lean_cfg, lean_cfg_err=None):
+def leanctx_hidden_by_host(c, lean_cfg, lean_cfg_err, codex_config):
     """(found, unknown): host-level settings that still hide LeanCTX's execute, search, fetch or index tools (Context
     Mode is retired), and the config files that could not be read, so what they hide is unknown."""
     found, unknown = [], []
@@ -1872,12 +1920,11 @@ def leanctx_hidden_by_host(c, lean_cfg, lean_cfg_err=None):
         if names:
             found.append("claude settings.json disabledTools hides %s" % ", ".join(names))
     if "codex" in c.hosts:
-        text = read_text(hosts_mod.codex_config_path(c.home, c.env)) or ""
-        if text:
-            try:
-                from_servers(stack_toml.loads(text).get(stack_toml.ROOT), "codex", "config.toml")
-            except stack_toml.TomlEditError as exc:
-                unknown.append("codex config.toml: %s" % exc)
+        servers, problem = codex_config
+        if problem:
+            unknown.append("codex config.toml: %s" % problem)
+        else:
+            from_servers(servers, "codex", "config.toml")
     return found, unknown
 
 
@@ -1954,7 +2001,11 @@ def run_verify(c):
                 "%s (%s)" % (n, "/".join(sorted(set(o)))) for n, o in sorted(overlap.items())))
         else:
             add("mcp-overlap", "pass", "no overlapping tool names across %s" % ", ".join(rt.MCP_NAMES[t] for t in guarded))
-    cm_state = hosts_mod.context_mode_state(c.home, c.env)
+    cfg_path = hosts_mod.codex_config_path(c.home, c.env)
+    codex_config = hosts_mod.read_codex_servers(cfg_path)
+    codex_servers, codex_problem = codex_config
+    codex_unknown = "Codex registrations unknown in %s: %s" % (cfg_path, codex_problem) if codex_problem else ""
+    cm_state = hosts_mod.context_mode_state(c.home, c.env, codex_config=codex_config)
     cm_registered = cm_state != "absent"  # unknown keeps the overlap tools hidden, as when it is registered
     if "leanctx" in exposed:
         shell = [t for t in exposed["leanctx"] if "shell" in str(t).lower()]
@@ -1974,7 +2025,7 @@ def run_verify(c):
         if still.unknown:
             notes.append("lean-ctx tools not known to be safe (review): " + ", ".join(still.unknown))
         if cm_state == "absent":
-            hidden, unknown = leanctx_hidden_by_host(c, lean_cfg, lean_cfg_err)
+            hidden, unknown = leanctx_hidden_by_host(c, lean_cfg, lean_cfg_err, codex_config)
             if hidden:
                 add("leanctx-hidden-tools", "warn", "settings still hide LeanCTX's execute, search or fetch tools, "
                     "which replace Context Mode's: " + "; ".join(hidden), findings=hidden, unknown=unknown)
@@ -1994,16 +2045,18 @@ def run_verify(c):
     claude_json = read_json(hosts_mod.claude_json_path(c.home, c.env)) if "claude" in c.hosts else None
     settings = read_json(hosts_mod.claude_settings_path(c.home, c.env)) if "claude" in c.hosts else None
     project_mcp = read_json(c.project_dir() / ".mcp.json") if "claude" in c.hosts else None
-    codex_text = (read_text(hosts_mod.codex_config_path(c.home, c.env)) or "") if "codex" in c.hosts else ""
-    dups = stack_probe.duplicate_registrations(claude_json, settings, project_mcp, codex_text)
+    dups = stack_probe.duplicate_registrations(claude_json, settings, project_mcp,
+                                              codex_servers if "codex" in c.hosts else {})
+    duplicate_unknown = codex_unknown if "codex" in c.hosts else ""
     if not c.hosts:
         add("duplicates", "skip", "no host selected")
     elif not dups:
-        add("duplicates", "pass", "no duplicate registrations")
+        add("duplicates", "warn" if duplicate_unknown else "pass", duplicate_unknown or "no duplicate registrations")
     else:
         text = "; ".join("%s:%s on %s (%s)" % (d["kind"], d["tool"], d["host"], ", ".join(d["names"])) for d in dups)
         hard = any(d["kind"] in ("alias", "plugin") for d in dups)
-        add("duplicates", "fail" if hard else "warn", text, findings=dups)
+        add("duplicates", "fail" if hard else "warn", text + ("; " + duplicate_unknown if duplicate_unknown else ""),
+            findings=dups)
     # Claude
     if "claude" in c.hosts:
         servers = (claude_json or {}).get("mcpServers") if isinstance((claude_json or {}).get("mcpServers"), dict) else {}
@@ -2032,10 +2085,17 @@ def run_verify(c):
                 "removes it): " + "; ".join(heal))
     # Codex
     if "codex" in c.hosts:
-        names = stack_probe._codex_names(codex_text)
-        missing = [rt.MCP_NAMES[t] for t in mcp_tools if rt.MCP_NAMES[t] not in names]
-        add("codex-mcp", "fail" if missing else "pass", ("~/.codex/config.toml is missing: " + ", ".join(missing))
-            if missing else "all selected MCP servers are registered in ~/.codex/config.toml")
+        if codex_unknown:
+            add("codex-mcp", "warn", codex_unknown)
+        else:
+            wanted = [rt.MCP_NAMES[t] for t in mcp_tools]
+            missing = [name for name in wanted if not isinstance(codex_servers.get(name), dict)]
+            disabled = [name for name in wanted if _dict(codex_servers.get(name)).get("enabled") is False]
+            problems = [label + ": " + ", ".join(names) for label, names in (("missing", missing), ("disabled", disabled))
+                        if names]
+            add("codex-mcp", "fail" if problems else "pass", "%s: %s" % (cfg_path, "; ".join(problems))
+                if problems else "all selected MCP servers are registered and enabled in %s" % cfg_path,
+                missing=missing, disabled=disabled)
         hooks = read_json(hosts_mod.codex_hooks_path(c.home, c.env))
         events = _hook_events(hooks or {})
         bad = _find_hooks(events, hosts_mod.CODEX_REMOVE)
@@ -2054,7 +2114,8 @@ def run_verify(c):
                      "dispatches are not checked, and codex exec gives no warning")
     # retired tools (RTK, Context Mode) must not stay wired
     unreadable = []
-    findings = hosts_mod.retired_wiring(c.home, c.hosts, c.project_dir(), unreadable=unreadable, env=c.env) if c.hosts else []
+    findings = hosts_mod.retired_wiring(c.home, c.hosts, c.project_dir(), unreadable=unreadable, env=c.env,
+                                       codex_config=codex_config) if c.hosts else []
     user_scope = [f for f in findings if f["scope"] == "user"]
     project_scope = [f for f in findings if f["scope"] == "project"]
     cannot_tell = ("; cannot tell whether Context Mode is also wired where Optimax could not read: " + "; ".join(

@@ -619,6 +619,20 @@ class InstallTests(StackCase):
         self.assertEqual((code, result["results"][0]["status"]), (0, "installed"))
         self.assertGreater(len(self.calls()), before)
 
+    def test_version_probe_and_installer_use_absolute_path_entries_only(self):
+        shadow = self.base / "shadow"
+        shadow.mkdir()
+        for name in ("uv", "node"):
+            write_exe(shadow / name, 'print("relative PATH executable ran")\nraise SystemExit(42)\n')
+        env = {"PATH": os.pathsep.join((os.path.relpath(shadow), str(self.bin)))}
+        for tool in ("agentmemory", "graphify"):
+            with self.subTest(tool=tool):
+                code, result = self.js("install", "--tools", tool, "--yes", env=env)
+                self.assertEqual(code, 0, result)
+                self.assertEqual(result["results"][0]["status"], "installed")
+        self.assertTrue(any(c.startswith("uv tool install") for c in self.calls()))
+        self.assertTrue(any(c.startswith("npm install") for c in self.calls()))
+
     def test_retired_tools_are_refused_and_nothing_is_installed_or_recorded(self):
         for tool in ("context_mode", "rtk", "graphify,rtk"):
             code, result = self.js("install", "--tools", tool, "--yes")
@@ -1135,6 +1149,57 @@ class VerifyTests(StackCase):
         code, result = self.js("verify", "--tools", "rtk")
         self.assertEqual(code, 2)
         self.assertIn("retire", result["error"])
+
+
+class CodexRegistrationVerifyTests(StackCase):
+    def setUp(self):
+        super().setUp()
+        self.fake_tools()
+        self.hosts(claude=False)
+        rt.write_manifest(rt.plan_manifest(self.mf_env(), self.home)[0], None, self.mf_env(), self.home)
+
+    def verify_config(self, config):
+        self.put(self.codex_toml, config)
+        return self.js("verify", "--tools", "graphify", "--platform", "codex")
+
+    @needs_toml
+    def test_verify_recognizes_quoted_and_escaped_codex_registrations_and_duplicates(self):
+        for root in ('"mcp_servers"', r'"mcp_\u0073ervers"'):
+            with self.subTest(root=root):
+                code, result = self.verify_config(
+                    '[%s.graphify]\ncommand = "graphify-mcp"\n' % root)
+                self.assertEqual(self.check(result, "codex-mcp")["status"], "pass", result)
+                self.assertEqual(code, 0, result)
+        code, result = self.verify_config('[mcp_servers.graphify]\ncommand = "graphify-mcp"\n'
+            '[mcp_servers.leanctx]\ncommand = "lean-ctx"\n'
+            r'["mcp_\u0073ervers".lean-ctx]' + '\ncommand = "lean-ctx"\n')
+        duplicate = self.check(result, "duplicates")
+        self.assertEqual(duplicate["status"], "fail", duplicate)
+        self.assertEqual(duplicate["detail"]["findings"][0]["names"], ["lean-ctx", "leanctx"])
+        self.assertEqual(code, 1, result)
+
+    @needs_toml
+    def test_verify_distinguishes_missing_disabled_and_invalid_codex_registrations(self):
+        server = '[mcp_servers.graphify]\ncommand = "graphify-mcp"\n'
+        for config, expected, message in (("", "fail", "missing"), (server + "enabled = false\n", "fail", "disabled"),
+                                          (server + "[\n", "warn", "unknown")):
+            with self.subTest(message=message):
+                _, result = self.verify_config(config)
+                check = self.check(result, "codex-mcp")
+                self.assertEqual(check["status"], expected, check)
+                self.assertIn(message, check["message"], check)
+                if message == "unknown":
+                    self.assertEqual(self.check(result, "duplicates")["status"], "warn", result)
+
+    def test_verify_without_tomllib_reports_codex_registration_and_duplicates_unknown(self):
+        with mock.patch.object(stack.stack_toml, "tomllib", None):
+            _, result = self.verify_config('[mcp_servers.graphify]\ncommand = "graphify-mcp"\n')
+        for check_id in ("codex-mcp", "duplicates"):
+            with self.subTest(check=check_id):
+                check = self.check(result, check_id)
+                self.assertEqual(check["status"], "warn", check)
+                self.assertIn("unknown", check["message"], check)
+                self.assertIn("tomllib", check["message"], check)
 
 
 @needs_toml
@@ -2300,6 +2365,29 @@ class AliasFoldingAndPluginTests(StackCase):
         self.assertEqual((again[0], again[1]["applied"]), (0, []))
 
 
+class PluginReplacementSafetyTests(StackCase):
+    def test_wire_keeps_plugin_enabled_if_shared_registration_write_fails(self):
+        self.fake_tools(("lean-ctx",))
+        self.hosts(codex=False)
+        self.put(self.settings, {"enabledPlugins": {"lean-ctx@lean-ctx": True}, "hooks": {"PreToolUse": [
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": "lean-ctx hook rewrite"}]}]}})
+        write = stack.hosts_mod._atomic_write
+
+        def deny_replacement(path, *args, **kwargs):
+            if path == self.claude_json:
+                raise PermissionError("replacement write refused")
+            return write(path, *args, **kwargs)
+
+        with mock.patch.object(stack.hosts_mod, "_atomic_write", side_effect=deny_replacement):
+            code, result = self.js("wire", "--tools", "leanctx", "--yes", "--platform", "claude",
+                                   "--opt-in", "disable_cm_plugin,remove_conflicting_hooks")
+        self.assertNotEqual(code, 0, result)
+        self.assertTrue(any("replacement write refused" in error for error in result["errors"]), result)
+        settings = self.jread(self.settings)
+        self.assertIs(settings["enabledPlugins"]["lean-ctx@lean-ctx"], True)
+        self.assertNotIn("lean-ctx hook rewrite", json.dumps(settings))
+
+
 class UpdaterGuardTests(StackCase):
     @needs_toml
     def test_update_restores_instruction_files_and_rewires(self):
@@ -2378,6 +2466,49 @@ class UpdaterGuardTests(StackCase):
             code = None
         self.assertNotEqual(code, 0)
         self.assertEqual(claude_md.read_bytes(), before)
+
+    def test_wire_restores_both_instruction_files_when_receipt_save_fails(self):
+        paths, before, backups = self.wire_with_receipt_failure()
+        self.assertEqual([path.read_bytes() for path in paths], before)
+        self.assertTrue(all(data in backups for data in before))
+
+    def test_wire_reports_restore_and_receipt_failures_separately(self):
+        paths, before, backups = self.wire_with_receipt_failure(fail_restore=True)
+        self.assertEqual(paths[1].read_bytes(), before[1])
+        self.assertIn(before[0], backups)
+
+    def wire_with_receipt_failure(self, fail_restore=False):
+        self.fake_tools(("graphify", "graphify-mcp"))
+        self.hosts()
+        paths = [self.put(self.home / ".claude" / "CLAUDE.md", ""), self.put(self.home / ".codex" / "AGENTS.md", "")]
+        before = [b"claude\xff\r\n", b"codex\xfe\r\n"]
+        for path, data in zip(paths, before):
+            path.write_bytes(data)
+        backups = []
+        atomic_write = stack.si.atomic_write
+
+        def run(plan, dry_run=False, ctx=None):
+            backups.extend(p.read_bytes() for p in (self.consent.parent / "backups").rglob("*") if p.is_file())
+            for path in paths:
+                path.write_bytes(b"")
+            return {"ok": True, "steps": [{"status": "ok"} for _ in plan.steps]}
+
+        def write(path, *args, **kwargs):
+            if fail_restore and path == paths[0]:
+                raise PermissionError("instruction destination refused")
+            return atomic_write(path, *args, **kwargs)
+
+        with mock.patch.object(stack.si, "run_plan", side_effect=run), \
+             mock.patch.object(stack.si, "atomic_write", side_effect=write), \
+             mock.patch.object(stack, "save_post_install", side_effect=OSError("receipt destination full")):
+            code, result = self.js("wire", "--tools", "graphify", "--platform", "claude", "--yes")
+        self.assertNotEqual(code, 0, result)
+        errors = result.get("errors", [])
+        self.assertTrue(any("receipt" in error and "destination full" in error for error in errors), result)
+        if fail_restore:
+            self.assertTrue(any("restor" in error and str(paths[0]) in error and "destination refused" in error
+                                for error in errors), result)
+        return paths, before, backups
 
     def test_no_rewire_without_wire_consent(self):
         self.fake_installers()
@@ -3340,6 +3471,22 @@ class HostDirectoryOverrideTests(StackCase):
         self.assertIn(str(self.claude_dir / "CLAUDE.md"), [str(p) for p in stack.instruction_files(
             type("C", (), {"home": self.home, "env": self.alt})())])
 
+    def test_padded_host_overrides_are_checked_on_the_paths_used_for_writes(self):
+        self.fake_tools(("graphify", "graphify-mcp"))
+        self.hosts()
+        with mock.patch("os.getcwd", return_value=str(self.home)):
+            for alternate, dirs in ((False, (self.base / "outside-claude", self.base / "outside-codex")),
+                                    (True, (self.claude_dir, self.codex_dir))):
+                with self.subTest(alternate=alternate):
+                    env = {key: " %s " % path for key, path in zip(("CLAUDE_CONFIG_DIR", "CODEX_HOME"), dirs)}
+                    code, result = self.js("wire", "--tools", "graphify", "--yes", "--platform", "both", env=env)
+                    self.assertEqual(code, 0, result)
+                    targets = (dirs[0] / ".claude.json", dirs[1] / "config.toml")
+                    if not alternate:
+                        self.assertTrue(all(not path.exists() for path in targets), result)
+                        targets = (self.claude_json, self.codex_toml)
+                    self.assertTrue(all("graphify" in path.read_text() for path in targets), result)
+
     def test_an_override_outside_home_is_ignored_when_home_is_given(self):
         outside = self.base / "outside"
         (outside / "codex").mkdir(parents=True)
@@ -3841,6 +3988,44 @@ class FailedGateWithdrawsOptInTests(StackCase):
         self.assertFalse(stack.si.opted_in("project_files", self.home, self.env))
         self.assertIn("project_files", result.get("opt_ins_not_kept", []))
 
+    def test_failed_second_project_grant_preserves_only_the_first_root(self):
+        self.refused_gitignore()
+        first = self.base / "repo-a"
+        (first / ".git").mkdir(parents=True)
+        stack.si.grant_project_root(first, "fixture", self.home, self.env)
+        args = ("wire", "--tools", "agentmemory", "--yes", "--platform", "claude", "--project", str(self.proj))
+        code, result = self.js(*args, "--opt-in", "project_files")
+        self.assertEqual(code, 1, result)
+        self.assertIn("project_files", result.get("opt_ins_not_kept", []))
+        self.assertEqual(stack.si.project_roots(self.home, self.env), [str(first)])
+        ignore = self.put(self.proj / ".gitignore", "keep-me\n")
+        code, result = self.js(*args)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(ignore.read_text(), "keep-me\n")
+
+    def test_repair_gitignore_read_failure_after_install_withdraws_fresh_grant(self):
+        self.fake_installers()
+        self.hosts(codex=False)
+        (self.proj / ".git").mkdir()
+        ignore = self.put(self.proj / ".gitignore", "keep-me\n")
+        read = stack.si._read_lossless
+
+        def fail_gitignore_read(path):
+            if path == ignore:
+                raise PermissionError("fixture read refused")
+            return read(path)
+
+        args = ("--tools", "agentmemory", "--yes", "--platform", "claude", "--project", str(self.proj))
+        with mock.patch.object(stack.si, "_read_lossless", side_effect=fail_gitignore_read):
+            code, result = self.js("repair", *args, "--opt-in", "project_files")
+        self.assertEqual(code, 1, result)
+        self.assertEqual([item["ok"] for item in result.get("installs", [])], [True], result)
+        self.assertTrue(any(str(ignore) in error and "fixture read refused" in error for error in result["errors"]), result)
+        self.assertFalse(stack.si.opted_in("project_files", self.home, self.env))
+        code, result = self.js("wire", *args)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(ignore.read_text(), "keep-me\n")
+
     def test_a_refused_gitignore_plan_is_a_note_only_while_project_files_is_not_granted(self):
         self.refused_gitignore()
         code, result = self.js("wire", "--tools", "agentmemory", "--platform", "claude", "--project", str(self.proj),
@@ -4048,6 +4233,48 @@ class McpEntryOutputRedactionTests(StackCase):
         self.assertIn("<redacted>", text)
         for secret in (self.SENTINEL, self.ARG_SECRET, self.ARG_SECRET_2):
             self.assertNotIn(secret, text)
+
+    def assert_escaped_retire_preview(self, platform, path, config):
+        self.hosts()
+        self.put(path, config % self.SENTINEL)
+        for renderer in ((), ("--json",)):
+            with self.subTest(renderer=renderer):
+                code, out, err = self.cli("retire", "--tools", "context_mode", "--platform", platform,
+                                          "--dry-run", *renderer)
+                self.assertEqual(code, 0, out + err)
+                self.assertIn("context-mode", out)
+                self.assertNotIn(self.SENTINEL, out + err)
+                self.assertTrue("diff withheld" in out or ("ORG" in out and "<redacted>" in out), out)
+
+    def test_escaped_claude_mcp_key_hides_env_in_retire_preview(self):
+        self.assert_escaped_retire_preview("claude", self.claude_json,
+            r'{"mcp\u0053ervers":{"context-mode":{"command":"context-mode","env":{"ORG":"%s"}}},'
+            r'"theme":"visible-control"}')
+
+    @needs_toml
+    def test_escaped_codex_mcp_key_hides_env_in_retire_preview(self):
+        self.assert_escaped_retire_preview("codex", self.codex_toml,
+            r'["mcp_\u0073ervers".context-mode.env]' + '\nORG = "%s"\n')
+
+    def test_non_mcp_settings_remain_visible_in_diffs(self):
+        diff = stack.unified('{"theme": "before"}', '{"theme": "visible-control"}', self.settings)
+        self.assertIn("visible-control", diff)
+
+    def test_pair_options_mask_url_credentials_in_preview_and_drift(self):
+        self.fake_tools(("graphify", "graphify-mcp"))
+        self.hosts(codex=False)
+        url = "https://user:FAKE_PASSWORD@example.invalid/?token=FAKE_QUERY&mode=visible-control"
+        for args in (["--env", "BASE_URL=" + url], ["--env=BASE_URL=" + url]):
+            self.put(self.claude_json, {"mcpServers": {"graphify": {"command": "graphify-mcp", "args": args}}})
+            for adopt in ((), ("--adopt",)):
+                for renderer in ((), ("--json",)):
+                    with self.subTest(inline=len(args) == 1, diff=bool(adopt), renderer=renderer):
+                        _, out, err = self.cli("wire", "--tools", "graphify", "--platform", "claude", "--dry-run",
+                                               *adopt, *renderer)
+                        self.assertIn("BASE_URL=", out)
+                        self.assertIn("mode=visible-control", out)
+                        self.assertNotIn("FAKE_PASSWORD", out + err)
+                        self.assertNotIn("FAKE_QUERY", out + err)
 
     def test_drifted_entry_is_reported_with_its_env_values_redacted(self):
         self.full_stack()

@@ -177,6 +177,18 @@ Other scripts:
 
 Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed here):
 
+- Human and JSON previews redact MCP settings even when the JSON or TOML key is escaped; a diff that cannot be redacted safely is withheld.
+- MCP argument redaction hides URL passwords and secret-looking query values inside pair options such as `--env NAME=...` and `--env=NAME=...`.
+- `wire` saves a recoverable copy of the instruction files before running tool host commands. It restores them even when saving the command receipt fails, and reports recovery and receipt failures separately.
+- Installer commands and their version probes run the absolute executable selected from `PATH`, so an earlier relative entry cannot shadow it.
+- With `--home`, whitespace-padded `CODEX_HOME` and `CLAUDE_CONFIG_DIR` values are checked after normalization; an outside directory is ignored.
+- `wire` leaves a Claude plugin enabled if its replacement registration was not confirmed on disk, while still applying independent host edits.
+- A failed `project_files` change withdraws the newly approved repository root without revoking any earlier root grants.
+- `repair` reports an unreadable project `.gitignore` by path and withdraws the new project grant even when the read failed after installation.
+- LeanCTX alias folding leaves unrelated launchers alone, even when one of their arguments is named `lean-ctx`.
+- Retirement leaves hooks and MCP registrations that merely mention a Context Mode script alone.
+- `verify` uses parsed Codex MCP registrations for registration and duplicate checks. A disabled entry fails the registration check; unreadable TOML is reported as unknown.
+
 - On a Python without `tomllib` (3.9 and 3.10), the commands that need TOML (writing Codex `config.toml`, reading or editing lean-ctx's `config.toml`, retiring Context Mode from Codex) refuse before any consent, manifest, tool command, `hooks.json` or consent change. One message names the reason and the Python in use and prints the exact re-run command under `python3.13`, `python3.12` or `python3.11` found on `PATH` (same arguments, with `-I`); the `--json` body carries it as `rerun` (and `requires`). Claude-only paths keep working.
 - `project_files` is recorded for one git repository root and never reaches another directory; the home directory and a directory without `.git` are an error, not a note, when `--opt-in project_files` is given or was granted earlier, and a fresh opt-in there is not kept. `.gitignore` is written only when that opt-in covers the repository root. A stored opt-in from an older release applies nowhere until it is given again with `--project`. New `--opt-out <name>` on `wire` and `repair` withdraws a stored opt-in without changing a file. An empty `--tools` is a usage error, and `CODEX_HOME` and `CLAUDE_CONFIG_DIR` are honoured (a value outside `--home` is ignored). `CI` and `OPTIMAX_STACK_SKIP_HOST` also cover the agentmemory `.env`, project files and the consent that `retire` would revoke.
 - A bare tool name resolves through absolute `PATH` entries only, never the working directory or a relative entry, and the same resolver is used everywhere (the Python lookups and `OPTIMAX_STACK_HOME` too). Child processes get the controller's environment as their complete environment. Atomic writes follow symlinks and keep the bytes of a file that is not UTF-8, and `CLAUDE.md` and `AGENTS.md` restore byte for byte. A child that leaves a detached descendant holding its pipes no longer hangs the handshake. Old backups and corrupt-consent copies are pruned, also after snapshots and host-file backups. systemd `PATH` entries are quoted and escaped.
