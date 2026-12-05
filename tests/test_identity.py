@@ -438,7 +438,7 @@ class GitGithubUserTests(Sandbox):
         env = self.fake_git("printf '%%s\\n' \"$@\" > %s\npwd -P > %s\n/usr/bin/env > %s\nprintf 'Alice\\n'\n"
                             % (argv, cwd, child))
         env.update(GITHUB_TOKEN="tok", GH_TOKEN="tok", OPTIMAX_USER="x", OPENAI_API_KEY="k")
-        self.assertEqual(identity.git_github_user(env, self.home), ("Alice", None))
+        self.assertEqual(identity.git_github_user(env, self.home, timeout=10.0), ("Alice", None))
         self.assertEqual(argv.read_text().split(), ["config", "--global", "--includes", "--get", "github.user"])
         self.assertEqual(Path(cwd.read_text().strip()), self.home.resolve())
         names = {line.split("=", 1)[0] for line in child.read_text().splitlines()}
@@ -450,8 +450,8 @@ class GitGithubUserTests(Sandbox):
         self.assertIn("GIT_OPTIONAL_LOCKS=0", lines)
 
     def test_an_unset_key_is_silent_and_another_failure_has_a_reason(self):
-        self.assertEqual(identity.git_github_user(self.fake_git("exit 1\n"), self.home), (None, None))
-        self.assertEqual(identity.git_github_user(self.fake_git("exit 2\n"), self.home), (None, "git_failed"))
+        self.assertEqual(identity.git_github_user(self.fake_git("exit 1\n"), self.home, timeout=10.0), (None, None))
+        self.assertEqual(identity.git_github_user(self.fake_git("exit 2\n"), self.home, timeout=10.0), (None, "git_failed"))
 
     def test_a_missing_git_binary_yields_nothing_with_a_reason(self):
         empty = self.base / "nothing"
@@ -459,6 +459,10 @@ class GitGithubUserTests(Sandbox):
         self.assertEqual(identity.git_github_user({"PATH": str(empty)}, self.home), (None, "git_unavailable"))
 
     def test_a_slow_git_is_cut_off_with_its_children(self):
+        import inspect
+        self.assertEqual(inspect.signature(identity.git_github_user).parameters["timeout"].default, 5.0)
+        self.assertEqual(inspect.signature(identity.detect).parameters["git_timeout"].default, 5.0)
+
         env = self.fake_git("/bin/sleep 5\nprintf 'late\\n'\n")
         started = time.monotonic()
         result = identity.git_github_user(env, self.home, timeout=0.3)
@@ -470,7 +474,7 @@ class GitGithubUserTests(Sandbox):
         env = self.fake_git("/usr/bin/touch %s\n" % marker)
         self.assertEqual(identity.git_github_user(env, None), (None, "no_home"))
         self.assertFalse(marker.exists())
-        identity.git_github_user(env, self.home)  # control: the same fake does run with a home
+        identity.git_github_user(env, self.home, timeout=10.0)  # control: the same fake does run with a home
         self.assertTrue(marker.exists())
 
     def test_with_the_real_git_only_the_global_config_counts(self):
@@ -521,19 +525,19 @@ class DetectTests(Sandbox):
         self.put(self.gh / "hosts.yml", "github.com:\n    users:\n        Work:\n        Home:\n    user: Work\n")
         self.put(self.glab / "config.yml", "hosts:\n    gitlab.com:\n        user: Lab\n")
         self.git_returns("GitUser")
-        self.assertEqual(self.detect()["candidates"],
+        self.assertEqual(self.detect(git_timeout=10.0)["candidates"],
                          [("work", "gh"), ("home", "gh"), ("gituser", "git_github_user"), ("lab", "glab")])
 
     def test_the_same_id_from_two_sources_is_listed_once_case_insensitively(self):
         self.put(self.gh / "hosts.yml", "github.com:\n    user: Alice\n")
         self.put(self.glab / "config.yml", "hosts:\n    gitlab.com:\n        user: alice\n")
         self.git_returns("ALICE")
-        self.assertEqual(self.detect()["candidates"], [("alice", "gh")])
+        self.assertEqual(self.detect(git_timeout=10.0)["candidates"], [("alice", "gh")])
 
     def test_git_is_the_fallback_when_gh_has_no_user(self):
         self.put(self.gh / "hosts.yml", "github.com:\n    oauth_token: %s\n" % TOKEN)
         self.git_returns("fallback")
-        result = self.detect()
+        result = self.detect(git_timeout=10.0)
         self.assertEqual(result["candidates"], [("fallback", "git_github_user")])
         self.assertNotIn(TOKEN, repr(result))
 
@@ -572,7 +576,7 @@ class DetectTests(Sandbox):
         self.assertEqual(result["candidates"], [])
         self.assertFalse(marker.exists())
         self.assertNotIn("git_unavailable", result["reasons"])
-        self.assertEqual(self.detect()["candidates"], [("someone", "git_github_user")])  # control: it runs when allowed
+        self.assertEqual(self.detect(git_timeout=10.0)["candidates"], [("someone", "git_github_user")])
         self.assertTrue(marker.exists())
 
     def test_email_and_name_alone_yield_no_candidate(self):

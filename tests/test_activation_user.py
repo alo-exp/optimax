@@ -51,6 +51,13 @@ class UserSandbox(base.Sandbox):
         return activation.resolve_user(self.root, env=env if env is not None else self.env, home=self.home,
                                        allow_git=allow_git, **keywords)
 
+    def fake_git(self, body):
+        directory = self.base / "bin"
+        directory.mkdir(exist_ok=True)
+        (directory / "git").write_text("#!/bin/sh\n" + body, encoding="utf-8")
+        (directory / "git").chmod(0o755)
+        return str(directory)
+
     def pin_file(self):
         if (self.root / ".git").is_dir():
             return self.root / ".git" / "optimax" / "identity.json"
@@ -382,31 +389,53 @@ class DetectedUserTests(UserSandbox):
         self.assertEqual(self.who()["user_id"], "home")
 
     def test_git_github_user_is_a_candidate_and_matches_an_existing_ledger(self):
-        directory = self.base / "bin"
-        directory.mkdir()
-        (directory / "git").write_text("#!/bin/sh\nprintf 'Gituser\\n'\n", encoding="utf-8")
-        (directory / "git").chmod(0o755)
+        self.env["PATH"] = self.fake_git("printf 'Gituser\\n'\n")
         self.ledger("gituser")
-        found = self.who(allow_git=True, env=dict(self.env, PATH=str(directory)))
+        found = self.who(allow_git=True, git_timeout=10.0)
         self.assertEqual((found["user_id"], found["source"]), ("gituser", "git_github_user"))
 
     def test_the_guard_form_never_starts_git(self):
-        directory = self.base / "bin"
-        directory.mkdir()
         marker = self.base / "ran"
-        (directory / "git").write_text("#!/bin/sh\n/usr/bin/touch %s\nprintf 'Gituser\\n'\n" % marker, encoding="utf-8")
-        (directory / "git").chmod(0o755)
-        found = self.who(allow_git=False, env=dict(self.env, PATH=str(directory)))
+        self.env["PATH"] = self.fake_git("/usr/bin/touch %s\nprintf 'Gituser\\n'\n" % shlex.quote(str(marker)))
+        found = self.who(allow_git=False)
         self.assertEqual((found["user_id"], found["source"], found["ask"]), (None, "none", "none"))
         self.assertFalse(marker.exists())
-        control = self.who(allow_git=True, env=dict(self.env, PATH=str(directory)))  # the same fake does run when allowed
+        control = self.who(allow_git=True, git_timeout=10.0)  # the same fake does run when allowed
         self.assertEqual(control["user_id"], "gituser")
         self.assertTrue(marker.exists())
 
-    def test_glab_is_the_last_candidate(self):
+    def test_glab_is_the_last_candidate_and_ineligible_after_a_git_timeout(self):
         self.put(self.glab / "config.yml", "hosts:\n    gitlab.com:\n        user: LabUser\n")
         found = self.who()
         self.assertEqual((found["user_id"], found["source"]), ("labuser", "glab"))
+
+        from inspect import signature
+        self.assertEqual(signature(activation.resolve_user).parameters["git_timeout"].default, 5.0)
+        self.assertEqual(activation._HOOK_GIT_TIMEOUT, 0.5)
+        self.env["PATH"] = self.fake_git("/bin/sleep 30\nprintf 'late\\n'\n")
+        for budget, options in (("hook", {"git_timeout": activation._HOOK_GIT_TIMEOUT}), ("controller", {})):
+            with self.subTest(budget=budget):
+                found = self.who(allow_git=True, **options)
+                self.assertIn("git_timeout", found["reasons"])
+                self.assertEqual((found["user_id"], found["source"], found["ask"]), (None, "none", "none"))
+
+        # A higher-ranked candidate still works, but a ledger match cannot rescue glab.
+        self.gh_user("work")
+        options = {"allow_git": True, "git_timeout": activation._HOOK_GIT_TIMEOUT}
+        found = self.who(**options)
+        self.assertIn("git_timeout", found["reasons"])
+        self.assertEqual((found["user_id"], found["source"], found["ask"]), ("work", "gh", None))
+
+        self.ledger("labuser")
+        found = self.who(**options)
+        self.assertEqual((found["user_id"], found["ask"], found["candidate"]), (None, "continuity", "work"))
+        for text in (activation.ask_text(found, lambda user: "on --user " + user), activation._ask_for_status(found)):
+            self.assertIn("git was too slow to read", text)
+            self.assertIn("--user", text)
+
+        self.ledger("Work")
+        found = self.who(**options)
+        self.assertEqual((found["user_id"], found["source"], found["ask"]), ("Work", "gh", None))
 
     def test_no_detected_id_asks_even_when_a_ledger_exists_and_never_lists_model_perf(self):
         self.ledger("dave")
@@ -520,13 +549,6 @@ class HookUserTests(UserSandbox):
         self.assertLessEqual(len(text), activation.HOOK_CONTEXT_LIMIT)
         return text
 
-    def fake_git(self, body):
-        directory = self.base / "bin"
-        directory.mkdir(exist_ok=True)
-        (directory / "git").write_text("#!/bin/sh\n" + body, encoding="utf-8")
-        (directory / "git").chmod(0o755)
-        return str(directory)
-
     def test_a_detected_id_is_stated_and_used_in_the_commands(self):
         self.gh_user("alice")
         text = self.text()
@@ -551,7 +573,8 @@ class HookUserTests(UserSandbox):
         self.assertIn("(from the GitLab CLI login)", self.text())
         (self.glab / "config.yml").unlink()
         self.env["PATH"] = self.fake_git("printf 'gitu\\n'\n")
-        self.assertIn("(from git config github.user)", self.text())
+        with patch.object(activation, "_HOOK_GIT_TIMEOUT", 10.0):  # this test checks the label, not timing
+            self.assertIn("(from git config github.user)", self.text())
         self.env["PATH"] = str(self.nobin)
         self.put(self.user_file(), record("off", "user", user="userrec"))
         self.assertIn("(from your preferences)", self.text())
@@ -641,18 +664,34 @@ class HookUserTests(UserSandbox):
         self.assertFalse(marker.exists())
 
     def test_a_slow_git_costs_the_hook_at_most_its_half_second_budget(self):
-        import time
         self.env["PATH"] = self.fake_git("/bin/sleep 5\nprintf 'late\\n'\n")
+        self.put(self.glab / "config.yml", "hosts:\n    gitlab.com:\n        user: LabUser\n")
         started = time.monotonic()
         text = self.text()
         self.assertLess(time.monotonic() - started, 2.0)
-        self.assertIn("could not find a GitHub or GitLab user id", text)
+        self.assertIn("git was too slow to read", text)
+        self.assertNotIn("Optimax user id:", text)
+        self.assertIn("Ask the user once", text)
+        self.assertIn("OPTIMAX_USER", text)
+        self.assertIn("on --user <your-id>", text)
+
+        # With no standing default, a matching lower-ranked ledger must still trigger the status-only ask.
+        del self.env["OPTIMAX_DEFAULT"]
+        self.ledger("labuser")
+        text = self.text("resume")
+        self.assertIn("git was too slow to read", text)
+        self.assertNotIn("labuser", text)
+        self.assertIn("Ask the user once", text)
+        self.assertIn("OPTIMAX_USER", text)
+        self.assertIn("--user <user> --session sess-123 status", text)
+        self.assertNotIn("on --user", text)
 
     def test_git_is_still_consulted_for_matching_when_gh_names_a_user(self):
         marker = self.base / "git-ran"
         self.gh_user("alice")
-        self.env["PATH"] = self.fake_git("/usr/bin/touch %s\nprintf 'someone\\n'\n" % marker)
-        text = self.text()
+        self.env["PATH"] = self.fake_git("/usr/bin/touch %s\nprintf 'someone\\n'\n" % shlex.quote(str(marker)))
+        with patch.object(activation, "_HOOK_GIT_TIMEOUT", 10.0):
+            text = self.text()
         self.assertIn("Optimax user id: alice", text)
         self.assertTrue(marker.exists(), "git is consulted for matching candidates in the hook (design section 2)")
 
