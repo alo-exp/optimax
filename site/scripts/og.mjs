@@ -37,7 +37,7 @@ html, body { width: 1200px; height: 630px; overflow: hidden; }
 .og .conn { height: 18px; }
 .og .cell span { font-size: 14px; }
 </style>
-<div class="og"><div>${brand}<h1>${headline}</h1><p>A cost-optimizing exokernel for Claude Code and Codex.</p></div>${scene}</div></html>`;
+<div class="og"><div>${brand}<h1>${headline}</h1><p>Ultra-level planning and parallelization, without the Ultra cost.</p></div>${scene}</div></html>`;
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1200, height: 630 }, colorScheme: 'dark', reducedMotion: 'reduce' });
