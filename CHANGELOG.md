@@ -208,6 +208,7 @@ Hooks and activation:
 - A different detected login skips the identity continuity question only when team sync is verified and enabled; a working-tree setting or opt-out does not suppress the question.
 - `activation.py user` prints the local identity resolution without starting Git.
 - SessionStart names multiple ledgers holding the session and asks which to check instead of directing activation under an unrelated standing default.
+- `activation.py user` never starts Git, so it reports no id where the hook and the controller would find one from `git config github.user`. The docs now say so.
 
 Other scripts:
 
