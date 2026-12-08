@@ -68,7 +68,7 @@ The root orchestrates and does not author large edits itself. This is one patter
 - **Why an allowance.** The brief tax runs about 2.6 to 6 times on small tasks, so small edits stay allowed. When-not-to-delegate thresholds (small tasks, late in a session, large shared context) are policy parameters of this pack.
 - **Strict profile.** An optional main-thread profile, `optimax-orchestrator` (`--agent` or the settings `agent` key, `model: inherit`, `disallowedTools: Edit, Write, MultiEdit, NotebookEdit`), set at session start so it is cache-safe. It is offered, not the default, because it applies even when Optimax is off.
 - **Gate for opt-in.** The pack's own false-block corpus (CP-E7: 50 or more real sessions through each gate, content-free fixtures, a pre-registered labelling rule) must show near-zero false blocks before it is offered, and CP-E6 measures the fingerprint's precision and recall on seeded Bash and subagent writes. 0.8 no longer waits on this corpus. What counts as a phase is the kernel's definition (architecture question 7).
-- **Checkpoints.** Visible checkpoints and the substantive-execution boundary (`native-modes.md`, `parallel-execution.md`) belong to this pack, as does the execution-contract text now in `calculator.md`.
+- **Checkpoints.** Visible checkpoints and the substantive-execution boundary (`native-modes.md`, `parallel-execution.md`) belong to this pack, as does the execution-contract text now in `calculator.md` and its topic files under `references/calculator/`.
 
 ### Other packs
 

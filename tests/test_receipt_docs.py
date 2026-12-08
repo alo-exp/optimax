@@ -4,6 +4,8 @@ from pathlib import Path
 import re
 import unittest
 
+from _docs import full_text
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -15,7 +17,7 @@ class ReceiptDocContractTests(unittest.TestCase):
         self.assertTrue(member not in container, msg or f"Conflicting contract: {member}")
 
     def document(self, path):
-        return re.sub(r"\s+", " ", (ROOT / path).read_text(encoding="utf-8")).lower()
+        return re.sub(r"\s+", " ", full_text(path)).lower()
 
     def test_performance_loop_runs_receipt_finder_before_assess(self):
         text = self.document("skills/optimax/SKILL.md")
@@ -38,7 +40,7 @@ class ReceiptDocContractTests(unittest.TestCase):
     def test_native_modes_points_to_receipt_finder(self):
         text = self.document("skills/optimax/references/native-modes.md")
         self.assertIn("scripts/receipt.py", text)
-        self.assertIn("platforms.md#receipts", text)
+        self.assertIn("platforms/receipts.md#receipts", text)
 
     def test_calculator_assess_example_uses_receipt_output(self):
         text = self.document("skills/optimax/references/calculator.md")
@@ -121,7 +123,7 @@ class ReceiptDocContractTests(unittest.TestCase):
     def test_skill_names_the_preflight_before_a_gateway_dispatch(self):
         text = self.document("skills/optimax/SKILL.md")
         for contract in ("receipt.py pi-preflight", "do not dispatch on exit 7", "never learning-eligible",
-                         "references/platforms.md#gateways-pi-omniroute"):
+                         "platforms/gateways.md#gateways-pi-omniroute"):
             with self.subTest(contract=contract):
                 self.assertIn(contract, text)
 

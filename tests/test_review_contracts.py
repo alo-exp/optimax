@@ -4,6 +4,8 @@ from pathlib import Path
 import re
 import unittest
 
+from _docs import full_text
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -16,10 +18,10 @@ class ReviewContractTests(unittest.TestCase):
         self.assertTrue(member not in container, msg or f"Conflicting contract: {member}")
 
     def document(self, path):
-        return re.sub(r"\s+", " ", (ROOT / path).read_text(encoding="utf-8")).lower()
+        return re.sub(r"\s+", " ", full_text(path)).lower()
 
     def raw(self, path):
-        return (ROOT / path).read_text(encoding="utf-8")
+        return full_text(path)
 
     def test_controller_reservation_and_dispatch_outcomes_are_distinct(self):
         text = self.document("skills/optimax/references/calculator.md")
