@@ -1059,6 +1059,16 @@ class AgentmemoryEnvTests(Base):
         self.assertEqual(stat.S_IMODE(self.env_file().stat().st_mode), 0o600)
         self.assertNotIn("EXPORT_ROOT", self.env_file().read_text())
 
+    def test_stray_begin_line_keeps_user_keys_over_two_runs(self):
+        si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})
+        self.write_env("# === optimax context-stack managed block ===\n"
+                       "AGENTMEMORY_AUTO_COMPRESS=true\nAGENTMEMORY_LLM_PROVIDER=openai\n")
+        for _ in range(2):
+            si.apply_agentmemory_env(self.ctx())
+            text = self.env_file().read_text()
+            self.assertIn("AGENTMEMORY_AUTO_COMPRESS=true", text)
+            self.assertIn("AGENTMEMORY_LLM_PROVIDER=openai", text)
+
     def test_wire_consent_required(self):
         result = si.apply_agentmemory_env(self.ctx())
         self.assertFalse(result["written"])

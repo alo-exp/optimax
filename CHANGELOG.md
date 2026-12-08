@@ -313,6 +313,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - LeanCTX keeps its overlap settings while Context Mode is still registered at project scope.
 - A URL password that contains an unencoded `@` is hidden in full, and a change to it after that `@` is named `url` in a drift report.
 - A host file whose backup cannot be written (for example an over-long file name, or a state folder that cannot be created) is reported as an error for that file and left unchanged, and the other files and their receipts are still recorded.
+- A stray managed-block begin line with no end line in the agentmemory `.env` is kept as plain text, so the next run no longer deletes your own keys between it and the new block.
 
 Release and packaging:
 
