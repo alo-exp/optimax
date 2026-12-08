@@ -162,6 +162,10 @@ Controller (`performance.py`):
 - `doctor --repair` and damaged-ledger `off` keep an assessment and its required transition together or drop both.
 - An identical retry of an assessment recorded by 0.7.5 returns its original outcome without writing or reclassifying it.
 - `doctor` reports a mismatched project binding and the relocation remedy; repair and damaged-ledger `off` do not rewrite that ledger.
+- Damaged-ledger `off` still refuses to record a session held by another user unless this ledger already holds it or `--allow-second-user` is passed.
+- Concurrent `on` and `off` with `--scope project` save the standing default in the same order as the session changes.
+- An identical unverified `assess` retry repeats the user-facing notice without appending an event.
+- Request files inside `model-perf/` are refused even when the path uses another spelling on a case-insensitive filesystem.
 
 Receipt (`receipt.py`):
 
@@ -195,6 +199,9 @@ Hooks and activation:
 - On startup or clear with a ledger and no standing default, the hook prints a `status` command with no `--user` and does not resolve the id; if `status` needs an id, the controller prints a `status` retry, not an activation command.
 - A scoped `on` or `off` refuses a standing preference target in `model-perf/`, including aliases, before changing the session, and checks again before saving the preference.
 - Session ownership comes from session-control events, not from session IDs mentioned in imported history.
+- A different detected login skips the identity continuity question only when team sync is verified and enabled; a working-tree setting or opt-out does not suppress the question.
+- `activation.py user` prints the local identity resolution without starting Git.
+- SessionStart names multiple ledgers holding the session and asks which to check instead of directing activation under an unrelated standing default.
 
 Other scripts:
 
@@ -209,6 +216,7 @@ Other scripts:
 - `instruction_audit.py`: `codex_max_bytes` is honoured for Codex candidates above the 64 KiB file cap, within the total budget. A size gap names `codex_max_bytes`.
 - `instruction_audit.py` reports refused symbolic links and read failures in plain words: `symbolic link refused: <path>` and `Could not read candidate <path>: <reason>`.
 - `ladder.py` uses all accepted fractional timestamp digits to select the newest five assessments; ledger transition replay keeps its historical microsecond ordering.
+- `instruction_audit.py` checks the global `CLAUDE.md` in `CLAUDE_CONFIG_DIR` when set, without claiming the host loaded it.
 
 Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed here):
 

@@ -1,5 +1,6 @@
 """Activation-aware controller behavior: --scope defaults, --source, session_state and old-reader compatibility."""
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+from concurrent.futures import ThreadPoolExecutor
 import csv
 import json
 import os
@@ -7,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -101,6 +103,45 @@ class ActivationControllerTests(unittest.TestCase):
         self.assertEqual(record["default"], "off")
         self.assertEqual(result["activation_default"]["default"], "off")
         self.assertFalse(result["enabled"])
+        self.check_concurrent_scope_ordering()
+
+    def check_concurrent_scope_ordering(self):
+        on, off = Engine(self.root, "alice"), Engine(self.root, "alice")
+        on_before_default, off_observed = threading.Event(), threading.Event()
+        write_default, poll_lock = activation.write_default, off._poll_lock
+
+        def pause_on(root, scope, user, enabled):
+            if enabled:
+                on_before_default.set()
+                if not off_observed.wait(10):
+                    raise AssertionError("off did not contend for the lock or finish")
+            return write_default(root, scope, user, enabled)
+
+        def observe_off_lock(attempt, busy, pause):
+            def observed_attempt():
+                try:
+                    return attempt()
+                except OSError as error:
+                    if busy(error):
+                        off_observed.set()
+                    raise
+            return poll_lock(observed_attempt, busy, pause)
+
+        def turn_off():
+            try:
+                return off.set_enabled("s1", False, scope="project")
+            finally:
+                off_observed.set()
+
+        with patch.object(activation, "write_default", side_effect=pause_on), \
+                patch.object(off, "_poll_lock", side_effect=observe_off_lock), ThreadPoolExecutor(2) as pool:
+            turning_on = pool.submit(on.set_enabled, "s1", True, scope="project")
+            self.assertTrue(on_before_default.wait(10), "on did not reach preference publication")
+            turning_off = pool.submit(turn_off)
+            self.assertEqual(turning_on.result(timeout=10)["activation_default"]["default"], "on")
+            self.assertEqual(turning_off.result(timeout=10)["activation_default"]["default"], "off")
+        final = off.status("s1")
+        self.assertEqual((final["session_state"], final["activation"]["default"]), ("off", "off"))
 
     def _user_scope_refuses_ledger_target_and_parent_alias_before_mutation(self):
         engine = Engine(self.root, "alice")

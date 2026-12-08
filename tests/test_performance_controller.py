@@ -269,6 +269,29 @@ class UserSelectionTests(ControllerCase):
         allowed = self.cli(root, "bob", "S1", "--allow-second-user", "off")
         self.assertEqual(allowed.returncode, 0, allowed.stderr)
         self.assertTrue(self.ledger(root, "bob").is_file())
+        self.check_second_user_refusal_before_recovery()
+
+    def check_second_user_refusal_before_recovery(self):
+        root = self.base / "damaged-proj"
+        root.mkdir()
+        alice, bob = Engine(root, "alice"), Engine(root, "bob")
+        alice.set_enabled("S1", True)
+        bob.set_enabled("S2", True)
+        for damage in (b"", b'3,"torn'):
+            with self.subTest(damage=damage):
+                with bob.path.open("ab") as stream:
+                    stream.write(damage)
+                before = alice.path.read_bytes(), bob.path.read_bytes()
+                with self.assertRaisesRegex(ValueError, "session S1 is recorded under user alice"):
+                    bob.set_enabled("S1", False)
+                self.assertEqual((alice.path.read_bytes(), bob.path.read_bytes()), before)
+                self.assertFalse(list(bob.directory.glob("*.corrupt-*")))
+        # The same damaged ledger can be stopped for a session it already holds, even when shared.
+        alice.set_enabled("S2", True, allow_second_user=True)
+        self.assertEqual(bob.set_enabled("S2", False)["session_state"], "off")
+        bob.path.write_bytes(bob.path.read_bytes() + b'5,"torn')
+        self.assertEqual(bob.set_enabled("S1", False, allow_second_user=True)["session_state"], "off")
+        self.assertEqual(alice.status("S1")["session_state"], "on")
 
     def test_unknown_session_and_known_session_are_unaffected(self):
         root = self.base / "proj"
@@ -1721,6 +1744,21 @@ class RequestInputTests(ControllerCase):
         nested.mkdir()
         (nested / "r.json").write_text("{}", encoding="utf-8")
         self.assertEqual(self.cli(self.root, "u1", "s1", "assess", str(nested / "r.json")).returncode, 1)
+
+        alternate = self.root / "MODEL-PERF" / inside.name
+        ledger = self.ledger(self.root, "u1")
+        before = ledger.read_bytes()
+        if alternate.exists():  # The two spellings refer to the same directory on this volume.
+            for path in (inside, alternate):
+                with self.subTest(path=path):
+                    done = self.cli(self.root, "u1", "s1", "prepare", str(path))
+                    self.assertEqual(done.returncode, 1, done.stdout)
+                    self.assertIn("stdin", done.stderr)
+                    self.assertEqual(ledger.read_bytes(), before)
+        else:  # On a case-sensitive volume an unrelated uppercase directory is valid.
+            alternate.parent.mkdir()
+            alternate.write_bytes(inside.read_bytes())
+            self.ok(self.root, "u1", "s1", "prepare", str(alternate))
 
     def test_a_symlink_into_model_perf_is_refused_too_and_an_outside_file_still_works(self):
         inside = self.root / "model-perf" / "request.json"

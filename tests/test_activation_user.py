@@ -334,12 +334,12 @@ class DetectedUserTests(UserSandbox):
         self.assertEqual(found["others"], ["bob"])
         self.assertEqual(found["candidate"], "alice")
 
-    def test_with_team_sync_on_teammates_ledgers_are_expected_and_the_detected_id_is_used(self):
+    def test_with_verified_team_sync_teammates_ledgers_are_expected_and_the_detected_id_is_used(self):
         self.ledger("bob")
         self.ledger("carol")
         self.sync_on()
         self.gh_user("alice")
-        found = self.who()
+        found = self.who(team_check=lambda root, payload: None)
         self.assertEqual((found["user_id"], found["source"], found["ask"]), ("alice", "gh", None))
         self.assertEqual(found["others"], ["bob", "carol"])
         self.assertIn("bob", found["note"])
@@ -351,7 +351,7 @@ class DetectedUserTests(UserSandbox):
             self.ledger(name)
         self.sync_on()
         self.gh_user("alice")
-        found = self.who()
+        found = self.who(team_check=lambda root, payload: None)
         self.assertEqual(len(found["others"]), 5)
         self.assertNotIn("a6", found["note"])
 
@@ -625,14 +625,15 @@ class HookUserTests(UserSandbox):
         self.assertIn("--user <user> --session sess-123 status", text)
         self.assertNotIn("Optimax user id:", text)
 
-    def test_with_team_sync_on_the_detected_id_is_used_and_the_other_ledgers_are_named(self):
+    def test_unverified_team_sync_does_not_suppress_the_continuity_question(self):
         del self.env["OPTIMAX_DEFAULT"]
         self.ledger("bob")
         self.sync_on()
         self.gh_user("alice")
         text = self.text("resume")
-        self.assertIn("Optimax user id: alice (from the GitHub CLI login)", text)
-        self.assertIn("Other ledgers in model-perf/: bob. They are treated as other people's.", text)
+        self.assertIn("This project has a ledger for bob and your GitHub id is alice. Ask the user once", text)
+        self.assertIn("--user <user> --session sess-123 status", text)
+        self.assertNotIn("Optimax user id: alice", text)
 
     def test_an_unsafe_environment_user_is_reported_and_never_replaced_by_a_guess(self):
         self.gh_user("alice")
@@ -718,6 +719,16 @@ class UserCommandLineTests(UserSandbox):
         done = self.cli("user", "--root", str(self.root))
         data = json.loads(done.stdout)
         self.assertEqual((data["user_id"], data["ask"]), (None, "none"))
+
+        # The same CLI with process creation instrumented must not try the Git fallback.
+        with patch.dict(os.environ, dict(self.env, HOME=str(self.home)), clear=True), \
+                patch("subprocess.Popen") as spawn, patch("builtins.print") as output:
+            spawn.return_value.communicate.return_value = (b"gituser\n", b"")
+            spawn.return_value.returncode = 0
+            self.assertEqual(activation.main(["user", "--root", str(self.root)]), 0)
+        spawn.assert_not_called()
+        result = json.loads(output.call_args.args[0])
+        self.assertEqual((result["user_id"], result["ask"]), (None, "none"))
 
     def test_a_bad_root_is_an_error(self):
         done = self.cli("user", "--root", str(self.base / "missing"))
@@ -934,15 +945,20 @@ class SessionHolderUserTests(HookSandbox):
         done = self.run_command(on)
         self.assertEqual((done["session_state"], done["user_id"]), ("on", "bob"))
 
-    def test_two_ledgers_holding_the_session_are_no_single_holder_so_the_default_is_named(self):
-        # The controller takes a holder only when exactly one ledger records the session, and so does the hook.
+    def test_two_ledgers_holding_the_session_are_reported_instead_of_using_the_default_owner(self):
         activation.write_pin(self.root, "carol", now=NOW)
         self.hold("carol")
         self.hold("dana", "--allow-second-user")
         text = self.text("resume")
-        status, _on = self.printed(text)
-        self.assertIn("--user bob --session sess-123 status", status)
-        self.assertNotIn("already recorded under", text)
+        self.assertIn("This session is already recorded under multiple user ids: carol, dana", text)
+        self.assertNotIn("no ledger holds this session yet", text)
+        self.assertNotIn("--user bob", text)
+        self.assertNotIn("--source auto:user", text)
+        self.assertIn("Ask the user to choose an existing holder", text)
+        commands = re.findall(r"`([^`]*performance\.py[^`]* status)`", text)
+        self.assertEqual(len(commands), 1, text)
+        done = self.run_command(commands[0].replace("<user>", "carol"))
+        self.assertEqual((done["session_state"], done["user_id"]), ("on", "carol"))
 
     def test_a_ledger_named_auto_is_never_the_session_holder(self):
         # `auto` is not a user id, so a ledger file named auto-model-perf.csv that holds the session counts for nothing.
