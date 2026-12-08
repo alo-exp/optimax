@@ -453,7 +453,8 @@ def _stack_listed(env, activation):
     """The review tools (`graphify`, `leanctx`) the context-stack manifest lists, read as activation.py reads it.
 
     The manifest is $OPTIMAX_STACK_HOME/manifest.json (default ~/.optimax/stack), schema optimax-context-stack/v1; the
-    0.5 to 0.7.2 manifest is the read-only fallback while the current file is absent. A launch definition is not
+    0.5 to 0.7.2 manifest is the read-only fallback while the current file is absent; it lists a tool only when its
+    launch command is installed. A launch definition is not
     proof of an installation or wire consent. Older manifests without version or consent data retain the structural
     check. A missing, unreadable or malformed manifest lists nothing.
     """
@@ -467,7 +468,9 @@ def _stack_listed(env, activation):
             status, payload = activation._read_json(str(activation._legacy_stack_manifest_path(env, base)),
                                                     activation._STACK_MANIFEST_LIMIT)
             if status == "ok" and activation._legacy_stack_manifest_ok(payload):
-                return frozenset(("graphify", "leanctx"))
+                tools = payload["tools"]
+                return frozenset(tool for tool in ("graphify", "leanctx")
+                                 if shutil.which(tools[tool]["command"], path=env.get("PATH")))
             return frozenset()
         if (status != "ok" or not isinstance(payload, dict) or payload.get("schema") != activation._STACK_SCHEMA
                 or payload.get("scope") != "user-global" or not activation._stack_hosts_ok(payload)
