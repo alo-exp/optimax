@@ -53,6 +53,22 @@ class InstructionAuditTests(unittest.TestCase):
         self.assertEqual(audit["host_confirmed_loaded"], [])
         self.assertFalse(audit["coverage"]["complete"])
         self.assertTrue(audit["coverage"]["gaps"])
+        self.check_configured_claude_global_file()
+
+    def check_configured_claude_global_file(self):
+        home = self.root / "home"
+        fallback = home / ".claude" / "CLAUDE.md"
+        fallback.parent.mkdir(parents=True)
+        fallback.write_text("fallback\n", encoding="utf-8")
+        config = self.root / "custom" / "CLAUDE.md"
+        config.parent.mkdir()
+        config.write_text("Use Opus for all subagents.\n", encoding="utf-8")
+        with patch.object(Path, "home", return_value=home), patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(config.parent)):
+            audit = self.engine.set_enabled("s", True, platform="claude")["instruction_audit"]
+        self.assertIn({"path": str(config.resolve()), "scope": "claude_global", "read_status": "read"}, audit["candidates"])
+        self.assertNotIn(str(fallback.resolve()), [item["path"] for item in audit["candidates"]])
+        self.assertTrue(any(item["path"] == str(config.resolve()) for item in audit["findings"]))
+        self.assertEqual(audit["host_confirmed_loaded"], [])
 
     def test_symlink_candidate_is_not_read(self):
         secret = self.root / "secret.txt"

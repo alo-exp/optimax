@@ -158,6 +158,10 @@ Controller (`performance.py`):
 - A damaged ledger recorded under a different letter case of the user id is no longer reported as 'nothing is wrong'.
 - Damaged rows that span several lines are reported at the line they start on.
 - A ledger whose first row is spelled `ALICE` and a later row `alice` no longer fails with "maximum recursion depth exceeded"; `doctor` reports the damaged row.
+- Damaged-ledger `off` still refuses to record a session held by another user unless this ledger already holds it or `--allow-second-user` is passed.
+- Concurrent `on` and `off` with `--scope project` save the standing default in the same order as the session changes.
+- An identical unverified `assess` retry repeats the user-facing notice without appending an event.
+- Request files inside `model-perf/` are refused even when the path uses another spelling on a case-insensitive filesystem.
 
 Receipt (`receipt.py`):
 
@@ -189,6 +193,9 @@ Hooks and activation:
 - The startup hook and controller do not follow symbolic links to find session holders, whether the link is the ledger directory or the file itself.
 - The hook searches candidate ledger bytes read-only for the session ID when it needs identity continuity, not for a status-only startup hint.
 - On startup or clear with a ledger and no standing default, the hook prints a `status` command with no `--user` and does not resolve the id; if `status` needs an id, the controller prints a `status` retry, not an activation command.
+- A different detected login skips the identity continuity question only when team sync is verified and enabled; a working-tree setting or opt-out does not suppress the question.
+- `activation.py user` prints the local identity resolution without starting Git.
+- SessionStart names multiple ledgers holding the session and asks which to check instead of directing activation under an unrelated standing default.
 
 Other scripts:
 
@@ -202,6 +209,7 @@ Other scripts:
 - `instruction_audit.py` follows a symbolic link to `~/.claude` or `~/.codex` like the working directory, so the global `CLAUDE.md` and `AGENTS.md` are audited. A symbolic link to a candidate file is still refused.
 - `instruction_audit.py`: `codex_max_bytes` is honoured for Codex candidates above the 64 KiB file cap, within the total budget. A size gap names `codex_max_bytes`.
 - `instruction_audit.py` reports refused symbolic links and read failures in plain words: `symbolic link refused: <path>` and `Could not read candidate <path>: <reason>`.
+- `instruction_audit.py` checks the global `CLAUDE.md` in `CLAUDE_CONFIG_DIR` when set, without claiming the host loaded it.
 
 Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed here):
 

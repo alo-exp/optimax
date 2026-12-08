@@ -183,10 +183,15 @@ def audit_instructions(platform=None, context=None):
             for name in ("AGENTS.override.md", "AGENTS.md", *context.get("codex_fallback_names", [])):
                 add(directory / name, "codex_ancestor", directory)
     if "claude" in platforms:
-        # A symlinked ~/.claude (dotfiles) is followed, as the working directory is: the host reads through it too.
-        claude_home = None if home is None else _resolved(str(home / ".claude"))
+        configured = os.environ.get("CLAUDE_CONFIG_DIR", "")
+        # Follow a symlinked config directory, as the host does, but not the candidate file itself.
+        claude_home = (_resolved(configured) if configured.strip()
+                       else None if home is None else _resolved(str(home / ".claude")))
         if claude_home is None:
-            gaps.append("Home directory could not be determined; the global Claude candidate was skipped.")
+            if configured.strip():
+                gaps.append("Could not resolve configured Claude global candidate: " + str(Path(configured) / "CLAUDE.md"))
+            else:
+                gaps.append("Home directory could not be determined; the global Claude candidate was skipped.")
         else:
             add(claude_home / "CLAUDE.md", "claude_global", claude_home)
         for directory in ancestors:

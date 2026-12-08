@@ -2254,7 +2254,7 @@ class Engine:
         csv.DictWriter(buffer, fieldnames=header, extrasaction="ignore").writerow(event)
         return buffer.getvalue().encode("utf-8")
 
-    def _lenient_off(self, access, session, error):
+    def _lenient_off(self, access, session, error, allow_second_user):
         """Back up and repair recoverable damage, then record `off` only if the retained state needs it."""
         original = self._read_ledger_bytes(access)
         if original is None:
@@ -2291,6 +2291,7 @@ class Engine:
             kept = "".join(parsed["lines"][:end]).encode("utf-8", "surrogateescape")
             fresh = not rows
         latest = None
+        holds_session = False
         for index, row in enumerate(rows):
             # Without a recoverable prefix, keep the first row as-is and recognize later off rows
             # (including an earlier lenient append) so repeat off is still idempotent.
@@ -2302,6 +2303,10 @@ class Engine:
                 continue
             if isinstance(data, dict) and data.get("session") == session and type(data.get("enabled")) is bool:
                 latest = data["enabled"]
+                if index < found["valid_rows"]:
+                    holds_session = True
+        if not holds_session and not allow_second_user:
+            self._refuse_second_user(session)
         changed = latest is not False
         repair = cut or bom or fresh or kept != payload
         backup = None
@@ -2356,6 +2361,14 @@ class Engine:
     def _other_holders(self, session):
         """Users whose ledger in this project already records `session` (best effort, read-only)."""
         return _ledger_holders(self.directory, session, exclude=self.path.name)
+
+    def _refuse_second_user(self, session):
+        holders = self._other_holders(session)
+        if holders:
+            raise ValueError("session %s is recorded under %s %s here; rerun with --user %s "
+                             "(or --allow-second-user)"
+                             % (session, "user" if len(holders) == 1 else "users",
+                                ", ".join(holders), holders[0]))
 
     def _require_backed_source(self, source, session):
         """Refuse an auto:* activation unless a standing default of exactly that source applies."""
@@ -2436,18 +2449,13 @@ class Engine:
                     raise
                 damage = error  # off must work on a damaged ledger: a stuck guard has to be stoppable
             if damage is not None:
-                result = self._lenient_off(root_fd, session, damage)
+                result = self._lenient_off(root_fd, session, damage, allow_second_user)
             else:
                 if source != "explicit" and session in state["sessions"]:
                     raise ValueError("session %s already has an explicit state; an auto:* activation is refused "
                                      "(check session_state with status)" % session)
                 if session not in state["sessions"] and not allow_second_user:
-                    holders = self._other_holders(session)
-                    if holders:
-                        raise ValueError("session %s is recorded under %s %s here; rerun with --user %s "
-                                         "(or --allow-second-user)"
-                                         % (session, "user" if len(holders) == 1 else "users",
-                                            ", ".join(holders), holders[0]))
+                    self._refuse_second_user(session)
                 ending = []
                 if state["sessions"].get(session, {}).get("enabled") != enabled:
                     # Off ends the generation, so its unassessed reservations become ineligible (output only).
@@ -2466,24 +2474,30 @@ class Engine:
                 if enabled and platform == "codex":
                     result["required_next_step"] = "Right after `on`: " + _SELF_TEST_STEP
                 self._confirm_mutation_namespace(root_fd)
-        if scope is not None:
-            try:
-                saved = activation.write_default(self.root, scope, self.user, enabled)
-            except (OSError, ValueError) as error:
-                result["activation_default_error"] = " ".join(str(error).splitlines())[:300]
-            else:
-                result["activation_default"] = saved
-                for key in ("gitignore_warning", "default_not_applied_warning"):
-                    if key in saved:
-                        result[key] = saved[key]
-                # A retired 0.4.0-0.5.0 sync consent file is ignored; an explicit off --scope removes it.
-                try:
-                    if not enabled and activation.clear_sync(self.root, scope):
-                        result["sync_consent_cleared"] = True
-                except (OSError, ValueError) as error:
-                    result["sync_consent_error"] = " ".join(str(error).splitlines())[:300]
-            result["activation"] = activation.resolve(self.root, team_check=team_committed)
+            if scope == "project":
+                # Keep the project default in the same serialized order as the session event.
+                self._save_scoped_default(result, scope, enabled)
+        if scope == "user":
+            self._save_scoped_default(result, scope, enabled)
         return result
+
+    def _save_scoped_default(self, result, scope, enabled):
+        try:
+            saved = activation.write_default(self.root, scope, self.user, enabled)
+        except (OSError, ValueError) as error:
+            result["activation_default_error"] = " ".join(str(error).splitlines())[:300]
+        else:
+            result["activation_default"] = saved
+            for key in ("gitignore_warning", "default_not_applied_warning"):
+                if key in saved:
+                    result[key] = saved[key]
+            # A retired 0.4.0-0.5.0 sync consent file is ignored; an explicit off --scope removes it.
+            try:
+                if not enabled and activation.clear_sync(self.root, scope):
+                    result["sync_consent_cleared"] = True
+            except (OSError, ValueError) as error:
+                result["sync_consent_error"] = " ".join(str(error).splitlines())[:300]
+        result["activation"] = activation.resolve(self.root, team_check=team_committed)
 
     def _transition_payload(self, platform, role, tier, step, models, available, reason, previous,
                             policy_version, advice_level, epoch):
@@ -2783,6 +2797,8 @@ class Engine:
                 notes.update(run_session=run["session"], cross_session=run["session"] != session)
                 if run["session"] != session:
                     notes["assessed_from_other_session"] = True
+            if request["verified"] is False:
+                notes["unverified_notice"] = _UNVERIFIED_NOTICE
             if previous:
                 if previous["request"] != request:
                     raise ValueError("run is already assessed with a different outcome: %s; nothing recorded"
@@ -2793,8 +2809,6 @@ class Engine:
                 raise ValueError("execution_id is reserved for abandon; pass the actual receipt ID to assess")
             result = self._append_assessment(rows, state, request)
             self._commit(rows, root_fd)
-            if request["verified"] is False:
-                notes["unverified_notice"] = _UNVERIFIED_NOTICE
             return dict(result, **notes)
 
     @staticmethod
@@ -3681,7 +3695,8 @@ def _resolve_user(value, root, session=None, platform=None, command=None):
     if value is not None and not (isinstance(value, str) and value.lower() == _AUTO_USER):
         return value, {"source": "flag", "note": None}
     holders = _ledger_holders(Path(root) / "model-perf", session) if session else []
-    found = activation.resolve_user(root, env=os.environ, session_user=holders[0] if len(holders) == 1 else None)
+    found = activation.resolve_user(root, env=os.environ, session_user=holders[0] if len(holders) == 1 else None,
+                                    team_check=team_committed)
     if found["ask"]:
         prefix = "--user auto " + ("needs a choice: " if found["ask"] == "continuity" else "found no user id: ")
         if command == "on":
@@ -3735,9 +3750,17 @@ def _read_request_file(path):
 
 
 def _inside_model_perf(path):
-    for candidate in (os.path.abspath(path), os.path.realpath(path)):
-        if "model-perf" in Path(candidate).parent.parts:
-            return True
+    for candidate in dict.fromkeys((os.path.abspath(path), os.path.realpath(path))):
+        for directory in Path(candidate).parents:
+            if directory.name == "model-perf":
+                return True
+            if not directory.name:
+                continue
+            try:
+                if directory.samefile(directory.with_name("model-perf")):
+                    return True
+            except OSError:
+                pass  # No accessible directory with the canonical name at this level.
     return False
 
 

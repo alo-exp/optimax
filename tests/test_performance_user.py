@@ -299,9 +299,27 @@ class AskTests(UserCase):
         self.pin_file().unlink()
         bob = self.root / "model-perf" / "bob-model-perf.csv"
         before = bob.read_bytes()
+        self.gh_user("alice")
+
+        def assert_continuity(env=None):
+            done = self.run_user("s2", "status", env=env)
+            self.assertEqual(done.returncode, 1, done.stdout)
+            self.assertIn("--user auto needs a choice", done.stderr)
+            self.assertEqual(bob.read_bytes(), before)
+            self.assertIsNone(self.pinned())
+            self.assertFalse(self.ledger(self.root, "alice").exists())
+
+        assert_continuity()  # no team setting
         (self.root / ".optimax").mkdir()
         (self.root / ".optimax" / "team.json").write_text(json.dumps({"schema": 1, "sync": "on"}), encoding="utf-8")
-        self.gh_user("alice")
+        with self.subTest(sync="uncommitted"):
+            assert_continuity()
+        cc.git(self.root, "add", ".optimax/team.json")
+        tree = cc.git(self.root, "write-tree").strip()
+        head = cc.git(self.root, "commit-tree", tree, "-p", "HEAD", "-m", "team sync").strip()
+        cc.git(self.root, "update-ref", "HEAD", head)
+        with self.subTest(sync="opted out"):
+            assert_continuity(env={"OPTIMAX_SYNC": "0"})
         result = self.good("s2", "on")
         self.assertEqual((result["user"], result["user_source"]), ("alice", "gh"))
         self.assertIn("bob", result["user_note"])
@@ -594,9 +612,16 @@ class UnverifiedAssessmentsAreFlaggedTests(cc.ControllerCase):
         self.ok(self.root, "u1", "s2", "on")
         self.assertNotIn("unverified_runs", self.ok(self.root, "u1", "s2", "status"))
 
-    def test_assess_itself_says_so_when_it_records_an_unverified_run(self):
-        result = self.assess(self.prepared(), False)
-        self.assertIn("tell the user", result["unverified_notice"].lower())
+    def test_assess_returns_the_unverified_notice_on_record_and_identical_retry(self):
+        run = self.prepared()
+        first = self.assess(run, False)
+        path = self.ledger(self.root, "u1")
+        before = path.read_bytes()
+        retry = self.assess(run, False)
+        self.assertIn("tell the user", first["unverified_notice"].lower())
+        self.assertIn("unverified", first["exclusions"])
+        self.assertEqual(retry, first)
+        self.assertEqual(path.read_bytes(), before)
         self.assertNotIn("unverified_notice", self.assess(self.prepared(), True))
 
 

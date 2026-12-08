@@ -972,10 +972,9 @@ def session_holders(root, session):
         return []
 
 
-def _sync_expected(root, env, home):
+def _sync_enabled(root, env, home, team_check):
     try:
-        state = resolve(root, env=env, home=home)
-        return state["team_sync"] == "on" or bool(state["sync"])
+        return sync_state(root, env=env, home=home, team_check=team_check)["enabled"]
     except Exception:
         return False
 
@@ -985,7 +984,8 @@ def _others_note(others):
             "--user <that-id> --pin-user." % ", ".join(others))
 
 
-def resolve_user(root, env=None, home=None, explicit=None, session_user=None, allow_git=True, git_timeout=5.0):
+def resolve_user(root, env=None, home=None, explicit=None, session_user=None, allow_git=True, git_timeout=5.0,
+                 team_check=None):
     """Who is the user for `root`? Never raises, never writes, never uses the network or the OS user name.
 
     `auto`, in any letter case, as the flag, as OPTIMAX_USER or as the ledger holding the session means "resolve": it is
@@ -997,7 +997,8 @@ def resolve_user(root, env=None, home=None, explicit=None, session_user=None, al
     or the GitLab CLI (`gh`, `git_github_user`, `glab`), else ask (`none`). A ledger is never adopted because it is
     the only file in model-perf/: a detected id continues an existing ledger only when the names match (case
     insensitively, the ledger's spelling wins), and with other un-synced ledgers present and no match the result
-    is `ask="continuity"` (see `_continuity_policy`). If git times out (5 seconds by default), ignore lower-ranked
+    is `ask="continuity"` (see `_continuity_policy`). A team setting counts only if the caller provides a
+    `team_check` and the sync gate enables it. If git times out (5 seconds by default), ignore lower-ranked
     candidates before matching ledgers and ask if no GitHub CLI candidate remains. `allow_git=False` (the guard)
     never starts a process.
 
@@ -1060,7 +1061,7 @@ def resolve_user(root, env=None, home=None, explicit=None, session_user=None, al
     if not ledgers:
         return result(name, origin)
     shown = ledgers[:_OTHERS_SHOWN]
-    if _sync_expected(root, env, home) or _continuity_policy() == "adopt_detected":
+    if _sync_enabled(root, env, home, team_check) or _continuity_policy() == "adopt_detected":
         return result(name, origin, note=_others_note(shown), others=shown)
     return result(None, origin, ask="continuity", others=shown, candidate=name)
 
@@ -1346,7 +1347,9 @@ def _hook_user(root, env, home, session=None):
     """
     try:
         holders = session_holders(root, session)
-        return resolve_user(root, env=env, home=home, session_user=holders[0] if len(holders) == 1 else None,
+        if len(holders) > 1:
+            return dict(user_id=None, session_holders=holders)
+        return resolve_user(root, env=env, home=home, session_user=holders[0] if holders else None,
                             git_timeout=_HOOK_GIT_TIMEOUT)
     except Exception:
         return dict(user_id=None, source="none", note=None, ask="none", others=[], reasons=[], candidate=None)
@@ -1491,6 +1494,15 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=Fals
         if "user" not in memo:
             memo["user"] = _hook_user(root, env, home, data.get("session_id"))
         resolved = memo["user"]
+    holders = resolved.get("session_holders") if resolved else None
+    if holders:
+        shown = ", ".join(holders[:_OTHERS_SHOWN]) + (", and others" if len(holders) > _OTHERS_SHOWN else "")
+        status = "python3 -I -B {} --root {} --user <user> {} status".format(scripts, root_word, session_flag)
+        text = ("Optimax: This session is already recorded under multiple user ids: {}. "
+                "Ask the user to choose an existing holder, then replace <user> in `{}` with that id. "
+                "Do not apply a standing default to this session. {}If session_state is off or unset, "
+                "do nothing and do not activate.").format(shown, status, _CONTRACT_LINE)
+        return text + ("\n" + stack if stack else "")
     user = resolved["user_id"] if resolved else None
     # The id the standing default itself belongs to: `on --source` is refused for any other id.
     default_user = state["user_id"] if default_on else None
@@ -1808,7 +1820,7 @@ def main(argv=None):
         if parsed.command == "resolve":
             result = resolve(parsed.root)
         elif parsed.command == "user":
-            result = resolve_user(parsed.root)
+            result = resolve_user(parsed.root, allow_git=False)
         else:
             result = {"scope": parsed.scope, "cleared": clear_default(parsed.root, parsed.scope)}
             if clear_sync(parsed.root, parsed.scope):
