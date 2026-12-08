@@ -83,6 +83,42 @@ class InstructionAuditTests(unittest.TestCase):
         self.assertFalse(any(x["path"] == str(self.root.resolve() / "AGENTS.md") for x in audit["findings"]))
         self.assertFalse(audit["coverage"]["complete"])
 
+    def _pair_audit(self, link, platform):
+        (self.root / ".git").mkdir()
+        (self.root / "AGENTS.md").write_text("Never use subagents here.\n", encoding="utf-8")
+        (self.root / link).symlink_to("AGENTS.md")
+        home = self.root / "home"
+        home.mkdir()
+        from instruction_audit import audit_instructions
+        with patch("os.getcwd", return_value=str(self.root)), patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home), "CODEX_HOME": str(home / "codex"), "CLAUDE_CONFIG_DIR": ""}):
+            return audit_instructions(platform)
+
+    @_hostcase.needs_symlinks
+    def test_refused_claude_symlink_does_not_hide_real_agents_file(self):
+        audit = self._pair_audit("CLAUDE.md", "claude")
+        by = {Path(x["path"]).name: x["read_status"] for x in audit["candidates"] if str(Path(x["path"]).parent) == str(self.root.resolve())}
+        self.assertEqual(by["AGENTS.md"], "read")
+        self.assertEqual(by["CLAUDE.md"], "unsafe_symlink")
+        self.assertTrue(any(Path(x["path"]) == self.root.resolve() / "AGENTS.md" for x in audit["findings"]))
+
+    @_hostcase.needs_symlinks
+    def test_refused_codex_override_symlink_does_not_hide_real_agents_file(self):
+        audit = self._pair_audit("AGENTS.override.md", "codex")
+        by = {Path(x["path"]).name: x["read_status"] for x in audit["candidates"] if str(Path(x["path"]).parent) == str(self.root.resolve())}
+        self.assertEqual(by["AGENTS.md"], "read")
+        self.assertEqual(by["AGENTS.override.md"], "unsafe_symlink")
+        self.assertTrue(any(Path(x["path"]) == self.root.resolve() / "AGENTS.md" for x in audit["findings"]))
+
+    def test_same_file_reached_by_two_routes_is_read_once(self):
+        audit = self._pair_audit.__func__  # placeholder to keep helper reuse explicit
+        (self.root / ".git").mkdir()
+        (self.root / "AGENTS.md").write_text("Never use subagents here.\n", encoding="utf-8")
+        from instruction_audit import audit_instructions
+        with patch("os.getcwd", return_value=str(self.root)), patch.dict(os.environ, {"HOME": str(self.root), "CODEX_HOME": str(self.root), "USERPROFILE": str(self.root)}):
+            result = audit_instructions("codex")
+        mine = [x for x in result["candidates"] if Path(x["path"]).name == "AGENTS.md"]
+        self.assertEqual(len(mine), 1)
+
     def test_disappearing_candidate_is_reported_as_missing(self):  # P3-R1-07: it was "error" before
         from instruction_audit import audit_instructions
         source = self.root.resolve() / "AGENTS.md"

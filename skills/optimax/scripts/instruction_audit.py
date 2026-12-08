@@ -171,7 +171,9 @@ def audit_instructions(platform=None, context=None):
     candidates = []
     seen = set()
     def add(path, scope, root):
-        key = (_path_key(path), scope.split("_", 1)[0])
+        # A symlink candidate is refused later; keying it by its target would hide the real file it points to.
+        key = (("link", os.path.normcase(os.path.abspath(path))) if os.path.islink(path) else _path_key(path),
+               scope.split("_", 1)[0])
         if key not in seen:
             seen.add(key)
             candidates.append((path, scope, root))

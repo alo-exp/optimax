@@ -31,7 +31,7 @@ Run it from the repository root with `python3 -B -m unittest discover -s tests`.
 | `test_policy_v6.py` | 26 | Policy v6 ledgers: `business_doc` merging into `design`, adoption, migration, replay and routing |
 | `test_ladder.py` | 55 | The pure calculator and its CLI: windows, thresholds, floors, capability fallback |
 | `test_ledger_sync.py` | 32 | Team sync and reconcile using real temporary git repositories |
-| `test_instruction_audit.py` | 33 | The activation instruction audit and its safety boundaries |
+| `test_instruction_audit.py` | 36 | The activation instruction audit and its safety boundaries |
 | `test_session_policy.py` | 13 | Orchestrator recommendation, consultation gate and execution contract helpers |
 | `test_work_breakdown.py` | 62 | The readiness and execution-checkpoint validator |
 | `test_native_dispatch.py` | 32 | Dispatch argument preparation, fail-closed capability checks and receipt validation |

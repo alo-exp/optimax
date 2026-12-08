@@ -237,6 +237,7 @@ Other scripts:
 - `instruction_audit.py` prints its JSON with ASCII escapes, so a stdout that is not UTF-8 (such as a Windows pipe in cp1252) no longer exits 1 when an audited file has non-Latin text.
 - `work_breakdown.py` refuses a write path that contains a backslash. `src\app.py` and `src/app.py` used to count as two files and could both be ready; write paths use `/` only, so the request now raises `ValueError`.
 - `work_breakdown.py` also refuses a write path that starts with a Windows drive prefix (`C:/x`, `C:x`, `c:`). It used to count `C:/proj/src/app.py` as a relative path, so it and `src/app.py` could both be ready; write paths are POSIX paths, so the request now raises `ValueError`.
+- `instruction_audit.py` no longer lets a refused symbolic link hide the real file it points to: with `CLAUDE.md` linked to `AGENTS.md` (or `AGENTS.override.md` linked to `AGENTS.md` on Codex), the real `AGENTS.md` is now read and checked, and the link is still refused.
 
 Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed here):
 
