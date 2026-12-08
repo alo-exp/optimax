@@ -96,6 +96,7 @@ Dispatch guard (`dispatch_guard.py`):
 - A session row in the ledger with no string `generation` is damage, as the controller already treats it. Before, the guard took such a row as the session's current state, read the session as off, and let a dispatch or a stop through; now the last readable state stands.
 - The review stack line check no longer counts a Graphify or LeanCTX that an old `five-tool-stack/v1` manifest lists but whose command is not installed, so `graphify=unavailable` or `leanctx=unavailable` is accepted there as with the current manifest.
 - A dispatch brief within 2 MiB of text is now always judged, even when JSON escaping makes the payload larger than 4 MiB. The guard now reads up to 25 MiB of stdin; a payload above that is still allowed unjudged (fail open).
+- A legacy context-stack manifest now honours `consent.json` in the review stack-line check: a tool whose wire consent is not granted is not listed, so `graphify=unavailable` is accepted when only `leanctx` is wired. With no consent file both installed tools are still listed.
 
 Controller (`performance.py`):
 
