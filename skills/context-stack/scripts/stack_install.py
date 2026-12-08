@@ -519,7 +519,7 @@ class Context:
         exe = program or self.program("node")
         if not exe:
             return None
-        rc, out, _ = self.runner([exe, "--version"], env=None, timeout=10)
+        rc, out, _ = stack_probe.ask(self.runner, self.env, [exe, "--version"], timeout=10)
         match = re.search(r"v?(\d+)\.(\d+)\.(\d+)", out or "") if rc == 0 else None
         return tuple(int(x) for x in match.groups()) if match else None
 
@@ -621,7 +621,7 @@ def _verify(tool, **extra):
 
 def resolve_rtk_tag(runner, env=None, git="git"):
     """Newest strict vX.Y.Z tag of rtk-ai/rtk via `git ls-remote`, or None when unreachable."""
-    rc, out, _ = runner([git, "ls-remote", "--tags", "--refs", RTK_REPO], env=env, timeout=30)
+    rc, out, _ = stack_probe.ask(runner, stack_probe._base_env(env), [git, "ls-remote", "--tags", "--refs", RTK_REPO], timeout=30)
     if rc != 0:
         return None
     best = None
@@ -1310,7 +1310,7 @@ def plan_service(ctx=None, base_url=AGENTMEMORY_BASE_URL, wait=30):
             health]
         return plan
     systemctl = ctx.program("systemctl")
-    if systemctl and ctx.runner([systemctl, "--user", "show-environment"], env=None, timeout=10)[0] == 0:
+    if systemctl and stack_probe.ask(ctx.runner, ctx.env, [systemctl, "--user", "show-environment"], timeout=10)[0] == 0:
         extra = "".join('Environment="%s=%s"\n' % tuple(_sd_env(x) for x in item) for item in service_env.items())
         unit = ("[Unit]\nDescription=agentmemory server\nAfter=network.target\n\n[Service]\n"
                 "ExecStart=%s %s\nRestart=on-failure\nEnvironment=\"PATH=%s\"\n%sStandardOutput=append:%s\n"

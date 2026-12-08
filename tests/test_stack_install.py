@@ -1588,6 +1588,72 @@ class NonUtf8BytesTests(Base):
         self.assertEqual(path.read_bytes(), b"new\n")
 
 
+class AskOnlyCallsRunInScratchHomeTests(Base):
+    """A tool started only to be asked (version, ls-remote, systemctl show-environment) never sees the user's HOME."""
+
+    KEYS = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "APPDATA", "LOCALAPPDATA")
+
+    def setUp(self):
+        super().setUp()
+        self.env = {"PATH": str(self.bin), "HOME": str(self.home)}
+
+    def assert_scratch(self, runner):
+        self.assertTrue(runner.calls)
+        for call in runner.calls:
+            env = call["env"] or {}
+            self.assertIn("HOME", env, call)
+            self.assertNotEqual(env["HOME"], str(self.home), call)
+            for key in self.KEYS[1:]:
+                self.assertTrue(env.get(key, "").startswith(env["HOME"]), (key, call))
+
+    def test_node_version_probe(self):
+        self.exe("node")
+        runner = FakeRunner({(str(self.bin / "node"), "--version"): (0, "v20.1.0\n", "")})
+        self.assertEqual(self.ctx(runner=runner).node_version(), (20, 1, 0))
+        self.assert_scratch(runner)
+
+    def test_rtk_tag_lookup(self):
+        runner = FakeRunner({("git", "ls-remote"): (0, "a\trefs/tags/v1.0.0\n", "")})
+        self.assertEqual(si.resolve_rtk_tag(runner, env=self.env), "v1.0.0")
+        self.assert_scratch(runner)
+
+    def test_systemd_user_session_probe(self):
+        self.exe("systemctl")
+        self.exe("node")
+        self.exe("agentmemory")
+        runner = FakeRunner({(str(self.bin / "systemctl"), "--user", "show-environment"): (0, "X=1", "")})
+        si.plan_service(self.ctx(platform="linux", runner=runner))
+        probes = [c for c in runner.calls if c["argv"][-1] == "show-environment"]
+        self.assertEqual(len(probes), 1)
+        runner.calls = probes
+        self.assert_scratch(runner)
+
+    def test_tool_version_and_rtk_identity_probes(self):
+        import stack_probe
+        runner = FakeRunner({("/x/rtk", "--version"): (0, "rtk 1.2.3", ""), ("/x/rtk", "gain"): (0, "", "")})
+        stack_probe.tool_versions(commands={"rtk": "/x/rtk"}, env=self.env, runner=runner, tools=["rtk"])
+        self.assert_scratch(runner)
+        runner = FakeRunner({("/x/rtk", "--version"): (0, "rtk 1.2.3", ""), ("/x/rtk", "gain"): (0, "", "")})
+        self.assertTrue(stack_probe.rtk_identity("/x/rtk", runner=runner, env=self.env)["ok"])
+        self.assertEqual(len(runner.calls), 2)
+        self.assert_scratch(runner)
+
+    @unittest.skipIf(os.name == "nt", "the fake tool is a POSIX shell script")
+    def test_real_default_runner_starts_the_tool_in_the_scratch_home(self):
+        record = Path(self.tmp.name) / "seen"
+        sentinel = Path(self.tmp.name) / "sentinel"
+        sentinel.mkdir()
+        self.exe("tool", 'printf "%%s\\n" "$HOME" "$XDG_STATE_HOME" > %s\nmkdir -p "$HOME/.local/state" && : > "$HOME/.local/state/x.json"\necho "tool 1.0.0"' % record)
+        ctx = self.ctx(env={"PATH": str(self.bin), "HOME": str(sentinel)})
+        import stack_probe
+        info = stack_probe.tool_versions(commands={"rtk": str(self.bin / "tool")}, env=ctx.env, runner=ctx.runner, tools=["rtk"])
+        self.assertTrue(info["rtk"]["ok"], info)
+        home, state = record.read_text().splitlines()
+        self.assertNotEqual(home, str(sentinel))
+        self.assertTrue(state.startswith(home))
+        self.assertEqual(list(sentinel.rglob("*")), [])
+
+
 class ChildEnvironmentTests(Base):
     """P4-09: the default runner and spawner give the child the Context env, never the real process env."""
 
