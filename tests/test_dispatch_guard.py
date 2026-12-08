@@ -4014,6 +4014,46 @@ class ReviewStackDispatchTests(StackCase):
         graphify_mcp.unlink()  # a historical version and consent do not keep an uninstalled tool available
         self.assertAllowed(self.review(line))
 
+    def legacy_manifest(self, commands):
+        """A five-tool-stack/v1 manifest (the 0.5 to 0.7.2 fallback) at FIVE_TOOL_STACK_HOME; `commands` maps tool to command."""
+        legacy_home = self.base / "legacy-home"
+        legacy_home.mkdir(exist_ok=True)
+        names = {"graphify": "graphify-mcp", "agentmemory": "agentmemory", "context_mode": "context-mode",
+                 "leanctx": "lean-ctx", "rtk": "rtk"}
+        tools = {}
+        for key, name in names.items():
+            tools[key] = dict(command=commands.get(key, str(self.base / "absent" / name)), transport="shell-rewrite"
+                              if key == "rtk" else "stdio", args=[], env={}, capabilities=["mcp"],
+                              identity=dict(name=key, package=key + "-pkg"), version="1.0.0")
+        data = dict(schema="five-tool-stack/v1", scope="user-global", tools=tools,
+                    hosts={host: {} for host in ("claude", "codex", "opencode", "pi")},
+                    coordination=dict(one_global_instance_per_tool=True, rtk_rewrite="single",
+                                      context_mode=dict(native_plugin_mutually_exclusive_with_mcp=True)))
+        (legacy_home / "manifest.json").write_text(json.dumps(data), encoding="utf-8")
+        self.env["FIVE_TOOL_STACK_HOME"] = str(legacy_home)
+        self.env["OPTIMAX_STACK_HOME"] = str(self.base / "no-current-stack")
+        self.env["PATH"] = str(self.base / "empty-path")
+
+    def executable(self, name):
+        path = self.base / "bin" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("", encoding="utf-8")
+        path.chmod(0o700)
+        return str(path)
+
+    def test_a_legacy_manifest_lists_no_tool_whose_command_is_not_installed(self):
+        self.legacy_manifest({})
+        self.assertAllowed(self.review("optimax-stack: graphify=unavailable; leanctx=unavailable; agentmemory=off"))
+
+    def test_a_legacy_manifest_lists_only_the_installed_tool(self):
+        self.legacy_manifest({"leanctx": self.executable("lean-ctx")})
+        self.assertAllowed(self.review("optimax-stack: graphify=unavailable; leanctx=exact; agentmemory=off"))
+
+    def test_a_legacy_manifest_with_installed_commands_still_needs_the_graph(self):
+        self.legacy_manifest({"graphify": self.executable("graphify-mcp"), "leanctx": self.executable("lean-ctx")})
+        reason = self.denial(self.review("optimax-stack: graphify=unavailable; leanctx=exact; agentmemory=off"))
+        self.assertIn("graphify must name the graph.json", reason)
+
     def test_a_missing_manifest_allows_no_line_and_the_unavailable_forms(self):
         self.assertFalse((self.stack_home / "manifest.json").exists())
         self.assertAllowed(self.review())
