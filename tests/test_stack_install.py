@@ -1,5 +1,6 @@
 """Qualification for the context-stack consent store, install plans, services and project files."""
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import errno
 import hashlib
 import io
 import json
@@ -65,6 +66,43 @@ class ConsentTests(Base):
         self.assertEqual(data["tools"]["rtk"]["wire"]["decision"], "granted")
         self.assertEqual(data["tools"]["rtk"]["wire"]["source"], "cli")
         self.assertEqual(os.listdir(path.parent), ["consent.json"])
+
+    def test_windows_consent_lock_refuses_permanent_errors_and_closes_the_fd(self):
+        path = si.consent_path(self.home, self.env)
+        for failure in (errno.EINVAL, errno.EACCES):
+            with self.subTest(errno=failure), mock.patch.object(si, "fcntl", None), \
+                    mock.patch.object(si, "msvcrt") as msvcrt, \
+                    mock.patch.object(si.time, "sleep") as sleep, \
+                    mock.patch.object(si.os, "close", wraps=os.close) as close:
+                attempts = 0
+
+                def locking(fd, mode, size):
+                    nonlocal attempts
+                    attempts += 1
+                    if attempts <= 10:
+                        raise OSError(failure, "lock refused")
+
+                msvcrt.locking.side_effect = locking
+                with self.assertRaisesRegex(si.ConsentError, "cannot lock.*consent.json.lock"):
+                    si.grant(["graphify"], ["wire"], "test", home=self.home, env=self.env)
+                close.assert_called_once_with(msvcrt.locking.call_args.args[0])
+                self.assertFalse(path.exists())
+                if failure == errno.EINVAL:
+                    self.assertEqual(attempts, 1)
+                    sleep.assert_not_called()
+                else:
+                    self.assertGreater(attempts, 1)
+                    self.assertLessEqual(attempts, 10)
+
+    def test_windows_consent_lock_retries_contention_then_mutates_under_lock(self):
+        with mock.patch.object(si, "fcntl", None), mock.patch.object(si, "msvcrt") as msvcrt, \
+                mock.patch.object(si.time, "sleep") as sleep:
+            msvcrt.locking.side_effect = [OSError(errno.EACCES, "lock held"), None, None]
+            si.grant(["graphify"], ["wire"], "test", home=self.home, env=self.env)
+            self.assertTrue(si.granted("graphify", "wire", self.home, self.env))
+            sleep.assert_called_once()
+            self.assertEqual([call.args[1] for call in msvcrt.locking.call_args_list],
+                             [msvcrt.LK_NBLCK, msvcrt.LK_NBLCK, msvcrt.LK_UNLCK])
 
     def test_stack_home_env_override(self):
         override = Path(self.tmp.name) / "elsewhere"

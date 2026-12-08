@@ -269,6 +269,13 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - A null `PreToolUse` list in Claude or Codex hooks is treated as empty, and Codex hooks that are not an object are refused.
 - The verify warning for an empty `ctx_execute` language list reads plainly.
 - `http_headers` tables in Claude MCP entries are hidden in diffs, like `env` and `headers`.
+- `wire` names the LeanCTX Claude plugins it will disable and does so only after confirming the selected shared replacement on disk. Only `retire` disables the Context Mode plugin.
+- `verify` fails when a selected Codex MCP entry launches the wrong command or arguments, while accepting equivalent executable paths and agentmemory's native registration.
+- `retire` leaves compound RTK hook commands intact and points them out for manual review.
+- `retire` recognizes Context Mode hooks with quoted Windows paths, including paths with parentheses.
+- Windows consent updates retry lock contention briefly and report lock failures without changing consent.
+- `verify --tools` warns about unavailable unselected binaries instead of failing on them.
+- LeanCTX keeps its overlap settings while Context Mode is still registered at project scope.
 
 Release and packaging:
 
@@ -305,6 +312,7 @@ Docs.
 - The Codex dispatch guides explain which spawn settings are compared and how to correct them with the same token.
 - The assessment troubleshooting guide points to the launching session for receipt lookups after a cross-session refusal.
 - The public identity guides give both git timeouts and explain why a timeout rules out GitLab candidates and how to supply the ID.
+- The context-stack opt-in tables and the Claude wiring preview disclose that `remove_conflicting_hooks` also removes the obsolete Context Mode cache-heal hook.
 
 Review ladder (`skills/review-ladder`):
 

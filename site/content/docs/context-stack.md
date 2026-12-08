@@ -80,7 +80,7 @@ The opt-ins are separate yeses:
 | Opt-in | Effect |
 | --- | --- |
 | `disable_cm_plugin` | Turns off an enabled `lean-ctx@*` Claude plugin only after confirming the shared MCP entry on disk, and under `retire` an enabled Context Mode plugin. |
-| `remove_conflicting_hooks` | Removes only `lean-ctx hook rewrite\|observe` hooks on Claude and the lean-ctx Codex hooks. |
+| `remove_conflicting_hooks` | Removes LeanCTX's rewrite and observe hooks and the obsolete Context Mode cache-heal hook on Claude, plus LeanCTX's pre-tool-use, session-start and observe hooks on Codex. |
 | `repair_tool_config` | Runs `lean-ctx config set` for `setup.manage_hooks`, `rules_injection`, `setup.auto_inject_rules` and the computed `disabled_tools`, and removes lean-ctx's balanced rules block from `CLAUDE.md` and `AGENTS.md`. |
 | `telemetry_off` | Runs `lean-ctx telemetry off`. |
 | `leanctx_execute_languages` | Adds `python` and `javascript` to `execute_allowed_languages` in `~/.config/lean-ctx/config.toml`, so `ctx_execute` runs them without LeanCTX's approval prompt. Existing entries are kept, the file is backed up, and an invalid config is left alone. Off by default, and shown in `plan` only once requested. With it on, code the model writes for `ctx_execute` runs as you, with your files and network, outside the host's permission prompt. |

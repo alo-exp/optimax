@@ -301,22 +301,12 @@ class ClaudeMcpTests(HostCase):
 
 # ===================================================================== Claude plugin
 class ClaudePluginTests(HostCase):
-    def test_disabled_only_with_flag_and_shared_mcp_entry(self):
+    def test_wire_does_not_disable_context_mode_even_with_a_matching_projection(self):
         self.put(self.settings, {"enabledPlugins": {"context-mode@context-mode": True, "other@x": True}})
-        self.assertEqual(sh.plan_claude_plugin(self.home, self.env, disable_cm_plugin=False), [])
-        skipped = sh.plan_claude_plugin(self.home, self.env, disable_cm_plugin=True)
-        self.assertEqual([c.kind for c in skipped], ["info"])  # no shared MCP entry yet
-        self.put(self.claude_json, {"mcpServers": {"context-mode": {"command": "x"}}})
-        change = self.only(sh.plan_claude_plugin(self.home, self.env, disable_cm_plugin=True))
-        self.assertEqual(self.written(change)["enabledPlugins"],
-                         {"context-mode@context-mode": False, "other@x": True})
-
-    def test_mcp_presence_can_be_supplied_by_the_caller_and_false_is_already_done(self):
-        self.put(self.settings, {"enabledPlugins": {"context-mode@context-mode": True}})
-        change = self.only(sh.plan_claude_plugin(self.home, self.env, disable_cm_plugin=True, mcp_present=True))
-        self.assertFalse(self.written(change)["enabledPlugins"]["context-mode@context-mode"])
-        self.put(self.settings, {"enabledPlugins": {"context-mode@context-mode": False}})
-        self.assertEqual(sh.plan_claude_plugin(self.home, self.env, disable_cm_plugin=True, mcp_present=True), [])
+        self.put(self.claude_json, {"mcpServers": {"context-mode": ENTRIES["context-mode"]}})
+        changes = sh.plan_all({"context-mode": ENTRIES["context-mode"]}, self.home, self.env, hosts=("claude",),
+                              disable_cm_plugin=True, with_rtk=False, remove_conflicting_hooks=False)
+        self.assertEqual([c for c in changes if c.path == self.settings and c.kind == "write"], [])
 
 
 # ===================================================================== no ownership detection
@@ -881,11 +871,14 @@ class ContextModeAndAliasTests(HostCase):
 
     def test_leanctx_plugin_stays_enabled_without_the_shared_leanctx_entry(self):
         self.put(self.settings, {"enabledPlugins": {"lean-ctx@lean-ctx": True, "other@x": True}})
-        changes = sh.plan_claude_plugin(self.home, self.env, disable_cm_plugin=True)
+        def plan():
+            return sh.plan_claude_plugin(self.home, self.env, disable_cm_plugin=True, leanctx_entry=ENTRIES["leanctx"])
+
+        changes = plan()
         self.assertEqual([c.kind for c in changes], ["info"])
         self.assertIn("leanctx", changes[0].description)
         self.put(self.claude_json, {"mcpServers": {"lean-ctx": {"command": "lean-ctx"}}})  # an alias is not the entry
-        self.assertEqual([c.kind for c in sh.plan_claude_plugin(self.home, self.env, disable_cm_plugin=True)], ["info"])
+        self.assertEqual([c.kind for c in plan()], ["info"])
 
     def test_plan_all_disables_the_leanctx_plugin_in_the_same_run_that_adds_the_entry(self):
         self.put(self.settings, {"enabledPlugins": {"lean-ctx@lean-ctx": True}})
@@ -896,9 +889,10 @@ class ContextModeAndAliasTests(HostCase):
 
     def test_leanctx_claude_plugin_is_disabled_with_the_same_opt_in(self):
         self.put(self.settings, {"enabledPlugins": {"lean-ctx@lean-ctx": True, "other@x": True}})
-        self.put(self.claude_json, {"mcpServers": {"leanctx": {"command": "lean-ctx", "args": ["mcp"]}}})
-        self.assertEqual(sh.plan_claude_plugin(self.home, self.env, disable_cm_plugin=False), [])
-        change = self.only(sh.plan_claude_plugin(self.home, self.env, disable_cm_plugin=True))
+        self.put(self.claude_json, {"mcpServers": {"leanctx": ENTRIES["leanctx"]}})
+        self.assertEqual(sh.plan_claude_plugin(self.home, self.env, leanctx_entry=ENTRIES["leanctx"]), [])
+        change = self.only(sh.plan_claude_plugin(self.home, self.env, disable_cm_plugin=True,
+                                                 leanctx_entry=ENTRIES["leanctx"]))
         self.assertEqual(self.written(change)["enabledPlugins"], {"lean-ctx@lean-ctx": False, "other@x": True})
         self.assertIn("lean-ctx@lean-ctx", change.description)
 
@@ -1106,6 +1100,13 @@ class RetireClaudeTests(HostCase):
         change = self.only(sh.plan_retire_claude(self.home, self.env, self.ALL))
         self.assertEqual(self.commands(self.pre_groups(change)), [["echo before", "echo after"]])
 
+    def test_retire_keeps_compound_rtk_hooks_for_manual_review(self):
+        compound = "rtk hook claude && echo audit"
+        self.put(self.settings, {"hooks": {"PreToolUse": [group("Bash", "rtk hook claude", compound, "echo keep")]}})
+        changes = sh.plan_retire_claude(self.home, self.env, ("rtk",))
+        self.assertEqual(self.commands(self.pre_groups(self.only(changes))), [[compound, "echo keep"]])
+        self.assertTrue(any(c.kind == "info" and "manual review" in c.description for c in changes), changes)
+
     def test_an_rtk_hook_with_a_path_or_env_prefix_is_found_but_other_rtk_commands_are_not(self):
         self.put(self.settings, {"hooks": {"PreToolUse": [group("Bash", "/opt/homebrew/bin/rtk hook claude",
                                                                 "FOO=1 rtk hook claude", "rtk gain")]}})
@@ -1218,6 +1219,17 @@ class RetireCodexTests(HostCase):
             self.assertEqual(self.commands(hooks), [sibling_hooks])
         with self.subTest(kind="servers"):
             self.assertEqual(set(tomllib.loads(changes[self.codex_toml]).get("mcp_servers", {})), {"independent", "preload"})
+
+    def test_retire_recognizes_quoted_windows_paths_but_not_compound_hooks(self):
+        script = r'"C:\Program Files (x86)\context-mode\hook.mjs" --agent codex'
+        native = "node " + script
+        quoted_launcher = r'"C:\Program Files (x86)\nodejs\node.exe" ' + script
+        compound = native + " && echo keep"
+        self.put(self.codex_hooks, {"hooks": {"PreToolUse": [group("Bash", native, quoted_launcher, compound)]}})
+        found = sh.retired_wiring(self.home, ("codex",))
+        self.assertEqual([f["detail"] for f in found], ["PreToolUse: " + c for c in (native, quoted_launcher)])
+        change = self.only(sh.plan_retire_codex(self.home, self.env, ("context_mode",)))
+        self.assertEqual(self.commands(self.pre_groups(change)), [[compound]])
 
     def test_a_retrust_note_accompanies_a_hooks_change(self):
         self.put(self.codex_hooks, real_codex_hooks())
@@ -1409,7 +1421,7 @@ class EndToEndTests(HostCase):
         self.assertTrue(result.ok, result.errors)
         settings = self.jread(self.settings)
         self.assertEqual(self.commands(settings["hooks"]["PreToolUse"]), [["rtk hook claude"], ["audit.sh"]])
-        self.assertFalse(settings["enabledPlugins"]["context-mode@context-mode"])
+        self.assertIs(settings["enabledPlugins"]["context-mode@context-mode"], True)  # only retire disables it
         self.assertEqual(sorted(self.jread(self.claude_json)["mcpServers"]), sorted(ENTRIES))
         self.assertEqual(sorted(tomllib.loads(self.codex_toml.read_text())["mcp_servers"]), sorted(ENTRIES))
         self.assertEqual(self.jread(self.codex_hooks)["hooks"]["PreToolUse"], [RTK_CODEX])

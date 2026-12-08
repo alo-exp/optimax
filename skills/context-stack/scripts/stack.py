@@ -1331,7 +1331,7 @@ def build_wire(c, view, post_install=True):
                         "diff": unified(w.before_text, w.after_text, path)})
     # MCP handshakes (needed to compute lean-ctx disabled tools)
     probe = [t for t in MCP_TOOLS if t in w.wire_tools]
-    w.cm_state = hosts_mod.context_mode_state(c.home, c.env)
+    w.cm_state = hosts_mod.context_mode_state(c.home, c.env, project=c.project_dir())
     # unknown (a config that could hold Context Mode cannot be read) is treated as still registered: never shrink
     w.cm_registered = w.cm_state != "absent"
     if "leanctx" in w.wire_tools:
@@ -1394,9 +1394,13 @@ def build_wire(c, view, post_install=True):
         for path_key, (before, after) in gate_finals.items():
             prior = base_finals.get(path_key, [before, before])[1]
             if after != prior:
-                desc = {"disable_cm_plugin": "disable the Context Mode Claude plugin (the shared MCP entry replaces it)",
-                        "remove_conflicting_hooks": "remove conflicting lean-ctx hooks (rewrite/observe on Claude; "
-                                                    "codex-pretooluse/session-start/observe on Codex)"}[gate]
+                if gate == "disable_cm_plugin":
+                    desc = "; ".join(ch.description for ch in with_gate
+                                     if str(ch.path) == path_key and ch.plugin_replacements)
+                elif path_key == str(hosts_mod.claude_settings_path(c.home, c.env)):
+                    desc = "remove LeanCTX rewrite/observe hooks and the obsolete Context Mode cache-heal hook on Claude"
+                else:
+                    desc = "remove LeanCTX codex-pretooluse/session-start/observe hooks on Codex"
                 w.items.append({"id": "gate:%s:%s" % (gate, path_key), "kind": "file", "gate": gate,
                                 "granted": view.opt(gate), "path": path_key, "description": desc,
                                 "diff": unified(prior, after, path_key)})
@@ -1953,6 +1957,25 @@ def leanctx_hidden_by_host(c, lean_cfg, lean_cfg_err, codex_config):
     return found, unknown
 
 
+def codex_launch_matches(name, current, wanted, env):
+    if "url" in current:
+        return False  # the selected tools use stdio, not an HTTP registration
+    if hosts_mod.native_connect_entry(name, current):
+        return True
+    command = current.get("command")
+    if not rt.is_launchable(command):
+        return False
+    if command != wanted["command"]:
+        actual, expected = resolve_cmd(command, env), resolve_cmd(wanted["command"], env)
+        if not actual or not expected:
+            return False
+        if os.path.normcase(os.path.realpath(actual)) != os.path.normcase(os.path.realpath(expected)):
+            return False
+    args = current.get("args", [])
+    # Graphify is also registered without an explicit stdio switch.
+    return args == wanted["args"] or (name == "graphify" and args == [] and wanted["args"] == ["--transport", "stdio"])
+
+
 def run_verify(c):
     tools = c.tools
     checks, notes = [], []
@@ -1970,8 +1993,8 @@ def run_verify(c):
         add("manifest", "fail", "no valid manifest at %s; run `stack.py wire --tools all --yes`" % path)
         payload, _ = rt.plan_manifest(c.manifest_env(), c.home)
     else:
-        # only the active tools' commands must resolve: a retired tool's binary may be uninstalled
-        verdict = rt.validate(manifest, require_commands=True, env=c.env, required_tools=rt.ACTIVE_TOOLS)
+        # Validate the whole manifest but require command availability only for selected tools.
+        verdict = rt.validate(manifest, require_commands=True, env=c.env, required_tools=tools)
         # the warnings (e.g. an OPTIMAX_<TOOL>_COMMAND override that is not used) are reported whatever the verdict
         shown = [w for w in verdict["warnings"] if not w.split(" ", 1)[0] in rt.RETIRED_TOOLS]
         if not verdict["valid"]:
@@ -2030,7 +2053,7 @@ def run_verify(c):
     codex_config = hosts_mod.read_codex_servers(cfg_path)
     codex_servers, codex_problem = codex_config
     codex_unknown = "Codex registrations unknown in %s: %s" % (cfg_path, codex_problem) if codex_problem else ""
-    cm_state = hosts_mod.context_mode_state(c.home, c.env, codex_config=codex_config)
+    cm_state = hosts_mod.context_mode_state(c.home, c.env, codex_config=codex_config, project=c.project_dir())
     cm_registered = cm_state != "absent"  # unknown keeps the overlap tools hidden, as when it is registered
     if "leanctx" in exposed:
         shell = [t for t in exposed["leanctx"] if "shell" in str(t).lower()]
@@ -2116,11 +2139,14 @@ def run_verify(c):
             wanted = [rt.MCP_NAMES[t] for t in mcp_tools]
             missing = [name for name in wanted if not isinstance(codex_servers.get(name), dict)]
             disabled = [name for name in wanted if _dict(codex_servers.get(name)).get("enabled") is False]
-            problems = [label + ": " + ", ".join(names) for label, names in (("missing", missing), ("disabled", disabled))
-                        if names]
+            projected = rt.mcp_entries(payload, host="codex", cm_major=cm_major)
+            mismatched = [name for name in wanted if name not in missing and name not in disabled and
+                          not codex_launch_matches(name, codex_servers[name], projected[name], c.env)]
+            problems = [label + ": " + ", ".join(names) for label, names in
+                        (("missing", missing), ("disabled", disabled), ("launch differs from manifest", mismatched)) if names]
             add("codex-mcp", "fail" if problems else "pass", "%s: %s" % (cfg_path, "; ".join(problems))
                 if problems else "all selected MCP servers are registered and enabled in %s" % cfg_path,
-                missing=missing, disabled=disabled)
+                missing=missing, disabled=disabled, mismatched=mismatched)
         hooks = read_json(hosts_mod.codex_hooks_path(c.home, c.env))
         events = _hook_events(hooks or {})
         bad = _find_hooks(events, hosts_mod.CODEX_REMOVE)
@@ -2403,7 +2429,7 @@ def cmd_retire(c):
                                     "diff": unified(prior, after, path_key)})
             if not gate and "disable_cm_plugin" not in result["pending_opt_ins"]:
                 result["pending_opt_ins"].append("disable_cm_plugin")
-    infos = [ch for ch in effective if ch.kind == "info" and "/hooks" not in ch.description]
+    infos = [ch for ch in effective if ch.kind == "info" and ch.description != "info: " + hosts_mod.RETRUST_NOTE]
     result["notes"] = retire_notes(c, tools, infos)
     for tool in tools:
         for cap in si.CAPABILITIES:

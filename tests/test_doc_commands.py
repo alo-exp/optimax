@@ -1650,6 +1650,12 @@ class Batch4DocTests(DocTestCase):
             "the codex cap honours `codex_max_bytes`",
         ), "calculator.md instruction audit")
 
+    def test_hook_removal_opt_in_discloses_the_obsolete_context_mode_cache_heal_hook(self):
+        for path in ("site/content/docs/context-stack.md", "site/content/help/context-stack.md"):
+            with self.subTest(path=path):
+                row = next(line for line in read(path).splitlines() if line.startswith("| `remove_conflicting_hooks` |"))
+                self.assertIn("obsolete Context Mode cache-heal hook", row)
+
     def test_the_context_stack_pages_state_the_redaction_rule(self):
         for path in self.REDACTION_PAGES:
             text = normal(read(path))

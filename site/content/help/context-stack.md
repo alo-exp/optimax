@@ -91,7 +91,7 @@ Each is a separate yes:
 
 | Opt-in | What it allows |
 | --- | --- |
-| `remove_conflicting_hooks` | Removes only LeanCTX's rewrite and observe hooks on Claude, and LeanCTX's Codex hooks |
+| `remove_conflicting_hooks` | Removes LeanCTX's rewrite and observe hooks and the obsolete Context Mode cache-heal hook on Claude, plus LeanCTX's pre-tool-use, session-start and observe hooks on Codex |
 | `repair_tool_config` | Sets LeanCTX configuration (hooks, rules injection, which of its tools are hidden) and removes LeanCTX's marked rules block from `CLAUDE.md` and `AGENTS.md` |
 | `disable_cm_plugin` | Turns off an enabled LeanCTX Claude plugin once the shared registration replaces it, and during `retire` an enabled Context Mode plugin |
 | `telemetry_off` | Runs `lean-ctx telemetry off` |

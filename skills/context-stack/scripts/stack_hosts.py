@@ -541,16 +541,37 @@ def plan_claude_mcp(entries: Mapping[str, Mapping[str, Any]], home: Optional[Any
 
 # ---------------------------------------------------------------- hook identity
 
-def _command_identity(command: Any, strict: bool = False) -> Tuple[Optional[str], List[str]]:
+def _shell_operator(command: str) -> Optional[int]:
+    """First shell composition operator, ignoring literal punctuation in quoted arguments."""
+    quote = None
+    escaped = False
+    for i, char in enumerate(command):
+        if char in "\r\n":
+            return i
+        if escaped:
+            escaped = False
+        elif char == "\\" and quote != "'":
+            escaped = True
+        elif quote is not None:
+            if char == quote:
+                quote = None
+            elif quote == '"' and (char == "`" or command.startswith("$(", i)):
+                return i  # shell substitution is active even in double quotes
+        elif char in "\"'":
+            quote = char
+        elif char in ";&|<>`()":
+            return i
+    return None
+
+
+def _command_identity(command: Any) -> Tuple[Optional[str], List[str]]:
     """(program basename, args) of a hook command; env-var prefixes are ignored."""
     if not isinstance(command, str) or not command.strip():
         return None, []
     try:
         tokens = shlex.split(command, posix=not re.search(r"(^|\s|\")[A-Za-z]:\\", command))
     except ValueError:
-        if strict:
-            return None, []
-        tokens = command.split()
+        return None, []
     while tokens and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0]):
         tokens.pop(0)
     if not tokens:
@@ -565,13 +586,12 @@ def _command_identity(command: Any, strict: bool = False) -> Tuple[Optional[str]
 def _hook_is(hook: Any, program: str, lead: Sequence[str]) -> bool:
     if not isinstance(hook, dict):
         return False
+    command = hook.get("command")
+    if not isinstance(command, str) or _shell_operator(command) is not None:
+        return False  # leave compound shell commands alone
+    prog, args = _command_identity(command)
     if program == "*":  # a script-named hook must actually launch the script
-        command = hook.get("command")
-        if not isinstance(command, str) or re.search(r"[;&|<>`\r\n()]", command):
-            return False  # leave compound shell commands alone
-        prog, args = _command_identity(command, strict=True)
         return len(lead) == 1 and _launches_script(prog, args, lead[0])
-    prog, args = _command_identity(hook.get("command"))
     return prog == program and tuple(args[:len(lead)]) == tuple(lead)
 
 
@@ -680,15 +700,13 @@ def plan_claude_hooks(home: Optional[Any] = None, env: Optional[Mapping[str, str
 # ---------------------------------------------------------------- Claude plugin
 
 def plan_claude_plugin(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None,
-                       disable_cm_plugin: bool = False, mcp_present: Optional[bool] = None,
-                       pending: Optional[Mapping[str, str]] = None,
-                       drifting: Iterable[str] = ()) -> List[Change]:
-    """Disable the Context Mode Claude plugin (opt-in) once the shared MCP entry is in use, and any
-    enabled ``lean-ctx@*`` Claude plugin (lean-ctx's updater can re-enable it).
+                       disable_cm_plugin: bool = False, leanctx_entry: Optional[Mapping[str, Any]] = None,
+                       pending: Optional[Mapping[str, str]] = None) -> List[Change]:
+    """Disable enabled LeanCTX plugins only with opt-in and a selected, matching shared projection.
 
-    ``drifting`` names the shared MCP entries (``leanctx``, ``context-mode``) that this run leaves unchanged because
-    they differ from the Optimax projection: a plugin is not disabled in favour of an entry that stays as it is."""
-    if not disable_cm_plugin:
+    The planned entry is checked again on disk by apply; Context Mode's plugin is handled by retire.
+    """
+    if not disable_cm_plugin or leanctx_entry is None:
         return []
     path = claude_settings_path(home, env)
     data, text, blocked = _json_object(path, "claude", pending)
@@ -698,44 +716,23 @@ def plan_claude_plugin(home: Optional[Any] = None, env: Optional[Mapping[str, st
     if not isinstance(plugins, dict):
         return []
     targets = [k for k, v in plugins.items() if str(k).startswith(LEANCTX_PLUGIN_PREFIX) and v is True]
-    infos = []  # type: List[Change]
+    if not targets:
+        return []
     cj, _, bad = _json_object(claude_json_path(home, env), "claude", pending)
     servers = cj.get("mcpServers") if cj and not bad else None
-    servers = servers if isinstance(servers, dict) else {}
-    drifting = set(drifting)
-    if targets and "leanctx" in drifting:
-        infos.append(Change(path, "info: not disabling {} because the 'leanctx' MCP entry in ~/.claude.json differs from "
-                                  "the Optimax projection and is left unchanged (adopt it to let the plugin be disabled)"
-                                  .format(", ".join(targets)), text, text, kind="info", host="claude"))
-        targets = []
-    elif targets and "leanctx" not in servers:
-        # the plugin is what serves lean-ctx until the shared 'leanctx' entry exists: disabling it first would leave none
-        infos.append(Change(path, "info: not disabling {} because the shared 'leanctx' MCP entry is not present in "
-                                  "~/.claude.json".format(", ".join(targets)), text, text, kind="info", host="claude"))
-        targets = []
-    if plugins.get(CM_PLUGIN) is True:
-        if mcp_present is None:
-            mcp_present = "context-mode" in servers
-        if mcp_present and "context-mode" in drifting:
-            infos.append(Change(path, "info: not disabling {} because the 'context-mode' MCP entry in ~/.claude.json "
-                                      "differs from the Optimax projection and is left unchanged (adopt it to let the "
-                                      "plugin be disabled)".format(CM_PLUGIN), text, text, kind="info", host="claude"))
-        elif mcp_present:
-            targets.insert(0, CM_PLUGIN)
-        else:
-            infos.append(Change(path, "info: not disabling {} because the shared 'context-mode' MCP entry is not "
-                                      "present in ~/.claude.json".format(CM_PLUGIN), text, text, kind="info", host="claude"))
-    if not targets:
-        return infos
+    replacement = servers.get("leanctx") if isinstance(servers, dict) else None
+    if (not isinstance(replacement, dict) or replacement.get("enabled") is False
+            or replacement.get("type", "stdio") != "stdio" or "url" in replacement
+            or _decide(replacement, leanctx_entry, None, False) != "record"):
+        return [Change(path, "info: not disabling {} because the shared 'leanctx' MCP entry in ~/.claude.json "
+                            "is absent, disabled or differs from the Optimax projection".format(", ".join(targets)),
+                       text, text, kind="info", host="claude")]
     new = copy.deepcopy(data)
-    replacements = {}
     for key in targets:
         new["enabledPlugins"][key] = False
-        name = "context-mode" if key == CM_PLUGIN else "leanctx"
-        replacements[key] = (name, servers.get(name))
-    return [Change(path, "disable Claude plugin{} {} (the shared MCP entries replace {})".format(
+    return [Change(path, "disable Claude plugin{} {} (the shared LeanCTX MCP entry replaces {})".format(
         "s" if len(targets) > 1 else "", ", ".join(targets), "them" if len(targets) > 1 else "it"),
-        text, _dump_json(new, text), host="claude", plugin_replacements=replacements)] + infos
+        text, _dump_json(new, text), host="claude", plugin_replacements={key: ("leanctx", replacement) for key in targets})]
 
 
 # ---------------------------------------------------------------- Codex MCP
@@ -913,6 +910,20 @@ def _retire_hook_specs(table: Mapping[str, Any], tools: Iterable[str]) -> List[T
     return specs
 
 
+def _compound_rtk_notes(events: Mapping[str, Any], path: Path, host: str, args: Sequence[str]) -> List[Change]:
+    notes = []
+    for event, groups in events.items():
+        for group in groups if isinstance(groups, list) else []:
+            for hook in _group_hooks(group):
+                command = hook.get("command") if isinstance(hook, dict) else None
+                operator = _shell_operator(command) if isinstance(command, str) else None
+                if operator is not None and _hook_is({"command": command[:operator]}, "rtk", args):
+                    notes.append(Change(path, "info: left a compound RTK {} hook in {} for manual review".format(
+                        event, path), None, None, kind="info", host=host))
+                    break
+    return notes
+
+
 def plan_retire_claude(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None,
                        tools: Sequence[str] = rt.RETIRED_TOOLS, disable_cm_plugin: bool = False,
                        pending: Optional[Mapping[str, str]] = None) -> List[Change]:
@@ -950,7 +961,7 @@ def plan_retire_claude(home: Optional[Any] = None, env: Optional[Mapping[str, st
     if isinstance(new.get("hooks"), dict):
         for command in _strip_hooks(new["hooks"], _retire_hook_specs(RETIRE_CLAUDE_HOOKS, tools)):
             notes.append("remove retired hook '{}'".format(command))
-    infos = []  # type: List[Change]
+    infos = _compound_rtk_notes(hooks, path, "claude", RTK_CLAUDE_ARGS) if "rtk" in tools and hooks else []
     if "context_mode" in tools:
         servers = new.get("mcpServers")
         doomed = [n for n, e in servers.items() if _is_cm_server(n, e)] if isinstance(servers, dict) else []
@@ -992,6 +1003,8 @@ def plan_retire_codex(home: Optional[Any] = None, env: Optional[Mapping[str, str
             changes.append(Change(path, "; ".join("remove retired hook '{}'".format(c) for c in removed), text,
                                   _dump_json(new, text), host="codex"))
             changes.append(Change(path, "info: " + RETRUST_NOTE, text, text, kind="info", host="codex"))
+        if "rtk" in tools:
+            changes.extend(_compound_rtk_notes(events, path, "codex", RTK_CODEX_ARGS))
     if "context_mode" in tools:
         cfg = codex_config_path(home, env)
         try:
@@ -1113,7 +1126,7 @@ def retired_wiring(home: Optional[Any] = None, hosts: Sequence[str] = ("claude",
                     found.append(_finding("context_mode", "claude", "mcp", cj_path,
                                           "projects[{}].mcpServers.{}".format(root, name), "project"))
         if project is not None:
-            mcp = load(Path(project) / ".mcp.json", report=False)  # project scope: never decides the user-level state
+            mcp = load(Path(project) / ".mcp.json", report=False)  # project findings are report-only for retirement
             for name, entry in (mcp.get("mcpServers") or {}).items() if isinstance(mcp.get("mcpServers"), dict) else []:
                 if _is_cm_server(name, entry):
                     found.append(_finding("context_mode", "claude", "mcp", Path(project) / ".mcp.json",
@@ -1141,18 +1154,20 @@ def _hooks_of(data: Mapping[str, Any]) -> Mapping[str, Any]:
 
 
 def context_mode_state(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None,
-                       codex_config: Optional[Tuple[Dict[str, Any], Optional[str]]] = None) -> str:
-    """``registered`` (Context Mode is wired with some host at user scope, plugin included), ``absent`` or ``unknown``
-    (a config file that could hold it cannot be read, and no registration was seen elsewhere)."""
+                       codex_config: Optional[Tuple[Dict[str, Any], Optional[str]]] = None,
+                       project: Optional[Any] = None) -> str:
+    """``registered`` (Context Mode is wired with a host, including project registrations), ``absent`` or
+    ``unknown`` (a host config file cannot be read, and no registration was seen elsewhere)."""
     unreadable = []  # type: List[Dict[str, str]]
-    found = retired_wiring(home, ("claude", "codex"), unreadable=unreadable, env=env, codex_config=codex_config)
-    if any(f["tool"] == "context_mode" and f["scope"] == "user" for f in found):
+    found = retired_wiring(home, ("claude", "codex"), project=project, unreadable=unreadable, env=env,
+                           codex_config=codex_config)
+    if any(f["tool"] == "context_mode" for f in found):
         return "registered"
     return "unknown" if unreadable else "absent"
 
 
 def context_mode_registered(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None) -> bool:
-    """True when Context Mode is still registered with any host (user scope, either host, plugin included).
+    """True when Context Mode is still registered with any host, including Claude's saved project registrations.
 
     LeanCTX's config is shared by every host, so its overlap rules depend on this answer, not on one host.  An
     unreadable config is not an answer: use :func:`context_mode_state` to tell ``unknown`` from ``absent``."""
@@ -1325,11 +1340,10 @@ def plan_all(entries: Mapping[str, Mapping[str, Any]], home: Optional[Any] = Non
         changes.extend(items)
 
     if "claude" in hosts:
-        mcp_changes = plan_claude_mcp((host_entries or {}).get("claude", entries), home, env, adopt, pending)
-        collect(mcp_changes)
+        claude_entries = (host_entries or {}).get("claude", entries)
+        collect(plan_claude_mcp(claude_entries, home, env, adopt, pending))
         collect(plan_claude_hooks(home, env, pending, ensure_rtk=with_rtk, remove_leanctx=remove_conflicting_hooks))
-        collect(plan_claude_plugin(home, env, disable_cm_plugin, None, pending,
-                                   drifting=[c.name for c in mcp_changes if c.kind == "drift" and c.name]))
+        collect(plan_claude_plugin(home, env, disable_cm_plugin, claude_entries.get("leanctx"), pending))
     if "codex" in hosts:
         collect(plan_codex_mcp((host_entries or {}).get("codex", entries), home, env, adopt, pending))
         collect(plan_codex_hooks(home, env, pending, ensure_rtk=with_rtk, remove_leanctx=remove_conflicting_hooks))

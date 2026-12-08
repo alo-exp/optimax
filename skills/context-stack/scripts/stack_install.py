@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import datetime
+import errno
 import functools
 import hashlib
 import inspect
@@ -177,27 +178,35 @@ except ImportError:  # not Windows
 def _consent_lock(home, env):
     """Exclusive lock for one read-modify-write of the consent store, so a concurrent writer cannot restore what
     another just changed.  On POSIX the state folder itself is locked (no extra file appears in it); on Windows a
-    ``consent.json.lock`` file is.  When no lock can be taken (read-only folder, unsupported platform) the update
-    goes on unlocked, as before."""
+    ``consent.json.lock`` file is; a Windows lock failure refuses the update. The POSIX and unsupported-platform
+    fallback is unchanged."""
     fd = None
+    windows_lock = fcntl is None and msvcrt is not None
+    lock_name = "consent.json.lock"
     try:
         folder = consent_path(home, env).parent
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         if fcntl is not None:
             fd = os.open(str(folder), os.O_RDONLY)
             fcntl.flock(fd, fcntl.LOCK_EX)
-        elif msvcrt is not None:  # pragma: no cover - Windows only
-            fd = os.open(str(folder / "consent.json.lock"), os.O_RDWR | os.O_CREAT, 0o600)
-            while True:
+        elif windows_lock:
+            lock_name = str(folder / lock_name)
+            fd = os.open(lock_name, os.O_RDWR | os.O_CREAT, 0o600)
+            os.lseek(fd, 0, os.SEEK_SET)
+            for attempt in range(10):
                 try:
-                    os.lseek(fd, 0, os.SEEK_SET)
-                    msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
                     break
-                except OSError:
-                    continue
-    except OSError:
+                except OSError as exc:
+                    # The CRT reports a byte-range lock conflict as EACCES.
+                    if exc.errno != errno.EACCES or attempt == 9:
+                        raise
+                    time.sleep(0.1)
+    except OSError as exc:
         if fd is not None:
             os.close(fd)
+        if windows_lock:
+            raise ConsentError("cannot lock %s: %s; consent was not changed" % (lock_name, exc)) from exc
         fd = None
     try:
         yield
