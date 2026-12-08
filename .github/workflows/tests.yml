@@ -15,7 +15,7 @@ concurrency:
 jobs:
   python:
     name: Python ${{ matrix.python }} suite
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # setup-python has no 3.9 build for Ubuntu 26.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
