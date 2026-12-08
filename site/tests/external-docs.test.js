@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { before, describe, test } from 'node:test';
@@ -165,6 +165,23 @@ describe('external doc sources, failure and isolation', () => {
     );
   });
 
+  test('the build rejects a missing heading in a repository Markdown link', async (t) => {
+    const repo = await mkdtemp(path.join(os.tmpdir(), 'optimax-site-repo-'));
+    t.after(() => rm(repo, { recursive: true, force: true }));
+    await cp(fixture('repo'), repo, { recursive: true });
+    const skill = path.join(repo, 'skills/optimax/SKILL.md');
+    // A lookalike inside a code block is not a usable heading.
+    await writeFile(skill, '# Skill\n\n```md\n## Routing\n```\n');
+    await assert.rejects(
+      buildWith('https://optimax.alolabs.dev/', ['--content', fixture('content'), '--external-root', repo]),
+      (error) => {
+        assert.match(error.stderr, /docs\/next\/product-vision\.md: link "[^\n]+SKILL\.md#routing"/);
+        assert.match(error.stderr, /skills\/optimax\/SKILL\.md has no heading with the id "routing"/);
+        return true;
+      },
+    );
+  });
+
   test('a build of another content folder alone publishes no external pages', async () => {
     const dist = await buildWith('https://optimax.alolabs.dev/', ['--content', fixtureContent('valid')]);
     const files = await listFiles(dist);
@@ -212,6 +229,6 @@ test('the Pages workflow redeploys when a plan document changes', async () => {
   for (const trigger of ['push', 'pull_request']) {
     const block = workflow.match(new RegExp(`^ {2}${trigger}:\\n([\\s\\S]*?)(?=^ {2}\\S)`, 'm'))[1];
     const paths = [...block.matchAll(/^\s+- '([^']+)'$/gm)].map((m) => m[1]);
-    assert.deepEqual(paths, ['site/**', 'docs/next/**', '.github/workflows/pages.yml', '.claude-plugin/plugin.json'], trigger);
+    assert.deepEqual(paths, ['site/**', 'docs/next/**', '.github/workflows/pages.yml', '.claude-plugin/plugin.json', 'README.md', 'INSTALL.md'], trigger);
   }
 });

@@ -125,7 +125,7 @@ class PublicBehaviorDocTests(DocTestCase):
 
     def test_pages_guides_list_every_workflow_trigger_path(self):
         workflow = read(".github/workflows/pages.yml").split("\npermissions:", 1)[0]
-        paths = set(re.findall(r"^      - '([^']+)'", workflow, re.M))
+        paths = set(re.findall(r"^      - '([^']+)'", workflow, re.M)) | {"README.md", "INSTALL.md"}
         for name in ("docs/GITHUB-PAGES.md", "site/content/docs/website.md"):
             with self.subTest(doc=name):
                 trigger = next(line for line in read(name).splitlines() if "runs on changes to" in line)
@@ -200,6 +200,14 @@ class PublicBehaviorDocTests(DocTestCase):
         self.assertDocHasAll(read("site/content/help/troubleshooting.md"), (
             "`doctor --repair` refuses", "no valid rows to keep", "git history or a backup", "leaves the index unchanged",
         ), "troubleshooting.md")
+        for name, lead in (("README.md", "If the header itself is mangled"),
+                           ("CHANGELOG.md", "`off` on a damaged ledger depends on the header")):
+            with self.subTest(doc=name):
+                recipe = next(line for line in read(name).splitlines() if lead in line).split(lead, 1)[1]
+                self.assertDocHasAll(recipe, (
+                    "run `doctor` first", "valid committed copy", "`restore_command`", f"`{command}`",
+                    "leaves the index unchanged", "`doctor --repair` only if",
+                ), name)
 
 
     def test_install_documents_consent_only_withdrawal(self):
@@ -280,11 +288,18 @@ class PublicBehaviorDocTests(DocTestCase):
                 text = normal(read(name))
                 self.assertDocHasAll(text, (
                     "`root_not_primary_checkout`", "own branch", "`no_ledger`", "does not contact the remote",
+                    '`{"status":"nothing_to_commit","reasons":["no_ledger"]}`',
+                    '`{"status":"no_ledger","reasons":["no_ledger"]}`', "check `reasons`",
                 ), name)
                 self.assertDocLacks(text, "after each successful scored assessment", name)
         trouble = normal(read("site/content/help/troubleshooting.md"))
-        self.assertDocHasAll(trouble, ("`root_not_primary_checkout`", "`push_rejected`", "local commit remains"),
-                             "troubleshooting.md")
+        self.assertDocHasAll(trouble, (
+            "`root_not_primary_checkout`", "`push_rejected`", "local commit remains", "check `reasons`",
+            '`{"status":"nothing_to_commit","reasons":["no_ledger"]}`',
+            '`{"status":"no_ledger","reasons":["no_ledger"]}`',
+            '`"nothing_to_commit"` means the existing ledger had no changes to commit',
+        ), "troubleshooting.md")
+        self.assertDocLacks(trouble, "simply means the ledger had not changed", "troubleshooting.md")
 
 
 class ControllerCommandTests(DocTestCase):
@@ -896,6 +911,18 @@ class UserIdDocTests(DocTestCase):
         text = normal(read("site/content/help/troubleshooting.md"))
         self.assertDocHasAll(text, ("needs a choice", "--pin-user", "identity.json", "activation.py user"),
                              "troubleshooting.md")
+        name = "site/content/help/troubleshooting.md"
+        identity = next(line for line in read(name).splitlines() if "**Wrong user id detected.**" in line)
+        self.assertDocHasAll(identity, (
+            "prints `user_id` and `source`", "reports `user` and `user_source`",
+            "A non-`auto` `--user` takes precedence over `OPTIMAX_USER`",
+        ), name)
+        install_identity = next(line for line in read("INSTALL.md").splitlines() if "stable user id:" in line)
+        self.assertDocHasAll(install_identity, (
+            "takes precedence during automatic resolution", "A non-`auto` `--user` overrides it",
+        ), "INSTALL.md")
+        for label, paragraph in ((name, identity), ("INSTALL.md", install_identity)):
+            self.assertDocLacks(paragraph, "always wins", label)
 
     def test_the_changelog_names_the_feature_and_its_known_limits(self):
         text = read("CHANGELOG.md")
@@ -1027,6 +1054,11 @@ class StaleClaimDocTests(DocTestCase):
         text = read("site/content/docs/context-stack.md")
         for event in events:
             self.assertIn(hook_key(event), text)
+        self.assertRegex(read("site/content/help/install.md"), r"(?m)^### Trust the hooks in Codex$")
+        trust_url = "https://optimax.alolabs.dev/help/install/#trust-the-hooks-in-codex"
+        for name in ("skills/context-stack/SKILL.md", "skills/context-stack/references/routing.md"):
+            with self.subTest(name=name):
+                self.assertDocHas(read(name), f"[Trust the hooks]({trust_url})", name)
 
     def test_the_guard_opt_out_turns_off_the_stop_hook_too(self):
         readme = self.owned_text("README.md")

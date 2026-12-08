@@ -23,6 +23,19 @@ const INSTALL_COMMANDS = [
   '$optimax on',
 ];
 
+test('cloud Help explains the source recorded for a Codex startup environment default', async () => {
+  const cloud = await readFile(path.join(siteDir, 'content/help/cloud-and-projects.md'), 'utf8');
+  assert.match(cloud, /On Codex[^\n]+hook identifies `OPTIMAX_DEFAULT`[^\n]+records `source: "explicit"`/);
+  assert.match(cloud, /Run the printed `on` command without adding `--source`/);
+});
+
+test('LeanCTX shell troubleshooting names the tool and requires approval for wiring', async () => {
+  const help = await readFile(path.join(siteDir, 'content/help/troubleshooting.md'), 'utf8');
+  const row = help.split('\n').find((line) => line.startsWith('| `leanctx-no-shell`'));
+  assert.match(row, /After reviewing the plan and approving the change, run `wire --tools leanctx --yes --opt-in repair_tool_config`/);
+  assert.doesNotMatch(row, /`repair`/);
+});
+
 for (const target of TARGETS) {
   describe(`build for ${target.name}`, () => {
     let dist; let files; let index; let notFound; let pages;
