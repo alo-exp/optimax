@@ -83,6 +83,20 @@ class ReadinessTests(unittest.TestCase):
                         readiness([task("a", paths=[path]), task("b", paths=["src/file"])],
                                   [], running, 2, 0)
 
+    def test_backslash_write_paths_are_rejected_not_split_into_two_owners(self):
+        for path in ("src\\app.py", "C:\\x\\y.py", "\\\\server\\share"):
+            with self.subTest(path=path):
+                with self.assertRaisesRegex(ValueError, r"write_paths.*use `/`"):
+                    readiness([task("a", paths=[path])], [], [], 2, 0)
+        with self.assertRaisesRegex(ValueError, "write_paths"):
+            readiness([task("a", paths=["src\\app.py"]), task("b", paths=["src/app.py"])], [], [], 2, 0)
+
+    def test_forward_slash_write_paths_are_unchanged_by_the_backslash_rule(self):
+        result = readiness([task("a", paths=["src/app.py"]), task("b", paths=["src/./app.py"]),
+                            task("c", paths=["lib/x.py"])], [], [], 3, 0)
+        self.assertEqual(result["ready"], ["a", "c"])
+        self.assertEqual(result["status"]["b"], "ownership")
+
     def test_write_paths_require_one_namespace_across_the_entire_snapshot(self):
         for paths in ((["/project/src"], ["src/file"]), ([".", "/project/src"], [])):
             for state in ("pending", "running", "accepted"):

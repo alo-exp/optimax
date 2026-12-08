@@ -133,6 +133,8 @@ def _normalized_write_paths(paths):
     for path in paths:
         if "\x00" in path or path.startswith("//"):
             raise ValueError("write_paths cannot contain NUL or multiple leading slashes")
+        if "\\" in path:
+            raise ValueError(f"write_paths entry {path!r} contains a backslash; write paths use `/` as the separator")
         path = posixpath.normpath(path)
         if path == ".." or path.startswith("../"):
             raise ValueError("write_paths must stay within the project-relative root")
@@ -154,7 +156,7 @@ def readiness(plan, accepted, running, capacity, other_inflight=None, *, enabled
     routing via session_policy.executor_tier (both visual_design and business_doc
     route to the design tier from policy v6) and never changes readiness output. Paths use one lexical POSIX namespace:
     project-relative paths confined to root, or absolute paths. NUL, multiple leading
-    slashes, relative escapes and mixed namespaces are invalid.
+    slashes, backslashes, relative escapes and mixed namespaces are invalid.
     accepted and running are collections of IDs; only accepted dependencies
     unlock work. other_inflight must be a verified count of occupied slots outside
     running tasks; omitted or unknown occupancy is invalid. Capacity counts helper

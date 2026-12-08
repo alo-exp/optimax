@@ -26,14 +26,14 @@ Run it from the repository root with `python3 -B -m unittest discover -s tests`.
 | `test_platform_guards.py` | 13 | That each test needing a POSIX shell, a symbolic link or a POSIX-only name skips or adapts on a Windows-like host, and that a "nothing ran" check has a positive control |
 | `test_activation.py` | 175 | The read-only preference resolver and `SessionStart` hook: precedence, consent records, ownership and root binding, the team file |
 | `test_dispatch_guard.py` | 434 | The read-only `PreToolUse` dispatch guard: denials and allowances, marker parsing, fail-open paths, and that it writes nothing |
-| `test_doc_commands.py` | 158 | Doc contracts: controller commands and their flags, dispatch-guard text, the changelog, the skill and references, the mirrored messages, and this page's counts. They read documents only, so they show what the docs say, not that a host follows it |
+| `test_doc_commands.py` | 159 | Doc contracts: controller commands and their flags, dispatch-guard text, the changelog, the skill and references, the mirrored messages, and this page's counts. They read documents only, so they show what the docs say, not that a host follows it |
 | `test_policy_v5.py` | 23 | Policy v5 ledgers: v4-to-v5 adoption, Claude track migration, the Design tier, and frozen v4 and v5 replay |
 | `test_policy_v6.py` | 26 | Policy v6 ledgers: `business_doc` merging into `design`, adoption, migration, replay and routing |
 | `test_ladder.py` | 55 | The pure calculator and its CLI: windows, thresholds, floors, capability fallback |
 | `test_ledger_sync.py` | 32 | Team sync and reconcile using real temporary git repositories |
 | `test_instruction_audit.py` | 33 | The activation instruction audit and its safety boundaries |
 | `test_session_policy.py` | 13 | Orchestrator recommendation, consultation gate and execution contract helpers |
-| `test_work_breakdown.py` | 58 | The readiness and execution-checkpoint validator |
+| `test_work_breakdown.py` | 60 | The readiness and execution-checkpoint validator |
 | `test_native_dispatch.py` | 32 | Dispatch argument preparation, fail-closed capability checks and receipt validation |
 | `test_receipt.py` | 90 | The receipt finder, tested against sanitised copies of real Claude Code and Codex host records, plus the Pi `pi-preflight` check and the gateway-attested `pi` report against synthetic Pi sessions, `models.json` files and gateway logs |
 | `test_receipt_docs.py` | 14 | Packaged instruction contracts for receipts, the Pi gateway section and trusted ids; the module says these do not prove host compliance |

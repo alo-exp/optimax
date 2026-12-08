@@ -785,6 +785,10 @@ class ReferenceDocTests(DocTestCase):
             self.assertDocHas(text, "`stop` hook", name)
             self.assertDocLacks(text, "does not check `sendmessage`", name)
 
+    def test_parallel_execution_says_backslash_write_paths_are_rejected(self):
+        text = normal(read("skills/optimax/references/parallel-execution.md"))
+        self.assertDocHas(text, "a backslash in a write path raises `valueerror`", "parallel-execution.md")
+
     def test_the_revert_paragraph_states_the_track_and_retirement_rules(self):
         # P2a-C3R1-01 and P2a-C3R1-03 (the orchestrator decision: a retirement starts a fresh track).
         text = normal(read("skills/optimax/references/calculator.md"))
