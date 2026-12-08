@@ -123,14 +123,27 @@ class PublicBehaviorDocTests(DocTestCase):
                 self.assertDocHasAll(text, ("`userpromptsubmit`", "review checks stay on"), name)
 
 
-    def test_pages_guides_list_every_workflow_trigger_path(self):
+    def test_pages_guides_match_the_workflow_and_the_site_tree(self):
         workflow = read(".github/workflows/pages.yml").split("\npermissions:", 1)[0]
         paths = set(re.findall(r"^      - '([^']+)'", workflow, re.M)) | {"README.md", "INSTALL.md"}
         for name in ("docs/GITHUB-PAGES.md", "site/content/docs/website.md"):
             with self.subTest(doc=name):
                 trigger = next(line for line in read(name).splitlines() if "runs on changes to" in line)
                 self.assertDocHasAll(trigger, sorted(f"`{path.removesuffix('**')}`" for path in paths), name)
-
+        # F-P4a-1: the note on the historical website sections names the site/ paths it calls removed. Each must be
+        # absent from the tree, and the paths it calls current must still exist.
+        note = next(line for line in read("docs/VERIFICATION.md").splitlines() if line.startswith("> Note, 1 December 2026"))
+        sentences = note.split(". ")
+        removed = [sentence for sentence in sentences if "no longer exist" in sentence]
+        current = [sentence for sentence in sentences if "remain current" in sentence]
+        self.assertEqual(len(removed), 1, "the note must have one sentence saying what no longer exists")
+        for name in re.findall(r"`([^`]+)`", removed[0]):
+            with self.subTest(removed=name):
+                self.assertFalse((ROOT / name).exists(), f"VERIFICATION.md calls {name} removed, but it exists")
+        self.assertEqual(len(current), 1, "the note must have one sentence saying what remains current")
+        for name in re.findall(r"`([^`]+)`", current[0]):
+            with self.subTest(current=name):
+                self.assertTrue((ROOT / name).exists(), f"VERIFICATION.md calls {name} current, but it is absent")
 
     def test_upgrade_target_matches_installed_release(self):
         version = manifest_version()

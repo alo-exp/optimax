@@ -203,7 +203,7 @@ The private runtime ledger remains per project/user under model-perf/ and is exc
 
 See the [native Codex acceptance record](CODEX-ACCEPTANCE.md) and [deferred Claude runbook](CLAUDE-ACCEPTANCE.md). Recheck the automation state before relying on it; update qualification claims only from observed host evidence.
 
-> Note, 1 December 2026: the website described in the three historical website sections below was replaced by a new site built from scratch. The `site/` files and tests they name (including `site/MESSAGING.md`, `site/DESIGN-SYSTEM.md` and the old `site/tests/` and `site/e2e/` suites) no longer exist at this revision; they remain in git history. The current site is described in [GITHUB-PAGES.md](GITHUB-PAGES.md).
+> Note, 1 December 2026: the website described in the three historical website sections below was replaced by a new site built from scratch. The `site/MESSAGING.md` file and the six old test files `site/tests/theme.test.js`, `site/tests/theme-contrast.test.js`, `site/tests/site-contract.test.js`, `site/tests/homepage-production.test.js`, `site/tests/pages-paths.test.js` and `site/tests/pages-workflow.test.js` no longer exist at this revision; they remain in git history. `site/DESIGN-SYSTEM.md`, `site/tests/` and `site/e2e/` remain current. The current site is described in [GITHUB-PAGES.md](GITHUB-PAGES.md).
 
 ## Historical GitHub Pages migration evidence
 
