@@ -179,7 +179,7 @@ def read_json(path):
 
 
 _SECRET_NAME = stack_redact.SECRET_NAME
-_SECRET_ENV_LINE = re.compile(r"^([+-]\s*(?:export\s+)?[\w.-]*%s[\w.-]*\s*=\s*).*$" % _SECRET_NAME, re.I)
+_SECRET_ENV_LINE = re.compile(r"^([+-]\ufeff?\s*(?:export\s+)?[\w.-]*%s[\w.-]*\s*=\s*).*$" % _SECRET_NAME, re.I)
 _SECRET_JSON_VALUE = re.compile(r'("[^"\n]*%s[^"\n]*"\s*:\s*)("(?:[^"\\\n]|\\.)*"|[^,\s}\]]+)' % _SECRET_NAME, re.I)
 
 
@@ -362,6 +362,25 @@ def unified(before, after, path):
     return "".join(mask_secrets(line if line.endswith("\n") else line + "\n") for line in diff + extra)
 
 
+def service_file_diff(path, content):
+    # Existing units and plists can carry credentials. Mask service settings before selecting changed lines.
+    def mask(text):
+        if text is None:
+            return None
+        if path.endswith(".plist"):
+            text = re.sub(r"(<key>[^<]*%s[^<]*</key>\s*<string>)[^<]*" % _SECRET_NAME,
+                          lambda m: m[1] + "***", text, flags=re.I)
+        else:
+            text = re.sub(r'(?im)^(\s*Environment\s*=.*?\b[\w.-]*%s[\w.-]*=).*$' % _SECRET_NAME,
+                          lambda m: m[1] + "***", text)
+        # launchd plists may encode query separators as XML entities.
+        if path.endswith(".plist"):
+            text = text.replace("&amp;", "&")
+        return stack_redact.mask_url(text)
+
+    return unified(mask(read_text(path)), mask(content), path)
+
+
 def _hidden_env_values(rows):
     """The agentmemory .env differences with the key names kept and each value shown as <redacted>."""
     return [dict(row, existing=None if row.get("existing") is None else REDACTED,
@@ -449,12 +468,17 @@ def rebase_env(env, home):
                         del out[name]
                         continue
                     where = override
+                elif name == "XDG_CONFIG_HOME":
+                    where = str(value).strip()
+                    if not where:
+                        del out[name]
+                        continue
                 else:
                     where = rt.state_dir({name: value}, home) if name == "OPTIMAX_STACK_HOME" else value
                 target = os.path.realpath(os.path.expanduser(str(where)))
                 root = os.path.realpath(str(home))
                 inside = os.path.commonpath([target, root]) == root
-                if inside and name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR"):
+                if inside and name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME"):
                     # Pass the checked directory, not the original relative or padded spelling.
                     out[name] = target if target == target.strip() else target + os.sep + "."
             except (ValueError, RuntimeError):
@@ -1100,8 +1124,10 @@ def snapshot_files(c):
     for path in instruction_files(c) + host_config_files(c):
         try:
             snap[str(path)] = Path(path).read_bytes()
-        except OSError:
+        except FileNotFoundError:
             snap[str(path)] = None
+        except OSError as exc:
+            raise OSError("could not snapshot %s: %s" % (path, exc)) from exc
     save_tool_snapshot(c, snap)
     return snap
 
@@ -1112,7 +1138,10 @@ def save_tool_snapshot(c, snap):
     for key, data in snap.items():
         if data is not None:
             target = root / hosts_mod._backup_name(Path(key))
-            si.atomic_write(target, data.decode("utf-8", "surrogateescape"), mode=0o600, private_dir=True)
+            try:
+                si.atomic_write(target, data.decode("utf-8", "surrogateescape"), mode=0o600, private_dir=True)
+            except OSError as exc:
+                raise OSError("could not save snapshot of %s to %s: %s" % (key, target, exc)) from exc
     rt.prune_backups(c.env, c.home)  # this copy is written after the consent save pruned; keep the bound
     return root
 
@@ -1236,6 +1265,7 @@ class Wire:
 
     def __init__(self):
         self.failed_gates = set()  # opt-ins whose gated change cannot happen (decided while planning)
+        self.completed_gates = set()  # gated changes completed before any execution exception
         self.wire_tools = []
         self.skipped = {}
         self.env2 = {}
@@ -1495,9 +1525,14 @@ def build_wire(c, view, post_install=True):
                 if step.kind == "command":
                     w.items.append(_command_item(step.argv, step.describe(), "service", granted))
                 else:
-                    w.items.append({"id": "action:%s:%s" % (step.action, step.params.get("path", "")), "kind": "action",
-                                    "gate": "service", "granted": granted, "path": step.params.get("path"),
-                                    "description": step.describe(), "diff": ""})
+                    path = step.params.get("path")
+                    diff = ""
+                    if step.action == "write_file":
+                        diff = service_file_diff(path, step.params["content"])
+                    w.items.append({"id": "action:%s:%s" % (step.action, path or ""),
+                                    "kind": "file" if step.action == "write_file" else "action",
+                                    "gate": "service", "granted": granted, "path": path,
+                                    "description": step.describe(), "diff": diff})
             if not granted and "service" not in w.pending_gates:
                 w.pending_gates.append("service")
     # project files (opt-in, for one repository root)
@@ -1685,6 +1720,8 @@ def execute_wire(c, view, w, post_install=True):
         result["notes"].extend(n for n in applied.notes if n not in result["notes"])
         if applied.errors or any(ch.kind == "blocked" for ch in changes):
             failed.update(g for g, on in gate_flags.items() if on)
+        elif not applied.skipped:
+            w.completed_gates.update(g for g, on in gate_flags.items() if on)
     # 5. lean-ctx config (opt-in)
     if view.opt("repair_tool_config") and w.leanctx_cfg and "repair_tool_config" not in w.failed_gates:
         errors_before = len(result["errors"])
@@ -1704,6 +1741,8 @@ def execute_wire(c, view, w, post_install=True):
         result["errors"].extend(applied.errors)
         if applied.errors:
             failed.add("repair_tool_config")
+    if not ci and view.opt("repair_tool_config") and (w.leanctx_cfg or writes) and "repair_tool_config" not in failed:
+        w.completed_gates.add("repair_tool_config")
     # 5c. lean-ctx telemetry off (opt-in)
     if view.opt("telemetry_off") and w.telemetry == "on":
         if ci:
@@ -1715,6 +1754,7 @@ def execute_wire(c, view, w, post_install=True):
                 result["errors"].append("`lean-ctx telemetry off` failed (rc=%s): %s" % (rc, err.strip()[:200]))
             else:
                 result["notes"].append("lean-ctx telemetry is off")
+                w.completed_gates.add("telemetry_off")
     # 5d. lean-ctx ctx_execute languages (opt-in; planned fresh because step 5 may have rewritten the config)
     if view.opt(LEANCTX_EXECUTE_GATE) and "leanctx" in w.wire_tools:
         change = plan_leanctx_execute_languages(c)
@@ -1731,16 +1771,22 @@ def execute_wire(c, view, w, post_install=True):
             result["errors"].extend(applied.errors)
             if applied.errors:
                 failed.add(LEANCTX_EXECUTE_GATE)
+            elif not applied.skipped:
+                w.completed_gates.add(LEANCTX_EXECUTE_GATE)
     # 6. agentmemory service (opt-in)
     if view.opt("service") and w.service_plan is not None and not w.service_plan.blocked:
         if ci:
             result["notes"].append("service not started (CI)")
         else:
             res = si.run_plan(w.service_plan, dry_run=False, ctx=c.ctx)
+            result["backups"].extend(res.get("backups", []))
+            for path in res.get("backups", []):
+                result["notes"].append("service file backup: %s" % path)
             if not res["ok"]:
                 failed.add("service")
                 result["errors"].append("agentmemory service: %s" % res["error"])
             else:
+                w.completed_gates.add("service")
                 result["notes"].append(w.service_plan.notes[-1] if any("not restarted" in n for n in w.service_plan.notes)
                                        else "agentmemory service started")
     # 7. project files (opt-in, for this repository root only)
@@ -1804,9 +1850,17 @@ def cmd_wire(c, repair=False):
     w = build_wire(c, view, post_install=not repair)
     result = {"command": "repair" if repair else "wire", "ok": True, "hosts": c.hosts, "tools": c.tools,
               "consent_needed": view.needed(), "disclosures": disclosures_for(c), **wire_view_result(c, w)}
+    installs = []
+    if repair:
+        installs = [e for e in install_entries(c, view, "install") if not e["installed"]]
+        result["install"] = [public_entry(e) for e in installs]
+        result["consent_existing"] = ["consent: %s %s" % (tool, cap) for tool in c.tools for cap in sorted(caps)
+                                      if si.granted(tool, cap, c.home, c.env)]
+        if any(e["status"] == "planned" for e in installs):
+            result["notes"].append("wiring for newly installed tools is planned after installation")
     if c.args.dry_run:
         result["dry_run"] = True
-        result["ok"] = not w.errors and not w.drift  # the same test as the real run
+        result["ok"] = not w.errors and not w.drift and not any(e["status"] == "blocked" for e in installs)
         if w.drift:
             result["notes"].append("drifting entries would be left unchanged; re-run with --adopt to overwrite them")
         return result, EXIT_OK if result["ok"] else EXIT_FAIL
@@ -1819,17 +1873,15 @@ def cmd_wire(c, repair=False):
     pre = {"installs": []}
     rollback_source = "stack.py %s: the gated change failed" % result["command"]
     try:
-        if repair:
-            missing = [t for t in c.tools if not c.cli_path(t, c.manifest()) and view.tool(t, "install")]
-            for tool in missing:
-                entries = [e for e in install_entries(c, view, "install") if e["tool"] == tool]
-                for entry in entries:
-                    if entry["status"] == "planned":
-                        res = si.run_plan(entry["plan"], dry_run=False, ctx=c.ctx)
-                        si.record_install(res, c.ctx)
-                        pre["installs"].append({"tool": tool, "ok": res["ok"], "error": res["error"]})
-            if missing:
-                w = build_wire(c, view, post_install=False)
+        for entry in installs:
+            if entry["status"] == "blocked":
+                pre["installs"].append({"tool": entry["tool"], "ok": False, "error": entry["blocked"]})
+                continue
+            res = si.run_plan(entry["plan"], dry_run=False, ctx=c.ctx)
+            si.record_install(res, c.ctx)
+            pre["installs"].append({"tool": entry["tool"], "ok": res["ok"], "error": res["error"]})
+        if installs:
+            w = build_wire(c, view, post_install=False)
     except Exception:
         # Repair has not run any gated writes yet; don't retain their new grants.
         forget_failed_opt_ins(c, view, result, si.OPT_INS, rollback_source)
@@ -1837,8 +1889,8 @@ def cmd_wire(c, repair=False):
     try:
         outcome = execute_wire(c, view, w, post_install=not repair)
     except Exception:
-        # Project writes are last. Do not keep a new root grant if that phase did not finish.
-        forget_failed_opt_ins(c, view, result, {"project_files"}, rollback_source)
+        forget_failed_opt_ins(c, view, result, (set(si.OPT_INS) - w.completed_gates) | w.failed_gates,
+                               rollback_source)
         raise
     result.update(outcome)
     forget_failed_opt_ins(c, view, result, outcome.get("failed_opt_ins", ()), rollback_source)
@@ -2170,17 +2222,26 @@ def run_verify(c):
         if not isinstance(base, str) or not base.strip():
             base = "http://localhost:3111"
         health = stack_probe.agentmemory_health(base, timeout=3, opener=c.ctx.opener)
+        shown_base = stack_redact.mask_url(base)
         if health["ok"]:
             add("agentmemory-health", "pass", "agentmemory server healthy at %s (via /agentmemory/%s)" % (
-                base, health["endpoint"]), endpoint=health["endpoint"])
+                shown_base, health["endpoint"]), endpoint=health["endpoint"])
         else:
-            log = c.home / ".agentmemory" / "server.log"
-            tail = log_tail(log)
-            # matched on the whole tail window: log_tail's display limit could cut a marker off
-            registry = any(marker in line for line in log_tail_lines(log) for marker in AGENTMEMORY_REGISTRY_MARKERS)
+            secrets = sorted(set(stack_redact.url_secrets(base)) - {""}, key=len, reverse=True)
+
+            def scrub(text):
+                text = stack_redact.mask_url(text)
+                for secret in secrets:
+                    text = text.replace(secret, REDACTED)
+                return text
+
+            lines = log_tail_lines(c.home / ".agentmemory" / "server.log")
+            # Redact before truncating so a URL's query name cannot be cut off first.
+            tail = " | ".join(scrub(line) for line in lines)[-500:]
+            registry = any(marker in line for line in lines for marker in AGENTMEMORY_REGISTRY_MARKERS)
             hint = AGENTMEMORY_WORKER_HINT if registry else None
             add("agentmemory-health", "fail", "agentmemory server not healthy at %s: %s%s%s" % (
-                base, health["error"], "; server.log tail: " + tail if tail else
+                shown_base, scrub(health["error"]), "; server.log tail: " + tail if tail else
                 "; no ~/.agentmemory/server.log (the first start downloads an `iii` engine and can take a while)",
                 "; hint: " + hint if hint else ""), hint=hint)
         bridge = (c.home / ".agentmemory" / "bridge.py").is_file() or \
@@ -2251,10 +2312,6 @@ def log_tail_lines(path, lines=6):
     """The last non-blank lines of a server log (none when the log is absent or unreadable)."""
     text = read_text(path) or ""
     return [line.strip() for line in text.strip().splitlines()[-lines:] if line.strip()]
-
-
-def log_tail(path, lines=6, limit=500):
-    return " | ".join(log_tail_lines(path, lines))[-limit:]
 
 
 def cmd_verify(c):
@@ -2554,14 +2611,22 @@ def cmd_plan(c):
 
 # =========================================================================== rendering
 
-def show_plan(c, result):
-    """Human plan text for install/wire style results (items, commands, consent, disclosures)."""
-    c.say("Plan:")
-    for entry in result.get("results", []):
+def show_install_entries(c, entries):
+    for entry in entries:
         c.say("  [%s] %s: %s" % (entry["status"], entry["tool"], entry.get("message") or entry.get("blocked") or ""))
         for step in entry.get("steps", []):
             c.say("      $ %s" % (" ".join(step["argv"]) if step.get("argv") else step["desc"]))
+
+
+def show_plan(c, result):
+    """Human plan text for install/wire style results (items, commands, consent, disclosures)."""
+    c.say("Plan:")
+    show_install_entries(c, result.get("install", result.get("results", [])))
     render_items(c, result.get("items", []))
+    if result.get("consent_existing"):
+        c.say("Existing consent: " + "; ".join(result["consent_existing"]))
+    if any(e["status"] == "planned" for e in result.get("install", [])):
+        c.say("Note: wiring for newly installed tools is planned after installation")
     for line in result.get("consent_changes", []):
         c.say("  consent: " + line)
     for key in ("consent_needed",):
@@ -2678,6 +2743,9 @@ def render(c, result, code):
             if result.get("withdrawal_only") and "opt_ins_withdrawn" not in result:
                 show_plan(c, result)
             else:
+                show_install_entries(c, result.get("install", []))
+                if result.get("consent_existing"):
+                    c.say("Existing consent: " + "; ".join(result["consent_existing"]))
                 render_items(c, result.get("items", []))
                 show_tail(c, result)
         for path in result.get("applied", []):

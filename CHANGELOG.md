@@ -269,6 +269,15 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - A null `PreToolUse` list in Claude or Codex hooks is treated as empty, and Codex hooks that are not an object are refused.
 - The verify warning for an empty `ctx_execute` language list reads plainly.
 - `http_headers` tables in Claude MCP entries are hidden in diffs, like `env` and `headers`.
+- `install` and `update` stop before running an installer if a required file cannot be backed up, and name the affected file.
+- MCP previews hide secret query values even when the parameter name is percent-encoded, while keeping the original name visible.
+- The agentmemory `.env` preview masks a secret on a BOM-prefixed first line even when the original file has no final newline.
+- `verify` and `doctor` mask credentials in agentmemory health messages, probe errors and log excerpts.
+- `repair` shows the installer commands for missing tools before approval and distinguishes stored consent from new grants.
+- A wiring failure before agentmemory service startup withdraws a newly approved `service` opt-in without revoking an earlier grant.
+- Agentmemory service setup backs up the existing launchd plist or systemd unit and restores it if the replacement fails.
+- Wiring previews show redacted diffs for new and changed launchd plists and systemd units before approval.
+- With `--home`, `XDG_CONFIG_HOME` is trimmed and resolved before checking it, and LeanCTX uses the checked directory.
 
 Release and packaging:
 

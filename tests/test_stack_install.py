@@ -763,6 +763,7 @@ class ServiceTests(Base):
         plan = si.plan_service(self.ctx(platform="darwin", uid=501, opener=lambda u, t: (200, '{"status":"ok"}')))
         self.assertTrue(self.steps(plan, "write_file"))
         self.assertIn("launchd", [s.group for s in plan.steps if s.kind == "command"])
+        self.assert_rejected_service_replacement_restores_backup()
 
     def test_systemd_service_is_not_restarted_when_unit_unchanged_and_healthy(self):
         self.exe("systemctl")
@@ -827,6 +828,41 @@ class ServiceTests(Base):
         self.assertEqual(spawn.params["pidfile"], str(self.home / ".optimax/stack/agentmemory.pid"))
         self.assertEqual(spawn.params["log"], str(self.home / ".agentmemory/server.log"))
         self.assertEqual(spawn.params["argv"][0], str(self.prefix / "bin/node"))
+
+    def assert_rejected_service_replacement_restores_backup(self):
+        self.exe("systemctl")
+        si.opt_in(["service"], "fixture", home=self.home, env=self.env)
+        for platform in ("darwin", "linux"):
+            with self.subTest(platform=platform):
+                path = self.home / ("Library/LaunchAgents/com.agentmemory.server.plist" if platform == "darwin"
+                                    else ".config/systemd/user/agentmemory.service")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                original = (plistlib.dumps({"Label": si.SERVICE_LABEL, "ProgramArguments": ["/old/agentmemory"]})
+                            .replace(b"\n", b"\r\n") if platform == "darwin" else
+                            b"# customized\r\n[Service]\r\nExecStart=/old/node /old/agentmemory\r\n")
+                path.write_bytes(original)
+                attempted, recovered = [], []
+
+                def runner(argv, **kwargs):
+                    if argv[1:3] == ["--user", "daemon-reload"] and path.read_bytes() == original:
+                        recovered.append("daemon-reload")
+                    action = argv[1] if platform == "darwin" else argv[2]
+                    if action in ("bootstrap", "load", "restart"):
+                        if path.read_bytes() == original:
+                            recovered.append(action)
+                        else:
+                            attempted.append(action)
+                            return 1, "", "manager rejected replacement"
+                    return 0, "", ""
+
+                ctx = self.ctx(platform=platform, uid=501, runner=runner, opener=lambda u, t: (200, "{}"))
+                result = si.run_plan(si.plan_service(ctx), dry_run=False, ctx=ctx)
+                self.assertFalse(result["ok"], result)
+                self.assertTrue(attempted)
+                self.assertEqual(path.read_bytes(), original)
+                self.assertEqual(recovered, ["bootstrap"] if platform == "darwin" else ["daemon-reload", "restart"])
+                backups = ctx.stack_home / "backups"
+                self.assertTrue(any(p.read_bytes() == original for p in backups.rglob(path.name)))
 
     def test_service_requires_opt_in_and_starts_with_health_check(self):
         spawned = []
