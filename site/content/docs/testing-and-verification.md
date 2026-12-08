@@ -10,7 +10,7 @@ Optimax separates four kinds of evidence, and so should every claim about it: a 
 
 ## The Python suite
 
-Run it from the repository root with `python3 -B -m unittest discover -s tests`. On 4 December 2026, a run of the full suite on Linux with Python 3.13.18 ran 2,774 tests with none failing, skipped tests included, against the 0.7.6 source tree. The current source tree collects 2,902 tests; the table below is a collection count, not a new full-suite run. The suite uses temporary directories, fake binaries, fake MCP servers and real temporary git repositories, and its stack tests run against temporary homes.
+Run it from the repository root with `python3 -B -m unittest discover -s tests`. On 4 December 2026, a run of the full suite on Linux with Python 3.13.18 ran 2,774 tests with none failing, skipped tests included, against the 0.7.6 source tree. The current source tree collects 2,911 tests; the table below is a collection count, not a new full-suite run. The suite uses temporary directories, fake binaries, fake MCP servers and real temporary git repositories, and its stack tests run against temporary homes.
 
 | File | Tests | What it covers |
 | --- | --- | --- |
@@ -22,14 +22,14 @@ Run it from the repository root with `python3 -B -m unittest discover -s tests`.
 | `test_identity.py` | 73 | The automatic user id detector: GitHub CLI, global git `github.user` and GitLab CLI config files read from fixtures, host choice, hostile and oversized files, the scrubbed git child process and its timeout, and the shared safe-id pattern |
 | `test_activation_user.py` | 170 | The user id resolution in the activation module: precedence, the project pin file, matching against existing ledgers, the one-time question, the `SessionStart` hook text and the guard's read-only hint |
 | `test_performance_user.py` | 60 | The controller's automatic user id: `--user` optional, `user` and `user_source` output, pin writing and `--pin-user`, the ask errors, and that no id is stored in the ledger |
-| `test_activation.py` | 171 | The read-only preference resolver and `SessionStart` hook: precedence, consent records, ownership and root binding, the team file |
-| `test_dispatch_guard.py` | 433 | The read-only `PreToolUse` dispatch guard: denials and allowances, marker parsing, fail-open paths, and that it writes nothing |
+| `test_activation.py` | 175 | The read-only preference resolver and `SessionStart` hook: precedence, consent records, ownership and root binding, the team file |
+| `test_dispatch_guard.py` | 434 | The read-only `PreToolUse` dispatch guard: denials and allowances, marker parsing, fail-open paths, and that it writes nothing |
 | `test_doc_commands.py` | 158 | Doc contracts: controller commands and their flags, dispatch-guard text, the changelog, the skill and references, the mirrored messages, and this page's counts. They read documents only, so they show what the docs say, not that a host follows it |
 | `test_policy_v5.py` | 23 | Policy v5 ledgers: v4-to-v5 adoption, Claude track migration, the Design tier, and frozen v4 and v5 replay |
 | `test_policy_v6.py` | 26 | Policy v6 ledgers: `business_doc` merging into `design`, adoption, migration, replay and routing |
 | `test_ladder.py` | 55 | The pure calculator and its CLI: windows, thresholds, floors, capability fallback |
 | `test_ledger_sync.py` | 32 | Team sync and reconcile using real temporary git repositories |
-| `test_instruction_audit.py` | 32 | The activation instruction audit and its safety boundaries |
+| `test_instruction_audit.py` | 33 | The activation instruction audit and its safety boundaries |
 | `test_session_policy.py` | 13 | Orchestrator recommendation, consultation gate and execution contract helpers |
 | `test_work_breakdown.py` | 58 | The readiness and execution-checkpoint validator |
 | `test_native_dispatch.py` | 32 | Dispatch argument preparation, fail-closed capability checks and receipt validation |
@@ -43,7 +43,7 @@ Run it from the repository root with `python3 -B -m unittest discover -s tests`.
 | `test_windows_locking.py` | 17 | Portable regressions for Windows lock selection, errors and cleanup |
 | `test_optimax_packaging.py` | 34 | Archive contents, manifests, versions against the changelog, four hooks, no root `plugin.json`, determinism |
 | `test_release_safety.py` | 21 | Failure safety for archive building and promotion: rollback, interruption, symlinks, foreign files |
-| `test_stack_cli.py` | 368 | The `stack.py` CLI against temporary homes, fake binaries and fake MCP servers |
+| `test_stack_cli.py` | 371 | The `stack.py` CLI against temporary homes, fake binaries and fake MCP servers |
 | `test_stack_hosts.py` | 190 | Claude and Codex host planners and the atomic applier |
 | `test_stack_install.py` | 134 | The consent store, install plans, services and project files |
 | `test_stack_probe.py` | 61 | MCP handshakes, health, identity, versions and duplicate detection |
