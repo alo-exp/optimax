@@ -460,8 +460,27 @@ def _mentions_marker(tool_input):
 
 # ---------------------------------------------------------------- review stack line (S7)
 
+def _consent_grants(activation, manifest_path):
+    """The `tools` map of the consent.json beside the manifest, or None when it is absent, unowned or malformed."""
+    status, consent = activation._read_json(str(manifest_path.with_name("consent.json")), activation._STACK_CONSENT_LIMIT,
+                                            owned=True)
+    return consent.get("tools") if status == "ok" and isinstance(consent, dict) and consent.get("schema") == 1 else None
+
+
+def _wire_granted(grants, tool):
+    """True when there is no consent map, or the map records wire.decision == "granted" for `tool`."""
+    if not isinstance(grants, dict):
+        return True
+    record = grants.get(tool)
+    wire = record.get("wire") if isinstance(record, dict) else None
+    return isinstance(wire, dict) and wire.get("decision") == "granted"
+
+
 def _stack_listed(env, activation):
     """The review tools (`graphify`, `leanctx`) the context-stack manifest lists, read as activation.py reads it.
+
+    Both manifests honour a consent.json beside the current manifest: a tool whose wire.decision is not "granted" is
+    not listed. Without a consent file, a legacy manifest lists every tool whose command is installed.
 
     The manifest is $OPTIMAX_STACK_HOME/manifest.json (default ~/.optimax/stack), schema optimax-context-stack/v1; the
     0.5 to 0.7.2 manifest is the read-only fallback while the current file is absent; it lists a tool only when its
@@ -480,8 +499,10 @@ def _stack_listed(env, activation):
                                                     activation._STACK_MANIFEST_LIMIT)
             if status == "ok" and activation._legacy_stack_manifest_ok(payload):
                 tools = payload["tools"]
+                grants = _consent_grants(activation, path)
                 return frozenset(tool for tool in ("graphify", "leanctx")
-                                 if shutil.which(tools[tool]["command"], path=env.get("PATH")))
+                                 if _wire_granted(grants, tool)
+                                 and shutil.which(tools[tool]["command"], path=env.get("PATH")))
             return frozenset()
         if (status != "ok" or not isinstance(payload, dict) or payload.get("schema") != activation._STACK_SCHEMA
                 or payload.get("scope") != "user-global" or not activation._stack_hosts_ok(payload)
@@ -489,20 +510,15 @@ def _stack_listed(env, activation):
                 or payload["coordination"].get("one_global_instance_per_tool") is not True
                 or not isinstance(payload.get("tools"), dict)):
             return frozenset()
-        status, consent = activation._read_json(str(path.with_name("consent.json")), activation._STACK_CONSENT_LIMIT,
-                                                owned=True)
-        grants = consent.get("tools") if status == "ok" and isinstance(consent, dict) and consent.get("schema") == 1 else None
+        grants = _consent_grants(activation, path)
         listed = set()
         for tool in ("graphify", "leanctx"):
             entry = payload["tools"].get(tool)
             if not activation._stack_tools_ok({tool: entry}, {tool: activation._STACK_TOOLS[tool]},
                                               activation._STACK_ALIASES):
                 continue
-            if isinstance(grants, dict):
-                record = grants.get(tool)
-                wire = record.get("wire") if isinstance(record, dict) else None
-                if not isinstance(wire, dict) or wire.get("decision") != "granted":
-                    continue
+            if not _wire_granted(grants, tool):
+                continue
             # Check the current launch command, not the historical version value. Older manifests without version
             # or consent data did not distinguish an installation from a launch definition.
             if ("version" in entry or isinstance(grants, dict)) and not shutil.which(entry["command"], path=env.get("PATH")):

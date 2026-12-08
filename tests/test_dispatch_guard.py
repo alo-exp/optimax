@@ -4122,6 +4122,20 @@ class ReviewStackDispatchTests(StackCase):
         reason = self.denial(self.review("optimax-stack: graphify=unavailable; leanctx=exact; agentmemory=off"))
         self.assertIn("graphify must name the graph.json", reason)
 
+    def test_a_legacy_manifest_honours_a_consent_file_that_grants_only_leanctx(self):
+        self.legacy_manifest({"graphify": self.executable("graphify-mcp"), "leanctx": self.executable("lean-ctx")})
+        home = Path(self.env["OPTIMAX_STACK_HOME"])
+        home.mkdir(exist_ok=True)
+        (home / "consent.json").write_text(json.dumps(
+            {"schema": 1, "tools": {"leanctx": {"wire": {"decision": "granted"}}}}), encoding="utf-8")
+        self.assertAllowed(self.review("optimax-stack: graphify=unavailable; leanctx=exact; agentmemory=off"))
+
+    def test_a_legacy_manifest_without_a_consent_file_still_lists_both_installed_tools(self):
+        self.legacy_manifest({"graphify": self.executable("graphify-mcp"), "leanctx": self.executable("lean-ctx")})
+        self.assertFalse((Path(self.env["OPTIMAX_STACK_HOME"]) / "consent.json").exists())
+        self.assertIn("graphify must name the graph.json",
+                      self.denial(self.review("optimax-stack: graphify=unavailable; leanctx=exact; agentmemory=off")))
+
     def test_a_missing_manifest_allows_no_line_and_the_unavailable_forms(self):
         self.assertFalse((self.stack_home / "manifest.json").exists())
         self.assertAllowed(self.review())
