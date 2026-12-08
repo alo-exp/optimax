@@ -1261,6 +1261,8 @@ class TimingDocTests(DocTestCase):
         text = normal(read("skills/optimax/references/calculator.md"))
         self.assertDocHas(text, f"{deadline} deadline", "calculator.md")
         self.assertDocLacks(text, "3.5 second deadline", "calculator.md")
+        self.assertDocHas(text, "caps the payload at 25 mib of stdin", "calculator.md")
+        self.assertDocHas(text, "above that cap is allowed unjudged (fail open)", "calculator.md")
 
     def test_the_newest_section_gives_the_guard_and_hook_limits_as_the_code_has_them(self):
         section = normal(ChangelogDocTests().section())

@@ -11,6 +11,8 @@ tool input are read (not `description`), plus `items[].text`, and lines inside `
 Only the first 2 MiB of the brief is read: the marker (and, in a review, the stack line) must be in that part. A longer
 brief with a valid marker there is judged as usual; in an `on` session one with no marker in it is denied with "the
 optimax-run line must be near the top" (outside an `on` session any doubt allows).
+The stdin payload is capped at 25 MiB (12 bytes per brief character at worst-case JSON escaping, plus 1 MiB); a payload
+above that cap is allowed unjudged (fail open), as is one that cannot be read in time.
 More than one distinct marker line denies. The escape is `optimax-run: unscored (review)`;
 `unscored (research)` and `unscored (native)` are allowed only when `subagent_type` is a read-only type
 (Explore, Plan, claude-code-guide, web-fetch), so an edit-capable helper cannot be labeled as research.
@@ -148,7 +150,6 @@ except ImportError:
     from run_identity import RUN_ID as _RUN_ID, TASK_TOKEN as _TASK_TOKEN, abandoned_target, model_key, normalize_effort
 
 _VERSION = "0.7.6"
-_STDIN_LIMIT = 4 * 1024 * 1024
 _STDIN_DEADLINE = 2.0  # stdin wait + scan budget stay well under the 5 s hook timeout (a timeout is a fail-open too)
 _LEDGER_LIMIT = 16 * 1024 * 1024
 _SCAN_FILES = 256
@@ -198,6 +199,10 @@ _SELFTEST_NAME = "ox_guard_selftest"
 _OFF_VALUES = ("0", "false", "no", "off")
 _SUBAGENT_KEYS = ("agent_id", "subagent_id", "parent_session_id", "parent_thread_id", "agent_path")
 _TEXT_LIMIT = 2 * 1024 * 1024
+# Stdin byte cap: json.dumps (ensure_ascii) writes a BMP character as 6 bytes and a non-BMP one as a 12-byte surrogate
+# pair, so a brief of _TEXT_LIMIT characters can need 12 * _TEXT_LIMIT bytes; 1 MiB more covers the rest of the payload.
+# Any payload whose brief is within _TEXT_LIMIT therefore always reaches the decision.
+_STDIN_LIMIT = 12 * _TEXT_LIMIT + 1024 * 1024
 _TERMINAL_STATUS = frozenset(("completed", "complete", "done", "failed", "error", "killed", "cancelled", "canceled",
                               "stopped", "finished", "exited"))
 _FIRST_LINE = "Optimax dispatch guard: expected policy stop, not a crash. Do this, then retry:"

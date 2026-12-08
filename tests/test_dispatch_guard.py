@@ -4190,6 +4190,20 @@ class ReviewStackDispatchTests(StackCase):
         late = self.denial(self.oversize("Review it.\n" + REVIEW + "\n", tail="\n" + self.line(self.graph()) + "\n"))
         self.assertIn("optimax-stack", late)
 
+    def test_a_brief_past_4_mib_of_bytes_but_within_the_2_mib_limit_still_reaches_the_decision(self):
+        # The stdin byte cap must not fail open before the 2 MiB brief check runs (ASCII, then worst-case JSON escaping).
+        self.assertIn("brief is over 2 MiB", self.denial(self.claude_payload("x" * (4 * 1024 * 1024 + 200000))))
+        # 1.5 million characters is under 2 MiB of text but over 4 MiB once each is escaped to 6 bytes: the ordinary no-marker deny
+        reason = self.denial(self.claude_payload("\u6f22" * 1500000))
+        self.assertIn("optimax-run: <run_id>", reason)
+        self.assertNotIn("over 2 MiB", reason)
+
+    def test_a_review_brief_past_4_mib_without_a_stack_line_is_denied_whatever_the_ledger(self):
+        self.manifest()
+        shutil.rmtree(self.root / "model-perf")
+        brief = "Review the candidate.\noptimax-run: unscored (review)\n" + "x" * (4 * 1024 * 1024 + 300000)
+        self.assertIn("optimax-stack", self.denial(self.claude_payload(brief, subagent_type="reviewer")))
+
     def test_an_oversize_read_only_escape_marker_near_the_top_is_allowed(self):
         data = self.oversize("optimax-run: unscored (research)\n")
         data["tool_input"]["subagent_type"] = "Explore"

@@ -97,7 +97,7 @@ The Stop hook. The same script, on the `Stop` event. In an `on` session it block
 
 Standing default bypass. A session that no ledger holds, in a project whose standing default is on with a recorded user id and no kill switch, was never activated. A spawn is denied and the Stop hook blocks once, with the `on --source ... --platform ...` and `off` commands.
 
-A denial starts with `Optimax dispatch guard: expected policy stop, not a crash.` and names the `prepare` command with a stdin heredoc example. The text is shell-safe. Claude Code shows it after its own `PreToolUse:Agent hook error:` prefix. Run `prepare` for the helper, then dispatch it again. The guard reads stdin with a 2.0 second deadline, so a hung writer cannot hang the host.
+A denial starts with `Optimax dispatch guard: expected policy stop, not a crash.` and names the `prepare` command with a stdin heredoc example. The text is shell-safe. Claude Code shows it after its own `PreToolUse:Agent hook error:` prefix. Run `prepare` for the helper, then dispatch it again. The guard reads stdin with a 2.0 second deadline, so a hung writer cannot hang the host. It also caps the payload at 25 MiB of stdin (twelve bytes for each of the 2 MiB brief characters, plus 1 MiB): a payload above that cap is allowed unjudged (fail open).
 
 The guard cannot tell when one run ID is reused for two dispatches. It cannot stop the orchestrator from doing helper work itself without a dispatch, and it does nothing on a host that has not trusted the hook. The Codex trust steps are in [platforms](platforms.md#codex).
 
