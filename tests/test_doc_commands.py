@@ -13,9 +13,11 @@ import sys
 import tempfile
 import unittest
 
+from _docs import full_text, owner
+
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "skills/optimax/SKILL.md"
-REFERENCES = sorted((ROOT / "skills/optimax/references").glob("*.md"))
+REFERENCES = sorted((ROOT / "skills/optimax/references").rglob("*.md"))  # indexes and their topic files
 OWNED_DOCS = [
     SKILL, *REFERENCES, ROOT / "README.md", ROOT / "INSTALL.md",
     *sorted((ROOT / "site/content").rglob("*.md")),
@@ -37,7 +39,7 @@ def normal(text):
 
 
 def read(path):
-    return (ROOT / path).read_text(encoding="utf-8")
+    return full_text(path)  # a split document reads as its core plus its topic files
 
 
 GUARD_SCRIPT = "skills/optimax/scripts/dispatch_guard.py"
@@ -1550,7 +1552,7 @@ class PreToolUseMatcherDocTests(DocTestCase):
             if label == "CHANGELOG.md":
                 text = self.changelog_text_to_check(text)  # older sections keep the matcher of the release they shipped in
             for quoted in self.QUOTED.findall(text):
-                found.add(label)
+                found.add(owner(label))  # a topic file counts for the index it was split from
                 if quoted != shipped:
                     mismatches.append(f"{label}: {quoted}")
         self.assertTrue({"CHANGELOG.md", "skills/optimax/references/calculator.md",

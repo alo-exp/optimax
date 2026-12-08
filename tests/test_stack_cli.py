@@ -14,6 +14,8 @@ import unittest
 from unittest import mock
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+from _docs import full_text
+
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/context-stack/scripts"
 sys.path.insert(0, str(SCRIPTS))
 import stack
@@ -3479,7 +3481,7 @@ class OptOutTests(StackCase):
 
     def test_opting_out_is_documented_in_the_help_and_the_skill(self):
         self.assertIn("--opt-out", stack.build_parser().format_help())
-        skill = (SCRIPTS.parent / "SKILL.md").read_text()
+        skill = full_text(SCRIPTS.parent / "SKILL.md")
         self.assertIn("--opt-out", skill)
 
 
@@ -5141,7 +5143,7 @@ class CliSurfaceDocsTests(unittest.TestCase):
     ROOT = Path(__file__).resolve().parents[1] / "skills" / "context-stack"
 
     def text(self, name):
-        return (self.ROOT / name).read_text(encoding="utf-8")
+        return full_text(self.ROOT / name)  # a split document reads as its core plus its topic files
 
     def test_skill_documents_the_surface_flags_and_new_commands(self):
         skill = self.text("SKILL.md")

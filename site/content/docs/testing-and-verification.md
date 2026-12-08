@@ -10,7 +10,7 @@ Optimax separates four kinds of evidence, and so should every claim about it: a 
 
 ## The Python suite
 
-Run it from the repository root with `python3 -B -m unittest discover -s tests`. On 4 December 2026, a run of the full suite on Linux with Python 3.13.18 ran 3,396 tests with none failing, skipped tests included, against the 0.7.7 source tree. The suite uses temporary directories, fake binaries, fake MCP servers and real temporary git repositories, and its stack tests run against temporary homes.
+Run it from the repository root with `python3 -B -m unittest discover -s tests`. On 9 December 2026, a run of the full suite on macOS with Python 3.15.0 ran 3,401 tests with none failing, skipped tests included, against the 0.7.7 source tree. The suite uses temporary directories, fake binaries, fake MCP servers and real temporary git repositories, and its stack tests run against temporary homes.
 
 | File | Tests | What it covers |
 | --- | --- | --- |
@@ -27,6 +27,7 @@ Run it from the repository root with `python3 -B -m unittest discover -s tests`.
 | `test_settings_check.py` | 34 | The read-only Claude Code settings check: effective settings across the user, project and local layers, the environment override for `autoCompactWindow`, printed fixes and the `SessionStart` line |
 | `test_dispatch_guard.py` | 463 | The read-only `PreToolUse` dispatch guard: denials and allowances, marker parsing, fail-open paths, and that it writes nothing |
 | `test_doc_commands.py` | 180 | Doc contracts: controller commands and their flags, dispatch-guard text, the changelog, the skill and references, the mirrored messages, and this page's counts. They read documents only, so they show what the docs say, not that a host follows it |
+| `test_context_budget.py` | 5 | The 0.7.7 context budgets: each `SKILL.md` core under its byte cap (10 KiB for Optimax, 5 KiB for the other two), every skill with a budget, the always-loaded total under 15 KiB, every reference file under 8 KiB, and every relative link and heading anchor in the skills resolving |
 | `test_policy_v5.py` | 23 | Policy v5 ledgers: v4-to-v5 adoption, Claude track migration, the Design tier, and frozen v4 and v5 replay |
 | `test_policy_v6.py` | 26 | Policy v6 ledgers: `business_doc` merging into `design`, adoption, migration, replay and routing |
 | `test_ladder.py` | 55 | The pure calculator and its CLI: windows, thresholds, floors, capability fallback |

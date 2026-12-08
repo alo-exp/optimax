@@ -76,7 +76,7 @@ class OptimaxPackagingTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('packaging_builder', ROOT / 'build_release.py')
         builder = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(builder)
-        review_files = ('SKILL.md', 'agents/openai.yaml', 'references/report-template.md')
+        review_files = builder.REVIEW_LADDER_FILES
         for relative in ('LICENSE', *builder.MANIFESTS, *builder.ROOT_FILES, *builder.AGENT_FILES,
                          *('skills/optimax/' + name for name in builder.FILES),
                          *('skills/review-ladder/' + name for name in review_files),
@@ -331,7 +331,11 @@ class OptimaxPackagingTests(unittest.TestCase):
             'SKILL.md', 'agents/openai.yaml', 'references/routing.md', 'scripts/__init__.py', 'scripts/stack.py',
             'scripts/stack_runtime.py', 'scripts/stack_toml.py', 'scripts/stack_hosts.py', 'scripts/stack_probe.py',
             'scripts/stack_install.py', 'scripts/stack_redact.py', 'scripts/stack_pins.py',
-            'scripts/stack_cli_surface.py', 'scripts/stack_ensure.py'})
+            'scripts/stack_cli_surface.py', 'scripts/stack_ensure.py',
+            # The topic files the SKILL.md core and the routing index point at, read on demand.
+            'references/stack/cli-surface.md', 'references/stack/commands.md', 'references/stack/consent.md',
+            'references/stack/ensure.md', 'references/stack/first-run.md', 'references/stack/host-facts.md',
+            'references/stack/manifest.md', 'references/routing/rules.md', 'references/routing/table.md'})
         on_disk = {p.relative_to(ROOT / 'skills/context-stack').as_posix()
                    for p in (ROOT / 'skills/context-stack').rglob('*') if p.is_file() and '__pycache__' not in p.parts}
         self.assertEqual(on_disk, set(builder.CONTEXT_STACK_FILES))

@@ -345,10 +345,11 @@ def _absolute_root(path):
 USAGE_SIDECAR = "usage.local.jsonl"
 USAGE_GITIGNORE_LINE = "usage*.jsonl"
 USAGE_SCAN_LIMIT = 2 << 20  # status and budgets read at most this much of the sidecar, tail first
-# (turns, tokens) per executor tier; "advisor" is every Advisor run. One table, also in references/calculator.md.
+# (turns, tokens) per executor tier; "advisor" is every Advisor run. One table, also in
+# references/calculator/usage-budgets.md.
 # A tier missing here uses "high": a business_doc run from before policy v6 (business_doc merged into design, whose
 # budget equals high). "super_high" is an Advisor level, not an Executor tier, so prepare never asks for its row; it
-# stays because references/calculator.md and the doc tests publish this exact table.
+# stays because references/calculator/usage-budgets.md and the doc tests publish this exact table.
 TIER_BUDGETS = {"low": (40, 1_500_000), "medium": (80, 4_000_000), "high": (120, 8_000_000),
                 "super_high": (160, 12_000_000), "design": (120, 8_000_000), "advisor": (40, 2_000_000)}
 BUDGET_MIN_OBSERVATIONS = 5
