@@ -23,6 +23,13 @@ sys.path.insert(0, str(SCRIPTS))
 sys.dont_write_bytecode = True
 from performance import Engine
 
+def _symlink_or_skip(testcase, link, target, target_is_directory=False):
+    try:
+        os.symlink(str(target), str(link), target_is_directory=target_is_directory)
+    except (OSError, NotImplementedError):
+        testcase.skipTest("symlinks unavailable")
+
+
 MODELS = {"haiku": "haiku-test", "sonnet": "sonnet-test", "opus": "opus-test", "fable": "fable-test"}
 STEPS = list(range(8))
 SESSION = "sess-main"
@@ -289,7 +296,7 @@ class AllowTests(GuardCase):
         self.enable()
         real = self.ledger().with_name("real.csv")
         self.ledger().rename(real)
-        self.ledger().symlink_to(real)
+        _symlink_or_skip(self, self.ledger(), real)
         self.assertAllowed(self.payload())
 
     def test_oversize_ledger(self):
@@ -1762,7 +1769,7 @@ class BoundRootTests(GuardCase):
     def test_deny_prints_the_ledgers_bound_root_when_it_is_the_same_directory(self):
         self.enable()
         link = self.root.parent / "link-to-project"
-        link.symlink_to(self.root)
+        _symlink_or_skip(self, link, self.root, True)
         with self.ledger().open(newline="", encoding="utf-8") as stream:
             rows = list(csv.reader(stream))
         data = json.loads(rows[1][-1])
@@ -3174,14 +3181,14 @@ class PreSweepGuardTests(GuardCase):
         directory.mkdir()
         real = self.root.parent / "real-ledger.csv"
         real.write_text("x\n", encoding="utf-8")
-        os.symlink(str(real), str(directory / "alice-model-perf.csv"))
+        _symlink_or_skip(self, directory / "alice-model-perf.csv", real)
         self.assertSpawnAndStopAllowed()
 
     def test_px01_symlinked_model_perf_directory_counts_as_seen(self):
         self.default_on()
         elsewhere = self.root.parent / "elsewhere-perf"
         elsewhere.mkdir()
-        os.symlink(str(elsewhere), str(self.root / "model-perf"))
+        _symlink_or_skip(self, self.root / "model-perf", elsewhere, True)
         self.assertSpawnAndStopAllowed()
 
     def test_px01_unreadable_header_ledger_counts_as_seen(self):
@@ -4169,7 +4176,7 @@ class ReviewStackDispatchTests(StackCase):
         good = self.graph()
         link = self.copy / "graphify-out" / "link" / "graph.json"
         link.parent.mkdir()
-        os.symlink(good, link)
+        _symlink_or_skip(self, link, good)
         other = self.copy / "graphify-out" / "other.json"
         other.write_text("{}", encoding="utf-8")
         folder = self.copy / "folder" / "graph.json"
@@ -4662,7 +4669,7 @@ class ReviewToolTests(StackCase):
     def test_an_unreadable_transcript_allows(self):
         good = self.claude_main(REVIEW)
         link = self.claude_dir / "link.jsonl"
-        os.symlink(good, link)
+        _symlink_or_skip(self, link, good)
         folder = self.claude_dir / "folder.jsonl"
         folder.mkdir()
         empty = self.write(self.claude_dir / "empty.jsonl", [])
@@ -5023,7 +5030,7 @@ class CodexLiveLogTests(StackCase):
     def test_a_missing_or_linked_child_log_allows(self):
         log = self.child_log("Plan.", "/root/ox_unscored_review_pass1")
         link = self.codex_dir / "link.jsonl"
-        os.symlink(log, link)
+        _symlink_or_skip(self, link, log)
         self.assertAllowed(self.call(link, agent=True))
         self.assertAllowed(self.call(self.codex_dir / "nothing.jsonl", agent=True))
 
@@ -5070,6 +5077,37 @@ class ReviewHooksRegistrationTests(unittest.TestCase):
 
 def argv_index(line, flag):
     return shlex.split(line).index(flag)
+
+
+class SymlinkGuardTests(unittest.TestCase):
+    """Every test that makes a symlink must skip, not error, when symlinks are unavailable."""
+
+    TARGETS = (
+        ("AllowTests", "test_symlinked_ledger"),
+        ("BoundRootTests", "test_deny_prints_the_ledgers_bound_root_when_it_is_the_same_directory"),
+        ("PreSweepGuardTests", "test_px01_symlinked_ledger_counts_as_seen"),
+        ("PreSweepGuardTests", "test_px01_symlinked_model_perf_directory_counts_as_seen"),
+        ("ReviewStackDispatchTests", "test_the_graph_path_must_be_an_existing_regular_file_named_graph_json"),
+        ("ReviewToolTests", "test_an_unreadable_transcript_allows"),
+        ("CodexLiveLogTests", "test_a_missing_or_linked_child_log_allows"),
+    )
+
+    def test_each_symlink_test_skips_when_symlinks_are_unavailable(self):
+        from unittest import mock
+
+        def refuse(*args, **kwargs):
+            raise OSError("symlinks unavailable")
+
+        for cls_name, method in self.TARGETS:
+            with self.subTest(test=cls_name + "." + method):
+                case = globals()[cls_name](method)
+                result = unittest.TestResult()
+                with mock.patch.object(os, "symlink", refuse), \
+                        mock.patch.object(Path, "symlink_to", refuse):
+                    case.run(result)
+                self.assertEqual([], [t.id() for t, _ in result.errors])
+                self.assertEqual([], [t.id() for t, _ in result.failures])
+                self.assertEqual(1, len(result.skipped))
 
 
 if __name__ == "__main__":
