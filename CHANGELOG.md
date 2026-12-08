@@ -321,6 +321,8 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - A host file whose backup cannot be written (for example an over-long file name, or a state folder that cannot be created) is reported as an error for that file and left unchanged, and the other files and their receipts are still recorded.
 - A stray managed-block begin line with no end line in the agentmemory `.env` is kept as plain text, so the next run no longer deletes your own keys between it and the new block.
 - `verify` points `CLAUDE_CONFIG_DIR` into its scratch folder too, so a tool it starts only to list its tools can no longer reach your real Claude config folder.
+- On Windows the agentmemory start check no longer signals the process it looks for (`os.kill(pid, 0)` ends it there); it asks the system whether the process is still running.
+- When a service file is already current but the manager rejects the reload, the install now tries to put the registration back instead of leaving the agent unloaded.
 
 Release and packaging:
 

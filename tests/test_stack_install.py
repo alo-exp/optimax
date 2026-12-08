@@ -867,6 +867,39 @@ class ServiceTests(Base):
         self.assertEqual(spawn.params["log"], str(self.home / ".agentmemory/server.log"))
         self.assertEqual(spawn.params["argv"][0], str(self.prefix / "bin/node"))
 
+    def test_failed_reload_of_an_unchanged_service_file_still_attempts_recovery(self):
+        self.exe("systemctl")
+        si.opt_in(["service"], "fixture", home=self.home, env=self.env)
+        for platform in ("darwin", "linux"):
+            with self.subTest(platform=platform):
+                first = si.plan_service(self.ctx(platform=platform, uid=501, runner=FakeRunner()))
+                write = self.steps(first, "write_file")[0]
+                path = Path(write.params["path"])
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(write.params["content"])  # identical content: write_file is a no-op
+                seen = []
+                failing = ("bootstrap", "load", "restart")
+
+                def runner(argv, **kwargs):
+                    action = argv[1] if platform == "darwin" else argv[2]
+                    seen.append(action)
+                    return (1, "", "rejected") if action in failing else (0, "", "")
+
+                ctx = self.ctx(platform=platform, uid=501, runner=runner, opener=lambda u, t: (503, "{}"))
+                result = si.run_plan(si.plan_service(ctx), dry_run=False, ctx=ctx)
+                self.assertFalse(result["ok"], result)
+                first_fail = min(i for i, a in enumerate(seen) if a in failing)
+                tail = seen[first_fail + 1:]  # recovery is itself a reload attempt, so it may fail too
+                self.assertTrue(any(a in ("bootout", "daemon-reload") for a in tail),
+                                "no recovery attempt after the failure: %s" % seen)
+                self.assertTrue(path.exists())
+
+    def test_pid_alive_never_signals_the_process_on_windows(self):
+        with mock.patch.object(si.sys, "platform", "win32"), \
+                mock.patch.object(si.os, "kill", side_effect=AssertionError("os.kill would terminate on Windows")), \
+                mock.patch.object(si, "_windows_pid_alive", return_value=True, create=True):
+            self.assertTrue(si._pid_alive(4242))
+
     def assert_rejected_service_replacement_restores_backup(self):
         self.exe("systemctl")
         si.opt_in(["service"], "fixture", home=self.home, env=self.env)
