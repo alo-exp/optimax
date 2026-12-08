@@ -328,10 +328,14 @@ class UserSelectionTests(ControllerCase):
         Engine(root, "aaa").set_enabled("other", True)
         Engine(root, "zzz").set_enabled("S1", True)
         with patch.object(performance, "_HOLDER_FILES", 1):
-            Engine(root, "bob").set_enabled("S1", True)  # zzz is beyond the file cap: not seen
+            with self.assertRaisesRegex(ValueError, "second-user check could not finish"):
+                Engine(root, "bob").set_enabled("S1", True)  # zzz is beyond the file cap: refused, not silent
+            Engine(root, "bob").set_enabled("S1", True, allow_second_user=True)
         self.ledger(root, "bob").unlink()
         with patch.object(performance, "_HOLDER_BUDGET", -1):
-            Engine(root, "bob").set_enabled("S1", True)  # budget exhausted before any file: not seen
+            with self.assertRaisesRegex(ValueError, "second-user check could not finish"):
+                Engine(root, "bob").set_enabled("S1", True)  # budget exhausted before any file: refused
+            Engine(root, "bob").set_enabled("S1", True, allow_second_user=True)
         self.ledger(root, "bob").unlink()
         with self.assertRaisesRegex(ValueError, "recorded under user zzz here"):
             Engine(root, "bob").set_enabled("S1", True)

@@ -3264,5 +3264,63 @@ class RootLockAndLedgerErrorTests(unittest.TestCase):
         self.assertTrue(result.stderr.startswith("error: "), result.stderr)
 
 
+class IncompleteHolderScanTests(unittest.TestCase):
+    """An unfinished second-user scan must not read as "no other holder"."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
+    def decoys(self, count=257):
+        directory = self.root / "model-perf"
+        directory.mkdir(exist_ok=True)
+        for number in range(count):
+            (directory / ("d%03d-model-perf.csv" % number)).write_text("x\n", encoding="utf-8")
+
+    def test_on_and_off_refuse_when_the_scan_hit_the_file_cap(self):
+        Engine(self.root, "zzz").set_enabled("S1", True)  # sorted after 257 decoys
+        self.decoys()
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled):
+                with self.assertRaisesRegex(ValueError, r"second-user check could not finish.*256.*--allow-second-user"):
+                    Engine(self.root, "bob").set_enabled("S1", enabled)
+        self.assertFalse((self.root / "model-perf" / "bob-model-perf.csv").exists())
+        result = Engine(self.root, "bob").set_enabled("S1", True, allow_second_user=True)
+        self.assertEqual(result["session_state"], "on")
+
+    def test_on_refuses_when_the_scan_budget_ran_out(self):
+        Engine(self.root, "zzz").set_enabled("S1", True)
+        with patch.object(performance, "_HOLDER_BUDGET", -1):
+            with self.assertRaisesRegex(ValueError, r"second-user check could not finish.*--allow-second-user"):
+                Engine(self.root, "bob").set_enabled("S1", True)
+
+    def test_a_session_already_in_this_ledger_is_not_refused_on_an_incomplete_scan(self):
+        Engine(self.root, "bob").set_enabled("S1", True)
+        self.decoys()
+        self.assertEqual(Engine(self.root, "bob").set_enabled("S1", False)["session_state"], "off")
+
+    def test_a_complete_scan_is_unchanged(self):
+        Engine(self.root, "aaa").set_enabled("other", True)
+        self.assertEqual(Engine(self.root, "bob").set_enabled("S1", True)["session_state"], "on")
+
+    def test_user_resolution_does_not_pick_an_id_from_a_partial_holder_list(self):
+        Engine(self.root, "aaa").set_enabled("S1", True)
+        self.decoys()
+        Engine(self.root, "zzz").set_enabled("S1", True, allow_second_user=True)  # unseen holder beyond the cap
+        seen = {}
+        real = performance.activation.resolve_user
+
+        def spy(root, **keywords):
+            seen.update(keywords)
+            return real(root, **keywords)
+        with patch.object(performance.activation, "resolve_user", spy), \
+                patch.dict(os.environ, {"OPTIMAX_USER": "carol"}):
+            user, info = performance._resolve_user("auto", self.root, "S1")
+        self.assertIsNone(seen["session_user"])
+        self.assertEqual(user, "carol")
+        self.assertIn("scan was incomplete", info["note"])
+
+
 if __name__ == "__main__":
     unittest.main()

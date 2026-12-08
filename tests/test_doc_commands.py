@@ -66,6 +66,11 @@ class DocTestCase(unittest.TestCase):
 
 
 class PublicBehaviorDocTests(DocTestCase):
+    def test_calculator_states_the_second_user_scan_bound_and_refusal(self):
+        text = (ROOT / "skills/optimax/references/calculator.md").read_text(encoding="utf-8")
+        self.assertDocHasAll(text, ["at most 256 ledgers", "a 2.5 s budget", "the second-user check could not finish",
+                                    "the scan was incomplete"], "calculator.md")
+
     def test_team_sync_setup_preserves_unrelated_work(self):
         team = ".optimax/team.json"
         for name in ("site/content/docs/team-sync.md", "site/content/help/team-sync.md",
