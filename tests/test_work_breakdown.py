@@ -655,6 +655,43 @@ class ExecutionCheckpointTests(unittest.TestCase):
         self.assertIsInstance(json.loads(completed.stderr)["error"], str)
         self.assertNotIn("Traceback", completed.stderr)
 
+    def _run_main_with_stdin_bytes(self, data, encoding="cp1252"):
+        import contextlib
+        import io
+        from skills.optimax.scripts import work_breakdown
+        stdin = io.TextIOWrapper(io.BytesIO(data), encoding=encoding)
+        out, err = io.StringIO(), io.StringIO()
+        original = sys.stdin
+        sys.stdin = stdin
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = work_breakdown.main([])
+        finally:
+            sys.stdin = original
+        return code, out.getvalue(), err.getvalue()
+
+    def _utf8_request(self):
+        request = {"plan": [task("Łódź")], "accepted": [], "running": [], "capacity": 1, "other_inflight": 0}
+        return json.dumps(request, ensure_ascii=False).encode("utf-8")
+
+    def test_stdin_request_is_decoded_as_utf8_whatever_the_locale_encoding(self):
+        code, out, err = self._run_main_with_stdin_bytes(self._utf8_request(), "cp1252")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["ready"], ["Łódź"])
+
+    def test_stdin_request_with_a_utf8_bom_is_accepted(self):
+        code, out, err = self._run_main_with_stdin_bytes(b"\xef\xbb\xbf" + self._utf8_request(), "utf-8")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["ready"], ["Łódź"])
+
+    def test_stdin_request_with_invalid_utf8_is_the_invalid_input_error(self):
+        code, out, err = self._run_main_with_stdin_bytes(
+            self._utf8_request().replace("Łódź".encode("utf-8"), b"\xff\xfe"), "cp1252")
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("utf-8", json.loads(err)["error"])
+        self.assertNotIn("Traceback", err)
+
     def test_json_cli_names_every_required_field_including_other_inflight(self):
         script = Path(__file__).resolve().parents[1] / "skills/optimax/scripts/work_breakdown.py"
         request = {"plan": [], "accepted": [], "running": [], "capacity": 1}
