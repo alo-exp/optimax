@@ -4,8 +4,8 @@ A preference file holds only consent metadata (who set a default, on or off, at 
 scope, under which activation policy version). It never holds scores, transitions or
 session state and is not a learning store. Defaults are written only by
 `performance.py on|off --scope project|user`; the `hook` command never writes anything and never enables a session.
-When a standing default is on or a resume/compact needs a status reminder, it can make a read-only byte search
-for the session ID in up to 256 candidate ledgers, checking the time budget between files. On startup or clear
+When a standing default is on or a resume/compact needs a status reminder, it can make a read-only scan
+for session-control events in up to 256 candidate ledgers, with bounded reads. On startup or clear
 with a ledger but no standing default, it prints a status hint without opening a ledger or resolving the user ID.
 It never keeps what it reads. Standard library only; this module imports one sibling, `identity`
 (the GitHub, GitLab and git configuration reader), lazily inside `resolve_user`.
@@ -37,6 +37,7 @@ with a scrubbed environment and a 5-second timeout by default, 0.5 seconds in Se
 switches off (`allow_git=False`).
 """
 from contextlib import contextmanager
+import csv
 from datetime import datetime, timezone
 import json
 import os
@@ -610,9 +611,12 @@ def resolve(root, env=None, home=None, team_check=None):
 
 # ---------------------------------------------------------------- writes
 
-def _atomic_write(path, text, mode=None):
+def _atomic_write(path, text, mode=None, check_target=None):
     import tempfile
     path = Path(path)
+    if check_target is not None:
+        # Stage via the resolved parent so cleanup still works if an alias is redirected.
+        path = path.parent.resolve() / path.name
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(prefix="." + path.name + ".", suffix=".tmp", dir=str(path.parent))
     try:
@@ -622,6 +626,8 @@ def _atomic_write(path, text, mode=None):
             os.fsync(stream.fileno())
         if mode is not None and os.name != "nt":
             os.chmod(temporary, mode)
+        if check_target is not None:
+            check_target(path)
         os.replace(temporary, path)
     except BaseException:
         try:
@@ -684,6 +690,16 @@ def _target(root, scope, env, home):
     return path
 
 
+def _check_not_ledger(path):
+    """Preferences may not be published inside a ledger directory, even through an alias."""
+    try:
+        targets = (path, path.resolve(), path.parent.resolve() / path.name)
+    except (OSError, RuntimeError) as error:
+        raise ValueError("cannot resolve preference path: %s" % error) from None
+    if any(part.casefold() == "model-perf" for target in targets for part in target.parts):
+        raise ValueError("preference path must not be in the ledger directory (model-perf)")
+
+
 def check_target(root, scope, env=None, home=None):
     """Validate, without writing anything, that a standing default can be saved for `scope`.
 
@@ -695,6 +711,7 @@ def check_target(root, scope, env=None, home=None):
     if scope == "project" and not primary_root(root).is_dir():
         raise ValueError("root must be an existing project directory")
     path = _target(root, scope, env, home)
+    _check_not_ledger(path)
     if path.is_dir():
         raise ValueError("preference path is a directory")
     if path.parent.exists() and not path.parent.is_dir():
@@ -733,7 +750,12 @@ def write_default(root, scope, user_id, enabled, env=None, home=None, now=None):
                 warnings["gitignore_warning"] = warning
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
-    _atomic_write(path, json.dumps(record, indent=2, sort_keys=True) + "\n", mode=0o600)
+    def check_publication(destination):
+        _check_not_ledger(path)
+        _check_not_ledger(destination)
+
+    _atomic_write(path, json.dumps(record, indent=2, sort_keys=True) + "\n", mode=0o600,
+                  check_target=check_publication)
     applied = resolve(root, env=env, home=home)
     if applied["default"] != record["default"] or applied["source"] != _SOURCES[scope]:
         warnings["default_not_applied_warning"] = (
@@ -785,6 +807,10 @@ _LEDGER_LISTING_LIMIT = 4096
 _OTHERS_SHOWN = 5
 _HOLDER_FILES = 256  # the controller's bounds (performance._HOLDER_FILES, _HOLDER_BUDGET); the two must agree
 _HOLDER_BUDGET = 2.5  # seconds
+_HOLDER_BYTES = 64 << 20
+_SESSION_HEADER = ("schema_version", "sequence", "timestamp", "event_type", "user_id",
+                   "platform", "role", "tier", "run_id", "epoch", "data")
+_LEGACY_SESSION_HEADER = tuple(field for field in _SESSION_HEADER if field != "tier")
 
 
 def _identity():
@@ -940,19 +966,61 @@ def _file_holds(path, needles, chunk=1 << 20, dir_fd=None):
             tail = window[-keep:] if keep else b""
 
 
+def _file_has_session(path, user, session, deadline, dir_fd=None, clock=time.monotonic):
+    """Look only at actual session rows, without replaying or decoding imported records."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    if not getattr(os, "O_NOFOLLOW", 0) and stat.S_ISLNK(os.lstat(path, dir_fd=dir_fd).st_mode):
+        return False
+    descriptor = os.open(path, flags) if dir_fd is None else os.open(path, flags, dir_fd=dir_fd)
+    with os.fdopen(descriptor, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            return False
+
+        def lines():
+            remaining = _HOLDER_BYTES
+            while remaining and clock() < deadline:
+                line = stream.readline(remaining + 1)
+                remaining -= len(line)
+                if not line or remaining < 0 or clock() >= deadline:
+                    break
+                yield line.decode("utf-8")
+
+        previous = csv.field_size_limit(_HOLDER_BYTES)
+        try:
+            reader = csv.reader(lines(), strict=True)
+            header = tuple(next(reader, ()))
+            if header not in (_SESSION_HEADER, _LEGACY_SESSION_HEADER):
+                return False
+            schema = "2" if header == _SESSION_HEADER else "1"
+            for sequence, row in enumerate((row for row in reader if row), 1):
+                if clock() >= deadline:
+                    break
+                if (len(row) != len(header) or row[:2] != [schema, str(sequence)] or row[4] != user
+                        or (sequence == 1) != (row[3] == "metadata")):
+                    return False
+                if row[3] != "session" or any(row[5:-1]):
+                    continue
+                event = json.loads(row[-1])
+                if (isinstance(event, dict) and event.get("session") == session
+                        and type(event.get("enabled")) is bool and isinstance(event.get("generation"), str)
+                        and event["generation"].strip() and isinstance(event.get("source", ""), str)):
+                    return True
+        except (csv.Error, ValueError, RecursionError):
+            pass
+        finally:
+            csv.field_size_limit(previous)
+    return False
+
+
 def session_holders(root, session):
     """Ids whose `*-model-perf.csv` in `root`/model-perf already records `session`, sorted by file name.
 
-    The controller's holder test (performance._ledger_holders), with the same bounds, so the hook names the id the
-    controller's status and on commands resolve to: a read-only search of the ledger files for the session's JSON key
-    and value (plain, or CSV-quoted), at most _HOLDER_FILES files within _HOLDER_BUDGET seconds. A symbolic link,
-    an unreadable or damaged file is skipped. Never raises.
+    Uses the same read-only session event check as the controller, within the file, byte and time limits.
+    Never follows symlinks and never raises.
     """
     if not (isinstance(session, str) and _SESSION_ID.fullmatch(session)):
         return []
     try:
-        needle = ('"session":' + json.dumps(session)).encode("utf-8")
-        needles = (needle, needle.replace(b'"', b'""'))
         directory = os.path.join(str(root), "model-perf")
         with _ledger_directory(directory) as dir_fd:
             names = sorted(name for name in os.listdir(directory if dir_fd is None else dir_fd)
@@ -963,7 +1031,7 @@ def session_holders(root, session):
                     break
                 try:
                     path = os.path.join(directory, name) if dir_fd is None else name
-                    if _file_holds(path, needles, dir_fd=dir_fd):
+                    if _file_has_session(path, name[:-len(_LEDGER_SUFFIX)], session, deadline, dir_fd):
                         holders.append(name[:-len(_LEDGER_SUFFIX)])
                 except (OSError, ValueError):
                     continue

@@ -97,7 +97,7 @@ Controller (`performance.py`):
 - New `doctor` command. It is read-only: it names the first bad row, the rows after it and whether the committed git copy is valid, and prints the restore or repair command. `doctor --repair` copies the ledger to `<ledger>.corrupt-<time>` and keeps the longest valid prefix. It refuses for a git-tracked ledger whose committed copy is valid. A controller error about a damaged ledger names the file, row, line and reason, and ends with the `doctor` command.
 - `off` works on a damaged ledger whose header is intact. It saves the original, cuts the file before the first row that does not validate, appends an `off` row if needed and reports `ledger_damaged`, as the repairs below describe. A damaged first row has nothing to cut back to, so the off row is only appended to it.
 - The project lock waits instead of failing at once. After 2 seconds it prints `waiting for the project lock...` to stderr. It gives up after 15 seconds with `project lock busy for 15s`. Set `OPTIMAX_LOCK_TIMEOUT` to change the wait (1 to 120 seconds).
-- Model ids and efforts are matched to the stored spelling before storage: case, a `vendor/` prefix and a trailing snapshot date such as `-20261201` are ignored. `prepare` reuses the stored id, so a respelled id starts no epoch and trips no revert refusal. `assess` does the same for the receipt, and echoes what the host said as `reported_model_id` and `reported_effort`.
+- Model ids and efforts are matched to the stored spelling before storage: case, a `vendor/` prefix and surrounding whitespace are ignored. `prepare` reuses the stored id, so a respelled id starts no epoch and trips no revert refusal. `assess` does the same for the receipt, and echoes what the host said as `reported_model_id` and `reported_effort`.
 - `assess` accepts a run from another session, for example after `/clear`, and says so in its output: `assessed_from_other_session: true`. Nothing new is stored.
 - `off` reports `pending_runs_now_ineligible`, and a later `on` reports `stale_runs`, for runs that the change made ineligible, with a hint to assess before turning a session off.
 - New `abandon <run_id> [--reason TEXT]`. It closes a run that will never be assessed with an ordinary assessment row (score 0, `verified` false, the run's own model and effort, execution id `abandoned-<run_id>`). Replay excludes it as `unverified`, so it never enters a window.
@@ -158,6 +158,10 @@ Controller (`performance.py`):
 - A damaged ledger recorded under a different letter case of the user id is no longer reported as 'nothing is wrong'.
 - Damaged rows that span several lines are reported at the line they start on.
 - A ledger whose first row is spelled `ALICE` and a later row `alice` no longer fails with "maximum recursion depth exceeded"; `doctor` reports the damaged row.
+- An explicit snapshot date is part of the model ID: a changed date starts a fresh epoch, and a receipt for a different snapshot is recorded but excluded.
+- `doctor --repair` and damaged-ledger `off` keep an assessment and its required transition together or drop both.
+- An identical retry of an assessment recorded by 0.7.5 returns its original outcome without writing or reclassifying it.
+- `doctor` reports a mismatched project binding and the relocation remedy; repair and damaged-ledger `off` do not rewrite that ledger.
 
 Receipt (`receipt.py`):
 
@@ -189,6 +193,8 @@ Hooks and activation:
 - The startup hook and controller do not follow symbolic links to find session holders, whether the link is the ledger directory or the file itself.
 - The hook searches candidate ledger bytes read-only for the session ID when it needs identity continuity, not for a status-only startup hint.
 - On startup or clear with a ledger and no standing default, the hook prints a `status` command with no `--user` and does not resolve the id; if `status` needs an id, the controller prints a `status` retry, not an activation command.
+- A scoped `on` or `off` refuses a standing preference target in `model-perf/`, including aliases, before changing the session, and checks again before saving the preference.
+- Session ownership comes from session-control events, not from session IDs mentioned in imported history.
 
 Other scripts:
 
@@ -202,6 +208,7 @@ Other scripts:
 - `instruction_audit.py` follows a symbolic link to `~/.claude` or `~/.codex` like the working directory, so the global `CLAUDE.md` and `AGENTS.md` are audited. A symbolic link to a candidate file is still refused.
 - `instruction_audit.py`: `codex_max_bytes` is honoured for Codex candidates above the 64 KiB file cap, within the total budget. A size gap names `codex_max_bytes`.
 - `instruction_audit.py` reports refused symbolic links and read failures in plain words: `symbolic link refused: <path>` and `Could not read candidate <path>: <reason>`.
+- `ladder.py` uses all accepted fractional timestamp digits to select the newest five assessments; ledger transition replay keeps its historical microsecond ordering.
 
 Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed here):
 

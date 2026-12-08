@@ -221,12 +221,24 @@ class LadderTests(unittest.TestCase):
         self.assertEqual(result["window_run_ids"], ["run-1", "run-2", "run-3", "run-4", "run-5"])
         self.assertEqual(result["eligible_count"], 6)
         self.assertEqual(result["average"], 5)
+        with self.subTest(precision="submicrosecond"):
+            self._submicrosecond_timestamps_keep_the_strictly_newest_score()
+
+    def _submicrosecond_timestamps_keep_the_strictly_newest_score(self):
+        base = request(scores=[2, 5, 5, 5, 5, 5])
+        base["assessments"][0]["timestamp"] = "2026-11-01T01:00:00.0000002+01:00"
+        for item in base["assessments"][1:]:
+            item["timestamp"] = "2026-11-01T00:00:00.0000001Z"
+        result = ladder.recommend(base)
+        self.assertEqual(result["window_run_ids"], ["run-2", "run-3", "run-4", "run-5", "run-0"])
+        self.assertEqual(result["average"], 4.4)
+        self.assertEqual(result["selected_step"], 1)
 
     def test_timestamp_offsets_normalized_and_ties_preserve_order(self):
         base = request(scores=[0, 1, 2, 3, 4, 5])
-        base["assessments"][0]["timestamp"] = "2026-11-01T01:00:00+01:00"
+        base["assessments"][0]["timestamp"] = "2026-11-01T01:00:00.000000200+01:00"
         for item in base["assessments"][1:]:
-            item["timestamp"] = "2026-11-01T00:00:00Z"
+            item["timestamp"] = "2026-11-01T00:00:00,0000002Z"
         result = ladder.recommend(base)
         self.assertEqual(result["window_run_ids"], ["run-1", "run-2", "run-3", "run-4", "run-5"])
 

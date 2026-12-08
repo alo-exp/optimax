@@ -925,7 +925,7 @@ class CodexAllowDenyTests(GuardCase):
     def test_normalized_settings_and_unreadable_overrides_allow_with_the_token(self):
         run = self.prepare_codex(self.engine_, tier="high")
         name = self.name_for(run)
-        for model, effort in ((" OpenAI/" + run["model_id"].upper() + "-20261201 ",
+        for model, effort in ((" OpenAI/" + run["model_id"].upper() + " ",
                                "Extra-High" if run["effort"] == "xhigh" else run["effort"].upper()),
                               (None, None), (" ", ""), ({"name": "other"}, ["high"]), (1, False)):
             with self.subTest(model=model, effort=effort):

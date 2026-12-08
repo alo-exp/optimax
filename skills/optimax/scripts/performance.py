@@ -48,7 +48,7 @@ checkout (like the guard), so --root at a subdirectory or linked worktree is nor
 root_normalized_from (sync and reconcile keep following the checkout they are given; --exact-root uses
 --root verbatim, refused for on and prepare away from the primary). Lock waits give up after
 OPTIMAX_LOCK_TIMEOUT seconds (default 15, 1-120). Model ids and efforts are matched to the stored spelling
-(case, vendor prefix, snapshot date) before storage. A damaged ledger is reported with its file, row, line
+(case and vendor prefix, not snapshot dates) before storage. A damaged ledger is reported with its file, row, line
 and reason and a read-only `doctor` command; `doctor --repair` keeps the longest valid prefix after saving a
 copy. `off` works whenever the ledger's header line is intact: on a healthy ledger it only appends one well-formed
 row; on a damaged one the file is first cut before the first row that does not validate (or after the last parseable
@@ -1167,6 +1167,10 @@ class Engine:
                                       getattr(error, "line", None)) from None
         rows.origin = "working"
         rows, bound = self._validate_rows(header, rows)
+        self._check_project_binding(rows, bound, expected_root)
+        return rows
+
+    def _check_project_binding(self, rows, bound, expected_root=None):
         if bound != (str(self.root) if expected_root is None else expected_root):
             # A git-tracked ledger is bound to its repository, not its path. Never
             # applied to an explicit relocation origin, and never written as a row.
@@ -1176,7 +1180,6 @@ class Engine:
                                      "the ledger's bound root %s" % (expected_root, bound))
                 raise ValueError("ledger project binding mismatch: ledger is bound to project root %s, not %s; "
                                  "if this project moved, verify it and run: %s" % (bound, self.root, self._relocate_command(bound)))
-        return rows
 
     def _same_directory(self, bound):
         """True when the recorded root names this very directory (another spelling, such as a
@@ -1758,7 +1761,7 @@ class Engine:
         result = recommend({"track": track, "policy_version": version,
                             "advice_level": advice_level or track.get("advice_level", "medium"),
                             "available_steps": track["available_steps"] if available is None else available,
-                            "assessments": [item[2] for item in window["records"]]})
+                            "assessments": [item[2] for item in window["records"]]}, ledger_replay=True)
         result["eligible_count"] = window["count"]
         result["excluded_count"] = state["lineage_totals"].get(lineage, 0) - window["count"]
         return result
@@ -2122,6 +2125,13 @@ class Engine:
                           valid_rows=max(0, sequence - 1) if sequence else 0,
                           rows_after=max(0, len(rows) - sequence) if sequence else 0)
         valid = report["valid_rows"]
+        if found and valid and rows[valid - 1]["event_type"] == "assessment":
+            # A transition can fail replay even after its payload matched the assessment.
+            # Keep neither half of a pair when the transition is outside the prefix.
+            assessment = json.loads(rows[valid - 1]["data"])
+            if assessment["result"]["transition"] is not None:
+                valid -= 1
+                report["valid_rows"] = valid
         if valid >= 1:
             report["keep_bytes"] = "".join(parsed["lines"][:ends[valid - 1]]).encode("utf-8", "surrogateescape")
         return report
@@ -2168,10 +2178,25 @@ class Engine:
         if bom and found["first_bad"] is None:
             found = dict(found, first_bad=dict(sequence=None, line=1, reason=_BOM_REASON),
                          valid_rows=found["rows"], rows_after=0)
-        healthy = found["first_bad"] is None
-        report.update(healthy=healthy, rows=found["rows"], first_bad=found["first_bad"],
-                      valid_prefix_rows=found["valid_rows"], rows_after_first_bad=found["rows_after"])
-        if healthy:
+        owner = self._spelling_owner(payload) if found["first_bad"] is not None else None
+        binding_error = None
+        prefix = found["keep_bytes"]
+        if prefix is not None:
+            checker = self if owner is None else Engine(self.root, owner)
+            rows, bound = checker._parse_ledger_bytes(prefix)
+            try:
+                checker._check_project_binding(rows, bound)
+            except ValueError as error:
+                binding_error = str(error)
+        structurally_valid = found["first_bad"] is None
+        report.update(healthy=structurally_valid and binding_error is None, rows=found["rows"],
+                      first_bad=found["first_bad"], valid_prefix_rows=found["valid_rows"],
+                      rows_after_first_bad=found["rows_after"])
+        if structurally_valid:
+            if binding_error is not None:
+                if repair:
+                    raise ValueError(binding_error)
+                return dict(report, binding_error=binding_error, hint=binding_error)
             if repair:
                 report.update(repaired=False, note="the ledger is healthy; nothing was changed")
             return report
@@ -2181,7 +2206,7 @@ class Engine:
         if head_valid:
             report["restore_command"] = restore
         keep, drop = found["valid_rows"], found["rows"] - found["valid_rows"]
-        available = keep >= 1 and not head_valid
+        available = keep >= 1 and not head_valid and binding_error is None
         report["repair"] = dict(
             available=available, truncates=True, keep_rows=keep, drop_rows=drop,
             command=self.doctor_command(repair=True),
@@ -2192,7 +2217,8 @@ class Engine:
         report["hint"] = ("restore the committed copy with: " + restore) if head_valid else (
             "no row of this ledger can be kept: move the file aside, or restore it from git or a backup"
             if keep < 1 else report["repair"]["note"])
-        owner = self._spelling_owner(payload)
+        if binding_error is not None:
+            report.update(binding_error=binding_error, hint=report["hint"] + ". " + binding_error)
         if owner is not None:
             only = found["first_bad"] is not None and found["first_bad"]["reason"] == _OWNER_REASON % (owner, self.user)
             report.update(ledger_user=owner, hint=(_OWNER_REMEDY % owner + " (the ledger holds user %s)" % owner) if only
@@ -2210,6 +2236,8 @@ class Engine:
                     _BOM_REASON + ". " + report["hint"])
         if not repair:
             return report
+        if binding_error is not None:
+            raise ValueError(binding_error)
         if head_valid:
             raise ValueError("ledger %s is tracked in git and its committed copy is valid; restore it instead: %s"
                              % (self._relative_ledger(), restore))
@@ -2217,8 +2245,7 @@ class Engine:
             raise ValueError("ledger %s has no valid rows to keep (its header or first row is damaged); nothing was "
                              "changed: move the file aside, or restore it from git or a backup"
                              % self._relative_ledger())
-        prefix = payload[:len(found["keep_bytes"])]
-        self._parse_ledger_bytes(prefix)  # the kept rows must load as a ledger of their own
+        self._parse_ledger_bytes(prefix)  # the kept rows must load under the requested user
         backup = self._write_backup(access, _BOM + payload if bom else payload)
         self._replace_ledger_bytes(access, prefix)
         return dict(report, repaired=True, backup=str(backup), kept_rows=keep, dropped_rows=drop,
@@ -2306,6 +2333,9 @@ class Engine:
         repair = cut or bom or fresh or kept != payload
         backup = None
         written = original
+        if found["keep_bytes"] is not None:
+            checked, bound = checker._parse_ledger_bytes(found["keep_bytes"])
+            checker._check_project_binding(checked, bound)
         if changed or repair:
             data = dict(session=session, enabled=False, generation=uuid.uuid4().hex, source="explicit")
             if header == LEGACY_FIELDS and (not rows or cut or bad is None):
@@ -2330,6 +2360,9 @@ class Engine:
                         written += self._event_bytes(sequence, owner, "metadata", {
                             "root": str(self.root), "user_id": owner, "policy_version": POLICY_VERSION}, header)
                     written += self._event_bytes(sequence + 1, owner, "session", data, header)
+            if bad is None or cut or not rows:
+                checked, bound = checker._parse_ledger_bytes(written)
+                checker._check_project_binding(checked, bound)
             if repair and original:
                 backup = self._write_backup(access, original)
             self._replace_ledger_bytes(access, written)
@@ -2679,7 +2712,7 @@ class Engine:
     @staticmethod
     def _known_model_ids(models, track):
         """Replace each requested id by the id this track already stores when both name the same model
-        (case, vendor prefix and snapshot date aside), so spelling changes neither start epochs nor
+        (case, vendor prefix and whitespace aside), so spelling changes neither start epochs nor
         trip the revert guard. Returns (models to use, {family: id as reported} for what changed)."""
         stored = track.get("models") or {}
         result, reported = dict(models), {}
@@ -2735,7 +2768,7 @@ class Engine:
         remain historical outcomes and never enter performance windows.
 
         The receipt's model id and effort are matched to the run's stored spelling (case, vendor
-        prefix, snapshot date, effort wording) before anything is stored; the host's own wording is
+        prefix, whitespace, effort wording) before anything is stored; the host's own wording is
         echoed in the output only (`reported_model_id`, `reported_effort`). `session` is optional and
         only labels the output (`run_session`, `cross_session`, and `assessed_from_other_session` when it differs):
         a run may be assessed from any session, for example after /clear.
@@ -2778,7 +2811,11 @@ class Engine:
                 raise self._assessment_refusal(run_id, gaps, invalid, run, previous, session, platform_hint, state)
             if run is None:
                 raise ValueError("unknown run_id")
-            request, notes = self._known_receipt(run, request)
+            # An exact retry of a historical receipt takes precedence over today's alias rules.
+            if previous and previous["request"] == request:
+                notes = {}
+            else:
+                request, notes = self._known_receipt(run, request)
             if session is not None:
                 notes.update(run_session=run["session"], cross_session=run["session"] != session)
                 if run["session"] != session:
@@ -3567,12 +3604,9 @@ def _json_object(text, flag):
 def _ledger_holders(directory, session, exclude=None, needle=None):
     """Users whose `*-model-perf.csv` in `directory` already records `session` (best effort, read-only).
 
-    A bounded text scan of the sibling ledgers for the session's JSON key/value pair (or, with `needle`, for that
-    exact text, such as a run id): at most _HOLDER_FILES files and _HOLDER_BUDGET seconds, damaged or unreadable
-    files are skipped, and anything beyond the budget is not reported.
+    Use the hook's bounded event scan for session ownership. With `needle`, use the text search for run-id hints.
     """
-    needle = '"session":' + json.dumps(session) if needle is None else needle
-    needles = (needle.encode("utf-8"), needle.replace('"', '""').encode("utf-8"))
+    needles = None if needle is None else (needle.encode("utf-8"), needle.replace('"', '""').encode("utf-8"))
     suffix = "-model-perf.csv"
     try:
         with activation._ledger_directory(directory) as dir_fd:
@@ -3585,8 +3619,11 @@ def _ledger_holders(directory, session, exclude=None, needle=None):
                     break
                 try:
                     path = Path(directory) / name if dir_fd is None else name
-                    if _file_contains(path, needles, dir_fd=dir_fd):
-                        holders.append(name[:-len(suffix)])
+                    user = name[:-len(suffix)]
+                    matches = (activation._file_has_session(path, user, session, deadline, dir_fd, _monotonic)
+                               if needles is None else _file_contains(path, needles, dir_fd=dir_fd))
+                    if matches:
+                        holders.append(user)
                 except (OSError, ValueError):
                     continue
             return holders

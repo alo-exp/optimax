@@ -1152,9 +1152,9 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
         self.write_events(rows)
         before = self.engine.path.read_bytes()
         visits = []
-        def counted(request):
+        def counted(request, **options):
             visits.append(len(request["assessments"]))
-            return recommend(request)
+            return recommend(request, **options)
         with patch("performance.recommend", side_effect=counted):
             track = Engine(self.root, "actual-user").status(self.session)["tracks"][0]
         self.assertEqual(track["eligible_count"], count)

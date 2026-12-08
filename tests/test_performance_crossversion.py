@@ -40,7 +40,7 @@ OUTPUT_ONLY = {"root", "root_normalized_from", "stray_ledger", "pending_runs_now
                "assess_instruction", "unverified_runs", "unverified_runs_count", "unverified_runs_hint",
                "unverified_notice", "required_next_step"}
 MODELS = {"terra": "terra-v1", "sol": "sol-v1"}
-ALIAS_MODELS = {"terra": "OpenAI/Terra-V1-20261101", "sol": " SOL-V1 "}
+ALIAS_MODELS = {"terra": "OpenAI/Terra-V1", "sol": " SOL-V1 "}
 GIT_ENV = dict(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.test", GIT_COMMITTER_NAME="t",
                GIT_COMMITTER_EMAIL="t@example.test", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
 
@@ -111,6 +111,19 @@ class CrossVersionTests(CrossVersionBase):
             with self.subTest(file=name):
                 self.assertEqual(hashlib.sha256((OLD_DIRECTORY / name).read_bytes()).hexdigest(), digest)
 
+    def _identical_075_excluded_assessment_retries_without_reclassification(self):
+        self.ok(OLD, self.repo, "alice", "s1", "on")
+        run = self.ok(OLD, self.repo, "alice", "s1", "prepare", request=self.prepare_request())
+        request = self.assess_request(run, model="TERRA-V1")
+        recorded = self.ok(OLD, self.repo, "alice", "s1", "assess", request=request)
+        self.assertEqual(recorded["exclusions"], ["receipt_mismatch"])
+        ledger = self.repo / "model-perf" / "alice-model-perf.csv"
+        before = ledger.read_bytes()
+
+        retried = self.ok(NEW, self.repo, "alice", "s1", "assess", request=request)
+        self.assertEqual(self.plain(retried), dict(recorded, run_session="s1", cross_session=False))
+        self.assertEqual(ledger.read_bytes(), before)
+
     def build_with_new_controller(self):
         """Every new 0.7.6 path, through the real CLI."""
         sub = self.repo / "pkg"
@@ -125,9 +138,9 @@ class CrossVersionTests(CrossVersionBase):
         self.assertEqual(alias["epoch"], run["epoch"])
         self.assertIn("reported_model_ids", alias)
         done = self.ok(NEW, sub, "alice", "s1", "assess", request=self.assess_request(
-            alias, model="openai/TERRA-V1-20261101", effort=" Low ", execution="e1"))
+            alias, model="openai/TERRA-V1", effort=" Low ", execution="e1"))
         self.assertTrue(done["eligible"])
-        self.assertEqual(done["reported_model_id"], "openai/TERRA-V1-20261101")
+        self.assertEqual(done["reported_model_id"], "openai/TERRA-V1")
         # assess from a session other than the preparing one
         other = self.ok(NEW, sub, "alice", "other-session", "assess", request=self.assess_request(
             run, execution="e2"))
@@ -343,6 +356,8 @@ with engine._locked() as access:
         self.assertTrue(final.startswith(written), "0.7.6 only appends to a 0.7.5 ledger")
         for session in ("s1", "s2"):
             self.assertSameState(root, "carol", session, "0.7.5 reads what 0.7.6 appended")
+        with self.subTest(retry="previously excluded assessment"):
+            self._identical_075_excluded_assessment_retries_without_reclassification()
 
     def run_auto(self, script, root, session, *arguments, request=None):
         """The new controller with no --user at all."""

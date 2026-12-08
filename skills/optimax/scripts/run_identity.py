@@ -5,13 +5,11 @@ RUN_ID = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 AGENT_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 TASK_NAME = re.compile(r"^[A-Za-z0-9_./-]+$")
 TASK_TOKEN = re.compile(r"ox_([0-9a-f]{12})(?:_[A-Za-z0-9_-]{1,64})?")
-_MODEL_DATE = re.compile(r"-\d{8}$")
 
 
 def model_key(model_id):
-    """Comparison only: ignore case, vendor prefix, whitespace and a -YYYYMMDD snapshot date."""
-    text = model_id.strip().casefold().rsplit("/", 1)[-1].strip()
-    return _MODEL_DATE.sub("", text)
+    """Ignore spelling differences, but preserve explicit snapshot dates."""
+    return model_id.strip().casefold().rsplit("/", 1)[-1].strip()
 
 
 def normalize_effort(value):

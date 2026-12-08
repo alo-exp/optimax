@@ -102,6 +102,45 @@ class ActivationControllerTests(unittest.TestCase):
         self.assertEqual(result["activation_default"]["default"], "off")
         self.assertFalse(result["enabled"])
 
+    def _user_scope_refuses_ledger_target_and_parent_alias_before_mutation(self):
+        engine = Engine(self.root, "alice")
+        engine.set_enabled("s1", True)
+        run = engine.prepare("s1", "codex", "executor", "low", {"terra": "terra-v1"}, [0])
+        engine.assess(run["run_id"], 4, run["model_id"], run["effort"], "e1", True)
+        target = engine.path
+        alias = self.root / "ledger-alias"
+        alias.symlink_to(target.parent, target_is_directory=True)
+        before = target.read_bytes()
+        for path in (target, alias / target.name):
+            with self.subTest(path=path):
+                target.write_bytes(before)
+                with patch.dict(os.environ, OPTIMAX_PREFS_PATH=str(path)):
+                    with self.assertRaisesRegex(ValueError, "preference path.*ledger"):
+                        engine.set_enabled("s1", False, scope="user")
+                self.assertEqual(target.read_bytes(), before, "scoped off must not change the ledger")
+
+    def _user_scope_rechecks_target_at_preference_publication(self):
+        engine = Engine(self.root, "alice")
+        engine.set_enabled("s1", True)
+        alias = self.root / "prefs-alias"
+        pref_dir = self.user_prefs.parent
+        pref_dir.mkdir()
+        alias.symlink_to(pref_dir, target_is_directory=True)
+        real_fsync = os.fsync
+
+        def redirect_pref_parent(fd):
+            real_fsync(fd)
+            if tuple(pref_dir.glob(".*.tmp")) and alias.resolve() == pref_dir.resolve():
+                # Redirect after preflight and after the preference temp file was written.
+                alias.unlink()
+                alias.symlink_to(engine.directory, target_is_directory=True)
+
+        with patch.dict(os.environ, OPTIMAX_PREFS_PATH=str(alias / engine.path.name)):
+            with patch.object(os, "fsync", side_effect=redirect_pref_parent):
+                result = engine.set_enabled("s1", False, scope="user")
+        self.assertEqual(engine.status("s1")["session_state"], "off")
+        self.assertIn("ledger", result["activation_default_error"])
+
     def test_without_scope_no_pref_and_no_activation_default_key(self):
         result = self.ok("on")
         self.assertNotIn("activation_default", result)
@@ -247,8 +286,13 @@ class ActivationControllerTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIsNone(self.ledger_bytes())
         self.assertEqual(list(elsewhere.iterdir()), [])
+        with self.subTest(target="ledger or parent alias"):
+            self._user_scope_refuses_ledger_target_and_parent_alias_before_mutation()
 
     def test_default_write_failure_after_commit_is_reported_not_fatal(self):
+        with self.subTest(failure="preference target redirected before publication"):
+            self._user_scope_rechecks_target_at_preference_publication()
+        self.ledger().unlink()
         engine = Engine(self.root, "alice")
         with patch.object(activation, "write_default", side_effect=OSError("disk gone\nsecond line")):
             result = engine.set_enabled("s1", True, scope="project")

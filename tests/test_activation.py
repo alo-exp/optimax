@@ -796,8 +796,8 @@ class HookOutputTests(Sandbox):
                       self.context(self.payload("resume"), dict(self.env, OPTIMAX_USER="carol")))
 
     def test_session_id_byte_search_is_conditional_and_read_only(self):
-        ledger = self.root / "model-perf" / "alice-model-perf.csv"
-        self.put(ledger, 'row,"{""session"":""sess-123""}"\n')
+        from _legacy_holder import write_legacy_holder
+        ledger = write_legacy_holder(self.root, "alice", "sess-123")
         before = snapshot(self.base)
         real_open = os.open
         opened = []

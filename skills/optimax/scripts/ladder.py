@@ -284,8 +284,12 @@ def _validate_fields(record, ladders, floors=None):
     return _timestamp(record["timestamp"]) if "timestamp" in record else None
 
 
-def recommend(request):
-    """Return a deterministic, read-only recommendation; invalid inputs raise ValueError."""
+def recommend(request, *, ledger_replay=False):
+    """Return a deterministic, read-only recommendation; invalid inputs raise ValueError.
+
+    The controller keeps historical microsecond ordering when it derives or replays ledger transitions.
+    The standalone calculator compares all accepted fractional digits.
+    """
     if not isinstance(request, dict):
         raise ValueError("request must be an object")
     ladders, floors = policy(request.get("policy_version", POLICY_VERSION))
@@ -332,8 +336,11 @@ def recommend(request):
         if (all(key in record for key in _ASSESSMENT_FIELDS)
                 and record["verified"]
                 and all(record[key] == track[key] for key in _TRACK_FIELDS)):
-            eligible.append((timestamp, record))
-    # Stable sort preserves input array order for timestamp ties.
+            # UTC offsets are whole minutes, so they cannot change the submicrosecond remainder.
+            fraction = None if ledger_replay else _TIMESTAMP.fullmatch(record["timestamp"])[4]
+            remainder = (fraction or "").ljust(9, "0")[6:]
+            eligible.append(((timestamp, remainder), record))
+    # Stable sort preserves input array order for equal UTC instants.
     eligible.sort(key=lambda item: item[0])
     window = [record for _, record in eligible[-5:]]
     average = sum(record["score"] for record in window) / 5 if len(window) == 5 else None

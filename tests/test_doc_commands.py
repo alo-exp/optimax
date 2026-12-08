@@ -993,7 +993,7 @@ class StaleClaimDocTests(DocTestCase):
     def test_hook_module_documents_the_conditional_read_only_session_id_search(self):
         path = "skills/optimax/scripts/activation.py"
         module_doc = ast.get_docstring(ast.parse(read(path)))
-        self.assertDocHasAll(normal(module_doc), ("read-only byte search", "session id", "no standing default",
+        self.assertDocHasAll(normal(module_doc), ("read-only scan", "session-control events", "no standing default",
                                                   "without opening a ledger"), path)
 
     def test_the_homepage_steps_trust_all_four_hooks_and_name_the_enforcement_points(self):

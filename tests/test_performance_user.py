@@ -215,6 +215,21 @@ class AutomaticIdTests(UserCase):
 
 
 class AskTests(UserCase):
+    def _imported_session_does_not_select_or_block_a_user(self):
+        archive = Engine(self.root, "archive-owner")
+        archive.import_history([{"session": "new-session"}])
+        before = archive.path.read_bytes()
+
+        auto = self.run_user("new-session", "on")
+        self.assertEqual(auto.returncode, 1, auto.stdout or auto.stderr)
+        self.assertIn("Ask the user once", auto.stderr)
+        self.assertIsNone(self.pinned())
+        self.assertEqual(archive.path.read_bytes(), before)
+
+        explicit = self.good("new-session", "on", user="alice")
+        self.assertEqual((explicit["user"], explicit["session_state"]), ("alice", "on"))
+        self.assertEqual(archive.path.read_bytes(), before)
+
     def test_no_id_is_one_error_line_that_asks_once_and_gives_the_ready_command(self):
         with self.subTest(option="--user help"):
             done = self.run_user("s9", "--help")
@@ -237,6 +252,8 @@ class AskTests(UserCase):
                 self.assertIn("export OPTIMAX_USER", lines[0])
                 self.assertFalse((self.root / "model-perf").exists())
                 self.assertIsNone(self.pinned())
+        with self.subTest(history="imported session is not an owner"):
+            self._imported_session_does_not_select_or_block_a_user()
 
     def test_unresolved_status_points_back_to_status_without_activating(self):
         self.good("s1", "on", user="bob")

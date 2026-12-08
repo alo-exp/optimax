@@ -975,13 +975,17 @@ class SessionHolderUserTests(HookSandbox):
                     reserved.unlink()
 
     def test_the_hook_scan_finds_the_same_ledgers_as_the_controller(self):
-        # Parity with performance._ledger_holders, file by file: plain and CSV-quoted keys, a longer session id, a
-        # reserved name, a directory, a non-ledger and a symbolic link (where the system has them).
+        # Parity on actual session events, imported records, a longer session id, a reserved name,
+        # a directory, a malformed ledger, a non-ledger and a symbolic link (where available).
         import performance
+        from _legacy_holder import write_legacy_holder
+
         directory = self.root / "model-perf"
-        self.put(directory / "carol-model-perf.csv", 'h\nrow,"{""session"":""sess-123""}"\n')
-        self.put(directory / "dana-model-perf.csv", 'h\nrow,{"session":"sess-123"}\n')
-        self.put(directory / "bob-model-perf.csv", 'h\nrow,{"session":"sess-1234"}\n')
+        write_legacy_holder(self.root, "carol", "sess-123")
+        write_legacy_holder(self.root, "dana", "sess-123", enabled=False)
+        write_legacy_holder(self.root, "bob", "sess-1234")
+        performance.Engine(self.root, "archive").import_history([{"session": "sess-123"}])
+        self.put(directory / "malformed-model-perf.csv", 'h\nrow,{"session":"sess-123"}\n')
         self.put(directory / "auto-model-perf.csv", 'h\n"session":"sess-123"\n')
         self.put(directory / "notes.txt", '"session":"sess-123"')
         (directory / "erin-model-perf.csv").mkdir()

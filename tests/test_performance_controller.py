@@ -490,6 +490,63 @@ class DamageMessageTests(DamagedLedgerCase):
 
 class DoctorTests(DamagedLedgerCase):
 
+    def _recovery_keeps_neither_half_of_a_corrupt_assessment_transition_pair(self):
+        engine = Engine(self.root, "u1")
+        old_epoch = engine.status("sA")["tracks"][0]["epoch"]
+        models = dict(CODEX_MODELS, terra="terra-v2")
+        for index in range(5):
+            run = engine.prepare("sA", "codex", "executor", "low", models, list(range(7)))
+            result = engine.assess(run["run_id"], 4, run["model_id"], run["effort"], "e%d" % index, True)
+        self.assertIsNotNone(result["transition"])
+        rows = engine._load()
+        self.assertEqual([row["event_type"] for row in rows[-2:]], ["assessment", "transition"])
+        rows[-2]["data"]["result"]["transition"]["epoch"] = old_epoch
+        rows[-1]["data"]["epoch"] = rows[-1]["epoch"] = old_epoch
+        with self.path.open("w", newline="", encoding="utf-8") as stream:
+            performance._write_ledger_csv(stream, rows)
+        damaged = self.path.read_bytes()
+        keep = len(rows) - 2
+
+        report = engine.doctor()
+        self.assertEqual(report["first_bad"]["sequence"], len(rows))
+        self.assertEqual(report["valid_prefix_rows"], keep)
+        self.assertEqual(report["repair"]["keep_rows"], keep)
+        repaired = engine.doctor(repair=True)
+        self.assertEqual(repaired["kept_rows"], keep)
+        self.assertEqual(Path(repaired["backup"]).read_bytes(), damaged)
+        self.assertEqual(engine.status("sA")["session_state"], "on")
+
+        self.path.write_bytes(damaged)
+        off = engine.set_enabled("sA", False)
+        self.assertTrue(off["ledger_repaired"])
+        self.assertEqual(Path(off["ledger_backup"]).read_bytes(), damaged)
+        self.assertEqual(self.rows(), keep + 1)
+        self.assertEqual(engine.status("sA")["session_state"], "off")
+
+    def _moved_ledger_diagnosis_and_recovery_respect_project_binding(self):
+        old_root = self.root
+        moved = old_root.rename(self.base / "moved")
+        engine = Engine(moved, "u1")
+        report = engine.doctor()
+        self.assertFalse(report["healthy"])
+        self.assertIsNone(report["first_bad"])
+        self.assertIn("ledger project binding mismatch", report["hint"])
+        self.assertIn(str(old_root), report["hint"])
+        self.assertIn("relocate", report["hint"])
+
+        damaged = self.good + b'6,"unterminated\r\n'
+        engine.path.write_bytes(damaged)
+        report = engine.doctor()
+        self.assertFalse(report["healthy"])
+        self.assertIsNotNone(report["first_bad"])
+        self.assertFalse(report["repair"]["available"])
+        self.assertIn("relocate", report["hint"])
+        for recover in (lambda: engine.doctor(repair=True), lambda: engine.set_enabled("sA", False)):
+            with self.assertRaisesRegex(ValueError, "ledger project binding mismatch.*relocate"):
+                recover()
+            self.assertEqual(engine.path.read_bytes(), damaged)
+            self.assertEqual(list(engine.directory.iterdir()), [engine.path])
+
     def test_doctor_on_a_healthy_ledger_changes_nothing(self):
         before = sorted(os.listdir(self.root / "model-perf"))
         result = self.ok(self.root, "u1", "sA", "doctor")
@@ -498,6 +555,8 @@ class DoctorTests(DamagedLedgerCase):
         self.assertEqual(result["rows"], self.rows())
         self.assertEqual(self.path.read_bytes(), self.good)
         self.assertEqual(sorted(os.listdir(self.root / "model-perf")), before)
+        with self.subTest(binding="moved project"):
+            self._moved_ledger_diagnosis_and_recovery_respect_project_binding()
 
     def test_doctor_needs_no_session_and_reports_a_missing_ledger(self):
         done = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), "--root", str(self.root), "--user", "nobody",
@@ -529,6 +588,9 @@ class DoctorTests(DamagedLedgerCase):
         self.assertNotIn("restore_command", result)
         self.assertEqual(self.path.read_bytes(), damaged, "doctor is read-only")
         self.assertEqual(os.listdir(self.root / "model-perf"), [self.path.name])
+        self.path.write_bytes(self.good)
+        with self.subTest(damage="assessment transition reuses an earlier epoch"):
+            self._recovery_keeps_neither_half_of_a_corrupt_assessment_transition_pair()
 
     def test_doctor_reports_header_and_csv_level_damage(self):
         records = read_records(self.path)
@@ -786,12 +848,12 @@ class OffAfterAValidatedPrefix(DamagedLedgerCase):
 
 class ModelKeyTests(unittest.TestCase):
 
-    def test_key_strips_casefolds_drops_vendor_prefix_and_trailing_date(self):
+    def test_key_strips_casefolds_drops_vendor_prefix_and_preserves_trailing_date(self):
         for value, expected in (("  Claude-Sonnet-5-5  ", "claude-sonnet-5-5"),
-                                ("anthropic/claude-sonnet-5-5-20261101", "claude-sonnet-5-5"),
+                                ("anthropic/claude-sonnet-5-5-20261101", "claude-sonnet-5-5-20261101"),
                                 ("openai/GPT-6.1-Terra", "gpt-6.1-terra"),
                                 ("a/b/model-1", "model-1"),
-                                ("terra-v1-20261101", "terra-v1"),
+                                ("terra-v1-20261101", "terra-v1-20261101"),
                                 ("terra-v1-2026110", "terra-v1-2026110"),
                                 ("terra-v1-202611011", "terra-v1-202611011"),
                                 ("terra-v2", "terra-v2")):
@@ -823,46 +885,52 @@ class ModelIdCanonicalisationTests(ControllerCase):
                                   run["effort"] if effort is None else effort, execution, True, **extra)
 
     def test_alternating_spellings_of_one_model_stay_in_one_epoch(self):
-        first = self.prepare()
-        spellings = ("Terra-V1-20261101", "terra-v1", "openai/TERRA-V1", " terra-v1-20261101 ", "terra-v1")
+        first = self.prepare(terra="terra-v1-20261101")
+        spellings = ("Terra-V1-20261101", "openai/TERRA-V1-20261101", " terra-v1-20261101 ")
         for spelling in spellings:
             run = self.prepare(terra=spelling)
             self.assertEqual(run["epoch"], first["epoch"], spelling)
-            self.assertEqual(run["model_id"], "terra-v1", "the stored id is substituted")
-            self.assertEqual(run["models"]["terra"], "terra-v1")
+            self.assertEqual(run["model_id"], "terra-v1-20261101", "the stored id is substituted")
+            self.assertEqual(run["models"]["terra"], "terra-v1-20261101")
         transitions = [row for row in self.engine._load() if row["event_type"] == "transition"]
         self.assertEqual(len(transitions), 1)
 
     def test_output_echoes_what_the_host_reported_without_storing_it(self):
-        self.prepare()
+        self.prepare(terra="terra-v1-20261101")
         run = self.prepare(terra="OpenAI/Terra-V1-20261101")
         self.assertEqual(run["reported_model_ids"], {"terra": "OpenAI/Terra-V1-20261101"})
-        self.assertNotIn("reported_model_ids", self.prepare())
+        self.assertNotIn("reported_model_ids", self.prepare(terra="terra-v1-20261101"))
         self.assertNotIn(b"reported_model", self.engine.path.read_bytes())
         self.assertNotIn(b"Terra-V1-2026", self.engine.path.read_bytes())
 
     def test_a_genuinely_different_model_still_starts_a_new_epoch_and_reverts_stay_refused(self):
         first = self.prepare()
-        moved = self.prepare(terra="terra-v2")
+        moved = self.prepare(terra="terra-v2-20261201")
         self.assertNotEqual(moved["epoch"], first["epoch"])
         self.assertEqual(moved["reason"], "model_version_changed")
         self.assertEqual(self.prepare(terra="Terra-V2-20261201")["epoch"], moved["epoch"])
-        for spelling in ("terra-v1", "TERRA-V1-20261101"):
+        for spelling in ("terra-v1", "openai/TERRA-V1"):
             with self.subTest(spelling=spelling):
                 with self.assertRaisesRegex(ValueError, "model revert refused"):
                     self.prepare(terra=spelling)
         self.assertEqual(self.prepare(terra="terra-v1", allow_model_revert=True)["reason"], "model_version_changed")
+        with self.subTest(change="explicit snapshot date only"):
+            first = self.prepare(terra="terra-v1-20261101")
+            second = self.prepare(terra="terra-v1-20261201")
+            self.assertNotEqual(first["epoch"], second["epoch"])
+            self.assertEqual(second["model_id"], "terra-v1-20261201")
+            self.assertEqual(second["reason"], "model_version_changed")
 
     def test_assess_accepts_equivalent_spellings_and_normalises_effort(self):
-        run = self.prepare()
+        run = self.prepare(terra="terra-v1-20261101")
         result = self.assess(run, model="openai/Terra-V1-20261101", effort=" LOW ")
         self.assertTrue(result["eligible"], result["exclusions"])
         self.assertEqual(result["reported_model_id"], "openai/Terra-V1-20261101")
         stored = [row for row in self.engine._load() if row["event_type"] == "assessment"][-1]["data"]["request"]
-        self.assertEqual((stored["effective_model_id"], stored["effective_effort"]), ("terra-v1", "low"))
+        self.assertEqual((stored["effective_model_id"], stored["effective_effort"]), ("terra-v1-20261101", "low"))
         self.assertNotIn(b"reported_", self.engine.path.read_bytes())
         # The same assessment repeated with another spelling is idempotent.
-        again = self.assess(run, model="terra-v1", effort="low")
+        again = self.assess(run, model="terra-v1-20261101", effort="low")
         self.assertEqual(again["eligible"], True)
 
     def test_assess_still_flags_a_different_model_or_effort(self):
@@ -871,6 +939,12 @@ class ModelIdCanonicalisationTests(ControllerCase):
         other = self.prepare()
         self.assertEqual(self.assess(other, effort="medium", execution="e2")["exclusions"], ["receipt_mismatch"])
         self.assertNotIn("reported_model_id", self.assess(self.prepare(), execution="e3"))
+        with self.subTest(mismatch="explicit snapshot date only"):
+            run = self.prepare(terra="terra-v1-20261101")
+            outcome = self.assess(run, model="openai/Terra-V1-20261201", execution="e4")
+            self.assertEqual(outcome["exclusions"], ["receipt_mismatch"])
+            self.assertFalse(outcome["eligible"])
+            self.assertIsNone(outcome["transition"])
 
     def test_extra_high_is_xhigh(self):
         self.engine.prepare("s1", "codex", "advisor", None, {"sol": "sol-v1", "astra": "astra-v1"}, [0, 1, 2])
@@ -2301,6 +2375,12 @@ class ForeignAbsoluteRoots(ControllerCase):
         git(repo, "add", "model-perf")
         git(repo, "commit", "-q", "-m", "ledger")
         self.assertEqual(engine.status("s1")["session_state"], "on")
+        self.assertTrue(engine.doctor()["healthy"])
+        with engine.path.open("ab") as stream:
+            stream.write(b'3,"unterminated\r\n')
+        off = engine.set_enabled("s1", False)
+        self.assertTrue(off["ledger_repaired"])
+        self.assertEqual(engine.status("s1")["session_state"], "off")
 
 
 class DeepNestingIsDamageNotATraceback(DamagedLedgerCase):
@@ -2493,6 +2573,24 @@ class InstructionAuditCannotRun(ControllerCase):
 class TimestampsParseTheSameEverywhere(ControllerCase):
     """P3-15: stored timestamps are read by one strict grammar, not by the running Python's fromisoformat."""
 
+    def _ledger_replays_transitions_using_historical_timestamp_precision(self):
+        root = self.base / "proj"
+        root.mkdir()
+        engine = Engine(root, "u1")
+        engine.set_enabled("s1", True)
+        for index, score in enumerate([2, 5, 5, 5, 5, 5]):
+            run = engine.prepare("s1", "codex", "executor", "low", CODEX_MODELS, [1])
+            timestamp = "2026-11-01T00:00:00.000000%sZ" % ("2" if index == 0 else "1")
+            with patch.object(performance, "_now", return_value=timestamp):
+                engine.assess(run["run_id"], score, run["model_id"], run["effort"], "e%d" % index, True)
+        track = engine.status("s1")["tracks"][0]
+        self.assertEqual(track["average"], 5)
+        moved = engine.prepare("s1", "codex", "executor", "low", CODEX_MODELS, [0, 1])
+        self.assertEqual((moved["reason"], moved["step"]), ("perfect_performance", 0))
+        before = engine.path.read_bytes()
+        self.assertEqual(Engine(root, "u1").status("s1")["tracks"][0]["step"], 0)
+        self.assertEqual(engine.path.read_bytes(), before)
+
     ACCEPTED = {
         "2026-12-04T10:00:00+00:00": "2026-12-04T10:00:00+00:00",
         "2026-12-04T10:00:00Z": "2026-12-04T10:00:00+00:00",
@@ -2513,6 +2611,8 @@ class TimestampsParseTheSameEverywhere(ControllerCase):
             with self.subTest(text=text):
                 with self.assertRaises(ValueError):
                     performance._parse_timestamp(text)
+        with self.subTest(precision="historical ledger transitions"):
+            self._ledger_replays_transitions_using_historical_timestamp_precision()
 
     def test_a_ledger_row_in_a_form_only_new_pythons_read_is_corrupt_on_all_of_them(self):
         root = self.base / "proj"
