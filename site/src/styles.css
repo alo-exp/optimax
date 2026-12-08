@@ -66,15 +66,15 @@
    --accent-fill      solid accent surfaces (highlight, current rung, dots)
    --on-accent        text and icons on --accent-fill
    --on-accent-large  text on --accent-fill at large sizes only (24px+ or 18.66px+ bold), used by the headline highlight alone:
-                      near-black in light, white in dark (dark uses the WCAG large-text rule, 3:1)
+                      black in light, white in dark (light uses the WCAG large-text rule, 3:1)
    --accent           accent used as text or as a hairline on the neutrals
    --accent-soft      tinted panel behind accented content
-   Each pair must keep 4.5:1, except --on-accent-large in dark, which keeps 3:1; site/tests/build.test.js checks them. ===== */
+   Each pair must keep 4.5:1, except --on-accent-large, which keeps the 3:1 large-text rule; site/tests/build.test.js checks them. ===== */
 :root{
-  --accent-fill:#F72585; --on-accent:#1A0610; --on-accent-large:#1A0610; --accent:#BC0261; --accent-soft:rgba(247,37,133,.11);
+  --accent-fill:#B5179E; --on-accent:#FFFFFF; --on-accent-large:#000000; --accent:#A01289; --accent-soft:rgba(181,23,158,.11);
 }
 :root[data-theme="dark"]{
-  --accent-fill:#F72585; --on-accent:#1A0610; --on-accent-large:#FFFFFF; --accent:#FF689E; --accent-soft:rgba(247,37,133,.13);
+  --accent-fill:#B5179E; --on-accent:#FFFFFF; --on-accent-large:#FFFFFF; --accent:#E86BD3; --accent-soft:rgba(181,23,158,.13);
 }
 /* ===== END ACCENT TOKENS ===== */
 
