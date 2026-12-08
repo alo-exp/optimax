@@ -1,5 +1,6 @@
 """Behavioral qualification for the durable per-user performance controller."""
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import _hostcase
 import csv
 from concurrent.futures import ProcessPoolExecutor
 import json
@@ -1583,6 +1584,7 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
         other_root.mkdir()
         self.assertFalse(Engine(other_root, "actual-user").status(self.session)["enabled"])
 
+    @_hostcase.needs_symlinks
     def test_unsafe_user_and_symlink_paths_rejected_without_external_writes(self):
         for user in ("", "../escape", "/tmp/user", "a/b", ".", "..", "a\\b", "with space"):
             with self.subTest(user=user), self.assertRaises(ValueError):
@@ -1594,6 +1596,7 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
             self.enable()
         self.assertEqual(list(external.iterdir()), [])
 
+    @_hostcase.needs_symlinks
     def test_ledger_symlink_rejected(self):
         directory = self.root / "model-perf"
         directory.mkdir()
@@ -1628,6 +1631,7 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
         self.assertEqual(list(self.engine.directory.iterdir()), [self.engine.path])
         self.assertIsNotNone(error, 'unexpected initial ledger must reject mutation')
 
+    @_hostcase.needs_symlinks
     def test_first_publication_preserves_competing_regular_file_and_symlink(self):
         import os
         for competing_symlink in (False, True):

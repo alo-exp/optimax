@@ -1,5 +1,6 @@
 """Observable instruction audit behavior and safety boundaries."""
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import _hostcase
 from _deepjson import run_unlimited_depth
 import errno
 import json
@@ -70,6 +71,7 @@ class InstructionAuditTests(unittest.TestCase):
         self.assertTrue(any(item["path"] == str(config.resolve()) for item in audit["findings"]))
         self.assertEqual(audit["host_confirmed_loaded"], [])
 
+    @_hostcase.needs_symlinks
     def test_symlink_candidate_is_not_read(self):
         secret = self.root / "secret.txt"
         secret.write_text("All subagents must use Sol model.\n", encoding="utf-8")
@@ -132,6 +134,7 @@ class InstructionAuditTests(unittest.TestCase):
         self.assertEqual(candidate["read_status"], "size_limit")
         self.assertIn("Candidate exceeded the codex_max_bytes limit of 50000 bytes: " + str(source), audit["coverage"]["gaps"])
 
+    @_hostcase.needs_symlinks
     def test_p3_c2r1_02_a_symlinked_claude_directory_is_followed_like_the_working_directory(self):
         # The host reads ~/.claude/CLAUDE.md through a symlinked ~/.claude (a dotfiles checkout), so the audit resolves
         # the directory the way it resolves the working directory and reads the same file.
@@ -149,6 +152,7 @@ class InstructionAuditTests(unittest.TestCase):
         self.assertEqual((candidate["path"], candidate["read_status"]), (target, "read"))
         self.assertTrue(any(x["scope"] == "claude_global" and x["path"] == target for x in audit["findings"]))
 
+    @_hostcase.needs_symlinks
     def test_p3_c2r1_02_a_symlinked_codex_directory_is_followed_like_the_working_directory(self):
         from instruction_audit import audit_instructions
         home = self.root / "home"
@@ -165,6 +169,7 @@ class InstructionAuditTests(unittest.TestCase):
         self.assertEqual((candidate["path"], candidate["read_status"]), (target, "read"))
         self.assertTrue(any(x["path"] == target for x in audit["findings"]))
 
+    @_hostcase.needs_symlinks
     def test_p3_c2r1_02_a_symlinked_candidate_file_is_refused_with_a_plain_gap(self):
         from instruction_audit import audit_instructions
         home = self.root / "home"
@@ -206,6 +211,7 @@ class InstructionAuditTests(unittest.TestCase):
             audit = audit_instructions("codex")
         self.assertIn("Could not read candidate " + str(source) + ": the file is not valid UTF-8", audit["coverage"]["gaps"])
 
+    @_hostcase.needs_symlinks
     def test_no_nofollow_never_reads_replaced_symlink_target(self):
         from instruction_audit import audit_instructions
         project = self.root.resolve() / "project"
@@ -267,6 +273,7 @@ class InstructionAuditTests(unittest.TestCase):
             self.engine.status("s")
             self.engine.set_enabled("s", False)
 
+    @_hostcase.needs_symlinks
     def test_parent_directory_replacement_never_reads_outside(self):
         from instruction_audit import audit_instructions
         project = self.root.resolve() / "project"
@@ -295,6 +302,7 @@ class InstructionAuditTests(unittest.TestCase):
         self.assertTrue(swapped)
         self.assertNotIn("ESCAPED_PARENT", json.dumps(audit))
 
+    @_hostcase.needs_symlinks
     def test_leaf_replaced_after_stat_is_not_followed(self):
         from instruction_audit import audit_instructions
         project = self.root.resolve()

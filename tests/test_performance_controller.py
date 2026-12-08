@@ -5,6 +5,7 @@ Everything here is input canonicalisation, refusals or command output: no new st
 (tests/test_performance_crossversion.py replays the results with the frozen 0.7.5 controller).
 """
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import _hostcase
 import csv
 import io
 import json
@@ -310,6 +311,7 @@ class UserSelectionTests(ControllerCase):
         Engine(root, "alice").set_enabled("session-10", True)
         Engine(root, "bob").set_enabled("session-1", True)  # prefix of alice's id: allowed
 
+    @_hostcase.needs_symlinks
     def test_file_contains_finds_a_needle_split_across_chunks_and_ignores_symlinks(self):
         path = self.base / "blob"
         path.write_bytes(b"x" * 10 + b'"session":"S1"' + b"y" * 10)
@@ -1205,6 +1207,7 @@ class AbandonTests(ControllerCase):
         self.assertEqual([item["run_id"] for item in status["pending_runs"]], [self.run["run_id"]])
         self.assertEqual(status.get("unverified_runs", []), [])
 
+    @_hostcase.needs_symlinks
     def test_claude_abandon_refuses_missing_or_ambiguous_evidence_and_accepts_no_helper(self):
         run = self.prepare_claude_abandon()
         run_id = run["run_id"]
@@ -1933,6 +1936,7 @@ class TemplateTests(ControllerCase):
         self.assertIn(json.dumps(CODEX_MODELS, sort_keys=True, separators=(",", ":")), text)
         self.assertIn('"available_steps":[0,1,2,3,4,5,6]', text)
 
+    @_hostcase.needs_posix_shell
     def test_a_filled_template_runs_as_written_in_a_shell(self):
         self.ok(self.root, "u1", "s1", "on")
         self.ok(self.root, "u1", "s1", "prepare", request=self.prepare_request())
@@ -3046,6 +3050,7 @@ class DoctorLines(DamagedLedgerCase):
         self.assertEqual(report["first_bad"]["line"], lines + 1)
         self.assertEqual(report["first_bad"]["sequence"], lines)  # the row's own number: header is line 1
 
+    @_hostcase.needs_symlinks
     def test_a_symlinked_model_perf_directory_says_symlinks_are_not_allowed(self):
         real = self.base / "elsewhere"
         real.mkdir()
@@ -3215,6 +3220,7 @@ class NoFollowWithoutOnofollow(ControllerCase):
         self.root.mkdir()
         self.engine = Engine(self.root, "u1")
         self.engine.set_enabled("s1", True)
+        _hostcase.require_symlinks(self)
         real = self.engine.path.with_name("real.csv")
         self.engine.path.rename(real)
         self.engine.path.symlink_to(real)

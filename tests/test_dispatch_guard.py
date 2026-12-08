@@ -1,5 +1,6 @@
 """Read-only PreToolUse dispatch guard: deny a helper dispatch in an enabled session without a prepared run marker."""
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import _hostcase
 import csv
 import io
 import json
@@ -323,7 +324,7 @@ class DenyTests(GuardCase):
     def test_missing_marker_names_prepare_command(self):
         reason = self.denial(self.payload())
         self.assertIn("prepare", reason)
-        argv = shlex.split(next(line for line in reason.splitlines() if line.endswith(STDIN_PREPARE)))
+        argv = _hostcase.split(next(line for line in reason.splitlines() if line.endswith(STDIN_PREPARE)))
         self.assertEqual(argv, ["python3", "-I", "-B", str(PERFORMANCE), "--root", str(self.root), "--user", "alice",
                                 "--session", SESSION, "prepare", "-", "<<EOF"])
         self.assertNotIn("/tmp/optimax-request.json", reason)
@@ -796,6 +797,7 @@ class ClaudeUnscoredTests(GuardCase):
             with self.subTest(brief=brief):
                 self.assertIn(expected, self.denial(self.payload(brief=brief)).splitlines())
 
+    @_hostcase.posix_only('a double quote in a directory name is illegal on Windows')
     def test_quoting_survives_hostile_paths(self):
         hostile = self.root.parent / 'we ird "q" $HOME `x` \'s'
         hostile.mkdir()
@@ -803,7 +805,7 @@ class ClaudeUnscoredTests(GuardCase):
         self.enable()
         reason = self.denial(self.payload())
         for line in (line for line in reason.splitlines() if line.endswith((STDIN_PREPARE, " off"))):
-            argv = shlex.split(line.replace("Stop the guard for this session: ", ""))
+            argv = _hostcase.split(line.replace("Stop the guard for this session: ", ""))
             self.assertEqual(argv[4:10], ["--root", str(hostile), "--user", "alice", "--session", SESSION], line)
             self.assertEqual(argv[3], str(PERFORMANCE))
 
@@ -1099,7 +1101,7 @@ class CodexAllowDenyTests(GuardCase):
         reason = self.denial(self.codex_payload())
         lines = reason.splitlines()
         self.assertEqual(len(lines), 8, reason)
-        argv = shlex.split(lines[1])
+        argv = _hostcase.split(lines[1])
         self.assertEqual(argv[4:], ["--root", str(self.root), "--user", "alice", "--session", SESSION, "prepare", "-",
                                     "<<EOF"])
         self.assertEqual(json.loads(lines[2])["platform"], "codex")
@@ -1291,6 +1293,7 @@ class PlatformAndSelfTestTests(GuardCase):
                 self.assertNotIn("prepare", reason)
                 self.assertLessEqual(len(reason.splitlines()), 3)
 
+    @_hostcase.posix_only('a newline in a directory name is illegal on Windows')
     def test_selftest_names_the_running_side_install_not_the_environment(self):
         folder = self.root.parent / "side install\nwith tab\t"
         shutil.copytree(SCRIPTS, folder)
@@ -1468,7 +1471,7 @@ class BaseDirectoryTests(GuardCase):
         (self.root / ".git").mkdir()
         Engine(other, "alice").set_enabled(SESSION, True, platform="claude")
         reason = self.denial(self.payload(), env=dict(self.env, CLAUDE_PROJECT_DIR=str(other)))
-        self.assertIn(shlex.quote(str(other)), reason)
+        self.assertIn(_hostcase.quote(str(other)), reason)
 
     def test_nested_repo_cwd_is_its_own_project_unless_env_names_the_parent(self):
         self.enable()
@@ -1500,6 +1503,7 @@ class UserIdHintTests(GuardCase):
         self.write_ledger("zeta", [self.session_entry()], mtime=1_700_000_000)
 
     def test_the_guard_never_starts_a_process_to_find_an_id(self):
+        _hostcase.require_posix_shell(self)
         import identity
         marker = self.root.parent / "git-ran"
         fake = self.root.parent / "bin"
@@ -1653,7 +1657,7 @@ class DamagedLedgerTests(GuardCase):
         reason = self.denial(payload, **kwargs)
         self.assertIn("doctor", reason)
         self.assertNotIn("prepare", reason)
-        argv = [shlex.split(line) for line in reason.splitlines() if line.rstrip().endswith((" doctor", " off"))]
+        argv = [_hostcase.split(line) for line in reason.splitlines() if line.rstrip().endswith((" doctor", " off"))]
         self.assertEqual([item[-1] for item in argv], ["doctor", "off"], reason)
         for item in argv:
             self.assertEqual(item[:4], ["python3", "-I", "-B", str(PERFORMANCE)])
@@ -1777,8 +1781,8 @@ class BoundRootTests(GuardCase):
         with self.ledger().open("w", newline="", encoding="utf-8") as stream:
             csv.writer(stream).writerows(rows)
         reason = self.denial(self.payload())
-        self.assertIn("--root %s " % shlex.quote(str(link)), reason)
-        self.assertNotIn(shlex.quote(str(self.root)), reason)
+        self.assertIn("--root %s " % _hostcase.quote(str(link)), reason)
+        self.assertNotIn(_hostcase.quote(str(self.root)), reason)
 
     def test_a_bound_root_that_is_another_directory_is_not_printed(self):
         self.enable()
@@ -1790,7 +1794,7 @@ class BoundRootTests(GuardCase):
         with self.ledger().open("w", newline="", encoding="utf-8") as stream:
             csv.writer(stream).writerows(rows)
         reason = self.denial(self.payload())
-        self.assertIn("--root %s " % shlex.quote(str(self.root)), reason)
+        self.assertIn("--root %s " % _hostcase.quote(str(self.root)), reason)
 
 
 class RealCorruptLedgerTests(GuardCase):
@@ -2393,10 +2397,10 @@ class StopHookTests(GuardCase):
         self.assertEqual(lines[1], "1 helper run of this session is prepared but not assessed:")
         self.assertIn("run %s (executor low, haiku-test" % run["run_id"], reason)
         base = "python3 -I -B {} --root {} --user alice --session {}".format(
-            shlex.quote(str(PERFORMANCE)), shlex.quote(str(self.root)), SESSION)
+            _hostcase.quote(str(PERFORMANCE)), _hostcase.quote(str(self.root)), SESSION)
         self.assertIn(base + " abandon " + run["run_id"], lines)
         self.assertIn("python3 -I -B {} claude --session-id {} --run-id {}".format(
-            shlex.quote(str(SCRIPTS / "receipt.py")), SESSION, run["run_id"]), lines)
+            _hostcase.quote(str(SCRIPTS / "receipt.py")), SESSION, run["run_id"]), lines)
         self.assertIn("assess --json", reason)
         self.assertNotIn("<<", reason)
         self.assertNotRegex(reason, r"<[^>]+>")
@@ -2453,7 +2457,7 @@ class StopHookTests(GuardCase):
                                         input=json.dumps(payload), text=True, capture_output=True, env=env)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 reason = json.loads(result.stdout)["reason"]
-                commands = [shlex.split(line) for line in reason.splitlines() if line.startswith("python3 ")]
+                commands = [_hostcase.split(line) for line in reason.splitlines() if line.startswith("python3 ")]
                 self.assertNotIn("<<", reason)
                 self.assertNotRegex(reason, r"<[^>]+>")
                 self.assertEqual(sum(Path(words[3]).name == "receipt.py" for words in commands), len(runs))
@@ -2524,7 +2528,7 @@ class StopHookTests(GuardCase):
         reason = self.block(self.fixture("codex-stop", session_id=SESSION))
         since = self.launch_since(run["run_id"])
         receipt = "python3 -I -B {} codex --parent-thread {} --task-name /root/{} --since {}".format(
-            shlex.quote(str(SCRIPTS / "receipt.py")), SESSION, run["task_name_marker"], since)
+            _hostcase.quote(str(SCRIPTS / "receipt.py")), SESSION, run["task_name_marker"], since)
         self.assertIn(receipt, reason.splitlines())
         self.assertIn("For a nested helper, use the direct parent's thread ID", reason)
 
@@ -2691,9 +2695,9 @@ class StandingDefaultTests(GuardCase):
                 lines = reason.splitlines()
                 self.assertEqual(lines[1], self.unset_line)
                 on, off = self.commands(reason)
-                self.assertEqual(shlex.split(on)[4:], ["--root", str(self.root), "--user", "alice", "--session", SESSION,
+                self.assertEqual(_hostcase.split(on)[4:], ["--root", str(self.root), "--user", "alice", "--session", SESSION,
                                                        "on", "--source", "auto:project", "--platform", host])
-                self.assertEqual(shlex.split(off)[4:], ["--root", str(self.root), "--user", "alice", "--session", SESSION,
+                self.assertEqual(_hostcase.split(off)[4:], ["--root", str(self.root), "--user", "alice", "--session", SESSION,
                                                         "off"])
                 self.assertEqual(len(lines), 4, reason)
                 self.assertNotIn("optimax-run", reason)
@@ -2742,7 +2746,7 @@ class StandingDefaultTests(GuardCase):
         stop = {"session_id": SESSION, "cwd": str(self.root), "hook_event_name": "Stop", "stop_hook_active": False}
         reason = json.loads(self.run_guard(stop).stdout)["reason"]
         self.assertNotRegex(reason, r"<[^>]+>")
-        choices = [shlex.split(line)[-2:] for line in self.commands(reason) if "--platform" in line]
+        choices = [_hostcase.split(line)[-2:] for line in self.commands(reason) if "--platform" in line]
         self.assertEqual(choices, [["--platform", "claude"], ["--platform", "codex"]])
         self.assertEqual(self.tree(), before)
 
@@ -2758,14 +2762,14 @@ class StandingDefaultTests(GuardCase):
         claude = dict(unknown, transcript_path=str(base / "cl" / "projects" / "p" / (SESSION + ".jsonl")))
         reason = json.loads(self.run_guard(codex, env=env).stdout)["reason"]
         on = self.commands(reason)[0]
-        self.assertEqual(shlex.split(on)[-2:], ["--platform", "codex"], reason)
+        self.assertEqual(_hostcase.split(on)[-2:], ["--platform", "codex"], reason)
         self.assertNotIn("--source", on)  # a Codex hook's OPTIMAX_DEFAULT is not in the agent's shell
         reason = json.loads(self.run_guard(claude, env=env).stdout)["reason"]
-        self.assertEqual(shlex.split(self.commands(reason)[0])[-2:], ["--platform", "claude"], reason)
+        self.assertEqual(_hostcase.split(self.commands(reason)[0])[-2:], ["--platform", "claude"], reason)
         self.assertIn("--source auto:env", reason)
         # without the environment variables the same paths still name no host
         reason = json.loads(self.run_guard(codex, env=dict(env, CODEX_HOME="", CLAUDE_CONFIG_DIR="")).stdout)["reason"]
-        claude_on, codex_on, off = (shlex.split(line) for line in self.commands(reason))
+        claude_on, codex_on, off = (_hostcase.split(line) for line in self.commands(reason))
         self.assertEqual(claude_on[-5:], ["on", "--source", "auto:env", "--platform", "claude"])
         self.assertEqual(codex_on[-3:], ["on", "--platform", "codex"])
         self.assertEqual(off[-1], "off")
@@ -2781,7 +2785,7 @@ class StandingDefaultTests(GuardCase):
                 "transcript_path": None}
         reason = json.loads(self.run_guard(stop, env=env).stdout)["reason"]
         on = self.commands(reason)[0]
-        self.assertEqual(shlex.split(on)[-2:], ["--platform", "codex"], reason)
+        self.assertEqual(_hostcase.split(on)[-2:], ["--platform", "codex"], reason)
         self.assertNotIn("--source", on)
 
     def test_unset_texts_for_windows_paths(self):
@@ -2801,13 +2805,13 @@ class StandingDefaultTests(GuardCase):
         self.assertEqual(lines[0], "Optimax Stop hook: expected policy stop, not a crash.")
         self.assertEqual(lines[1], self.unset_line)
         on, off = self.commands(output["reason"])
-        self.assertEqual(shlex.split(on)[-5:], ["on", "--source", "auto:project", "--platform", "claude"])
-        self.assertEqual(shlex.split(off)[-1], "off")
+        self.assertEqual(_hostcase.split(on)[-5:], ["on", "--source", "auto:project", "--platform", "claude"])
+        self.assertEqual(_hostcase.split(off)[-1], "off")
         self.assertAllowed(dict(stop, stop_hook_active=True))
         self.assertAllowed(dict(stop, agent_id="a1", hook_event_name="SubagentStop"))
         codex = self.fixture("codex-stop", session_id=SESSION)
         codex_on = self.commands(json.loads(self.run_guard(codex).stdout)["reason"])[0]
-        self.assertEqual(shlex.split(codex_on)[-2:], ["--platform", "codex"])
+        self.assertEqual(_hostcase.split(codex_on)[-2:], ["--platform", "codex"])
         engine = self.enable()
         self.assertAllowed(stop)  # activated, nothing pending
         engine.set_enabled(SESSION, False)
@@ -2885,7 +2889,7 @@ class CloudBranchGuardTests(GuardCase):
         env_run = self.prepare_codex(other_engine)
         env = dict(self.env, CLAUDE_PROJECT_DIR=str(other))
         reason = self.denial(self.codex_payload(task_name="ox_%s_x" % env_run["run_id"][:12]), env=env)
-        self.assertIn(shlex.quote(str(self.root)), reason)  # the command names the cwd project
+        self.assertIn(_hostcase.quote(str(self.root)), reason)  # the command names the cwd project
         cwd_run = self.prepare_codex(Engine(self.root, "alice"))
         self.assertAllowed(self.codex_payload(task_name="ox_%s_x" % cwd_run["run_id"][:12]), env=env)
 
@@ -2916,6 +2920,7 @@ class CloudBranchGuardTests(GuardCase):
         self.assertEqual((child.returncode, out, err), (0, "", ""))
 
     # ------------------------------------------------------------ Claude marker lines
+    @_hostcase.posix_only('a dollar sign makes Windows print the placeholder')
     def test_command_quotes_user_session_and_root(self):
         # Adapted: the command takes the request on stdin (`prepare - <<'EOF'`), so the line is not `... <request.json>`.
         odd = self.root.parent / "my proj's $dir"
@@ -2925,10 +2930,10 @@ class CloudBranchGuardTests(GuardCase):
         data = self.payload()
         data["cwd"] = str(odd)
         reason = self.denial(data)
-        self.assertIn("--root %s" % shlex.quote(str(odd)), reason)
+        self.assertIn("--root %s" % _hostcase.quote(str(odd)), reason)
         self.assertIn("--user alice --session %s prepare" % SESSION, reason)
         line = next(line for line in reason.splitlines() if line.endswith(STDIN_PREPARE))
-        self.assertEqual(shlex.split(line)[4:8], ["--root", str(odd), "--user", "alice"])
+        self.assertEqual(_hostcase.split(line)[4:8], ["--root", str(odd), "--user", "alice"])
 
     def test_marker_inside_list_item_or_quote_does_not_count(self):
         run = self.prepare(self.engine_)
@@ -3104,7 +3109,7 @@ class CloudBranchGuardTests(GuardCase):
         Engine(odd, "alice").set_enabled(SESSION, True, platform="codex")
         data = self.codex_payload()
         data["cwd"] = str(odd)
-        self.assertIn("--root %s" % shlex.quote(str(odd)), self.denial(data))
+        self.assertIn("--root %s" % _hostcase.quote(str(odd)), self.denial(data))
 
     def test_first_codex_deny_hands_out_no_escape_name(self):
         self.enable_codex()
@@ -3259,7 +3264,7 @@ class PreSweepGuardTests(GuardCase):
         env = dict(self.env, CLAUDE_PROJECT_DIR=str(project_b))
         spawn = self.codex_payload()
         reason = self.denial(spawn, env=env)  # cwd is project A, which has the default ON
-        self.assertIn("--root %s" % shlex.quote(str(project_a)), reason)
+        self.assertIn("--root %s" % _hostcase.quote(str(project_a)), reason)
 
     def test_px02_unusable_cwd_falls_back_to_the_inherited_dir_for_an_on_session_only(self):
         project_a, _ = self.two_projects()
@@ -3322,7 +3327,7 @@ class PreSweepGuardTests(GuardCase):
                 own = self.stop_payload("codex", cwd=project_a, transcript_path=None)
                 reason = json.loads(self.run_guard(own, env=env).stdout)["reason"]
                 on = next(line for line in reason.splitlines() if " on " in line + " ")
-                self.assertEqual(shlex.split(on)[-5:], ["on", "--source", "auto:project", "--platform", "codex"], reason)
+                self.assertEqual(_hostcase.split(on)[-5:], ["on", "--source", "auto:project", "--platform", "codex"], reason)
                 self.assertNotIn("<claude|codex>", reason)
 
     # ------------------------------------------------------------------ PX-04
@@ -3392,7 +3397,7 @@ class PreSweepGuardTests(GuardCase):
         self.assertNotIn("always works", reason)
         self.assertIn("doctor --repair", reason)
         self.assertLess(reason.index("doctor --repair"), reason.rindex("`off`"))
-        argv = [shlex.split(line) for line in reason.splitlines() if line.rstrip().endswith((" doctor", " off"))]
+        argv = [_hostcase.split(line) for line in reason.splitlines() if line.rstrip().endswith((" doctor", " off"))]
         self.assertEqual([item[-1] for item in argv], ["doctor", "off"], reason)
 
     # ------------------------------------------------------------------ P1-06
@@ -3499,7 +3504,7 @@ class PreSweepGuardTests(GuardCase):
                 lines = self.block_for(session)
                 receipt = [line for line in lines if " claude --session-id " in line]
                 self.assertEqual(len(receipt), 1, lines)
-                argv = shlex.split(receipt[0])
+                argv = _hostcase.split(receipt[0])
                 self.assertEqual(argv[-4:], ["--session-id", session, "--run-id", run["run_id"]])
                 self.ledger().unlink()
 
@@ -3510,7 +3515,7 @@ class PreSweepGuardTests(GuardCase):
         lines = self.block_for(session, host="codex")
         receipt = [line for line in lines if " codex --parent-thread " in line]
         self.assertEqual(len(receipt), 1, lines)
-        self.assertEqual(shlex.split(receipt[0])[argv_index(receipt[0], "--parent-thread") + 1], session)
+        self.assertEqual(_hostcase.split(receipt[0])[argv_index(receipt[0], "--parent-thread") + 1], session)
 
     def test_px06_windows_command_double_quotes_the_session_id(self):
         import dispatch_guard
@@ -3820,7 +3825,7 @@ class BatchThreeGuardTests(GuardCase):
                                                                        effort="high", platform="claude"), run_id)])
         reason = self.stop_reason("claude")
         line = next(item for item in reason.splitlines() if " --user" in item)
-        argv = shlex.split(line)
+        argv = _hostcase.split(line)
         self.assertIn("--user=-x", argv)
         argv = argv[:argv.index("--session") + 2]
         env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.home)}
@@ -3843,7 +3848,7 @@ class BatchThreeGuardTests(GuardCase):
     def on_and_run(self, reason):
         """Check the printed `on` line (no --source) and run it in an environment without OPTIMAX_DEFAULT."""
         line = next(item for item in reason.splitlines() if item.startswith("python3 -I -B ") and " on " in item)
-        argv = shlex.split(line)
+        argv = _hostcase.split(line)
         self.assertNotIn("--source", argv, line)
         self.assertEqual(argv[-2:], ["--platform", "codex"])
         env = {key: value for key, value in self.env.items() if key not in ("OPTIMAX_DEFAULT", "OPTIMAX_USER")}
@@ -3866,7 +3871,7 @@ class BatchThreeGuardTests(GuardCase):
         self.assertNotIn("[", line)
         self.assertNotIn("<label>", line)
         self.assertTrue(re.sub(r" --since \S+$", "", line).endswith("--task-name /root/ox_%s" % run["run_id"][:12]), line)
-        words = shlex.split(line)  # the printed command runs in bash: every word is a plain word
+        words = _hostcase.split(line)  # the printed command runs in bash: every word is a plain word
         self.assertEqual(words[words.index("--task-name") + 1], "/root/ox_%s" % run["run_id"][:12])
 
     # ------------------------------------------------------------ P1-R1-05
@@ -5076,7 +5081,7 @@ class ReviewHooksRegistrationTests(unittest.TestCase):
 
 
 def argv_index(line, flag):
-    return shlex.split(line).index(flag)
+    return _hostcase.split(line).index(flag)
 
 
 class SymlinkGuardTests(unittest.TestCase):

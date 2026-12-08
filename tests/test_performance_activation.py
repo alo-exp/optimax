@@ -1,5 +1,6 @@
 """Activation-aware controller behavior: --scope defaults, --source, session_state and old-reader compatibility."""
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import _hostcase
 from concurrent.futures import ThreadPoolExecutor
 import csv
 import json
@@ -313,6 +314,7 @@ class ActivationControllerTests(unittest.TestCase):
 
     # --- target validation, ordering and failure reporting -------------------
 
+    @_hostcase.needs_symlinks
     def test_bad_target_fails_before_any_ledger_write(self):
         env = dict(self.env, OPTIMAX_PREFS_PATH="relative/prefs.json")
         result = self.run_cli("on", "--scope", "user", env=env)
@@ -343,6 +345,7 @@ class ActivationControllerTests(unittest.TestCase):
         self.assertNotIn("activation_default", result)
         self.assertEqual(engine.status("s1")["session_state"], "on")
 
+    @_hostcase.needs_symlinks
     def test_gitignore_warning_reaches_response(self):
         directory = self.root / ".optimax"
         directory.mkdir()
