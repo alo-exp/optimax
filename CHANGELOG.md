@@ -231,6 +231,7 @@ Other scripts:
 - `ladder.py` uses all accepted fractional timestamp digits to select the newest five assessments; ledger transition replay keeps its historical microsecond ordering.
 - `instruction_audit.py` checks the global `CLAUDE.md` in `CLAUDE_CONFIG_DIR` when set, without claiming the host loaded it.
 - `work_breakdown.py` reads its stdin request as UTF-8, with or without a byte order mark, whatever the locale code page. Before, a UTF-8 request with non-ASCII text failed on Windows and a request with a byte order mark failed everywhere; bytes that are not UTF-8 still give the one-line error object.
+- `instruction_audit.py` prints its JSON with ASCII escapes, so a stdout that is not UTF-8 (such as a Windows pipe in cp1252) no longer exits 1 when an audited file has non-Latin text.
 
 Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed here):
 
