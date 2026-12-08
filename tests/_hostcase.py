@@ -72,3 +72,17 @@ def posix_only(reason):
             return function(self, *args, **kwargs)
         return wrapper
     return decorate
+
+
+def respelled_dir(testcase, parent, name="Proj"):
+    """Make `parent/name` and return (it, the same directory spelled in another case). Skips where the volume is case-sensitive."""
+    real = Path(parent) / name
+    real.mkdir(parents=True, exist_ok=True)
+    other = Path(parent) / name.swapcase()
+    try:
+        same = other.exists() and os.path.samefile(str(real), str(other))
+    except OSError:
+        same = False
+    if not same:
+        testcase.skipTest("the volume is case-sensitive: %s and %s are different directories" % (name, name.swapcase()))
+    return real, other

@@ -1,5 +1,6 @@
 """Qualification for the Optimax context-stack manifest runtime (stack_runtime)."""
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import _hostcase
 import json
 import os
 from pathlib import Path
@@ -32,6 +33,8 @@ class Sandbox:
         self.env = {"PATH": str(self.bin), "HOME": str(self.home)}
 
     def fake(self, name, directory=None):
+        if _hostcase.is_windows():
+            raise unittest.SkipTest("the fake tool is a POSIX shell script")
         directory = Path(directory or self.bin)
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / name
@@ -196,6 +199,7 @@ class PlanManifestTests(SandboxCase):
         payload, _ = rt.plan_manifest(env, self.home)
         self.assertEqual(payload["tools"]["graphify"]["command"], "graphify-mcp")
 
+    @_hostcase.needs_symlinks
     def test_symlinked_entrypoint_alias_is_accepted(self):
         pkg = self.sb.root / "node" / "agentmemory"
         pkg.mkdir(parents=True)
@@ -405,6 +409,7 @@ class WriteManifestTests(SandboxCase):
         path = rt.write_manifest(payload, rt.manifest_hash(self.env, self.home), env=self.env, home=self.home)
         return payload, path
 
+    @_hostcase.posix_only('POSIX permission bits')
     def test_written_bytes_modes_and_roundtrip(self):
         payload, path = self.write()
         self.assertEqual(path, rt.manifest_path(self.env, self.home))
@@ -710,6 +715,33 @@ class WindowsPathLookupTests(SandboxCase):
         self.assertEqual(rt.find_on_path("rtk", str(self.sb.root / "pbin")), str(exe))
 
 
+class PathIdentityTests(SandboxCase):
+    """The one rule for "same project path" in the context-stack scripts (same semantics as activation.same_path)."""
+
+    def test_a_case_respelled_directory_is_the_same_path_and_has_one_key(self):
+        real, other = _hostcase.respelled_dir(self, self.sb.root)
+        self.assertTrue(rt.same_path(real, other))
+        self.assertEqual(rt.path_key(real), rt.path_key(other))
+
+    def test_two_different_directories_are_not_the_same_path(self):
+        (self.sb.root / "one").mkdir()
+        (self.sb.root / "two").mkdir()
+        self.assertFalse(rt.same_path(self.sb.root / "one", self.sb.root / "two"))
+        self.assertNotEqual(rt.path_key(self.sb.root / "one"), rt.path_key(self.sb.root / "two"))
+
+    def test_missing_paths_compare_after_normpath_and_never_raise(self):
+        self.assertTrue(rt.same_path(self.sb.root / "a" / ".." / "gone", self.sb.root / "gone"))
+        self.assertFalse(rt.same_path(self.sb.root / "gone", self.sb.root / "other"))
+        self.assertFalse(rt.same_path(None, "x"))
+        self.assertEqual(rt.path_key(self.sb.root / "a" / ".." / "gone"), rt.path_key(self.sb.root / "gone"))
+
+    def test_the_forbidden_legacy_directory_is_forbidden_under_a_case_respelled_home(self):
+        real, other = _hostcase.respelled_dir(self, self.sb.root, "Hm")
+        target = other / ".local" / "state" / "optimax" / "toolstack" / "manifest.json"
+        with self.assertRaises(rt.ForbiddenPath):
+            rt._check_not_forbidden(target, real, {})
+
+
 class BatchFiveRuntimeTests(SandboxCase):
     """P4b-C3R1-08: corrupt receipts copies are bounded like corrupt consent copies."""
 
@@ -782,6 +814,7 @@ class BatchThreeRuntimeTests(SandboxCase):
         payload, _ = rt.plan_manifest(env, self.home)
         self.assertEqual(rt.validate(payload, env=env)["warnings"], [])
 
+    @_hostcase.posix_only('POSIX permission bits')
     def test_p4b_r1_11_writing_the_manifest_leaves_a_shared_state_folder_mode_alone(self):
         shared = self.sb.root / "shared-state"
         shared.mkdir()
@@ -792,6 +825,7 @@ class BatchThreeRuntimeTests(SandboxCase):
         self.assertEqual(stat.S_IMODE(shared.stat().st_mode), 0o755)
         self.assertEqual(stat.S_IMODE((shared / "manifest.json").stat().st_mode), 0o600)
 
+    @_hostcase.posix_only('POSIX permission bits')
     def test_p4b_r1_11_a_state_folder_created_by_the_write_is_private(self):
         fresh = self.sb.root / "fresh" / "state"
         env = dict(self.env, OPTIMAX_STACK_HOME=str(fresh))

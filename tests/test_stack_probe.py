@@ -1,5 +1,6 @@
 """Qualification for the context-stack probes: MCP handshake, health, identity, versions, duplicates."""
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import _hostcase
 import json
 import os
 from pathlib import Path
@@ -254,6 +255,7 @@ class CwdLookupTests(unittest.TestCase):
     """P4-01: tool lookup goes through PATH only, never the current directory."""
 
     def setUp(self):
+        _hostcase.require_posix_shell(self, "the fake tools are POSIX shell scripts")
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.work = Path(self.tmp.name) / "work"
@@ -434,6 +436,7 @@ class RtkIdentityTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertIsNone(result["version"])
 
+    @_hostcase.needs_posix_shell
     def test_uses_real_subprocess_with_fake_executable_on_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "rtk"
@@ -453,11 +456,13 @@ class ToolVersionsTests(unittest.TestCase):
         self.bin.mkdir()
 
     def exe(self, name, output):
+        _hostcase.require_posix_shell(self, "the fake tool is a POSIX shell script")
         path = self.bin / name
         path.write_text('#!/bin/sh\necho "%s"\n' % output)
         path.chmod(0o755)
         return path
 
+    @_hostcase.needs_symlinks
     def test_collects_each_tool_version_from_path(self):
         self.exe("graphify", "graphify 0.9.123")
         self.exe("agentmemory", "0.9.34")
@@ -488,6 +493,7 @@ class ToolVersionsTests(unittest.TestCase):
         versions = stack_probe.tool_versions(commands={"leanctx": "/opt/x/lean-ctx"}, env={"PATH": ""}, runner=runner)
         self.assertEqual(versions["leanctx"]["version"], "3.12.9")
 
+    @_hostcase.needs_posix_shell
     def test_context_mode_wrapper_version_is_read_from_package_next_to_entry(self):
         pkg = Path(self.tmp.name) / "node/lib/node_modules/context-mode"
         pkg.mkdir(parents=True)
@@ -686,6 +692,7 @@ class BatchThreeProbeTests(unittest.TestCase):
         toml = 'k = """\n[mcp_servers.y]\na""""\n[mcp_servers.x]\n'
         self.parsed_codex_servers(toml, ["x"])
 
+    @_hostcase.needs_posix_shell
     def test_p4b_r1_10_a_wrapper_entry_path_with_a_space_resolves_whole(self):
         with tempfile.TemporaryDirectory() as tmp:
             pkg = Path(tmp) / "my node" / "context-mode"

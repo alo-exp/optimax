@@ -362,16 +362,22 @@ def project_roots(home=None, env=None):
     return [r for r in roots if isinstance(r, str)] if isinstance(roots, list) else []
 
 
+def _root_listed(root, roots):
+    """True when ``root`` is one of ``roots`` by the shared same-path rule (a case-respelled root is the same root)."""
+    real = os.path.realpath(str(root))
+    return any(rt.same_path(real, item) for item in roots)
+
+
 def opted_in_for(root, home=None, env=None):
     """True when the ``project_files`` opt-in is granted and was given for the repository at ``root``."""
-    return opted_in("project_files", home, env) and os.path.realpath(str(root)) in project_roots(home, env)
+    return opted_in("project_files", home, env) and _root_listed(root, project_roots(home, env))
 
 
 @_locked_update
 def grant_project_root(root, source, home=None, env=None, now=None):
     """Record the ``project_files`` opt-in (when not yet granted) and add ``root`` to the repositories it covers."""
     real = os.path.realpath(str(root))
-    if real in project_roots(home, env):
+    if _root_listed(real, project_roots(home, env)):
         return False
     data = _load_for_update(home, env)
     record = data["opt_ins"].get("project_files")
@@ -379,7 +385,7 @@ def grant_project_root(root, source, home=None, env=None, now=None):
         _record(data, data["opt_ins"], "project_files", "granted", source, "opt_in", now)
         record = data["opt_ins"]["project_files"]
     roots = [r for r in record.get("roots", []) if isinstance(r, str)] if isinstance(record.get("roots"), list) else []
-    record["roots"] = sorted(set(roots) | {real})
+    record["roots"] = sorted(set(roots) | {real})  # the same-path check above already ruled out a respelling of ``real``
     data["log"].append({"at": _utc_now(now), "action": "opt_in_project", "target": real, "source": source})
     _save(data, home, env)
     return True
@@ -389,9 +395,9 @@ def grant_project_root(root, source, home=None, env=None, now=None):
 def withdraw_project_root(root, source, home=None, env=None, revoke_empty=False):
     """Withdraw just the root granted by the failed command, keeping all other roots."""
     roots = project_roots(home, env)
-    if root not in roots:
+    if not _root_listed(root, roots):
         return False
-    roots = [item for item in roots if item != root]
+    roots = [item for item in roots if not rt.same_path(item, root)]
     data = _load_for_update(home, env)
     data["log"].append({"at": _utc_now(), "action": "opt_out_project", "target": root, "source": source})
     if not roots and revoke_empty:
@@ -536,18 +542,23 @@ def _machine():
 def _windows_pid_alive(pid):
     """Liveness without signalling: os.kill(pid, 0) is TerminateProcess on Windows."""
     import ctypes
-    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    kernel32.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
     kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+    kernel32.GetExitCodeProcess.restype = ctypes.c_int
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.restype = ctypes.c_int
     handle = kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
     if not handle:
-        return ctypes.get_last_error() == 5 or kernel32.GetLastError() == 5  # access denied: it exists
+        return ctypes.get_last_error() == 5  # access denied: it exists
     try:
         code = ctypes.c_ulong()
-        if not kernel32.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code)):
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
             return False
         return code.value == 259  # STILL_ACTIVE
     finally:
-        kernel32.CloseHandle(ctypes.c_void_p(handle))
+        kernel32.CloseHandle(handle)
 
 
 def _pid_alive(pid):

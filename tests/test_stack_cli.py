@@ -1,5 +1,6 @@
 """Qualification for the context-stack CLI (stack.py): temp HOMEs, fake binaries, fake MCP servers."""
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import _hostcase
 import hashlib
 import io
 import json
@@ -268,6 +269,8 @@ STASH_SOURCES = {"graphify": GRAPHIFY, "graphify-mcp": GRAPHIFY, "agentmemory": 
 
 
 def write_exe(path, body):
+    if _hostcase.is_windows():
+        raise unittest.SkipTest("the fake tools are POSIX shebang scripts")
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("#!%s\n%s" % (sys.executable, body), encoding="utf-8")
@@ -3101,6 +3104,7 @@ class TomlRefusalBeforeSideEffectsTests(NoTomlCase):
                 self.assertEqual(code, 2)
                 self.assertIn(json.dumps(result["rerun_argv"][:-1]), out + err)
 
+    @_hostcase.posix_only('the rerun line is POSIX shell quoted')
     def test_the_rerun_is_shell_quoted(self):
         self.codex_stack()
         spaced = self.base / "my home"
@@ -4271,6 +4275,7 @@ class RelativePathAndStateDirTests(StackCase):
         rebased = stack.rebase_env({"HOME": str(outside), "OPTIMAX_STACK_HOME": "  %s  " % inside}, self.home)
         self.assertEqual(rt.state_dir(rebased, self.home), inside)
 
+    @_hostcase.needs_symlinks
     def test_rebase_env_expands_and_resolves_every_override_before_judging_it(self):
         """CL-038: a literal ~/.codex is the real home's, even when the current directory is inside --home; a
         symlink inside --home that leads out of it is outside."""
@@ -4329,6 +4334,21 @@ class RelativePathAndStateDirTests(StackCase):
         self.assertEqual(seen, [sys.executable])
 
 
+class ProjectPathIdentityTests(StackCase):
+    """A path respelled in another case on a case-insensitive volume is the same home or project directory."""
+
+    def test_the_home_directory_is_refused_as_a_project_under_a_respelled_path(self):
+        real, other = _hostcase.respelled_dir(self, self.base, "Hm")
+        c = mock.Mock(home=real)
+        self.assertIn("home directory", stack.project_refusal(c, other))
+
+    def test_a_state_override_inside_a_respelled_home_is_kept(self):
+        real, other = _hostcase.respelled_dir(self, self.base, "Hm")
+        inside = other / "state"
+        env = stack.rebase_env({"XDG_STATE_HOME": str(inside)}, real)
+        self.assertEqual(env.get("XDG_STATE_HOME"), str(inside))
+
+
 class SourceHygieneTests(unittest.TestCase):
     def test_this_file_and_stack_py_carry_no_fragment_of_the_forbidden_product_name(self):
         """P5-R1-01: the check also catches the lone first word; it is built from pieces so this file passes it."""
@@ -4347,6 +4367,7 @@ class ByteExactAndHomeIsolationTests(StackCase):
     """R9a (P4-03, P4-09): CLI-level locks for the snapshot/restore round trip and for --home."""
 
     @needs_toml
+    @_hostcase.needs_symlinks
     def test_a_non_utf8_symlinked_claude_md_is_restored_byte_for_byte(self):
         self.full_stack()
         real = self.base / "dotfiles" / "CLAUDE.md"

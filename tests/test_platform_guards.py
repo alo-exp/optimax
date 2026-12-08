@@ -20,8 +20,8 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 # Other lanes own these files; the checks below do not read them.
-OTHER_LANES = ("test_path_identity.py",)
-OTHER_LANE_PREFIX = "test_stack_"
+OTHER_LANES = ("test_path_identity.py", "test_stack_hosts.py", "test_stack_toml.py")
+OTHER_LANE_PREFIX = "\0"  # no prefix is skipped: test_stack_install/cli/probe/runtime are checked
 
 
 def hostcase():
@@ -165,6 +165,28 @@ HOST_QUOTING = (
     ("test_activation_user", "UnusableCodexCwdTests", "test_px02_a_usable_codex_cwd_still_wins_over_the_inherited_dir"),
 )
 
+# --- context-stack tests that need a symlink, a POSIX shell child, POSIX permission bits or a POSIX quoting rule
+STACK_SKIPS = (
+    ("test_stack_install", "ServiceTests", "test_launchd_plist_uses_stable_non_cellar_node"),
+    ("test_stack_install", "BatchThreeInstallTests", "test_cl024_a_symlinked_env_backup_is_replaced_not_followed"),
+    ("test_stack_install", "ProjectFilesTests", "test_refuses_symlink_and_non_regular_gitignore"),
+    ("test_stack_install", "SymlinkedTargetTests", "test_atomic_write_keeps_the_symlink_and_updates_the_target"),
+    ("test_stack_install", "SymlinkedTargetTests", "test_agentmemory_env_symlink_is_kept"),
+    ("test_stack_install", "ConsentTests", "test_store_is_private_atomic_json_under_home"),
+    ("test_stack_install", "VerifyToolTests", "test_explicit_command_for_context_mode_wrapper"),
+    ("test_stack_install", "NodeProvisionTests", "test_wrapper_execs_provisioned_node_on_the_bundle"),
+    ("test_stack_cli", "RelativePathAndStateDirTests", "test_rebase_env_expands_and_resolves_every_override_before_judging_it"),
+    ("test_stack_cli", "ByteExactAndHomeIsolationTests", "test_a_non_utf8_symlinked_claude_md_is_restored_byte_for_byte"),
+    ("test_stack_cli", "TomlRefusalBeforeSideEffectsTests", "test_the_rerun_is_shell_quoted"),
+    ("test_stack_cli", "InstallTests", "test_install_records_consent_and_runs"),
+    ("test_stack_probe", "ToolVersionsTests", "test_collects_each_tool_version_from_path"),
+    ("test_stack_probe", "CwdLookupTests", "test_relative_and_empty_path_entries_never_find_a_cwd_file"),
+    ("test_stack_probe", "RtkIdentityTests", "test_uses_real_subprocess_with_fake_executable_on_path"),
+    ("test_stack_runtime", "PlanManifestTests", "test_symlinked_entrypoint_alias_is_accepted"),
+    ("test_stack_runtime", "WriteManifestTests", "test_written_bytes_modes_and_roundtrip"),
+    ("test_stack_runtime", "BatchThreeRuntimeTests", "test_p4b_r1_11_a_state_folder_created_by_the_write_is_private"),
+)
+
 
 def label(target):
     return "%s.%s.%s" % target
@@ -187,6 +209,9 @@ class WindowsLikeHostTests(unittest.TestCase):
 
     def test_symlink_tests_skip_when_no_link_can_be_made(self):
         self.check(SYMLINKS, ("skipped",))
+
+    def test_context_stack_tests_skip(self):
+        self.check(STACK_SKIPS, ("skipped",))
 
     def test_tests_expecting_the_printed_command_expect_the_host_form_and_pass(self):
         self.check(HOST_QUOTING, ("passed",))

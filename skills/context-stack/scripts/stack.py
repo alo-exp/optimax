@@ -452,6 +452,18 @@ def parse_licenses(values):
     return out
 
 
+def _is_within(target, root):
+    """True when ``target`` is ``root`` or below it, judging each ancestor of ``target`` by the shared same-path rule."""
+    current = target
+    while True:
+        if rt.same_path(current, root):
+            return True
+        parent = os.path.dirname(current)
+        if parent == current:
+            return False
+        current = parent
+
+
 def rebase_env(env, home):
     """Return a copy of env whose state/config overrides never point outside --home."""
     out = dict(env)
@@ -477,7 +489,7 @@ def rebase_env(env, home):
                     where = rt.state_dir({name: value}, home) if name == "OPTIMAX_STACK_HOME" else value
                 target = os.path.realpath(os.path.expanduser(str(where)))
                 root = os.path.realpath(str(home))
-                inside = os.path.commonpath([target, root]) == root
+                inside = _is_within(target, root)
                 if inside and name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME"):
                     # Pass the checked directory, not the original relative or padded spelling.
                     out[name] = target if target == target.strip() else target + os.sep + "."
@@ -631,7 +643,7 @@ def project_refusal(c, root):
     real = os.path.realpath(str(root))
     if not os.path.isdir(real):
         return "%s is not a directory" % root
-    if real == os.path.realpath(str(c.home)):
+    if rt.same_path(real, os.path.realpath(str(c.home))):
         return "%s is your home directory, not a project" % root
     if not os.path.exists(os.path.join(real, ".git")):
         return ("%s is not a git repository root (no .git there); run it from the repository root or pass --project" % root)

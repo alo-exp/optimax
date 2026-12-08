@@ -93,6 +93,53 @@ def _environ(env: Optional[Mapping[str, str]]) -> Mapping[str, str]:
     return os.environ if env is None else env
 
 
+def same_path(first: Any, second: Any) -> bool:
+    """True when two paths name the same directory or file (same rule as ``same_path`` in the Optimax activation script).
+
+    Equal text is the same path. When both exist the answer is file identity, so a case-respelled path on a
+    case-insensitive volume is the same path while two directories on a case-sensitive volume are two. When either is
+    missing the paths are compared after ``normpath`` and ``normcase``. Never raises. (A copy: these scripts do not
+    import the Optimax skill's scripts.)
+    """
+    try:
+        first, second = os.fspath(first), os.fspath(second)
+    except TypeError:
+        return False
+    if first == second:
+        return True
+    try:
+        return os.path.samefile(first, second)
+    except (OSError, ValueError):
+        pass
+    try:
+        if os.path.lexists(first) and os.path.lexists(second):
+            return False
+        return os.path.normcase(os.path.normpath(first)) == os.path.normcase(os.path.normpath(second))
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def path_key(directory: Any) -> Tuple[Any, ...]:
+    """A hashable dedupe key: two paths with the same key are ``same_path``."""
+    try:
+        info = os.stat(directory)
+        return ("id", info.st_dev, info.st_ino)
+    except (OSError, ValueError, TypeError):
+        try:
+            return ("text", os.path.normcase(os.path.normpath(os.fspath(directory))))
+        except (TypeError, ValueError):
+            return ("raw", repr(directory))
+
+
+def _under(parts: Tuple[str, ...], prefix: Tuple[str, ...], base_len: int) -> bool:
+    """True when ``parts`` starts with ``prefix``; the first ``base_len`` parts (a real directory) compare by identity."""
+    if len(parts) < len(prefix):
+        return False
+    if base_len and not same_path(os.path.join(*parts[:base_len]), os.path.join(*prefix[:base_len])):
+        return False
+    return [os.path.normcase(p) for p in parts[base_len:len(prefix)]] == [os.path.normcase(p) for p in prefix[base_len:]]
+
+
 def _home(home: Optional[Any]) -> Path:
     return Path(home).expanduser() if home is not None else Path.home()
 
@@ -215,10 +262,10 @@ def _check_not_forbidden(path: Path, home: Optional[Any], env: Optional[Mapping[
         for base in (Path(os.path.abspath(str(root))).parts, Path(os.path.realpath(str(root))).parts):
             for tail in _FORBIDDEN_DIRS:
                 prefix = base + tail
-                if parts[:len(prefix)] == prefix:
+                if _under(parts, prefix, len(base)):
                     raise ForbiddenPath("refusing to write under {}".format(os.sep.join(tail)))
         for forbidden in (Path(os.path.abspath(str(legacy_dir))), Path(os.path.realpath(str(legacy_dir)))):
-            if parts[:len(forbidden.parts)] == forbidden.parts:
+            if _under(parts, forbidden.parts, len(forbidden.parts)):
                 raise ForbiddenPath("refusing to write under the legacy manifest directory {}".format(forbidden))
 
 

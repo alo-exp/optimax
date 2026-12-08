@@ -1,5 +1,6 @@
 """Qualification for the context-stack consent store, install plans, services and project files."""
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import _hostcase
 import errno
 import hashlib
 import io
@@ -33,6 +34,7 @@ class Base(unittest.TestCase):
         self.env = {"PATH": str(self.bin)}
 
     def exe(self, name, body="exit 0", directory=None):
+        _hostcase.require_posix_shell(self, "the fake tool is a POSIX shell script")
         path = (directory or self.bin) / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("#!/bin/sh\n%s\n" % body)
@@ -55,6 +57,7 @@ class ConsentTests(Base):
         self.assertFalse(si.granted("graphify", "wire", home=self.home, env={}))
         self.assertFalse(si.granted("leanctx", "install", home=self.home, env={}))
 
+    @_hostcase.posix_only('POSIX permission bits')
     def test_store_is_private_atomic_json_under_home(self):
         si.grant(["rtk"], ["install", "wire"], "cli", home=self.home, env={})
         path = self.home / ".optimax/stack/consent.json"
@@ -469,6 +472,7 @@ class RunPlanTests(Base):
         self.assertTrue(runner.calls[0]["env"]["PATH"].startswith("/opt/n/bin" + os.pathsep))
         self.assertEqual(runner.calls[0]["cwd"], "/work")
 
+    @_hostcase.needs_posix_shell
     def test_real_subprocess_runner_executes_a_fake_binary(self):
         self.grant("rtk")
         self.exe("faketool", 'echo "hello $1"')
@@ -477,6 +481,7 @@ class RunPlanTests(Base):
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["steps"][0]["stdout"].strip(), "hello world")
 
+    @_hostcase.needs_posix_shell
     def test_real_runner_timeout_path(self):
         self.grant("rtk")
         import shutil
@@ -560,6 +565,7 @@ class NodeProvisionTests(Base):
         with self.assertRaises(si.StackInstallError):
             si.choose_node_release(index, "darwin", "x86_64")
 
+    @_hostcase.needs_posix_shell
     def test_wrapper_execs_provisioned_node_on_the_bundle(self):
         entry = self.home / "pkg/cli.bundle.mjs"
         entry.parent.mkdir(parents=True)
@@ -661,6 +667,7 @@ class VerifyToolTests(Base):
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["version"], "3.12.9")
 
+    @_hostcase.needs_posix_shell
     def test_explicit_command_for_context_mode_wrapper(self):
         pkg = self.home / "node/lib/node_modules/context-mode"
         pkg.mkdir(parents=True)
@@ -673,6 +680,7 @@ class VerifyToolTests(Base):
         result = si.verify_tool({"tool": "context_mode", "command": str(wrapper)}, self.ctx())
         self.assertEqual(result["version"], "2.2.4")
 
+    @_hostcase.posix_only('POSIX permission bits')
     def test_run_plan_surfaces_version_and_record_install_persists_it(self):
         self.exe("rtk", 'echo "rtk 1.3.0"')
         si.grant(["rtk"], ["install"], "t", home=self.home, env={})
@@ -743,6 +751,7 @@ class PostInstallTests(Base):
 class ServiceTests(Base):
     def setUp(self):
         super().setUp()
+        _hostcase.require_symlinks(self)
         self.prefix = Path(self.tmp.name) / "opt/homebrew"
         cellar = self.prefix / "Cellar/node/22.1.0/bin"
         cellar.mkdir(parents=True)
@@ -1083,6 +1092,7 @@ class AgentmemoryEnvTests(Base):
         self.env_file().parent.mkdir(parents=True, exist_ok=True)
         self.env_file().write_text(text)
 
+    @_hostcase.posix_only('POSIX permission bits')
     def test_creates_block_private_file(self):
         si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})
         result = si.apply_agentmemory_env(self.ctx())
@@ -1267,6 +1277,7 @@ class BatchThreeInstallTests(Base):
         si.apply_project_gitignore(project, self.ctx())
         self.assertEqual((project / ".gitignore").read_bytes(), b"node_modules/\r\n*.log\r\n\r\n" + crlf.encode())
 
+    @_hostcase.needs_symlinks
     def test_cl024_a_symlinked_env_backup_is_replaced_not_followed(self):
         si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})
         victim = Path(self.tmp.name) / "victim.txt"
@@ -1500,6 +1511,7 @@ class ProjectFilesTests(Base):
         self.assertEqual(result["action"], "repair")
         self.assertEqual((self.project / ".gitignore").read_text(), "a\n" + GITIGNORE_BLOCK + "z\n")
 
+    @_hostcase.needs_symlinks
     def test_refuses_symlink_and_non_regular_gitignore(self):
         self.optin()
         target = Path(self.tmp.name) / "elsewhere"
@@ -1549,6 +1561,7 @@ class SymlinkedTargetTests(Base):
         link.symlink_to(real)
         return link, real
 
+    @_hostcase.needs_symlinks
     def test_atomic_write_keeps_the_symlink_and_updates_the_target(self):
         link, real = self.link()
         si._atomic_write(link, "restored\n", mode=0o644)
@@ -1556,6 +1569,7 @@ class SymlinkedTargetTests(Base):
         self.assertEqual(os.readlink(str(link)), str(real))
         self.assertEqual(real.read_bytes(), b"restored\n")
 
+    @_hostcase.needs_symlinks
     def test_atomic_write_through_a_dangling_symlink_creates_the_target(self):
         link, real = self.link()
         real.unlink()
@@ -1563,6 +1577,7 @@ class SymlinkedTargetTests(Base):
         self.assertTrue(link.is_symlink())
         self.assertEqual(real.read_bytes(), b"fresh\n")
 
+    @_hostcase.needs_symlinks
     def test_agentmemory_env_symlink_is_kept(self):
         si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})
         (self.home / ".agentmemory").mkdir()
@@ -1757,6 +1772,100 @@ class CwdLookupTests(Base):
             self.assertIsNone(ctx.program("lean-ctx"), path)
         self.assertEqual(self.ctx(env={"PATH": os.curdir + os.pathsep + str(self.bin)}).command_for("agentmemory"),
                          "agentmemory")
+
+
+class ProjectRootIdentityTests(Base):
+    """A project root respelled in another case on a case-insensitive volume is the same root (one rule: rt.same_path)."""
+
+    def setUp(self):
+        super().setUp()
+        self.real, self.other = _hostcase.respelled_dir(self, self.tmp.name)
+        self.real = Path(os.path.realpath(str(self.real)))
+        self.other = Path(str(self.other))
+
+    def test_the_opt_in_for_a_root_holds_under_a_respelled_path(self):
+        si.grant_project_root(self.real, "t", home=self.home, env={})
+        self.assertTrue(si.opted_in_for(self.other, home=self.home, env={}))
+
+    def test_granting_a_respelled_root_does_not_add_a_second_root(self):
+        self.assertTrue(si.grant_project_root(self.real, "t", home=self.home, env={}))
+        self.assertFalse(si.grant_project_root(self.other, "t", home=self.home, env={}))
+        self.assertEqual(len(si.project_roots(home=self.home, env={})), 1)
+
+    def test_withdrawing_a_respelled_root_withdraws_it(self):
+        si.grant_project_root(self.real, "t", home=self.home, env={})
+        self.assertTrue(si.withdraw_project_root(str(self.other), "t", home=self.home, env={}, revoke_empty=True))
+        self.assertEqual(si.project_roots(home=self.home, env={}), [])
+
+
+class WindowsPidAliveTests(unittest.TestCase):
+    """_windows_pid_alive reads the error through a kernel32 loaded with use_last_error=True (a fake ctypes stands in)."""
+
+    def fake_ctypes(self, handle=0, error=0, exit_code=259, exit_ok=True):
+        import ctypes
+        import types
+        calls = []
+
+        class Fn:
+            def __init__(self, name, impl):
+                self.name, self.impl, self.argtypes, self.restype = name, impl, None, None
+
+            def __call__(self, *args):
+                calls.append(self.name)
+                return self.impl(*args)
+
+        def exit_impl(h, ref):
+            ref._obj.value = exit_code
+            return 1 if exit_ok else 0
+
+        kernel32 = types.SimpleNamespace(OpenProcess=Fn("OpenProcess", lambda *a: handle),
+                                         GetExitCodeProcess=Fn("GetExitCodeProcess", exit_impl),
+                                         CloseHandle=Fn("CloseHandle", lambda h: 1))
+        loaded = []
+
+        def win_dll(name, use_last_error=False):
+            loaded.append((name, use_last_error))
+            return kernel32
+
+        fake = types.SimpleNamespace(WinDLL=win_dll, get_last_error=lambda: error, c_void_p=ctypes.c_void_p,
+                                     c_ulong=ctypes.c_ulong, c_int=ctypes.c_int, c_bool=ctypes.c_bool,
+                                     c_uint32=ctypes.c_uint32, byref=ctypes.byref, POINTER=ctypes.POINTER)
+        return fake, kernel32, calls, loaded
+
+    def alive(self, **kw):
+        fake, kernel32, calls, loaded = self.fake_ctypes(**kw)
+        with mock.patch.dict(sys.modules, {"ctypes": fake}):
+            result = si._windows_pid_alive(4242)
+        return result, kernel32, calls, loaded
+
+    def test_kernel32_is_loaded_with_use_last_error_and_typed(self):
+        result, kernel32, calls, loaded = self.alive(handle=0, error=5)
+        self.assertEqual(loaded, [("kernel32", True)])
+        for name in ("OpenProcess", "GetExitCodeProcess", "CloseHandle"):
+            fn = getattr(kernel32, name)
+            self.assertIsNotNone(fn.argtypes, name)
+            self.assertIsNotNone(fn.restype, name)
+
+    def test_access_denied_means_the_process_exists(self):
+        self.assertTrue(self.alive(handle=0, error=5)[0])
+
+    def test_any_other_open_error_means_it_is_gone(self):
+        self.assertFalse(self.alive(handle=0, error=87)[0])
+
+    def test_a_running_process_has_exit_code_259(self):
+        result, _, calls, _ = self.alive(handle=77, exit_code=259)
+        self.assertTrue(result)
+        self.assertIn("CloseHandle", calls)
+
+    def test_an_exited_process_is_not_alive_and_the_handle_is_closed(self):
+        result, _, calls, _ = self.alive(handle=77, exit_code=0)
+        self.assertFalse(result)
+        self.assertIn("CloseHandle", calls)
+
+    def test_the_handle_is_closed_when_the_exit_code_cannot_be_read(self):
+        result, _, calls, _ = self.alive(handle=77, exit_ok=False)
+        self.assertFalse(result)
+        self.assertIn("CloseHandle", calls)
 
 
 class BackupPruneTests(Base):
