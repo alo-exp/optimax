@@ -557,6 +557,12 @@ class ChangelogDocTests(DocTestCase):
             "optimax_user",
         ), "the Known limits list")
 
+    def test_newest_section_says_context_mode_matches_by_key_or_program(self):
+        text = normal(self.section())
+        self.assertDocHas(text, "context mode is matched by its canonical `context-mode` key or by its program, "
+                                "never by any argument's basename", "the newest CHANGELOG section")
+        self.assertNotIn("matched by program, not", text, "the newest CHANGELOG section")
+
     def test_newest_section_has_upgrade_steps(self):
         text = normal(self.section())
         self.assertDocHasAll(text, ("upgrading from 0.7.5", "claude plugin update optimax@alo-labs",

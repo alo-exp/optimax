@@ -686,6 +686,23 @@ class ApplyTests(HostCase):
         self.assertFalse(sh.apply([bad], self.env, self.home).ok)
         self.assertNotIn("x", sh.load_receipts(self.env, self.home)["projections"]["claude"])
 
+    def test_a_failing_backup_is_a_per_file_error_and_keeps_earlier_receipts(self):
+        self.put(self.claude_json, {"a": 1})
+        self.put(self.settings, {"b": 1})
+        first = sh.Change(self.claude_json, "t", self.claude_json.read_text(), json.dumps({"a": 2}) + "\n",
+                          receipts=[("claude", "graphify", ENTRIES["graphify"])])
+        second = sh.Change(self.settings, "t", self.settings.read_text(), json.dumps({"b": 2}) + "\n")
+        real = sh._backup_name
+        names = lambda path: ("x" * 300 + ".json") if Path(path) == self.settings else real(path)
+        with mock.patch.object(sh, "_backup_name", side_effect=names):
+            result = sh.apply([first, second], self.env, self.home)
+        self.assertFalse(result.ok)
+        self.assertTrue(any(str(self.settings) in e for e in result.errors), result.errors)
+        self.assertEqual(result.applied, [str(self.claude_json)])
+        self.assertEqual(len(result.backups), 1)
+        self.assertEqual(self.jread(self.settings), {"b": 1})
+        self.assertIn("graphify", sh.load_receipts(self.env, self.home)["projections"]["claude"])
+
     def test_receipts_preserve_foreign_keys(self):
         path = rt.receipts_path(self.env, self.home)
         path.parent.mkdir(parents=True)
