@@ -12,6 +12,12 @@ import stat
 import sys
 sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
+try:
+    from .activation import same_path as _same_path, path_key as _path_key
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from activation import same_path as _same_path, path_key as _path_key
+
 MAX_FILE = 65536
 MAX_TOTAL = 524288
 MAX_FINDINGS = 100
@@ -36,7 +42,7 @@ def validate_context(context):
         raise ValueError("invalid instruction_context keys or type")
     if "cwd" in context:
         cwd = context["cwd"]
-        if not isinstance(cwd, str) or not os.path.isabs(cwd) or Path(cwd).resolve() != Path.cwd().resolve():
+        if not isinstance(cwd, str) or not os.path.isabs(cwd) or not _same_path(Path(cwd).resolve(), Path.cwd().resolve()):
             raise ValueError("instruction_context cwd must match the actual working directory")
     for key in ("host_confirmed_loaded", "codex_fallback_names"):
         if key in context and (not isinstance(context[key], list) or len(context[key]) > 32 or any(not isinstance(x, str) or not x or len(x) > 4096 for x in context[key])):
@@ -165,7 +171,7 @@ def audit_instructions(platform=None, context=None):
     candidates = []
     seen = set()
     def add(path, scope, root):
-        key = (str(path), scope.split("_", 1)[0])
+        key = (_path_key(path), scope.split("_", 1)[0])
         if key not in seen:
             seen.add(key)
             candidates.append((path, scope, root))

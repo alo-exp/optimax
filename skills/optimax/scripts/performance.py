@@ -823,7 +823,8 @@ def team_committed(primary, payload):
     if top.returncode != 0:
         return "team_unverified"
     try:
-        if Path(top.stdout.decode("utf-8").strip()).resolve(strict=True) != Path(primary).resolve(strict=True):
+        if not activation.same_path(Path(top.stdout.decode("utf-8").strip()).resolve(strict=True),
+                                    Path(primary).resolve(strict=True)):
             return "team_unverified"
     except (OSError, UnicodeError, ValueError, RuntimeError):
         return "team_unverified"
@@ -1179,7 +1180,7 @@ class Engine:
         return rows
 
     def _check_project_binding(self, rows, bound, expected_root=None):
-        if bound != (str(self.root) if expected_root is None else expected_root):
+        if not activation.same_path(bound, str(self.root) if expected_root is None else expected_root):
             # A git-tracked ledger is bound to its repository, not its path. Never
             # applied to an explicit relocation origin, and never written as a row.
             if expected_root is not None or not (self._same_directory(bound) or self._git_bound(rows)):
@@ -1192,10 +1193,7 @@ class Engine:
     def _same_directory(self, bound):
         """True when the recorded root names this very directory (another spelling, such as a
         different letter case on a case-insensitive volume, is not a move). Read-only."""
-        try:
-            return os.path.samefile(bound, self.root)
-        except (OSError, ValueError):
-            return False
+        return activation.same_path(bound, self.root)
 
     def _validate_rows(self, header, rows):
         """Validate parsed CSV rows; return (normalized rows, bound root after relocations)."""
@@ -1351,7 +1349,7 @@ class Engine:
             toplevel = Path(top.stdout.decode("utf-8").strip()).resolve(strict=True)
         except (OSError, UnicodeError, ValueError, RuntimeError):
             return False
-        if toplevel != self.root:
+        if not activation.same_path(toplevel, self.root):
             return False
         relative = self._relative_ledger()
         for revision in ("HEAD", "MERGE_HEAD"):
@@ -1944,7 +1942,7 @@ class Engine:
 
     def relocate(self, from_root):
         """Record an explicitly verified project move without rewriting history."""
-        if not _absolute_root(from_root) or from_root == str(self.root):
+        if not _absolute_root(from_root) or activation.same_path(from_root, self.root):
             raise ValueError("from_root must be a different absolute normalized path")
         with self._locked() as root_fd:
             rows = self._load(root_fd, from_root)
@@ -3241,7 +3239,8 @@ class Engine:
         if before is not None and (after is None or after["enabled"] != before["enabled"]
                                    or after["generation"] != before["generation"]):
             raise ValueError("reconcile would not preserve the current session's state")
-        if check_binding and self._bound_root(merged) != str(self.root) and not self._git_bound(merged):
+        if (check_binding and not activation.same_path(self._bound_root(merged), self.root)
+                and not self._git_bound(merged)):
             raise ValueError("the reconciled ledger is bound to another checkout and would not load until it "
                              "is committed; run sync, which commits it, instead of reconcile")
         header = re.split(br"[\r\n]", base_bytes, maxsplit=1)[0] if base_bytes is not None else b""
@@ -3266,7 +3265,7 @@ class Engine:
             toplevel = Path(top.text()).resolve(strict=True)
         except (OSError, ValueError, RuntimeError):
             return None, "not_git_repository", "unreadable git toplevel"
-        if toplevel != self.root:
+        if not activation.same_path(toplevel, self.root):
             return None, "root_not_git_toplevel", "git toplevel is " + str(toplevel)
         # Never --short: with a tag of the same name it yields "heads/<name>".
         branch = _git(self.root, "symbolic-ref", "-q", "HEAD")
