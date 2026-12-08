@@ -22,7 +22,9 @@ _SECRET_PAIR = re.compile(r"^(\s*[\w.-]*%s[\w.-]*\s*[:=]\s*)(.*)$" % SECRET_NAME
 _QUERY_PARAM = re.compile(r"[?&;]([^=?&;#\s]*)=")
 _QUERY_VALUE = re.compile(r"[^&;#\s]*")
 _SECRET_QUERY_NAME = re.compile(SECRET_NAME, re.I)
-_USERINFO = re.compile(r"(://)([^/?#@\s]*)@")
+# The user info runs to the LAST "@" before the path, query or fragment (as urllib.parse.urlsplit reads it), so an
+# unencoded "@" inside a password stays hidden.
+_USERINFO = re.compile(r"(://)([^/?#\s]*)@")
 
 
 def _mask_pair(value, found):
