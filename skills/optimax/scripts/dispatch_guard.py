@@ -12,7 +12,8 @@ Only the first 2 MiB of the brief is read: the marker (and, in a review, the sta
 brief with a valid marker there is judged as usual; in an `on` session one with no marker in it is denied with "the
 optimax-run line must be near the top" (outside an `on` session any doubt allows).
 The stdin payload is capped at 25 MiB (12 bytes per brief character at worst-case JSON escaping, plus 1 MiB); a payload
-above that cap is allowed unjudged (fail open), as is one that cannot be read in time.
+above that cap is denied (fail closed; it cannot be parsed, so only OPTIMAX_GUARD=0 allows it), while one that cannot
+be read in time is allowed (fail open).
 More than one distinct marker line denies. The escape is `optimax-run: unscored (review)`;
 `unscored (research)` and `unscored (native)` are allowed only when `subagent_type` is a read-only type
 (Explore, Plan, claude-code-guide, web-fetch), so an edit-capable helper cannot be labeled as research.
@@ -217,6 +218,10 @@ class _Allow(Exception):
     """Raised anywhere to allow the dispatch silently."""
 
 
+class _Overflow(Exception):
+    """The stdin payload passed _STDIN_LIMIT: main() denies it unless OPTIMAX_GUARD turns the guard off."""
+
+
 class _Skipped(_Allow):
     """A ledger (or its directory) exists but could not be read: unreadable, linked, special, oversize or corrupt."""
 
@@ -280,7 +285,8 @@ def _read_stdin(limit=_STDIN_LIMIT, deadline=_STDIN_DEADLINE):
     """Read the hook payload: return as soon as the buffer is one complete JSON object, else at EOF or the deadline.
 
     A host that leaves stdin open costs no waiting; a slow writer gets `deadline` seconds in all (on Windows too, through
-    a reader thread). Partial JSON at the deadline raises (the caller fails open).
+    a reader thread). Partial JSON at the deadline raises (the caller fails open). A payload past `limit` raises
+    _Overflow (the caller denies it, as it cannot be judged, unless OPTIMAX_GUARD=0).
     """
     chunks, total = [], 0
     source = _windows_chunks if os.name == "nt" else _posix_chunks
@@ -288,7 +294,7 @@ def _read_stdin(limit=_STDIN_LIMIT, deadline=_STDIN_DEADLINE):
         chunks.append(chunk)
         total += len(chunk)
         if total > limit:
-            raise _Allow
+            raise _Overflow
         payload = _complete_json(chunks)
         if payload is not None:
             return payload
@@ -2087,9 +2093,21 @@ def _output(payload, env):
                                    "permissionDecisionReason": _decide(payload, env)}}
 
 
+def _overflow_output(env):
+    """The deny for a payload over the stdin cap, or raises _Allow when OPTIMAX_GUARD turns the guard off."""
+    _guard_off(env)  # only OPTIMAX_GUARD: an unparsed payload cannot be checked for the autoactivate kill switch
+    reason = (_FIRST_LINE + "\nThis tool input is over the guard's 25 MiB limit, so it cannot be checked. Shorten the brief: "
+              "point at a file path instead of inlining the content, then retry.")
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                   "permissionDecisionReason": reason}}
+
+
 def main():
     try:
-        output = _output(_read_stdin(), os.environ)
+        try:
+            output = _output(_read_stdin(), os.environ)
+        except _Overflow:
+            output = _overflow_output(os.environ)
     except BaseException:  # fail open on every doubt, including _Allow
         return 0
     try:

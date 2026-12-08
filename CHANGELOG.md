@@ -95,7 +95,8 @@ Dispatch guard (`dispatch_guard.py`):
 - The label after `ox_unscored_review` or `ox_unscored_research` is now exactly what the docs say: 1 to 64 characters of letters, digits, `_` or `-`. Before, the guard took only lowercase letters, digits and `_`, up to 48, so a hyphenated or capitalised label was denied and a review prompt or helper with such a name missed its review checks. The label denial text states the same rule.
 - A session row in the ledger with no string `generation` is damage, as the controller already treats it. Before, the guard took such a row as the session's current state, read the session as off, and let a dispatch or a stop through; now the last readable state stands.
 - The review stack line check no longer counts a Graphify or LeanCTX that an old `five-tool-stack/v1` manifest lists but whose command is not installed, so `graphify=unavailable` or `leanctx=unavailable` is accepted there as with the current manifest.
-- A dispatch brief within 2 MiB of text is now always judged, even when JSON escaping makes the payload larger than 4 MiB. The guard now reads up to 25 MiB of stdin; a payload above that is still allowed unjudged (fail open).
+- A dispatch brief within 2 MiB of text is now always judged, even when JSON escaping makes the payload larger than 4 MiB. The guard now reads up to 25 MiB of stdin.
+- The dispatch guard now denies a tool input over its 25 MiB stdin limit instead of allowing it unchecked; `OPTIMAX_GUARD=0` still turns it off.
 
 Controller (`performance.py`):
 

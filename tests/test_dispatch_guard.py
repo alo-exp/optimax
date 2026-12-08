@@ -1913,6 +1913,74 @@ class StdinTests(GuardCase):
         self.assertLess(elapsed, 3.5)
 
 
+class OverCapStdinTests(GuardCase):
+    """A payload above the stdin cap is denied (fail closed) unless OPTIMAX_GUARD=0 turns the guard off."""
+
+    CAP = 4096
+
+    def setUp(self):
+        super().setUp()
+        self.enable()
+
+    def main_in_process(self, raw, env):
+        """Run dispatch_guard.main() on `raw` as stdin with the cap lowered to CAP; returns (exit code, stdout)."""
+        import dispatch_guard
+        import functools
+        from unittest import mock
+        path = Path(self.temp.name) / "stdin.json"
+        path.write_bytes(raw)
+        out = io.StringIO()
+        with open(str(path), "rb") as handle:
+
+            class Stdin(object):
+                def fileno(self):
+                    return handle.fileno()
+
+            narrow = functools.partial(dispatch_guard._read_stdin, limit=self.CAP)
+            with mock.patch.object(dispatch_guard.sys, "stdin", Stdin()), \
+                    mock.patch.object(dispatch_guard.sys, "stdout", out), \
+                    mock.patch.object(dispatch_guard, "_read_stdin", narrow), \
+                    mock.patch.dict(dispatch_guard.os.environ, env, clear=True):
+                code = dispatch_guard.main()
+        return code, out.getvalue()
+
+    def over_cap(self):
+        return json.dumps(self.claude_payload("x" * (self.CAP + 500))).encode("utf-8")
+
+    def test_an_over_cap_payload_is_denied_with_the_limit_named(self):
+        code, out = self.main_in_process(self.over_cap(), self.env)
+        self.assertEqual(code, 0)
+        self.assertTrue(out.strip(), "an over-cap payload was allowed unjudged")
+        hook = json.loads(out)["hookSpecificOutput"]
+        self.assertEqual((hook["hookEventName"], hook["permissionDecision"]), ("PreToolUse", "deny"))
+        import dispatch_guard
+        self.assertTrue(hook["permissionDecisionReason"].startswith(dispatch_guard._FIRST_LINE))
+        self.assertIn("25 MiB", hook["permissionDecisionReason"])
+        self.assertIn("file path", hook["permissionDecisionReason"])
+
+    def test_the_guard_kill_switch_still_allows_an_over_cap_payload(self):
+        for value in ("0", "off", "false", "no"):
+            with self.subTest(value=value):
+                self.assertEqual(self.main_in_process(self.over_cap(), dict(self.env, OPTIMAX_GUARD=value)), (0, ""))
+
+    def test_the_autoactivate_kill_switch_does_not_lift_the_over_cap_denial(self):
+        code, out = self.main_in_process(self.over_cap(), dict(self.env, OPTIMAX_AUTOACTIVATE="0"))
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_a_payload_exactly_at_the_cap_is_judged_as_before(self):
+        raw = json.dumps(self.claude_payload("")).encode("utf-8")
+        raw = json.dumps(self.claude_payload("x" * (self.CAP - len(raw)))).encode("utf-8")
+        self.assertEqual(len(raw), self.CAP)
+        code, out = self.main_in_process(raw, self.env)
+        self.assertEqual(code, 0)
+        reason = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn("optimax-run", reason)  # the ordinary no-marker deny
+        self.assertNotIn("25 MiB", reason)
+        # and a payload that is not over the cap but is cut off still fails open
+        self.assertEqual(self.main_in_process(raw[:100], self.env), (0, ""))
+
+
 class ToolNameTests(GuardCase):
     """B14: Codex rules apply to a Codex tool name only; an `mcp__` namesake gets the Claude rules."""
 
