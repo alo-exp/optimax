@@ -12,7 +12,9 @@ Only the first 2 MiB of the brief is read: the marker (and, in a review, the sta
 brief with a valid marker there is judged as usual; in an `on` session one with no marker in it is denied with "the
 optimax-run line must be near the top" (outside an `on` session any doubt allows).
 The stdin payload is capped at 25 MiB (12 bytes per brief character at worst-case JSON escaping, plus 1 MiB); a payload
-above that cap is denied (fail closed; it cannot be parsed, so only OPTIMAX_GUARD=0 allows it), while one that cannot
+above that cap is denied (fail closed; it cannot be parsed, so only OPTIMAX_GUARD=0 allows it) in the shape of its event
+(read from the bytes already read: a PreToolUse deny, or `decision: block` for UserPromptSubmit and Stop; both shapes
+when the event is unclear), while one that cannot
 be read in time is allowed (fail open).
 More than one distinct marker line denies. The escape is `optimax-run: unscored (review)`;
 `unscored (research)` and `unscored (native)` are allowed only when `subagent_type` is a read-only type
@@ -219,7 +221,13 @@ class _Allow(Exception):
 
 
 class _Overflow(Exception):
-    """The stdin payload passed _STDIN_LIMIT: main() denies it unless OPTIMAX_GUARD turns the guard off."""
+    """The stdin payload passed _STDIN_LIMIT: main() denies it unless OPTIMAX_GUARD turns the guard off.
+
+    `head` is the bytes read so far; the event is taken from it, as the payload cannot be parsed."""
+
+    def __init__(self, head=b""):
+        Exception.__init__(self)
+        self.head = head
 
 
 class _Skipped(_Allow):
@@ -294,7 +302,7 @@ def _read_stdin(limit=_STDIN_LIMIT, deadline=_STDIN_DEADLINE):
         chunks.append(chunk)
         total += len(chunk)
         if total > limit:
-            raise _Overflow
+            raise _Overflow(b"".join(chunks))
         payload = _complete_json(chunks)
         if payload is not None:
             return payload
@@ -2120,21 +2128,42 @@ def _output(payload, env):
                                    "permissionDecisionReason": _decide(payload, env)}}
 
 
-def _overflow_output(env):
-    """The deny for a payload over the stdin cap, or raises _Allow when OPTIMAX_GUARD turns the guard off."""
+_EVENT_KEY = re.compile(rb'"hook_event_name"\s*:\s*"(PreToolUse|UserPromptSubmit|Stop)"')
+
+
+def _overflow_event(head):
+    """The one hook event an over-cap payload names (a bounded scan of the bytes read), or None when it is unclear.
+
+    A key quoted inside a JSON string is escaped there (`\\"`), so it does not match; two different events is unclear."""
+    found = set(match.group(1) for match in _EVENT_KEY.finditer(head))
+    return next(iter(found)).decode("ascii") if len(found) == 1 else None
+
+
+def _overflow_output(env, head=b""):
+    """The block for a payload over the stdin cap, in the shape of its event, or raises _Allow when OPTIMAX_GUARD is off.
+
+    UserPromptSubmit and Stop block with `decision: block`; PreToolUse denies. When the event is unclear, the output
+    carries both shapes: each host reads its own event's fields (calculator.md: the review-prompt and Stop hooks block
+    with top-level `decision: block`; the dispatch guard denies through `hookSpecificOutput`)."""
     _guard_off(env)  # only OPTIMAX_GUARD: an unparsed payload cannot be checked for the autoactivate kill switch
-    reason = (_FIRST_LINE + "\nThis tool input is over the guard's 25 MiB limit, so it cannot be checked. Shorten the brief: "
+    reason = (_FIRST_LINE + "\nThis hook input is over the guard's 25 MiB limit, so it cannot be checked. Shorten it: "
               "point at a file path instead of inlining the content, then retry.")
-    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                   "permissionDecisionReason": reason}}
+    event = _overflow_event(head)
+    output = {}
+    if event != "PreToolUse":
+        output.update({"decision": "block", "reason": reason})
+    if event in (None, "PreToolUse"):
+        output["hookSpecificOutput"] = {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                        "permissionDecisionReason": reason}
+    return output
 
 
 def main():
     try:
         try:
             output = _output(_read_stdin(), os.environ)
-        except _Overflow:
-            output = _overflow_output(os.environ)
+        except _Overflow as overflow:
+            output = _overflow_output(os.environ, overflow.head)
     except BaseException:  # fail open on every doubt, including _Allow
         return 0
     try:

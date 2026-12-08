@@ -89,6 +89,11 @@ class DocTestCase(unittest.TestCase):
 
 
 class PublicBehaviorDocTests(DocTestCase):
+    def test_calculator_states_the_over_cap_block_follows_the_event(self):
+        text = (ROOT / "skills/optimax/references/calculator.md").read_text(encoding="utf-8")
+        self.assertDocHasAll(text, ["in the shape of its event", "`decision: block` for a `UserPromptSubmit` or `Stop`",
+                                    "both shapes when the event cannot be read"], "calculator.md")
+
     def test_calculator_states_the_second_user_scan_bound_and_refusal(self):
         text = (ROOT / "skills/optimax/references/calculator.md").read_text(encoding="utf-8")
         self.assertDocHasAll(text, ["at most 256 ledgers", "a 2.5 s budget", "the second-user check could not finish",

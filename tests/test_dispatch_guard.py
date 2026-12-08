@@ -1969,6 +1969,46 @@ class OverCapStdinTests(GuardCase):
         self.assertIn("25 MiB", hook["permissionDecisionReason"])
         self.assertIn("file path", hook["permissionDecisionReason"])
 
+    def over_cap_event(self, event, **fields):
+        payload = dict(fields, hook_event_name=event, session_id="s1", cwd=self.temp.name)
+        payload["prompt" if event == "UserPromptSubmit" else "filler"] = "x" * (self.CAP + 500)
+        return json.dumps(payload).encode("utf-8")
+
+    def test_an_over_cap_user_prompt_submit_is_blocked_in_its_own_shape(self):
+        code, out = self.main_in_process(self.over_cap_event("UserPromptSubmit"), self.env)
+        self.assertEqual(code, 0)
+        result = json.loads(out)
+        self.assertEqual(result.get("decision"), "block")
+        self.assertIn("25 MiB", result["reason"])
+        self.assertNotIn("hookSpecificOutput", result)
+
+    def test_an_over_cap_stop_is_blocked_in_its_own_shape(self):
+        code, out = self.main_in_process(self.over_cap_event("Stop"), self.env)
+        self.assertEqual(code, 0)
+        result = json.loads(out)
+        self.assertEqual(result.get("decision"), "block")
+        self.assertIn("25 MiB", result["reason"])
+        self.assertNotIn("hookSpecificOutput", result)
+
+    def test_an_over_cap_payload_with_an_unknown_event_blocks_in_every_shape(self):
+        raw = json.dumps({"filler": "x" * (self.CAP + 500)}).encode("utf-8")
+        result = json.loads(self.main_in_process(raw, self.env)[1])
+        self.assertEqual(result.get("decision"), "block")
+        self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_an_event_name_inside_a_string_does_not_choose_the_over_cap_shape(self):
+        raw = json.dumps({"hook_event_name": "UserPromptSubmit",
+                          "prompt": '"hook_event_name": "Stop" ' + "x" * (self.CAP + 500)}).encode("utf-8")
+        result = json.loads(self.main_in_process(raw, self.env)[1])
+        self.assertEqual(result.get("decision"), "block")
+        self.assertNotIn("hookSpecificOutput", result)
+
+    def test_an_over_cap_pretooluse_event_keeps_the_deny(self):
+        code, out = self.main_in_process(self.over_cap_event("PreToolUse", tool_name="Task"), self.env)
+        hook = json.loads(out)["hookSpecificOutput"]
+        self.assertEqual((hook["hookEventName"], hook["permissionDecision"]), ("PreToolUse", "deny"))
+        self.assertNotIn("decision", json.loads(out))
+
     def test_the_guard_kill_switch_still_allows_an_over_cap_payload(self):
         for value in ("0", "off", "false", "no"):
             with self.subTest(value=value):

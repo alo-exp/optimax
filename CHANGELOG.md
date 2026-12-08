@@ -99,6 +99,7 @@ Dispatch guard (`dispatch_guard.py`):
 - The dispatch guard now denies a tool input over its 25 MiB stdin limit instead of allowing it unchecked; `OPTIMAX_GUARD=0` still turns it off.
 - A legacy context-stack manifest now honours `consent.json` in the review stack-line check: a tool whose wire consent is not granted is not listed, so `graphify=unavailable` is accepted when only `leanctx` is wired. With no consent file both installed tools are still listed.
 - The dispatch guard tests that create symlinks now skip, instead of erroring, on a host that cannot create them, such as native Windows.
+- A hook payload over the guard's 25 MiB cap is now blocked in the shape of its event: `UserPromptSubmit` and `Stop` get `decision: block` instead of a `PreToolUse` deny that those events ignored, so an over-cap prompt or stop no longer passes.
 
 Controller (`performance.py`):
 
