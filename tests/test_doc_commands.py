@@ -212,8 +212,10 @@ class PublicBehaviorDocTests(DocTestCase):
 
 
     def test_codex_selftest_admission_does_not_diagnose_trust(self):
-        for name in ("site/content/help/install.md", "site/content/help/troubleshooting.md"):
+        for name in ("site/content/help/install.md", "site/content/help/troubleshooting.md", "README.md", "INSTALL.md"):
             with self.subTest(doc=name):
+                self.assertDocLacks(normal(read(name)), "starts, the hooks are not trusted", name)
+                self.assertDocLacks(normal(read(name)), "starts instead, the hooks are not trusted", name)
                 self.assertDocHasAll(read(name), (
                     "only this `PreToolUse` call", "`OPTIMAX_GUARD`", "`OPTIMAX_AUTOACTIVATE`",
                     "enabled session and project root", "hook delivery before diagnosing trust",
@@ -406,6 +408,11 @@ class DispatchGuardDocTests(DocTestCase):
             # 0.7.6: no model-and-effort fallback on Codex either.
             self.assertDocLacks(text, "match a pending prepared codex reservation", name)
         self.assertDocHas(normal(read("skills/optimax/references/platforms.md")), "encrypt", "platforms.md")
+        guide = "site/content/docs/ledger-and-controller.md"
+        self.assertDocHasAll(read(guide), (
+            "Claude Code puts the `brief_marker` line", "Codex puts `task_name_marker` in `task_name`",
+            '`{"task_name":"ox_1a2b3c4d5e6f"}`', "does not check the brief marker on Codex",
+        ), guide)
 
     def test_research_and_native_escapes_are_limited_to_read_only_agent_types(self):
         for name in ("skills/optimax/references/platforms.md", "skills/optimax/references/calculator.md"):
@@ -618,8 +625,10 @@ class SkillDocTests(DocTestCase):
         self.assertDocHas(self.text, "no fallback on model and effort", "SKILL.md")
 
     def test_codex_self_test_step(self):
-        self.assertDocHasAll(self.text, ("ox_guard_selftest", "optimax guard active", "start a new codex session"),
-                             "SKILL.md")
+        self.assertDocHasAll(self.text, ("ox_guard_selftest", "optimax guard active", "start a new codex session",
+                                         "`optimax_guard`", "`optimax_autoactivate`", "enabled session and project root",
+                                         "hook delivery before diagnosing trust"), "SKILL.md")
+        self.assertDocLacks(self.text, "starts, the hooks are not trusted", "SKILL.md")
 
     def test_helpers_can_start_helpers(self):
         self.assertDocHas(self.text, "helpers can start helpers on both hosts", "SKILL.md")
@@ -692,6 +701,11 @@ class ReferenceDocTests(DocTestCase):
         self.assertDocHas(text, f"for a v{lowest.group(1)} to v{current.group(1)} advisor", "calculator.md")
 
     def test_platforms_documents_the_076_host_contract(self):
+        platforms = read("skills/optimax/references/platforms.md")
+        self.assertDocHasAll(platforms, ("only this `PreToolUse` call", "`OPTIMAX_GUARD`", "`OPTIMAX_AUTOACTIVATE`",
+                                         "enabled session and project root", "hook delivery before diagnosing trust"),
+                             "platforms.md")
+        self.assertDocLacks(normal(platforms), "starts, the hooks are not trusted", "platforms.md")
         text = normal(read("skills/optimax/references/platforms.md"))
         self.assertDocHasAll(text, (
             "collaborationspawn_agent", "agent_type", "ox_guard_selftest", "optimax guard active",
