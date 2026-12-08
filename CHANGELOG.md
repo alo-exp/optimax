@@ -319,6 +319,7 @@ Release and packaging:
 - `build_release.py` runs as `python3 -I -B build_release.py` (it failed with `ModuleNotFoundError` before) and writes no bytecode into the source tree. The test bootstrap sets the no-bytecode flags before any skill script loads, and a plain unittest run leaves no `__pycache__` under `skills/`.
 - The packaging tests fail unless both manifests, the newest `CHANGELOG.md` heading, the `_VERSION` constant in `dispatch_guard.py`, the `VERSION` constant in `stack.py` and the `CLIENT_INFO` version in `stack_probe.py` all carry one version. `site/content/docs/releasing.md` step 2 names each of them.
 - The packaging tests check that a plain release build leaves no bytecode without relying on interpreter flags or bytecode environment settings.
+- `on` and `off` now refuse, naming `--allow-second-user`, when the second-user check cannot finish (more than 256 ledgers in `model-perf/`, or the 2.5 s scan budget ran out) and the session is not already in your ledger; before, an unfinished scan read as "no other holder". `--user auto` skips the session-ledger step and says so in `user_note` when that scan is incomplete.
 - Archive version checks follow the source manifests, so the documented release bump does not require editing a version literal in the packaging tests.
 
 Docs.

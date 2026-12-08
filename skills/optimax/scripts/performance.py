@@ -2404,7 +2404,11 @@ class Engine:
         return _ledger_holders(self.directory, session, exclude=self.path.name)
 
     def _refuse_second_user(self, session):
-        holders = self._other_holders(session)
+        holders, incomplete = _ledger_scan(self.directory, session, exclude=self.path.name)
+        if not holders and incomplete:
+            raise ValueError("session %s is not in this user's ledger and the second-user check could not finish "
+                             "(more than %d ledgers here, or the %s s scan budget ran out); rerun with "
+                             "--allow-second-user to record it anyway" % (session, _HOLDER_FILES, _HOLDER_BUDGET))
         if holders:
             raise ValueError("session %s is recorded under %s %s here; rerun with --user %s "
                              "(or --allow-second-user)"
@@ -3624,7 +3628,14 @@ def _json_object(text, flag):
 
 
 def _ledger_holders(directory, session, exclude=None, needle=None):
-    """Users whose `*-model-perf.csv` in `directory` already records `session` (best effort, read-only).
+    """The holders only; `_ledger_scan` also says whether the scan finished."""
+    return _ledger_scan(directory, session, exclude, needle)[0]
+
+
+def _ledger_scan(directory, session, exclude=None, needle=None):
+    """(holders, incomplete): `incomplete` is true when more than _HOLDER_FILES ledgers exist or the time budget ran out.
+
+    Users whose `*-model-perf.csv` in `directory` already records `session` (best effort, read-only).
 
     Use the hook's bounded event scan for session ownership. With `needle`, use the text search for run-id hints.
     """
@@ -3636,8 +3647,10 @@ def _ledger_holders(directory, session, exclude=None, needle=None):
                            if name.endswith(suffix) and name != exclude
                            and activation._eligible_ledger_id(name[:-len(suffix)]))
             deadline, holders = _monotonic() + _HOLDER_BUDGET, []
+            incomplete = len(names) > _HOLDER_FILES
             for name in names[:_HOLDER_FILES]:
                 if _monotonic() > deadline:
+                    incomplete = True
                     break
                 try:
                     path = Path(directory) / name if dir_fd is None else name
@@ -3648,9 +3661,11 @@ def _ledger_holders(directory, session, exclude=None, needle=None):
                         holders.append(user)
                 except (OSError, ValueError):
                     continue
-            return holders
+                if _monotonic() >= deadline:
+                    incomplete = True  # the file may have been cut short by the deadline
+            return holders, incomplete
     except OSError:
-        return []
+        return [], False
 
 
 def _stray_ledger(directory, user, primary=None):
@@ -3739,9 +3754,15 @@ def _resolve_user(value, root, session=None, platform=None, command=None):
     activation.resolve_user. If it needs human input, offer a read-only status check unless the user asked for `on`."""
     if value is not None and not (isinstance(value, str) and value.lower() == _AUTO_USER):
         return value, {"source": "flag", "note": None}
-    holders = _ledger_holders(Path(root) / "model-perf", session) if session else []
-    found = activation.resolve_user(root, env=os.environ, session_user=holders[0] if len(holders) == 1 else None,
+    holders, incomplete = _ledger_scan(Path(root) / "model-perf", session) if session else ([], False)
+    # A partial holder list proves nothing: with an incomplete scan the session ledger step is skipped.
+    found = activation.resolve_user(root, env=os.environ,
+                                    session_user=holders[0] if len(holders) == 1 and not incomplete else None,
                                     team_check=team_committed)
+    if incomplete:
+        found = dict(found, note=" ".join(filter(None, (found.get("note"),
+                     "the session-ledger scan was incomplete (more than %d ledgers, or the %s s budget ran out), "
+                     "so no id was taken from a ledger; pass --user to be sure." % (_HOLDER_FILES, _HOLDER_BUDGET)))))
     if found["ask"]:
         prefix = "--user auto " + ("needs a choice: " if found["ask"] == "continuity" else "found no user id: ")
         if command == "on":
