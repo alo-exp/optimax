@@ -380,14 +380,47 @@ def _check_record(data, scope, binding):
     return data, None
 
 
-def _same_root(stored, current):
-    """The stored root names the current checkout: equal text, or the same existing directory."""
-    if stored == current:
+def same_path(first, second):
+    """True when two paths name the same project directory or file. The one rule every project-path comparison uses.
+
+    Equal text is the same path. When both exist the answer is file identity (`os.path.samefile`), so a case-respelled
+    path on a case-insensitive volume (macOS, Windows) is the same project, while `/x/Proj` and `/x/proj` on a
+    case-sensitive volume, being two directories, are two projects. When either does not exist there is no identity
+    to ask, so the paths are compared after `os.path.normpath` and `os.path.normcase` (folded on Windows, exact on
+    POSIX). Never raises.
+    """
+    try:
+        first, second = os.fspath(first), os.fspath(second)
+    except TypeError:
+        return False
+    if first == second:
         return True
     try:
-        return os.path.samefile(stored, current)
+        return os.path.samefile(first, second)
     except (OSError, ValueError):
+        pass
+    try:
+        if os.path.lexists(first) and os.path.lexists(second):
+            return False  # both exist and are different files
+        return os.path.normcase(os.path.normpath(first)) == os.path.normcase(os.path.normpath(second))
+    except (OSError, ValueError, TypeError):
         return False
+
+
+def path_key(directory):
+    """A hashable key for dedupe: two paths with the same key are `same_path`. Directory identity when it exists,
+    else the normalised text (see same_path)."""
+    try:
+        info = os.stat(directory)
+        return ("id", info.st_dev, info.st_ino)
+    except (OSError, ValueError, TypeError):
+        try:
+            return ("text", os.path.normcase(os.path.normpath(os.fspath(directory))))
+        except (TypeError, ValueError):
+            return ("raw", repr(directory))
+
+
+_same_root = same_path  # the stored project root names the current checkout
 
 
 def _load_layer(path, scope, env_user, reasons, binding=None):
@@ -473,7 +506,7 @@ def _user_sync_path(env, home):
         return None
     found = path.parent / USER_SYNC
     # OPTIMAX_PREFS_PATH may itself name a file called sync.json: that is the preference file, never a retired consent file.
-    return None if os.path.normcase(str(found)) == os.path.normcase(str(path)) else found
+    return None if same_path(found, path) else found
 
 
 def _consent_files(pref_dir, env, home):
@@ -872,7 +905,7 @@ def read_pin(root):
             return None
         if type(data["schema"]) is not int or data["schema"] != 1 or not _safe_id(data["user_id"]):
             return None
-        if not _valid_set_at(data["set_at"]) or data["root"] != binding["root"]:
+        if not _valid_set_at(data["set_at"]) or not _same_root(data["root"], binding["root"]):
             return None
         if binding["root_id"] is not None and data["root_id"] != binding["root_id"]:
             return None
@@ -1390,7 +1423,7 @@ def _hook_project(data, env, home):
         if base is None:
             continue
         root = primary_root(base)
-        if root not in roots:
+        if not any(same_path(root, seen) for seen in roots):
             roots.append(root)
     fallback = None
     startup = data.get("source") in ("startup", "clear")
@@ -1462,7 +1495,8 @@ _HOST_DIRS = {".claude": "claude", ".codex": "codex"}
 
 
 def _under(path, directory):
-    """True when the absolute `path` lies inside the absolute `directory`, compared as written (case folded on Windows)."""
+    """True when the absolute `path` lies inside the absolute `directory`, compared as written (case folded on Windows), or
+    through another spelling of the same existing directory (same_path)."""
     try:
         base = os.path.normcase(os.path.normpath(os.path.expanduser(directory)))
         text = os.path.normcase(os.path.normpath(path))
@@ -1470,7 +1504,13 @@ def _under(path, directory):
         return False
     if not directory or not os.path.isabs(base):
         return False
-    return text.startswith(base.rstrip("\\/") + os.sep)
+    if text.startswith(base.rstrip("\\/") + os.sep):
+        return True
+    # Another spelling of the directory (letter case on a case-insensitive volume): an ancestor of `path` is the same one.
+    for ancestor in Path(text).parents:
+        if same_path(ancestor, base):
+            return True
+    return False
 
 
 def _codex_shaped(data):

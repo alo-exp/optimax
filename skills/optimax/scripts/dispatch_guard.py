@@ -1050,7 +1050,7 @@ def _survey(request, env, wanted=frozenset(), targets=(), prefixes=()):
     roots, seen = [], False
     for base in request.bases:
         candidate = str(request.activation.primary_root(base))
-        if candidate in roots:
+        if any(request.activation.same_path(candidate, known) for known in roots):
             continue
         roots.append(candidate)
         unreadable = []
@@ -1440,8 +1440,8 @@ def _base_command(root, session, here, user, windows):
 def _shown_root(holder, root):
     bound = holder.scan.bound
     try:
-        return bound if bound and os.path.samefile(bound, root) else root  # e.g. a case-variant spelling
-    except OSError:
+        return bound if bound and _activation().same_path(bound, root) else root  # e.g. a case-variant spelling
+    except Exception:
         return root
 
 
@@ -1593,11 +1593,9 @@ def _background_running(tasks):
 def _under(path, directory):
     """True when the absolute `path` lies inside the absolute `directory`, as activation._under compares them."""
     try:
-        base = os.path.normcase(os.path.normpath(os.path.expanduser(directory)))
-        text = os.path.normcase(os.path.normpath(path))
-    except (TypeError, ValueError):
+        return bool(_activation()._under(path, directory))
+    except Exception:
         return False
-    return bool(directory) and os.path.isabs(base) and text.startswith(base.rstrip("\\/") + os.sep)
 
 
 def _stop_host(payload, env=None):
@@ -1926,11 +1924,24 @@ def _subagent_task(payload):
     return ""
 
 
+def _relative_to(path, root):
+    """`os.path.relpath(path, root)`, where `root` may be another spelling (letter case) of an ancestor of `path`."""
+    same = _activation().same_path
+    ancestor = path
+    while True:
+        if same(ancestor, root):
+            return os.path.relpath(path, ancestor)
+        parent = os.path.dirname(ancestor)
+        if parent == ancestor:
+            return os.path.relpath(path, root)
+        ancestor = parent
+
+
 def _parent_rollout(path, thread, env, deadline):
     """Find a unique parent by thread ID, not by task name or by a path taken from transcript content."""
     root = _codex_sessions_root(env)
     try:
-        relative = os.path.relpath(os.path.realpath(path), root)
+        relative = _relative_to(os.path.realpath(path), root)
     except ValueError:  # a custom Windows Codex home may live on a different drive
         return None
     match = re.fullmatch(r"(\d{4})/(\d{2})/(\d{2})/rollout-[^/]+\.jsonl", relative.replace(os.sep, "/"))
