@@ -283,7 +283,7 @@ def main(argv=None):
         print("usage: python3 -I -B scripts/work_breakdown.py < request.json")
         return 0
     try:
-        request = json.load(sys.stdin)
+        request = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
         fields = {"plan", "accepted", "running", "capacity", "other_inflight", "enabled"}
         if not isinstance(request, dict) or set(request) - fields:
             raise ValueError("request must be a readiness object with known fields")
