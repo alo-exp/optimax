@@ -3144,6 +3144,24 @@ class RootLockAndLedgerErrorTests(unittest.TestCase):
                     os.environ["OPTIMAX_LOCK_TIMEOUT"] = bad
                     self.assertEqual(performance._lock_timeout(), 15)
 
+    def test_damaged_row_names_its_line_when_another_field_is_over_the_csv_limit(self):
+        self.cli_json(self.root, "on", "--platform", "codex")
+        self.cli_json(self.root, "prepare", str(self.prepare_request()))
+        ledger = self.ledger(self.root)
+        with ledger.open(newline="", encoding="utf-8") as stream:
+            reader = csv.DictReader(stream)
+            header = list(reader.fieldnames)
+            rows = [dict(row) for row in reader]
+        rows[1]["timestamp"] = "not-a-time"
+        rows[3]["data"] = "x" * 140000
+        with ledger.open("w", newline="", encoding="utf-8") as stream:
+            writer = csv.DictWriter(stream, fieldnames=header)
+            writer.writeheader()
+            writer.writerows(rows)
+        result = self.cli(self.root, "status")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("sequence 2, line 3", result.stderr)
+
     def test_damaged_row_fails_every_command_with_path_line_and_remedy(self):
         self.cli_json(self.root, "on", "--platform", "codex")
         self.cli_json(self.root, "prepare", str(self.prepare_request()))

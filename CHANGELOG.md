@@ -172,6 +172,7 @@ Controller (`performance.py`):
 - Concurrent `on` and `off` with `--scope project` save the standing default in the same order as the session changes.
 - An identical unverified `assess` retry repeats the user-facing notice without appending an event.
 - Request files inside `model-perf/` are refused even when the path uses another spelling on a case-insensitive filesystem.
+- A damaged ledger row is reported with its line number even when another row has a field over the CSV size limit.
 
 Receipt (`receipt.py`):
 
