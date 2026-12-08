@@ -2112,5 +2112,54 @@ class ReleaseFixTests(Sandbox):
         self.assertEqual(stop["hooks"][0]["command"], guard["hooks"][0]["command"])  # one script, dispatched on the event
 
 
+class LedgerAncestorTests(Sandbox):
+    def test_checkout_under_model_perf_ancestor_can_save_project_default(self):
+        proj = self.base / "model-perf" / "proj"
+        (proj / ".git").mkdir(parents=True)
+        activation.check_target(proj, "project", env={}, home=self.home)
+        data = activation.write_default(proj, "project", "alice", True, env={}, home=self.home, now=NOW)
+        self.assertEqual(data["default"], "on")
+        self.assertEqual(activation.resolve(proj, env={}, home=self.home)["default"], "on")
+
+    def test_target_inside_own_ledger_directory_is_refused_even_through_alias(self):
+        proj = self.base / "proj"
+        (proj / ".git").mkdir(parents=True)
+        (proj / "model-perf").mkdir()
+        link = self.base / "alias"
+        os.symlink(proj / "model-perf", link)
+        for prefs in (proj / "model-perf" / "prefs.json", link / "prefs.json"):
+            with self.subTest(prefs=str(prefs)):
+                env = {"OPTIMAX_PREFS_PATH": str(prefs)}
+                with self.assertRaisesRegex(ValueError, "ledger directory"):
+                    activation.check_target(proj, "user", env=env, home=self.home)
+                with self.assertRaisesRegex(ValueError, "ledger directory"):
+                    activation.write_default(proj, "user", "alice", True, env=env, home=self.home, now=NOW)
+        self.assertEqual(list((proj / "model-perf").iterdir()), [])
+
+
+class CaseSpellingTests(Sandbox):
+    def test_case_only_respelling_of_same_checkout_is_not_foreign(self):
+        upper = self.base / "Proj"
+        upper.mkdir()
+        lower = self.base / "proj"
+        if not lower.exists():
+            self.skipTest("case-sensitive filesystem")
+        (upper / ".git").mkdir()
+        activation.write_default(upper, "project", "alice", True, env={}, home=self.home, now=NOW)
+        result = activation.resolve(lower, env={}, home=self.home)
+        self.assertEqual(result["default"], "on")
+        self.assertNotIn("foreign_pref", result["reasons"])
+
+    def test_copied_checkout_is_still_foreign(self):
+        import shutil
+        (self.root / ".git").mkdir()
+        activation.write_default(self.root, "project", "alice", True, env={}, home=self.home, now=NOW)
+        copy = self.base / "copy"
+        shutil.copytree(self.root, copy)
+        result = activation.resolve(copy, env={}, home=self.home)
+        self.assertEqual(result["default"], "unset")
+        self.assertIn("foreign_pref", result["reasons"])
+
+
 if __name__ == "__main__":
     unittest.main()

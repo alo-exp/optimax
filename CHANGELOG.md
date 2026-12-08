@@ -213,6 +213,8 @@ Hooks and activation:
 - `activation.py user` prints the local identity resolution without starting Git.
 - SessionStart names multiple ledgers holding the session and asks which to check instead of directing activation under an unrelated standing default.
 - `activation.py user` never starts Git, so it reports no id where the hook and the controller would find one from `git config github.user`. The docs now say so.
+- A project default can be saved for a checkout that sits under a directory named `model-perf`. Only a preference path inside the project's own `model-perf/` is refused, also through a symlink.
+- A saved project default still applies when the same checkout is reached by a path that differs only in letter case on a case-insensitive filesystem. A copied or different checkout is still refused.
 
 Other scripts:
 

@@ -374,10 +374,20 @@ def _check_record(data, scope, binding):
         if not isinstance(data["root"], str) or (binding["root_id"] is not None
                                                   and not isinstance(data["root_id"], str)):
             return None, "corrupt_pref"
-        if data["root"] != binding["root"] or (binding["root_id"] is not None
-                                                and data["root_id"] != binding["root_id"]):
+        if not _same_root(data["root"], binding["root"]) or (binding["root_id"] is not None
+                                                              and data["root_id"] != binding["root_id"]):
             return None, "foreign_pref"
     return data, None
+
+
+def _same_root(stored, current):
+    """The stored root names the current checkout: equal text, or the same existing directory."""
+    if stored == current:
+        return True
+    try:
+        return os.path.samefile(stored, current)
+    except (OSError, ValueError):
+        return False
 
 
 def _load_layer(path, scope, env_user, reasons, binding=None):
@@ -690,13 +700,16 @@ def _target(root, scope, env, home):
     return path
 
 
-def _check_not_ledger(path):
-    """Preferences may not be published inside a ledger directory, even through an alias."""
+def _check_not_ledger(path, root):
+    """Preferences may not be published inside the project's own ledger directory, even through an alias."""
     try:
         targets = (path, path.resolve(), path.parent.resolve() / path.name)
+        base = primary_root(root).resolve().parts
     except (OSError, RuntimeError) as error:
         raise ValueError("cannot resolve preference path: %s" % error) from None
-    if any(part.casefold() == "model-perf" for target in targets for part in target.parts):
+    folded = tuple(part.casefold() for part in base)
+    if any(len(target.parts) > len(base) and tuple(part.casefold() for part in target.parts[:len(base)]) == folded
+           and target.parts[len(base)].casefold() == "model-perf" for target in targets):
         raise ValueError("preference path must not be in the ledger directory (model-perf)")
 
 
@@ -711,7 +724,7 @@ def check_target(root, scope, env=None, home=None):
     if scope == "project" and not primary_root(root).is_dir():
         raise ValueError("root must be an existing project directory")
     path = _target(root, scope, env, home)
-    _check_not_ledger(path)
+    _check_not_ledger(path, root)
     if path.is_dir():
         raise ValueError("preference path is a directory")
     if path.parent.exists() and not path.parent.is_dir():
@@ -751,8 +764,8 @@ def write_default(root, scope, user_id, enabled, env=None, home=None, now=None):
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
     def check_publication(destination):
-        _check_not_ledger(path)
-        _check_not_ledger(destination)
+        _check_not_ledger(path, root)
+        _check_not_ledger(destination, root)
 
     _atomic_write(path, json.dumps(record, indent=2, sort_keys=True) + "\n", mode=0o600,
                   check_target=check_publication)
