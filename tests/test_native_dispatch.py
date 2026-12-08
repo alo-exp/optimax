@@ -526,10 +526,10 @@ class ReservationThroughGuardTests(unittest.TestCase):
         from performance import Engine
         self.Engine = Engine
 
-    def guard(self, tool, session, tool_input):
+    def guard(self, tool, session, tool_input, scripts=ROOT / "scripts"):
         payload = {"session_id": session, "cwd": str(self.root), "hook_event_name": "PreToolUse",
                    "tool_name": tool, "tool_input": tool_input}
-        return subprocess.run([sys.executable, "-I", "-B", str(ROOT / "scripts/dispatch_guard.py")],
+        return subprocess.run([sys.executable, "-I", "-B", str(scripts / "dispatch_guard.py")],
                               input=json.dumps(payload), text=True, capture_output=True, env=self.env, timeout=60)
 
     def test_claude_prepared_dispatch_is_allowed_and_the_same_brief_without_its_marker_is_denied(self):
@@ -547,6 +547,50 @@ class ReservationThroughGuardTests(unittest.TestCase):
         denied = self.guard("Agent", "claude-session", unmarked)
         self.assertEqual(denied.returncode, 0, denied.stderr)
         self.assertEqual(json.loads(denied.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_claude_cli_uses_the_same_local_role_agent_as_the_guard(self):
+        plugin = self.root.with_name("skill-only")
+        scripts = plugin / "skills" / "optimax" / "scripts"
+        scripts.parent.mkdir(parents=True)
+        scripts.symlink_to(ROOT / "scripts", target_is_directory=True)
+        session = "claude-session"
+        engine = self.Engine(self.root, "alice")
+        engine.set_enabled(session, True, platform="claude")
+        run = engine.prepare(session, "claude", "executor", tier="low", models=CLAUDE_MODELS,
+                             available_steps=list(range(8)))
+        request = dict(reservation=run, brief="Do the assigned work.", route="claude-agent",
+                       capabilities=claude_agent_capabilities())
+        path = plugin / "request.json"
+
+        def prepare(**static):
+            request["capabilities"]["static_arguments"] = static
+            path.write_text(json.dumps(request), encoding="utf-8")
+            return subprocess.run([sys.executable, "-I", "-B", str(scripts / "native_dispatch.py"), str(path)],
+                                  text=True, capture_output=True, env=self.env, timeout=60)
+
+        def assert_allowed(result, expected_type):
+            self.assertEqual(result.returncode, 0, result.stderr)
+            tool_input = json.loads(result.stdout)["arguments"]
+            if expected_type is None:
+                self.assertNotIn("subagent_type", tool_input)
+            else:
+                self.assertEqual(tool_input["subagent_type"], expected_type)
+            allowed = self.guard("Agent", session, tool_input, scripts=scripts)
+            self.assertEqual((allowed.returncode, allowed.stdout.strip(), allowed.stderr), (0, "", ""))
+
+        with self.subTest(static_type=None):
+            assert_allowed(prepare(), None)
+        with self.subTest(static_type="general-purpose"):
+            assert_allowed(prepare(subagent_type="general-purpose"), "general-purpose")
+
+        name = "optimax-executor-haiku"
+        agent = plugin / "agents" / (name + ".md")
+        agent.parent.mkdir()
+        agent.write_text(f"---\nname: {name}\n---\n", encoding="utf-8")
+        assert_allowed(prepare(), "optimax:" + name)
+        rejected = prepare(subagent_type="general-purpose")
+        self.assertEqual(rejected.returncode, 2, rejected.stderr)
+        self.assertIn("static subagent_type conflicts with the prepared role; use optimax:" + name, rejected.stderr)
 
     def test_codex_prepared_spawn_is_allowed_under_its_task_name_and_another_name_is_denied(self):
         engine = self.Engine(self.root, "alice")

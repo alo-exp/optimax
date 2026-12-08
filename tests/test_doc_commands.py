@@ -148,7 +148,7 @@ class DispatchGuardDocTests(DocTestCase):
         text = normal(read("skills/optimax/SKILL.md"))
         for contract in ("a finished helper whose run is assessed gets no follow-up work",
                          "`sendmessage`", "`followup_task`", "`send_message`",
-                         "new or fix work is a new prepared dispatch",
+                         "new adaptive work, including fixes, is a new prepared dispatch",
                          "the guard denies it"):
             self.assertDocHas(text, contract, "SKILL.md")
         # The 0.7.5 text said the guard does not check SendMessage; 0.7.6 does.
@@ -286,6 +286,11 @@ class ChangelogDocTests(DocTestCase):
             "no longer needs the tool's mcp launcher", "keeps every tool routed",
             "native dispatch adds `brief_budget_line` to the task brief when `prepare` supplied it and the brief "
             "does not already contain that exact line.",
+            # TL4 follow-ups
+            "native dispatch keeps the skill-only fallback even when the scripts are symlinked to a checkout",
+            "paste the `brief_budget_line` from `prepare` into each prepared brief",
+            "for report-only work, the orchestrator chooses and states an explicit `turn budget: n turns` "
+            "and requests a handoff at about 80%",
             # context stack
             "`wire --surface cli`", "`--remove-mcp`", "`ensure`", "`recall`", "`on --auto-install`",
             "per-host back-off", "24-hour per-tool failure back-off", "a new pin table resets", "256 kib",
@@ -1878,15 +1883,30 @@ class UsageBudgetDocTests(DocTestCase):
     """0.7.7 W4/W5: budgets, the wave gate, usage capture and the brief rules, in SKILL.md and calculator.md."""
 
     def test_skill_brief_rules(self):
-        self.assertDocHasAll(normal(read("skills/optimax/SKILL.md")), (
-            "`brief_budget_line`", "turn budget: n turns (~x tokens). at about 80% of it, stop and write a handoff "
-            "report (done, not done, next step).",
+        text = normal(read("skills/optimax/SKILL.md"))
+        self.assertDocHasAll(text, (
             "haiku about 60k tokens of material per partition", "other models about 120k",
             "5x above 100k prompt tokens", "about 23k tokens below",
             "batch independent read-only tool calls into one message",
             "polled at most every 4 minutes", "\"wave_ok\": true", "multiple of 50", "question ui",
             "the receipt's `source_path` as `usage`",
         ), "SKILL.md")
+        section = text.split("## delegate and accept", 1)[1].split(" ## ", 1)[0]
+        self.assertDocHasAll(section, (
+            "with a valid matching adaptive reservation, paste the exact `brief_budget_line` from `prepare`: "
+            "`turn budget: n turns (~x tokens). at about 80% of it, stop and write a handoff report (done, not done, "
+            "next step).` include the corresponding prepared marker, controller run id and epoch",
+            "for report-only or other unscored work, the orchestrator independently chooses and states "
+            "`turn budget: n turns` and instructs the helper to stop at about 80% and write a handoff report. "
+            "use the applicable unscored marker, with no controller run id or epoch. "
+            "do not run `prepare` just to get a budget or submit an adaptive score for unscored work",
+            "the controller prepares executor and advisor runs",
+            "run `prepare` before dispatching adaptive work that does not already have a valid matching reservation",
+            "for adaptive work, reserve their runs with `prepare` and pass each helper its marker. "
+            "for permitted unscored work, use the applicable unscored marker",
+            "for permitted unscored work, use the applicable marker without preparing a run",
+        ), "SKILL.md Delegate and accept")
+        self.assertDocLacks(section, "run `prepare` for each helper", "SKILL.md Delegate and accept")
 
     def test_calculator_documents_prepare_keys_and_the_sidecar(self):
         self.assertDocHasAll(normal(read("skills/optimax/references/calculator.md")), (
@@ -1962,10 +1982,17 @@ class TL2DocTests(DocTestCase):
 
     def test_native_dispatch_docs_mirror_the_static_type_rule(self):
         rule = normal(
-            "When the matching role-agent file exists, a matching static `subagent_type` is accepted. "
-            "A generic static `subagent_type` (`general-purpose`, `claude`, or an empty value) or a different "
-            "Optimax role agent (including the wrong Haiku variant) raises `ValueError` during preparation and "
-            "names the matching agent."
+            "On the `claude-agent` route, if the schema allows `subagent_type`, the adapter looks for the "
+            "matching regular `agents/<name>.md` beside the `skills/` directory of the installation it runs "
+            "from, not in a checkout reached by following a scripts symlink. When that file exists, the "
+            "adapter sets `subagent_type` to the run's role agent (`optimax:optimax-executor`, "
+            "`optimax:optimax-executor-haiku` for a Haiku launch, or `optimax:optimax-advisor`) if no static "
+            "type is set, and accepts a matching static type. A generic static `subagent_type` "
+            "(`general-purpose`, `claude`, or an empty value) or a different Optimax role agent (including "
+            "the wrong Haiku variant) raises `ValueError` during preparation and names the matching agent. "
+            "Without the matching local file, a skill-only installation keeps the previous dispatch behavior: "
+            "the adapter does not add `subagent_type` and preserves otherwise valid static types such as "
+            "`general-purpose`. The schema's required arguments still apply."
         )
         for name in ("skills/optimax/references/native-modes.md", "site/content/docs/hosts-and-native-modes.md"):
             with self.subTest(doc=name):

@@ -10,7 +10,7 @@ Optimax separates four kinds of evidence, and so should every claim about it: a 
 
 ## The Python suite
 
-Run it from the repository root with `python3 -B -m unittest discover -s tests`. On 4 December 2026, a run of the full suite on Linux with Python 3.13.18 ran 3,395 tests with none failing, skipped tests included, against the 0.7.7 source tree. The suite uses temporary directories, fake binaries, fake MCP servers and real temporary git repositories, and its stack tests run against temporary homes.
+Run it from the repository root with `python3 -B -m unittest discover -s tests`. On 4 December 2026, a run of the full suite on Linux with Python 3.13.18 ran 3,396 tests with none failing, skipped tests included, against the 0.7.7 source tree. The suite uses temporary directories, fake binaries, fake MCP servers and real temporary git repositories, and its stack tests run against temporary homes.
 
 | File | Tests | What it covers |
 | --- | --- | --- |
@@ -34,7 +34,7 @@ Run it from the repository root with `python3 -B -m unittest discover -s tests`.
 | `test_instruction_audit.py` | 32 | The activation instruction audit and its safety boundaries |
 | `test_session_policy.py` | 13 | Orchestrator recommendation, consultation gate and execution contract helpers |
 | `test_work_breakdown.py` | 55 | The readiness and execution-checkpoint validator |
-| `test_native_dispatch.py` | 41 | Dispatch argument preparation, fail-closed capability checks and receipt validation |
+| `test_native_dispatch.py` | 42 | Dispatch argument preparation, fail-closed capability checks and receipt validation |
 | `test_receipt.py` | 88 | The receipt finder, tested against sanitised copies of real Claude Code and Codex host records, plus the Pi `pi-preflight` check and the gateway-attested `pi` report against synthetic Pi sessions, `models.json` files and gateway logs |
 | `test_receipt_docs.py` | 14 | Packaged instruction contracts for receipts, the Pi gateway section and trusted ids; the module says these do not prove host compliance |
 | `test_review_contracts.py` | 30 | Packaged instruction-contract regressions; the module says these do not prove host compliance |

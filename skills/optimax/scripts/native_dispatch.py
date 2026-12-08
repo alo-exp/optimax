@@ -22,6 +22,7 @@ integration is not implemented.
 """
 import copy
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -96,9 +97,9 @@ def _argument_schema(route, capabilities):
 
 
 def _plugin_has(name):
-    """True when this plugin ships agents/<name>.md: the dispatch guard's own rule (dispatch_guard._plugin_has)."""
+    """Check for agents/<name>.md at the adapter's own location, without following the scripts symlink."""
     try:
-        return (Path(__file__).resolve().parents[3] / "agents" / (name + ".md")).is_file()
+        return (Path(os.path.abspath(__file__)).parents[3] / "agents" / (name + ".md")).is_file()
     except (OSError, IndexError):
         return False
 
