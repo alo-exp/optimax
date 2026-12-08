@@ -541,7 +541,8 @@ class Controller:
                           LOCALAPPDATA=os.path.join(scratch, "AppData", "Local"),
                           XDG_CONFIG_HOME=os.path.join(scratch, ".config"), XDG_DATA_HOME=os.path.join(scratch, ".local", "share"),
                           XDG_CACHE_HOME=os.path.join(scratch, ".cache"), XDG_STATE_HOME=os.path.join(scratch, ".local", "state"),
-                          CODEX_HOME=os.path.join(scratch, ".codex"))
+                          CODEX_HOME=os.path.join(scratch, ".codex"),
+                          CLAUDE_CONFIG_DIR=os.path.join(scratch, ".claude"))
             for name in ("HOMEDRIVE", "HOMEPATH"):
                 merged.pop(name, None)
         return merged

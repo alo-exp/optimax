@@ -5122,5 +5122,30 @@ class DiffRedactionUnitTests(unittest.TestCase):
                          "--- a/home/u/.agentmemory/.env\n+++ b/home/u/.agentmemory/.env\n@@ -1 +1 @@\n-X=1\n+X=2\n")
 
 
+class ChildEnvScratchTests(unittest.TestCase):
+    def _controller(self, env):
+        ctl = stack.Controller.__new__(stack.Controller)
+        ctl.env = env
+        return ctl
+
+    def test_scratch_redirects_a_set_claude_config_dir_into_the_scratch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            real = os.path.join(tmp, "real-claude")
+            scratch = os.path.join(tmp, "scratch")
+            out = self._controller({"CLAUDE_CONFIG_DIR": real}).child_env(scratch=scratch)
+            self.assertEqual(out["CLAUDE_CONFIG_DIR"], os.path.join(scratch, ".claude"))
+
+    def test_scratch_sets_claude_config_dir_when_the_parent_has_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scratch = os.path.join(tmp, "scratch")
+            out = self._controller({}).child_env(scratch=scratch)
+            self.assertEqual(out["CLAUDE_CONFIG_DIR"], os.path.join(scratch, ".claude"))
+
+    def test_without_scratch_claude_config_dir_is_unchanged(self):
+        out = self._controller({"CLAUDE_CONFIG_DIR": "/real"}).child_env()
+        self.assertEqual(out["CLAUDE_CONFIG_DIR"], "/real")
+        self.assertNotIn("CLAUDE_CONFIG_DIR", self._controller({}).child_env())
+
+
 if __name__ == "__main__":
     unittest.main()
