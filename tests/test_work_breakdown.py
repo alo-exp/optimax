@@ -91,6 +91,18 @@ class ReadinessTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "write_paths"):
             readiness([task("a", paths=["src\\app.py"]), task("b", paths=["src/app.py"])], [], [], 2, 0)
 
+    def test_drive_letter_write_paths_are_rejected_as_not_posix(self):
+        for path in ("C:/proj/src/app.py", "C:src/app.py", "c:/x", "C:", "z:rel"):
+            with self.subTest(path=path):
+                with self.assertRaisesRegex(ValueError, r"write_paths.*POSIX"):
+                    readiness([task("a", paths=[path])], [], [], 2, 0)
+        with self.assertRaisesRegex(ValueError, "POSIX"):
+            readiness([task("a", paths=["C:/proj/src/app.py"]), task("b", paths=["src/app.py"])], [], [], 2, 0)
+
+    def test_colon_later_in_a_relative_write_path_is_unchanged(self):
+        result = readiness([task("a", paths=["src/a:b.py"]), task("b", paths=["ab:c"])], [], [], 2, 0)
+        self.assertEqual(result["ready"], ["a", "b"])
+
     def test_forward_slash_write_paths_are_unchanged_by_the_backslash_rule(self):
         result = readiness([task("a", paths=["src/app.py"]), task("b", paths=["src/./app.py"]),
                             task("c", paths=["lib/x.py"])], [], [], 3, 0)

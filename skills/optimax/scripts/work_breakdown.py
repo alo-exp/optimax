@@ -135,6 +135,8 @@ def _normalized_write_paths(paths):
             raise ValueError("write_paths cannot contain NUL or multiple leading slashes")
         if "\\" in path:
             raise ValueError(f"write_paths entry {path!r} contains a backslash; write paths use `/` as the separator")
+        if len(path) >= 2 and path[1] == ":" and path[0].isascii() and path[0].isalpha():
+            raise ValueError(f"write_paths entry {path!r} starts with a Windows drive prefix; write paths are POSIX paths")
         path = posixpath.normpath(path)
         if path == ".." or path.startswith("../"):
             raise ValueError("write_paths must stay within the project-relative root")
