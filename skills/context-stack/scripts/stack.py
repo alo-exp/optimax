@@ -1019,7 +1019,10 @@ def leanctx_telemetry(c, command):
         return "off"
     if not command:
         return None
-    rc, out, _err = c.ctx.runner([command, "telemetry", "status"], env=None, timeout=15)
+    # asked in a scratch HOME (lean-ctx writes telemetry identity and one-shot files when it starts); the user's own
+    # config is copied in read-only so the answer is still the stored preference
+    seed = {os.path.join(".config", "lean-ctx", "config.toml"): hosts_mod.leanctx_config_path(c.home, c.env)}
+    rc, out, _err = stack_probe.ask(c.ctx.runner, c.env, [command, "telemetry", "status"], timeout=15, seed=seed)
     if rc != 0:
         return None
     match = re.search(r"preference:\s*(\w+)", ANSI.sub("", out), re.I)

@@ -8,6 +8,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -16,6 +17,7 @@ import time
 import tempfile
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 try:  # works as a package member and as a top-level script module
     from . import stack_runtime
@@ -271,6 +273,50 @@ def agentmemory_health(base_url="http://localhost:3111", timeout=3, opener=None)
 
 # --------------------------------------------------------------------- command probes
 
+def scratch_env(base, scratch, extra=None):
+    """``base`` (a complete environment) with HOME and every config/data/state/cache directory moved under ``scratch``.
+
+    For a tool started only to be asked something (version, status, help, list): whatever it writes on start-up
+    lands in the scratch directory, never in the user's home."""
+    merged = {str(k): str(v) for k, v in (base or {}).items()}
+    merged.update(extra or {})
+    merged["PYTHONDONTWRITEBYTECODE"] = "1"
+    scratch = str(scratch)
+    merged.update(HOME=scratch, USERPROFILE=scratch, APPDATA=os.path.join(scratch, "AppData", "Roaming"),
+                  LOCALAPPDATA=os.path.join(scratch, "AppData", "Local"),
+                  XDG_CONFIG_HOME=os.path.join(scratch, ".config"), XDG_DATA_HOME=os.path.join(scratch, ".local", "share"),
+                  XDG_CACHE_HOME=os.path.join(scratch, ".cache"), XDG_STATE_HOME=os.path.join(scratch, ".local", "state"),
+                  CODEX_HOME=os.path.join(scratch, ".codex"), CLAUDE_CONFIG_DIR=os.path.join(scratch, ".claude"))
+    drive, tail = os.path.splitdrive(scratch)
+    if "HOMEDRIVE" in merged or "HOMEPATH" in merged:
+        merged.update(HOMEDRIVE=drive, HOMEPATH=tail)
+    return merged
+
+
+def _base_env(env):
+    return os.environ if env is None else env
+
+
+def ask(runner, base_env, argv, timeout=None, cwd=None, seed=None):
+    """Run ``argv`` through ``runner`` in a throw-away HOME (see scratch_env); the directory is removed afterwards.
+
+    ``seed`` maps a path relative to the scratch HOME to a file copied there first (read-only use of the user's
+    own settings, so the tool answers from them without being able to write back)."""
+    scratch = tempfile.mkdtemp(prefix="optimax-ask-")
+    try:
+        for rel, source in (seed or {}).items():
+            try:
+                data = Path(source).read_bytes()
+            except OSError:
+                continue
+            target = Path(scratch) / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        return runner(list(argv), env=scratch_env(base_env, scratch), timeout=timeout, cwd=cwd)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
 def _complete_env(env):
     """The environment a child gets: ``env`` as given (complete), or this process's own when None."""
     if env is None:
@@ -318,12 +364,12 @@ def rtk_identity(cmd, runner=None, env=None):
     run = runner or _default_runner
     base = list(cmd) if isinstance(cmd, (list, tuple)) else [cmd]
     result = {"ok": False, "version": None, "is_rtk_ai": False, "error": None}
-    rc, out, err = run(base + ["--version"], env=env, timeout=10)
+    rc, out, err = ask(run, _base_env(env), base + ["--version"], timeout=10)
     if rc != 0:
         result["error"] = "`%s --version` failed (rc=%s): %s" % (" ".join(base), rc, (err or out).strip()[:200])
         return result
     result["version"] = _parse_version(out + " " + err)
-    rc, out, err = run(base + ["gain", "--help"], env=env, timeout=10)
+    rc, out, err = ask(run, _base_env(env), base + ["gain", "--help"], timeout=10)
     if rc != 0:
         result["error"] = ("`rtk gain --help` failed (rc=%s): not rtk-ai/rtk (a namesake binary?): %s"
                            % (rc, (err or out).strip()[:200]))
@@ -392,7 +438,7 @@ def tool_versions(commands=None, env=None, runner=None, tools=None):
                 continue
             entry["error"] = "no context-mode package.json beside %s" % path
             continue
-        rc, text, err = run([path, "--version"], env=env, timeout=10)
+        rc, text, err = ask(run, _base_env(env), [path, "--version"], timeout=10)
         version = _parse_version(text + " " + err) if rc == 0 else None
         if version:
             entry.update(ok=True, version=version)

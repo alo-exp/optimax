@@ -167,12 +167,13 @@ elif args[:1] == ["config"]:
     else:
         print("usage: lean-ctx config set <key> <value>")
 elif args[:1] == ["telemetry"]:
-    state = os.path.join(home, ".fake-leanctx-telemetry")
+    data = load()  # like the real tool, the preference lives in its config file ([telemetry] preference)
     if args[1:2] == ["off"]:
-        open(state, "w").write("disabled")
+        data.setdefault("telemetry", {})["preference"] = "disabled"
+        dump(data)
         print("telemetry disabled")
     elif args[1:2] in ([], ["status"]):
-        on = not os.path.exists(state) or open(state).read().strip() != "disabled"
+        on = data.get("telemetry", {}).get("preference") != "disabled"
         if os.environ.get("FAKE_LEANCTX_TELEMETRY_STATUS_FAIL"):
             sys.stderr.write("telemetry unavailable\\n"); sys.exit(1)
         print("  Preference: \\x1b[32m%s\\x1b[0m" % ("enabled" if on else "disabled"))
@@ -1518,8 +1519,8 @@ class LeanctxTelemetryCliTests(StackCase):
     """LeanCTX ships pseudonymous product telemetry on by default: verify warns, `telemetry_off` is its own opt-in."""
 
     def telemetry_state(self):
-        marker = self.home / ".fake-leanctx-telemetry"
-        return marker.read_text() if marker.exists() else "enabled"
+        text = self.leanctx_toml.read_text() if self.leanctx_toml.exists() else ""
+        return "disabled" if 'preference = "disabled"' in text else "enabled"
 
     @needs_toml
     def test_verify_warns_while_telemetry_is_on_without_failing(self):
@@ -1537,7 +1538,7 @@ class LeanctxTelemetryCliTests(StackCase):
         self.assertEqual(self.wire_all()[0], 0)
         for env in ({"DO_NOT_TRACK": "1"}, {"LEAN_CTX_TELEMETRY": "off"}):
             self.assertEqual(self.check(self.js("verify", env=env)[1], "leanctx-telemetry")["status"], "pass", env)
-        (self.home / ".fake-leanctx-telemetry").write_text("disabled")
+        self.put(self.leanctx_toml, self.leanctx_toml.read_text() + '\n[telemetry]\npreference = "disabled"\n')
         self.assertEqual(self.check(self.js("verify")[1], "leanctx-telemetry")["status"], "pass")
 
     @needs_toml
@@ -3565,6 +3566,77 @@ class ReadOnlyCommandsDoNotLetToolsWriteIntoHomeTests(StackCase):
         before = self.snapshot()
         self.js("wire", "--tools", "all", "--yes", "--dry-run", "--platform", "both")
         self.assertEqual(self.snapshot(), before)
+
+
+class AskOnlyProbesRunInScratchHomeTests(StackCase):
+    """A tool started only to be asked something (version, telemetry status) runs in a scratch HOME with its XDG,
+    APPDATA and LOCALAPPDATA siblings, so it can never write telemetry or identity files into the user's home."""
+
+    RECORDER = ("import os, sys, json\n"
+                "if os.environ.get('FAKE_RECORD') and sys.argv[1:2] not in (['mcp'], ['install'], ['connect']):\n"
+                "    seen = {k: os.environ.get(k) for k in ('HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME',\n"
+                "                                           'XDG_CACHE_HOME', 'APPDATA', 'LOCALAPPDATA')}\n"
+                "    seen['argv'] = sys.argv[1:]\n"
+                "    with open(os.environ['FAKE_RECORD'], 'a') as handle:\n"
+                "        handle.write(json.dumps(seen) + '\\n')\n"
+                "    for rel in ('.local/state/lean-ctx/telemetry_v2_one_shots.json', '.local/share/lean-ctx/telemetry_identity.json'):\n"
+                "        path = os.path.join(os.environ['HOME'], rel)\n"
+                "        os.makedirs(os.path.dirname(path), exist_ok=True)\n"
+                "        open(path, 'w').write('{}')\n")
+
+    def setUp(self):
+        super().setUp()
+        self.record = self.base / "record.jsonl"
+        self.sentinel = self.base / "sentinel-home"
+        self.sentinel.mkdir()
+        patcher = mock.patch.dict(os.environ, {"HOME": str(self.sentinel)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.env["FAKE_RECORD"] = str(self.record)
+
+    def prepare(self):
+        self.full_stack()
+        for name in ("lean-ctx", "graphify", "graphify-mcp", "agentmemory", "rtk"):
+            write_exe(self.bin / name, self.RECORDER + STASH_SOURCES[name])
+
+    def records(self, *argv):
+        if not self.record.exists():
+            return []
+        rows = [json.loads(line) for line in self.record.read_text().splitlines()]
+        return [row for row in rows if not argv or row["argv"] == list(argv)]
+
+    def assert_scratch(self, rows, label):
+        self.assertTrue(rows, label)
+        for row in rows:
+            scratch = row["HOME"]
+            self.assertNotIn(scratch, (str(self.home), str(self.sentinel)), (label, row))
+            for key in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "APPDATA", "LOCALAPPDATA"):
+                self.assertTrue(row[key].startswith(scratch), (label, key, row))
+        self.assertEqual([p for p in self.home.rglob("telemetry_*.json")], [], label)
+        self.assertEqual(list(self.sentinel.rglob("*")), [], label)
+
+    @unittest.skipIf(os.name == "nt", "the fake lean-ctx is a POSIX shebang script")
+    def test_telemetry_status_runs_in_a_scratch_home(self):
+        self.prepare()
+        code, result = self.js("plan", "--tools", "all", "--platform", "both")
+        self.assertEqual(code, 0, result)
+        self.assert_scratch(self.records("telemetry", "status"), "telemetry status")
+
+    @needs_toml
+    @unittest.skipIf(os.name == "nt", "the fake tools are POSIX shebang scripts")
+    def test_telemetry_status_still_reports_the_users_stored_preference(self):
+        self.prepare()
+        self.assertEqual(self.wire_all()[0], 0)
+        self.js("wire", "--tools", "all", "--yes", "--platform", "both", "--opt-in", "telemetry_off")
+        check = self.check(self.js("verify")[1], "leanctx-telemetry")
+        self.assertEqual(check["status"], "pass")
+
+    @unittest.skipIf(os.name == "nt", "the fake tools are POSIX shebang scripts")
+    def test_version_probes_run_in_a_scratch_home(self):
+        self.prepare()
+        for command in (("status",), ("verify",), ("plan", "--tools", "all")):
+            self.js(*command, "--platform", "both")
+        self.assert_scratch(self.records("--version"), "--version")
 
 
 class DiffsShowNoNeighbouringSecretsTests(StackCase):
