@@ -2,7 +2,7 @@
 
 Put these sections in the ordinary task report or existing project artifact; do not create a second assessment ledger or mandatory state file. Adapt columns to the evidence while preserving the distinctions below.
 
-State the authorized scope, requirement sources, accepted decisions, goals/non-goals, final candidate and delivered revision. Record which [fixed-review branch](../../optimax/references/calculator.md#fixed-review-and-dispatch-limits) applies: policy enabled with a valid matching pre-dispatch adaptive reservation follows existing adaptive eligibility rules; an unmatched review, or one run when the policy is off, is report-only, with no adaptive assessment even with a later receipt. Preserve existing history and host controls. Declare denominators: contracted rungs, covered scope/partitions, acceptance criteria, and any exclusions. Report incomplete and blocked items explicitly.
+State the authorized scope, requirement sources, accepted decisions, goals/non-goals, final candidate and delivered revision. Record which [fixed-review branch](../../optimax/references/calculator/contract-and-limits.md#fixed-review-and-dispatch-limits) applies: policy enabled with a valid matching pre-dispatch adaptive reservation follows existing adaptive eligibility rules; an unmatched review, or one run when the policy is off, is report-only, with no adaptive assessment even with a later receipt. Preserve existing history and host controls. Declare denominators: contracted rungs, covered scope/partitions, acceptance criteria, and any exclusions. Report incomplete and blocked items explicitly.
 
 ## Rung coverage
 

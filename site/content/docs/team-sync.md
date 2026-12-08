@@ -6,7 +6,7 @@ group: Concepts
 keywords: [team sync, team.json, ledger sync, reconcile, git, main wins, epoch re-anchor, publication notice, cloud sessions, OPTIMAX_SYNC]
 ---
 
-Cloud sessions start from a clean checkout, and parallel threads each learn something. Team score sync lets a repository carry the ledger through git so that learning survives. It was introduced as an opt-in in 0.4.0 and became a per-project setting in 0.6.0. The code is the `sync` and `reconcile` commands of `performance.py`. The normative text is [`references/calculator.md`](https://github.com/alo-exp/optimax/blob/main/skills/optimax/references/calculator.md#ledger-git-sync) and the [policy reference](https://github.com/alo-exp/optimax/blob/main/skills/optimax/references/policy.md).
+Cloud sessions start from a clean checkout, and parallel threads each learn something. Team score sync lets a repository carry the ledger through git so that learning survives. It was introduced as an opt-in in 0.4.0 and became a per-project setting in 0.6.0. The code is the `sync` and `reconcile` commands of `performance.py`. The normative text is [`references/calculator.md`](https://github.com/alo-exp/optimax/blob/main/skills/optimax/references/calculator/ledger-sync.md#ledger-git-sync) and the [policy reference](https://github.com/alo-exp/optimax/blob/main/skills/optimax/references/policy.md).
 
 ## Enabling it
 
