@@ -884,8 +884,8 @@ def _launches_script(program: Optional[str], args: Sequence[str], script: str) -
 
 
 def _is_cm_server(name: Any, entry: Any) -> bool:
-    """A server registration that launches Context Mode, whatever its key: its PROGRAM is ``context-mode``, a package
-    runner (``npx -y context-mode``) starts that package, or Node runs its ``context-mode/server.mjs``.  An argument
+    """A server registration that launches Context Mode: its key is the canonical ``context-mode`` key, or its
+    PROGRAM is ``context-mode``, a package runner (``npx -y context-mode``) starts that package, or Node runs its ``context-mode/server.mjs``.  An argument
     that merely ends in the name (``python3 /srv/tools/context-mode``) does not make a server Context Mode."""
     if _is_cm_name(name):
         return True
@@ -1457,13 +1457,17 @@ def apply(changes: Iterable[Change], env: Optional[Mapping[str, str]] = None, ho
                 if backup_root is None:
                     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
                     backup_root = rt.backups_dir(env, home) / stamp
-                backup = backup_root / _backup_name(path)
-                backup.parent.mkdir(parents=True, exist_ok=True)
                 try:
-                    os.chmod(str(backup.parent), 0o700)
-                except OSError:
-                    pass
-                _atomic_write(backup, current, default_mode=0o600)
+                    backup = backup_root / _backup_name(path)
+                    backup.parent.mkdir(parents=True, exist_ok=True)
+                    try:
+                        os.chmod(str(backup.parent), 0o700)
+                    except OSError:
+                        pass
+                    _atomic_write(backup, current, default_mode=0o600)
+                except OSError as exc:
+                    result.errors.append("could not back up {} before writing ({}); left it unchanged".format(path, exc))
+                    continue
                 result.backups.append(str(backup))
             try:
                 _atomic_write(path, final)
