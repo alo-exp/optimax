@@ -221,6 +221,13 @@ class InvalidPrefTests(Sandbox):
                 self.put_scoped(text)
                 self.assertIgnored("corrupt_pref")
 
+    def test_a_utf8_bom_in_a_hand_edited_preference_file_is_read(self):
+        self.project_file().parent.mkdir(parents=True)
+        self.project_file().write_bytes(b"\xef\xbb\xbf" + json.dumps(record("on")).encode("utf-8"))
+        result = self.resolve()
+        self.assertEqual(result["default"], "on")
+        self.assertNotIn("corrupt_pref", result["reasons"])
+
     def test_binary_and_huge_file(self):
         self.project_file().parent.mkdir(parents=True)
         self.project_file().write_bytes(b"\xff\xfe" * 10)
@@ -308,6 +315,13 @@ class TeamTests(Sandbox):
         self.assertTrue(result["suggest"])
         self.assertEqual(result["default"], "unset")
         self.assertIsNone(result["source"])
+
+    def test_a_utf8_bom_in_the_team_file_is_read(self):
+        self.team_file().parent.mkdir(parents=True)
+        self.team_file().write_bytes(b"\xef\xbb\xbf" + json.dumps({"schema": 1, "suggest": "on"}).encode("utf-8"))
+        result = self.resolve()
+        self.assertTrue(result["suggest"])
+        self.assertNotIn("corrupt_team", result["reasons"])
 
     def test_team_with_other_layers(self):
         self.put(self.team_file(), {"schema": 1, "suggest": "on"})

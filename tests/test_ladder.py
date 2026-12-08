@@ -387,6 +387,15 @@ class LadderTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), before)
             self.assertEqual(list(Path(directory).iterdir()), [path])
 
+    def test_cli_request_file_with_a_utf8_bom_is_read(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "request.json"
+            path.write_bytes(b"\xef\xbb\xbf" + json.dumps(request(scores=[4] * 5)).encode("utf-8"))
+            result = subprocess.run([sys.executable, str(ROOT / "scripts" / "ladder.py"), str(path)],
+                                    capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["selected_step"], 1)
+
     def test_cli_compact_failure(self):
         for content in ["{", "{}", json.dumps(request(scores=[True]))]:
             with self.subTest(content=content), tempfile.TemporaryDirectory() as directory:

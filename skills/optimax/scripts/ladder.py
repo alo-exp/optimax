@@ -384,7 +384,7 @@ def main(argv=None):
     try:
         if len(arguments) != 1:
             raise ValueError("usage: python3 -I -B scripts/ladder.py REQUEST.json")
-        request = json.loads(Path(arguments[0]).read_text(encoding="utf-8"))
+        request = json.loads(Path(arguments[0]).read_text(encoding="utf-8-sig"))
         result = recommend(request)
     except RecursionError:
         print("error: request is nested too deeply", file=sys.stderr)

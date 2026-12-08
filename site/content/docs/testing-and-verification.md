@@ -17,25 +17,25 @@ Run it from the repository root with `python3 -B -m unittest discover -s tests`.
 | `test_path_identity.py` | 18 | One rule for project paths: a case-respelled path to the same directory is the same project wherever a root is compared, pinned, listed or keyed, while two distinct directories stay two projects |
 | `test_performance.py` | 141 | The durable controller: ledger validation and replay, locking and directory pinning, schema upgrade, binding and its error messages, durability, identity, assessment rules and the model-revert guard |
 | `test_performance_activation.py` | 39 | Activation-aware controller behaviour: `--scope` defaults, `--source`, `session_state`, old-reader compatibility |
-| `test_performance_controller.py` | 258 | 0.7.6 controller behaviour: root normalisation, user selection, damaged ledgers, lock timeout, model-id canonicalisation, assess and off notices, and the Codex guard-trust probe |
+| `test_performance_controller.py` | 259 | 0.7.6 controller behaviour: root normalisation, user selection, damaged ledgers, lock timeout, model-id canonicalisation, assess and off notices, and the Codex guard-trust probe |
 | `test_performance_crossversion.py` | 11 | 0.7.6 ledgers replayed by the frozen 0.7.5 controller, and the reverse, including a mixed ledger written by both; new abandon rows also replay under 0.7.4 |
 | `test_performance_pending.py` | 6 | Pending reservations: status, prepare and off report this session's unassessed launches, derived from existing rows with no new event type |
 | `test_identity.py` | 73 | The automatic user id detector: GitHub CLI, global git `github.user` and GitLab CLI config files read from fixtures, host choice, hostile and oversized files, the scrubbed git child process and its timeout, and the shared safe-id pattern |
 | `test_activation_user.py` | 170 | The user id resolution in the activation module: precedence, the project pin file, matching against existing ledgers, the one-time question, the `SessionStart` hook text and the guard's read-only hint |
 | `test_performance_user.py` | 60 | The controller's automatic user id: `--user` optional, `user` and `user_source` output, pin writing and `--pin-user`, the ask errors, and that no id is stored in the ledger |
 | `test_platform_guards.py` | 13 | That each test needing a POSIX shell, a symbolic link or a POSIX-only name skips or adapts on a Windows-like host, and that a "nothing ran" check has a positive control |
-| `test_activation.py` | 175 | The read-only preference resolver and `SessionStart` hook: precedence, consent records, ownership and root binding, the team file |
+| `test_activation.py` | 177 | The read-only preference resolver and `SessionStart` hook: precedence, consent records, ownership and root binding, the team file |
 | `test_dispatch_guard.py` | 439 | The read-only `PreToolUse` dispatch guard: denials and allowances, marker parsing, fail-open paths, and that it writes nothing |
 | `test_doc_commands.py` | 161 | Doc contracts: controller commands and their flags, dispatch-guard text, the changelog, the skill and references, the mirrored messages, and this page's counts. They read documents only, so they show what the docs say, not that a host follows it |
 | `test_policy_v5.py` | 23 | Policy v5 ledgers: v4-to-v5 adoption, Claude track migration, the Design tier, and frozen v4 and v5 replay |
 | `test_policy_v6.py` | 26 | Policy v6 ledgers: `business_doc` merging into `design`, adoption, migration, replay and routing |
-| `test_ladder.py` | 55 | The pure calculator and its CLI: windows, thresholds, floors, capability fallback |
+| `test_ladder.py` | 56 | The pure calculator and its CLI: windows, thresholds, floors, capability fallback |
 | `test_ledger_sync.py` | 32 | Team sync and reconcile using real temporary git repositories |
 | `test_instruction_audit.py` | 33 | The activation instruction audit and its safety boundaries |
 | `test_session_policy.py` | 13 | Orchestrator recommendation, consultation gate and execution contract helpers |
 | `test_work_breakdown.py` | 62 | The readiness and execution-checkpoint validator |
-| `test_native_dispatch.py` | 32 | Dispatch argument preparation, fail-closed capability checks and receipt validation |
-| `test_receipt.py` | 90 | The receipt finder, tested against sanitised copies of real Claude Code and Codex host records, plus the Pi `pi-preflight` check and the gateway-attested `pi` report against synthetic Pi sessions, `models.json` files and gateway logs |
+| `test_native_dispatch.py` | 33 | Dispatch argument preparation, fail-closed capability checks and receipt validation |
+| `test_receipt.py` | 91 | The receipt finder, tested against sanitised copies of real Claude Code and Codex host records, plus the Pi `pi-preflight` check and the gateway-attested `pi` report against synthetic Pi sessions, `models.json` files and gateway logs |
 | `test_receipt_docs.py` | 14 | Packaged instruction contracts for receipts, the Pi gateway section and trusted ids; the module says these do not prove host compliance |
 | `test_review_contracts.py` | 30 | Packaged instruction-contract regressions; the module says these do not prove host compliance |
 | `test_isolated_mode.py` | 5 | Scripts run under `-I`, `-P` and `PYTHONSAFEPATH=1` from any working directory |

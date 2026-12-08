@@ -735,6 +735,15 @@ class PiPreflightTests(ReceiptTestCase):
         self.assertEqual(out["warnings"], [])
         self.assertEqual(Path(out["models_json"]), self.models_json())
 
+    def test_models_json_with_a_utf8_bom_is_read(self):
+        bom = self.pi / "models-bom.json"
+        bom.write_bytes(b"\xef\xbb\xbf" + self.models_json().read_bytes())
+        plain = self.check("claude/claude-opus-5-5", "xhigh")
+        code, out, err = self.preflight("--provider", "omniroute", "--models-json", str(bom),
+                                        "--model", "claude/claude-opus-5-5", "--thinking", "xhigh")
+        self.assertEqual((code, err), (0, None))
+        self.assertEqual(out["status"], plain[1]["status"])
+
     def assertRefused(self, result, reason):
         err = self.assertError(result, 7, "effort_not_sendable")
         self.assertEqual(err["reason"], reason, err)

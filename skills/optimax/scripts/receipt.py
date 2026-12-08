@@ -242,7 +242,7 @@ def _claude_completion(path, records, truncated):
     meta = None
     if meta_path.is_file():
         try:
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
         except (UnicodeError, ValueError):
             # The host writes this file as the run ends: text that is not yet a whole JSON object is still being written.
             return "the run's meta file is still being written"
@@ -651,7 +651,7 @@ def _load_models(path):
     if not Path(path).is_file():
         _fail("not_found", f"Pi models file does not exist: {path}")
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeError, ValueError):
         _fail("unrecognised_format", f"cannot read {path} as JSON")
     providers = data.get("providers") if isinstance(data, dict) else None

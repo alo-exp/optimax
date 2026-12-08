@@ -195,7 +195,7 @@ def _read_json(path, limit=_PREF_LIMIT, owned=False):
     if status != "ok":
         return status, None
     try:
-        return "ok", json.loads(payload.decode("utf-8"))
+        return "ok", json.loads(payload.decode("utf-8-sig"))
     except (ValueError, RecursionError):
         return "bad", None
 
@@ -486,7 +486,7 @@ def _read_team(project_dir):
     data = None
     if status == "ok":
         try:
-            data = json.loads(payload.decode("utf-8"))
+            data = json.loads(payload.decode("utf-8-sig"))
         except (ValueError, RecursionError):
             data = None
     valid = (isinstance(data, dict) and "schema" in data and type(data["schema"]) is int and data["schema"] == 1

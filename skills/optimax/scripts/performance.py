@@ -3802,7 +3802,7 @@ def _read_stdin_text():
     raw = stream.read(_REQUEST_LIMIT + 1) if stream is not None else sys.stdin.read(_REQUEST_LIMIT + 1)
     if len(raw) > _REQUEST_LIMIT:
         raise ValueError("request on stdin is larger than %d bytes" % _REQUEST_LIMIT)
-    return raw.decode("utf-8") if isinstance(raw, bytes) else raw
+    return raw.decode("utf-8-sig") if isinstance(raw, bytes) else raw
 
 
 def _read_request_file(path):
@@ -3811,7 +3811,7 @@ def _read_request_file(path):
         raw = stream.read(_REQUEST_LIMIT + 1)
     if len(raw) > _REQUEST_LIMIT:
         raise ValueError("request file is larger than %d bytes" % _REQUEST_LIMIT)
-    return raw.decode("utf-8")
+    return raw.decode("utf-8-sig")
 
 
 def _inside_model_perf(path):
