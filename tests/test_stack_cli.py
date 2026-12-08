@@ -501,10 +501,19 @@ class StatusTests(StackCase):
         self.assertEqual(self.js("status", "--platform", "both")[1]["hosts"], ["claude", "codex"])
 
     def test_reports_versions_and_manifest_without_any_ownership_detection(self):
-        self.fake_tools()
+        # Resolve Windows-style launchers but inject version execution: a shebang is not a Windows executable.
+        lean = self.bin / "lean-ctx.exe"
+        for path in (lean, self.bin / "context-mode.exe"):
+            self.put(path, "test launcher").chmod(0o755)
+        self.put(self.bin / "package.json", {"name": "context-mode", "version": "2.2.4"})
         self.hosts()
         self.put(self.settings, {"enabledPlugins": {"some-plugin@market": True}})
-        result = self.js("status")[1]
+        with mock.patch.object(rt, "_windows_host", return_value=True), mock.patch.dict(os.environ, {"PATHEXT": ".exe"}), \
+                mock.patch.object(stack.stack_probe, "_default_runner", return_value=(0, "lean-ctx 3.12.9", "")) as run:
+            code, result = self.js("status", "--tools", "leanctx,context_mode")
+        self.assertEqual(code, 0, result)
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0], [str(lean), "--version"])
         self.assertEqual(result["versions"]["leanctx"]["version"], "3.12.9")
         self.assertEqual(result["versions"]["context_mode"]["version"], "2.2.4")
 
@@ -544,6 +553,16 @@ class PlanTests(StackCase):
         self.assertTrue(any("LLM" in d for d in result["disclosures"]))
         self.assertIn("consent: graphify wire", result["consent_needed"])
         self.assertTrue(any(entry["tool"] == "graphify" for entry in result["install"]))
+
+    def test_hook_removal_preview_discloses_context_mode_cache_heal_on_claude(self):
+        self.fake_tools(("graphify", "graphify-mcp"))
+        self.hosts(codex=False)
+        heal = 'node "/h/context-mode/hooks/context-mode-cache-heal.mjs"'
+        self.put(self.settings, {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": heal}]}]}})
+        _, result = self.js("wire", "--tools", "graphify", "--yes", "--dry-run", "--opt-in", "remove_conflicting_hooks")
+        item, = [i for i in result["items"] if i.get("gate") == "remove_conflicting_hooks"]
+        self.assertIn("context-mode-cache-heal.mjs", item["diff"])
+        self.assertIn("obsolete Context Mode cache-heal hook", item["description"])
 
     def test_plan_marks_opt_in_gated_changes(self):
         self.full_stack()
@@ -1256,6 +1275,21 @@ class VerifyTests(StackCase):
         self.assertIn("mcp:agentmemory", ids)
         self.assertNotIn("mcp:leanctx", ids)
 
+    def test_verify_warns_for_unselected_missing_binaries_but_fails_when_selected(self):
+        self.fake_tools(("graphify", "graphify-mcp"))
+        payload, _ = rt.plan_manifest(self.mf_env(), self.home)
+        rt.write_manifest(payload, None, self.mf_env(), self.home)
+        code, result = self.js("verify", "--tools", "graphify")
+        manifest = self.check(result, "manifest")
+        self.assertEqual(manifest["status"], "warn", manifest)
+        for tool in ("agentmemory", "leanctx"):
+            self.assertTrue(any(w.startswith(tool + " ") for w in manifest["detail"]["warnings"]), manifest)
+        self.assertEqual(code, 0, result)
+        code, result = self.js("verify", "--tools", "graphify,agentmemory")
+        self.assertEqual(self.check(result, "manifest")["status"], "fail", result)
+        self.assertEqual(self.check(result, "tool:agentmemory")["status"], "fail", result)
+        self.assertEqual(code, 1, result)
+
     @needs_toml
     def test_retired_tools_cannot_be_verified_by_name(self):
         self.wired()
@@ -1303,6 +1337,22 @@ class CodexRegistrationVerifyTests(StackCase):
                 self.assertIn(message, check["message"], check)
                 if message == "unknown":
                     self.assertEqual(self.check(result, "duplicates")["status"], "warn", result)
+
+    @needs_toml
+    def test_verify_rejects_a_codex_registration_for_the_wrong_program(self):
+        code, result = self.verify_config('[mcp_servers.graphify]\ncommand = "not-the-graphify-server"\n')
+        self.assertEqual(self.check(result, "mcp:graphify")["status"], "pass", result)
+        check = self.check(result, "codex-mcp")
+        self.assertEqual(check["status"], "fail", check)
+        self.assertIn("graphify", check["message"])
+        self.assertEqual(code, 1, result)
+
+    @needs_toml
+    def test_verify_rejects_wrong_codex_mcp_arguments(self):
+        code, result = self.verify_config('[mcp_servers.graphify]\ncommand = "graphify-mcp"\n'
+                                          'args = ["--not-the-server-mode"]\n')
+        self.assertEqual(self.check(result, "codex-mcp")["status"], "fail", result)
+        self.assertEqual(code, 1, result)
 
     def test_verify_without_tomllib_reports_codex_registration_and_duplicates_unknown(self):
         with mock.patch.object(stack.stack_toml, "tomllib", None):
@@ -1376,6 +1426,28 @@ class LeanctxPolicyCliTests(StackCase):
         disabled = set(self.config()["disabled_tools"])
         self.assertTrue({"ctx_shell", "ctx_graph", "ctx_search", "ctx_execute", "ctx_url_read", "ctx_index", "mine"}
                         <= disabled, disabled)
+
+    def test_project_only_context_mode_preserves_the_overlap_until_it_is_removed(self):
+        self.fake_tools(("lean-ctx",))
+        self.hosts(codex=False)
+        self.put(self.leanctx_toml, self.OLD_POLICY)
+        self.put(self.claude_json, {"projects": {str(self.proj): {
+            "mcpServers": {"context-mode": {"command": "context-mode"}}}}})
+
+        def disabled_plan():
+            _, result = self.js("wire", "--tools", "leanctx", "--yes", "--platform", "claude",
+                                "--project", str(self.proj), "--opt-in", "repair_tool_config", "--dry-run")
+            return [i["argv"][-1].split(",") for i in result["items"] if "disabled_tools" in i.get("argv", [])]
+
+        for planned in disabled_plan():
+            self.assertIn("ctx_execute", planned)
+        self.put(self.claude_json, {})
+        mcp = self.put(self.proj / ".mcp.json", {"mcpServers": {"context-mode": {"command": "context-mode"}}})
+        for planned in disabled_plan():
+            self.assertIn("ctx_execute", planned)
+        mcp.unlink()
+        planned, = disabled_plan()
+        self.assertNotIn("ctx_execute", planned)
 
     def test_retiring_context_mode_lets_the_next_repair_shrink_the_list(self):
         self.legacy_stack()
@@ -2296,6 +2368,15 @@ class RetireCliTests(StackCase):
         code, result = self.js("retire", "--tools", "rtk,context_mode", "--platform", "both", "--dry-run")
         self.assertIn("nothing to retire", result["message"])
 
+    def test_retire_preview_points_out_compound_rtk_hooks_on_codex(self):
+        self.hosts(claude=False)
+        self.put(self.codex_hooks, {"hooks": {"PreToolUse": [{"hooks": [
+            {"type": "command", "command": "rtk hook codex && echo audit"}]}]}})
+        code, result = self.js("retire", "--tools", "rtk", "--platform", "codex", "--dry-run")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["items"], [])
+        self.assertTrue(any("hooks.json" in n and "manual review" in n for n in result["notes"]), result["notes"])
+
     @needs_toml
     def test_p5_c3r1_retire_with_something_to_unwire_does_not_say_nothing_to_retire(self):
         self.legacy_stack()
@@ -2553,6 +2634,43 @@ class AliasFoldingAndPluginTests(StackCase):
 
 
 class PluginReplacementSafetyTests(StackCase):
+    def test_wire_only_disables_plugins_with_a_selected_leanctx_replacement(self):
+        self.fake_tools(("graphify", "graphify-mcp", "lean-ctx"))
+        self.hosts(codex=False)
+        plugins = {"lean-ctx@fixture": True, "context-mode@context-mode": True}
+        self.put(self.settings, {"enabledPlugins": plugins})
+        self.put(self.claude_json, {"mcpServers": {"leanctx": {"command": "unrelated"},
+                                                  "context-mode": {"command": "context-mode"}}})
+
+        def wire(tool, *args):
+            return self.js("wire", "--tools", tool, "--yes", "--platform", "claude",
+                           "--opt-in", "disable_cm_plugin", *args)
+
+        for tool in ("graphify", "leanctx"):
+            with self.subTest(tool=tool):
+                _, preview = wire(tool, "--dry-run")
+                self.assertFalse([i for i in preview["items"] if i.get("gate") == "disable_cm_plugin"])
+        self.assertEqual(self.jread(self.settings)["enabledPlugins"], plugins)
+        _, preview = wire("leanctx", "--adopt", "--dry-run")
+        item, = [i for i in preview["items"] if i.get("gate") == "disable_cm_plugin"]
+        self.assertIn("lean-ctx@fixture", item["description"])
+        self.assertNotIn("context-mode@context-mode", item["diff"])
+        code, result = wire("leanctx", "--adopt")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.jread(self.claude_json)["mcpServers"]["leanctx"]["command"], str(self.bin / "lean-ctx"))
+        self.assertEqual(self.jread(self.settings)["enabledPlugins"], {**plugins, "lean-ctx@fixture": False})
+
+    def test_wire_does_not_replace_the_plugin_with_a_non_stdio_registration(self):
+        self.fake_tools(("lean-ctx",))
+        self.hosts(codex=False)
+        self.put(self.settings, {"enabledPlugins": {"lean-ctx@fixture": True}})
+        self.put(self.claude_json, {"mcpServers": {"leanctx": {"command": str(self.bin / "lean-ctx"), "args": ["mcp"],
+                                                              "type": "http", "url": "http://127.0.0.1:1"}}})
+        code, preview = self.js("wire", "--tools", "leanctx", "--yes", "--platform", "claude",
+                                "--opt-in", "disable_cm_plugin", "--dry-run")
+        self.assertEqual(code, 0, preview)
+        self.assertNotIn("disable_cm_plugin", [i.get("gate") for i in preview["items"]])
+
     def test_wire_keeps_plugin_enabled_if_shared_registration_write_fails(self):
         self.fake_tools(("lean-ctx",))
         self.hosts(codex=False)

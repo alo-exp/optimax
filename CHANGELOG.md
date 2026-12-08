@@ -296,6 +296,13 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - Agentmemory service setup backs up the existing launchd plist or systemd unit and restores it if the replacement fails.
 - Wiring previews show redacted diffs for new and changed launchd plists and systemd units before approval.
 - With `--home`, `XDG_CONFIG_HOME` is trimmed and resolved before checking it, and LeanCTX uses the checked directory.
+- `wire` names the LeanCTX Claude plugins it will disable and does so only after confirming the selected shared replacement on disk. Only `retire` disables the Context Mode plugin.
+- `verify` fails when a selected Codex MCP entry launches the wrong command or arguments, while accepting equivalent executable paths and agentmemory's native registration.
+- `retire` leaves compound RTK hook commands intact and points them out for manual review.
+- `retire` recognizes Context Mode hooks with quoted Windows paths, including paths with parentheses.
+- Windows consent updates retry lock contention briefly and report lock failures without changing consent.
+- `verify --tools` warns about unavailable unselected binaries instead of failing on them.
+- LeanCTX keeps its overlap settings while Context Mode is still registered at project scope.
 
 Release and packaging:
 
@@ -336,6 +343,7 @@ Docs.
 - The platform reference distinguishes an inconclusive Codex self-test from a trust failure and scopes a denial to the tested call.
 - The controller guide shows Codex `task_name_marker` in `task_name` and distinguishes it from Claude Code's `brief_marker`.
 - The README and install guide now check the Codex guard switches, session, project root and hook delivery before diagnosing trust.
+- The context-stack opt-in tables and the Claude wiring preview disclose that `remove_conflicting_hooks` also removes the obsolete Context Mode cache-heal hook.
 
 Review ladder (`skills/review-ladder`):
 
