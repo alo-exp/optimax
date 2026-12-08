@@ -533,7 +533,29 @@ def _machine():
     return _platform.machine()
 
 
+def _windows_pid_alive(pid):
+    """Liveness without signalling: os.kill(pid, 0) is TerminateProcess on Windows."""
+    import ctypes
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    handle = kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ctypes.get_last_error() == 5 or kernel32.GetLastError() == 5  # access denied: it exists
+    try:
+        code = ctypes.c_ulong()
+        if not kernel32.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code)):
+            return False
+        return code.value == 259  # STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+
+
 def _pid_alive(pid):
+    if sys.platform == "win32":
+        try:
+            return _windows_pid_alive(int(pid))
+        except (ValueError, OSError, AttributeError):
+            return False
     try:
         os.kill(int(pid), 0)
         return True
@@ -1010,13 +1032,15 @@ def _run_service_file_plan(plan, ctx, result):
         result["error"] = "service plan failed: %s" % exc
         return result
     finally:
-        if not result["ok"] and result["steps"][0]["status"] == "ok" and (backup or before is None):
+        if not result["ok"] and result["steps"][0]["status"] == "ok":
             try:
                 if backup:
                     _atomic_write(path, before, mode=mode)
-                else:
+                elif before is None:
                     path.unlink()
-                _recover_service_registration(plan, ctx, result, restore=backup is not None)
+                # else: the write was a no-op (identical content); the file is already the pre-image,
+                # but the bootout/reload steps may have unloaded the job, so registration is recovered.
+                _recover_service_registration(plan, ctx, result, restore=before is not None)
             except Exception as exc:
                 result["error"] += "; could not recover service file %s or its registration: %s" % (path, exc)
 
