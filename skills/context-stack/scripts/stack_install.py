@@ -16,6 +16,7 @@ import inspect
 import io
 import json
 import os
+import plistlib
 import re
 import shlex
 import shutil
@@ -885,6 +886,13 @@ def run_plan(plan, dry_run=True, ctx=None):
                            "missing consent: " + "; ".join(missing))
         return result
 
+    # Service manager commands validate the newly written definition. Keep its pre-image until the plan succeeds.
+    if plan.action == "service" and plan.steps and plan.steps[0].action == "write_file":
+        return _run_service_file_plan(plan, ctx, result)
+    return _run_steps(plan, ctx, result)
+
+
+def _run_steps(plan, ctx, result):
     def run_one(index):
         step, entry = plan.steps[index], result["steps"][index]
         if step.kind == "action":
@@ -957,6 +965,75 @@ def run_plan(plan, dry_run=True, ctx=None):
         last = bad[-1] if bad else {}
         result["error"] = "step failed: %s%s" % (last.get("desc", "?"), " (%s)" % last["hint"] if last.get("hint") else "")
     return result
+
+
+def _run_service_file_plan(plan, ctx, result):
+    params = plan.steps[0].params
+    path = Path(params["path"])
+    before = backup = mode = None
+    try:
+        if ctx.platform == "darwin":
+            plistlib.loads(params["content"].encode("utf-8"))
+        try:
+            with path.open("rb") as stream:
+                before = stream.read()
+                mode = os.fstat(stream.fileno()).st_mode & 0o777
+        except FileNotFoundError:
+            pass
+        if before is not None and before != params["content"].encode("utf-8"):
+            stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+            backup = rt.backups_dir(ctx.env, ctx.home) / stamp / path.name
+            _atomic_write(backup, before, private_dir=True)
+            result["backups"] = [str(backup)]
+            rt.prune_backups(ctx.env, ctx.home)
+    except Exception as exc:
+        message = "could not validate or back up service file %s: %s" % (path, exc)
+        result["steps"][0].update(status="failed", message=message)
+        for step in result["steps"][1:]:
+            step["status"] = "skipped"
+        result["error"] = message
+        return result
+
+    try:
+        return _run_steps(plan, ctx, result)
+    except Exception as exc:
+        result["ok"] = False
+        result["error"] = "service plan failed: %s" % exc
+        return result
+    finally:
+        if not result["ok"] and result["steps"][0]["status"] == "ok" and (backup or before is None):
+            try:
+                if backup:
+                    _atomic_write(path, before, mode=mode)
+                else:
+                    path.unlink()
+                _recover_service_registration(plan, ctx, result, restore=backup is not None)
+            except Exception as exc:
+                result["error"] += "; could not recover service file %s or its registration: %s" % (path, exc)
+
+
+def _recover_service_registration(plan, ctx, result, restore):
+    def run(step):
+        return ctx.runner(step.argv, env=None, timeout=step.timeout, cwd=step.cwd or None)[0] == 0
+
+    if ctx.platform == "darwin":
+        bootout, bootstrap, load = plan.steps[1:4]
+        run(bootout)
+        if restore and not (run(bootstrap) or run(load)):
+            raise StackInstallError("launchd could not load the restored plist")
+    else:
+        reload, enable, restart = plan.steps[1:4]
+        if not run(reload):
+            raise StackInstallError("systemd could not reload the service definitions")
+        # A reload alone does not replace a running process; only restart if activation was attempted.
+        if result["steps"][2]["status"] != "skipped":
+            if restore:
+                ok = run(restart)
+            else:
+                ok = ctx.runner(enable.argv[:2] + ["disable", "--now", enable.argv[-1]], env=None,
+                                timeout=enable.timeout)[0] == 0
+            if not ok:
+                raise StackInstallError("systemd could not recover the service registration")
 
 
 # =========================================================================== actions
@@ -1254,7 +1331,6 @@ def plan_service(ctx=None, base_url=AGENTMEMORY_BASE_URL, wait=30):
 
 
 def plistlib_dumps(data):
-    import plistlib
     return plistlib.dumps(data).decode("utf-8")
 
 

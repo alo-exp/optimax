@@ -3,6 +3,7 @@ helpers live here, in a module with no sibling imports). Standard library only."
 from __future__ import annotations
 
 import re
+from urllib.parse import unquote_plus
 
 REDACTED = "<redacted>"  # what a secret value shows as in any output; its key or option name stays
 # A name that looks secret. ``pat`` (personal access token) and ``sig`` only count as whole words, so ``--path``,
@@ -18,7 +19,9 @@ VALUE_TABLES = ("env", "headers", "http_headers")
 # Options whose value is itself a "NAME: value" header or a "NAME=value" setting (the next argument, or after =).
 _PAIR_OPTIONS = ("--header", "--headers", "-H", "--env", "-e")
 _SECRET_PAIR = re.compile(r"^(\s*[\w.-]*%s[\w.-]*\s*[:=]\s*)(.*)$" % SECRET_NAME, re.I | re.S)
-_SECRET_QUERY = re.compile(r"([?&;][^=&;#\s]*%s[^=&;#\s]*=)([^&;#\s]*)" % SECRET_NAME, re.I)
+_QUERY_PARAM = re.compile(r"[?&;]([^=?&;#\s]*)=")
+_QUERY_VALUE = re.compile(r"[^&;#\s]*")
+_SECRET_QUERY_NAME = re.compile(SECRET_NAME, re.I)
 _USERINFO = re.compile(r"(://)([^/?#@\s]*)@")
 
 
@@ -45,15 +48,19 @@ def _mask_url_text(text, found):
         found.append(user)
         return match.group(1) + REDACTED + "@"
 
-    def query(match):
-        found.append(match.group(2))
-        return match.group(1) + REDACTED
-
     if "://" in text:
         text = _USERINFO.sub(userinfo, text)
-    if "?" in text:
-        text = _SECRET_QUERY.sub(query, text)
-    return text
+    if "?" not in text:
+        return text
+    parts, end = [], 0
+    for name in _QUERY_PARAM.finditer(text):
+        if name.start() < end or not _SECRET_QUERY_NAME.search(unquote_plus(name.group(1))):
+            continue
+        value = _QUERY_VALUE.match(text, name.end())
+        found.append(value.group())
+        parts.extend((text[end:name.end()], REDACTED))
+        end = value.end()
+    return "".join(parts) + text[end:]
 
 
 def mask_url(value):

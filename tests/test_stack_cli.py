@@ -697,6 +697,7 @@ class WireTests(StackCase):
                           stdin_isatty=True, input_fn=decline)
         self.assertEqual(code, 2, err.getvalue())
         self.assertEqual(self.snapshot(), before)
+        self.assert_service_file_diffs()
 
     def test_refuses_without_yes(self):
         self.full_stack()
@@ -922,6 +923,32 @@ class WireTests(StackCase):
         self.wire_all(opt_ins=False, extra=("--project", str(self.proj)))
         self.assertFalse((self.proj / ".gitignore").exists())
 
+    def assert_service_file_diffs(self):
+        self.hosts(codex=False)
+        self.fake_tools(("agentmemory",))
+        write_exe(self.bin / "node", NODE)
+        write_exe(self.bin / "systemctl", NODE)
+        for platform, relative, added in (
+                ("darwin", "Library/LaunchAgents/com.agentmemory.server.plist", "+\t<key>ProgramArguments</key>"),
+                ("linux", ".config/systemd/user/agentmemory.service", "+ExecStart=")):
+            path = self.home / relative
+            for original in (None, "# customized service\n# https://example.invalid/?token=service-diff-sentinel\n"):
+                with self.subTest(platform=platform, original=original):
+                    if original is not None:
+                        self.put(path, original)
+                    code, result = self.js("wire", "--tools", "agentmemory", "--platform", "claude",
+                                           "--opt-in", "service", "--dry-run",
+                                           overrides={"platform": platform, "runner": lambda *a, **k: (0, "", "")})
+                    self.assertEqual(code, 0, result)
+                    item = next(i for i in result["items"] if i["path"] == str(path))
+                    self.assertIn(added, item["diff"])
+                    if original is None:
+                        self.assertFalse(path.exists())
+                    else:
+                        self.assertIn("-# customized service", item["diff"])
+                        self.assertNotIn("service-diff-sentinel", item["diff"])
+                        self.assertEqual(path.read_text(), original)
+
     @needs_toml
     def test_existing_foreign_env_block_is_respected(self):
         self.full_stack()
@@ -998,6 +1025,35 @@ class VerifyTests(StackCase):
         self.assertEqual(code, 1)
         self.assertEqual(self.check(result, "manifest")["status"], "fail")
         self.assertFalse(result["ok"])
+        self.assert_health_diagnostics_hide_credentials()
+
+    def assert_health_diagnostics_hide_credentials(self):
+        self.hosts(codex=False)
+        self.fake_tools(("agentmemory",))
+        self.assertEqual(self.js("wire", "--tools", "agentmemory", "--platform", "claude", "--yes")[0], 0)
+        secret = "health-query-sentinel-31f"
+        log_secret = "health-log-sentinel-78d"
+        base = "https://example.invalid/?token=" + secret
+        data = self.jread(self.manifest)
+        data["tools"]["agentmemory"]["env"]["AGENTMEMORY_URL"] = base
+        self.put(self.manifest, data)
+        # Long enough that truncating the log before masking would remove the first URL's query name.
+        self.put(self.home / ".agentmemory" / "server.log",
+                 "https://example.invalid/?token=" + log_secret + " " + "x" * 475 + "\nEADDRINUSE\n")
+        for ok in (True, False):
+            health = {"ok": ok, "endpoint": "livez" if ok else None,
+                      "error": "probe failed at " + base + " (echo: " + secret + ")"}
+            for command in ("verify", "doctor"):
+                for renderer in ((), ("--json",)):
+                    with self.subTest(ok=ok, command=command, renderer=renderer):
+                        with mock.patch.object(stack.stack_probe, "agentmemory_health", return_value=health) as probe:
+                            _, out, err = self.cli(command, "--tools", "agentmemory", "--platform", "claude", *renderer)
+                        self.assertEqual(probe.call_args.args[0], base)
+                        self.assertIn("agentmemory server " + ("healthy" if ok else "not healthy"), out)
+                        self.assertIn("https://example.invalid/?token=<redacted>", out)
+                        self.assertNotIn(secret, out + err)
+                        self.assertNotIn(log_secret, out + err)
+                        self.assertIn("/agentmemory/livez" if ok else "EADDRINUSE", out)
 
     @needs_toml
     def test_detects_overlapping_tool_names_and_missing_disables(self):
@@ -1786,7 +1842,37 @@ class DoctorRepairTests(StackCase):
         self.assertEqual(code, 0)
         self.assertEqual(result["repair_plan"]["items"], [])
 
+    def assert_repair_shows_missing_installer(self):
+        self.hosts(codex=False)
+        self.fake_installers()
+        stack.si.grant(["graphify"], ["install"], "fixture", self.home, self.env)
+        command = ("repair", "--tools", "graphify", "--platform", "claude")
+        code, result = self.js(*command, "--dry-run")
+        self.assertEqual(code, 0, result)
+        self.assertIn("install", result)
+        argv = result["install"][0]["steps"][0]["argv"]
+        self.assertEqual(argv, [str(self.bin / "uv"), "tool", "install", "--upgrade", "graphifyy[mcp]"])
+        self.assertIn("consent: graphify install", result["consent_existing"])
+        self.assertEqual(result["consent_needed"], ["consent: graphify wire"])
+
+        out, err = io.StringIO(), io.StringIO()
+
+        def decline(_prompt):
+            preview = out.getvalue()
+            self.assertIn(" ".join(argv), preview)
+            self.assertIn("Existing consent", preview)
+            self.assertIn("Consent to be recorded", preview)
+            return "n"
+
+        before = self.snapshot()
+        code = stack.main(["--home", str(self.home), *command], env=self.env, stdout=out,
+                          stderr=err, stdin_isatty=True, input_fn=decline)
+        self.assertEqual(code, 2, err.getvalue())
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.snapshot(), before)
+
     def test_repair_needs_yes_and_consent(self):
+        self.assert_repair_shows_missing_installer()
         self.full_stack()
         code, result = self.js("repair")
         self.assertEqual(code, 2)
@@ -2490,6 +2576,28 @@ class PluginReplacementSafetyTests(StackCase):
 
 
 class UpdaterGuardTests(StackCase):
+    def assert_unreadable_update_snapshot_aborts(self):
+        self.hosts(codex=False)
+        self.fake_tools(("lean-ctx",))
+        self.fake_installers()
+        rules = self.put(self.home / ".claude" / "CLAUDE.md", "# keep these rules\n")
+        read_bytes = Path.read_bytes
+        failed = False
+
+        def fail_once(path):
+            nonlocal failed
+            if path == rules and not failed:
+                failed = True
+                raise PermissionError("snapshot denied")
+            return read_bytes(path)
+
+        with mock.patch.object(Path, "read_bytes", fail_once):
+            code, result = self.js("update", "--platform", "claude", "--tools", "leanctx", "--yes")
+        self.assertEqual(code, 1, result)
+        self.assertIn(str(rules), result["error"])
+        self.assertEqual(rules.read_bytes(), b"# keep these rules\n")
+        self.assertEqual(self.calls(), [])
+
     @needs_toml
     def test_update_restores_instruction_files_and_rewires(self):
         self.full_stack()
@@ -2612,6 +2720,7 @@ class UpdaterGuardTests(StackCase):
         return paths, before, backups
 
     def test_no_rewire_without_wire_consent(self):
+        self.assert_unreadable_update_snapshot_aborts()
         self.fake_installers()
         code, result = self.js("install", "--tools", "graphify", "--yes")
         self.assertEqual(code, 0)
@@ -3373,6 +3482,24 @@ class DiffsShowNoNeighbouringSecretsTests(StackCase):
     def test_an_env_file_without_a_final_newline_does_not_print_its_last_line(self):
         self.seed("OTHER=1\nAPI_TOKEN=%s" % self.LAST_LINE_SECRET)
         self.assertNotIn(self.LAST_LINE_SECRET, self.outputs())
+        self.assert_bom_env_secret_hidden_but_preserved()
+
+    def assert_bom_env_secret_hidden_but_preserved(self):
+        self.hosts(codex=False)
+        self.fake_tools(("agentmemory",))
+        original = "\ufeffOPENAI_API_KEY=" + self.LAST_LINE_SECRET
+        path = self.put(self.home / ".agentmemory" / ".env", original)
+        command = ("wire", "--tools", "agentmemory", "--platform", "claude")
+        for renderer in ((), ("--json",)):
+            with self.subTest(renderer=renderer):
+                code, out, err = self.cli(*command, "--dry-run", *renderer)
+                self.assertEqual(code, 0, out + err)
+                self.assertIn("OPENAI_API_KEY=***", out)
+                self.assertNotIn(self.LAST_LINE_SECRET, out + err)
+        self.assertEqual(path.read_bytes(), original.encode("utf-8"))
+        code, result = self.js(*command, "--yes")
+        self.assertEqual(code, 0, result)
+        self.assertTrue(path.read_bytes().startswith((original + "\n").encode("utf-8")))
 
     def test_a_changed_line_that_holds_a_secret_is_masked(self):
         self.assertEqual(stack.unified('X=1\nAPI_TOKEN=abc\n', 'X=1\nAPI_TOKEN=def\n', "f").count("abc"), 0)
@@ -3915,6 +4042,31 @@ class RelativePathAndStateDirTests(StackCase):
         self.assertEqual(stack.resolve_cmd("graphify", {"PATH": "." + os.pathsep + str(self.bin)}),
                          str(self.bin / "graphify"))
 
+    def assert_trimmed_xdg_config_path(self):
+        outside = self.base / "outside-config"
+        inside = self.home / "inside-config"
+        self.in_dir(self.home)
+        for root, expected in ((outside, self.home / ".config"), (inside, inside)):
+            with self.subTest(root=root):
+                override = {"XDG_CONFIG_HOME": " %s " % root}
+                env = stack.rebase_env(dict(self.env, **override), self.home)
+                self.assertEqual(env.get("XDG_CONFIG_HOME"), str(inside) if root == inside else None)
+                path = expected / "lean-ctx" / "config.toml"
+                self.assertEqual(stack.hosts_mod.leanctx_config_path(self.home, env), path)
+                if tomllib is None:
+                    continue  # the CLI refuses the TOML opt-in on 3.9; containment above still runs
+                self.hosts(codex=False)
+                self.fake_tools(("lean-ctx",))
+                self.put(path, 'execute_allowed_languages = ["shell"]\n')
+                args = ("wire", "--tools", "leanctx", "--platform", "claude", "--opt-in", "leanctx_execute_languages")
+                code, preview = self.js(*args, "--dry-run", env=override)
+                self.assertEqual(code, 0, preview)
+                self.assertTrue(any(i["path"] == str(path) for i in preview["items"]))
+                code, result = self.js(*args, "--yes", env=override)
+                self.assertEqual(code, 0, result)
+                self.assertIn(str(path), result["applied"])
+                self.assertFalse(outside.exists())
+
     def test_rebase_env_judges_the_state_dir_the_way_the_runtime_resolves_it(self):
         outside = self.base / "outside"
         outside.mkdir()
@@ -3943,6 +4095,7 @@ class RelativePathAndStateDirTests(StackCase):
         for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"):
             self.assertNotIn(name, rebased, name)
         self.assertEqual(rebased["XDG_STATE_HOME"], str(self.home / "state"))
+        self.assert_trimmed_xdg_config_path()
 
     def test_a_literal_tilde_codex_home_never_reaches_the_real_codex_directory(self):
         real = self.base / "realhome"
@@ -4108,6 +4261,7 @@ class FailedGateWithdrawsOptInTests(StackCase):
         self.assertEqual(code, 1, result)
         self.assertFalse(stack.si.opted_in("service", self.home, self.env))
         self.assertIn("service", result.get("opt_ins_not_kept", []))
+        self.assert_env_backup_failure_withdraws_fresh_service_grant()
 
     def test_a_service_that_does_not_come_up_does_not_keep_the_service_opt_in(self):
         self.full_stack()
@@ -4115,6 +4269,32 @@ class FailedGateWithdrawsOptInTests(StackCase):
         code, result = self.wire("service", overrides=self.service_overrides(healthy=False))
         self.assertEqual(code, 1, result)
         self.assertFalse(stack.si.opted_in("service", self.home, self.env))
+
+    def assert_env_backup_failure_withdraws_fresh_service_grant(self):
+        self.hosts(codex=False)
+        self.fake_tools(("agentmemory", "graphify", "graphify-mcp"))
+        write_exe(self.bin / "node", NODE)
+        path = self.put(self.home / ".agentmemory" / ".env", "KEEP=1\n")
+        copyfile = stack.si.shutil.copyfile
+
+        def refuse_backup(source, destination, *args, **kwargs):
+            if Path(source) == path:
+                raise PermissionError("fixture .env backup denied")
+            return copyfile(source, destination, *args, **kwargs)
+
+        for existing in (False, True):
+            with self.subTest(existing=existing):
+                if existing:
+                    stack.si.opt_in(["service"], "fixture", self.home, self.env)
+                    self.assertTrue(stack.si.opted_in("service", self.home, self.env))
+                spawn = mock.Mock(return_value=4242)
+                overrides = dict(self.service_overrides(healthy=True), spawn=spawn)
+                with mock.patch.object(stack.si.shutil, "copyfile", side_effect=refuse_backup):
+                    code, result = self.wire("service", overrides=overrides)
+                self.assertEqual(code, 1, result)
+                self.assertIn("fixture .env backup denied", result["error"])
+                spawn.assert_not_called()
+                self.assertEqual(stack.si.opted_in("service", self.home, self.env), existing)
 
     def test_a_service_that_comes_up_keeps_the_service_opt_in(self):
         self.full_stack()
@@ -4414,10 +4594,29 @@ class McpEntryOutputRedactionTests(StackCase):
                 self.assertNotIn(self.SENTINEL, out + err)
                 self.assertTrue("diff withheld" in out or ("ORG" in out and "<redacted>" in out), out)
 
+    def assert_retire_masks_encoded_query_names(self):
+        self.hosts(codex=False)
+        name = "%74%6f%6b%65%6e"
+        url = "https://example.invalid/mcp?" + name + "="
+        self.put(self.claude_json, {"mcpServers": {
+            "context-mode": {"type": "http", "url": url + self.SENTINEL + "&mode=visible"},
+            "command-context-mode": {"command": "context-mode", "args": ["--endpoint=" + url + self.ARG_SECRET]},
+        }})
+        for renderer in ((), ("--json",)):
+            with self.subTest(renderer=renderer):
+                code, out, err = self.cli("retire", "--tools", "context_mode", "--platform", "claude",
+                                          "--dry-run", *renderer)
+                self.assertEqual(code, 0, out + err)
+                self.assertIn(url + "<redacted>&mode=visible", out)
+                self.assertIn("--endpoint=" + url + "<redacted>", out)
+                self.assertNotIn(self.SENTINEL, out + err)
+                self.assertNotIn(self.ARG_SECRET, out + err)
+
     def test_escaped_claude_mcp_key_hides_env_in_retire_preview(self):
         self.assert_escaped_retire_preview("claude", self.claude_json,
             r'{"mcp\u0053ervers":{"context-mode":{"command":"context-mode","env":{"ORG":"%s"}}},'
             r'"theme":"visible-control"}')
+        self.assert_retire_masks_encoded_query_names()
 
     @needs_toml
     def test_escaped_codex_mcp_key_hides_env_in_retire_preview(self):
