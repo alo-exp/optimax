@@ -121,11 +121,15 @@ try:
     stream = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", newline="")
     reader = csv.DictReader(stream, strict=True)
     header = reader.fieldnames or []
-    rows = list(reader)
+    first = reader.line_num
+    rows, lines = [], []
+    for row in reader:
+        rows.append(row)
+        lines.append(reader.line_num)
 except (csv.Error, UnicodeError):
     print("invalid ledger CSV", file=sys.stderr)
     raise SystemExit(1)
-print(json.dumps([header, rows], ensure_ascii=True, separators=(",", ":")))
+print(json.dumps([header, rows, lines, first], ensure_ascii=True, separators=(",", ":")))
 """
 
 try:
@@ -414,16 +418,20 @@ def _read_ledger_csv(stream):
         payload = json.loads(output.decode("utf-8"))
     except (UnicodeError, ValueError, AttributeError):
         raise ValueError("invalid isolated ledger CSV response") from None
-    if (not isinstance(payload, list) or len(payload) != 2
+    if (not isinstance(payload, list) or len(payload) != 4
             or not isinstance(payload[0], list)
             or any(not isinstance(field, str) for field in payload[0])
             or not isinstance(payload[1], list)
             or any(not isinstance(row, dict)
                    or any(not isinstance(field, str) or (value is not None and not isinstance(value, str))
                           for field, value in row.items())
-                   for row in payload[1])):
+                   for row in payload[1])
+            or not isinstance(payload[2], list) or len(payload[2]) != len(payload[1])
+            or any(type(number) is not int for number in payload[2]) or type(payload[3]) is not int):
         raise ValueError("invalid isolated ledger CSV response")
-    return tuple(payload[0]), _Rows(payload[1])
+    rows = _Rows(payload[1])
+    rows.lines, rows.first = payload[2], payload[3]
+    return tuple(payload[0]), rows
 
 def _write_ledger_csv(stream, rows, *, write_header=True):
     # The parser counts decoded characters, excluding CSV quoting and encoding.
