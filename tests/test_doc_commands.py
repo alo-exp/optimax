@@ -899,6 +899,18 @@ class UserIdDocTests(DocTestCase):
             with self.subTest(doc=name):
                 self.assertDocHasAll(text, ("github", "gitlab", "user.email", "user.name"), name)
                 self.assertDocHas(text, "os user name", name)
+        # 0.7.6 F-P2b-1: `activation.py user` passes allow_git=False, so it never reads git github.user, while the
+        # SessionStart hook and the controller do. Each doc that describes the command must say so, and must not keep
+        # the wording that claims it shows the same resolution as the hook and the controller.
+        claim = ("skips the git github.user lookup (it never starts git)", "the hook and the controller would find")
+        overclaims = ("the user id optimax would use; read-only", "prints the same resolution", "prints the resolution read-only.")
+        for name in ("skills/optimax/references/calculator.md", "skills/optimax/references/platforms.md",
+                     "site/content/docs/ledger-and-controller.md", "site/content/help/troubleshooting.md"):
+            text = normal(read(name)).replace("`", "")
+            with self.subTest(doc=name):
+                self.assertDocHasAll(text, claim, name)
+                for stale in overclaims:
+                    self.assertDocLacks(text, stale, name)
 
     def test_no_doc_names_a_ledger_file_name_as_an_id_source(self):
         for path in OWNED_DOCS:
