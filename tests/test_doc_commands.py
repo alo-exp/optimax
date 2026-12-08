@@ -40,6 +40,28 @@ def read(path):
     return (ROOT / path).read_text(encoding="utf-8")
 
 
+STACK_MUTATING = ("install", "update", "wire", "repair", "retire")
+
+
+def unguarded_stack_commands(text):
+    """Mutating context-stack commands shown in code spans or fences with neither --yes nor --dry-run.
+
+    Without a TTY, install, update, wire, repair and retire refuse unless --yes is given, so a shown
+    command that has neither flag is refused when copied. Prose outside code spans is not scanned.
+    """
+    prose, fenced = text.split("```")[0::2], text.split("```")[1::2]
+    segments = re.findall(r"`([^`\n]+)`", "\n".join(prose)) + [line for block in fenced for line in block.splitlines()]
+    found = []
+    for segment in segments:
+        tokens = segment.split()
+        for index, token in enumerate(tokens[:-1]):
+            if token in STACK_MUTATING and tokens[index + 1].startswith("--"):
+                if not {"--yes", "--dry-run"} & set(tokens):
+                    found.append(segment.strip())
+                break
+    return found
+
+
 GUARD_SCRIPT = "skills/optimax/scripts/dispatch_guard.py"
 HOOK_SCRIPT = "skills/optimax/scripts/activation.py"
 
@@ -626,6 +648,9 @@ class InstallDocTests(DocTestCase):
             "claude plugin marketplace update alo-labs", "claude plugin update optimax@alo-labs",
             "codex plugin add optimax@alo-labs-codex", "can say up to date", "claude plugin list",
         ), "INSTALL.md")
+        # 0.7.6 F-P4a1-1: a shown install, wire, repair, update or retire needs --yes (or --dry-run) to run without a TTY.
+        for name in ("README.md", "INSTALL.md"):
+            self.assertEqual(unguarded_stack_commands(read(name)), [], f"{name} shows a refused stack command")
 
     def test_install_explains_codex_trust_the_self_test_and_the_user_id(self):
         text = normal(read("INSTALL.md"))

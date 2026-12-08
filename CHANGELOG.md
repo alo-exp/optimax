@@ -393,6 +393,7 @@ Known limits.
 - A gateway lane is a gateway-attested request at best: it shows what Pi sent and the gateway received, not what the provider applied, and it has no join key (the gateway stores no client session id and Pi's response id is a constant), so the claim is "every request for this model in this time window carried this effort". It is never learning-eligible, and it is not an effective receipt.
 - Not done for gateways: reading OmniRoute's `storage.sqlite` `call_logs`; any ledger, `assess`, `status` or policy change for gateway lanes; guard or hook coverage of `pi -p` commands (the guard matches the Agent and Task tools only); other gateways (LiteLLM and similar), Pi built-in providers and `modelOverrides`, and fuzzy Pi model patterns; a level field on the existing `claude` and `codex` outputs.
 - The Pi session and OmniRoute log formats and the model-over-provider `compat` precedence were observed on Pi 1.7.0 and OmniRoute on 2026-12-04, not taken from Pi's source. The 5 s window slack is a judgement, not measured.
+- The README's five-tool upgrade steps and its `retire` example now show `--dry-run` and `--yes`, so they run without a TTY; without `--yes` the commands print the plan and exit 2.
 
 
 ## 0.7.5
