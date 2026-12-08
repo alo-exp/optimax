@@ -224,18 +224,17 @@ for (const target of TARGETS) {
       assert.deepEqual([...drawn].sort((a, b) => a - b), drawn, 'hero diagram layers are out of order');
     });
 
-    test('the headline leads with Ultra-level planning, "exokernel" is the how, and the hyphenated spelling appears nowhere', async () => {
+    test('the headline highlights "exokernel", the lead keeps your model in charge, and the hyphenated spelling appears nowhere', async () => {
       const h1 = index.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/)?.[1] ?? '';
-      assert.match(h1, /<span class="hl">Ultra<\/span>/, `h1 does not highlight Ultra: ${h1}`);
-      // Inline spans join without a space ("Ultra" + "-level"), and &nbsp; keeps the last two words together.
-      assert.equal(h1.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim(), 'Ultra-level planning and parallelization, without the Ultra cost');
-      assert.match(await read(dist, 'index.html'), /<title>Optimax: Ultra-level planning and parallelization for Claude Code and Codex, without the Ultra cost<\/title>/);
-      // The subline names the mechanism: a cost-optimizing exokernel for Claude Code and Codex.
+      assert.match(h1, /<span class="hl">exokernel<\/span>/, `h1 does not highlight exokernel: ${h1}`);
+      assert.equal(textOf(h1).trim(), 'A cost-optimizing exokernel for Claude and Codex');
+      assert.match(await read(dist, 'index.html'), /<title>Optimax: a cost-optimizing exokernel for Claude and Codex<\/title>/);
+      assert.equal(meta(index, 'og:title'), 'Optimax: a cost-optimizing exokernel for Claude and Codex');
+      assert.match(meta(index, 'og:image:alt') ?? '', /^Optimax, a cost-optimizing exokernel for Claude and Codex\./);
+      // The subline says what that means for the reader: their model stays in charge, routing does the rest.
       const lead = textOf(index.match(/<section class="hero"[\s\S]*?<p class="lead[^"]*"[^>]*>([\s\S]*?)<\/p>/)?.[1] ?? '');
-      assert.match(lead, /cost-optimizing exokernel for Claude Code and Codex/, `hero lead does not name the exokernel: ${lead}`);
-      assert.match(lead, /Ultracode and Ultra modes/, `hero lead does not name the native modes: ${lead}`);
-      // The supporting how-line: routing keeps the cost down.
-      assert.match(lead, /^\s*The right model for every step\./, `hero lead does not open with the how-line: ${lead}`);
+      assert.match(lead, /^\s*Keep the model you chose in charge\./, `hero lead does not open with the model in charge: ${lead}`);
+      assert.match(lead, /lightest model and effort that scores well on your own/, `hero lead does not name the routing: ${lead}`);
       for (const file of files.filter((f) => /\.(html|css|js|txt|xml|svg)$/.test(f))) {
         assert.doesNotMatch(await read(dist, file), /exo-kernel/i, `${file} spells it exo-kernel`);
       }
@@ -457,15 +456,21 @@ for (const target of TARGETS) {
       assert.match(text, /No benchmark yet compares Optimax with Ultracode or Ultra/);
       assert.doesNotMatch(text, /\d\s?(%|x|×|times)\b/i, 'the Ultra section makes a numeric claim');
       assert.ok(tags(section).some((t) => t.tag === 'a' && t.attrs.href === 'help/limits/'), 'the Ultra section does not link to the limits page');
-      // The section sits right after the hero.
-      assert.ok(index.indexOf('id="ultra"') < index.indexOf('id="how"'), 'the Ultra section should come before How it works');
+      // The benefit statement that used to be the headline is this section's heading.
+      const h2 = section.match(/<h2\b[^>]*>([\s\S]*?)<\/h2>/)?.[1] ?? '';
+      assert.equal(h2.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim(), 'Ultra-level planning and parallelization, without the Ultra cost');
+      assert.match(text, /The right model for every step\./, 'the Ultra section does not carry the how-line');
+      // The section is the first one after the hero.
+      const afterHero = index.slice(index.indexOf('<section class="hero"') + 1);
+      assert.match(afterHero.match(/<section\b[^>]*>/)?.[0] ?? '', /id="ultra"/, 'the Ultra section should be the first section after the hero');
     });
 
     test('the homepage description fits a search result and is the same on its social cards', () => {
       const description = meta(index, 'description') ?? '';
       assert.ok(description.length >= 70 && description.length <= 160, `description is ${description.length} characters`);
       assert.match(description, /Claude Code and Codex/);
-      assert.match(description, /Ultra-level planning and parallelization/, 'description does not lead with the Ultra positioning');
+      assert.match(description, /^Optimax is a cost-optimizing exokernel for Claude Code and Codex\./, 'description does not lead with the exokernel');
+      assert.match(description, /Ultra-level planning and parallelization/, 'description does not carry the Ultra benefit');
       assert.equal(meta(index, 'og:description'), description);
       assert.equal(meta(index, 'twitter:description'), description);
       // No savings or popularity claim: the sources say Optimax does not promise to save money.
