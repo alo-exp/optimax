@@ -266,7 +266,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         context = json.loads(args.instruction_context) if args.instruction_context is not None else None
-        print(json.dumps(audit_instructions(args.platform, context), ensure_ascii=False))
+        print(json.dumps(audit_instructions(args.platform, context), ensure_ascii=True))
     except RecursionError:
         print("error: instruction context is nested too deeply", file=sys.stderr)
         return 1

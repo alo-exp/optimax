@@ -482,6 +482,20 @@ class InstructionAuditTests(unittest.TestCase):
         self.assertEqual(len(completed.stderr.strip().splitlines()), 1)
         self.assertNotIn("Traceback", completed.stderr)
 
+    def test_p2b_3_cli_prints_parseable_json_under_a_non_utf8_stdout_encoding(self):
+        # Windows pipes use the ANSI code page. The JSON must still print, and exit 0, with non-Latin text in an audited file.
+        (self.root / "AGENTS.md").write_text("Subagent model effort rule: use Haiku for helpers. 日本語のメモ\n", encoding="utf-8")
+        home = self.root / "home"
+        home.mkdir()
+        environment = dict(os.environ, HOME=str(home), CODEX_HOME=str(self.root / "empty"), PYTHONIOENCODING="cp1252")
+        environment.pop("PYTHONUTF8", None)
+        completed = subprocess.run([sys.executable, str(SCRIPT), "--platform", "codex"], cwd=self.root, env=environment,
+                                   capture_output=True)
+        self.assertEqual(completed.returncode, 0, completed.stderr.decode("utf-8", "replace"))
+        audit = json.loads(completed.stdout.decode("utf-8"))
+        excerpts = [finding["excerpt"] for finding in audit["findings"]]
+        self.assertTrue(any("日本語のメモ" in excerpt for excerpt in excerpts), excerpts)
+
     def test_cl_003_cli_deep_nesting_fails_with_one_error_line_when_the_parser_has_no_depth_limit(self):
         deep = "[" * 10000 + "]" * 10000
         completed = run_unlimited_depth(SCRIPT, ["--platform", "codex", "--instruction-context", deep], cwd=self.root)
