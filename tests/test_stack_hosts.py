@@ -1670,6 +1670,22 @@ class BatchFiveRedactionTests(HostCase):
         self.assertIn("hidden values differ: args", drift[0].description)
         self.assertNotIn(self.S, drift[0].description)
 
+    def test_userinfo_runs_to_the_last_at_sign_so_an_at_in_the_password_stays_hidden(self):
+        masked = stack_redact.mask_url("postgres://u:p@ss@host/db")
+        self.assertEqual(masked, "postgres://u:<redacted>@host/db")
+        self.assertNotIn("ss", masked.replace("<redacted>", ""))
+        self.assertEqual(stack_redact.url_secrets("postgres://u:p@ss@host/db"), ["p@ss"])
+        self.assertEqual(stack_redact.mask_url("https://u:p@ss@h.example/x?a=b@c#f@g"),
+                         "https://u:<redacted>@h.example/x?a=b@c#f@g")
+        self.assertEqual(stack_redact.mask_args(["x", "postgres://u:p@ss@host/db"]),
+                         ["x", "postgres://u:<redacted>@host/db"])
+
+    def test_a_password_drift_after_the_first_at_sign_is_named_url(self):
+        now = {"url": "postgres://u:p@ss@h/db"}
+        want = {"url": "postgres://u:p@zz@h/db"}
+        self.assertEqual(sh._hidden_differences(now, want), ["url"])
+        self.assertEqual(sh._hidden_differences(now, now), [])
+
 
 class BatchFiveReceiptAndHookShapeTests(HostCase):
     """P4b-C3R1-03, -04, -07: wrongly shaped receipts entries and hooks values never crash a planner."""

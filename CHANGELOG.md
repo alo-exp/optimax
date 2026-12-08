@@ -305,6 +305,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - Windows consent updates retry lock contention briefly and report lock failures without changing consent.
 - `verify --tools` warns about unavailable unselected binaries instead of failing on them.
 - LeanCTX keeps its overlap settings while Context Mode is still registered at project scope.
+- A URL password that contains an unencoded `@` is hidden in full, and a change to it after that `@` is named `url` in a drift report.
 
 Release and packaging:
 
