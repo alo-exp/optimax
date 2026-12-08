@@ -315,6 +315,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - A URL password that contains an unencoded `@` is hidden in full, and a change to it after that `@` is named `url` in a drift report.
 - A host file whose backup cannot be written (for example an over-long file name, or a state folder that cannot be created) is reported as an error for that file and left unchanged, and the other files and their receipts are still recorded.
 - A stray managed-block begin line with no end line in the agentmemory `.env` is kept as plain text, so the next run no longer deletes your own keys between it and the new block.
+- `verify` points `CLAUDE_CONFIG_DIR` into its scratch folder too, so a tool it starts only to list its tools can no longer reach your real Claude config folder.
 
 Release and packaging:
 
