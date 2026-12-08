@@ -1371,7 +1371,7 @@ def _find_blocks(lines):
         if end and open_name is not None and end.group(1) == open_name:
             blocks.append((open_name, start, index))
             open_name = None
-        elif begin and open_name is None:
+        elif begin:  # a later begin restarts the block: an unmatched earlier begin line is plain user text
             open_name, start = begin.group(1), index
     return blocks
 
