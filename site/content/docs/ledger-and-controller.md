@@ -32,7 +32,14 @@ python3 -I -B /path/to/optimax/skills/optimax/scripts/performance.py --root /can
 | `relocate FILE` | Appends an old-to-new project binding after a deliberate move. |
 | `sync [--push]`, `reconcile` | Git sync of the ledger. See [team score sync](team-sync.md). |
 
-`prepare` takes a request such as `{"platform":"codex","role":"executor","tier":"low","models":{"terra":"gpt-6.1-terra","sol":"gpt-6.2-sol"},"available_steps":[0,1,2,3,4,5,6],"mode":"direct"}`. An Advisor request omits `tier` (or sends `null`) and adds `advice_level`; when known, `purpose` (`planning`, `design` or `execution`), `complexity` and a boolean `needed` let the shared consultation gate validate the request. `mode` is `direct`, `codex-ultra` or `claude-ultracode`; it is attribution and never activates a host feature. The model IDs in the documentation are dated examples, not capability discovery: reuse each track's recorded `model_id` from `status`, and a request that goes back to an id the track already left is refused unless it sets `allow_model_revert` to `true`. `prepare` also returns `brief_marker`, the `optimax-run: <run_id>` line that the helper's brief must carry for the dispatch guard. The marker is not stored in the ledger.
+`prepare` takes a request such as `{"platform":"codex","role":"executor","tier":"low","models":{"terra":"gpt-6.1-terra","sol":"gpt-6.2-sol"},"available_steps":[0,1,2,3,4,5,6],"mode":"direct"}`. An Advisor request omits `tier` (or sends `null`) and adds `advice_level`; when known, `purpose` (`planning`, `design` or `execution`), `complexity` and a boolean `needed` let the shared consultation gate validate the request. `mode` is `direct`, `codex-ultra` or `claude-ultracode`; it is attribution and never activates a host feature. The model IDs in the documentation are dated examples, not capability discovery: reuse each track's recorded `model_id` from `status`, and a request that goes back to an id the track already left is refused unless it sets `allow_model_revert` to `true`.
+
+Use the marker for the host that dispatches the helper:
+
+- Claude Code puts the `brief_marker` line (`optimax-run: <run_id>`) on its own line in the helper's brief.
+- Codex puts `task_name_marker` in `task_name`, for example `{"task_name":"ox_1a2b3c4d5e6f"}` if `prepare` returned `ox_1a2b3c4d5e6f`. The dispatch guard does not check the brief marker on Codex.
+
+The markers are not stored in the ledger.
 
 `assess` takes a run ID, an integer score from 0 to 5, `effective_model_id`, `effective_effort`, a distinct `execution_id` and an explicit boolean `verified`. Omitting `verified` rejects the request and leaves the run available for correction. `verified: false` records an unverified, ineligible outcome. Booleans are not accepted as scores. A resubmitted identical assessment does not create a second eligible result.
 

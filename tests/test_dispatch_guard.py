@@ -2311,7 +2311,7 @@ class StopHookTests(GuardCase):
         self.assertNotIn("hookSpecificOutput", reason)
 
     def test_pasted_stop_commands_work_for_multiple_runs_on_both_hosts(self):
-        from test_receipt import CHILD_A, CHILD_A_REL, LIVE_AGENT, LIVE_AGENT_REL, read_records, write_records
+        from test_receipt import CHILD_A, CHILD_A_REL, LIVE_AGENT, LIVE_AGENT_REL, NESTED_LEAD, read_records, write_records
 
         self.root = self.root.with_name("project with spaces")
         self.root.mkdir()
@@ -2320,9 +2320,9 @@ class StopHookTests(GuardCase):
         env = dict(self.env, CLAUDE_CONFIG_DIR=str(self.home / "claude config"),
                    CODEX_HOME=str(self.home / "codex config"))
         fixture = ROOT / "tests/fixtures/receipt"
-        for host in ("claude", "codex"):
-            with self.subTest(host=host):
-                parent = "session-" + host
+        for host, nested in (("claude", False), ("codex", False), ("codex", True)):
+            with self.subTest(host=host, nested=nested):
+                parent = "session-" + host + ("-nested" if nested else "")
                 enable, prepare = ((self.enable, self.prepare) if host == "claude" else
                                    (self.enable_codex, self.prepare_codex))
                 engine = enable(parent)
@@ -2345,9 +2345,14 @@ class StopHookTests(GuardCase):
                         records = read_records(fixture / "codex/sessions" / CHILD_A_REL)
                         meta = records[0]["payload"]
                         spawn = meta["source"]["subagent"]["thread_spawn"]
-                        name = "/root/" + run["task_name_marker"] + "_label"
-                        meta.update(id=expected[-1], session_id=parent, parent_thread_id=parent, agent_path=name)
-                        spawn.update(parent_thread_id=parent, agent_path=name)
+                        direct_parent = NESTED_LEAD if nested else parent
+                        name = ("/root/lead/" if nested else "/root/") + run["task_name_marker"] + "_label"
+                        if nested:
+                            dispatch = self.fixture("codex-nested-token-worker", session_id=parent, agent_id=direct_parent)
+                            dispatch["tool_input"].update(task_name=name, model=run["model_id"], reasoning_effort=run["effort"])
+                            self.assertAllowed(dispatch, env=env)
+                        meta.update(id=expected[-1], session_id=parent, parent_thread_id=direct_parent, agent_path=name)
+                        spawn.update(parent_thread_id=direct_parent, agent_path=name)
                         self.set_launch_time(run_id, "2026-12-03T00:00:00+00:00")
                     path.parent.mkdir(parents=True, exist_ok=True)
                     write_records(path, records)
@@ -2429,6 +2434,7 @@ class StopHookTests(GuardCase):
         receipt = "python3 -I -B {} codex --parent-thread {} --task-name /root/{} --since {}".format(
             shlex.quote(str(SCRIPTS / "receipt.py")), SESSION, run["task_name_marker"], since)
         self.assertIn(receipt, reason.splitlines())
+        self.assertIn("For a nested helper, use the direct parent's thread ID", reason)
 
     def set_launch_time(self, run_id, stamp):
         with self.ledger().open(newline="", encoding="utf-8") as stream:
@@ -3950,6 +3956,44 @@ class ReviewStackDispatchTests(StackCase):
         self.denial(self.review("optimax-stack: agentmemory=off"))
         self.denial(self.review())
 
+        # The real planner records a launch definition even for an uninstalled tool.
+        from unittest.mock import patch
+
+        with patch.object(sys, "path", [str(ROOT / "skills/context-stack/scripts"), *sys.path]):
+            from stack_runtime import plan_manifest
+        self.env["PATH"] = str(self.base / "empty-path")
+        installed = self.base / STACK_TOOLS["leanctx"]
+        installed.write_text("", encoding="utf-8")
+        installed.chmod(0o700)
+        self.env["OPTIMAX_LEANCTX_COMMAND"] = str(installed)
+        payload, _ = plan_manifest(self.env, self.home, versions={"leanctx": "3.0"})
+        self.assertIsNone(payload["tools"]["graphify"]["version"])
+        self.manifest(text=json.dumps(payload))
+
+        line = self.line("unavailable")
+        self.assertAllowed(self.review(line))
+        for host in ("claude", "codex"):
+            with self.subTest(host=host):
+                self.assertAllowed(ReviewPromptTests.prompt_payload(self, REVIEW + "\n" + line, host=host))
+        reason = self.denial(self.review(self.line("unavailable", leanctx="unavailable")))
+        self.assertIn("leanctx must be exact", reason)
+
+        # A real command still does not mean that the tool was selected for wiring.
+        graphify_mcp = self.base / STACK_TOOLS["graphify"]
+        graphify_mcp.write_text("", encoding="utf-8")
+        graphify_mcp.chmod(0o700)
+        payload["tools"]["graphify"].update(command=str(graphify_mcp), version="1.0")
+        self.manifest(text=json.dumps(payload))
+        consent = {"schema": 1, "tools": {"leanctx": {"wire": {"decision": "granted"}}}}
+        consent_path = self.stack_home / "consent.json"
+        consent_path.write_text(json.dumps(consent), encoding="utf-8")
+        self.assertAllowed(self.review(line))
+        consent["tools"]["graphify"] = consent["tools"]["leanctx"]
+        consent_path.write_text(json.dumps(consent), encoding="utf-8")
+        self.assertIn("graphify must name the graph.json", self.denial(self.review(line)))
+        graphify_mcp.unlink()  # a historical version and consent do not keep an uninstalled tool available
+        self.assertAllowed(self.review(line))
+
     def test_a_missing_manifest_allows_no_line_and_the_unavailable_forms(self):
         self.assertFalse((self.stack_home / "manifest.json").exists())
         self.assertAllowed(self.review())
@@ -4724,10 +4768,24 @@ class CodexLiveLogTests(StackCase):
                 self.assertAllowed(self.call(log, "mcp__leanctx__ctx_read", agent=True, tool_input={"mode": "map"}))
 
     def test_any_child_of_a_review_parent_is_denied(self):
+        self.env["CODEX_HOME"] = str(self.codex_dir.parent)
+        for date in ("2026/12/02", "2026/12/03"):
+            (self.codex_dir / date).mkdir(parents=True)
+        prompt = "Review.\n" + REVIEW
+        parent = "2026/12/02/rollout-2026-12-02T12-00-00-parent-1.jsonl"
+        self.root_log(prompt, name=parent)
         for path in ("/root/ox_0123456789ab_build", "/root/ox_unscored_research"):
             with self.subTest(path=path):
-                log = self.child_log("Review.\n" + REVIEW, path)
+                log = self.child_log(prompt, path)
                 self.denial(self.call(log, agent=True))
+
+                fresh = self.write("2026/12/03/rollout-2026-12-03T04-10-00-child-1.jsonl",
+                                   [self.child_meta_line(path), self.task_line()])
+                self.denial(self.call(fresh, agent=True))
+                self.denial(self.call(fresh, "mcp__leanctx__ctx_read", agent=True, tool_input={"mode": "map"}))
+                self.assertAllowed(self.call(fresh, "mcp__leanctx__ctx_read", agent=True, tool_input={"mode": "full"}))
+        self.root_log("Plan the release.", name=parent)
+        self.assertAllowed(self.call(fresh, agent=True))
 
     def test_a_marker_only_in_the_childs_copied_agents_md_is_not_a_review(self):
         lines = [self.child_meta_line("/root/ox_0123456789ab_build"), self.meta_line(),

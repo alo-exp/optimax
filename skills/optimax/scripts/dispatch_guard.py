@@ -85,9 +85,9 @@ running; a damaged ledger allows. Every ledger problem allows.
 
 Review stack line (0.7.6): a Claude brief with the escape `optimax-run: unscored (review)` must also carry one distinct line
 `optimax-stack: graphify=<absolute path to graph.json>; leanctx=exact; agentmemory=off` (same line rules as the marker; an identical repeat counts once).
-The context-stack manifest ($OPTIMAX_STACK_HOME or ~/.optimax/stack, read as activation.py reads it) decides what is
-required: a listed Graphify needs a path to an existing regular file named graph.json that is not a link, a listed
-LeanCTX needs `exact`, and `agentmemory=off` is required whenever the line is present. A missing or unusable manifest
+The context-stack manifest and wire consent ($OPTIMAX_STACK_HOME or ~/.optimax/stack) decide what is required:
+Graphify needs a path to an existing regular file named graph.json that is not a link, LeanCTX needs `exact`,
+and `agentmemory=off` is required whenever the line is present. Absent or unconsented tools may say `unavailable`. A missing or unusable manifest
 requires nothing but `agentmemory=off` when a line is given, and `unavailable` is allowed. A bad line is denied with the
 line to add and `graphify update <copy> --no-cluster`; the guard builds and writes nothing. Codex hides the brief, so
 nothing is checked at a Codex spawn. The guard checks the brief, not each tool call.
@@ -104,7 +104,8 @@ the first 2 MiB of the file the payload names; a Claude subagent's own file is
 confirmed live (Claude Code 2.1.336, Codex CLI 0.173.0). On Codex, the root's prompt is the user message tagged
 `user.text` (the AGENTS.md message is not it), and a spawned child's own log starts with its `session_meta`, whose
 `agent_path` names the task: `ox_unscored_review[_label]` makes a review, and any other child follows the review
-status of the parent prompt its log copies (lines flagged `inherited_user_message`). The first line of a child's log
+status of the parent prompt its log copies (lines flagged `inherited_user_message`) or a parent found by a bounded
+lookup of the local rollout. The first line of a child's log
 is read up to 1 MiB (the Codex `session_meta` line; a longer or unreadable one allows), while a Claude first prompt is
 read up to the 2 MiB text limit. A `UserPromptSubmit` whose transcript is the log of a
 `ox_unscored_review[_label]` child would need the stack line in that prompt too, but Codex never fires
@@ -134,6 +135,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import stat
 import sys
 import time
@@ -175,6 +177,9 @@ _AGENT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _HEAD_BYTES = 2 * 1024 * 1024  # how much of a transcript is read to find its first prompt (the text limit)
 _HEAD_LINES = 200
 _META_BYTES = 1024 * 1024  # a Codex child's first line (its session_meta) carries the base instructions inline
+_ROLLOUT_DAYS = 32
+_REVIEW_ANCESTORS = 8
+_ROLLOUT_SECONDS = 0.5  # additional lookup; leave room for stdin and ledger deadlines in the 5 s hook
 _SESSION_META = re.compile(rb'"type"\s*:\s*"session_meta"')
 _CONTEXT_BLOCK = re.compile(r"\s*(?:<(?:environment_context|user_instructions|permissions|collaboration_mode|app-context|"
                             r"skills_instructions|INSTRUCTIONS)\b|# AGENTS\.md)")
@@ -448,16 +453,16 @@ def _stack_listed(env, activation):
     """The review tools (`graphify`, `leanctx`) the context-stack manifest lists, read as activation.py reads it.
 
     The manifest is $OPTIMAX_STACK_HOME/manifest.json (default ~/.optimax/stack), schema optimax-context-stack/v1; the
-    0.5 to 0.7.2 manifest is the read-only fallback while the current file is absent. A manifest is checked tool by
-    tool: a tool counts when its own entry is well formed, so a manifest that lists only one of them still names that
-    one. A missing, unreadable or malformed manifest lists nothing (the same as no manifest).
+    0.5 to 0.7.2 manifest is the read-only fallback while the current file is absent. A launch definition is not
+    proof of an installation or wire consent. Older manifests without version or consent data retain the structural
+    check. A missing, unreadable or malformed manifest lists nothing.
     """
     try:
         base = activation._home(None)
         if base is None:
             return frozenset()
-        status, payload = activation._read_json(str(activation._stack_manifest_path(env, base)),
-                                                activation._STACK_MANIFEST_LIMIT)
+        path = activation._stack_manifest_path(env, base)
+        status, payload = activation._read_json(str(path), activation._STACK_MANIFEST_LIMIT)
         if status == "missing":
             status, payload = activation._read_json(str(activation._legacy_stack_manifest_path(env, base)),
                                                     activation._STACK_MANIFEST_LIMIT)
@@ -470,11 +475,25 @@ def _stack_listed(env, activation):
                 or payload["coordination"].get("one_global_instance_per_tool") is not True
                 or not isinstance(payload.get("tools"), dict)):
             return frozenset()
+        status, consent = activation._read_json(str(path.with_name("consent.json")), activation._STACK_CONSENT_LIMIT,
+                                                owned=True)
+        grants = consent.get("tools") if status == "ok" and isinstance(consent, dict) and consent.get("schema") == 1 else None
         listed = set()
         for tool in ("graphify", "leanctx"):
-            if tool in payload["tools"] and activation._stack_tools_ok(
-                    {tool: payload["tools"][tool]}, {tool: activation._STACK_TOOLS[tool]}, activation._STACK_ALIASES):
-                listed.add(tool)
+            entry = payload["tools"].get(tool)
+            if not activation._stack_tools_ok({tool: entry}, {tool: activation._STACK_TOOLS[tool]},
+                                              activation._STACK_ALIASES):
+                continue
+            if isinstance(grants, dict):
+                record = grants.get(tool)
+                wire = record.get("wire") if isinstance(record, dict) else None
+                if not isinstance(wire, dict) or wire.get("decision") != "granted":
+                    continue
+            # Check the current launch command, not the historical version value. Older manifests without version
+            # or consent data did not distinguish an installation from a launch definition.
+            if ("version" in entry or isinstance(grants, dict)) and not shutil.which(entry["command"], path=env.get("PATH")):
+                continue
+            listed.add(tool)
         return frozenset(listed)
     except Exception:
         return frozenset()
@@ -1587,20 +1606,115 @@ def _iso39(text):
     return re.sub(r"(?<=\d\.)(\d+)", lambda found: found.group(1)[:6].ljust(6, "0"), text, count=1)
 
 
-def _since_flag(stamp):
-    """` --since <launch time minus one day>` (ISO 8601 UTC with Z) for the Codex receipt command, "" when the launch row's
-    time cannot be read. receipt.py scans only today and yesterday without it, so an older run would not be found."""
+def _receipt_since(stamp):
+    """Begin a Codex receipt lookup one day before the run's launch, to cover UTC and local date buckets."""
     try:
         launched = datetime.datetime.fromisoformat(_iso39(stamp))
-        if launched.tzinfo is None:
-            return ""
-        earlier = launched.astimezone(datetime.timezone.utc) - datetime.timedelta(days=1)
+        if launched.tzinfo is not None:
+            return launched.astimezone(datetime.timezone.utc).replace(microsecond=0) - datetime.timedelta(days=1)
     except (AttributeError, TypeError, ValueError, OverflowError):
-        return ""
-    return " --since " + earlier.strftime("%Y-%m-%dT%H:%M:%SZ")
+        pass
+    return None
 
 
-def _stop_reason(root, session, here, holder, pending, host, windows=None):
+def _since_flag(stamp):
+    since = _receipt_since(stamp)
+    return " --since " + since.strftime("%Y-%m-%dT%H:%M:%SZ") if since is not None else ""
+
+
+def _codex_rollouts(root, dates, deadline):
+    """Scan only the supplied date buckets, without following symlink directories. A spent budget leaves no unique match."""
+    listed = 0
+    for day in dates:
+        folder = os.path.join(root, "%04d" % day.year, "%02d" % day.month, "%02d" % day.day)
+        if time.monotonic() >= deadline:
+            raise _Allow
+        if os.path.realpath(folder) != folder:
+            continue
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    listed += 1
+                    if listed > _LISTING_LIMIT or time.monotonic() >= deadline:
+                        raise _Allow
+                    if entry.name.startswith("rollout-") and entry.name.endswith(".jsonl"):
+                        yield entry.path
+        except FileNotFoundError:
+            continue
+        except OSError:
+            raise _Allow from None
+
+
+def _rollout_meta(line):
+    try:
+        entry = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    if isinstance(entry, dict) and entry.get("type") == "session_meta" and isinstance(entry.get("payload"), dict):
+        return entry["payload"]
+    return None
+
+
+def _read_rollout_meta(path):
+    first = _read_head(path, _META_BYTES + 1, first_line=True).partition(b"\n")[0]
+    return _rollout_meta(first) if len(first) <= _META_BYTES else None
+
+
+def _codex_sessions_root(env):
+    base = env.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+    return os.path.realpath(os.path.join(base, "sessions"))
+
+
+def _codex_stop_parents(session, since_by_token, env):
+    """The direct parent for each run token with one matching rollout of this session, within the launch window."""
+    if not since_by_token:
+        return {}
+    from receipt import ReceiptError, _codex_spawn, _codex_started_before
+
+    dates = set()
+    for since in since_by_token.values():
+        try:
+            start = min(since.date(), since.astimezone().date())
+        except (ValueError, OverflowError):
+            start = since.date()
+        dates.update(start + datetime.timedelta(days=offset)
+                     for offset in range(min(_ROLLOUT_DAYS, (datetime.date.max - start).days + 1)))
+    root = _codex_sessions_root(env)
+    matches = {}
+    try:
+        for path in _codex_rollouts(root, sorted(dates), time.monotonic() + _ROLLOUT_SECONDS):
+            try:
+                meta = _read_rollout_meta(path)
+            except _Allow:
+                continue
+            if not meta:
+                continue
+            parents, paths = _codex_spawn(meta)
+            if session not in parents and meta.get("session_id") != session:
+                continue
+            if not parents:
+                continue
+            for name in paths:
+                marker = _TASK_TOKEN.fullmatch(name.rsplit("/", 1)[-1])
+                token = marker.group(1) if marker else None
+                if token not in since_by_token:
+                    continue
+                parent = next(iter(parents)) if len(parents) == 1 else None
+                try:
+                    if _codex_started_before(path, meta, since_by_token[token]):
+                        continue
+                except ReceiptError:
+                    parent = None
+                if not _session_ok(meta.get("id")) or not _session_ok(parent):
+                    parent = None
+                matches.setdefault(token, {})[path] = parent
+    except _Allow:
+        return {}
+    return {token: parent for token, found in matches.items() if len(found) == 1
+            for parent in found.values() if parent is not None}
+
+
+def _stop_reason(root, session, here, holder, pending, host, windows=None, env=None):
     windows = os.name == "nt" if windows is None else windows
     base = _base_command(_shown_root(holder, root), holder.session or session, here, _user_of(holder.path), windows)
     receipt_script = _quote(os.path.join(here, "receipt.py"), "<skill scripts dir>/receipt.py", windows)
@@ -1614,12 +1728,19 @@ def _stop_reason(root, session, here, holder, pending, host, windows=None):
         lines.append("({} more not shown.)".format(count - len(shown)))
     session_id = holder.session or session
     commands = []
-    for run_id, data in shown:
-        platform = data.get("platform") if data.get("platform") in ("claude", "codex") else host
+    platforms = {run_id: data.get("platform") if data.get("platform") in ("claude", "codex") else host
+                 for run_id, data in shown}
+    stamps = {run_id[:12]: holder.scan.launched.get(run_id) for run_id, platform in platforms.items()
+              if platform == "codex"}
+    since_by_token = {token: _receipt_since(stamp) for token, stamp in stamps.items()}
+    parents = _codex_stop_parents(session_id, {token: since for token, since in since_by_token.items()
+                                             if since is not None}, os.environ if env is None else env)
+    for run_id, platform in platforms.items():
         if platform == "codex":
+            token = run_id[:12]
             command = "python3 -I -B {} codex {} --task-name /root/ox_{}{}".format(
-                receipt_script, _flag("--parent-thread", session_id, windows), run_id[:12],
-                _since_flag(holder.scan.launched.get(run_id)))
+                receipt_script, _flag("--parent-thread", parents.get(token, session_id), windows), token,
+                _since_flag(stamps[token]))
         else:
             command = "python3 -I -B {} claude {} {}".format(
                 receipt_script, _flag("--session-id", session_id, windows), _flag("--run-id", run_id, windows))
@@ -1629,6 +1750,9 @@ def _stop_reason(root, session, here, holder, pending, host, windows=None):
     lines.append("For a finished helper, get its receipt and build one `assess --json` command with run_id, "
                  "score (0-5), verified decision, effective_model_id, effective_effort and execution_id. "
                  "See assess_json_template in status.")
+    if stamps.keys() - parents.keys():
+        lines.append("Where the direct parent could not be verified, the session ID assumes a direct child. "
+                     "For a nested helper, use the direct parent's thread ID as --parent-thread before ruling out a receipt.")
     lines += commands + [base + " status"]
     lines.append("No recoverable receipt for a finished helper? Report requested-only attribution; never invent "
                  "assess fields. For any run that won't be scored, including when the user declines scoring, use "
@@ -1755,16 +1879,9 @@ def _first_prompt(head, inherited=False):
     return None
 
 
-def _subagent_task(line):
-    """For the first line of a Codex child's log (a `session_meta` of a spawned subagent), its task name: the last
-    segment of `agent_path`, or of the spawn record's own copy; "" when the line names none. None when the line is not
-    that of a child (or is not readable JSON)."""
-    try:
-        entry = json.loads(line)
-    except (ValueError, RecursionError):
-        return None
-    payload = entry.get("payload") if isinstance(entry, dict) else None
-    if not isinstance(entry, dict) or entry.get("type") != "session_meta" or not isinstance(payload, dict):
+def _subagent_task(payload):
+    """The leaf task name in a Codex child's session_meta, "" if unnamed, or None if this is not a child."""
+    if payload is None:
         return None
     source = payload.get("source")
     subagent = source.get("subagent") if isinstance(source, dict) else None
@@ -1778,26 +1895,66 @@ def _subagent_task(line):
     return ""
 
 
-def _review_transcript(path):
-    """True when the transcript at `path` belongs to a review session or subagent; _Allow when it cannot be read.
+def _parent_rollout(path, thread, env, deadline):
+    """Find a unique parent by thread ID, not by task name or by a path taken from transcript content."""
+    root = _codex_sessions_root(env)
+    try:
+        relative = os.path.relpath(os.path.realpath(path), root)
+    except ValueError:  # a custom Windows Codex home may live on a different drive
+        return None
+    match = re.fullmatch(r"(\d{4})/(\d{2})/(\d{2})/rollout-[^/]+\.jsonl", relative.replace(os.sep, "/"))
+    if not match:
+        return None
+    try:
+        day = datetime.date(*(int(value) for value in match.groups()))
+        dates = [day - datetime.timedelta(days=offset) for offset in range(_ROLLOUT_DAYS)]
+    except (ValueError, OverflowError):
+        return None
+    found = None
+    for candidate in _codex_rollouts(root, dates, deadline):
+        if not candidate.endswith("-" + thread + ".jsonl"):
+            continue
+        meta = _read_rollout_meta(candidate)
+        if not meta or meta.get("id") != thread:
+            continue
+        if found is not None:
+            return None
+        found = candidate
+    return found
 
-    A Codex child's log starts with its own `session_meta`: a task name that is a review one makes a review, and any
-    other child inherits the review (or not) from the parent prompt its log copies. Anything else is judged by its
-    first prompt."""
-    data = _read_head(path, _META_BYTES + _HEAD_BYTES)
-    first, _, rest = data.partition(b"\n")
-    if len(first) > _META_BYTES:
-        if _SESSION_META.search(first[:1024]):
+
+def _review_transcript(path, env):
+    """Recognise a review by its prompt or task name, including inherited review status on Codex."""
+    visited = set()
+    deadline = time.monotonic() + _ROLLOUT_SECONDS
+    for depth in range(_REVIEW_ANCESTORS + 1):
+        data = _read_head(path, _META_BYTES + _HEAD_BYTES)
+        first, _, rest = data.partition(b"\n")
+        if len(first) > _META_BYTES and _SESSION_META.search(first[:1024]):
             raise _Allow  # a Codex session_meta line is bounded at 1 MiB; a longer one is doubt
-        # Anything else is a Claude line, whose first prompt may be up to the 2 MiB text limit.
-        return _is_review_prompt(_first_prompt(data[:_HEAD_BYTES]) or "")
-    task = _subagent_task(first)
-    if task is None:
-        return _is_review_prompt(_first_prompt(data[:_HEAD_BYTES]) or "")
-    unscored = _TASK_UNSCORED.fullmatch(task)
-    if unscored and unscored.group(1) == "review":
-        return True
-    return _is_review_prompt(_first_prompt(rest[:_HEAD_BYTES], inherited=True) or "")
+        meta = _rollout_meta(first) if len(first) <= _META_BYTES else None
+        task = _subagent_task(meta)
+        if task is None:
+            return _is_review_prompt(_first_prompt(data[:_HEAD_BYTES]) or "")
+        unscored = _TASK_UNSCORED.fullmatch(task)
+        if unscored and unscored.group(1) == "review":
+            return True
+        if _is_review_prompt(_first_prompt(rest[:_HEAD_BYTES], inherited=True) or ""):
+            return True
+        # A fresh-context child has no copied parent prompt. Follow its direct parent only on local Codex rollouts.
+        if depth == _REVIEW_ANCESTORS or time.monotonic() >= deadline:
+            break
+        from receipt import _codex_spawn
+
+        parents, _ = _codex_spawn(meta)
+        parent = next(iter(parents)) if len(parents) == 1 else None
+        if not _session_ok(parent) or parent in visited or parent == meta.get("id"):
+            break
+        visited.add(parent)
+        path = _parent_rollout(path, parent, env, deadline)
+        if path is None:
+            break
+    return False
 
 
 def _review_child(payload, env):
@@ -1811,7 +1968,7 @@ def _review_child(payload, env):
         return False
     if len(first) > _META_BYTES:
         return False
-    task = _subagent_task(first)
+    task = _subagent_task(_rollout_meta(first))
     unscored = _TASK_UNSCORED.fullmatch(task) if task else None
     return bool(unscored) and unscored.group(1) == "review"
 
@@ -1860,7 +2017,7 @@ def _decide_stack_tool(payload, env, kind):
 
     The review is recognised by its marker in the first prompt of the session (or of the subagent): the transcript the
     payload names is read, bounded, and any doubt allows."""
-    if not _review_transcript(_prompt_transcript(payload, env)):
+    if not _review_transcript(_prompt_transcript(payload, env), env):
         raise _Allow
     return "\n".join((_FIRST_LINE, _STACK_TOOL_TEXT[kind]))
 
@@ -1906,7 +2063,7 @@ def _decide_stop(payload, env):
             continue
         pending = _pending(holder)
         if pending:
-            return _stop_reason(root, request.session, request.here, holder, pending, host)
+            return _stop_reason(root, request.session, request.here, holder, pending, host, env=env)
     raise _Allow
 
 
