@@ -543,8 +543,8 @@ describe('routing simulator copy', () => {
 
 describe('design system tokens', () => {
   const THEMES = {
-    light: { '--accent-fill': '#F72585', '--accent': '#BC0261', '--accent-soft': 'rgba(247,37,133,.11)', '--on-accent': '#1A0610', '--on-accent-large': '#1A0610' },
-    dark: { '--accent-fill': '#F72585', '--accent': '#FF689E', '--accent-soft': 'rgba(247,37,133,.13)', '--on-accent': '#1A0610', '--on-accent-large': '#FFFFFF' },
+    light: { '--accent-fill': '#B5179E', '--accent': '#A01289', '--accent-soft': 'rgba(181,23,158,.11)', '--on-accent': '#FFFFFF', '--on-accent-large': '#000000' },
+    dark: { '--accent-fill': '#B5179E', '--accent': '#E86BD3', '--accent-soft': 'rgba(181,23,158,.13)', '--on-accent': '#FFFFFF', '--on-accent-large': '#FFFFFF' },
   };
   let css; let accentBlock; let tokens;
   before(async () => {
@@ -589,7 +589,7 @@ describe('design system tokens', () => {
   test('the accent is set nowhere else, and no accent colour is hard-coded outside the accent block', () => {
     const house = css.replace(accentBlock, '');
     assert.doesNotMatch(house, /--(accent|accent-fill|accent-soft|on-accent|on-accent-large)\s*:/, 'an accent token is declared outside the accent block');
-    assert.doesNotMatch(house, /#(F72585|BC0261|FF689E)|247,\s*37,\s*133/i, 'an accent colour is hard-coded in the house styles');
+    assert.doesNotMatch(house, /#(B5179E|A01289|E86BD3|F72585|BC0261|FF689E)|181,\s*23,\s*158|247,\s*37,\s*133/i, 'an accent colour is hard-coded in the house styles');
     assert.match(css, /\/\* =+ HOUSE[\s\S]*\/\* =+ ACCENT TOKENS/, 'the house section should come first, then the accent tokens');
   });
 
@@ -635,8 +635,10 @@ describe('design system tokens', () => {
     }
   });
 
-  test('--on-accent-large keeps its contrast on the fill: near-black in light (4.5:1), white in dark (3:1, the large-text rule)', () => {
-    for (const [name, minimum] of [['light', 4.5], ['dark', 3]]) {
+  test('--on-accent-large keeps the 3:1 large-text contrast on the fill: black in light, white in dark', () => {
+    assert.equal(tokens.light['--on-accent-large'], '#000000', 'the light headline highlight text is not black');
+    assert.equal(tokens.dark['--on-accent-large'].toUpperCase(), '#FFFFFF', 'the dark headline highlight text is not white');
+    for (const [name, minimum] of [['light', 3], ['dark', 3]]) {
       const large = tokens[name]['--on-accent-large'];
       assert.ok(large, `${name} declares no --on-accent-large`);
       const got = contrast(tokens[name]['--accent-fill'], large);

@@ -17,13 +17,13 @@ A reuse copy changes only the project diagram rules, not colours.
 
 | Token | Use | Light | Dark |
 | --- | --- | --- | --- |
-| `--accent-fill` | Solid accent surfaces: the headline highlight, the current rung, dots, hover rules | `#F72585` | `#F72585` |
-| `--on-accent` | Text and icons on `--accent-fill` | `#1A0610` | `#1A0610` |
-| `--on-accent-large` | Text on `--accent-fill` at large sizes only (24px+ or 18.66px+ bold), used by the headline highlight alone. Near-black in light, white in dark (dark uses the 3:1 large-text rule) | `#1A0610` | `#FFFFFF` |
-| `--accent` | Accent as text, or as a hairline on a neutral | `#BC0261` | `#FF689E` |
-| `--accent-soft` | Tinted panel behind accented content | `rgba(247,37,133,.11)` | `rgba(247,37,133,.13)` |
+| `--accent-fill` | Solid accent surfaces: the headline highlight, the current rung, dots, hover rules | `#B5179E` | `#B5179E` |
+| `--on-accent` | Text and icons on `--accent-fill` | `#FFFFFF` | `#FFFFFF` |
+| `--on-accent-large` | Text on `--accent-fill` at large sizes only (24px+ or 18.66px+ bold), used by the headline highlight alone. Black in light, white in dark (light uses the 3:1 large-text rule) | `#000000` | `#FFFFFF` |
+| `--accent` | Accent as text, or as a hairline on a neutral | `#A01289` | `#E86BD3` |
+| `--accent-soft` | Tinted panel behind accented content | `rgba(181,23,158,.11)` | `rgba(181,23,158,.13)` |
 
-The rules the house accent keeps: `--on-accent` on `--accent-fill` must reach 4.5:1, and `--accent` must reach 4.5:1 on `--bg`, `--bg-2` and `--surface`. That is why the fill and the text accent are two colours. `--on-accent-large` is for large text only, so the small text on the fill (the current rung, the selection, the lost-code block) keeps `--on-accent`. On `--accent-fill` it must reach 4.5:1 in light and 3:1 in dark, where the WCAG large-text rule applies. The unit tests compute these ratios.
+The rules the house accent keeps: `--on-accent` on `--accent-fill` must reach 4.5:1, and `--accent` must reach 4.5:1 on `--bg`, `--bg-2` and `--surface`. That is why the fill and the text accent are two colours: a darker shade of the fill in light, a lighter tint in dark. `--on-accent-large` is for large text only, so the small text on the fill (the current rung, the selection, the lost-code block) keeps `--on-accent`. On `--accent-fill` it must reach 3:1 in both themes, the WCAG large-text rule: black reaches 3.58:1 in light and white 5.86:1 in dark. The unit tests compute these ratios.
 
 ## House tokens
 
