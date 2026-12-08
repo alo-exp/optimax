@@ -5,6 +5,7 @@ Every run uses a temporary HOME, a fixture gh configuration directory and a fixt
 reads the developer's real gh, glab or git configuration (no token is involved).
 """
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import _hostcase
 import csv
 import json
 import os
@@ -665,6 +666,7 @@ class OneLineJsonTemplatesTests(cc.ControllerCase):
         self.assertIn('"role":"executor"', on["prepare_json_template"])
         self.assertIn('"role":"advisor"', on["prepare_advisor_json_template"])
 
+    @_hostcase.needs_posix_shell
     def test_a_filled_json_template_runs_as_written(self):
         self.ok(self.root, "u1", "s1", "on")
         template = self.ok(self.root, "u1", "s1", "status", "--platform", "codex")["prepare_json_template"]

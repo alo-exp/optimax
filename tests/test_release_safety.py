@@ -1,5 +1,6 @@
 """Failure safety for real release archives and promotion."""
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import _hostcase
 import importlib.util
 import os
 from pathlib import Path
@@ -29,6 +30,7 @@ class ReleaseSafetyTests(unittest.TestCase):
                 archive.writestr('previous-version.txt', b'previous release')
         return self.snapshot(output)
 
+    @_hostcase.needs_symlinks
     def test_legacy_asset_blocks_build_and_preserves_output(self):
         for kind in ('file', 'directory', 'broken_symlink'):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
@@ -87,6 +89,7 @@ class ReleaseSafetyTests(unittest.TestCase):
             self.assertTrue((output / NAMES[0]).is_dir())
             self.assertEqual(sorted(p.name for p in output.iterdir()), sorted((*NAMES, 'foreign')))
 
+    @_hostcase.needs_symlinks
     def test_destination_symlink_is_rejected_without_following_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / 'output'
@@ -99,6 +102,7 @@ class ReleaseSafetyTests(unittest.TestCase):
             self.assertEqual(target.read_bytes(), b'foreign data')
             self.assertTrue((output / NAMES[0]).is_symlink())
 
+    @_hostcase.needs_symlinks
     def test_output_parent_alias_is_canonicalized(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -107,6 +111,7 @@ class ReleaseSafetyTests(unittest.TestCase):
             builder.build(root / 'link' / 'output')
             self.assertEqual(sorted(p.name for p in (root / 'real' / 'output').iterdir()), sorted(NAMES))
 
+    @_hostcase.needs_symlinks
     def test_output_directory_leaf_symlink_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

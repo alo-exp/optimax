@@ -1,4 +1,5 @@
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import _hostcase
 import ast
 import importlib.util
 import json
@@ -222,6 +223,7 @@ class OptimaxPackagingTests(unittest.TestCase):
                 self.assertIn(b'name: review-ladder', plugin.read('skills/review-ladder/SKILL.md'))
                 self.assertFalse(any(b'DISPOSABLE PRIVATE SENTINEL' in plugin.read(name) for name in plugin.namelist()))
 
+    @_hostcase.needs_symlinks
     def test_review_ladder_unsafe_or_missing_sources_fail_before_publication(self):
         for relative in ('skills/review-ladder/SKILL.md', 'skills/review-ladder/agents/openai.yaml',
                          'skills/review-ladder/references/report-template.md', 'skills/review-ladder',
@@ -274,6 +276,7 @@ class OptimaxPackagingTests(unittest.TestCase):
                         builder.build(output)
                 self.assertEqual((output / 'optimax-plugin.zip').read_bytes(), previous)
 
+    @_hostcase.needs_symlinks
     def test_context_stack_unsafe_or_missing_sources_fail_before_publication(self):
         for relative in ('skills/context-stack/SKILL.md', 'skills/context-stack/scripts/stack.py',
                          'skills/context-stack/scripts', 'skills/context-stack'):

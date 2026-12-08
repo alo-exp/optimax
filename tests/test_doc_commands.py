@@ -3,6 +3,7 @@
 These tests read documents only. They show what the docs say, not that a host follows it.
 """
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import _hostcase
 import ast
 import json
 import os
@@ -1195,6 +1196,7 @@ class StaleClaimDocTests(DocTestCase):
 class SessionPolicySnippetTests(DocTestCase):
     """0.7.6 P5-07: the example that imports session_policy must run under `python3 -I -B` and write no bytecode."""
 
+    @_hostcase.posix_only('the example is a bash block')
     def test_the_session_policy_example_is_a_shell_block_that_runs_isolated_without_bytecode(self):
         text = read("skills/optimax/references/calculator.md")
         blocks = re.findall(r"```(\w*)\n(.*?)```", text, re.S)

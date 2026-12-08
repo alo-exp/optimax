@@ -1,0 +1,284 @@
+"""Platform guards: a test must skip, adapt or prove itself on a host that is not POSIX, never error and never pass vacuously.
+
+Two parts. The simulations run each affected test alone, once under a Windows-like host (the host check reports "nt", no
+symbolic link can be made, the production code prints the Windows command form) and once under a host where the fake `git`
+cannot be started (a negative assertion that nothing ran must then not pass, because its positive control has to fail).
+The static checks walk every test file for the same class of assumption, because a simulation cannot reach a test that
+starts a child process or reads os.name at import time.
+"""
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import ast
+import importlib
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import unittest
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+# Other lanes own these files; the checks below do not read them.
+OTHER_LANES = ("test_path_identity.py",)
+OTHER_LANE_PREFIX = "test_stack_"
+
+
+def hostcase():
+    return sys.modules.get("_hostcase") or importlib.import_module("_hostcase") if (HERE / "_hostcase.py").exists() else None
+
+
+def run_isolated(module, cls, method, windows=False, git_fails=False):
+    """Run one test alone. windows: Windows-like host. git_fails: starting `git` raises OSError."""
+    mod = importlib.import_module(module)
+    case = getattr(mod, cls)(method)
+    result = unittest.TestResult()
+    patches = []
+    helper = hostcase()
+    real_popen = subprocess.Popen
+
+    def refuse_git(*args, **kwargs):
+        argv = args[0] if args else kwargs.get("args")
+        if isinstance(argv, (list, tuple)) and argv and os.path.basename(str(argv[0])) in ("git", "git.exe"):
+            raise OSError("git cannot be started")
+        return real_popen(*args, **kwargs)
+
+    def refuse_link(*args, **kwargs):
+        raise OSError("symlinks unavailable")
+
+    if windows:
+        if helper is not None:
+            patches.append(mock.patch.object(helper, "is_windows", return_value=True))
+        patches.append(mock.patch.object(os, "symlink", refuse_link))
+        patches.append(mock.patch.object(Path, "symlink_to", refuse_link))
+        patches.append(mock.patch.object(importlib.import_module("test_activation").activation, "_WINDOWS", True))
+    if git_fails:
+        patches.append(mock.patch.object(subprocess, "Popen", refuse_git))
+    for patch in patches:
+        patch.start()
+    try:
+        unittest.TestSuite([case]).run(result)  # a suite also runs setUpClass
+    finally:
+        for patch in reversed(patches):
+            patch.stop()
+    return result
+
+
+def outcome(result):
+    if result.errors:
+        return "error: " + result.errors[0][1].strip().splitlines()[-1]
+    if result.failures:
+        return "failure: " + result.failures[0][1].strip().splitlines()[-1]
+    if result.skipped:
+        return "skipped"
+    return "passed"
+
+
+# --- tests that need a POSIX shell script as the fake git (skipped on Windows)
+FAKE_GIT = (
+    ("test_activation_user", "DetectedUserTests", "test_git_github_user_is_a_candidate_and_matches_an_existing_ledger"),
+    ("test_activation_user", "DetectedUserTests", "test_the_guard_form_never_starts_git"),
+    ("test_activation_user", "DetectedUserTests", "test_glab_is_the_last_candidate_and_ineligible_after_a_git_timeout"),
+    ("test_activation_user", "HookUserTests", "test_the_source_is_named_in_plain_words"),
+    ("test_activation_user", "HookUserTests",
+     "test_nothing_is_resolved_and_no_process_starts_when_the_hook_has_nothing_to_say"),
+    ("test_activation_user", "HookUserTests", "test_a_slow_git_costs_the_hook_at_most_its_half_second_budget"),
+    ("test_activation_user", "HookUserTests", "test_git_is_still_consulted_for_matching_when_gh_names_a_user"),
+    ("test_identity", "DetectTests", "test_order_is_gh_active_then_other_gh_accounts_then_git_then_glab"),
+    ("test_identity", "DetectTests", "test_the_same_id_from_two_sources_is_listed_once_case_insensitively"),
+    ("test_identity", "DetectTests", "test_git_is_the_fallback_when_gh_has_no_user"),
+    ("test_dispatch_guard", "UserIdHintTests", "test_the_guard_never_starts_a_process_to_find_an_id"),
+)
+# --- tests that run a POSIX shell or a shell-script fixture, or make a path Windows forbids (skipped on Windows)
+POSIX_ONLY = (
+    ("test_activation", "StackManifestCrossCheckTests", "test_a_manifest_written_by_the_runtime_is_accepted_by_the_hook"),
+    ("test_activation", "ReleaseFixTests", "test_status_command_is_shell_safe_for_a_hostile_root"),
+    ("test_activation", "HookOutputTests", "test_control_character_root_path_uses_placeholder"),
+    ("test_activation", "ReviewFixTests", "test_gitignore_mode_preserved_on_append"),
+    ("test_dispatch_guard", "ClaudeUnscoredTests", "test_quoting_survives_hostile_paths"),
+    ("test_dispatch_guard", "CloudBranchGuardTests", "test_command_quotes_user_session_and_root"),
+    ("test_dispatch_guard", "PlatformAndSelfTestTests", "test_selftest_names_the_running_side_install_not_the_environment"),
+    ("test_performance_controller", "TemplateTests", "test_a_filled_template_runs_as_written_in_a_shell"),
+    ("test_performance_user", "OneLineJsonTemplatesTests", "test_a_filled_json_template_runs_as_written"),
+    ("test_doc_commands", "SessionPolicySnippetTests",
+     "test_the_session_policy_example_is_a_shell_block_that_runs_isolated_without_bytecode"),
+)
+# --- tests that make a symbolic link (skipped when none can be made)
+SYMLINKS = (
+    ("test_activation", "InvalidPrefTests", "test_symlink_pref_to_outside_is_not_followed_for_missing_target"),
+    ("test_activation", "TeamTests", "test_symlinked_team_file_or_directory_has_no_effect"),
+    ("test_activation", "PrimaryRootTests", "test_non_repo_falls_back_to_resolved_path"),
+    ("test_activation", "ReviewFixTests", "test_symlinked_or_non_directory_project_dir_refused"),
+    ("test_activation", "ReviewFixTests", "test_gitignore_warning_when_line_cannot_be_ensured"),
+    ("test_activation", "ReviewFixTests", "test_check_target_validates_without_writing"),
+    ("test_activation", "SecondRoundTests", "test_symlinked_git_optimax_refused"),
+    ("test_activation", "LedgerAncestorTests", "test_target_inside_own_ledger_directory_is_refused_even_through_alias"),
+    ("test_activation_user", "SessionHolderUserTests", "test_neither_holder_scan_follows_a_directory_or_ledger_link"),
+    ("test_instruction_audit", "InstructionAuditTests", "test_symlink_candidate_is_not_read"),
+    ("test_instruction_audit", "InstructionAuditTests",
+     "test_p3_c2r1_02_a_symlinked_claude_directory_is_followed_like_the_working_directory"),
+    ("test_instruction_audit", "InstructionAuditTests",
+     "test_p3_c2r1_02_a_symlinked_codex_directory_is_followed_like_the_working_directory"),
+    ("test_instruction_audit", "InstructionAuditTests",
+     "test_p3_c2r1_02_a_symlinked_candidate_file_is_refused_with_a_plain_gap"),
+    ("test_instruction_audit", "InstructionAuditTests", "test_no_nofollow_never_reads_replaced_symlink_target"),
+    ("test_instruction_audit", "InstructionAuditTests", "test_parent_directory_replacement_never_reads_outside"),
+    ("test_instruction_audit", "InstructionAuditTests", "test_leaf_replaced_after_stat_is_not_followed"),
+    ("test_ledger_sync", "LedgerSyncTests", "test_uncommitted_modified_symlinked_or_invalid_team_json_is_refused"),
+    ("test_optimax_packaging", "OptimaxPackagingTests", "test_review_ladder_unsafe_or_missing_sources_fail_before_publication"),
+    ("test_optimax_packaging", "OptimaxPackagingTests", "test_context_stack_unsafe_or_missing_sources_fail_before_publication"),
+    ("test_performance", "PerformanceTests", "test_unsafe_user_and_symlink_paths_rejected_without_external_writes"),
+    ("test_performance", "PerformanceTests", "test_ledger_symlink_rejected"),
+    ("test_performance", "PerformanceTests", "test_first_publication_preserves_competing_regular_file_and_symlink"),
+    ("test_performance_activation", "ActivationControllerTests", "test_bad_target_fails_before_any_ledger_write"),
+    ("test_performance_activation", "ActivationControllerTests", "test_gitignore_warning_reaches_response"),
+    ("test_performance_controller", "UserSelectionTests", "test_file_contains_finds_a_needle_split_across_chunks_and_ignores_symlinks"),
+    ("test_performance_controller", "AbandonTests", "test_claude_abandon_refuses_missing_or_ambiguous_evidence_and_accepts_no_helper"),
+    ("test_performance_controller", "DoctorLines", "test_a_symlinked_model_perf_directory_says_symlinks_are_not_allowed"),
+    ("test_performance_controller", "NoFollowWithoutOnofollow", "test_reading_a_symlinked_ledger_is_refused"),
+    ("test_performance_controller", "NoFollowWithoutOnofollow", "test_scanning_a_symlinked_file_for_a_needle_is_refused"),
+    ("test_release_safety", "ReleaseSafetyTests", "test_legacy_asset_blocks_build_and_preserves_output"),
+    ("test_release_safety", "ReleaseSafetyTests", "test_destination_symlink_is_rejected_without_following_it"),
+    ("test_release_safety", "ReleaseSafetyTests", "test_output_parent_alias_is_canonicalized"),
+    ("test_release_safety", "ReleaseSafetyTests", "test_output_directory_leaf_symlink_is_rejected"),
+)
+# --- tests whose expected text is the command the production code prints for this host (double quotes on Windows)
+HOST_QUOTING = (
+    ("test_activation", "HookOutputTests", "test_startup_and_clear_default_on"),
+    ("test_activation", "HookOutputTests", "test_codex_hook_uses_payload_cwd_not_inherited_claude_project_dir"),
+    ("test_activation", "HookOutputTests", "test_claude_hook_keeps_claude_project_dir_first"),
+    ("test_activation", "HookOutputTests", "test_unknown_host_keeps_project_dir_first_and_falls_back_to_cwd"),
+    ("test_activation", "HookOutputTests", "test_root_from_linked_worktree_is_primary"),
+    ("test_activation", "ReleaseFixTests", "test_cwd_project_is_used_when_the_env_project_has_no_default_or_ledger"),
+    ("test_activation", "ReleaseFixTests", "test_cwd_ledger_is_used_when_the_env_project_has_no_default_or_ledger"),
+    ("test_activation", "ReleaseFixTests", "test_env_project_with_a_default_wins_over_the_cwd_project"),
+    ("test_activation", "ReleaseFixTests", "test_env_and_cwd_naming_one_project_report_it_once"),
+    ("test_activation_user", "ContextBoundTests", "test_long_paths_never_push_the_text_past_the_bound"),
+    ("test_activation_user", "HostDetectionTests", "test_a_transcript_under_a_custom_codex_home_is_codex"),
+    ("test_activation_user", "HostDetectionTests", "test_a_transcript_under_a_custom_claude_config_dir_is_claude"),
+    ("test_activation_user", "HostDetectionTests",
+     "test_a_null_transcript_on_a_codex_payload_does_not_let_the_claude_project_dir_win"),
+    ("test_activation_user", "HostDetectionTests", "test_a_turn_id_marks_a_codex_payload"),
+    ("test_activation_user", "HostDetectionTests", "test_a_null_transcript_with_an_unusable_cwd_may_still_use_the_project_dir"),
+    ("test_activation_user", "HostDetectionTests", "test_a_payload_without_a_transcript_key_keeps_the_claude_project_dir_first"),
+    ("test_activation_user", "UnusableCodexCwdTests", "test_px02_unusable_codex_cwd_uses_the_inherited_project_dir_as_the_only_base"),
+    ("test_activation_user", "UnusableCodexCwdTests", "test_px02_a_usable_codex_cwd_still_wins_over_the_inherited_dir"),
+)
+
+
+def label(target):
+    return "%s.%s.%s" % target
+
+
+class WindowsLikeHostTests(unittest.TestCase):
+    """Each affected test, alone, on a host that looks like Windows."""
+
+    def check(self, targets, allowed):
+        for target in targets:
+            with self.subTest(test=label(target)):
+                found = outcome(run_isolated(*target, windows=True))
+                self.assertIn(found, allowed, "%s on a Windows-like host: %s" % (label(target), found))
+
+    def test_fake_git_tests_skip(self):
+        self.check(FAKE_GIT, ("skipped",))
+
+    def test_posix_only_tests_skip(self):
+        self.check(POSIX_ONLY, ("skipped",))
+
+    def test_symlink_tests_skip_when_no_link_can_be_made(self):
+        self.check(SYMLINKS, ("skipped",))
+
+    def test_tests_expecting_the_printed_command_expect_the_host_form_and_pass(self):
+        self.check(HOST_QUOTING, ("passed",))
+
+
+class FakeGitCannotRunTests(unittest.TestCase):
+    """Where the fake git cannot be started, a test about git must fail or skip: it never passes by seeing nothing."""
+
+    def test_no_fake_git_test_passes_when_git_cannot_start(self):
+        for target in FAKE_GIT:
+            with self.subTest(test=label(target)):
+                found = outcome(run_isolated(*target, git_fails=True))
+                self.assertTrue(found.startswith(("failure", "skipped")), "%s passed vacuously: %s" % (label(target), found))
+
+
+# ---------------------------------------------------------------------------------------------------------------- static
+def test_files():
+    return sorted(path for path in HERE.glob("test_*.py")
+                  if path.name not in OTHER_LANES and not path.name.startswith(OTHER_LANE_PREFIX)
+                  and path.name != "test_platform_guards.py")
+
+
+def functions(path):
+    """(class name, function node, decorator text, class decorator text, source) for every def in a test file."""
+    text = path.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    tree = ast.parse(text)
+    for cls in [node for node in tree.body if isinstance(node, ast.ClassDef)]:
+        cls_deco = " ".join(ast.get_source_segment(text, d) or "" for d in cls.decorator_list)
+        for node in ast.walk(cls):
+            if isinstance(node, ast.FunctionDef):
+                deco = " ".join(ast.get_source_segment(text, d) or "" for d in node.decorator_list)
+                yield cls.name, node, deco, cls_deco, "\n".join(lines[node.lineno - 1:node.end_lineno])
+
+
+SKIP_TOKENS = ("except (OSError, NotImplementedError)", "skipIf", "skipUnless", "skipTest", "require_symlinks", "require_posix_shell", "_symlink_or_skip",
+               "symlinks unavailable", "is_windows", 'os.name', "needs_symlinks", "needs_posix_shell", "posix_only")
+
+
+def guarded(deco, cls_deco, source):
+    return any(token in deco + cls_deco + source for token in SKIP_TOKENS)
+
+
+class StaticPlatformChecks(unittest.TestCase):
+    def offenders(self, wanted, only_tests=True, skip_tokens=SKIP_TOKENS, files=None):
+        found = []
+        for path in files or test_files():
+            for cls, node, deco, cls_deco, source in functions(path):
+                if only_tests and not node.name.startswith(("test_", "setUp", "fake_git", "git_returns")):
+                    continue
+                if wanted(source) and not any(token in deco + cls_deco + source for token in skip_tokens):
+                    found.append("%s:%d %s.%s" % (path.name, node.lineno, cls, node.name))
+        return found
+
+    def test_every_symlink_is_made_behind_a_skip(self):
+        found = self.offenders(lambda s: re.search(r"\.symlink_to\(|os\.symlink\(", s) is not None)
+        self.assertEqual([], found)
+
+    def test_every_fake_executable_script_is_behind_a_posix_skip(self):
+        # Hooks that git itself runs (git for Windows carries its own sh) are the one exception: test_ledger_sync.py.
+        found = self.offenders(lambda s: "#!/bin/sh" in s,
+                               files=[p for p in test_files() if p.name != "test_ledger_sync.py"])
+        self.assertEqual([], found)
+
+    def test_every_test_that_runs_a_posix_shell_is_behind_a_posix_skip(self):
+        found = self.offenders(lambda s: re.search(r'\["(?:bash|/bin/sh)"|"/bin/sh"', s) is not None)
+        self.assertEqual([], found)
+
+    def test_a_path_name_windows_forbids_comes_with_a_windows_branch(self):
+        wanted = lambda s: re.search(r"""/ (?:"[^"\n]*\\[nt][^"\n]*"|'[^'\n]*"[^'\n]*')""", s) is not None
+        self.assertEqual([], self.offenders(wanted, skip_tokens=SKIP_TOKENS))
+
+    def test_permission_bits_are_only_asserted_behind_a_posix_skip(self):
+        wanted = lambda s: re.search(r"stat_mode\(|S_IMODE\(", s) is not None
+        self.assertEqual([], self.offenders(wanted, skip_tokens=SKIP_TOKENS))
+
+    def test_a_printed_command_is_not_compared_with_a_posix_only_quote(self):
+        # performance.py prints POSIX quoting only, so the two files that read its text keep shlex.quote.
+        files = [p for p in test_files() if p.name not in ("test_performance_user.py", "test_performance_controller.py")]
+        wanted = lambda s: re.search(r"assert(?:Not)?In\([^\n]*shlex\.quote\(", s) is not None
+        self.assertEqual([], self.offenders(wanted, files=files, skip_tokens=SKIP_TOKENS))
+
+    def test_a_marker_that_proves_nothing_ran_has_a_positive_control(self):
+        found = []
+        for path in test_files():
+            for cls, node, deco, cls_deco, source in functions(path):
+                if not node.name.startswith("test_") or "assertFalse(marker.exists())" not in source:
+                    continue
+                if "assertTrue(marker.exists()" not in source:
+                    found.append("%s:%d %s.%s" % (path.name, node.lineno, cls, node.name))
+        self.assertEqual([], found)
+
+
+if __name__ == "__main__":
+    unittest.main()

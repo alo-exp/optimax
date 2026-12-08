@@ -1,0 +1,74 @@
+"""Host-aware helpers so a test never assumes a POSIX host.
+
+Every check reads `is_windows()` when it is called, so tests/test_platform_guards.py can simulate a Windows host by patching it.
+"""
+import functools
+import os
+import shlex
+import tempfile
+from pathlib import Path
+
+
+def is_windows():
+    return os.name == "nt"
+
+
+def quote(text):
+    """One path as the printed command text spells it on this host: double quotes on Windows, shlex.quote elsewhere."""
+    text = str(text)
+    return '"' + text + '"' if is_windows() else shlex.quote(text)
+
+
+def split(line):
+    """The words of a printed command line, undoing `quote` (Windows keeps backslashes, drops the double quotes)."""
+    if not is_windows():
+        return shlex.split(line)
+    words = shlex.split(line, posix=False)
+    return [word[1:-1] if len(word) > 1 and word[0] == word[-1] == '"' else word for word in words]
+
+
+def require_posix_shell(testcase, what="the fake git is a POSIX shell script"):
+    """Skip on a host that cannot run an extensionless `#!/bin/sh` file (Windows)."""
+    if is_windows():
+        testcase.skipTest(what)
+
+
+def require_symlinks(testcase):
+    """Skip when this host cannot create a symbolic link (Windows without the privilege, some file systems)."""
+    with tempfile.TemporaryDirectory() as directory:
+        target = Path(directory) / "target"
+        target.write_text("x", encoding="utf-8")
+        try:
+            os.symlink(str(target), str(Path(directory) / "link"))
+        except (OSError, NotImplementedError):
+            testcase.skipTest("symlinks unavailable")
+
+
+def needs_symlinks(function):
+    """Decorator: skip the test when this host cannot make a symbolic link."""
+    @functools.wraps(function)
+    def wrapper(self, *args, **kwargs):
+        require_symlinks(self)
+        return function(self, *args, **kwargs)
+    return wrapper
+
+
+def needs_posix_shell(function):
+    """Decorator: skip the test on a host that cannot run a `#!/bin/sh` file or `bash` (Windows)."""
+    @functools.wraps(function)
+    def wrapper(self, *args, **kwargs):
+        require_posix_shell(self, "the test runs a POSIX shell")
+        return function(self, *args, **kwargs)
+    return wrapper
+
+
+def posix_only(reason):
+    """Decorator: skip the test on Windows (a name, a permission bit or a quoting rule Windows does not have)."""
+    def decorate(function):
+        @functools.wraps(function)
+        def wrapper(self, *args, **kwargs):
+            if is_windows():
+                self.skipTest(reason)
+            return function(self, *args, **kwargs)
+        return wrapper
+    return decorate

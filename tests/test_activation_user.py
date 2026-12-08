@@ -5,6 +5,7 @@ git (or a fake one), so nothing reads the developer's real configuration. The fi
 ledger merely because it is the only file in model-perf/.
 """
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import _hostcase
 import json
 import os
 from pathlib import Path
@@ -52,6 +53,7 @@ class UserSandbox(base.Sandbox):
                                        allow_git=allow_git, **keywords)
 
     def fake_git(self, body):
+        _hostcase.require_posix_shell(self)
         directory = self.base / "bin"
         directory.mkdir(exist_ok=True)
         (directory / "git").write_text("#!/bin/sh\n" + body, encoding="utf-8")
@@ -663,6 +665,9 @@ class HookUserTests(UserSandbox):
         self.assertIsNone(self.text())
         self.assertIsNone(self.text("resume"))
         self.assertFalse(marker.exists())
+        # control: the same fake does run when git is allowed, so the line above can tell
+        self.who(allow_git=True, git_timeout=10.0)
+        self.assertTrue(marker.exists())
 
     def test_a_slow_git_costs_the_hook_at_most_its_half_second_budget(self):
         self.env["PATH"] = self.fake_git("/bin/sleep 5\nprintf 'late\\n'\n")
@@ -1016,6 +1021,7 @@ class SessionHolderUserTests(HookSandbox):
             self.assertEqual(activation.session_holders(self.root, "sess-123"), expected)
             self.assertEqual(performance._ledger_holders(directory, "sess-123"), expected)
 
+    @_hostcase.needs_symlinks
     def test_neither_holder_scan_follows_a_directory_or_ledger_link(self):
         import performance
         external = self.base / "external"
@@ -1131,7 +1137,7 @@ class HostDetectionTests(HookSandbox):
         env = dict(self.env, CODEX_HOME=str(custom))
         text = self.context(self.codex_payload(transcript_path=str(custom / "sessions" / "2026" / "rollout-1.jsonl")),
                             env)
-        self.assertIn("--root " + shlex.quote(str(self.other)), text)
+        self.assertIn("--root " + _hostcase.quote(str(self.other)), text)
         self.assertNotIn(str(self.root), text)
         self.assertIn("--platform codex", text)
 
@@ -1139,26 +1145,26 @@ class HostDetectionTests(HookSandbox):
         custom = self.base / "stores" / "cfg"
         env = dict(self.env, CLAUDE_CONFIG_DIR=str(custom))
         text = self.context(self.codex_payload(transcript_path=str(custom / "projects" / "p" / "s.jsonl")), env)
-        self.assertIn("--root " + shlex.quote(str(self.root)), text)
+        self.assertIn("--root " + _hostcase.quote(str(self.root)), text)
         self.assertIn("--platform claude", text)
 
     def test_a_null_transcript_on_a_codex_payload_does_not_let_the_claude_project_dir_win(self):
         text = self.context(self.codex_payload(transcript_path=None), self.env)
-        self.assertIn("--root " + shlex.quote(str(self.other)), text)
+        self.assertIn("--root " + _hostcase.quote(str(self.other)), text)
         self.assertNotIn(str(self.root), text)
         self.assertIn("--platform codex", text)
 
     def test_a_turn_id_marks_a_codex_payload(self):
         text = self.context(self.codex_payload(turn_id="t-1"), self.env)
-        self.assertIn("--root " + shlex.quote(str(self.other)), text)
+        self.assertIn("--root " + _hostcase.quote(str(self.other)), text)
 
     def test_a_null_transcript_with_an_unusable_cwd_may_still_use_the_project_dir(self):
         text = self.context(self.codex_payload(transcript_path=None, cwd="relative"), self.env)
-        self.assertIn("--root " + shlex.quote(str(self.root)), text)
+        self.assertIn("--root " + _hostcase.quote(str(self.root)), text)
 
     def test_a_payload_without_a_transcript_key_keeps_the_claude_project_dir_first(self):
         text = self.context(self.codex_payload(), self.env)
-        self.assertIn("--root " + shlex.quote(str(self.root)), text)
+        self.assertIn("--root " + _hostcase.quote(str(self.root)), text)
 
     def test_the_literal_dot_dirs_still_name_the_host(self):
         for host, directory in (("codex", ".codex"), ("claude", ".claude")):
@@ -1359,7 +1365,7 @@ class ContextBoundTests(HookSandbox):
                 self.assertIn("status", text)
                 # The 290-character root is under the 300-character path bound, so the hook prints it in full (resolved,
                 # as primary_root resolves it), never as the <project-root> placeholder.
-                self.assertIn("--root " + shlex.quote(str(root.resolve())), text)
+                self.assertIn("--root " + _hostcase.quote(root.resolve()), text)
                 self.assertNotIn("<project-root>", text)
 
     def hook_with_limit(self, root, limit, source="startup"):
@@ -1612,7 +1618,7 @@ class UnusableCodexCwdTests(HookSandbox):
             with self.subTest(cwd=cwd):
                 text = self.text("startup", env=env, host="codex", cwd=cwd)
                 self.assertIsNotNone(text)
-                self.assertIn("--root " + shlex.quote(str(self.root)), text)
+                self.assertIn("--root " + _hostcase.quote(str(self.root)), text)
                 self.assertIn("--platform codex", text)
 
     def test_px02_unusable_codex_cwd_never_falls_through_to_another_base(self):
@@ -1627,7 +1633,7 @@ class UnusableCodexCwdTests(HookSandbox):
         self.put(self.project_file(), record("on", user="alice"))
         text = self.text("startup", env=dict(self.env, CLAUDE_PROJECT_DIR=str(self.root)), host="codex",
                          cwd=str(other))
-        self.assertIn("--root " + shlex.quote(str(other)), text)
+        self.assertIn("--root " + _hostcase.quote(str(other)), text)
         self.assertNotIn(str(self.root), text)
 
 

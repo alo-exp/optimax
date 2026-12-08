@@ -1,5 +1,6 @@
 """Ledger git sync, repository binding and main-wins reconcile, using real temporary git repositories."""
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import _hostcase
 import csv
 import io
 import json
@@ -298,6 +299,7 @@ class LedgerSyncTests(unittest.TestCase):
                          ("disabled", ["sync_disabled", "team_sync_required"]))
         self.assertEqual(self.head(path), start)
 
+    @_hostcase.needs_symlinks
     def test_uncommitted_modified_symlinked_or_invalid_team_json_is_refused(self):
         path = self.clone("local", "thread-l")
         git(path, "rm", "-q", TEAM)

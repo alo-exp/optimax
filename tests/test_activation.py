@@ -1,5 +1,6 @@
 """Qualification for the read-only activation preference resolver and SessionStart hook."""
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import _hostcase
 from datetime import datetime, timezone
 import itertools
 import json
@@ -282,6 +283,7 @@ class InvalidPrefTests(Sandbox):
         self.put_scoped(record("off"))
         self.assertEqual(self.resolve({"OPTIMAX_DEFAULT": "on"})["default"], "off")
 
+    @_hostcase.needs_symlinks
     def test_symlink_pref_to_outside_is_not_followed_for_missing_target(self):
         self.project_file().parent.mkdir(parents=True)
         os.symlink(self.base / "missing", self.project_file())
@@ -361,6 +363,7 @@ class TeamTests(Sandbox):
         self.assertEqual(gate({"OPTIMAX_SYNC": "yes", "OPTIMAX_DEFAULT": "on", "OPTIMAX_USER": "alice"}),
                          ["sync_disabled", "team_sync_required"])
 
+    @_hostcase.needs_symlinks
     def test_symlinked_team_file_or_directory_has_no_effect(self):
         target = self.base / "shared-team.json"
         self.put(target, {"schema": 1, "suggest": "on", "sync": "on"})
@@ -506,6 +509,7 @@ def make_worktree(base):
 
 
 class PrimaryRootTests(Sandbox):
+    @_hostcase.needs_symlinks
     def test_non_repo_falls_back_to_resolved_path(self):
         link = self.base / "link"
         os.symlink(self.root, link)
@@ -607,7 +611,7 @@ class HookOutputTests(Sandbox):
                 self.assertIn("sess-123", text)
                 self.assertIn("python3 -I -B", text)
                 self.assertIn(str(SCRIPTS / "performance.py"), text)
-                self.assertIn("--root " + shlex.quote(str(self.root)), text)
+                self.assertIn("--root " + _hostcase.quote(str(self.root)), text)
                 self.assertIn("--user alice", text)
                 self.assertIn("--session sess-123", text)
                 self.assertIn(" status", text)
@@ -722,7 +726,7 @@ class HookOutputTests(Sandbox):
                     self.assertIn("Do not assume Optimax is on", text)
                     expected = ["python3", "-I", "-B", str(SCRIPTS / "performance.py"), "--root", str(self.root),
                                 "--session", self.payload(source)["session_id"], "status"]
-                    self.assertEqual([shlex.split(x) for x in re.findall(r"`([^`]+)`", text)], [expected])
+                    self.assertEqual([_hostcase.split(x) for x in re.findall(r"`([^`]+)`", text)], [expected])
                     self.assertNotIn("Ask the user", text)
             resolve_user.assert_not_called()
         self.assertEqual(snapshot(self.base), before)
@@ -901,7 +905,7 @@ class HookOutputTests(Sandbox):
         activation.write_default(other, "project", "bob", True, env={}, home=self.home, now=NOW)
         payload = self.payload(cwd=str(other), transcript_path=self.codex_transcript())
         text = self.context(payload, {"CLAUDE_PROJECT_DIR": str(self.root)})
-        self.assertIn("--root " + shlex.quote(str(other)), text)
+        self.assertIn("--root " + _hostcase.quote(str(other)), text)
         self.assertNotIn(str(self.root), text)
         # With an unusable cwd the inherited project dir is the only base (P3-R1-06); it has no default here.
         self.assertIsNone(self.hook(self.payload(cwd="relative", transcript_path=self.codex_transcript()),
@@ -913,7 +917,7 @@ class HookOutputTests(Sandbox):
         self.put(self.project_file(), record("on", user="alice"))
         payload = self.payload(cwd=str(other), transcript_path=self.claude_transcript())
         text = self.context(payload, {"CLAUDE_PROJECT_DIR": str(self.root)})
-        self.assertIn("--root " + shlex.quote(str(self.root)), text)
+        self.assertIn("--root " + _hostcase.quote(str(self.root)), text)
 
     def test_unknown_host_keeps_project_dir_first_and_falls_back_to_cwd(self):
         # Adapted: the cloud branch preferred cwd for an unknown host whenever CLAUDE_PROJECT_DIR was not an ancestor
@@ -926,14 +930,14 @@ class HookOutputTests(Sandbox):
         activation.write_default(other, "project", "bob", True, env={}, home=self.home, now=NOW)
         self.put(self.project_file(), record("on", user="alice"))
         text = self.context(self.payload(cwd=str(other)), {"CLAUDE_PROJECT_DIR": str(self.root)})
-        self.assertIn("--root " + shlex.quote(str(self.root)), text)
+        self.assertIn("--root " + _hostcase.quote(str(self.root)), text)
         self.assertNotIn(str(other), text)
         text = self.context(self.payload(cwd=str(sub)), {"CLAUDE_PROJECT_DIR": str(self.root)})
-        self.assertIn("--root " + shlex.quote(str(self.root)), text)
+        self.assertIn("--root " + _hostcase.quote(str(self.root)), text)
         empty = self.base / "empty"
         empty.mkdir()
         text = self.context(self.payload(cwd=str(other)), {"CLAUDE_PROJECT_DIR": str(empty)})
-        self.assertIn("--root " + shlex.quote(str(other)), text)
+        self.assertIn("--root " + _hostcase.quote(str(other)), text)
 
     def test_root_resolution_env_then_cwd(self):
         other = self.base / "other"
@@ -953,8 +957,9 @@ class HookOutputTests(Sandbox):
         activation.write_default(primary, "project", "alice", True, env={}, home=self.home, now=NOW)
         out = self.hook(self.payload(cwd=str(worktree)), {})
         text = out["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("--root " + shlex.quote(str(primary)), text)
+        self.assertIn("--root " + _hostcase.quote(str(primary)), text)
 
+    @_hostcase.posix_only('a directory name with a newline is illegal on Windows')
     def test_control_character_root_path_uses_placeholder(self):
         weird = self.base / "we\nird"
         weird.mkdir()
@@ -1415,6 +1420,7 @@ class ReviewFixTests(Sandbox):
 
     # --- 4. target safety -----------------------------------------------------
 
+    @_hostcase.needs_symlinks
     def test_symlinked_or_non_directory_project_dir_refused(self):
         elsewhere = self.base / "elsewhere"
         elsewhere.mkdir()
@@ -1429,6 +1435,7 @@ class ReviewFixTests(Sandbox):
         with self.assertRaises(ValueError):
             activation.write_default(self.root, "project", "alice", True, env={}, home=self.home, now=NOW)
 
+    @_hostcase.posix_only('POSIX permission bits')
     def test_gitignore_mode_preserved_on_append(self):
         gitignore = self.root / ".optimax" / ".gitignore"
         gitignore.parent.mkdir()
@@ -1440,6 +1447,7 @@ class ReviewFixTests(Sandbox):
 
     # --- 10. gitignore warning ------------------------------------------------
 
+    @_hostcase.needs_symlinks
     def test_gitignore_warning_when_line_cannot_be_ensured(self):
         directory = self.root / ".optimax"
         directory.mkdir()
@@ -1462,6 +1470,7 @@ class ReviewFixTests(Sandbox):
 
     # --- 5. check_target ------------------------------------------------------
 
+    @_hostcase.needs_symlinks
     def test_check_target_validates_without_writing(self):
         self.assertEqual(activation.check_target(self.root, "project", env={}, home=self.home),
                          self.project_file())
@@ -1624,6 +1633,7 @@ class SecondRoundTests(Sandbox):
         self.put(self.project_file(), record("on", root_id="1:1"))
         self.assertIn("corrupt_pref", self.resolve()["reasons"])
 
+    @_hostcase.needs_symlinks
     def test_symlinked_git_optimax_refused(self):
         self.make_git()
         elsewhere = self.base / "elsewhere"
@@ -1803,6 +1813,7 @@ class StackManifestCrossCheckTests(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.base = Path(self._tmp.name).resolve()
         self.home = self.base / "home"
+        _hostcase.require_posix_shell(self, "the stack fixtures are POSIX shell scripts")
         self.bin = self.base / "bin"
         self.state = self.base / "state"
         for path in (self.home, self.bin):
@@ -1912,6 +1923,7 @@ class ReleaseFixTests(Sandbox):
     # --- the command text hands each path to the shell as one literal word
 
     @unittest.skipIf(os.name == "nt", "uses /bin/sh")
+    @_hostcase.needs_posix_shell
     def test_status_command_is_shell_safe_for_a_hostile_root(self):
         # A space, a single quote, a backtick and $(...): a POSIX shell must hand the root back literally.
         root = self.base / "my project's `$(touch PWNED)`"
@@ -1919,7 +1931,7 @@ class ReleaseFixTests(Sandbox):
         activation.write_default(root, "project", "alice", True, env={}, home=self.home, now=NOW)
         text = self.text(self.payload(cwd=str(root)))
         self.assertIn(shlex.quote(str(SCRIPTS / "performance.py")), text)
-        self.assertIn("--root " + shlex.quote(str(root)), text)
+        self.assertIn("--root " + _hostcase.quote(str(root)), text)
         words = text[text.index("--root "):text.index(" --session ")]
         shell = subprocess.run(["/bin/sh", "-c", "printf '%s\\n' " + words], cwd=str(self.base),
                                capture_output=True, timeout=10)
@@ -1929,14 +1941,15 @@ class ReleaseFixTests(Sandbox):
 
     def test_windows_mode_double_quotes_paths_and_uses_placeholders_for_quote_or_percent(self):
         plain, percent, quoted = self.base / "plain project", self.base / "100%", self.base / 'say "hi"'
-        for folder in (plain, percent, quoted):
+        odd = (percent,) if os.name == "nt" else (percent, quoted)  # Windows forbids a double quote in a name
+        for folder in (plain,) + odd:
             folder.mkdir()
             activation.write_default(folder, "project", "alice", True, env={}, home=self.home, now=NOW)
         with patch.object(activation, "_WINDOWS", True, create=True):
             text = self.text(self.payload(cwd=str(plain)))
             self.assertIn('"' + str(plain) + '"', text)
             self.assertIn('"' + str(SCRIPTS / "performance.py") + '"', text)
-            for folder in (percent, quoted):
+            for folder in odd:
                 with self.subTest(folder=folder.name):
                     text = self.text(self.payload(cwd=str(folder)))
                     self.assertIn('"<project-root>"', text)
@@ -1949,7 +1962,7 @@ class ReleaseFixTests(Sandbox):
         other.mkdir()
         activation.write_default(self.root, "project", "alice", True, env={}, home=self.home, now=NOW)
         text = self.text(self.payload(), env={"CLAUDE_PROJECT_DIR": str(other)})
-        self.assertIn("--root " + shlex.quote(str(self.root)), text)
+        self.assertIn("--root " + _hostcase.quote(str(self.root)), text)
         self.assertNotIn(str(other), text)
 
     def test_cwd_ledger_is_used_when_the_env_project_has_no_default_or_ledger(self):
@@ -1959,7 +1972,7 @@ class ReleaseFixTests(Sandbox):
         (self.root / "model-perf" / "alice-model-perf.csv").write_text("x")
         text = self.text(self.payload("resume"), env={"CLAUDE_PROJECT_DIR": str(other)})
         self.assertIn("bounded Executors", text)
-        self.assertIn("--root " + shlex.quote(str(self.root)), text)
+        self.assertIn("--root " + _hostcase.quote(str(self.root)), text)
 
     def test_env_project_with_a_default_wins_over_the_cwd_project(self):
         other = self.base / "other"
@@ -1967,7 +1980,7 @@ class ReleaseFixTests(Sandbox):
         activation.write_default(self.root, "project", "alice", True, env={}, home=self.home, now=NOW)
         activation.write_default(other, "project", "bob", True, env={}, home=self.home, now=NOW)
         text = self.text(self.payload(cwd=str(other)), env={"CLAUDE_PROJECT_DIR": str(self.root)})
-        self.assertIn("--root " + shlex.quote(str(self.root)), text)
+        self.assertIn("--root " + _hostcase.quote(str(self.root)), text)
         self.assertNotIn(str(other), text)
 
     def test_env_and_cwd_naming_one_project_report_it_once(self):
@@ -1975,7 +1988,7 @@ class ReleaseFixTests(Sandbox):
         activation.write_default(primary, "project", "alice", True, env={}, home=self.home, now=NOW)
         text = self.text(self.payload(cwd=str(worktree)), env={"CLAUDE_PROJECT_DIR": str(worktree)})
         # The status and the on command each name the root; both name the primary checkout, once each.
-        self.assertEqual(re.findall(r"--root (\S+)", text), [shlex.quote(str(primary))] * 2)
+        self.assertEqual(re.findall(r"--root (\S+)", text), [_hostcase.quote(primary)] * 2)
 
     # --- the SessionStart wording follows the payload source
 
@@ -2121,6 +2134,7 @@ class LedgerAncestorTests(Sandbox):
         self.assertEqual(data["default"], "on")
         self.assertEqual(activation.resolve(proj, env={}, home=self.home)["default"], "on")
 
+    @_hostcase.needs_symlinks
     def test_target_inside_own_ledger_directory_is_refused_even_through_alias(self):
         proj = self.base / "proj"
         (proj / ".git").mkdir(parents=True)

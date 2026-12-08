@@ -5,6 +5,7 @@ glab configuration, or a real git configuration, and no token value ever appears
 strings the tests assert are never returned.
 """
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import _hostcase
 import os
 from pathlib import Path
 import re
@@ -508,6 +509,7 @@ class DetectTests(Sandbox):
         self.env = {"GH_CONFIG_DIR": str(self.gh), "GLAB_CONFIG_DIR": str(self.glab), "PATH": str(self.empty)}
 
     def git_returns(self, value, marker=None):
+        _hostcase.require_posix_shell(self)
         directory = self.base / "bin"
         directory.mkdir(exist_ok=True)
         body = "#!/bin/sh\n%sprintf '%s\\n'\n" % ("/usr/bin/touch %s\n" % marker if marker else "", value)
@@ -531,8 +533,10 @@ class DetectTests(Sandbox):
     def test_the_same_id_from_two_sources_is_listed_once_case_insensitively(self):
         self.put(self.gh / "hosts.yml", "github.com:\n    user: Alice\n")
         self.put(self.glab / "config.yml", "hosts:\n    gitlab.com:\n        user: alice\n")
-        self.git_returns("ALICE")
+        marker = self.base / "git-ran"
+        self.git_returns("ALICE", marker)
         self.assertEqual(self.detect(git_timeout=10.0)["candidates"], [("alice", "gh")])
+        self.assertTrue(marker.exists(), "git did run and answered, so the single entry is a real merge")
 
     def test_git_is_the_fallback_when_gh_has_no_user(self):
         self.put(self.gh / "hosts.yml", "github.com:\n    oauth_token: %s\n" % TOKEN)
