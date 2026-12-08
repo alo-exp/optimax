@@ -1,7 +1,7 @@
 // Docs and Help content: reads the Markdown under a content folder, checks it against
 // site/content/CONTRACT.md and renders each page's article, headings and search record.
 // build.js wraps the result in the page layout. Build time only; nothing here ships.
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Marked } from 'marked';
@@ -43,8 +43,8 @@ const escapeAttr = (text) => escapeHtml(text).replace(/\n/g, '&#10;');
 
 // The ids GitHub gives headings, so an anchor that works in the repository works on the site:
 // lowercase, punctuation dropped, each space a hyphen, repeats numbered -1, -2.
-function slugger() {
-  const seen = new Map(LAYOUT_IDS.map((id) => [id, 0]));
+function slugger(reserved = LAYOUT_IDS) {
+  const seen = new Map(reserved.map((id) => [id, 0]));
   return (text) => {
     const slug = text.trim().toLowerCase().replace(/[^\p{L}\p{N}\p{M}\s_-]/gu, '').replace(/\s/g, '-') || 'section';
     let id = slug;
@@ -233,9 +233,19 @@ export async function loadContent({ contentDir, base, externalRoot = null, exter
     }
     const found = byRepoFile.get(wanted);
     if (found) return onSite(page, found, href, anchor);
-    if (!existsSync(path.join(externalRoot, wanted))) {
+    const filename = path.join(externalRoot, wanted);
+    if (!existsSync(filename)) {
       errors.push(`${page.source}: link "${href}" points at no such file (${wanted} does not exist in the repository)`);
       return { href: '#' };
+    }
+    if (anchor && /\.md$/i.test(wanted)) {
+      const id = decodeURIComponent(anchor);
+      const slug = slugger([]); // GitHub does not reserve the site's layout ids.
+      const headings = new Set();
+      marked.walkTokens(marked.lexer(readFileSync(filename, 'utf8')), (token) => {
+        if (token.type === 'heading') headings.add(slug(plain(token.tokens)));
+      });
+      if (!headings.has(id)) errors.push(`${page.source}: link "${href}": ${wanted} has no heading with the id "${id}"`);
     }
     return { href: `${REPO_BLOB}${encodeURI(wanted)}${anchor ? `#${anchor}` : ''}`, external: true };
   }

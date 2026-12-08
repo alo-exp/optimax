@@ -51,7 +51,7 @@ Search is built in: each section's index (titles, summaries, keywords, h2 and h3
 
 ## Publish
 
-The repository's Pages source is GitHub Actions. `.github/workflows/pages.yml` runs on changes to `site/`, `docs/next/`, `.github/workflows/pages.yml` or `.claude-plugin/plugin.json` on pushes to `main` and on pull requests. You can also dispatch it manually. The build job installs locked dependencies, runs the tests, builds with the actual Pages base URL, runs the browser checks against that build, and uploads only `site/dist` with one-day retention.
+The repository's Pages source is GitHub Actions. `.github/workflows/pages.yml` runs on changes to `site/`, `docs/next/`, `.github/workflows/pages.yml`, `.claude-plugin/plugin.json`, `README.md` or `INSTALL.md` on pushes to `main` and on pull requests. You can also dispatch it manually. The build job installs locked dependencies, runs the tests, builds with the actual Pages base URL, runs the browser checks against that build, and uploads only `site/dist` with one-day retention.
 
 On a pull request only the build job runs. Reading the Pages configuration may fail there, which is tolerated; the build then uses the default project URL. Each pull request has its own concurrency group. Deployment is restricted to `main` and the `github-pages` environment, is serialized without cancelling an active run, and only the deploy job receives Pages write and OIDC permissions.
 

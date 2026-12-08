@@ -30,7 +30,7 @@ Rules for the file:
 
 ## When sync acts
 
-Sync acts only in a session that is already on. With no ledger it returns `no_ledger` without changing anything. `sync --push` does not contact the remote when the ledger is missing or the session is off. The team file never turns Optimax on. `OPTIMAX_SYNC=1` on its own no longer enables sync, and `on --scope ... --sync` is refused. Consent files saved by 0.4.0 or 0.5.0 are ignored and reported.
+Sync acts only in a session that is already on. With no ledger, `sync` and `reconcile` exit 0 without changing anything. The relevant fields are `{"status":"nothing_to_commit","reasons":["no_ledger"]}` for `sync` and `{"status":"no_ledger","reasons":["no_ledger"]}` for `reconcile`. When `sync` reports `nothing_to_commit`, check `reasons`: `no_ledger` means the ledger is missing, not that it is unchanged. `sync --push` does not contact the remote when the ledger is missing or the session is off. The team file never turns Optimax on. `OPTIMAX_SYNC=1` on its own no longer enables sync, and `on --scope ... --sync` is refused. Consent files saved by 0.4.0 or 0.5.0 are ignored and reported.
 
 In an enabled, on session, the Orchestrator does the following, and you do not run anything yourself:
 

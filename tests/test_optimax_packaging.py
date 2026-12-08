@@ -65,11 +65,20 @@ class OptimaxPackagingTests(unittest.TestCase):
         # The builder imports release_validation from its own folder, so it must not rely on the caller passing -B.
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / 'source'
-            shutil.copytree(ROOT, source, ignore=shutil.ignore_patterns('.git', 'dist', '__pycache__'))
-            result = subprocess.run([sys.executable, '-I', '-B', str(source / 'build_release.py'), '--output', str(Path(tmp) / 'out')],
-                                    capture_output=True, text=True, timeout=300)
+            self.release_fixture(source)
+            for name in ('build_release.py', 'release_validation.py'):
+                shutil.copyfile(ROOT / name, source / name)
+            home = Path(tmp) / 'home'
+            home.mkdir()
+            env = dict(os.environ, HOME=str(home))
+            env.pop('PYTHONDONTWRITEBYTECODE', None)  # Set by _bootstrap for other test children.
+            env.pop('PYTHONPYCACHEPREFIX', None)
+            result = subprocess.run([sys.executable, 'build_release.py', '--output', str(Path(tmp) / 'out')],
+                                    cwd=source, env=env, capture_output=True, text=True, timeout=300)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(sorted(str(path.relative_to(source)) for path in source.rglob('__pycache__')), [])
+            # Apple's system Python can default to a cache under HOME even with no prefix in the environment.
+            self.assertEqual(sorted(path.name for path in home.rglob('release_validation.*.pyc')), [])
 
     def release_fixture(self, root):
         spec = importlib.util.spec_from_file_location('packaging_builder', ROOT / 'build_release.py')
@@ -316,6 +325,11 @@ class OptimaxPackagingTests(unittest.TestCase):
                                     env={'PATH': os.environ.get('PATH', ''), 'HOME': str(home)})
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout)['command'], 'status')
+            for name in ('SKILL.md', 'references/routing.md'):
+                with self.subTest(document=name):
+                    text = (extracted / 'skills/context-stack' / name).read_text(encoding='utf-8')
+                    self.assertIn('[Trust the hooks](https://optimax.alolabs.dev/help/install/#trust-the-hooks-in-codex)',
+                                  next(line for line in text.splitlines() if '[Trust the hooks]' in line))
 
     def test_manifests_credit_alo_labs(self):
         for name in ('.codex-plugin/plugin.json', '.claude-plugin/plugin.json'):
@@ -339,7 +353,7 @@ class OptimaxPackagingTests(unittest.TestCase):
                     with self.subTest(manifest=name):
                         self.assertEqual(json.loads(plugin.read(name))['homepage'], 'https://alo-exp.github.io/optimax/')
 
-    def test_candidate_release_archive_identifies_0_7_6(self):
+    def test_release_archive_uses_the_source_manifest_versions(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
             build = subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'build_release.py'), '--output', str(output)], capture_output=True, text=True)
@@ -347,8 +361,10 @@ class OptimaxPackagingTests(unittest.TestCase):
             with zipfile.ZipFile(output / 'optimax-plugin.zip') as plugin:
                 for name in ('.codex-plugin/plugin.json', '.claude-plugin/plugin.json'):
                     with self.subTest(manifest=name):
-                        self.assertEqual(json.loads(plugin.read(name))['version'], '0.7.6')
-            self.assertRegex((ROOT / 'CHANGELOG.md').read_text(encoding='utf-8'), r'\A# Changelog\n\n## 0\.7\.6')
+                        source = json.loads((ROOT / name).read_text(encoding='utf-8'))
+                        self.assertEqual(json.loads(plugin.read(name))['version'], source['version'])
+            # Version agreement with this heading is checked separately.
+            self.assertRegex((ROOT / 'CHANGELOG.md').read_text(encoding='utf-8'), r'\A# Changelog\n\n## \d+\.\d+\.\d+(?=\s|$)')
 
     def test_release_archive_ships_read_only_session_start_hook_and_dispatch_guard(self):
         # -B keeps the hooks from writing __pycache__ into the installed plugin cache.
