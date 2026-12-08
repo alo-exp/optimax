@@ -658,6 +658,12 @@ class InstallDocTests(DocTestCase):
         for name in ("README.md", "INSTALL.md"):
             self.assertEqual(unguarded_stack_commands(read(name)), [], f"{name} shows a refused stack command")
 
+    def test_every_published_stack_command_is_runnable_as_written(self):
+        # 0.7.6: a shown mutating stack.py command needs --yes or --dry-run, or it is refused without a TTY.
+        for path in OWNED_DOCS + sorted((ROOT / "skills").glob("*/SKILL.md")) + sorted((ROOT / "skills").glob("*/references/*.md")):
+            bad = [c for c in unguarded_stack_commands(path.read_text(encoding="utf-8")) if "--adopt" not in c and "retire --tools all" not in c]
+            self.assertEqual(bad, [], f"{path.relative_to(ROOT)} shows a refused stack command")
+
     def test_install_explains_codex_trust_the_self_test_and_the_user_id(self):
         text = normal(read("INSTALL.md"))
         self.assertDocHasAll(text, (
