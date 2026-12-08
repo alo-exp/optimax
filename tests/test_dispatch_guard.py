@@ -1175,15 +1175,21 @@ class CodexEscapeTests(GuardCase):
     def test_unscored_escape_is_a_full_match(self):
         for name in ("ox_unscored_review", "ox_unscored_research", "ox_unscored_review_2", "ox_unscored_review_x",
                      "ox_unscored_review_pass2", "/root/ox_unscored_review_pass2", "ox_unscored_review_fix_bug",
-                     "ox_unscored_review_2_extra", "ox_unscored_research_" + "a" * 48):
+                     "ox_unscored_review_2_extra", "ox_unscored_research_" + "a" * 48,
+                     # the documented label: 1 to 64 letters, digits, `_` or `-`
+                     "ox_unscored_review_tests-x", "ox_unscored_review_a-b", "ox_unscored_research_Tests",
+                     "ox_unscored_review_Fix", "ox_unscored_review_" + "a" * 49, "ox_unscored_research_" + "A-" * 32,
+                     "/root/ox_unscored_review_Pass-2"):
             with self.subTest(name=name):
                 self.assertAllowed(self.codex_payload(task_name=name))
         for name in ("ox_unscored_researcher", "my_ox_unscored_review_fix_bug", "ox_unscored_controller_errorXYZ",
                      "ox_unscored_controller_error", "ox_unscored_controller_error_2", "xox_unscored_review",
                      "ox_unscored_reviewer", "worker-ox_unscored_review", "ox_unscored_review\nx",
-                     "refactor_everything_ox_unscored_research_edit_all_files", "ox_unscored_review_Fix",
-                     "ox_unscored_review_" + "a" * 49, "ox_unscored_native", "ox_unscored", "ox_unscored_",
-                     "ox_unscored_review-x", "ox_unscored_review/x", "OX_UNSCORED_REVIEW", "ox_unscored_misc"):
+                     "refactor_everything_ox_unscored_research_edit_all_files",
+                     "ox_unscored_review_" + "a" * 65, "ox_unscored_research_" + "a" * 65, "ox_unscored_review_a.b",
+                     "ox_unscored_review_a b", "ox_unscored_review_é", "ox_unscored_review-", "ox_unscored_review-tests",
+                     "ox_unscored_native", "ox_unscored", "ox_unscored_",
+                     "ox_unscored_review/x", "OX_UNSCORED_REVIEW", "ox_unscored_misc"):
             with self.subTest(name=name):
                 self.denial(self.codex_payload(task_name=name))
 
@@ -1661,6 +1667,17 @@ class DamagedLedgerTests(GuardCase):
         self.ledger().unlink()
         self.write_ledger("alice", [("session", self.BAD % ("x" * 32, SESSION), "")])
         self.recovery(self.payload())
+
+    def test_row_without_a_generation_never_hides_the_session(self):
+        # A session row with a bool `enabled` but no string `generation` is damage (the controller refuses it), not
+        # the current state: the last parseable state (on) stands, so a marker-less dispatch is still denied.
+        for label, data in (("no generation", {"session": SESSION, "enabled": False}),
+                            ("generation not a string", {"session": SESSION, "enabled": False, "generation": 5})):
+            with self.subTest(label=label):
+                before = self.ledger().read_bytes()
+                self.append_csv([("session", data, "")])
+                self.recovery(self.payload())
+                self.ledger().write_bytes(before)
 
     def test_last_parseable_state_off_allows_despite_damage(self):
         self.engine_.set_enabled(SESSION, False)
@@ -2927,8 +2944,8 @@ class CloudBranchGuardTests(GuardCase):
         self.assertIn("was prepared for claude, not codex", reason)
 
     def test_unscored_lookalikes_denied(self):
-        # Adapted: the cloud branch allowed only `_<digits>` after the escape; the merge allows a lowercase label
-        # (`_[a-z0-9_]{1,48}`) so parallel reviewers can be told apart, and anchors on the last `/`-segment, which is
+        # Adapted: the cloud branch allowed only `_<digits>` after the escape; the merge allows a label
+        # (`_[A-Za-z0-9_-]{1,64}`) so parallel reviewers can be told apart, and anchors on the last `/`-segment, which is
         # how Codex reports a child path. Everything that is not the escape plus a label stays denied.
         self.enable_codex()
         for name in ("ox_unscored_native", "ox_unscored", "ox_unscored_misc", "unscored_review",
@@ -3328,14 +3345,16 @@ class PreSweepGuardTests(GuardCase):
 
     def test_p107_bad_unscored_label_names_the_allowed_form(self):
         self.enable_codex()
-        for name in ("ox_unscored_review_P1", "ox_unscored_research_" + "a" * 49, "ox_unscored_review_a-b",
+        for name in ("ox_unscored_review_" + "a" * 65, "ox_unscored_research_a.b", "ox_unscored_review_a b",
                      "ox_unscored_review_"):
             with self.subTest(name=name):
                 reason = self.denial(self.codex_payload(task_name=name))
                 lines = self.problem_of(reason)
                 self.assertEqual(len(lines), 1, reason)
-                self.assertIn("lowercase", lines[0])
-                self.assertIn("48", lines[0])
+                self.assertIn("letters, digits, `_` or `-`", lines[0])
+                self.assertIn("64", lines[0])
+                self.assertNotIn("lowercase", lines[0])
+                self.assertNotIn("48", lines[0])
 
     def test_p107_bad_run_label_names_the_allowed_form(self):
         engine = self.enable_codex()
@@ -3366,6 +3385,7 @@ class PreSweepGuardTests(GuardCase):
         self.assertAllowed(self.codex_payload(task_name="ox_" + run["run_id"][:12] + "_Good-Label_1"))
         self.assertAllowed(self.codex_payload(task_name="ox_unscored_review_p1"))
         self.assertAllowed(self.codex_payload(task_name="ox_unscored_research_" + "a" * 48))
+        self.assertAllowed(self.codex_payload(task_name="ox_unscored_research_" + "a" * 64))
 
     # ------------------------------------------------------------------ P5-18
     def test_stop_assess_json_guidance_names_fields_without_prefilling(self):
@@ -4286,7 +4306,8 @@ class ReviewPromptTests(StackCase):
         for text in ("ox_unscored_review", "ox_unscored_review_pass2", "task name: ox_unscored_review_pass2",
                      "Task_name = `ox_unscored_review`", "/root/ox_unscored_review_x", "`ox_unscored_review`",
                      "- ox_unscored_review", "* ox_unscored_review_pass2", "- `ox_unscored_review`",
-                     "  - task name: ox_unscored_review"):  # PX-C2R1-04: a list-item line is a name line too
+                     "  - task name: ox_unscored_review", "ox_unscored_review_tests-x", "ox_unscored_review_Tests",
+                     "- `ox_unscored_review_Pass-2`", "task name: ox_unscored_review_" + "a" * 64):  # PX-C2R1-04: a list-item line is a name line too
             with self.subTest(text=text):
                 self.blocked(self.prompt_payload("Hello.\n" + text + "\nGo.", host="codex"))
         self.assertAllowed(self.prompt_payload("Hello.\nox_unscored_review\n" + self.line(self.graph()), host="codex"))
@@ -4308,7 +4329,8 @@ class ReviewPromptTests(StackCase):
                      "- optimax-run: unscored (review)", "ox_unscored_reviewer", "ox_unscored_research",
                      "Run this review as ox_unscored_review_px", "- Run it as ox_unscored_review", "-ox_unscored_review",
                      "1. ox_unscored_review", "```\nox_unscored_review\n```", "- ox_unscored_reviewer",
-                     "```\n%s\n```" % REVIEW, "    " + REVIEW, "ox_unscored_review_" + "a" * 49):
+                     "```\n%s\n```" % REVIEW, "    " + REVIEW, "ox_unscored_review_" + "a" * 65,
+                     "ox_unscored_review_a.b", "ox_unscored_review-", "ox_unscored_review-tests"):
             with self.subTest(text=text):
                 self.assertAllowed(self.prompt_payload(text))
 
@@ -4744,7 +4766,9 @@ class CodexLiveLogTests(StackCase):
 
     # -------------------------------------------------------------------- item 1: the child's own log
     def test_a_review_child_of_an_ordinary_parent_is_recognised_by_its_task_name(self):
-        for path in ("/root/ox_unscored_review", "/root/ox_unscored_review_pass1", "ox_unscored_review_a2"):
+        for path in ("/root/ox_unscored_review", "/root/ox_unscored_review_pass1", "ox_unscored_review_a2",
+                     "/root/ox_unscored_review_tests-x", "/root/ox_unscored_review_Pass-2",
+                     "/root/ox_unscored_review_" + "a" * 64):
             with self.subTest(path=path):
                 log = self.child_log("Plan the release and spawn helpers.", path)
                 reason = self.denial(self.call(log, agent=True))
@@ -4761,7 +4785,8 @@ class CodexLiveLogTests(StackCase):
         self.denial(self.call(log, agent=True))
 
     def test_a_non_review_child_of_an_ordinary_parent_is_allowed(self):
-        for path in ("/root/ox_0123456789ab_build", "/root/ox_unscored_research", "/root/ox_unscored_reviewer_x!", "/root/helper"):
+        for path in ("/root/ox_0123456789ab_build", "/root/ox_unscored_research", "/root/ox_unscored_reviewer_x!", "/root/helper",
+                     "/root/ox_unscored_review_" + "a" * 65, "/root/ox_unscored_review_a.b"):
             with self.subTest(path=path):
                 log = self.child_log("Plan the release.", path)
                 self.assertAllowed(self.call(log, agent=True))

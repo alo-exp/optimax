@@ -92,6 +92,8 @@ Dispatch guard (`dispatch_guard.py`):
 - Codex Stop uses the direct parent's thread ID when a bounded rollout lookup uniquely identifies the helper. Otherwise it marks the session ID as a direct-child assumption and explains how to look up a nested helper.
 - Fresh-context Codex children inherit review tool restrictions from the parent when its local rollout can be found within the guard's lookup limits.
 - Review hooks accept `unavailable` for uninstalled or unwired tools in a partial context-stack setup; a launch definition alone no longer makes a tool required.
+- The label after `ox_unscored_review` or `ox_unscored_research` is now exactly what the docs say: 1 to 64 characters of letters, digits, `_` or `-`. Before, the guard took only lowercase letters, digits and `_`, up to 48, so a hyphenated or capitalised label was denied and a review prompt or helper with such a name missed its review checks. The label denial text states the same rule.
+- A session row in the ledger with no string `generation` is damage, as the controller already treats it. Before, the guard took such a row as the session's current state, read the session as off, and let a dispatch or a stop through; now the last readable state stands.
 
 Controller (`performance.py`):
 

@@ -172,7 +172,7 @@ _STACK_KEYS = ("graphify", "leanctx", "agentmemory")
 # A Codex review is marked by its task name; in a prompt it stands alone on a line, optionally as a list item (`- ` or
 # `* `) and optionally after `task name:`.
 _REVIEW_NAME_LINE = re.compile(r"(?:[-*][ \t]+)?(?:(?i:task[ _-]?name)[ \t]*[:=][ \t]*)?`?(?:/root/)?ox_unscored_review"
-                               r"(?:_[a-z0-9_]{1,48})?`?")
+                               r"(?:_[A-Za-z0-9_-]{1,64})?`?")
 _AGENT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _HEAD_BYTES = 2 * 1024 * 1024  # how much of a transcript is read to find its first prompt (the text limit)
 _HEAD_LINES = 200
@@ -192,7 +192,7 @@ _READ_ONLY_TYPES = frozenset(("explore", "plan", "claude-code-guide", "web-fetch
 _CLAUDE_FAMILIES = ("haiku", "sonnet", "opus", "fable")
 _SHOWN_CHARS = 80
 _READ_ONLY_TEXT = "Explore, Plan, claude-code-guide, web-fetch"
-_TASK_UNSCORED = re.compile(r"ox_unscored_(review|research)(?:_[a-z0-9_]{1,48})?")
+_TASK_UNSCORED = re.compile(r"ox_unscored_(review|research)(?:_[A-Za-z0-9_-]{1,64})?")
 _CODEX_TOOLS = frozenset(("spawn_agent", "collaborationspawn_agent"))
 _SELFTEST_NAME = "ox_guard_selftest"
 _OFF_VALUES = ("0", "false", "no", "off")
@@ -755,7 +755,8 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
             except ValueError:
                 result.flag(reader.line_num, bool(mine.search(raw)))
                 continue
-            if not isinstance(data, dict) or type(data.get("enabled")) is not bool:
+            if (not isinstance(data, dict) or type(data.get("enabled")) is not bool
+                    or not isinstance(data.get("generation"), str)):  # as the controller: no generation, no row
                 result.flag(reader.line_num, bool(mine.search(raw)))
                 continue
             if data.get("session") == session:
@@ -1361,7 +1362,7 @@ _PROBLEMS = {
     "label_run": "The task name label is wrong: after ox_<12 hex> only an optional _<label> of letters, digits, `_` or "
                  "`-`, up to 64 characters, may follow.",
     "label_unscored": "The task name label is wrong: after ox_unscored_review or ox_unscored_research only an "
-                      "optional _<label> of lowercase letters, digits or `_`, 1 to 48 characters, may follow.",
+                      "optional _<label> of letters, digits, `_` or `-`, 1 to 64 characters, may follow.",
     "worker": "ox_unscored_research is refused for agent_type worker, which can edit files: prepare it, or use a "
               "read-only agent type.",
 }
