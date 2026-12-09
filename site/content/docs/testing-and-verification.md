@@ -35,7 +35,7 @@ Run it from the repository root with `python3 -B -m unittest discover -s tests`.
 | `test_session_policy.py` | 13 | Orchestrator recommendation, consultation gate and execution contract helpers |
 | `test_work_breakdown.py` | 62 | The readiness and execution-checkpoint validator |
 | `test_native_dispatch.py` | 33 | Dispatch argument preparation, fail-closed capability checks and receipt validation |
-| `test_receipt.py` | 91 | The receipt finder, tested against sanitised copies of real Claude Code and Codex host records, plus the Pi `pi-preflight` check and the gateway-attested `pi` report against synthetic Pi sessions, `models.json` files and gateway logs |
+| `test_receipt.py` | 93 | The receipt finder, tested against sanitised copies of real Claude Code and Codex host records, plus the Pi `pi-preflight` check and the gateway-attested `pi` report against synthetic Pi sessions, `models.json` files and gateway logs |
 | `test_receipt_docs.py` | 14 | Packaged instruction contracts for receipts, the Pi gateway section and trusted ids; the module says these do not prove host compliance |
 | `test_review_contracts.py` | 30 | Packaged instruction-contract regressions; the module says these do not prove host compliance |
 | `test_isolated_mode.py` | 5 | Scripts run under `-I`, `-P` and `PYTHONSAFEPATH=1` from any working directory |
