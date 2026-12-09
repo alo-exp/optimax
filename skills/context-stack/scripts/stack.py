@@ -1621,6 +1621,12 @@ def run_leanctx_config(c, w, result):
         result["notes"].append("lean-ctx config not changed (CI or OPTIMAX_STACK_SKIP_HOST is set): re-run outside CI "
                                "to apply the repair_tool_config changes")
         return
+    _, before_config, before_error = leanctx_state(c)
+    if before_error:
+        result["errors"].append("lean-ctx config could not be read before update: %s" % before_error)
+        return
+    before_disabled = set(as_list((before_config or {}).get("disabled_tools")))
+    owned_before = set(hosts_mod.leanctx_owned_disabled(c.home, c.env)) & before_disabled
     plan = si.Plan(tool="leanctx", action="config", capability="repair_tool_config",
                    requires={"opt_ins": ["repair_tool_config"]})
     for change in w.leanctx_cfg:
@@ -1654,6 +1660,19 @@ def run_leanctx_config(c, w, result):
                                 "reported as done: %s" % unverified[0].description)
     if left:
         result["errors"].append("lean-ctx config still lacks: " + "; ".join(" ".join(ch.argv[3:]) for ch in left))
+    if not left and not unverified:
+        _, after_config, error = leanctx_state(c)
+        if error:
+            result["errors"].append("lean-ctx config could not be read for receipt: %s" % error)
+            return
+        after_disabled = set(as_list((after_config or {}).get("disabled_tools")))
+        owned = (owned_before | ((after_disabled - before_disabled) & set(w.disabled))) & after_disabled
+        receipt = hosts_mod.leanctx_config_path(c.home, c.env).parent / "optimax-disabled-tools.json"
+        try:
+            si.atomic_write(receipt, json.dumps({"schema": 1, "disabled_tools": sorted(owned)}, indent=2) + "\n",
+                            mode=0o600, private_dir=True)
+        except OSError as exc:
+            result["errors"].append("lean-ctx disabled-tools receipt not written: %s" % exc)
 
 
 def execute_wire(c, view, w, post_install=True):

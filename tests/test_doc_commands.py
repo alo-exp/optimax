@@ -76,6 +76,11 @@ def code_seconds(relative, name):
 
 
 class ContextStackPlatformDocTests(unittest.TestCase):
+    def test_leanctx_overlap_repair_documents_provenance(self):
+        text = normal(read('skills/context-stack/SKILL.md'))
+        self.assertIn('names without a receipt are kept', text)
+        self.assertIn('only names recorded as added by optimax', text)
+
     def test_installer_platform_limit_and_alternative(self):
         for path in ("skills/context-stack/SKILL.md", "site/content/docs/context-stack.md",
                      "site/content/help/context-stack.md"):

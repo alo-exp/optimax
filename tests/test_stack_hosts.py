@@ -438,6 +438,19 @@ class CodexHookTests(HostCase):
 
 
 # ===================================================================== lean-ctx config
+class LeanctxProvenanceTests(HostCase):
+    def test_shrink_only_removes_recorded_names_without_toml_dependency(self):
+        config = self.home / '.config/lean-ctx/config.toml'
+        self.put(config, 'placeholder')
+        self.put(config.parent / 'optimax-disabled-tools.json',
+                 {'schema': 1, 'disabled_tools': ['ctx_execute']})
+        parsed = {'disabled_tools': ['ctx_search', 'ctx_execute'], 'rules_injection': 'off',
+                  'setup': {'manage_hooks': False, 'auto_inject_rules': False}}
+        with mock.patch.object(stack_toml, 'loads', return_value=parsed):
+            changes = sh.plan_leanctx_config(self.home, self.env, shrink_cm_overlap=True)
+        self.assertEqual([c.argv[3:] for c in changes], [['disabled_tools', 'ctx_search']])
+
+
 @needs_toml
 class LeanctxConfigTests(HostCase):
     def cfg(self, text):
@@ -473,6 +486,8 @@ class LeanctxConfigTests(HostCase):
             self.assertEqual(sh.plan_leanctx_config(self.home, self.env), [], text)
 
     def test_shrink_removes_only_the_overlap_names_the_old_policy_added(self):
+        self.put(self.home / '.config/lean-ctx/optimax-disabled-tools.json',
+                 {'schema': 1, 'disabled_tools': ['ctx_search', 'ctx_execute', 'ctx_url_read', 'ctx_index']})
         self.cfg('rules_injection = "off"\ndisabled_tools = ["ctx_shell", "ctx_search", "ctx_execute", "ctx_graph", '
                  '"ctx_url_read", "ctx_index", "ctx_memory", "ctx_session", "ctx_knowledge", "mine"]\n'
                  '[setup]\nmanage_hooks = false\nauto_inject_rules = false\n')
@@ -489,6 +504,8 @@ class LeanctxConfigTests(HostCase):
         self.assertEqual(sh.plan_leanctx_config(self.home, self.env), [])
 
     def test_shrink_and_additions_are_one_command(self):
+        self.put(self.home / '.config/lean-ctx/optimax-disabled-tools.json',
+                 {'schema': 1, 'disabled_tools': ['ctx_search']})
         self.cfg('rules_injection = "off"\ndisabled_tools = ["ctx_search", "mine"]\n'
                  '[setup]\nmanage_hooks = false\nauto_inject_rules = false\n')
         changes = sh.plan_leanctx_config(self.home, self.env, disabled_tools=["ctx_shell"], shrink_cm_overlap=True)
@@ -500,6 +517,8 @@ class LeanctxConfigTests(HostCase):
         self.assertEqual(sh.plan_leanctx_config(self.home, self.env, shrink_cm_overlap=True), [])
 
     def test_shrinking_to_an_empty_list_is_planned_as_an_empty_value(self):
+        self.put(self.home / '.config/lean-ctx/optimax-disabled-tools.json',
+                 {'schema': 1, 'disabled_tools': ['ctx_search']})
         self.cfg('rules_injection = "off"\ndisabled_tools = ["ctx_search"]\n'
                  '[setup]\nmanage_hooks = false\nauto_inject_rules = false\n')
         changes = sh.plan_leanctx_config(self.home, self.env, shrink_cm_overlap=True)
