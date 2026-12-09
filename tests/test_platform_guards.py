@@ -256,6 +256,30 @@ def guarded(deco, cls_deco, source):
 
 
 class StaticPlatformChecks(unittest.TestCase):
+    def test_skill_commonpath_calls_guard_valueerror(self):
+        offenders = []
+        sites = []
+        for path in sorted((HERE.parent / 'skills').glob('**/scripts/*.py')):
+            tree = ast.parse(path.read_text(encoding='utf-8'))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Try):
+                    continue
+                guarded = any(isinstance(h.type, ast.Name) and h.type.id == 'ValueError'
+                              or isinstance(h.type, ast.Tuple) and any(
+                                  isinstance(t, ast.Name) and t.id == 'ValueError' for t in h.type.elts)
+                              for h in node.handlers)
+                if guarded:
+                    sites.extend(n for stmt in node.body for n in ast.walk(stmt))
+            for node in ast.walk(tree):
+                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                        and isinstance(node.func.value, ast.Attribute)
+                        and isinstance(node.func.value.value, ast.Name)
+                        and node.func.value.value.id == 'os'
+                        and node.func.value.attr == 'path' and node.func.attr == 'commonpath'
+                        and node not in sites):
+                    offenders.append('{}:{}'.format(path.relative_to(HERE.parent), node.lineno))
+        self.assertEqual(offenders, [])
+
     def offenders(self, wanted, only_tests=True, skip_tokens=SKIP_TOKENS, files=None):
         found = []
         for path in files or test_files():

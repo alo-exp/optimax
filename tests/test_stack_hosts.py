@@ -614,6 +614,33 @@ class LeanctxInstructionBlockTests(HostCase):
 
 # ===================================================================== apply
 class ApplyTests(HostCase):
+    def test_cross_drive_roots_do_not_break_codex_wiring(self):
+        codex = self.root / 'codex'
+        self.env['CODEX_HOME'] = str(codex)
+        target = codex / 'hooks.json'
+        change = sh.Change(target, 'codex', None, '{"hooks": {}}\n')
+        commonpath = os.path.commonpath
+        for phase in ('lexical', 'resolved'):
+            with self.subTest(phase=phase):
+                calls = []
+                def windows_commonpath(paths):
+                    calls.append(paths)
+                    # HOME is on another drive; in the resolved case it is
+                    # lexically applicable but resolves onto a different drive.
+                    if paths[1] == str(self.home):
+                        if phase == 'lexical' or len(calls) > 2:
+                            raise ValueError("Paths don't have the same drive")
+                        return str(self.home)
+                    return commonpath(paths)
+                with mock.patch.object(os.path, 'commonpath', side_effect=windows_commonpath):
+                    try:
+                        result = sh.apply([change], self.env, self.home)
+                    except ValueError as exc:
+                        self.fail('wire containment raised an internal error: {}'.format(exc))
+                self.assertTrue(result.ok, result.errors)
+                self.assertEqual(json.loads(target.read_text()), {'hooks': {}})
+                target.unlink()
+
     def test_symlink_outside_home_is_refused_and_inside_is_preserved(self):
         original = '{"a": 1}\n'
         outside = self.put(self.root / 'outside.json', original)

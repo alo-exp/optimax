@@ -1407,6 +1407,13 @@ def _backup_name(path: Path) -> str:
     return re.sub(r"[:\\/]+", "__", str(path)).strip("_")
 
 
+def _under_root(path: str, root: str) -> bool:
+    try:
+        return os.path.commonpath((path, root)) == root
+    except ValueError:  # Windows paths on different drives cannot share a root.
+        return False
+
+
 def apply(changes: Iterable[Change], env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None,
           dry_run: bool = False) -> ApplyResult:
     """Write every ``write`` change atomically, with backup and post-write validation."""
@@ -1434,11 +1441,9 @@ def apply(changes: Iterable[Change], env: Optional[Mapping[str, str]] = None, ho
             _override_dir(env, "CLAUDE_CONFIG_DIR"), _override_dir(env, "CODEX_HOME"),
             _override_dir(env, "XDG_CONFIG_HOME")) if p is not None]
         lexical = Path(os.path.abspath(str(path)))
-        applicable = [r for r in roots if os.path.commonpath((str(lexical), os.path.abspath(str(r))))
-                      == os.path.abspath(str(r))]
+        applicable = [r for r in roots if _under_root(str(lexical), os.path.abspath(str(r)))]
         target = Path(os.path.realpath(str(path)))
-        if not any(os.path.commonpath((str(target), os.path.realpath(str(r)))) == os.path.realpath(str(r))
-                   for r in applicable):
+        if not any(_under_root(str(target), os.path.realpath(str(r))) for r in applicable):
             result.errors.append("{} resolves outside its host root; refusing to write".format(path))
             continue
         try:
