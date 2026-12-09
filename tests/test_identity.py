@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import shlex
 import stat
 import subprocess
 import sys
@@ -437,7 +438,7 @@ class GitGithubUserTests(Sandbox):
     def test_it_runs_exactly_one_global_config_read_from_the_home_directory(self):
         argv, cwd, child = self.base / "argv.txt", self.base / "cwd.txt", self.base / "env.txt"
         env = self.fake_git("printf '%%s\\n' \"$@\" > %s\npwd -P > %s\n/usr/bin/env > %s\nprintf 'Alice\\n'\n"
-                            % (argv, cwd, child))
+                            % (shlex.quote(str(argv)), shlex.quote(str(cwd)), shlex.quote(str(child))))
         env.update(GITHUB_TOKEN="tok", GH_TOKEN="tok", OPTIMAX_USER="x", OPENAI_API_KEY="k")
         self.assertEqual(identity.git_github_user(env, self.home, timeout=10.0), ("Alice", None))
         self.assertEqual(argv.read_text().split(), ["config", "--global", "--includes", "--get", "github.user"])
@@ -472,7 +473,7 @@ class GitGithubUserTests(Sandbox):
 
     def test_no_home_means_no_command(self):
         marker = self.base / "ran"
-        env = self.fake_git("/usr/bin/touch %s\n" % marker)
+        env = self.fake_git("/usr/bin/touch %s\n" % shlex.quote(str(marker)))
         self.assertEqual(identity.git_github_user(env, None), (None, "no_home"))
         self.assertFalse(marker.exists())
         identity.git_github_user(env, self.home, timeout=10.0)  # control: the same fake does run with a home
@@ -512,7 +513,8 @@ class DetectTests(Sandbox):
         _hostcase.require_posix_shell(self)
         directory = self.base / "bin"
         directory.mkdir(exist_ok=True)
-        body = "#!/bin/sh\n%sprintf '%s\\n'\n" % ("/usr/bin/touch %s\n" % marker if marker else "", value)
+        body = ("#!/bin/sh\n" + ("/usr/bin/touch %s\n" % shlex.quote(str(marker)) if marker else "")
+                + "printf '%%s\\n' %s\n" % shlex.quote(value))
         (directory / "git").write_text(body, encoding="utf-8")
         (directory / "git").chmod(0o755)
         self.env["PATH"] = str(directory)
