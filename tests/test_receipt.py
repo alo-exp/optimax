@@ -468,6 +468,33 @@ class CodexReceiptTests(ReceiptTestCase):
         self.assertIn("inherited its parent's history", err["message"])
         self.assertIn('fork_turns "none"', err["message"])
 
+        # Synthetic parent and child contexts cover matching and differing settings.
+        path = self.sessions / CHILD_A_REL
+        child = read_records(path)
+        context = next(r for r in child if r["type"] == "turn_context")
+        parent_meta = {"type": "session_meta", "payload": {"id": PARENT_A}}
+        started = {"type": "event_msg", "payload": {"type": "task_started"}}
+        for variant in ("same", "different", "no_parent_start", "control"):
+            with self.subTest(variant=variant):
+                parent_context = json.loads(json.dumps(context))
+                if variant == "different":
+                    parent_context["payload"]["effort"] = "different"
+                history = [parent_meta, parent_context]
+                if variant not in ("no_parent_start", "control"):
+                    history.insert(1, started)
+                write_records(path, child if variant == "control" else child[:1] + history + child[1:])
+                result = self.codex(PARENT_A, "--since", "2026-12-02T00:00:00Z")
+                if variant == "control":
+                    code, out, err = result
+                    self.assertEqual(code, 0, err)
+                    self.assertEqual(out["execution_id"], CHILD_A)
+                    self.assertEqual(out["effective_model_id"], context["payload"]["model"])
+                    self.assertEqual(out["effective_effort"], context["payload"]["effort"])
+                else:
+                    err = self.assertError(result, 4, "mixed_or_unknown_settings")
+                    self.assertIn("inherited its parent's history", err["message"])
+                    self.assertIn('fork_turns "none"', err["message"])
+
     def test_thread_settings_disagreeing_with_turn_context_are_refused(self):
         # Derived: the applied thread settings disagree with the turn context.
         path = self.sessions / CHILD_A_REL
