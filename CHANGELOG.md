@@ -386,6 +386,7 @@ Docs.
 - The site build rejects relative links from external doc sources to missing headings in repository Markdown.
 - Team sync guides and troubleshooting show how `reasons` distinguishes a missing ledger from an existing ledger with nothing to commit.
 - The local site preview server (`npm run preview`) now answers a malformed percent escape, a NUL byte, a path outside `dist`, a directory and an unparseable request target with the 404 page instead of crashing, and keeps serving.
+- Docs and Help pages saved with a UTF-8 byte-order mark now build normally.
 
 Review ladder (`skills/review-ladder`):
 
