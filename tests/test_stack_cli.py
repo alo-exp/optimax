@@ -721,6 +721,45 @@ class InstallTests(StackCase):
 
 # ===================================================================== wire
 class WireTests(StackCase):
+    def test_failed_leanctx_handshake_still_repairs_config_and_preserves_receipt(self):
+        self.hosts(codex=False)
+        self.fake_tools(("lean-ctx",))
+        self.put(self.leanctx_toml, 'disabled_tools = ["ctx_graph", "mine"]\n')
+        receipt = self.leanctx_toml.parent / "optimax-disabled-tools.json"
+        self.put(receipt, {"schema": 1, "disabled_tools": ["ctx_graph"]})
+        # This fixture uses only JSON-valued TOML assignments and simple tables.
+        class FixtureToml:
+            TOMLDecodeError = ValueError
+
+            @staticmethod
+            def loads(text):
+                data = {}
+                table = data
+                for line in text.splitlines():
+                    line = line.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    if line.startswith("["):
+                        table = data.setdefault(line[1:-1], {})
+                    else:
+                        key, value = line.split("=", 1)
+                        table[key.strip()] = json.loads(value.strip())
+                return data
+
+        with mock.patch.object(stack.stack_toml, "tomllib", tomllib or FixtureToml), \
+                mock.patch.object(stack, "probe_mcp", return_value={
+                    "leanctx": {"ok": False, "error": "handshake unavailable", "tools": []}}):
+            code, result = self.js("wire", "--tools", "leanctx", "--platform", "claude", "--yes",
+                                   "--opt-in", "repair_tool_config")
+        self.assertEqual(code, 0, result)
+        self.assertIsNone(result["disabled_tools"])
+        self.assertIn("handshake unavailable", " ".join(result["notes"]))
+        self.assertTrue(any(item.get("gate") == "repair_tool_config" and item.get("kind") == "command"
+                            for item in result["items"]), result)
+        self.assertTrue(stack.si.opted_in("repair_tool_config", self.home, self.env))
+        self.assertIn('rules_injection = "', self.leanctx_toml.read_text())
+        self.assertEqual(self.jread(receipt)["disabled_tools"], ["ctx_graph"])
+
     @_hostcase.needs_symlinks
     def test_wire_reports_agentmemory_env_escape(self):
         self.hosts(codex=False)

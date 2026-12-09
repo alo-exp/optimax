@@ -45,7 +45,7 @@ Run it from the repository root with `python3 -B -m unittest discover -s tests`.
 | `test_windows_locking.py` | 18 | Portable regressions for Windows lock selection, errors and cleanup |
 | `test_optimax_packaging.py` | 34 | Archive contents, manifests, versions against the changelog, four hooks, no root `plugin.json`, determinism |
 | `test_release_safety.py` | 21 | Failure safety for archive building and promotion: rollback, interruption, symlinks, foreign files |
-| `test_stack_cli.py` | 386 | The `stack.py` CLI against temporary homes, fake binaries and fake MCP servers |
+| `test_stack_cli.py` | 387 | The `stack.py` CLI against temporary homes, fake binaries and fake MCP servers |
 | `test_stack_hosts.py` | 205 | Claude and Codex host planners and the atomic applier |
 | `test_stack_install.py` | 161 | The consent store, install plans, services and project files |
 | `test_stack_probe.py` | 63 | MCP handshakes, health, identity, versions and duplicate detection |
