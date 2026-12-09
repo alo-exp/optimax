@@ -2322,8 +2322,8 @@ def run_verify(c):
                 return text
 
             lines = log_tail_lines(c.home / ".agentmemory" / "server.log")
-            # Redact before truncating so a URL's query name cannot be cut off first.
-            tail = " | ".join(scrub(line) for line in lines)[-500:]
+            # Unstructured log lines can contain arbitrary credentials; expose only safe diagnostics.
+            tail = " | ".join(stack_redact.mask_log_line(line) for line in lines)[-500:]
             registry = any(marker in line for line in lines for marker in AGENTMEMORY_REGISTRY_MARKERS)
             hint = AGENTMEMORY_WORKER_HINT if registry else None
             add("agentmemory-health", "fail", "agentmemory server not healthy at %s: %s%s%s" % (

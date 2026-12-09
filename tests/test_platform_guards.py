@@ -193,6 +193,38 @@ def label(target):
     return "%s.%s.%s" % target
 
 
+class LogDiagnosticScanTests(unittest.TestCase):
+    # Gateway scan returns parsed model/effort fields, not raw log lines.
+    ALLOWLIST = {'receipt.py:_gateway_scan:open(path, encoding="utf-8", errors="replace")':
+                 "Gateway records are parsed into model and effort fields for receipts."}
+
+    def test_log_read_diagnostics_are_redacted_or_reviewed(self):
+        root = HERE.parent / "skills"
+        sites, unsafe = [], []
+        for folder in (root / "context-stack/scripts", root / "optimax/scripts"):
+            for path in sorted(folder.glob("*.py")):
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+                for fn in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
+                    for node in ast.walk(fn):
+                        if not isinstance(node, ast.Call):
+                            continue
+                        name = node.func.id if isinstance(node.func, ast.Name) else (
+                            node.func.attr if isinstance(node.func, ast.Attribute) else "")
+                        if name not in ("open", "read_text", "readlines", "log_tail_lines"):
+                            continue
+                        source = path.read_text(encoding="utf-8")
+                        text = ast.get_source_segment(source, node)
+                        context = ast.get_source_segment(source, fn)
+                        if not ("log" in text.lower() or (fn.name == "_gateway_scan" and name == "open")):
+                            continue
+                        key = "%s:%s:%s" % (path.name, fn.name, text)
+                        sites.append(key)
+                        if key not in self.ALLOWLIST and "stack_redact.mask_log_line(" not in context:
+                            unsafe.append(key)
+        self.assertTrue(any("server.log" in site for site in sites), sites)
+        self.assertFalse(unsafe, "Unreviewed log reads: " + repr(unsafe))
+
+
 class WindowsLikeHostTests(unittest.TestCase):
     """Each affected test, alone, on a host that looks like Windows."""
 

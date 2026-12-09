@@ -354,6 +354,8 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - Codex registration and duplicate checks accept a UTF-8 byte order mark, which is preserved when TOML wiring is updated.
 - Concurrent manifest updates on Windows are locked through the hash check and replacement, so a stale writer reports a conflict instead of losing an update.
 
+- `verify` and `doctor` withhold unstructured agentmemory server-log text to prevent credential disclosure, retaining a safe address-in-use diagnostic.
+
 Release and packaging:
 
 - `build_release.py` runs as `python3 -I -B build_release.py` (it failed with `ModuleNotFoundError` before) and writes no bytecode into the source tree. The test bootstrap sets the no-bytecode flags before any skill script loads, and a plain unittest run leaves no `__pycache__` under `skills/`.

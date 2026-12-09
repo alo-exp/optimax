@@ -3018,6 +3018,14 @@ class VerifyExtrasTests(StackCase):
         self.assertEqual(check["status"], "fail")
         self.assertIn("EADDRINUSE", check["message"])
 
+    def test_doctor_never_exposes_server_log_secrets(self):
+        self.unhealthy_agentmemory("Authorization: Bearer secret-value-123\n")
+        for args in (("doctor",), ("doctor", "--json")):
+            with self.subTest(args=args):
+                code, out, err = self.cli(*args, env={"FAKE_CM_SETUP_FAIL": "1"})
+                self.assertIn("agentmemory", out)
+                self.assertNotIn("secret-value-123", out + err)
+
     HINT = ("agentmemory could not download its state/http workers from api.workers.iii.dev: allow that host "
             "(firewall or network policy), or build them and set AGENTMEMORY_WORKER_BIN_DIR to a directory "
             "containing executable `state` and `http` binaries")

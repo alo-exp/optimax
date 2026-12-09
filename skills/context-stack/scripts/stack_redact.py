@@ -65,6 +65,10 @@ def _mask_url_text(text, found):
     return "".join(parts) + text[end:]
 
 
+def mask_log_line(value):
+    """Log text is untrusted: retain only a known diagnostic, never arbitrary log content."""
+    return "EADDRINUSE" if "EADDRINUSE" in value else REDACTED
+
 def mask_url(value):
     """A server ``url`` with the user-info password and secret-looking query values hidden (host, path and the other
     query values stay); anything that is not a string is returned unchanged."""
