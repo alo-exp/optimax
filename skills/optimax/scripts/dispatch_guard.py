@@ -1578,6 +1578,9 @@ def _unset_reason(root, state, session, here, host, windows=None, *, stop=False)
     lines = [_STOP_FIRST_LINE if stop else _FIRST_LINE, _UNSET_LINE]
     if len(choices) > 1:
         lines.append("Choose only the activation command for your host.")
+    if "codex" in choices and state["source"] == "auto:env":
+        lines.append("The Codex hook and agent shell can see different environments, so the Codex on command "
+                     "is printed without --source for the environment-only default.")
     for platform in choices:
         source = "" if platform == "codex" and state["source"] == "auto:env" else " --source " + str(state["source"])
         lines.append("{} on{} --platform {}".format(base, source, platform))

@@ -3889,6 +3889,51 @@ class BatchThreeGuardTests(GuardCase):
         self.assertNotEqual(result.returncode, 2, result.stderr)
 
     # ------------------------------------------------------------ PX-R1-01
+    def test_reference_hook_explanation_promises(self):
+        import activation
+        references = SCRIPTS.parent / "references"
+        env = self.env_default_env()
+        reason = self.denial(self.codex_payload(), env=env)
+        timeout_message = activation.ask_text({"ask": "none", "reasons": ["git_timeout"]},
+                                              lambda user: "on --user " + user)
+        promises = (
+            ("platforms.md", "If git was too slow, it says so:", timeout_message,
+             ("git was too slow", "OPTIMAX_USER", "--user")),
+            ("platforms.md", "The hook then prints an `on` command without `--source` and says so", reason,
+             ("different environments", "printed without --source", "environment-only default")),
+            ("calculator.md", "On Codex the hook then prints an `on` command without `--source` and says so", reason,
+             ("different environments", "printed without --source", "environment-only default")),
+        )
+        for filename, promise, message, expected in promises:
+            with self.subTest(document=filename, promise=promise):
+                self.assertIn(promise, (references / filename).read_text(encoding="utf-8"))
+                for phrase in expected:
+                    self.assertIn(phrase, message)
+
+    def test_unset_environment_explanation_spawn_and_stop(self):
+        env = self.env_default_env()
+        explanation = ("The Codex hook and agent shell can see different environments, so the Codex on command "
+                       "is printed without --source for the environment-only default.")
+        for host, source, stop in ((host, source, stop) for host in ("codex", "claude")
+                                   for source in ("env", "project") for stop in (False, True)):
+            with self.subTest(host=host, source=source, stop=stop):
+                import activation
+                if source == "project":
+                    activation.write_default(self.root, "project", "alice", True, env=env, home=self.home)
+                    current_env = dict(env, OPTIMAX_DEFAULT="")
+                else:
+                    activation.clear_default(self.root, "project", env=env, home=self.home)
+                    current_env = env
+                reason = (self.stop_reason(host, env=current_env) if stop else
+                          self.denial(self.codex_payload() if host == "codex" else self.payload(), env=current_env))
+                on = next(line for line in reason.splitlines() if " on " in line and "--platform" in line)
+                if host == "codex" and source == "env":
+                    self.assertNotIn("--source", on)
+                    self.assertIn(explanation, reason)
+                else:
+                    self.assertIn("--source auto:" + source, on)
+                    self.assertNotIn(explanation, reason)
+
     def test_codex_env_default_spawn_remedy_has_no_source_and_runs_without_the_variable(self):
         env = self.env_default_env()
         reason = self.denial(self.codex_payload(), env=env)

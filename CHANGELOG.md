@@ -103,6 +103,7 @@ Dispatch guard (`dispatch_guard.py`):
 - Dispatch and follow-up denials now suggest a one-line `prepare --json` template usable with the documented headless script permission rule.
 
 - Codex trust guidance describes SessionStart as context, not activation, and the references clarify that the guard uses an inherited project only when `cwd` is unusable.
+- Codex unset-session dispatch and Stop denials explain why an environment-only default's activation command omits `--source`.
 
 Controller (`performance.py`):
 
