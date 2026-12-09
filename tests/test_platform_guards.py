@@ -212,6 +212,39 @@ def fixture_hazards(source):
     return hazards
 
 
+class DiffMaskingScanTests(unittest.TestCase):
+    # Only unified() may call the raw diff builder; it masks every emitted line.
+    ALLOWLIST = {("stack.py", "unified", "unified_diff"): "masked by mask_secrets before return"}
+
+    def test_context_stack_diff_builders_use_shared_masking(self):
+        scripts = HERE.parent / "skills/context-stack/scripts"
+        seen = set()
+        for path in sorted(scripts.glob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for func in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
+                calls = [n for n in ast.walk(func) if isinstance(n, ast.Call)]
+                names = [n.func.id if isinstance(n.func, ast.Name) else
+                         n.func.attr if isinstance(n.func, ast.Attribute) else "" for n in calls]
+                for call, name in zip(calls, names):
+                    if name == "unified_diff":
+                        key = (path.name, func.name, name)
+                        self.assertIn(key, self.ALLOWLIST)
+                        self.assertTrue(self.ALLOWLIST[key])
+                        self.assertIn("mask_secrets", names)
+                        seen.add(key)
+                    elif name == "service_file_diff":
+                        self.assertEqual(path.name, "stack.py")
+                    elif name == "unified":
+                        self.assertEqual(path.name, "stack.py")
+                if path.name == "stack.py" and func.name == "service_file_diff":
+                    self.assertIn("mask_args", names)
+                    self.assertIn("unified", names)
+                # Direct rendering of file reads must be explicitly reviewed.
+                if any(name in ("print", "write") for name in names) and "read_text" in names:
+                    self.fail("review direct file output: %s:%s" % (path.name, func.name))
+        self.assertEqual(seen, set(self.ALLOWLIST))
+
+
 class FixturePortabilityScanTests(unittest.TestCase):
     ALLOWLIST = {}
 

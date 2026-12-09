@@ -22,6 +22,7 @@ import difflib
 import json
 import math
 import os
+import plistlib
 import re
 import shlex
 import shutil
@@ -30,6 +31,7 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -368,9 +370,33 @@ def service_file_diff(path, content):
         if text is None:
             return None
         if path.endswith(".plist"):
+            try:
+                plist = plistlib.loads(text.encode("utf-8"))
+                args = plist.get("ProgramArguments")
+                if args is not None:
+                    if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+                        raise ValueError("invalid ProgramArguments")
+                    plist["ProgramArguments"] = stack_redact.mask_args(args)
+                text = plistlib.dumps(plist, sort_keys=False).decode("utf-8")
+            except (ValueError, TypeError, AttributeError, OverflowError, ExpatError):
+                # A comment-only placeholder has no arguments. Preserve only a generic service label.
+                if all(not line.strip() or line.lstrip().startswith("#") for line in text.splitlines()):
+                    return "\n".join("# customized service" if line.strip() == "# customized service"
+                                     else "# <redacted>" for line in text.splitlines()) + "\n"
+                return "(service diff withheld: plist could not be redacted safely)\n"
             text = re.sub(r"(<key>[^<]*%s[^<]*</key>\s*<string>)[^<]*" % _SECRET_NAME,
                           lambda m: m[1] + "***", text, flags=re.I)
         else:
+            # A continued command cannot be safely redacted one line at a time.
+            if re.search(r'(?im)^\s*Exec(?:Start(?:Pre|Post)?|Reload)\s*=.*\\\s*$', text):
+                return "(service diff withheld: continued command)\n"
+            def command(match):
+                try:
+                    args = shlex.split(match[2], comments=False, posix=True)
+                    return match[1] + " ".join(shlex.quote(arg) for arg in stack_redact.mask_args(args))
+                except ValueError:
+                    return match[1] + REDACTED
+            text = re.sub(r'(?im)^(\s*Exec(?:Start(?:Pre|Post)?|Reload)\s*=)([^\r\n]*)', command, text)
             text = re.sub(r'(?im)^(\s*Environment\s*=.*?\b[\w.-]*%s[\w.-]*=).*$' % _SECRET_NAME,
                           lambda m: m[1] + "***", text)
         # launchd plists may encode query separators as XML entities.

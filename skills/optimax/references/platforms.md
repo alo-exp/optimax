@@ -133,6 +133,8 @@ python3 -I -B /path/to/optimax/scripts/receipt.py codex --parent-thread "$CODEX_
 
 For a known Claude reservation, `--run-id RUN --session-id SID` can replace `--agent-id`: it looks for one exact marker in the initial helper prompt in the original parent session. On Codex, `--task-name /root/ox_<12hex>` (the `task_name_marker`) finds the task with or without its label; if two tasks share the 12 hex the lookup is ambiguous (exit 3; pass the `agent_path`). A task name with a label must match exactly.
 
+`receipt.py` always refuses a Codex child rollout containing copied parent history (records flagged `inherited_user_message`); that run cannot be assessed. Launch the helper with fresh context instead, for example `fork_turns: "none"` where the host supports it.
+
 On success it prints one JSON object `{effective_model_id, effective_effort, execution_id, source_path, host, record_count}`. Otherwise it prints a JSON error on stderr and exits 1 (invalid argument), 2 (not found), 3 (ambiguous, or a resumed/re-prompted run), 4 (mixed or unknown model/effort), 5 (incomplete: still running or stopped) or 6 (unrecognised record format). If a finished helper has no recoverable receipt, disclose requested-only attribution and use `abandon` with the known helper ID; do not invent `assess` fields. If it is still running, wait for completion. Never edit a receipt to match the requested rung; a receipt whose effective settings differ is still the honest one to submit.
 
 `receipt.py pi-preflight` and `receipt.py pi` (see [Gateways](#gateways-pi-omniroute) above) share the JSON and exit-code contract and add exit 7 (`effort_not_sendable`, `pi-preflight` only). A `pi` result has no `effective_*` fields and is never submitted with `verified: true`.

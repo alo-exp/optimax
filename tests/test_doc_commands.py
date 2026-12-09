@@ -77,6 +77,15 @@ def code_seconds(relative, name):
 
 class ActivationGitDocTests(unittest.TestCase):
     def test_policy_discloses_hook_identity_lookup(self):
+        for path in ("skills/optimax/references/platforms.md", "site/content/docs/hosts-and-native-modes.md",
+                     "site/content/help/how-routing-works.md"):
+            with self.subTest(path=path):
+                text = normal(read(path))
+                for phrase in ("always refuses", "codex child rollout", "copied parent history",
+                               "inherited_user_message", "cannot be assessed", "fresh context",
+                               'fork_turns: "none"', "where the host supports it"):
+                    self.assertIn(phrase, text, path)
+
         text = normal(read("skills/optimax/references/policy.md"))
         for phrase in ("bounded", "read-only", "git config --global --includes --get github.user", "timeout", "team check"):
             self.assertIn(phrase, text)
@@ -138,6 +147,37 @@ class ReviewPromptSummaryDocTests(unittest.TestCase):
 
 
 class ContextStackPlatformDocTests(unittest.TestCase):
+    def test_leanctx_overlap_repair_documents_provenance(self):
+        guide = normal(read("site/content/help/upgrading-from-0-6.md")).split("4. **re-wire the three tools.**", 1)[1].split("5. **verify.**", 1)[0]
+        for phrase in ("only", "ownership receipt", "older wiring", "without a receipt", "user", "kept", "verify", "manual review"):
+            self.assertIn(phrase, guide)
+        paths = [ROOT / "README.md"]
+        for directory in ("site/content/help", "site/content/docs", "skills/context-stack"):
+            paths.extend((ROOT / directory).rglob("*.md"))
+        # Exceptions must name an exact path and claim, with a reason.
+        ALLOWLIST = {
+            ("site/content/help/troubleshooting.md", "instruction-leanctx-block"): "Table rows describe distinct checks, not name removal.",
+            ("site/content/help/context-stack.md", "| Opt-in | What it allows |"): "Opt-in table describes rules-block removal, not name removal.",
+            ("site/content/docs/context-stack.md", "computed `disabled_tools`"): "Rules-block removal is separate from computed settings.",
+            ("skills/context-stack/SKILL.md", "Opt-ins are separate yeses"): "The removal described is of a rules block and hooks.",
+            ("skills/context-stack/SKILL.md", "# shrinks lean-ctx disabled_tools"): "Command example is qualified by the tool policy below.",
+        }
+        removal = re.compile(r"\b(?:remov\w*|unhid\w*|restor\w*|shrink\w*)\b", re.I)
+        names = re.compile(r"(?:hidden|hid(?:den)?|disabled_tools|overlap names|tool names)", re.I)
+        qualifier = re.compile(r"(?:receipt|recorded as added by optimax|ownership)", re.I)
+        failures = []
+        for path in paths:
+            relative = path.relative_to(ROOT).as_posix()
+            for paragraph in re.split(r"\n\s*\n", path.read_text(encoding="utf-8")):
+                for sentence in re.split(r"(?<=[.!?])\s+", paragraph):
+                    if removal.search(sentence) and names.search(sentence) and re.search(r"\b(?:wire|rewir|repair)", sentence, re.I):
+                        if not qualifier.search(sentence) and not any(relative == p and fragment in sentence for p, fragment in ALLOWLIST):
+                            failures.append(relative + ": " + sentence.strip())
+        self.assertEqual(failures, [])
+        text = normal(read('skills/context-stack/SKILL.md'))
+        self.assertIn('names without a receipt are kept', text)
+        self.assertIn('only names recorded as added by optimax', text)
+
     def test_codex_plugin_trust_covers_installed_file_edits(self):
         for path in ("skills/context-stack/SKILL.md", "skills/context-stack/references/routing.md"):
             with self.subTest(path=path):
@@ -212,11 +252,6 @@ class ContextStackPlatformDocTests(unittest.TestCase):
             self.assertEqual(errors, [])
         finally:
             sys.path.remove(scripts)
-
-    def test_leanctx_overlap_repair_documents_provenance(self):
-        text = normal(read('skills/context-stack/SKILL.md'))
-        self.assertIn('names without a receipt are kept', text)
-        self.assertIn('only names recorded as added by optimax', text)
 
     def test_installer_platform_limit_and_alternative(self):
         for path in ("skills/context-stack/SKILL.md", "site/content/docs/context-stack.md",

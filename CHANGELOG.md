@@ -202,6 +202,7 @@ Receipt (`receipt.py`):
 - `receipt.py codex --task-name /root/ox_<12hex>` finds that run's task whether or not it has a label, and reports ambiguous (exit 3) when two tasks share the 12 hex. A name with a label still matches exactly, and a bare name never matches a longer name.
 - Codex rollouts containing inherited session history are refused even when parent and child settings match, rather than mistaken for a receipt or a resumed child.
 - Codex receipts also refuse forked rollouts and copied history marked in record metadata before counting child evidence.
+- Receipt guidance now explains that copied parent history prevents assessment and recommends fresh context where supported.
 
 Hooks and activation:
 
@@ -234,6 +235,7 @@ Hooks and activation:
 - The `SessionStart` hook no longer takes a user id from a session-ledger scan that was cut short (more than 256 ledgers, or the 2.5 s budget ran out), as the controller already did; a partial holder list proves nothing, so the hook falls through to the next id source instead of naming a possibly wrong user.
 - Command-output tests now account for Windows quoting and parse printed commands using host-aware argument rules.
 - The startup stop hint now names the winning default's scope, so a user-scope off is not presented as stopping a project default.
+- The stale project-default notice now includes the host skill invocation on both replacement commands.
 
 Other scripts:
 
@@ -363,6 +365,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - Context-stack guidance now explains that editing an installed plugin file, like upgrading, requires Codex hook review and a new session.
 - LeanCTX config repair backs up the original config before running its command, and stops if the backup fails.
 - MCP drift guidance now names the `--adopt` CLI option for overwriting an entry.
+- Migration guidance now explains that only receipted overlap names are removed and unreceipted names need manual review.
 
 Release and packaging:
 
@@ -458,6 +461,7 @@ Known limits.
 - Context-stack test helpers now detect surviving processes without Linux `/proc` and run fake tools with long or space-containing Python paths.
 - Context-stack probes and installers, and ledger sync failures, no longer echo raw server or command diagnostics.
 - Clarified that SessionStart may run a bounded, read-only git config lookup for identity, without performing sync operations.
+- Context-stack service plan diffs hide secret-bearing command arguments in systemd units and launchd plists.
 
 
 ## 0.7.5

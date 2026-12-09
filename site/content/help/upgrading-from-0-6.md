@@ -47,7 +47,7 @@ S="<plugin dir>/skills/context-stack/scripts/stack.py"
 
    Add `--opt-in disable_cm_plugin` if a Context Mode Claude plugin is enabled. Without it, an enabled plugin stays enabled and is only reported.
 
-4. **Re-wire the three tools.** This lets LeanCTX serve execution, search and fetch again, by removing the tool names the old policy had hidden only to avoid overlapping with Context Mode. Names you hid yourself for other reasons are kept.
+4. **Re-wire the three tools.** Once Context Mode is no longer registered anywhere, rewiring removes only the overlap names Optimax recorded in its ownership receipt, allowing those LeanCTX tools to serve execution, search and fetch again. Names hidden by older wiring without a receipt or by the user are kept; `verify` warns about remaining overlap names for manual review.
 
    ```sh
    python3 -I "$S" wire --tools all --yes --opt-in remove_conflicting_hooks,repair_tool_config

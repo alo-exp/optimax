@@ -554,6 +554,37 @@ class HookUserTests(UserSandbox):
         return text
 
     def test_a_detected_id_is_stated_and_used_in_the_commands(self):
+        # Existing stop hints are explicitly arguments to the already-loaded skill.
+        ALLOWLIST = {
+            "off --scope project": "standing-default stop hint refers to the loaded skill",
+            "off --scope user": "standing-default stop hint refers to the loaded skill",
+        }
+        state = activation.resolve(self.root, env={}, home=self.home)
+        variants = [
+            ("environment on", dict(state, default="on", source="env"), False),
+            ("project on", dict(state, default="on", source="project"), False),
+            ("user on", dict(state, default="on", source="user"), False),
+            ("reconfirm", dict(state, reconfirm_scopes=["project", "user"]), False),
+            ("corrupt", dict(state, project_issue="corrupt_pref"), False),
+            ("foreign", dict(state, project_issue="foreign_pref"), False),
+            ("suggest", dict(state, suggest=True), False),
+            ("ledger", state, True),
+        ]
+        self.gh_user("alice")
+        for host, invoke in (("claude", "/optimax:optimax"), ("codex", "$optimax")):
+            for label, variant, ledger in variants:
+                for source in ("startup", "clear", "resume", "compact", "unknown"):
+                    data = self.payload(source, transcript_path=str(self.home / ("." + host) / "session"))
+                    with self.subTest(host=host, variant=label, source=source), \
+                            patch.object(activation, "_hook_project", return_value=(self.root, variant, ledger)):
+                        text = activation._hook_text(data, self.env, self.home) or ""
+                        for command in re.findall(r"`([^`\n]*--scope[^`\n]*)`", text):
+                            if label.endswith(" on") and command in ALLOWLIST:
+                                continue
+                            self.assertTrue(command.startswith((invoke + " ", "python3 ")), command)
+                        if source in ("startup", "clear") and label in ("corrupt", "foreign"):
+                            self.assertIn("`%s off --scope project`" % invoke, text)
+
         self.gh_user("alice")
         text = self.text()
         self.assertIn("Optimax user id: alice (from the GitHub CLI login). Use it as --user; do not ask the user "
@@ -1778,7 +1809,7 @@ class CodexInvocationTests(HookSandbox):
         text = self.codex()
         self.assertNotIn("/optimax:optimax", text)
         self.assertIn("`$optimax on --scope project`", text)
-        self.assertIn("`off --scope project`", text)
+        self.assertIn("`$optimax off --scope project`", text)
 
     def test_cl_007_claude_keeps_the_slash_command(self):
         self.put(self.project_file(), record("on", policy_version="activation-v0"))

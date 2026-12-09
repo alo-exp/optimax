@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import plistlib
 from pathlib import Path
 import shlex
 import subprocess
@@ -1028,6 +1029,51 @@ class WireTests(StackCase):
         self.full_stack()
         self.wire_all(opt_ins=False, extra=("--project", str(self.proj)))
         self.assertFalse((self.proj / ".gitignore").exists())
+
+    def test_service_diff_withholds_unparseable_commands(self):
+        path = self.home / "agentmemory.service"
+        self.put(path, '[Service]\nExecStart=/old/identifiable --token "broken-secret\n')
+        diff = stack.service_file_diff(str(path), "[Service]\nExecStart=/new/node\n")
+        self.assertNotIn("broken-secret", diff)
+        self.assertIn("ExecStart=", diff)
+        self.put(path, '[Service]\nExecStart=/old/node --token \\\ncontinued-secret\n')
+        diff = stack.service_file_diff(str(path), "[Service]\nExecStart=/new/node\n")
+        self.assertNotIn("continued-secret", diff)
+        path = self.home / "agentmemory.plist"
+        self.put(path, '<plist><dict><key>ProgramArguments</key><array><string>broken-secret')
+        diff = stack.service_file_diff(str(path), '<plist><dict/></plist>')
+        self.assertNotIn("broken-secret", diff)
+        self.assertIn("withheld", diff)
+
+    def test_plan_service_command_arguments_are_redacted(self):
+        self.hosts(codex=False)
+        self.fake_tools(("agentmemory",))
+        write_exe(self.bin / "node", NODE)
+        write_exe(self.bin / "systemctl", NODE)
+        args = ["/old/node", "/old/identifiable-server", "--token", "my-secret",
+                "--token=equal-secret", "-H", "Authorization: Bearer header-secret",
+                "--env", "API_KEY=env-secret"]
+        for platform, relative in (("linux", ".config/systemd/user/agentmemory.service"),
+                                   ("darwin", "Library/LaunchAgents/com.agentmemory.server.plist")):
+            path = self.home / relative
+            if platform == "linux":
+                original = "[Service]\n" + "".join(
+                    key + '=/old/node /old/identifiable-server --token my-secret --token=equal-secret '
+                    '-H "Authorization: Bearer header-secret" --env API_KEY=env-secret\n'
+                    for key in ("ExecStart", "ExecStartPre", "ExecStartPost", "ExecReload"))
+            else:
+                original = plistlib.dumps({"Label": "old", "ProgramArguments": args}).decode()
+            self.put(path, original)
+            for json_flag in ((), ("--json",)):
+                with self.subTest(platform=platform, json=bool(json_flag)):
+                    code, out, err = self.cli("plan", "--tools", "agentmemory", "--platform", "claude",
+                                              "--opt-in", "service", *json_flag,
+                                              overrides={"platform": platform, "runner": lambda *a, **k: (0, "", "")})
+                    self.assertEqual(code, 0, err)
+                    self.assertIn(str(path), out)
+                    self.assertIn("identifiable-server", out)
+                    for secret in ("my-secret", "equal-secret", "header-secret", "env-secret"):
+                        self.assertNotIn(secret, out)
 
     def assert_service_file_diffs(self):
         self.hosts(codex=False)
