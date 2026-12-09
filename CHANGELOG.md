@@ -347,6 +347,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - `wire` now fails with a diagnostic when an explicitly named tool is not installed; `--tools all` continues to skip missing tools.
 - LeanCTX repair removes retired overlap names only when recorded as added by Optimax; user names and names from older wiring without a receipt remain disabled for manual review.
 - On Windows, host wiring accepts a `CODEX_HOME` on a different drive from the home directory while still refusing targets outside their host roots.
+- Concurrent manifest updates on Windows are locked through the hash check and replacement, so a stale writer reports a conflict instead of losing an update.
 
 Release and packaging:
 

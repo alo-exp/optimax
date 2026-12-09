@@ -22,10 +22,14 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-try:  # advisory locking is unavailable on Windows; the hash check still guards writes
+try:
     import fcntl
 except ImportError:  # pragma: no cover
     fcntl = None  # type: ignore
+try:
+    import msvcrt
+except ImportError:  # pragma: no cover
+    msvcrt = None  # type: ignore
 
 MANIFEST_SCHEMA = "optimax-context-stack/v1"
 LEGACY_MANIFEST_SCHEMA = "five-tool-stack/v1"
@@ -661,11 +665,18 @@ def write_manifest(payload: Mapping[str, Any], expected_hash: Optional[str],
         except OSError:
             pass
     lock_handle = None
+    windows_locked = False
     temporary = None  # type: Optional[Path]
     try:
+        if fcntl is None and msvcrt is None:
+            raise OSError("manifest locking is unavailable")
+        lock_handle = open(str(target.parent / ".manifest.lock"), "a" if fcntl is not None else "a+b")
         if fcntl is not None:
-            lock_handle = open(str(target.parent / ".manifest.lock"), "a")
             fcntl.flock(lock_handle, fcntl.LOCK_EX)
+        else:
+            lock_handle.seek(0)
+            msvcrt.locking(lock_handle.fileno(), msvcrt.LK_LOCK, 1)
+            windows_locked = True
         if manifest_hash(path=target) != expected_hash:
             raise ManifestConflict("manifest changed since it was read: {}".format(target))
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n", dir=str(target.parent),
@@ -685,7 +696,12 @@ def write_manifest(payload: Mapping[str, Any], expected_hash: Optional[str],
             except OSError:
                 pass
         if lock_handle is not None:
-            lock_handle.close()
+            try:
+                if windows_locked:
+                    lock_handle.seek(0)
+                    msvcrt.locking(lock_handle.fileno(), msvcrt.LK_UNLCK, 1)
+            finally:
+                lock_handle.close()
     return target
 
 
