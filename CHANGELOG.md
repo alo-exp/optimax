@@ -358,6 +358,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - LeanCTX config repair completes when its MCP handshake fails, preserving known disabled-tool ownership without claiming unknown additions.
 - `verify` and `doctor` withhold unstructured agentmemory server-log text to prevent credential disclosure, retaining a safe address-in-use diagnostic.
 - Context-stack guidance now explains that editing an installed plugin file, like upgrading, requires Codex hook review and a new session.
+- LeanCTX config repair backs up the original config before running its command, and stops if the backup fails.
 
 Release and packaging:
 

@@ -1645,6 +1645,23 @@ def run_leanctx_config(c, w, result):
                    requires={"opt_ins": ["repair_tool_config"]})
     for change in w.leanctx_cfg:
         plan.steps.append(si.Step(kind="command", argv=list(change.argv), desc=" ".join(change.argv), timeout=60))
+    path = hosts_mod.leanctx_config_path(c.home, c.env)
+    try:
+        try:
+            path.stat()
+            exists = True
+        except FileNotFoundError:
+            exists = False
+        if exists:
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+            backup = rt.backups_dir(c.env, c.home) / stamp / hosts_mod._backup_name(path)
+            rt.contained_path(backup, rt.state_write_root(c.env, c.home), follow_leaf=False)
+            root = os.path.commonpath((str(path.resolve()), str(backup.resolve())))
+            rt.backup_file(path, backup, root=root)
+            result["backups"].append(str(backup))
+    except (OSError, ValueError) as exc:
+        result["errors"].append("could not back up lean-ctx config before update (%s); left it unchanged" % exc)
+        return
     res = run_plan_preserving_instructions(c, plan)
     if not res["ok"]:
         result["notes"].append("`lean-ctx config set` did not succeed (%s); editing config.toml structurally" %
