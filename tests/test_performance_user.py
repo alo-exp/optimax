@@ -429,20 +429,49 @@ class DashSessionCommandTests(unittest.TestCase):
         self.assertNotIn("--session -abc", text)
         self.assertIn(" --session abc on --user me", performance._ready_command("/tmp/p", "abc", "claude")("me"))
 
-    def test_the_printed_commands_parse_with_performance_py(self):
+    def check_printed_commands_parse_with_performance_py(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
-            command = shlex.split(performance._ready_command(str(root), "-abc", "claude")("bob"))
-            done = subprocess.run([sys.executable] + command[1:], capture_output=True, text=True, timeout=60,
+            text = performance._ready_command(str(root), "-abc", "claude")("bob")
+            self.assertIn(" --session=-abc on --user bob", text)
+            if len(str(root)) > 300:
+                self.assertIn("<project-root>", text)
+            command = [sys.executable, "-I", "-B", str(SCRIPT), "--root", str(root),
+                       "--session=-abc", "on", "--user", "bob"]
+            done = subprocess.run(command, capture_output=True, text=True, timeout=60,
                                   env=dict(os.environ, HOME=directory))
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertEqual(json.loads(done.stdout)["session"], "-abc")
             engine = Engine(root, "bob")
             template = engine._templates("-abc", engine._state(engine._load()), "claude", windows=False)["assess_json_template"]
-            words = shlex.split(template.replace("<run_id>", "r"))
-            done = subprocess.run([sys.executable] + words[1:], capture_output=True, text=True, timeout=60,
+            self.assertIn(" --session=-abc assess --json ", template)
+            if len(str(root)) > 300:
+                self.assertIn("<project-root>", template)
+            request = shlex.split(template)[-1].replace("<run_id>", "r")
+            command = [sys.executable, "-I", "-B", str(SCRIPT), "--root", str(root), "--user", "bob",
+                       "--session=-abc", "assess", "--json", request]
+            done = subprocess.run(command, capture_output=True, text=True, timeout=60,
                                   env=dict(os.environ, HOME=directory))
             self.assertNotIn("expected one argument", done.stderr)  # it reached the request: parsed as --session=-abc
+
+    def test_the_printed_commands_parse_with_performance_py(self):
+        self.check_printed_commands_parse_with_performance_py()
+        original = tempfile.TemporaryDirectory
+
+        class LongTemporaryDirectory:
+            def __enter__(self):
+                self.tmp = original()
+                root = Path(self.tmp.name)
+                for _ in range(4):
+                    root = root / ("a" * 80)
+                root.mkdir(parents=True)
+                return str(root)
+
+            def __exit__(self, *args):
+                self.tmp.cleanup()
+
+        with patch.object(tempfile, "TemporaryDirectory", LongTemporaryDirectory):
+            self.check_printed_commands_parse_with_performance_py()
 
     def test_templates(self):
         for windows, word in ((False, "-abc"), (True, '"-abc"')):

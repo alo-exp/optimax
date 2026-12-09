@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch, Mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "skills/optimax/scripts/receipt.py"
@@ -198,15 +199,33 @@ class ClaudeReceiptTests(ReceiptTestCase):
         self.assertEqual(out["execution_id"], LIVE_AGENT)
         self.assertError(self.claude(LIVE_AGENT, "--session-id", "209add1c-7ade-410b-9e4c-363a69c145d0"), 2, "not_found")
 
-    def test_session_ids_may_hold_dots_and_colons_as_the_guard_prints_them(self):
+    def check_session_ids_may_hold_dots_and_colons(self):
         # dispatch_guard._SESSION_ID allows "." and ":", and the receipt command it prints carries the session as it is.
         session = "sess.2026:12-03"
+        if os.name == "nt":
+            self.assertError(self.claude(LIVE_AGENT, "--session-id", session), 2, "not_found")
+            session = "sess.2026-12-03"
         folder = self.projects / f"-fixture-live-r2/{session}/subagents"
         folder.mkdir(parents=True)
         shutil.copy(self.live_path(), folder / f"agent-{LIVE_AGENT}.jsonl")
         code, out, err = self.claude(LIVE_AGENT, "--session-id", session)
         self.assertEqual(code, 0, err)
         self.assertEqual(Path(out["source_path"]), folder / f"agent-{LIVE_AGENT}.jsonl")
+
+    def test_session_ids_may_hold_dots_and_colons_as_the_guard_prints_them(self):
+        mkdir = Path.mkdir
+
+        def windows_mkdir(path, *args, **kwargs):
+            if any(":" in part for part in path.parts[1:]):
+                raise OSError("invalid Windows filename")
+            return mkdir(path, *args, **kwargs)
+
+        fake_os = Mock(wraps=os)
+        fake_os.name = "nt"
+        with patch.dict(globals(), os=fake_os), patch.object(Path, "mkdir", windows_mkdir):
+            self.check_session_ids_may_hold_dots_and_colons()
+        if os.name != "nt":
+            self.check_session_ids_may_hold_dots_and_colons()
 
     def test_unknown_agent_is_not_found(self):
         self.assertError(self.claude("affffffffffffffff"), 2, "not_found")

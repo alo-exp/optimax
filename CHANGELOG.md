@@ -345,6 +345,7 @@ Release and packaging:
 - The packaging tests check that a plain release build leaves no bytecode without relying on interpreter flags or bytecode environment settings.
 - `on` and `off` now refuse, naming `--allow-second-user`, when the second-user check cannot finish (more than 256 ledgers in `model-perf/`, or the 2.5 s scan budget ran out) and the session is not already in your ledger; before, an unfinished scan read as "no other holder". `--user auto` skips the session-ledger step and says so in `user_note` when that scan is incomplete.
 - Archive version checks follow the source manifests, so the documented release bump does not require editing a version literal in the packaging tests.
+- Receipt and command tests accommodate Windows filenames and long temporary paths while retaining session argument coverage.
 
 Docs.
 
