@@ -729,7 +729,7 @@ def _hooks_overridden(root):
     """
     shown = _git(root, "config", "--show-scope", "--get-all", "core.hooksPath")
     if shown.returncode not in (0, 1):
-        return "cannot inspect core.hooksPath: " + _detail(shown.stderr)
+        return "cannot inspect core.hooksPath: " + _git_diagnostic(shown.stderr)
     inherited = os.environ.get("GIT_CONFIG_GLOBAL")
     custom_global = False
     if inherited is not None:
@@ -809,6 +809,18 @@ def _network_failure(result, push=False):
 
 def _detail(text, limit=600):
     return " ".join(str(text).split())[-limit:]
+
+
+def _git_diagnostic(text):
+    if not text:
+        return ""
+    # Use the installed plugin's shared sanitiser, not an ambient module on sys.path.
+    import importlib.util
+    path = Path(__file__).resolve().parents[2] / "context-stack" / "scripts" / "stack_redact.py"
+    spec = importlib.util.spec_from_file_location("_optimax_stack_redact", path)
+    redactor = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(redactor)
+    return redactor.safe_diagnostic(text)
 
 
 def team_committed(primary, payload):
@@ -3260,13 +3272,13 @@ class Engine:
         """Return local checkout facts (or a refusal), without contacting the remote."""
         top = _git(self.root, "rev-parse", "--show-toplevel")
         if top.returncode != 0:
-            return None, "not_git_repository", _detail(top.stderr)
+            return None, "not_git_repository", _git_diagnostic(top.stderr)
         try:
             toplevel = Path(top.text()).resolve(strict=True)
         except (OSError, ValueError, RuntimeError):
             return None, "not_git_repository", "unreadable git toplevel"
         if not activation.same_path(toplevel, self.root):
-            return None, "root_not_git_toplevel", "git toplevel is " + str(toplevel)
+            return None, "root_not_git_toplevel", "git toplevel differs from the selected project root"
         # Never --short: with a tag of the same name it yields "heads/<name>".
         branch = _git(self.root, "symbolic-ref", "-q", "HEAD")
         branch_name = branch.text()[len("refs/heads/"):] if (
@@ -3285,7 +3297,7 @@ class Engine:
             match = re.fullmatch(r"ref: refs/heads/(\S+)\s+HEAD", line.strip())
             if match:
                 return match.group(1), None
-        return None, _detail(remote.stderr) or "the remote did not report its default branch"
+        return None, _git_diagnostic(remote.stderr) or "the remote did not report its default branch"
 
     def _ref_ledger(self, ref):
         """Ledger bytes at `ref`, or None when that revision has no ledger at this path."""
@@ -3315,7 +3327,7 @@ class Engine:
         listed = _git(self.root, "-c", "core.fsmonitor=false", "ls-files", "--stage", "--debug", "-z", "--",
                       self._relative_ledger())
         if listed.returncode != 0:
-            raise ValueError("cannot inspect the ledger's index entry: " + _detail(listed.stderr))
+            raise ValueError("cannot inspect the ledger's index entry: " + _git_diagnostic(listed.stderr))
         entry, pending = b"", listed.stdout
         while pending:
             row, _, debug = pending.partition(b"\0")
@@ -3497,7 +3509,7 @@ class Engine:
                 fetched = fetch.returncode == 0
                 if not fetched:
                     result["reasons"].append("fetch_failed")
-                    result["detail"] = _detail(fetch.stderr)
+                    result["detail"] = _git_diagnostic(fetch.stderr)
             original = None
             rewritten = False
 
@@ -3525,7 +3537,7 @@ class Engine:
                     return refuse("reconcile_failed", error)
             add = _git(self.root, "add", "-f", "--", relative, timeout=_GIT_INDEX_TIMEOUT)
             if add.returncode != 0:
-                return fail("add_failed", add.stderr)
+                return fail("add_failed", _git_diagnostic(add.stderr))
             staged = _git(self.root, "diff", "--cached", "--quiet", "--", relative)
             if staged.returncode == 0:
                 result["reasons"].append("nothing_to_commit")
@@ -3534,11 +3546,13 @@ class Engine:
                               ":(literal)" + relative, timeout=_GIT_COMMIT_TIMEOUT, literal=False)
                 if commit.returncode != 0:
                     # A rejecting hook (or any other commit failure) is reported, never bypassed.
-                    return fail("commit_failed", commit.stderr + " " + commit.stdout.decode("utf-8", "replace"))
+                    return fail("commit_failed", _git_diagnostic(commit.stderr or commit.stdout))
                 result["committed"] = True
-                result["commit"] = _git(self.root, "rev-parse", "HEAD").text()
+                head = _git(self.root, "rev-parse", "HEAD")
+                oid = head.text() if head.returncode == 0 else ""
+                result["commit"] = oid if re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid) else None
             else:
-                return fail("diff_failed", staged.stderr)
+                return fail("diff_failed", _git_diagnostic(staged.stderr))
             try:
                 self._load(access)
             except ValueError as error:
@@ -3552,7 +3566,7 @@ class Engine:
             result["push_attempts"] = attempts
             if pushed.returncode != 0:
                 result["reasons"].append("push_failed" if _network_failure(pushed, push=True) else "push_rejected")
-                result.update(status="push_failed", detail=_detail(pushed.stderr))
+                result.update(status="push_failed", detail=_git_diagnostic(pushed.stderr))
                 return result
             result["pushed"] = True
         result["status"] = ("pushed" if result["pushed"] else "committed" if result["committed"]
@@ -3603,7 +3617,7 @@ class Engine:
                 # Restore exactly what this call changed: the conflicted working ledger and its index entry.
                 self._replace_ledger_bytes(access, conflicted)
                 result["restored"] = self._restore_index(entry)
-                return refuse("add_failed", add.stderr, status="commit_failed")
+                return refuse("add_failed", _git_diagnostic(add.stderr), status="commit_failed")
             self._load(access)
         result.update(status="merge_resolved", next_step=(
             "The ledger conflict is resolved and staged. Conclude the merge you started with "

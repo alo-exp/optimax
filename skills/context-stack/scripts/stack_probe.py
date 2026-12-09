@@ -20,9 +20,10 @@ import urllib.request
 from pathlib import Path
 
 try:  # works as a package member and as a top-level script module
-    from . import stack_runtime
+    from . import stack_runtime, stack_redact
 except ImportError:  # pragma: no cover - exercised when scripts/ is on sys.path
     import stack_runtime
+    import stack_redact
 
 PROTOCOL_VERSION = "2025-06-18"
 CLIENT_INFO = {"name": "optimax", "version": "0.7.6"}
@@ -129,7 +130,7 @@ class _Session:
                         rc = self.proc.wait(timeout=1)
                     except Exception:
                         rc = "?"
-                detail = self.stderr_text()
+                detail = stack_redact.safe_diagnostic(self.stderr_text())
                 raise _Failure("server exited (rc=%s) before answering id %s%s"
                                % (rc, request_id, ": " + detail if detail else ""))
             text = line.strip()
@@ -209,9 +210,7 @@ def mcp_handshake(argv, env=None, timeout=20):
 
 
 def _error_text(error):
-    if isinstance(error, dict):
-        return str(error.get("message") or error)
-    return str(error)
+    return stack_redact.safe_diagnostic(error)
 
 
 # --------------------------------------------------------------------- agentmemory health
@@ -364,13 +363,13 @@ def rtk_identity(cmd, runner=None, env=None):
     result = {"ok": False, "version": None, "is_rtk_ai": False, "error": None}
     rc, out, err = ask(run, _base_env(env), base + ["--version"], timeout=10)
     if rc != 0:
-        result["error"] = "`%s --version` failed (rc=%s): %s" % (" ".join(base), rc, (err or out).strip()[:200])
+        result["error"] = "`%s --version` failed (rc=%s): %s" % (" ".join(base), rc, stack_redact.safe_diagnostic(err or out))
         return result
     result["version"] = _parse_version(out + " " + err)
     rc, out, err = ask(run, _base_env(env), base + ["gain", "--help"], timeout=10)
     if rc != 0:
         result["error"] = ("`rtk gain --help` failed (rc=%s): not rtk-ai/rtk (a namesake binary?): %s"
-                           % (rc, (err or out).strip()[:200]))
+                           % (rc, stack_redact.safe_diagnostic(err or out)))
         return result
     result["is_rtk_ai"] = True
     result["ok"] = True
@@ -444,7 +443,7 @@ def tool_versions(commands=None, env=None, runner=None, tools=None):
         if version:
             entry.update(ok=True, version=version)
         else:
-            entry["error"] = "`--version` failed (rc=%s): %s" % (rc, (err or text).strip()[:200])
+            entry["error"] = "`--version` failed (rc=%s): %s" % (rc, stack_redact.safe_diagnostic(err or text))
     return out
 
 

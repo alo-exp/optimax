@@ -33,11 +33,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 try:  # works as a package member and as a top-level script module
-    from . import stack_probe
+    from . import stack_probe, stack_redact
     from . import stack_runtime as rt
     from . import stack_toml
 except ImportError:  # pragma: no cover - exercised when scripts/ is on sys.path
     import stack_probe
+    import stack_redact
     import stack_runtime as rt
     import stack_toml
 
@@ -875,10 +876,6 @@ def _hint(rc, text):
     return ""
 
 
-def _tail(text, limit=4000):
-    return text if len(text) <= limit else text[-limit:]
-
-
 def run_plan(plan, dry_run=True, ctx=None):
     """Execute a plan, or describe it when dry_run. Never runs without the consent it declares.
 
@@ -937,7 +934,8 @@ def _run_steps(plan, ctx, result):
             path = os.pathsep.join(list(step.path_prepend) + [path]) if path else os.pathsep.join(step.path_prepend)
         env["PATH"] = path
         rc, out, err = ctx.runner(step.argv, env=env, timeout=step.timeout, cwd=step.cwd or None)
-        entry.update(rc=rc, stdout=_tail(out or ""), stderr=_tail(err or ""))
+        entry.update(rc=rc, stdout=stack_redact.safe_diagnostic(out) if out else "",
+                     stderr=stack_redact.safe_diagnostic(err) if err else "")
         if rc == 0:
             entry["status"] = "ok"
             return True

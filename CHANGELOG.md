@@ -450,6 +450,7 @@ Known limits.
 - Help now distinguishes the released 0.4.0 Codex sync smoke test from the unrecorded Codex test of the 0.6.0 team gate and the untested Windows sync path.
 - Context-stack repair preserves both instruction files byte for byte when an installer rewrites them, including on failure.
 - Context-stack test helpers now detect surviving processes without Linux `/proc` and run fake tools with long or space-containing Python paths.
+- Context-stack probes and installers, and ledger sync failures, no longer echo raw server or command diagnostics.
 
 
 ## 0.7.5

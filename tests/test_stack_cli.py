@@ -1096,6 +1096,28 @@ class CodexTomlBelow311Tests(StackCase):
 
 
 class VerifyTests(StackCase):
+    def test_mcp_server_info_is_not_echoed_as_a_diagnostic(self):
+        self.fake_tools(("graphify",))
+        write_exe(self.bin / "graphify-mcp", STASH_SOURCES["graphify-mcp"].replace(
+            'serve("graphify", tools)', 'serve("token-secret-xyz", tools)'))
+        _, out, err = self.cli("verify", "--tools", "graphify", "--platform", "claude", "--json")
+        check = self.check(json.loads(out), "mcp:graphify")
+        self.assertEqual(check["status"], "pass")
+        self.assertNotIn("token-secret-xyz", out + err)
+
+    def test_mcp_stderr_is_hidden_in_human_and_json_output(self):
+        self.fake_tools(("graphify",))
+        write_exe(self.bin / "graphify-mcp", 'import sys\nsys.stdin.readline()\n'
+                  'sys.stderr.write("token-secret-xyz\\n")\nsys.exit(3)\n')
+        for command in ("verify", "doctor", "plan", "wire"):
+            for flags in ((), ("--json",)):
+                with self.subTest(command=command, flags=flags):
+                    _, out, err = self.cli(command, "--tools", "graphify", "--platform", "claude", *flags)
+                    self.assertNotIn("token-secret-xyz", out + err)
+                    if command in ("verify", "doctor") or flags:
+                        self.assertIn("server exited (rc=3)", out)
+                        self.assertIn("<redacted>", out)
+
     def wired(self):
         self.full_stack()
         code, result = self.wire_all()
@@ -1729,6 +1751,22 @@ class LeanctxTelemetryCliTests(StackCase):
                                env={"CI": "true"})
         self.assertEqual(code, 0, result)
         self.assertEqual(self.telemetry_state(), "enabled")
+
+    def test_telemetry_failure_hides_command_output(self):
+        self.full_stack()
+        real_runner = stack.stack_probe._default_runner
+
+        def runner(argv, **kwargs):
+            if argv[-2:] == ["telemetry", "off"]:
+                return 3, "", "token-secret-xyz"
+            return real_runner(argv, **kwargs)
+
+        with mock.patch.object(stack.stack_probe, "_default_runner", side_effect=runner):
+            code, out, err = self.cli("wire", "--tools", "all", "--yes", "--platform", "claude",
+                                      "--opt-in", "telemetry_off", "--json")
+        self.assertNotEqual(code, 0)
+        self.assertIn("telemetry off` failed (rc=3)", out)
+        self.assertNotIn("token-secret-xyz", out + err)
 
     def test_plans_disclose_the_telemetry_default(self):
         self.full_stack()
