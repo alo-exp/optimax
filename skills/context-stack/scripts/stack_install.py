@@ -1527,7 +1527,8 @@ def plan_gitignore_block(project_root):
     result["before"] = original
     eol = "\r\n" if "\r\n" in original else "\n"
     block_text = GITIGNORE_BLOCK.replace("\n", eol)
-    lines = original.splitlines(keepends=True)
+    bom = "\ufeff" if original.startswith("\ufeff") else ""
+    lines = original.removeprefix("\ufeff").splitlines(keepends=True)
     begin = next((i for i, ln in enumerate(lines) if ln.strip() == GITIGNORE_LINES[0]), None)
     if begin is not None:
         end = next((i for i in range(begin, len(lines)) if lines[i].strip() == GITIGNORE_LINES[-1]), None)
@@ -1538,7 +1539,7 @@ def plan_gitignore_block(project_root):
         if current.replace("\r\n", "\n") == GITIGNORE_BLOCK:
             result.update(action="unchanged", text=original)
             return result
-        result.update(action="repair", text="".join(lines[:begin]) + block_text + "".join(lines[end + 1:]))
+        result.update(action="repair", text=bom + "".join(lines[:begin]) + block_text + "".join(lines[end + 1:]))
         return result
     prefix = original
     if prefix and not prefix.endswith("\n"):

@@ -1808,7 +1808,18 @@ def _stop_reason(root, session, here, holder, pending, host, windows=None, env=N
                         if any(" " + platform + " " in command for command in commands))
     lines.append("Pass the known helper ID ({}). Use --no-helper-id only if no helper can be identified; "
                  "it cannot block follow-ups by helper ID.".format(flags))
-    lines += ["{} abandon {}".format(base, "-- " + run_id if run_id.startswith("-") else run_id) for run_id, _ in shown]
+    from receipt import ReceiptError, claude_agents_for_run
+    for run_id, _ in shown:
+        target = ""
+        if platforms[run_id] != "codex":
+            try:
+                matches = claude_agents_for_run(run_id, session_id)
+            except (ReceiptError, OSError):
+                matches = []
+            target = (" " + _flag("--agent-id", matches[0], windows) if len(matches) == 1
+                      else " --no-helper-id")
+        argument = "-- " + run_id if run_id.startswith("-") else run_id
+        lines.append("{}{} abandon {}".format(base, target, argument))
     # Claude lists its running subagents in the Stop payload, so a stop with one running never gets here; Codex does
     # not, so a Codex helper that is still running is told to wait for itself.
     lines.append("If a helper is still running, wait for it to finish before scoring." if codex else

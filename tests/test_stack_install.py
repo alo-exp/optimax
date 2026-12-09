@@ -1557,6 +1557,17 @@ class ProjectFilesTests(Base):
         self.assertEqual(result["action"], "repair")
         self.assertEqual((self.project / ".gitignore").read_text(), "a\n" + GITIGNORE_BLOCK + "z\n")
 
+    def test_bom_prefixed_gitignore_block_unchanged_and_repaired(self):
+        path = self.project / ".gitignore"
+        for block, action in ((GITIGNORE_BLOCK, "unchanged"),
+                              (GITIGNORE_BLOCK.replace("!.agentmemory/memory/**\n", ""), "repair")):
+            with self.subTest(action=action):
+                path.write_bytes(("\ufeff" + block).encode("utf-8"))
+                result = si.plan_gitignore_block(self.project)
+                self.assertEqual(result["action"], action)
+                self.assertEqual(result["text"].encode("utf-8"), ("\ufeff" + GITIGNORE_BLOCK).encode("utf-8"))
+                self.assertEqual(result["text"].count(si.GITIGNORE_LINES[0]), 1)
+
     @_hostcase.needs_symlinks
     def test_refuses_symlink_and_non_regular_gitignore(self):
         self.optin()

@@ -2458,7 +2458,7 @@ class StopHookTests(GuardCase):
         self.assertIn("run %s (executor low, haiku-test" % run["run_id"], reason)
         base = "python3 -I -B {} --root {} --user alice --session {}".format(
             _hostcase.quote(str(PERFORMANCE)), _hostcase.quote(str(self.root)), SESSION)
-        self.assertIn(base + " abandon " + run["run_id"], lines)
+        self.assertIn(base + " --no-helper-id abandon " + run["run_id"], lines)
         self.assertIn("python3 -I -B {} claude --session-id {} --run-id {}".format(
             _hostcase.quote(str(SCRIPTS / "receipt.py")), SESSION, run["run_id"]), lines)
         self.assertIn("assess --json", reason)
@@ -2701,7 +2701,7 @@ class StopHookTests(GuardCase):
         self.assertIn("assess --json", text)
         self.assertNotRegex(text, r"<[^>]+>")
         self.assertNotIn("<<", text)
-        self.assertIn('--root "C:\\proj" --user "alice" --session "%s" abandon %s' % (SESSION, run["run_id"]), text)
+        self.assertIn('--root "C:\\proj" --user "alice" --session "%s" --no-helper-id abandon %s' % (SESSION, run["run_id"]), text)
 
     def test_subagent_stop_and_nested_stops_never_block(self):
         self.prepare(self.engine_)
@@ -3631,7 +3631,7 @@ class BatchTwoGuardTests(GuardCase):
         self.prepare(engine, session)
         reason = self.stop_reason("claude", session)
         self.assertIn(" claude --session-id=%s" % session, reason)
-        self.assertIn(" --session=%s abandon " % session, reason)
+        self.assertIn(" --session=%s --no-helper-id abandon " % session, reason)
         self.assertNotIn("--session-id %s" % session, reason)
         self.assertNotIn("--session %s" % session, reason)
         engine.set_enabled(session, False)
@@ -3844,6 +3844,46 @@ class BatchThreeGuardTests(GuardCase):
         root = self.denial(self.payload())
         self.assertIn(" off", root)  # the root keeps its recovery commands
         self.assertIn("doctor --repair", root)
+
+    def test_stop_abandon_without_transcript_closes_reservation(self):
+        run = self.prepare(self.enable())
+        reason = self.stop_reason()
+        line = next(line for line in reason.splitlines() if " abandon " in line and line.startswith("python3 "))
+        result = subprocess.run(_hostcase.split(line), text=True, capture_output=True, env=self.env, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(self.run_guard(self.stop_payload()).stdout.strip(), "")
+
+    def test_stop_abandon_identifies_transcript_helper(self):
+        run = self.prepare(self.enable())
+        folder = self.home / ".claude" / "projects" / "project" / SESSION / "subagents"
+        folder.mkdir(parents=True)
+        (folder / "agent-helper1.jsonl").write_text(json.dumps({"type": "user", "agentId": "helper1",
+            "message": {"role": "user", "content": "optimax-run: " + run["run_id"]}}) + "\n", encoding="utf-8")
+        line = next(line for line in self.stop_reason().splitlines() if " abandon " in line and line.startswith("python3 "))
+        self.assertIn("--agent-id helper1", line)
+        result = subprocess.run(_hostcase.split(line), text=True, capture_output=True, env=self.env, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(self.run_guard(self.stop_payload()).stdout.strip(), "")
+
+    def test_stop_performance_commands_parse_for_both_hosts(self):
+        # assess --json is guidance, not a command: its receipt and score must come from the user.
+        allowlist = {"assess --json": "requires actual receipt, score and verification"}
+        self.assertTrue(allowlist["assess --json"])
+        for host in ("claude", "codex"):
+            with self.subTest(host=host):
+                if self.ledger().exists():
+                    self.ledger().unlink()
+                self.prepare(self.enable()) if host == "claude" else self.prepare_codex(self.enable_codex())
+                lines = self.stop_reason(host).splitlines()
+                commands = [_hostcase.split(line) for line in lines if line.startswith("python3 ")
+                            and "performance.py" in line]
+                self.assertEqual(len(commands), 2)
+                for command in commands:
+                    result = subprocess.run(command, capture_output=True, text=True, env=self.env, timeout=30)
+                    self.assertNotIn("unrecognized arguments", result.stderr)
+                    self.assertNotIn("the following arguments are required", result.stderr)
+                    self.assertNotIn("expected one argument", result.stderr)
+                    self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
     # ------------------------------------------------------------ CL-015
     def test_stop_text_offers_abandon_when_no_receipt_is_found(self):

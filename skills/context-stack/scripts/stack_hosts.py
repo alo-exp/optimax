@@ -1259,7 +1259,7 @@ def _leanctx_spans(text: str) -> Tuple[List[Tuple[int, int]], bool]:
     opened = None  # type: Optional[int]
     balanced = True
     for index, line in enumerate(text.splitlines(keepends=True)):
-        marker = line.strip()
+        marker = (line.removeprefix("\ufeff") if index == 0 else line).strip()
         if marker == LEANCTX_BLOCK_OPEN:
             if opened is not None:
                 balanced = False
@@ -1293,7 +1293,8 @@ def strip_leanctx_block(text: str) -> Optional[str]:
     spans, balanced = _leanctx_spans(text)
     if not balanced:
         return None
-    lines = text.splitlines(keepends=True)
+    bom = "\ufeff" if text.startswith("\ufeff") else ""
+    lines = text.removeprefix("\ufeff").splitlines(keepends=True)
     for start, end in reversed(spans):
         blank_before = start > 0 and lines[start - 1].strip() == ""
         blank_after = end + 1 < len(lines) and lines[end + 1].strip() == ""
@@ -1304,7 +1305,7 @@ def strip_leanctx_block(text: str) -> Optional[str]:
             del lines[0]
         elif blank_before and start == len(lines):
             del lines[start - 1]
-    return "".join(lines)
+    return bom + "".join(lines)
 
 
 def plan_leanctx_instruction_blocks(targets: Iterable[Tuple[str, Any]]) -> List[Change]:

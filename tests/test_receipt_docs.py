@@ -111,6 +111,29 @@ class ReceiptDocContractTests(unittest.TestCase):
                 self.assertIn(contract, section)
         self.assertNotIn("provider-verified", section)
 
+        # Each shipped map sentence is reviewed against _pi_blocker and _sent_effort.
+        allowed = {
+            "in `thinkinglevelmap`, `null` hides that level.": "Troubleshooting explains the hidden-level blocker.",
+            "for an ordinary level, pi sends its own name when there is no `thinkinglevelmap` string for it; `xhigh` and `max` require a `thinkinglevelmap` string.": "Canonical fallback and extended-level opt-in.",
+            "a level mapped to `null` in `thinkinglevelmap` is hidden and cannot be sent.": "Canonical hidden-level blocker.",
+        }
+        paths = [ROOT / "README.md", ROOT / "INSTALL.md"]
+        for directory in ("site/content/docs", "site/content/help", "skills", "docs/next"):
+            paths.extend((ROOT / directory).rglob("*.md"))
+        seen = []
+        for path in paths:
+            if not path.is_file():
+                continue
+            for sentence in re.split(r"(?<=[.!?])\s+", self.document(path.relative_to(ROOT))):
+                if "thinkinglevelmap" in sentence:
+                    seen.append(sentence)
+                    with self.subTest(path=str(path.relative_to(ROOT)), sentence=sentence):
+                        self.assertIn(sentence, allowed, "Unreviewed thinkingLevelMap sentence: " + sentence)
+        canonical = self.document("skills/optimax/references/platforms.md")
+        for sentence in list(allowed)[1:]:
+            self.assertIn(sentence, canonical)
+        self.assertTrue(seen, "No thinkingLevelMap documentation found")
+
     def test_platforms_receipts_section_lists_the_pi_commands_and_exit_7(self):
         text = self.document("skills/optimax/references/platforms.md")
         receipts = text.split("## receipts", 1)[1]

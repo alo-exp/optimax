@@ -85,7 +85,7 @@ To turn the guard off, set `OPTIMAX_GUARD=0` in your environment. `false`, `no` 
 
 Symptom: the host tries to end the turn and Optimax blocks the stop once, listing runs that `prepare` reserved.
 
-This is the `Stop` hook, added in 0.7.6. While the session is on, it blocks once per Stop chain if prepared runs are neither assessed nor abandoned. Its message lists up to four runs and gives the receipt, `status` and `abandon` commands. For each run:
+This is the `Stop` hook, added in 0.7.6. While the session is on, it blocks once per Stop chain if prepared runs are neither assessed nor abandoned. Its message lists up to four runs and gives the receipt, `status` and `abandon` commands. The Stop command uses `--agent-id` for a uniquely identified Claude helper and `--no-helper-id` when no helper can be identified; supply the known helper ID instead whenever available. For each run:
 
 - Once the helper finishes, get its receipt and build one `assess --json` command using `assess_json_template` from `status`. Fill in the run ID, score, verification decision, effective model, effective effort and execution ID. See [session controls](session-controls.md).
 - For any run that will not be scored, use `abandon`. If a finished helper has no recoverable receipt, report requested-only attribution and pass the known helper ID (`--agent-id` on Claude Code or `--task-name` on Codex). Use `--no-helper-id` only if the helper cannot be identified; it cannot block follow-ups by helper ID. Abandon closes the run as unscored and does not cancel a live helper.

@@ -75,6 +75,16 @@ def code_seconds(relative, name):
     return f"{float(match.group(1)):.1f}"
 
 
+class StopAbandonDocTests(unittest.TestCase):
+    def test_stop_abandon_commands_describe_helper_identification(self):
+        for path in ("skills/optimax/references/calculator.md", "site/content/docs/ledger-and-controller.md",
+                     "site/content/help/troubleshooting.md"):
+            with self.subTest(path=path):
+                text = (ROOT / path).read_text(encoding="utf-8")
+                self.assertIn("Stop command uses `--agent-id` for a uniquely identified Claude helper", text)
+                self.assertIn("`--no-helper-id` when no helper can be identified", text)
+
+
 class HeaderRecoveryDocTests(unittest.TestCase):
     def test_damaged_header_recovery_never_prescribes_repair(self):
         paths = ("site/content/help/troubleshooting.md", "skills/optimax/references/calculator.md")

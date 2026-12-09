@@ -2031,6 +2031,11 @@ class BatchFiveLeanCtxFoldTests(HostCase):
 
 
 class Utf8BomHostConfigTests(HostCase):
+    def test_bom_prefixed_leanctx_block_is_detected_and_removed(self):
+        text = "\ufeff<!-- lean-ctx -->\ncontent\n<!-- /lean-ctx -->\nremaining\n"
+        self.assertEqual(sh.leanctx_block_state(text), "balanced")
+        self.assertEqual(sh.strip_leanctx_block(text), "\ufeffremaining\n")
+
     @needs_toml
     def test_verify_uses_bom_codex_registrations_and_duplicates(self):
         import test_stack_cli

@@ -369,6 +369,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - LeanCTX config repair backs up the original config before running its command, and stops if the backup fails.
 - MCP drift guidance now names the `--adopt` CLI option for overwriting an entry.
 - Migration guidance now explains that only receipted overlap names are removed and unreceipted names need manual review.
+- Existing agentmemory `.gitignore` blocks and LeanCTX instruction markers are recognized with a UTF-8 byte order mark, which is retained when rewriting.
 
 Release and packaging:
 
@@ -432,6 +433,7 @@ Docs.
 - Test fixtures for long graph and project paths now accommodate long temporary-directory paths.
 - Damaged-header recovery guidance now directs readers to a valid committed copy or a backup instead of a repair that cannot keep any rows.
 - Review enforcement guidance explains that a missing or unusable stack manifest permits omitting the stack line, while a supplied line must still be valid and disable agentmemory.
+- The Pi platform guide distinguishes ordinary effort fallback from the extended-level mapping requirement and hidden levels.
 
 Review ladder (`skills/review-ladder`):
 
@@ -468,7 +470,7 @@ Known limits.
 - Clarified that SessionStart may run a bounded, read-only git config lookup for identity, without performing sync operations.
 - Context-stack service plan diffs hide secret-bearing command arguments in systemd units and launchd plists.
 - The five-tool upgrade guidance explains that only receipted overlap names are removed automatically and how to review names left disabled.
-
+- Make Stop hook abandon commands usable when a Claude helper is unidentified or has a matching transcript.
 
 ## 0.7.5
 
