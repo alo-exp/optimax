@@ -599,14 +599,18 @@ def find_codex(parent_thread, task_name=None, since=None, sessions_dir=None, now
     execution_id, (path, _) = next(iter(candidates.items()))
     records, truncated = _read_jsonl(path)
 
+    # A later session_meta marks inherited rollout history, not this child's turn.
+    # Refuse it before interpreting any settings or counting turn starts.
+    if any(record["type"] == "session_meta" for record in records[1:]):
+        _fail("mixed_or_unknown_settings", f"{path} contains inherited session history" + _FORK_HINT,
+              source_path=str(path))
+
     pairs, applied, events = set(), set(), []
     contexts = 0
     for record in records[1:]:
         payload = record.get("payload")
         if not isinstance(payload, dict):
             _fail("unrecognised_format", f"{path} has a record without an object payload")
-        # A fork child repeats its parent's session_meta as inherited history; only the
-        # first record identifies this rollout.
         if record["type"] == "turn_context":
             contexts += 1
             pairs.add((_setting(payload.get("model")), _setting(payload.get("effort"))))
