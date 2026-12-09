@@ -11,7 +11,9 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import stat
+import tempfile
 import subprocess
 import sys
 import threading
@@ -1385,16 +1387,38 @@ class ContextBoundTests(HookSandbox):
 
     def long_root(self):
         root = self.base
+        if len(str(root)) >= 289:
+            root = None
+            for directory in ('/tmp', tempfile.gettempdir()):
+                if not os.path.isdir(directory):
+                    continue
+                try:
+                    candidate = Path(tempfile.mkdtemp(dir=directory)).resolve()
+                except OSError:
+                    continue
+                self.addCleanup(shutil.rmtree, candidate)
+                if len(str(candidate)) < 289:
+                    root = candidate
+                    break
+            if root is None:
+                self.skipTest('cannot create a temporary base shorter than 289 characters')
         while len(str(root)) < 240:
             root = root / ("long-directory-name-%d" % len(str(root)))
         # One last directory lands the path at 290 characters: over 285 but under the 300-character path bound
         # whatever the temporary directory is (macOS TMPDIR is long), so the paths are still printed in full.
         padding = 289 - len(str(root))
-        self.assertGreater(padding, 0, "the temporary directory is too long for this fixture")
         root = root / ("p" * padding)
         self.assertEqual(len(str(root)), 290)
         root.mkdir(parents=True)
         return root
+
+    def test_long_root_fixture_with_long_base(self):
+        long_base = self.base / ('a' * 150) / ('b' * 150)
+        long_base.mkdir(parents=True)
+        self.base = long_base
+        root = self.long_root()
+        self.assertEqual(len(str(root)), 290)
+        self.assertTrue(root.is_dir())
 
     def long_script(self):
         directory = self.base / ("s" * 120) / ("t" * 120)

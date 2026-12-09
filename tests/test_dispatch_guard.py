@@ -2037,6 +2037,7 @@ class OverCapStdinTests(GuardCase):
 
     def test_a_payload_exactly_at_the_cap_is_judged_as_before(self):
         raw = json.dumps(self.claude_payload("")).encode("utf-8")
+        self.CAP = max(self.CAP, len(raw) + 1)
         raw = json.dumps(self.claude_payload("x" * (self.CAP - len(raw)))).encode("utf-8")
         self.assertEqual(len(raw), self.CAP)
         code, out = self.main_in_process(raw, self.env)
@@ -4114,13 +4115,19 @@ class ReviewStackDispatchTests(StackCase):
         self.assertIn("frozen copy", reason)
         self.assertNotIn("prepare", reason)
 
+    def test_bad_graph_path_fixture_with_long_base(self):
+        long_base = self.base / ('a' * 150) / ('b' * 150)
+        long_base.mkdir(parents=True)
+        self.base = long_base
+        self.test_a_bad_graph_path_of_200_characters_is_printed_in_full()
+
     def test_a_bad_graph_path_of_200_characters_is_printed_in_full(self):
         # MAC-C2-F1: a long TMPDIR (macOS) made the deny cut the bad path to 80 characters ("frozen-c...").
         self.manifest()
         head = str(self.base / "frozen-copy-")
         tail = "/graphify-out/graph.json"
-        bad = head + "x" * (200 - len(head) - len(tail)) + tail
-        self.assertEqual(len(bad), 200)
+        bad = head + "x" * max(0, 200 - len(head) - len(tail)) + tail
+        self.assertGreaterEqual(len(bad), 200)
         reason = self.denial(self.review(self.line(bad)))
         self.assertIn("graphify=%s does not exist" % bad, reason)
 

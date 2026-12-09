@@ -215,6 +215,35 @@ def fixture_hazards(source):
 class FixturePortabilityScanTests(unittest.TestCase):
     ALLOWLIST = {}
 
+    def test_path_length_padding_is_not_fragile(self):
+        # Entries: (path, function, explanation of why the count stays positive).
+        allowlist = (
+            ('tests/test_dispatch_guard.py', 'test_a_payload_exactly_at_the_cap_is_judged_as_before',
+             'The cap is raised above the JSON envelope length before subtracting it.'),
+        )
+        hits = []
+        for path in sorted(HERE.rglob('*.py')):
+            tree = ast.parse(path.read_text(encoding='utf-8'))
+            for function in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
+                padding = set()
+                for node in ast.walk(function):
+                    if isinstance(node, ast.Assign) and isinstance(node.value, ast.BinOp) and isinstance(node.value.op, ast.Sub):
+                        if any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == 'len' for n in ast.walk(node.value)):
+                            padding.update(t.id for t in node.targets if isinstance(t, ast.Name))
+                    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
+                        for string, count in ((node.left, node.right), (node.right, node.left)):
+                            if (isinstance(string, ast.Constant) and isinstance(string.value, str)
+                                    and isinstance(count, ast.BinOp) and isinstance(count.op, ast.Sub)
+                                    and any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == 'len' for n in ast.walk(count))):
+                                hits.append((path.relative_to(HERE.parent).as_posix(), function.name, node.lineno))
+                for node in ast.walk(function):
+                    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                            and node.func.attr in ('assertGreater', 'assertTrue')
+                            and any(isinstance(n, ast.Name) and n.id in padding for n in ast.walk(node))):
+                        hits.append((path.relative_to(HERE.parent).as_posix(), function.name, node.lineno))
+        hits = [hit for hit in hits if not any(hit[:2] == entry[:2] and entry[2] for entry in allowlist)]
+        self.assertEqual(hits, [], 'fragile path-length padding: %s' % (hits,))
+
     def test_signal_zero_probes_are_posix_guarded_or_reviewed(self):
         # Entries are (relative path, enclosing function, reason).
         allowlist = (

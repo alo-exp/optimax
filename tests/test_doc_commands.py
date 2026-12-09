@@ -75,6 +75,47 @@ def code_seconds(relative, name):
     return f"{float(match.group(1)):.1f}"
 
 
+class ActivationGitDocTests(unittest.TestCase):
+    def test_policy_discloses_hook_identity_lookup(self):
+        text = normal(read("skills/optimax/references/policy.md"))
+        for phrase in ("bounded", "read-only", "git config --global --includes --get github.user", "timeout", "team check"):
+            self.assertIn(phrase, text)
+        self.assertNotIn("`activation.py` never runs git", text)
+
+    def test_git_and_subprocess_claims_are_reviewed(self):
+        import io
+        import tokenize
+        # Exact line fragments and reasons keep exceptions local and reviewable.
+        allowlist = {
+            ("skills/optimax/references/calculator.md", "It takes no lock, writes nothing and runs no subprocess."): "The dispatch guard does not spawn processes.",
+            ("skills/optimax/references/policy.md", "the team check never runs git from `activation.py`"): "The team check is supplied by the controller, not activation.",
+            ("docs/next/architecture-and-design.md", "The 0.7.6 stop hook runs no subprocess;"): "The stop hook uses the dispatch guard, which does not spawn processes.",
+            ("skills/optimax/scripts/activation.py", "never runs git here: the caller"): "The team check itself is delegated to the caller.",
+            ("skills/optimax/scripts/dispatch_guard.py", "runs no subprocess and never validates the ledger"): "The dispatch guard does not spawn processes.",
+            ("site/content/help/troubleshooting.md", "`activation.py resolve` never runs git"): "The resolve CLI explicitly disables identity git lookup and has no team checker.",
+            ("site/content/docs/ledger-and-controller.md", "`resolve` never runs git"): "The resolve CLI explicitly disables identity git lookup and has no team checker.",
+            ("docs/next/architecture-and-design.md", "The contract hooks write only inside an existing run directory"): "These contract hooks are a separate future design and do not run git.",
+            ("docs/dev/three-tool-tdd-log.md", "read-only (no subprocess, network or writes)."): "Historical TDD record for a separate component.",
+            ("CHANGELOG.md", "`SessionStart` hook: stays read-only and never runs git."): "Historical release description.",
+            ("CHANGELOG.md", "Bounded file reads only: no subprocess, no network, no writes."): "Historical release description.",
+        }
+        pattern = re.compile(r"\b(?:never\s+runs?\s+git|runs?\s+no\s+git|no\s+subprocess)\b", re.I)
+        paths = [ROOT / "README.md", ROOT / "CHANGELOG.md"]
+        for directory in ("skills", "site/content", "docs"):
+            paths.extend((ROOT / directory).rglob("*.md"))
+        paths.extend((ROOT / "skills").glob("**/scripts/**/*.py"))
+        failures = []
+        for path in sorted(set(paths)):
+            text = path.read_text(encoding="utf-8")
+            if path.suffix == ".py":
+                tokens = tokenize.generate_tokens(io.StringIO(text).readline)
+                text = "\n".join(t.string for t in tokens if t.type in (tokenize.COMMENT, tokenize.STRING))
+            relative = path.relative_to(ROOT).as_posix()
+            for line in text.splitlines():
+                if pattern.search(line) and not any(relative == p and fragment in line for p, fragment in allowlist):
+                    failures.append(f"{relative}: {line.strip()}")
+        self.assertEqual(failures, [])
+
 class DefaultStopScopeDocTests(unittest.TestCase):
     def test_stop_guidance_explains_winning_scope(self):
         for path in ("skills/optimax/SKILL.md", "skills/optimax/references/policy.md",

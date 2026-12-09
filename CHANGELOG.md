@@ -423,6 +423,7 @@ Docs.
 - Verify distinguishes receipted LeanCTX disabled tools from names needing manual review, and the parallel execution reference explains the review prompt's missing-manifest exception.
 - The team-sync guide distinguishes byte-preserving schema-2 reconciliation from the schema-1 upgrade on write.
 - Help clarifies where linked-worktree learning is synced and distinguishes the Codex sync smoke test from untested team-gate and Windows coverage.
+- Test fixtures for long graph and project paths now accommodate long temporary-directory paths.
 
 Review ladder (`skills/review-ladder`):
 
@@ -456,6 +457,7 @@ Known limits.
 - Context-stack repair preserves both instruction files byte for byte when an installer rewrites them, including on failure.
 - Context-stack test helpers now detect surviving processes without Linux `/proc` and run fake tools with long or space-containing Python paths.
 - Context-stack probes and installers, and ledger sync failures, no longer echo raw server or command diagnostics.
+- Clarified that SessionStart may run a bounded, read-only git config lookup for identity, without performing sync operations.
 
 
 ## 0.7.5
