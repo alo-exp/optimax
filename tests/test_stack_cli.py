@@ -1474,19 +1474,9 @@ class CodexRegistrationVerifyTests(StackCase):
                 self.assertIn("tomllib", check["message"], check)
 
 
+@needs_toml
 class LeanctxBackupCliTests(StackCase):
-    def run_on_toml_python(self):
-        if tomllib is not None:
-            return False
-        proc = subprocess.run(['python3', '-B', '-m', 'unittest',
-                               'test_stack_cli.LeanctxBackupCliTests.' + self._testMethodName],
-                              cwd=str(Path(__file__).parent), capture_output=True, text=True, timeout=60)
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        return True
-
     def test_successful_config_command_backs_up_original_bytes(self):
-        if self.run_on_toml_python():
-            return
         self.full_stack()
         original = b'# distinctive original\r\ndisabled_tools = ["mine"]\r\n'
         self.leanctx_toml.parent.mkdir(parents=True, exist_ok=True)
@@ -1498,8 +1488,6 @@ class LeanctxBackupCliTests(StackCase):
         self.assertTrue(any(p.is_file() and p.read_bytes() == original for p in backups), backups)
 
     def test_backup_failure_aborts_before_config_command(self):
-        if self.run_on_toml_python():
-            return
         self.full_stack()
         original = b'# distinctive original\ndisabled_tools = ["mine"]\n'
         write_exe(self.bin / 'lean-ctx', LEANCTX.replace(
