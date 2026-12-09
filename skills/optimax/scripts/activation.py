@@ -1058,22 +1058,26 @@ def _file_has_session(path, user, session, deadline, dir_fd=None, clock=time.mon
     return False
 
 
-def session_holders(root, session):
+def session_holders(root, session, with_incomplete=False):
     """Ids whose `*-model-perf.csv` in `root`/model-perf already records `session`, sorted by file name.
 
     Uses the same read-only session event check as the controller, within the file, byte and time limits.
-    Never follows symlinks and never raises.
+    Never follows symlinks and never raises. With `with_incomplete` it returns `(holders, incomplete)`, where
+    `incomplete` is true when more than _HOLDER_FILES ledgers exist or the time budget ran out (a partial list).
     """
     if not (isinstance(session, str) and _SESSION_ID.fullmatch(session)):
-        return []
+        return ([], False) if with_incomplete else []
+    holders, incomplete = [], False
     try:
         directory = os.path.join(str(root), "model-perf")
         with _ledger_directory(directory) as dir_fd:
             names = sorted(name for name in os.listdir(directory if dir_fd is None else dir_fd)
                            if name.endswith(_LEDGER_SUFFIX) and _eligible_ledger_id(name[:-len(_LEDGER_SUFFIX)]))
-            deadline, holders = time.monotonic() + _HOLDER_BUDGET, []
+            deadline = time.monotonic() + _HOLDER_BUDGET
+            incomplete = len(names) > _HOLDER_FILES
             for name in names[:_HOLDER_FILES]:
                 if time.monotonic() > deadline:
+                    incomplete = True
                     break
                 try:
                     path = os.path.join(directory, name) if dir_fd is None else name
@@ -1081,9 +1085,11 @@ def session_holders(root, session):
                         holders.append(name[:-len(_LEDGER_SUFFIX)])
                 except (OSError, ValueError):
                     continue
-            return holders
+                if time.monotonic() >= deadline:
+                    incomplete = True  # the file may have been cut short by the deadline
     except Exception:
-        return []
+        return ([], False) if with_incomplete else []
+    return (holders, incomplete) if with_incomplete else holders
 
 
 def _sync_enabled(root, env, home, team_check):
@@ -1456,14 +1462,16 @@ _HOOK_GIT_TIMEOUT = 0.5  # seconds the hook allows `git config`; a timeout rules
 def _hook_user(root, env, home, session=None):
     """resolve_user for the hook; never raises. A failure reads as no id (the ask text).
 
-    The ledger that already holds `session` counts as the controller counts it: only a single holder is the session's
-    id (the controller passes no holder when several ledgers record the session).
+    The ledger that already holds `session` counts as the controller counts it: only a single holder from a complete
+    scan is the session's id (the controller passes no holder when several ledgers record the session, or when the
+    scan was cut short by the file cap or the time budget: a partial list proves nothing).
     """
     try:
-        holders = session_holders(root, session)
-        if len(holders) > 1:
+        holders, incomplete = session_holders(root, session, with_incomplete=True)
+        if len(holders) > 1:  # several holders are proven even by a partial scan
             return dict(user_id=None, session_holders=holders)
-        return resolve_user(root, env=env, home=home, session_user=holders[0] if holders else None,
+        return resolve_user(root, env=env, home=home,
+                            session_user=holders[0] if holders and not incomplete else None,
                             git_timeout=_HOOK_GIT_TIMEOUT)
     except Exception:
         return dict(user_id=None, source="none", note=None, ask="none", others=[], reasons=[], candidate=None)

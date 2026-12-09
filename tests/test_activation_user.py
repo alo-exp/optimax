@@ -995,6 +995,55 @@ class SessionHolderUserTests(HookSandbox):
                 finally:
                     reserved.unlink()
 
+    def two_holders(self):
+        from _legacy_holder import write_legacy_holder
+        activation.write_pin(self.root, "bob", now=NOW)
+        write_legacy_holder(self.root, "carol", "sess-123")
+        write_legacy_holder(self.root, "dana", "sess-123")
+
+    def test_a_scan_cut_by_the_file_cap_names_no_session_holder(self):
+        self.two_holders()
+        with patch.object(activation, "_HOLDER_FILES", 1):
+            text = self.text("resume")
+        self.assertNotIn("user id: carol", text)
+        self.assertNotIn("already recorded under carol", text)
+        self.assertNotIn("--user carol", text)
+
+    def test_a_scan_cut_by_the_deadline_names_no_session_holder(self):
+        self.two_holders()
+        # the clock is in budget until the first ledger has been read, then past it: carol is read, dana is not
+        state = {"late": False}
+        real = activation._file_has_session  # its own clock defaults to the real one: pass a fixed clock
+
+        def read_then_expire(*args, **kwargs):
+            try:
+                return real(*args, clock=lambda: 0.0)  # the file read itself is in budget
+            finally:
+                state["late"] = True
+
+        with patch.object(activation.time, "monotonic", lambda: 1000.0 if state["late"] else 0.0), \
+                patch.object(activation, "_file_has_session", read_then_expire):
+            found = activation._hook_user(self.root, self.env, self.home, "sess-123")
+        self.assertNotEqual(found.get("source"), "session_ledger")
+        self.assertNotEqual(found.get("user_id"), "carol")
+
+    def test_the_holder_scan_reports_whether_it_was_cut_short(self):
+        self.two_holders()
+        self.assertEqual(activation.session_holders(self.root, "sess-123", with_incomplete=True),
+                         (["carol", "dana"], False))
+        with patch.object(activation, "_HOLDER_FILES", 1):
+            self.assertEqual(activation.session_holders(self.root, "sess-123", with_incomplete=True),
+                             (["carol"], True))
+        self.assertEqual(activation.session_holders(self.root, "sess-123"), ["carol", "dana"])
+
+    def test_a_complete_scan_with_one_holder_still_names_it(self):
+        from _legacy_holder import write_legacy_holder
+        activation.write_pin(self.root, "bob", now=NOW)
+        write_legacy_holder(self.root, "carol", "sess-123")
+        self.assertEqual(activation.session_holders(self.root, "sess-123"), ["carol"])
+        text = self.text("resume")
+        self.assertIn("Optimax user id: carol (from the ledger that already holds this session)", text)
+
     def test_the_hook_scan_finds_the_same_ledgers_as_the_controller(self):
         # Parity on actual session events, imported records, a longer session id, a reserved name,
         # a directory, a malformed ledger, a non-ledger and a symbolic link (where available).
