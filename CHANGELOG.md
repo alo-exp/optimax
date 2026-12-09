@@ -356,8 +356,8 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - Codex registration and duplicate checks accept a UTF-8 byte order mark, which is preserved when TOML wiring is updated.
 - Concurrent manifest updates on Windows are locked through the hash check and replacement, so a stale writer reports a conflict instead of losing an update.
 - LeanCTX config repair completes when its MCP handshake fails, preserving known disabled-tool ownership without claiming unknown additions.
-
 - `verify` and `doctor` withhold unstructured agentmemory server-log text to prevent credential disclosure, retaining a safe address-in-use diagnostic.
+- Context-stack guidance now explains that editing an installed plugin file, like upgrading, requires Codex hook review and a new session.
 
 Release and packaging:
 
