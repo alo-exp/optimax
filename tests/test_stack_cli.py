@@ -5488,9 +5488,19 @@ class DiffRedactionUnitTests(unittest.TestCase):
         self.assertIn('+ORG = "<redacted>"  (value changed)', diff)
         self.assertNotIn("SAME", diff)
 
+    def test_diff_fixture_with_windows_path_spelling(self):
+        from pathlib import PureWindowsPath
+        case = DiffRedactionUnitTests('test_a_file_without_server_entries_is_diffed_as_before')
+        result = unittest.TestResult()
+        with mock.patch.dict(case.test_a_file_without_server_entries_is_diffed_as_before.__globals__, {'Path': PureWindowsPath}):
+            case.run(result)
+        self.assertTrue(result.wasSuccessful(), result.failures + result.errors)
+
     def test_a_file_without_server_entries_is_diffed_as_before(self):
-        self.assertEqual(stack.unified('X=1\n', 'X=2\n', Path("/home/u/.agentmemory/.env")),
-                         "--- a/home/u/.agentmemory/.env\n+++ b/home/u/.agentmemory/.env\n@@ -1 +1 @@\n-X=1\n+X=2\n")
+        path = Path("/home/u/.agentmemory/.env")
+        label = str(path).lstrip("/\\")
+        self.assertEqual(stack.unified('X=1\n', 'X=2\n', path),
+                         "--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n-X=1\n+X=2\n" % (label, label))
 
 
 class ChildEnvScratchTests(unittest.TestCase):
