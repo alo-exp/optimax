@@ -48,7 +48,7 @@ The hook never runs sync.
 
 ## What sync does and does not do
 
-- It commits only the exact ledger path. Other staged changes stay staged. A linked worktree uses its own branch and ledger. Give sync the checkout root, not a subdirectory (`root_not_primary_checkout`).
+- It commits only the exact ledger path. Other staged changes stay staged. A session in a linked worktree records learning in the primary checkout's ledger. Syncing the worktree acts on its own committed ledger copy and its own branch. To publish the learning, rerun sync with the primary checkout. Give sync the checkout root, not a subdirectory (`root_not_primary_checkout`).
 - It never force-pushes and never bypasses your git hooks. On staging, staged-diff or commit failure, sync rolls back its changes to the working ledger and its index entry. A rejected push after a successful local commit reports `push_failed` with `committed: true` and leaves the local commit in place.
 - It refuses on a detached HEAD, on the remote's default branch, on `main`, `master`, `trunk` and `release/*`, and on any branch matching the comma-separated globs in `OPTIMAX_SYNC_PROTECTED`.
 - It fetches the default branch and brings the ledger in line with it before pushing. If the fetch fails, sync can still commit locally but does not push. The default branch wins: its rows stay first and unchanged, and your session's rows are replayed on top through the controller's normal validation. A row that no longer fits the merged history, for example a run for a rung the default branch has since moved away from, is dropped and counted in the report.
