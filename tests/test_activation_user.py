@@ -661,7 +661,7 @@ class HookUserTests(UserSandbox):
     def test_nothing_is_resolved_and_no_process_starts_when_the_hook_has_nothing_to_say(self):
         del self.env["OPTIMAX_DEFAULT"]
         marker = self.base / "git-ran"
-        self.env["PATH"] = self.fake_git("/usr/bin/touch %s\n" % marker)
+        self.env["PATH"] = self.fake_git("/usr/bin/touch %s\n" % shlex.quote(str(marker)))
         self.assertIsNone(self.text())
         self.assertIsNone(self.text("resume"))
         self.assertFalse(marker.exists())

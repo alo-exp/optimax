@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -968,7 +969,7 @@ class LedgerSyncTests(unittest.TestCase):
         path = self.clone("hooked-push", "thread-t")
         hook = path / ".git" / "hooks" / "pre-push"
         runs = self.base / "hook-runs"
-        hook.write_text("#!/bin/sh\necho 'error: tests timed out' >&2\necho run >> %s\nexit 1\n" % runs,
+        hook.write_text("#!/bin/sh\necho 'error: tests timed out' >&2\necho run >> %s\nexit 1\n" % shlex.quote(str(runs)),
                         encoding="utf-8")
         hook.chmod(0o755)
         engine = Engine(path, USER)

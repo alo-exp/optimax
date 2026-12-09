@@ -1524,7 +1524,7 @@ class UserIdHintTests(GuardCase):
         marker = self.root.parent / "git-ran"
         fake = self.root.parent / "bin"
         fake.mkdir()
-        (fake / "git").write_text("#!/bin/sh\n/usr/bin/touch %s\nprintf 'someone\\n'\n" % marker, encoding="utf-8")
+        (fake / "git").write_text("#!/bin/sh\n/usr/bin/touch %s\nprintf 'someone\\n'\n" % shlex.quote(str(marker)), encoding="utf-8")
         (fake / "git").chmod(0o755)
         self.env["PATH"] = str(fake)
         self.enable()

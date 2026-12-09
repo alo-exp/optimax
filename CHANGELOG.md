@@ -21,6 +21,7 @@ Why.
 - On resume, casual wording such as "no setup" sometimes beat the activation check.
 - On Python 3.9 to 3.10 the context-stack commands that edit TOML failed half way, after they had already recorded consent or run tool commands.
 - Several error paths ended in a traceback or an unhelpful message: a ledger torn mid-row, an unusual transcript, a hostile config file, a session id that starts with a dash.
+- Test fixtures now quote temporary paths in fake Git scripts, so checks work when the temporary directory contains spaces.
 
 Upgrading from 0.7.5 (steps, in order):
 

@@ -3,6 +3,7 @@ import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill scr
 import _hostcase
 import json
 import os
+import shlex
 from pathlib import Path
 import stat
 import sys
@@ -532,7 +533,7 @@ class ToolVersionsTests(unittest.TestCase):
         (pkg / "package.json").write_text(json.dumps({"name": "context-mode", "version": "2.2.4"}))
         (pkg / "cli.bundle.mjs").write_text("")
         wrapper = self.bin / "context-mode"
-        wrapper.write_text('#!/bin/sh\n# optimax-wrapper entry=%s\nexec node "%s" "$@"\n' % (pkg / "cli.bundle.mjs", pkg / "cli.bundle.mjs"))
+        wrapper.write_text('#!/bin/sh\n# optimax-wrapper entry=%s\nexec node %s "$@"\n' % (pkg / "cli.bundle.mjs", shlex.quote(str(pkg / "cli.bundle.mjs"))))
         wrapper.chmod(0o755)
         versions = stack_probe.tool_versions(env={"PATH": str(self.bin)})
         self.assertEqual(versions["context_mode"]["version"], "2.2.4")
@@ -732,7 +733,7 @@ class BatchThreeProbeTests(unittest.TestCase):
             entry = pkg / "cli.bundle.mjs"
             entry.write_text("")
             wrapper = Path(tmp) / "context-mode"
-            wrapper.write_text('#!/bin/sh\n# optimax-wrapper entry=%s\nexec node \'%s\' "$@"\n' % (entry, entry))
+            wrapper.write_text('#!/bin/sh\n# optimax-wrapper entry=%s\nexec node %s "$@"\n' % (entry, shlex.quote(str(entry))))
             self.assertEqual(stack_probe._resolve_entry(str(wrapper)), os.path.realpath(str(entry)))
 
 

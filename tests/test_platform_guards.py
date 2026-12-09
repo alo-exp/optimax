@@ -218,10 +218,26 @@ class WindowsLikeHostTests(unittest.TestCase):
         self.check(HOST_QUOTING, ("passed",))
 
 
+class SpacedTemporaryPathTests(unittest.TestCase):
+    def check_fake_scripts_work_under_spaced_temporary_parent(self):
+        targets = (
+            ("test_dispatch_guard", "UserIdHintTests", "test_the_guard_never_starts_a_process_to_find_an_id"),
+            ("test_activation_user", "HookUserTests", "test_nothing_is_resolved_and_no_process_starts_when_the_hook_has_nothing_to_say"),
+            ("test_ledger_sync", "LedgerSyncTests", "test_retry_classifier_ignores_hook_output_rejections_and_client_errors"),
+            ("test_identity", "GitGithubUserTests", "test_it_runs_exactly_one_global_config_read_from_the_home_directory"),
+            ("test_identity", "GitGithubUserTests", "test_no_home_means_no_command"),
+        )
+        with tempfile.TemporaryDirectory(prefix="spaced parent ") as parent:
+            with mock.patch.object(tempfile, "tempdir", parent):
+                for target in targets:
+                    with self.subTest(test=label(target)):
+                        self.assertEqual(outcome(run_isolated(*target)), "passed")
+
 class FakeGitCannotRunTests(unittest.TestCase):
     """Where the fake git cannot be started, a test about git must fail or skip: it never passes by seeing nothing."""
 
     def test_no_fake_git_test_passes_when_git_cannot_start(self):
+        SpacedTemporaryPathTests().check_fake_scripts_work_under_spaced_temporary_parent()
         for target in FAKE_GIT:
             with self.subTest(test=label(target)):
                 found = outcome(run_isolated(*target, git_fails=True))
@@ -472,6 +488,104 @@ class StaticPlatformChecks(unittest.TestCase):
         self.assertTrue(sites, 'no fcntl acquisitions found')
         self.assertEqual(offenders, [], 'fcntl acquisitions without a fallback: %s' % (offenders,))
 
+SHELL_INTERPOLATION_ALLOWLIST = {
+    'test_stack_cli.py:write_exe:body': 'Python source is intentionally inserted as the program body.',
+    'test_stack_install.py:exe:body': 'Caller supplies the complete shell program body.',
+    'test_stack_install.py:test_explicit_command_for_context_mode_wrapper:pkg / "cli.bundle.mjs"': 'Fixture metadata is in a shell comment.',
+    'test_stack_probe.py:exe:output': 'All callers supply fixed version literals.',
+    'test_stack_probe.py:test_context_mode_wrapper_version_is_read_from_package_next_to_entry:pkg / "cli.bundle.mjs"': 'Fixture metadata is in a shell comment.',
+    'test_stack_probe.py:test_p4b_r1_10_a_wrapper_entry_path_with_a_space_resolves_whole:entry': 'Fixture metadata is in a shell comment.',
+}
+
+class StaticPlatformChecks(unittest.TestCase):
+    def check_shell_scanner_rejects_unsafe_interpolations(self):
+        samples = (
+            'p.write_text("#!/bin/sh\\necho %s" % value); p.chmod(0o755)',
+            'p.write_text("#!/bin/sh\\necho {}".format(value)); p.chmod(0o755)',
+            'p.write_text(f"#!/bin/sh\\necho {value}"); p.chmod(0o755)',
+            'subprocess.run("echo %s" % value, shell=True)',
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'test_synthetic.py'
+            for sample in samples:
+                with self.subTest(sample=sample):
+                    path.write_text('def example():\n    ' + sample + '\n', encoding='utf-8')
+                    with mock.patch(__name__ + '.HERE', Path(tmp)):
+                        with self.assertRaises(AssertionError):
+                            self.check_shell_script_interpolations_are_quoted()
+
+    def check_shell_script_interpolations_are_quoted(self):
+        offenders = []
+        for path in sorted(HERE.glob('*.py')):
+            text = path.read_text(encoding='utf-8')
+            tree = ast.parse(text)
+            for function in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
+                nodes = list(ast.walk(function))
+                assignments = {}
+                for node in nodes:
+                    if isinstance(node, (ast.Assign, ast.AnnAssign)):
+                        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                        for target in targets:
+                            if isinstance(target, ast.Name) and node.value is not None:
+                                assignments.setdefault(target.id, []).append(node.value)
+                executable = set()
+                for node in nodes:
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'chmod':
+                        executable.add(ast.dump(node.func.value))
+                def inspect(expr, seen=()):
+                    if isinstance(expr, ast.Name) and expr.id not in seen:
+                        for value in assignments.get(expr.id, ()):
+                            inspect(value, seen + (expr.id,))
+                    elif isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Mod):
+                        values = expr.right.elts if isinstance(expr.right, ast.Tuple) else [expr.right]
+                        for value in values:
+                            check(value, expr)
+                        inspect(expr.left, seen)
+                    elif isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute) and expr.func.attr == 'format':
+                        for value in list(expr.args) + [k.value for k in expr.keywords]:
+                            check(value, expr)
+                    elif isinstance(expr, ast.JoinedStr):
+                        for value in expr.values:
+                            if isinstance(value, ast.FormattedValue):
+                                check(value.value, expr)
+                    elif isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
+                        inspect(expr.left, seen)
+                        inspect(expr.right, seen)
+                    elif isinstance(expr, ast.IfExp):
+                        inspect(expr.body, seen)
+                        inspect(expr.orelse, seen)
+                def check(value, expr):
+                    if (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
+                            and isinstance(value.func.value, ast.Name) and value.func.value.id == 'shlex'
+                            and value.func.attr == 'quote'):
+                        return
+                    snippet = ast.get_source_segment(text, value) or ast.dump(value)
+                    key = path.name + ':' + function.name + ':' + snippet
+                    if key not in SHELL_INTERPOLATION_ALLOWLIST:
+                        offenders.append('%s:%s: %s' % (key, expr.lineno, ast.get_source_segment(text, expr)))
+                for node in nodes:
+                    if not isinstance(node, ast.Call) or not node.args:
+                        continue
+                    name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, 'id', '')
+                    if name == 'write_text' and isinstance(node.func, ast.Attribute):
+                        target = node.func.value
+                        target_text = ast.get_source_segment(text, target) or ''
+                        if (ast.dump(target) in executable or 'hook' in target_text
+                                or '#!/bin/sh' in (ast.get_source_segment(text, node.args[0]) or '')):
+                            inspect(node.args[0])
+                    if name in ('fake_git', 'write_exe'):
+                        inspect(node.args[-1])
+                    if any(k.arg == 'shell' and isinstance(k.value, ast.Constant) and k.value.value is True for k in node.keywords):
+                        inspect(node.args[0])
+                    arg = node.args[0]
+                    if isinstance(arg, (ast.List, ast.Tuple)) and len(arg.elts) >= 3:
+                        cmd, flag, body = arg.elts[:3]
+                        if (isinstance(cmd, ast.Constant) and str(cmd.value).split('/')[-1] in ('sh', 'bash')
+                                and isinstance(flag, ast.Constant) and flag.value == '-c'):
+                            inspect(body)
+        self.maxDiff = None
+        self.assertEqual(offenders, [])
+
     def test_all_stack_plan_calls_use_instruction_preservation(self):
         sites = []
         offenders = []
@@ -488,6 +602,8 @@ class StaticPlatformChecks(unittest.TestCase):
         self.assertEqual(offenders, [], 'unprotected run_plan sites: %s' % (offenders,))
 
     def test_fake_shebangs_and_proc_reads_use_safe_sites(self):
+        self.check_shell_scanner_rejects_unsafe_interpolations()
+        self.check_shell_script_interpolations_are_quoted()
         offenders = []
         sites = []
         for path in sorted(HERE.glob("*.py")):
@@ -582,8 +698,11 @@ class StaticPlatformChecks(unittest.TestCase):
         # These calls exercise POSIX shell fixtures, a POSIX-specific quote implementation,
         # documentation examples, or stack's separately tested rerun quoting.
         exempt = {
-            "test_activation_user.py": {"test_the_guard_form_never_starts_git", "test_git_is_still_consulted_for_matching_when_gh_names_a_user", "controller"},
-            "test_dispatch_guard.py": {"test_quote_helper_for_windows_paths"},
+            "test_activation_user.py": {"test_nothing_is_resolved_and_no_process_starts_when_the_hook_has_nothing_to_say", "test_the_guard_form_never_starts_git", "test_git_is_still_consulted_for_matching_when_gh_names_a_user", "controller"},
+            "test_dispatch_guard.py": {"test_quote_helper_for_windows_paths", "test_the_guard_never_starts_a_process_to_find_an_id"},
+            "test_identity.py": {"test_it_runs_exactly_one_global_config_read_from_the_home_directory", "test_no_home_means_no_command", "git_returns"},
+            "test_stack_probe.py": {"test_context_mode_wrapper_version_is_read_from_package_next_to_entry", "test_p4b_r1_10_a_wrapper_entry_path_with_a_space_resolves_whole"},
+            "test_ledger_sync.py": {"test_retry_classifier_ignores_hook_output_rejections_and_client_errors"},
             "test_performance_user.py": {"check_printed_commands_parse_with_performance_py"},
             "test_doc_commands.py": {"test_repo_wide_stack_command_contract"},
             "test_stack_cli.py": {"write_exe", "test_json_body_carries_the_requirement_and_the_rerun_command", "test_the_rerun_prefers_python313_then_312_then_311_found_on_path", "test_the_rerun_is_shell_quoted", "test_the_rerun_falls_back_to_python311_when_no_new_python_is_on_path", "test_the_toml_rerun_command_ignores_a_relative_path_entry"},
