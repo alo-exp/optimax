@@ -38,6 +38,16 @@ def group(matcher, *commands):
     return {"matcher": matcher, "hooks": [{"type": "command", "command": c} for c in commands]}
 
 
+class BomReaderTests(unittest.TestCase):
+    def test_shared_reader_decodes_bom_and_plain_utf8(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'config.json'
+            for raw in (b'\xef\xbb\xbf{"key": 1}', b'{"key": 1}'):
+                path.write_bytes(raw)
+                reader = getattr(stack_toml, 'read_utf8', lambda p: p.read_text(encoding='utf-8'))
+                self.assertEqual(reader(path), '{"key": 1}')
+
+
 class HostCase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -1946,11 +1956,33 @@ class BatchFiveLeanCtxFoldTests(HostCase):
 
 
 class Utf8BomHostConfigTests(HostCase):
+    @needs_toml
+    def test_verify_uses_bom_codex_registrations_and_duplicates(self):
+        import test_stack_cli
+        case = test_stack_cli.CodexRegistrationVerifyTests(methodName="runTest")
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        _, result = case.verify_config('\ufeff[mcp_servers.graphify]\ncommand = "graphify-mcp"\n'
+                                       '[mcp_servers.leanctx]\ncommand = "lean-ctx"\n'
+                                       '[mcp_servers.lean-ctx]\ncommand = "lean-ctx"\n')
+        self.assertEqual(case.check(result, "codex-mcp")["status"], "pass")
+        duplicate = case.check(result, "duplicates")
+        self.assertEqual(duplicate["status"], "fail")
+        self.assertEqual(duplicate["detail"]["findings"][0]["names"], ["lean-ctx", "leanctx"])
+
     """A host config saved with a UTF-8 byte order mark reads the same as the file without it."""
 
     def put_bom(self, path, text):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"\xef\xbb\xbf" + text.encode("utf-8"))
+
+    @needs_toml
+    def test_codex_bom_survives_a_write(self):
+        self.put_bom(self.codex_toml, '[mcp_servers.graphify]\ncommand = "/b/g"\n')
+        changes = sh.plan_codex_mcp({"leanctx": ENTRIES["leanctx"]}, self.home, self.env)
+        result = sh.apply(changes, self.env, self.home)
+        self.assertEqual(result.errors, [])
+        self.assertTrue(self.codex_toml.read_bytes().startswith(b"\xef\xbb\xbf"))
 
     def test_claude_mcp_plan_ignores_a_bom(self):
         body = json.dumps({"theme": "dark", "mcpServers": {"keep": {"command": "x"}}}, indent=2) + "\n"
