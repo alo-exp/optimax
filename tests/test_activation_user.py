@@ -791,7 +791,7 @@ class HookSandbox(UserSandbox):
 
     def run_command(self, command, env=None):
         """Run one printed command with this interpreter; the environment is the fixture one."""
-        words = shlex.split(command)
+        words = _hostcase.split(command)
         self.assertEqual(words[:3], ["python3", "-I", "-B"], command)
         process_env = {"HOME": str(self.home), "PATH": str(self.nobin), "GH_CONFIG_DIR": str(self.gh),
                        "GLAB_CONFIG_DIR": str(self.glab), "CODEX_HOME": str(self.home / ".codex")}

@@ -47,7 +47,7 @@ JSON_PREPARE = " prepare --json "
 
 
 def request_from_reason(reason):
-    return json.loads(shlex.split(next(line for line in reason.splitlines() if JSON_PREPARE in line))[-1])
+    return json.loads(_hostcase.split(next(line for line in reason.splitlines() if JSON_PREPARE in line))[-1])
 
 
 class GuardCase(unittest.TestCase):
@@ -346,7 +346,7 @@ class DenyTests(GuardCase):
                 reason = self.denial(payload)
                 commands = [line for line in reason.splitlines() if " prepare --json " in line]
                 self.assertEqual(len(commands), 1, reason)
-                argv = shlex.split(commands[0])
+                argv = _hostcase.split(commands[0])
                 self.assertEqual(argv[-2], "--json")
                 self.assertEqual(json.loads(argv[-1])["platform"], "claude")
                 self.assertNotIn("<<", reason)

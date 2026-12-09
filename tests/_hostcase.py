@@ -23,8 +23,36 @@ def split(line):
     """The words of a printed command line, undoing `quote` (Windows keeps backslashes, drops the double quotes)."""
     if not is_windows():
         return shlex.split(line)
-    words = shlex.split(line, posix=False)
-    return [word[1:-1] if len(word) > 1 and word[0] == word[-1] == '"' else word for word in words]
+    # Windows C runtime rules: backslashes only escape quotes when immediately
+    # before one; an even run toggles quoting, an odd run yields a literal quote.
+    words = []
+    i = 0
+    while i < len(line):
+        while i < len(line) and line[i] in " \t":
+            i += 1
+        if i == len(line):
+            break
+        word = []
+        quoted = False
+        while i < len(line) and (quoted or line[i] not in " \t"):
+            start = i
+            while i < len(line) and line[i] == "\\":
+                i += 1
+            slashes = i - start
+            if i < len(line) and line[i] == '"':
+                word.append("\\" * (slashes // 2))
+                if slashes % 2:
+                    word.append('"')
+                else:
+                    quoted = not quoted
+                i += 1
+            else:
+                word.append("\\" * slashes)
+                if i < len(line) and (quoted or line[i] not in " \t"):
+                    word.append(line[i])
+                    i += 1
+        words.append("".join(word))
+    return words
 
 
 def require_posix_shell(testcase, what="the fake git is a POSIX shell script"):

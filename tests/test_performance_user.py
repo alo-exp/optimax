@@ -248,8 +248,8 @@ class AskTests(UserCase):
                 self.assertTrue(lines[0].startswith("error: --user auto found no user id: "), lines[0])
                 self.assertIn("Ask the user once", lines[0])
                 self.assertIn("python3 -I -B ", lines[0])
-                self.assertIn("performance.py --root %s --session s9 on --user <your-id> --platform %s"
-                              % (cc.shlex.quote(str(self.root)), platform), lines[0])
+                self.assertIn("%s --root %s --session %s on --user <your-id> --platform %s"
+                              % (_hostcase.quote(SCRIPT), _hostcase.quote(str(self.root)), _hostcase.quote("s9"), platform), lines[0])
                 self.assertIn("export OPTIMAX_USER", lines[0])
                 self.assertFalse((self.root / "model-perf").exists())
                 self.assertIsNone(self.pinned())
@@ -267,7 +267,7 @@ class AskTests(UserCase):
                     self.gh_user(login)
                 done = self.run_user("s9", "status")
                 self.assertEqual(done.returncode, 1)
-                self.assertIn("--session s9 status --user " + placeholder, done.stderr)
+                self.assertIn("--session %s status --user " % _hostcase.quote("s9") + placeholder, done.stderr)
                 self.assertIn("Ask the user once", done.stderr)
                 self.assertNotIn(" on --user", done.stderr)
                 self.assertEqual(ledger.read_bytes(), before)
@@ -537,9 +537,23 @@ class ReceiptCommandInTheTemplatesTests(cc.ControllerCase):
         self.root = self.base / "proj"
         self.root.mkdir()
 
+    def test_receipt_expectations_under_windows_formatting(self):
+        command = performance._receipt_commands(["claude"], "s1", None, windows=True)[0]
+        result = {"receipt_command": command,
+                  "assess_instruction": "receipt_command verified tell the user"}
+        with patch.object(_hostcase, "is_windows", return_value=True), patch.object(self, "ok", return_value=result):
+            self.test_claude_on_and_status_carry_the_claude_receipt_command()
+            result["receipt_command"] = performance._receipt_commands(["codex"], "s1", None, windows=True)[0]
+            self.test_codex_carries_the_codex_receipt_command()
+            result["receipt_command"] = "\n".join(performance._receipt_commands(["claude", "codex"], "s1", None, windows=True))
+            self.test_unknown_host_names_both_commands()
+            for host, flag in (("claude", "--session-id=-dash-1"), ("codex", "--parent-thread=-dash-1")):
+                command = performance._receipt_commands([host], "-dash-1", None, windows=True)[0]
+                self.assertIn(flag, _hostcase.split(command))
+
     def test_claude_on_and_status_carry_the_claude_receipt_command(self):
         on = self.ok(self.root, "u1", "s1", "on", "--platform", "claude")
-        expected = "python3 -I -B %s claude --agent-id <agentId> --session-id s1" % shlex.quote(str(RECEIPT))
+        expected = "python3 -I -B %s claude --agent-id <agentId> --session-id %s" % (_hostcase.quote(RECEIPT), _hostcase.quote("s1"))
         self.assertEqual(on["receipt_command"], expected)
         self.assertEqual(self.ok(self.root, "u1", "s1", "status", "--platform", "claude")["receipt_command"],
                          expected)
@@ -549,14 +563,14 @@ class ReceiptCommandInTheTemplatesTests(cc.ControllerCase):
 
     def test_codex_carries_the_codex_receipt_command(self):
         on = self.ok(self.root, "u1", "s1", "on", "--platform", "codex")
-        self.assertEqual(on["receipt_command"], "python3 -I -B %s codex --parent-thread s1 "
+        self.assertEqual(on["receipt_command"], "python3 -I -B %s codex --parent-thread %s "
                          "--task-name /root/ox_<run_id first 12> "
-                         "--since <launch timestamp minus one day, ISO 8601 UTC with Z>" % shlex.quote(str(RECEIPT)))
+                         "--since <launch timestamp minus one day, ISO 8601 UTC with Z>" % (_hostcase.quote(RECEIPT), _hostcase.quote("s1")))
 
     def test_unknown_host_names_both_commands(self):
         on = self.ok(self.root, "u1", "s1", "on")
-        self.assertIn(" claude --agent-id <agentId> --session-id s1", on["receipt_command"])
-        self.assertIn(" codex --parent-thread s1 ", on["receipt_command"])
+        self.assertIn(" claude --agent-id <agentId> --session-id " + _hostcase.quote("s1"), on["receipt_command"])
+        self.assertIn(" codex --parent-thread %s " % _hostcase.quote("s1"), on["receipt_command"])
 
     def test_no_receipt_command_when_the_session_is_off(self):
         self.ok(self.root, "u1", "s1", "on")
@@ -573,11 +587,11 @@ class ReceiptCommandInTheTemplatesTests(cc.ControllerCase):
 
     def test_the_printed_receipt_forms_are_accepted_by_receipt_py_for_an_id_with_a_leading_dash(self):
         on = self.on_with_dash_session("-dash-1", "claude")
-        words = shlex.split(on["receipt_command"].replace("<agentId>", "agent-x"))
+        words = _hostcase.split(on["receipt_command"].replace("<agentId>", "agent-x"))
         self.assertIn("--session-id=-dash-1", words)
         done = subprocess.run(words + ["--projects-dir=" + str(self.base / "none")], capture_output=True, text=True)
         self.assertEqual(json.loads(done.stderr)["error"], "not_found", done.stderr)  # exit 2, not a usage error
-        codex = shlex.split(self.on_with_dash_session("-dash-2", "codex")["receipt_command"]
+        codex = _hostcase.split(self.on_with_dash_session("-dash-2", "codex")["receipt_command"]
                             .replace("<run_id first 12>", "abc")
                             .replace("<launch timestamp minus one day, ISO 8601 UTC with Z>", "2026-12-03T00:00:00Z"))
         self.assertIn("--parent-thread=-dash-2", codex)
@@ -595,7 +609,7 @@ class PrepareCarriesTheReceiptCommandTests(cc.ControllerCase):
     def test_codex_prepare_names_the_run_marker_in_the_receipt_command(self):
         run = self.ok(self.root, "u1", "s1", "prepare", request=dict(
             platform="codex", role="executor", tier="low", models=cc.CODEX_MODELS, available_steps=list(range(7))))
-        self.assertIn(" codex --parent-thread s1 --task-name /root/ox_%s --since " % run["run_id"][:12],
+        self.assertIn(" codex --parent-thread %s --task-name /root/ox_%s --since " % (_hostcase.quote("s1"), run["run_id"][:12]),
                       run["receipt_command"])
         self.assertNotIn("[_<label>]", run["receipt_command"])
         self.assertIn("receipt.py", run["receipt_command"])
@@ -603,7 +617,7 @@ class PrepareCarriesTheReceiptCommandTests(cc.ControllerCase):
     def test_claude_prepare_names_the_claude_form(self):
         run = self.ok(self.root, "u1", "s1", "prepare", request=dict(
             platform="claude", role="executor", tier="low", models=cc.CLAUDE_MODELS, available_steps=list(range(7))))
-        self.assertIn(" claude --session-id s1 --run-id " + run["run_id"], run["receipt_command"])
+        self.assertIn(" claude --session-id %s --run-id " % _hostcase.quote("s1") + run["run_id"], run["receipt_command"])
 
 
 class UnverifiedAssessmentsAreFlaggedTests(cc.ControllerCase):

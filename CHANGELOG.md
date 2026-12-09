@@ -225,6 +225,7 @@ Hooks and activation:
 - Every project-path comparison now uses one rule (`same_path` in `activation.py`: file identity when both paths exist, else the platform's case rule), so a pin, the ledger binding, the git toplevel and team.json checks, the guard's project lookup and the instruction audit treat a path that differs only in letter case on a case-insensitive volume as the same project, and still treat `Proj` and `proj` on a case-sensitive volume as two.
 - The text shown when a saved project default does not apply gives the `clear-default` command with its `python3 -I -B` interpreter prefix and script path, so it runs as written. The homepage upgrade note and the context-stack routing guide now show `retire` and `wire` with the `--yes` and `--tools` they need.
 - The `SessionStart` hook no longer takes a user id from a session-ledger scan that was cut short (more than 256 ledgers, or the 2.5 s budget ran out), as the controller already did; a partial holder list proves nothing, so the hook falls through to the next id source instead of naming a possibly wrong user.
+- Command-output tests now account for Windows quoting and parse printed commands using host-aware argument rules.
 
 Other scripts:
 
