@@ -45,7 +45,7 @@ Testing is dated and narrow. The [verification report](https://github.com/alo-ex
 
 - **Codex.** Version 0.2.0 passed discovery, session controls and one bounded native Advisor/Executor test-driven fixture on Codex CLI 0.167.0-alpha.4.1 (15 November 2026). Hook loading was investigated on Codex CLI 0.172.0 (29 November 2026), which led to the 0.3.1 fix. The released 0.4.0 package passed live Codex acceptance on 30 November 2026.
 - **Claude Code.** Version 0.2.0 passed isolated discovery, controls and resume, and a direct helper test-driven fixture on Claude Code 2.1.283. Later runs on Claude Code 2.1.332 (Linux, print mode, Haiku) exercised the startup hook, standing defaults and ledger sync. These runs loaded the plugin for one session only, which does not qualify a persistent marketplace installation.
-- **Not covered by live testing:** full Ultra or Ultracode modes, parallel Executor scheduling, authenticated helper effort, adaptive learning, native Windows, and complete ladder execution. Sync was not exercised on Codex or Windows.
+- **Not covered by live testing:** full Ultra or Ultracode modes, parallel Executor scheduling, authenticated helper effort, adaptive learning, native Windows, and complete ladder execution. A Codex smoke test of the released 0.4.0 package ran `prepare`, `assess` and `sync --push` on a branch using the old `OPTIMAX_SYNC=1` enabler. No Codex run of the 0.6.0 team gate is recorded, and Windows was not exercised for sync.
 - **0.7.0 stack changes.** The move from five tools to three is covered by automated tests described in the project's development log. The verification report does not record a live-host run of those changes.
 
 ## Version history that you may notice
