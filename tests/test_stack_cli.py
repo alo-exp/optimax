@@ -4932,6 +4932,19 @@ class OverrideWarningReportTests(StackCase):
         self.assertIn(self.WARNING, out)
 
 
+class DriftGuidanceTests(StackCase):
+    def test_leanctx_drift_note_recommends_cli_option(self):
+        self.fake_tools()
+        self.hosts(claude=True, codex=False)
+        self.put(self.claude_json, {"mcpServers": {"leanctx": {"command": "custom-command"}}})
+        code, out, err = self.cli("wire", "--tools", "leanctx", "--platform", "claude", "--yes")
+        text = out + err
+        notes = [line for line in text.splitlines() if "left unchanged" in line]
+        self.assertTrue(notes, text)
+        self.assertIn("--adopt", notes[0])
+        self.assertNotIn("adopt=True", text)
+
+
 class McpEntryOutputRedactionTests(StackCase):
     """F-S4-7 class: no output path prints an MCP entry's env value or a secret-looking argument. Key names stay and each
     env value shows as <redacted>. Each path is checked with a sentinel: a folded Claude entry, a folded Codex table, the

@@ -420,7 +420,7 @@ def _hidden_differences(current: Any, desired: Any) -> List[str]:
 def _drift(path: Path, host: str, name: str, current: Any, desired: Mapping[str, Any], text: Optional[str]) -> Change:
     differing = _hidden_differences(current, desired)
     return Change(path, "drift: {} MCP entry '{}' differs from the Optimax projection (current {}; wanted {}{}); "
-                        "left unchanged - pass adopt=True to overwrite it".format(
+                        "left unchanged - pass --adopt to overwrite it".format(
                             host, name, json.dumps(_redacted(current), sort_keys=True, default=str),
                             json.dumps(_redacted(desired), sort_keys=True, default=str),
                             "; hidden values differ: " + ", ".join(differing) if differing else ""),

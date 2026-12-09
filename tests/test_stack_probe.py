@@ -68,6 +68,8 @@ FAKE_SERVER = textwrap.dedent('''
 
 
 def _process_alive(pid):
+    if os.name == "nt":
+        raise unittest.SkipTest("process-group liveness probe requires POSIX signal zero")
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -151,6 +153,12 @@ class McpHandshakeTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertTrue(result["error"])
 
+    def test_process_probe_never_sends_signal_zero_on_windows(self):
+        with mock.patch.object(os, "name", "nt"), mock.patch.object(os, "kill") as kill:
+            with self.assertRaises(unittest.SkipTest):
+                _process_alive(12345)
+            kill.assert_not_called()
+
     def test_surviving_grandchild_without_proc_fails_teardown_check(self):
         pid_file = Path(self.tmp.name) / "child.pid"
         pid_file.write_text(str(os.getpid()))
@@ -165,6 +173,7 @@ class McpHandshakeTests(unittest.TestCase):
             return original(path, *args, **kwargs)
 
         with mock.patch.object(stack_probe, "mcp_handshake", return_value={"ok": True}), \
+             mock.patch.object(os, "kill"), \
              mock.patch.object(Path, "read_text", read_text), \
              mock.patch.object(time, "monotonic", side_effect=[0, 1, 2, 6]), \
              mock.patch.object(time, "sleep"):

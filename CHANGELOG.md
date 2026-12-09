@@ -23,6 +23,7 @@ Why.
 - Several error paths ended in a traceback or an unhelpful message: a ledger torn mid-row, an unusual transcript, a hostile config file, a session id that starts with a dash.
 - Test fixtures now quote temporary paths in fake Git scripts, so checks work when the temporary directory contains spaces.
 - Diff-header and CRLF test fixtures now preserve native path spelling and exact line endings across platforms.
+- Process teardown tests no longer use a signal-zero probe on Windows or risk terminating the test runner.
 
 Upgrading from 0.7.5 (steps, in order):
 
@@ -361,6 +362,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - `verify` and `doctor` withhold unstructured agentmemory server-log text to prevent credential disclosure, retaining a safe address-in-use diagnostic.
 - Context-stack guidance now explains that editing an installed plugin file, like upgrading, requires Codex hook review and a new session.
 - LeanCTX config repair backs up the original config before running its command, and stops if the backup fails.
+- MCP drift guidance now names the `--adopt` CLI option for overwriting an entry.
 
 Release and packaging:
 

@@ -215,6 +215,47 @@ def fixture_hazards(source):
 class FixturePortabilityScanTests(unittest.TestCase):
     ALLOWLIST = {}
 
+    def test_signal_zero_probes_are_posix_guarded_or_reviewed(self):
+        # Entries are (relative path, enclosing function, reason).
+        allowlist = (
+            ('skills/context-stack/scripts/stack_install.py', '_pid_alive',
+             'Windows returns through the native process query before the POSIX probe.'),
+            ('tests/test_stack_probe.py', '_process_alive',
+             'Windows skips before reaching the POSIX probe.'),
+        )
+        root = HERE.parent
+        paths = list(HERE.rglob('*.py')) + list((root / 'skills').glob('**/scripts/**/*.py'))
+        unsafe = []
+        for path in sorted(paths):
+            tree = ast.parse(path.read_text(encoding='utf-8'))
+            parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+            for node in ast.walk(tree):
+                if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                        and isinstance(node.func.value, ast.Name) and node.func.value.id == 'os'
+                        and node.func.attr == 'kill' and len(node.args) >= 2
+                        and isinstance(node.args[1], ast.Constant) and node.args[1].value == 0):
+                    continue
+                ancestor = node
+                function = '<module>'
+                guarded = False
+                while ancestor in parents:
+                    child, ancestor = ancestor, parents[ancestor]
+                    if isinstance(ancestor, (ast.FunctionDef, ast.AsyncFunctionDef)) and function == '<module>':
+                        function = ancestor.name
+                    if isinstance(ancestor, ast.If) and child in ancestor.body:
+                        test = ancestor.test
+                        if (isinstance(test, ast.Compare) and isinstance(test.left, ast.Attribute)
+                                and isinstance(test.left.value, ast.Name) and test.left.value.id == 'os'
+                                and test.left.attr == 'name' and len(test.ops) == 1
+                                and isinstance(test.ops[0], ast.Eq) and len(test.comparators) == 1
+                                and isinstance(test.comparators[0], ast.Constant)
+                                and test.comparators[0].value == 'posix'):
+                            guarded = True
+                relative = path.relative_to(root).as_posix()
+                if not guarded and not any(p == relative and f == function and reason for p, f, reason in allowlist):
+                    unsafe.append('%s:%s:%s' % (relative, function, node.lineno))
+        self.assertEqual(unsafe, [])
+
     def test_scan_detects_portability_hazards(self):
         source = '''\npath.write_text("a\\r\\nb")\nself.assertEqual(str(Path("/a/b")), "/a/b")\n'''
         self.assertEqual(len(fixture_hazards(source)), 2)
@@ -1160,6 +1201,30 @@ class StaticPlatformChecks(unittest.TestCase):
                     continue
                 if "assertTrue(marker.exists()" not in source:
                     found.append("%s:%d %s.%s" % (path.name, node.lineno, cls, node.name))
+        self.assertEqual([], found)
+
+
+class CliBooleanAdviceScanTests(unittest.TestCase):
+    # This note belongs to the Python post-install planning API, not the wire CLI.
+    ALLOWLIST = {("stack_install.py", " (rtk init is optional; pass rtk_init=True)"):
+                 "post-install planning API exposes rtk_init"}
+
+    def test_context_stack_messages_do_not_advise_python_boolean_keywords(self):
+        scripts = HERE.parent / "skills" / "context-stack" / "scripts"
+        pattern = re.compile(r"\b[a-zA-Z_]\w*=(?:True|False)\b")
+        found = []
+        for path in sorted(scripts.glob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            docstrings = {id(node.body[0].value) for node in ast.walk(tree)
+                          if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                          and node.body and isinstance(node.body[0], ast.Expr)
+                          and isinstance(node.body[0].value, ast.Constant)
+                          and isinstance(node.body[0].value.value, str)}
+            for node in ast.walk(tree):
+                if (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                        and id(node) not in docstrings and pattern.search(node.value)
+                        and (path.name, node.value) not in self.ALLOWLIST):
+                    found.append("%s:%d: %s" % (path.name, node.lineno, node.value))
         self.assertEqual([], found)
 
 
