@@ -76,6 +76,23 @@ def code_seconds(relative, name):
 
 
 class ContextStackPlatformDocTests(unittest.TestCase):
+    def test_wire_missing_tool_policy_is_in_skill_and_help(self):
+        import importlib.util
+        import sys
+        scripts = str(ROOT / "skills/context-stack/scripts")
+        sys.path.insert(0, scripts)
+        try:
+            spec = importlib.util.spec_from_file_location("stack_help_missing", scripts + "/stack.py")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            help_text = normal(module.build_parser().format_help())
+        finally:
+            sys.path.remove(scripts)
+        skill = normal(read("skills/context-stack/SKILL.md"))
+        for text in (skill, help_text):
+            self.assertIn("wire skips missing tools with --tools all", text)
+            self.assertIn("explicitly named missing tools fail", text)
+
     def test_installer_platform_limit_and_alternative(self):
         for path in ("skills/context-stack/SKILL.md", "site/content/docs/context-stack.md",
                      "site/content/help/context-stack.md"):

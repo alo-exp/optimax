@@ -48,6 +48,8 @@ Python 3.9 or newer runs everything that needs no TOML (Claude Code wiring, `sta
 
 Tool installation and update via `install`, `update`, or `repair` (when a tool is missing) are macOS and Linux only. On Windows, install or update each tool using its vendor instructions, then run `doctor` and `wire`. `status`, `doctor`, and wiring remain available subject to their usual prerequisites.
 
+Wire skips missing tools with --tools all; explicitly named missing tools fail.
+
 Options: `--tools graphify,agentmemory,leanctx` or `all` (the three active tools; `retire` takes `rtk,context_mode`, and `retire --tools all` means both); `--yes`; `--dry-run`; `--opt-in a,b`; `--force` (accepted and does nothing; it will be removed in a later release); `--adopt` (overwrite an MCP entry that drifted); `--project DIR`; `--opt-out a,b` (`wire` and `repair`: withdrawal-only, cannot be combined with `--opt-in`); `--json`. An empty `--tools` is a usage error (exit 2), never "all". Naming `rtk` or `context_mode` to any command except `retire` and `status` (including `migrate`) is refused (exit 2) and points at `retire`; stored consent for them is ignored by `wire`, `repair` and `update`. Without a TTY and without `--yes` a mutating command prints the plan and exits 2. `install`, `update`, `wire`, `repair` and `retire` need an explicit `--tools` list even with stored consent, except for withdrawal-only `--opt-out`, which needs no tools. `wire --dry-run` and `repair --dry-run` report drift and exit 1 when the real run would fail, since a drifted entry stays unchanged unless `--adopt` overwrites it. Prefer `--json` when you parse the output.
 
 Typical first run:
