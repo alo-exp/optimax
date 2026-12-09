@@ -22,6 +22,7 @@ Why.
 - On Python 3.9 to 3.10 the context-stack commands that edit TOML failed half way, after they had already recorded consent or run tool commands.
 - Several error paths ended in a traceback or an unhelpful message: a ledger torn mid-row, an unusual transcript, a hostile config file, a session id that starts with a dash.
 - Test fixtures now quote temporary paths in fake Git scripts, so checks work when the temporary directory contains spaces.
+- Diff-header and CRLF test fixtures now preserve native path spelling and exact line endings across platforms.
 
 Upgrading from 0.7.5 (steps, in order):
 

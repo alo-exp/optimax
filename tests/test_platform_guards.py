@@ -193,6 +193,43 @@ def label(target):
     return "%s.%s.%s" % target
 
 
+def fixture_hazards(source):
+    hazards = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        name = node.func.attr if isinstance(node.func, ast.Attribute) else ''
+        if name == 'write_text' and node.args and isinstance(node.args[0], ast.Constant):
+            value = node.args[0].value
+            safe = any(k.arg == 'newline' and isinstance(k.value, ast.Constant) and k.value.value == '' for k in node.keywords)
+            if isinstance(value, str) and '\r\n' in value and not safe:
+                hazards.append(ast.get_source_segment(source, node))
+        if name.startswith('assert'):
+            has_path_str = any(isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id == 'str' and c.args and isinstance(c.args[0], ast.Call) and isinstance(c.args[0].func, ast.Name) and c.args[0].func.id == 'Path' for c in ast.walk(node))
+            absolute = any(isinstance(c, ast.Constant) and isinstance(c.value, str) and c.value.startswith('/') for arg in node.args for c in ([arg] if isinstance(arg, ast.Constant) else []))
+            if has_path_str and absolute:
+                hazards.append(ast.get_source_segment(source, node))
+    return hazards
+
+
+class FixturePortabilityScanTests(unittest.TestCase):
+    ALLOWLIST = {}
+
+    def test_scan_detects_portability_hazards(self):
+        source = '''\npath.write_text("a\\r\\nb")\nself.assertEqual(str(Path("/a/b")), "/a/b")\n'''
+        self.assertEqual(len(fixture_hazards(source)), 2)
+        self.assertEqual(fixture_hazards('path.write_text("a\\\\r\\\\nb", newline="")'), [])
+
+    def test_test_fixtures_are_portable_or_reviewed(self):
+        unsafe = []
+        for path in sorted(HERE.glob('*.py')):
+            for site in fixture_hazards(path.read_text(encoding='utf-8')):
+                key = path.name + ':' + site
+                if key not in self.ALLOWLIST:
+                    unsafe.append(key)
+        self.assertEqual(unsafe, [])
+
+
 class LogDiagnosticScanTests(unittest.TestCase):
     # Gateway scan returns parsed model/effort fields, not raw log lines.
     ALLOWLIST = {'receipt.py:_gateway_scan:open(path, encoding="utf-8", errors="replace")':

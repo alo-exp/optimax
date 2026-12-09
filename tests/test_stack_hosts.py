@@ -65,7 +65,8 @@ class HostCase(unittest.TestCase):
     # file helpers -----------------------------------------------------------------
     def put(self, path, content):
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content if isinstance(content, str) else json.dumps(content, indent=2) + "\n")
+        text = content if isinstance(content, str) else json.dumps(content, indent=2) + "\n"
+        path.write_bytes(text.encode('utf-8'))
         return path
 
     def jread(self, path):
@@ -915,8 +916,19 @@ class PurityAndFormattingTests(HostCase):
         sh.plan_all(ENTRIES, self.home, self.env, disable_cm_plugin=True, leanctx_config=True)
         self.assertEqual(sorted(str(p) for p in self.root.rglob("*")), before)
 
+    def test_put_preserves_crlf_under_windows_newline_translation(self):
+        original = Path.write_text
+        def windows_write(path, content, *args, **kwargs):
+            if kwargs.get('newline') is None:
+                content = content.replace('\n', '\r\n')
+            return original(path, content, *args, **kwargs)
+        with mock.patch.object(Path, 'write_text', windows_write):
+            self.put(self.settings, '{\r\n  "a": 1\r\n}\r\n')
+        self.assertEqual(self.settings.read_bytes(), b'{\r\n  "a": 1\r\n}\r\n')
+
     def test_crlf_json_round_trips_with_crlf(self):
         self.put(self.settings, '{\r\n  "a": 1\r\n}\r\n')
+        self.assertEqual(self.settings.read_bytes(), b'{\r\n  "a": 1\r\n}\r\n')
         after = self.only(sh.plan_claude_hooks(self.home, self.env)).after
         self.assertNotIn("\n", after.replace("\r\n", ""))
         self.assertTrue(sh.apply(sh.plan_claude_hooks(self.home, self.env), self.env, self.home).ok)
