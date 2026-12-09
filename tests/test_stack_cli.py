@@ -1452,6 +1452,47 @@ class CodexRegistrationVerifyTests(StackCase):
                 self.assertIn("tomllib", check["message"], check)
 
 
+class LeanctxBackupCliTests(StackCase):
+    def run_on_toml_python(self):
+        if tomllib is not None:
+            return False
+        proc = subprocess.run(['python3', '-B', '-m', 'unittest',
+                               'test_stack_cli.LeanctxBackupCliTests.' + self._testMethodName],
+                              cwd=str(Path(__file__).parent), capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        return True
+
+    def test_successful_config_command_backs_up_original_bytes(self):
+        if self.run_on_toml_python():
+            return
+        self.full_stack()
+        original = b'# distinctive original\r\ndisabled_tools = ["mine"]\r\n'
+        self.leanctx_toml.parent.mkdir(parents=True, exist_ok=True)
+        self.leanctx_toml.write_bytes(original)
+        code, result = self.js("wire", "--tools", "leanctx", "--yes", "--opt-in", "repair_tool_config")
+        self.assertEqual(code, 0, result)
+        self.assertNotEqual(self.leanctx_toml.read_bytes(), original)
+        backups = list(rt.backups_dir(self.env, self.home).rglob('*'))
+        self.assertTrue(any(p.is_file() and p.read_bytes() == original for p in backups), backups)
+
+    def test_backup_failure_aborts_before_config_command(self):
+        if self.run_on_toml_python():
+            return
+        self.full_stack()
+        original = b'# distinctive original\ndisabled_tools = ["mine"]\n'
+        write_exe(self.bin / 'lean-ctx', LEANCTX.replace(
+            '        data = load()\n        key, value = args[2], args[3]',
+            '        open(os.path.join(home, "config-set-ran"), "w").write("yes")\n        data = load()\n        key, value = args[2], args[3]'))
+        self.leanctx_toml.parent.mkdir(parents=True, exist_ok=True)
+        self.leanctx_toml.write_bytes(original)
+        with mock.patch.object(rt, 'backup_file', side_effect=OSError('backup denied')):
+            code, result = self.js("wire", "--tools", "leanctx", "--yes", "--opt-in", "repair_tool_config")
+        self.assertNotEqual(code, 0, result)
+        self.assertIn('back', str(result).lower())
+        self.assertEqual(self.leanctx_toml.read_bytes(), original)
+        self.assertFalse((self.home / 'config-set-ran').exists())
+
+
 @needs_toml
 class LeanctxPolicyCliTests(StackCase):
     """With Context Mode retired LeanCTX serves execution, search, fetch and index itself; shell, memory, graph and

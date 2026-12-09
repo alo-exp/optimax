@@ -330,7 +330,7 @@ ALLOWLIST = {
 # Only the imports/adapters actually wired to stack_write may accept root=.
 # A similarly named helper in a new file is not automatically trusted.
 CONTAINED_CALLS = {
-    STACK + "stack.py": {"si.atomic_write"},
+    STACK + "stack.py": {"si.atomic_write", "rt.backup_file"},
     STACK + "stack_hosts.py": {"_atomic_write", "rt.atomic_write", "rt.replace_contained"},
     STACK + "stack_install.py": {"_atomic_write", "rt.atomic_write", "rt.open_append", "rt.backup_file", "rt.replace_contained"},
     STACK + "stack_probe.py": {"stack_runtime.atomic_write"},
@@ -534,7 +534,85 @@ def reservation_session_filters(source, filename):
                 yield key, sessions <= platforms
 
 
+CONFIG_COMMAND_ALLOWLIST = {
+    STACK + 'stack.py:install_entries': 'Only previews installer plans without executing commands.',
+    STACK + 'stack.py:cmd_install': 'Runs installer plans rather than LeanCTX config repairs.',
+    STACK + 'stack.py:execute_wire': 'Runs post-install, service and index plans, not config-set plans.',
+    STACK + 'stack.py:cmd_wire': 'Runs project index plans rather than config-set plans.',
+    STACK + 'stack_install.py:_default_spawn': 'Generic detached service launcher receives dynamic argv.',
+    STACK + 'stack_probe.py:_default_runner': 'Generic runner receives dynamic argv; config repairs are backed up by their caller.',
+    STACK + 'stack_probe.py:mcp_handshake': 'Starts a dynamic MCP server argv for a handshake, not a config command.',
+    OPTIMAX + 'identity.py:git_github_user': 'Dynamic git arguments are the fixed global config read query.',
+    OPTIMAX + 'performance.py:_git': 'Generic git runner handles ledger operations, not user config mutations.',
+    OPTIMAX + 'performance.py:_read_ledger_csv': 'Starts an isolated CSV parser with a dynamic field limit.',
+}
+
+
+def config_command_sites(source, filename):
+    tree = ast.parse(source)
+    functions = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    def calls_in(function):
+        # Nested definitions are not executed merely by defining them.
+        def walk(node):
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                    continue
+                if isinstance(child, ast.Call):
+                    yield child
+                yield from walk(child)
+        return sorted(walk(function), key=lambda n: (n.lineno, n.col_offset))
+    calls = {f.name: calls_in(f) for f in functions}
+    helpers = set()
+    while True:
+        found = {name for name, nodes in calls.items() if any(
+            ast.unparse(c.func) in {'rt.backup_file', 'stack_write.backup_file'} | helpers for c in nodes)}
+        if found <= helpers:
+            break
+        helpers |= found
+    for function in functions:
+        backed = False
+        for call in calls_in(function):
+            name = ast.unparse(call.func)
+            if name in {'rt.backup_file', 'stack_write.backup_file'} | helpers:
+                backed = True
+            if name == 'run_plan_preserving_instructions':
+                mutates = True
+            elif name in ('subprocess.run', 'subprocess.Popen', 'subprocess.call', 'subprocess.check_call', 'subprocess.check_output'):
+                argv = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == 'args'), None)
+                literals = {n.value for n in ast.walk(argv) if isinstance(n, ast.Constant) and isinstance(n.value, str)} if argv else set()
+                fixed = isinstance(argv, (ast.List, ast.Tuple)) and all(isinstance(n, ast.Constant) for n in argv.elts)
+                mutates = not fixed or {'config', 'set'} <= literals
+            else:
+                mutates = False
+            if mutates and not backed:
+                yield filename + ':' + function.name
+                break
+
+
 class StaticPlatformChecks(unittest.TestCase):
+    def test_config_command_sweep_inventory(self):
+        sites = []
+        for directory in (STACK, OPTIMAX):
+            for path in sorted((HERE.parent / directory).glob('*.py')):
+                filename = path.relative_to(HERE.parent).as_posix()
+                sites.extend(config_command_sites(path.read_text(encoding='utf-8'), filename))
+        self.assertEqual(sorted(set(sites) - set(CONFIG_COMMAND_ALLOWLIST)), [])
+        self.assertEqual(sorted(set(CONFIG_COMMAND_ALLOWLIST) - set(sites)), [])
+
+    def test_config_command_sweep_detects_unbacked_commands(self):
+        source = 'def repair():\n    subprocess.run(["lean-ctx", "config", "set", "x", "y"])\n'
+        self.assertEqual(list(config_command_sites(source, 'example.py')), ['example.py:repair'])
+        safe = 'def repair():\n    rt.backup_file(a, b, root=r)\n    subprocess.run(["lean-ctx", "config", "set", "x", "y"])\n'
+        self.assertEqual(list(config_command_sites(safe, 'example.py')), [])
+        dynamic = 'def repair(argv):\n    subprocess.run(argv)\n'
+        self.assertEqual(list(config_command_sites(dynamic, 'example.py')), ['example.py:repair'])
+        helper = ('def save():\n    rt.backup_file(a, b, root=r)\n'
+                  'def repair():\n    save()\n    subprocess.run(["lean-ctx", "config", "set"])\n')
+        self.assertEqual(list(config_command_sites(helper, 'example.py')), [])
+        late = ('def repair():\n    subprocess.run(["lean-ctx", "config", "set"])\n'
+                '    rt.backup_file(a, b, root=r)\n')
+        self.assertEqual(list(config_command_sites(late, 'example.py')), ['example.py:repair'])
+
     def test_reservation_scanner_finds_filter_calls(self):
         source = 'filter(lambda data: data.get("session") == session, launches)'
         self.assertEqual(list(reservation_session_filters(source, 'example.py')),
@@ -551,10 +629,11 @@ class StaticPlatformChecks(unittest.TestCase):
     def test_write_scanner_catches_aliased_unsafe_helper(self):
         with tempfile.TemporaryDirectory(dir=HERE.parent) as folder:
             path = Path(folder) / "synthetic.py"
-            path.write_text("alias = atomic_write\ndef unsafe(path):\n    alias(path, 'x')\n")
-            with mock.patch.object(Path, "glob", return_value=iter([path])):
+            path.write_text("alias = atomic_write\ndef unsafe(path):\n    alias(path, 'x')\n    path.write_text('config')\n")
+            with mock.patch.object(Path, "glob", side_effect=lambda pattern: iter([path])):
                 with self.assertRaisesRegex(AssertionError, "synthetic.py:unsafe:alias"):
                     self.test_script_writes_use_containment_checked_writer()
+                self.assertTrue(any(key.endswith(':unsafe:path.write_text') for key in script_write_sites()))
 
     def test_write_scanner_catches_path_open_at_module_scope(self):
         with tempfile.TemporaryDirectory(dir=HERE.parent) as folder:
