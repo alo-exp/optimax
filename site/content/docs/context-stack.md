@@ -39,6 +39,8 @@ RTK (shell-output compression) and Context Mode (sandbox, search, fetch) were pa
 
 ## The CLI
 
+Tool installation and update via `install`, `update`, or `repair` (when a tool is missing) are macOS and Linux only. On Windows, install or update each tool using its vendor instructions, then run `doctor` and `wire`. `status`, `doctor`, and wiring remain available subject to their usual prerequisites.
+
 Run the script from the skill's `scripts/` directory, resolved from the installed plugin, never from the working tree being edited. It needs Python 3.9 or newer, and reading the Codex and lean-ctx TOML needs Python 3.11 or newer. On an older Python the commands that need TOML (writing Codex `config.toml`, editing lean-ctx's `config.toml`, removing Context Mode from Codex) refuse before recording consent or changing anything, name the reason, and print the same command line to re-run under the first of `python3.13`, `python3.12` and `python3.11` found on `PATH`; the `--json` body carries it as `rerun`. On Windows, if it cannot be safely pasted into `cmd.exe`, the message gives an argv array for a launcher without a shell (`rerun_argv` with `--json`, with `rerun` set to `null`). The script uses only the standard library.
 
 ```sh

@@ -174,6 +174,16 @@ class FakeRunner:
 
 
 class PlanTableTests(Base):
+    def test_windows_installer_block_explains_alternative(self):
+        for tool in ("graphify", "agentmemory", "leanctx"):
+            for action in ("install", "update"):
+                with self.subTest(tool=tool, action=action):
+                    blocked = si.plan_install(tool, self.ctx(platform="win32"), action=action).blocked
+                    self.assertIn("macOS and Linux only", blocked)
+                    self.assertIn("vendor instructions", blocked)
+                    self.assertIn("doctor", blocked)
+                    self.assertIn("wire", blocked)
+
     def fake_node(self, version):
         runner = FakeRunner({("node", "--version"): (0, version + "\n", ""),
                              (str(self.bin / "node"), "--version"): (0, version + "\n", "")})

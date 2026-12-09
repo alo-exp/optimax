@@ -2870,8 +2870,11 @@ def build_parser():
              "doctor": "verify plus the repair plan", "repair": "re-converge under existing consent",
              "retire": "unwire the retired tools (rtk, context_mode) and revoke their consent",
              "migrate": "write the context-stack manifest from a legacy manifest (--dry-run to preview)"}
+    limitation = ("Tool installation and update (including repair of missing tools) are macOS and Linux only. "
+                  "On Windows, install or update tools using vendor instructions, then run doctor and wire.")
     for name in COMMANDS:
-        common(sub.add_parser(name, help=helps[name]), False)
+        common(sub.add_parser(name, help=helps[name],
+                              description=limitation if name in ("install", "update", "repair") else None), False)
     return parser
 
 

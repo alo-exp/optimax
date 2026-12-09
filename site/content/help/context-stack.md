@@ -50,6 +50,8 @@ python3 -I "$S" status
 
 ## Install, wire and verify
 
+Tool installation and update via `install`, `update`, or `repair` (when a tool is missing) are macOS and Linux only. On Windows, install or update each tool using its vendor instructions, then run `doctor` and `wire`. `status`, `doctor`, and wiring remain available subject to their usual prerequisites.
+
 1. **Look first.** `status` shows what is installed and recorded. `plan` is a dry run that lists every install command, every host file change as a diff and the opt-ins that gate extra work. It writes nothing.
 
    ```sh
@@ -123,7 +125,7 @@ The stack keeps one manifest, owned by Optimax: `optimax-context-stack/v1` at `~
 
 - Every host file edit is backed up under `~/.optimax/stack/backups/`, re-validated, and restored if validation fails.
 - Optimax edits `AGENTS.md` or `CLAUDE.md` only to remove LeanCTX's marked rules block, and only under `repair_tool_config`. It never runs `rtk init --codex`.
-- Upgrade LeanCTX through the stack's `update` command rather than running `lean-ctx update` yourself. LeanCTX's own updater rewrites `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` and host hooks. The stack's `update` saves those instruction files first, restores them byte for byte afterwards and re-wires under the consent you already gave.
+- On macOS and Linux, upgrade LeanCTX through the stack's `update` command rather than running `lean-ctx update` yourself. LeanCTX's own updater rewrites `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` and host hooks. The stack's `update` saves those instruction files first, restores them byte for byte afterwards and re-wires under the consent you already gave.
 - Install commands come from a built-in table, with no `curl | sh`.
 
 Hidden values show as `<redacted>`, with their names or options kept, in plan, wire and drift output: every value in an MCP entry's `env`, `headers` and `http_headers` tables, and every secret-looking value in a server argument (a `--token` or `--api-key` option value, a `--header` or `-H` value or an `-e` or `--env` value whose name looks secret, or a secret-looking URL query value). A name looks secret when it contains token, secret, password, passwd, key, credential, auth, cookie, bearer, jwt or signature, or when it is the whole word `pat` or `sig`. A server `url` shows its password and any secret-looking query value as `<redacted>` too. A changed hidden value is marked `(value changed)` in a diff, and the drift report lists `hidden values differ: env KEY` without printing the value; `wire --adopt` names the changed key the same way.

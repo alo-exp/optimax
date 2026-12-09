@@ -812,7 +812,8 @@ def plan_install(tool, ctx=None, action="install"):
     ctx = ctx or Context()
     plan = Plan(tool=tool, action=action, capability="install", requires={"tools": {tool: ["install"]}})
     if ctx.platform not in ("darwin", "linux"):
-        return _block(plan, "unsupported platform %s (darwin and linux only)" % ctx.platform)
+        return _block(plan, "unsupported platform %s: tool installation and update are macOS and Linux only; "
+                      "install the tool using its vendor instructions, then run doctor and wire" % ctx.platform)
     return _PLANNERS[tool](plan, ctx)
 
 
