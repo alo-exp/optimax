@@ -337,6 +337,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - On Windows the agentmemory start check reads the access-denied error from a `kernel32` loaded with `use_last_error`, so a running process owned by another account is reported as running.
 - The context-stack CLI and guides now identify macOS and Linux as the supported installer platforms and point Windows users to vendor installation followed by `doctor` and `wire`.
 - Context-stack tests no longer require POSIX permission bits on Windows, while retaining exact checks on POSIX.
+- Host wiring refuses links outside the host root and preserves original bytes in backups and rollback, including a UTF-8 byte order mark.
 
 Release and packaging:
 

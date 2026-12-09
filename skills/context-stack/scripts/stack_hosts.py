@@ -1354,7 +1354,7 @@ def plan_all(entries: Mapping[str, Mapping[str, Any]], home: Optional[Any] = Non
 
 # ---------------------------------------------------------------- applier
 
-def _atomic_write(path: Path, text: str, default_mode: int = 0o600) -> None:
+def _atomic_write(path: Path, text: Any, default_mode: int = 0o600) -> None:
     target = Path(os.path.realpath(str(path)))
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -1364,7 +1364,7 @@ def _atomic_write(path: Path, text: str, default_mode: int = 0o600) -> None:
     handle, name = tempfile.mkstemp(dir=str(target.parent), prefix=".{}.".format(target.name), suffix=".tmp")
     try:
         with os.fdopen(handle, "wb") as out:
-            out.write(text.encode("utf-8"))
+            out.write(text if isinstance(text, bytes) else text.encode("utf-8"))
             out.flush()
             os.fsync(out.fileno())
         os.chmod(name, mode)
@@ -1417,10 +1417,26 @@ def apply(changes: Iterable[Change], env: Optional[Mapping[str, str]] = None, ho
     pending_receipts = []  # type: list
     for key, chain in ordered:
         path = Path(key)
+        # Host overrides are explicit roots; ordinary host paths are bounded by home.
+        roots = [_home(home)] + [p for p in (
+            _override_dir(env, "CLAUDE_CONFIG_DIR"), _override_dir(env, "CODEX_HOME"),
+            _override_dir(env, "XDG_CONFIG_HOME")) if p is not None]
+        lexical = Path(os.path.abspath(str(path)))
+        applicable = [r for r in roots if os.path.commonpath((str(lexical), os.path.abspath(str(r))))
+                      == os.path.abspath(str(r))]
+        target = Path(os.path.realpath(str(path)))
+        if not any(os.path.commonpath((str(target), os.path.realpath(str(r)))) == os.path.realpath(str(r))
+                   for r in applicable):
+            result.errors.append("{} resolves outside its host root; refusing to write".format(path))
+            continue
         try:
-            current = _read_text(path)
-        except ValueError as exc:
-            result.errors.append(str(exc))
+            try:
+                original = target.read_bytes()
+            except FileNotFoundError:
+                original = None
+            current = original.decode("utf-8-sig") if original is not None else None
+        except (OSError, UnicodeDecodeError) as exc:
+            result.errors.append("cannot read {}: {}".format(path, exc))
             continue
         expected = current
         stale = False
@@ -1464,21 +1480,22 @@ def apply(changes: Iterable[Change], env: Optional[Mapping[str, str]] = None, ho
                         os.chmod(str(backup.parent), 0o700)
                     except OSError:
                         pass
-                    _atomic_write(backup, current, default_mode=0o600)
+                    _atomic_write(backup, original, default_mode=0o600)
                 except OSError as exc:
                     result.errors.append("could not back up {} before writing ({}); left it unchanged".format(path, exc))
                     continue
                 result.backups.append(str(backup))
             try:
-                _atomic_write(path, final)
-                _validate_written(path, final)
+                # Write the already checked destination, never re-resolve the user link.
+                _atomic_write(target, final)
+                _validate_written(target, final)
             except Exception as exc:  # restore the pre-image no matter what went wrong
                 try:
                     if backup is not None and current is not None:
-                        _atomic_write(path, current)
+                        _atomic_write(target, original)
                         restored = "restored {} from backup".format(path)
                     else:
-                        os.unlink(os.path.realpath(str(path)))
+                        os.unlink(str(target))
                         restored = "removed the new file {}".format(path)
                 except OSError as inner:
                     restored = "COULD NOT restore {} ({}); backup is {}".format(path, inner, backup)
