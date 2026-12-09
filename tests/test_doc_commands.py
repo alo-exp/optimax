@@ -1540,6 +1540,16 @@ class TimingDocTests(DocTestCase):
         self.assertDocLacks(section, "same 3.5 second limit as the guard", "the newest CHANGELOG section")
 
 
+class LinkedWorktreeSyncDocTests(DocTestCase):
+    def test_team_sync_distinguishes_session_ledger_and_worktree_copy(self):
+        text = normal(read("site/content/docs/team-sync.md"))
+        self.assertDocHasAll(text, (
+            "session run from a linked worktree records its ledger in the primary checkout",
+            "syncing from the worktree acts on the worktree's own committed copy",
+            "rerun with the primary checkout as `projectroot`",
+        ), "team-sync.md")
+
+
 class SyncNoLedgerDocTests(DocTestCase):
     """0.7.6 MAC-C1 CL-013: with no ledger yet, sync and reconcile change nothing and exit 0 with `no_ledger`; the
     session_not_on refusal is for a ledger that does not show the session on."""

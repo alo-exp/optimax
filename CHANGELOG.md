@@ -181,6 +181,7 @@ Controller (`performance.py`):
 - An identical unverified `assess` retry repeats the user-facing notice without appending an event.
 - Request files inside `model-perf/` are refused even when the path uses another spelling on a case-insensitive filesystem.
 - A damaged ledger row is reported with its line number even when another row has a field over the CSV size limit.
+- Sync returns `no_ledger` on protected branches when there is no ledger; the team sync guide distinguishes a linked worktree's committed copy from the primary session ledger.
 
 Receipt (`receipt.py`):
 

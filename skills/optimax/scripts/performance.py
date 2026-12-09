@@ -3440,6 +3440,10 @@ class Engine:
         if repo is None:
             return refuse(why, detail)
         result["branch"] = repo["branch"]
+        if not repo["merging"]:
+            with self._locked(create=False) as access:
+                if self._read_ledger_bytes(access) is None:
+                    return refuse("no_ledger", status="nothing_to_commit")
         if repo["branch"] is None:
             return refuse("detached_head")
         protected = _protected_reason(repo["branch"], repo["local_default"], env)

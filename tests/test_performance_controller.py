@@ -88,6 +88,46 @@ class ControllerCase(unittest.TestCase):
         return Path(root) / "model-perf" / (user + "-model-perf.csv")
 
 
+@unittest.skipUnless(shutil.which("git"), "requires git")
+class SyncNoLedgerPrecedenceTests(ControllerCase):
+    def test_no_ledger_precedes_branch_and_hooks_but_not_disabled_gate(self):
+        repo = self.repo()
+        git(repo, "branch", "-M", "main")
+        (repo / ".optimax").mkdir()
+        (repo / ".optimax/team.json").write_text('{"schema":1,"sync":"on"}\n', encoding="utf-8")
+        git(repo, "add", ".optimax/team.json")
+        git(repo, "commit", "-q", "-m", "team")
+        git(repo, "config", "core.hooksPath", "custom-hooks")
+        for env, expected in (({"OPTIMAX_AUTOACTIVATE": "0"}, "kill_switch"),
+                              ({"OPTIMAX_SYNC": "0"}, "sync_off"),
+                              ({}, "no_ledger")):
+            with self.subTest(env=env):
+                done = self.cli(repo, "u1", "s1", "sync", env=env, timeout=10)
+                self.assertEqual(json.loads(done.stdout)["reasons"][0], expected)
+                self.assertEqual(done.returncode, 0)
+        git(repo, "checkout", "-q", "--detach")
+        done = self.cli(repo, "u1", "s1", "sync", timeout=10)
+        self.assertEqual(json.loads(done.stdout)["reasons"], ["no_ledger"])
+        self.assertEqual(done.returncode, 0)
+
+    def test_cli_no_ledger_on_main_and_protection_with_ledger(self):
+        repo = self.repo()
+        git(repo, "branch", "-M", "main")
+        (repo / ".optimax").mkdir()
+        (repo / ".optimax/team.json").write_text('{"schema":1,"sync":"on"}\n', encoding="utf-8")
+        git(repo, "add", ".optimax/team.json")
+        git(repo, "commit", "-q", "-m", "team")
+        before = git(repo, "status", "--porcelain")
+        done = self.cli(repo, "u1", "s1", "sync", timeout=10)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout)["reasons"], ["no_ledger"])
+        self.assertEqual(git(repo, "status", "--porcelain"), before)
+        self.ok(repo, "u1", "s1", "on")
+        done = self.cli(repo, "u1", "s1", "sync", timeout=10)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("protected_branch", json.loads(done.stdout)["reasons"])
+
+
 class RootNormalisationTests(ControllerCase):
 
     def test_subdirectory_root_acts_on_the_primary_checkout_and_says_so(self):
