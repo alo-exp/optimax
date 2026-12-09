@@ -164,6 +164,35 @@ class ReviewPromptSummaryDocTests(unittest.TestCase):
 
 class ContextStackPlatformDocTests(unittest.TestCase):
     def test_leanctx_overlap_repair_documents_provenance(self):
+        paths = [ROOT / "INSTALL.md", ROOT / "README.md", ROOT / "skills/context-stack/SKILL.md"]
+        for directory in ("site/content/docs", "site/content/help", "skills/context-stack/references", "docs/next"):
+            paths.extend((ROOT / directory).glob("*.md"))
+        # Exact path and sentence fragments, with reasons for any non-cleanup claims.
+        allowlist = {
+            ("skills/context-stack/SKILL.md", "# shrinks lean-ctx disabled_tools"): "Command example is qualified by the tool policy below.",
+            ("site/content/help/troubleshooting.md", "instruction-leanctx-block"): "Adjacent table rows describe different checks, not overlap removal.",
+        }
+        action = re.compile(r"\b(?:remov\w*|unhid\w*|restor\w*|shrink\w*)\b", re.I)
+        overlap = re.compile(r"overlap|disabled_tools|(?:hidden|hid)\w*.*(?:names|tools)", re.I)
+        wiring = re.compile(r"\b(?:wire|wiring|rewir\w*|upgrade\w*|repair)\b", re.I)
+        failures = []
+        seen = 0
+        for path in paths:
+            relative = path.relative_to(ROOT).as_posix()
+            for paragraph in re.split(r"\n\s*\n", path.read_text(encoding="utf-8")):
+                for sentence in re.split(r"(?<=[.!?])\s+", paragraph):
+                    if action.search(sentence) and overlap.search(sentence) and wiring.search(sentence):
+                        if any(relative == p and fragment in sentence for p, fragment in allowlist):
+                            continue
+                        seen += 1
+                        if not re.search(r"receipt|recorded as added by optimax|ownership", sentence, re.I):
+                            failures.append(relative + ": " + sentence.strip())
+        self.assertGreater(seen, 0)
+        self.assertEqual(failures, [])
+        guide = normal(read("INSTALL.md").split("- Upgrading from the five-tool stack", 1)[1].split("\n\n", 1)[0])
+        for phrase in ("only", "ownership receipt", "older wiring", "without a receipt", "stay disabled", "verify", "manual review", "config.toml", "disabled_tools"):
+            self.assertIn(phrase, guide)
+
         guide = normal(read("site/content/help/upgrading-from-0-6.md")).split("4. **re-wire the three tools.**", 1)[1].split("5. **verify.**", 1)[0]
         for phrase in ("only", "ownership receipt", "older wiring", "without a receipt", "user", "kept", "verify", "manual review"):
             self.assertIn(phrase, guide)
@@ -2145,3 +2174,32 @@ class Batch4DocTests(DocTestCase):
                     "is marked `(value changed)` in a diff",
                     "the drift report lists `hidden values differ: env key` without printing the value",
                 ), path)
+
+
+class ReviewStackLineDocTests(unittest.TestCase):
+    def test_denial_claims_disclose_manifest_exception(self):
+        paths = [ROOT / "README.md"]
+        paths += sorted((ROOT / "site/content").rglob("*.md"))
+        paths += sorted((ROOT / "skills").glob("*/SKILL.md"))
+        paths += sorted((ROOT / "skills").glob("*/references/*.md"))
+        paths += sorted((ROOT / "docs/next").glob("*.md"))
+        # Exact (path, sentence) exceptions must carry a reason.
+        allowlist = {}
+        claim = re.compile(r"(?:without|no|unless)[^.!?\n]{0,100}(?:valid|bad)[^.!?\n]{0,60}line|(?:without|no)[^.!?\n]{0,60}valid line|invalid[^.!?\n]{0,60}line", re.I)
+        denied = re.compile(r"\b(?:denied|denies|blocks?|blocked)\b", re.I)
+        failures = []
+        seen = 0
+        for path in paths:
+            relative = path.relative_to(ROOT).as_posix()
+            for sentence in re.split(r"(?<=[.!?])\s+", path.read_text(encoding="utf-8")):
+                if claim.search(sentence) and denied.search(sentence) and re.search(r"review|stack", sentence, re.I):
+                    seen += 1
+                    if (relative, sentence) in allowlist:
+                        continue
+                    if (not re.search(r"missing or unusable (?:stack )?manifest", sentence, re.I)
+                            or "agentmemory=off" not in sentence.lower()):
+                        failures.append(relative + ": " + sentence.strip())
+        help_text = normal(read("site/content/help/review-ladder.md"))
+        self.assertIn("missing or unusable stack manifest permits omission without denial", help_text)
+        self.assertGreater(seen, 0)
+        self.assertEqual(failures, [])

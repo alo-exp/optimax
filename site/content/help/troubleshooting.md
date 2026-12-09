@@ -270,7 +270,7 @@ Read the stated blocker first. It names what to grant or change. Some blockers c
 
 Symptom: a review prompt in `codex exec` ends at once with no answer and no error, and the model never ran.
 
-The review prompt check blocked it because the prompt has no valid `optimax-stack:` line. This was confirmed live on Codex CLI 0.173.0. The interactive Codex TUI shows `Blocked by hook` with the reason, but `codex exec` (also with `--json`) shows the reason nowhere. Add the stack line to the prompt, as in the [review ladder page](../docs/review-ladder.md), and run it again. For a headless Codex review run, check the stack line before you start.
+The review prompt check blocked it because the prompt has an invalid `optimax-stack:` line, or no line while review tools are listed; a missing or unusable stack manifest permits omission without denial, but a present line must be valid and set `agentmemory=off`. This was confirmed live on Codex CLI 0.173.0. The interactive Codex TUI shows `Blocked by hook` with the reason, but `codex exec` (also with `--json`) shows the reason nowhere. Add the stack line to the prompt, as in the [review ladder page](../docs/review-ladder.md), and run it again. For a headless Codex review run, check the stack line before you start.
 
 ## Version mismatch
 

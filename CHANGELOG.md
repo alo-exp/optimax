@@ -431,6 +431,7 @@ Docs.
 - Help clarifies where linked-worktree learning is synced and distinguishes the Codex sync smoke test from untested team-gate and Windows coverage.
 - Test fixtures for long graph and project paths now accommodate long temporary-directory paths.
 - Damaged-header recovery guidance now directs readers to a valid committed copy or a backup instead of a repair that cannot keep any rows.
+- Review enforcement guidance explains that a missing or unusable stack manifest permits omitting the stack line, while a supplied line must still be valid and disable agentmemory.
 
 Review ladder (`skills/review-ladder`):
 
@@ -466,6 +467,7 @@ Known limits.
 - Context-stack probes and installers, and ledger sync failures, no longer echo raw server or command diagnostics.
 - Clarified that SessionStart may run a bounded, read-only git config lookup for identity, without performing sync operations.
 - Context-stack service plan diffs hide secret-bearing command arguments in systemd units and launchd plists.
+- The five-tool upgrade guidance explains that only receipted overlap names are removed automatically and how to review names left disabled.
 
 
 ## 0.7.5
