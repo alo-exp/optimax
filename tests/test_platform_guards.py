@@ -256,6 +256,21 @@ def guarded(deco, cls_deco, source):
 
 
 class StaticPlatformChecks(unittest.TestCase):
+    def test_all_stack_plan_calls_use_instruction_preservation(self):
+        sites = []
+        offenders = []
+        for path in sorted((HERE.parent / 'skills/context-stack/scripts').glob('*.py')):
+            tree = ast.parse(path.read_text(encoding='utf-8'))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'run_plan':
+                    sites.append((path.name, node.lineno))
+                    enclosing = [fn for fn in ast.walk(tree) if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+                                 and fn.lineno <= node.lineno <= fn.end_lineno]
+                    if not any(fn.name == 'run_plan_preserving_instructions' for fn in enclosing):
+                        offenders.append((path.name, node.lineno))
+        self.assertTrue(sites, 'no run_plan calls found')
+        self.assertEqual(offenders, [], 'unprotected run_plan sites: %s' % (offenders,))
+
     def test_skill_commonpath_calls_guard_valueerror(self):
         offenders = []
         sites = []
