@@ -1945,7 +1945,7 @@ class ReleaseFixTests(Sandbox):
         root.mkdir()
         activation.write_default(root, "project", "alice", True, env={}, home=self.home, now=NOW)
         text = self.text(self.payload(cwd=str(root)))
-        self.assertIn(shlex.quote(str(SCRIPTS / "performance.py")), text)
+        self.assertIn(_hostcase.quote(str(SCRIPTS / "performance.py")), text)
         self.assertIn("--root " + _hostcase.quote(str(root)), text)
         words = text[text.index("--root "):text.index(" --session ")]
         shell = subprocess.run(["/bin/sh", "-c", "printf '%s\\n' " + words], cwd=str(self.base),

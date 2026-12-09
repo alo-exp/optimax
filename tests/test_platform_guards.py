@@ -312,11 +312,45 @@ class StaticPlatformChecks(unittest.TestCase):
         wanted = lambda s: re.search(r"stat_mode\(|S_IMODE\(", s) is not None
         self.assertEqual([], self.offenders(wanted, skip_tokens=SKIP_TOKENS))
 
+    def test_windows_command_split_handles_embedded_quotes_and_joined_flags(self):
+        import _hostcase
+        words = [r'C:\Program Files\receipt.py', '--session-id=-dash-1', '{"key":"a b"}']
+        command = subprocess.list2cmdline(words)
+        with mock.patch.object(_hostcase, "is_windows", return_value=True):
+            self.assertEqual(words, _hostcase.split(command))
+            self.assertEqual(["--session-id=-dash-1"], _hostcase.split('--session-id="-dash-1"'))
+
+    def test_printed_commands_use_host_aware_shell_helpers(self):
+        # These calls exercise POSIX shell fixtures, a POSIX-specific quote implementation,
+        # documentation examples, or stack's separately tested rerun quoting.
+        exempt = {
+            "test_activation_user.py": {"test_the_guard_form_never_starts_git", "test_git_is_still_consulted_for_matching_when_gh_names_a_user", "controller"},
+            "test_dispatch_guard.py": {"test_quote_helper_for_windows_paths"},
+            "test_performance_user.py": {"check_printed_commands_parse_with_performance_py"},
+            "test_doc_commands.py": {"test_repo_wide_stack_command_contract"},
+            "test_stack_cli.py": {"test_json_body_carries_the_requirement_and_the_rerun_command", "test_the_rerun_prefers_python313_then_312_then_311_found_on_path", "test_the_rerun_is_shell_quoted", "test_the_rerun_falls_back_to_python311_when_no_new_python_is_on_path", "test_the_toml_rerun_command_ignores_a_relative_path_entry"},
+        }
+        found = []
+        for path in sorted(HERE.glob("*.py")):
+            if path.name == "_hostcase.py":
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for function in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
+                if function.name in exempt.get(path.name, set()):
+                    continue
+                for call in ast.walk(function):
+                    if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+                        continue
+                    owner = call.func.value
+                    if (call.func.attr in ("quote", "split") and
+                        ((isinstance(owner, ast.Name) and owner.id == "shlex") or
+                         (isinstance(owner, ast.Attribute) and owner.attr == "shlex"))):
+                        found.append("%s:%d %s" % (path.name, call.lineno, function.name))
+        self.assertEqual([], found, "Use _hostcase for printed command expectations and parsing")
+
     def test_a_printed_command_is_not_compared_with_a_posix_only_quote(self):
-        # performance.py prints POSIX quoting only, so the two files that read its text keep shlex.quote.
-        files = [p for p in test_files() if p.name not in ("test_performance_user.py", "test_performance_controller.py")]
         wanted = lambda s: re.search(r"assert(?:Not)?In\([^\n]*shlex\.quote\(", s) is not None
-        self.assertEqual([], self.offenders(wanted, files=files, skip_tokens=SKIP_TOKENS))
+        self.assertEqual([], self.offenders(wanted, skip_tokens=SKIP_TOKENS))
 
     def test_a_marker_that_proves_nothing_ran_has_a_positive_control(self):
         found = []

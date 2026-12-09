@@ -442,11 +442,11 @@ class DamagedLedgerCase(ControllerCase):
         engine.prepare("sA", "codex", "executor", "low", CODEX_MODELS, list(range(7)))
         self.path = self.ledger(self.root, "u1")
         self.good = self.path.read_bytes()
-        self.script = shlex.quote(str(SCRIPT.resolve()))
+        self.script = _hostcase.quote(str(SCRIPT.resolve()))
 
     def doctor_command(self, extra=""):
         return "python3 -I -B %s --root %s%s --user u1 %sdoctor" % (
-            self.script, shlex.quote(str(self.root)), "", extra)
+            self.script, _hostcase.quote(str(self.root)), "", extra)
 
     def break_session_row(self, sequence=3, value='"yes"'):
         """Row `sequence` (1 = metadata) gets enabled: <value>, a replay-level corruption."""
@@ -651,7 +651,7 @@ class DoctorTests(DamagedLedgerCase):
         result = self.ok(repo, "u1", "sA", "doctor")
         self.assertTrue(result["git_tracked"])
         self.assertTrue(result["head_copy_valid"])
-        restore = "git -C %s restore --source=HEAD --worktree -- model-perf/u1-model-perf.csv" % shlex.quote(str(repo.resolve()))
+        restore = "git -C %s restore --source=HEAD --worktree -- model-perf/u1-model-perf.csv" % _hostcase.quote(str(repo.resolve()))
         self.assertEqual(result["restore_command"], restore)
         refused = self.cli(repo, "u1", "sA", "--repair", "doctor")
         self.assertEqual(refused.returncode, 1)
@@ -1417,7 +1417,7 @@ class AssessErrorTests(ControllerCase):
         self.assert_one_clean_line(done)
         self.assertIn("error: assess needs effective_model_id, effective_effort and execution_id from the helper's "
                       "receipt: python3 -I -B ", done.stderr)
-        self.assertIn("receipt.py codex --parent-thread s1 --task-name /root/ox_%s --since " % self.run["run_id"][:12],
+        self.assertIn("%s codex --parent-thread %s --task-name /root/ox_%s --since " % (_hostcase.quote(SCRIPT.with_name("receipt.py")), _hostcase.quote("s1"), self.run["run_id"][:12]),
                       done.stderr)
         self.assertEqual(self.ledger(self.root, "u1").read_bytes(), before)
 
@@ -1433,7 +1433,7 @@ class AssessErrorTests(ControllerCase):
         done = self.assess_without("effective_model_id", "execution_id", run=claude)
         self.assert_one_clean_line(done)
         self.assertIn("assess needs effective_model_id and execution_id from the helper's receipt: ", done.stderr)
-        self.assertIn("receipt.py claude --session-id s1 --run-id " + claude["run_id"], done.stderr)
+        self.assertIn("%s claude --session-id %s --run-id " % (_hostcase.quote(SCRIPT.with_name("receipt.py")), _hostcase.quote("s1")) + claude["run_id"], done.stderr)
         self.assertNotIn("codex", done.stderr)
 
     def test_an_invalid_receipt_field_is_reported_like_a_missing_one(self):
@@ -1870,8 +1870,8 @@ class UserAutoTests(ControllerCase):
                 self.assertIn("python3 -I -B ", lines[0])
                 remedy = ("on --user <your-id> --platform " + platform if command == "on"
                           else "status --user <your-id>")
-                self.assertIn("performance.py --root %s --session s9 %s"
-                              % (shlex.quote(str(self.root)), remedy), lines[0])
+                self.assertIn("%s --root %s --session %s %s"
+                              % (_hostcase.quote(SCRIPT), _hostcase.quote(str(self.root)), _hostcase.quote("s9"), remedy), lines[0])
                 self.assertIn("it names their ledger file, model-perf/<id>-model-perf.csv", lines[0])
                 self.assertIn("Ask the user once", lines[0])
                 self.assertFalse((self.root / "model-perf").exists())
@@ -2292,7 +2292,7 @@ class LenientOffRepairTests(DamagedLedgerCase):
         done = self.cli(repo, "u1", "sA", "off")
         self.assertEqual(done.returncode, 1)
         self.assertIn("git -C %s restore --source=HEAD --worktree -- model-perf/u1-model-perf.csv"
-                      % shlex.quote(str(repo.resolve())), done.stderr)
+                      % _hostcase.quote(str(repo.resolve())), done.stderr)
         self.assertNotIn("--repair", done.stderr.split("Or diagnose")[0])
 
 
@@ -2522,7 +2522,7 @@ class BindingMismatchRemedyRuns(ControllerCase):
         message = str(caught.exception)
         self.assertIn("binding mismatch", message)
         command = message.split("run: ", 1)[1]
-        tokens = shlex.split(command)
+        tokens = _hostcase.split(command)
         self.assertEqual(tokens[:3], ["python3", "-I", "-B"])
         self.assertEqual(tokens[tokens.index("--root") + 1], str(new))
         self.assertEqual(tokens[tokens.index("--user") + 1], "u1")
@@ -2908,8 +2908,8 @@ class DefaultOwnerMismatch(ControllerCase):
         self.assertIn("standing default belongs to a different user than --user", message)
         self.assertIn("belongs to alice", message)
         self.assertIn("resolved user is bob", message)
-        script = " ".join(("python3", "-I", "-B", shlex.quote(str(SCRIPT.resolve())), "--root", shlex.quote(str(root)),
-                           "--session", "s1"))
+        script = " ".join(("python3", "-I", "-B", _hostcase.quote(str(SCRIPT.resolve())), "--root", _hostcase.quote(str(root)),
+                           "--session", _hostcase.quote("s1")))
         self.assertIn("%s on --user alice --source auto:user" % script, message)
         self.assertIn("%s on --user bob" % script, message)
         self.assertNotIn("--user bob --source", message)
@@ -2917,7 +2917,7 @@ class DefaultOwnerMismatch(ControllerCase):
         for line in message.splitlines():  # the printed commands really work
             line = line.strip()
             if line.startswith("python3 -I -B") and " on --user alice " in line:
-                again = subprocess.run(shlex.split(line), capture_output=True, text=True, env=env)
+                again = subprocess.run(_hostcase.split(line), capture_output=True, text=True, env=env)
                 self.assertEqual(again.returncode, 0, again.stderr)
 
 
@@ -3302,12 +3302,12 @@ class TrackedDamagedLedger(ControllerCase):
     def assert_restores_head(self, command, staged):
         outside = self.base / "elsewhere"
         outside.mkdir()
-        done = subprocess.run(shlex.split(command), cwd=outside, capture_output=True, text=True,
+        done = subprocess.run(_hostcase.split(command), cwd=outside, capture_output=True, text=True,
                               env=dict(os.environ, **GIT_ENV))
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.path.read_bytes(), self.good)
         self.assertEqual(git(self.root, "ls-files", "-s", "--", str(self.path)), staged)
-        self.assertEqual(shlex.split(command), ["git", "-C", str(self.root), "restore", "--source=HEAD",
+        self.assertEqual(_hostcase.split(command), ["git", "-C", str(self.root), "restore", "--source=HEAD",
                                                "--worktree", "--", "model-perf/u1-model-perf.csv"])
 
     def stage_distinct_copy(self):
@@ -3467,7 +3467,7 @@ class ReceiptCommandCarriesSince(ControllerCase):
             "subagent": {"thread_spawn": {"parent_thread_id": "s1", "agent_path": "/root/ox_" + run["run_id"][:12]}}},
             "timestamp": self.LAUNCHED}}
         (day / "rollout-x.jsonl").write_text(json.dumps(meta) + "\n", encoding="utf-8")
-        words = shlex.split(run["receipt_command"])
+        words = _hostcase.split(run["receipt_command"])
         done = subprocess.run(words + ["--sessions-dir", str(sessions), "--now", "2026-12-07T12:00:00Z"],
                               capture_output=True, text=True)
         self.assertNotEqual(done.returncode, 2, done.stderr)  # 2 is not_found
