@@ -701,6 +701,15 @@ class InstallTests(StackCase):
 
 # ===================================================================== wire
 class WireTests(StackCase):
+    def test_explicit_missing_tool_fails_wire(self):
+        self.hosts(codex=False)
+        code, result = self.js("wire", "--platform", "claude", "--tools", "leanctx", "--yes")
+        self.assertEqual(code, 1, result)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["skipped_tools"]["leanctx"], "not installed")
+        self.assertIn("leanctx", " ".join(result["errors"]))
+        self.assertIn("not installed", " ".join(result["errors"]))
+
     def test_interactive_approval_shows_changes_beyond_sixty_diff_lines(self):
         self.hosts(codex=False)
         self.fake_tools(("lean-ctx",))

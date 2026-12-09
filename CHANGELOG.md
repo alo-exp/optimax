@@ -341,6 +341,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - The context-stack CLI and guides now identify macOS and Linux as the supported installer platforms and point Windows users to vendor installation followed by `doctor` and `wire`.
 - Context-stack tests no longer require POSIX permission bits on Windows, while retaining exact checks on POSIX.
 - Host wiring refuses links outside the host root and preserves original bytes in backups and rollback, including a UTF-8 byte order mark.
+- `wire` now fails with a diagnostic when an explicitly named tool is not installed; `--tools all` continues to skip missing tools.
 
 Release and packaging:
 

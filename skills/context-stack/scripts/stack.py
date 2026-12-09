@@ -1868,6 +1868,9 @@ def cmd_wire(c, repair=False):
     view = c.view(caps)
     require_toml(c, toml_reasons(c, view, "repair" if repair else "wire"))
     w = build_wire(c, view, post_install=not repair)
+    if not repair and c.args.tools.strip().lower() != "all":
+        w.errors.extend("%s is not installed; cannot wire it" % tool
+                        for tool, reason in w.skipped.items() if reason == "not installed")
     result = {"command": "repair" if repair else "wire", "ok": True, "hosts": c.hosts, "tools": c.tools,
               "consent_needed": view.needed(), "disclosures": disclosures_for(c), **wire_view_result(c, w)}
     installs = []
@@ -2838,7 +2841,8 @@ def build_parser():
     parser = argparse.ArgumentParser(prog="stack.py", description=__doc__.split("\n\n")[0],
                                      formatter_class=argparse.RawDescriptionHelpFormatter,
                                      epilog="Commands: " + ", ".join(COMMANDS) + ". Mutating commands (install, update, "
-                                            "wire, repair) need --yes when there is no TTY.")
+                                            "wire, repair) need --yes when there is no TTY. "
+                                            "Wire skips missing tools with --tools all; explicitly named missing tools fail.")
 
     def common(p, top):
         d = (lambda value: value) if top else (lambda value: argparse.SUPPRESS)
