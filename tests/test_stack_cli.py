@@ -2770,6 +2770,36 @@ class PluginReplacementSafetyTests(StackCase):
 
 
 class UpdaterGuardTests(StackCase):
+    def test_repair_preserves_instruction_bytes_on_installer_outcomes(self):
+        self.hosts()
+        self.fake_installers()
+        paths = [self.home / '.claude' / 'CLAUDE.md', self.home / '.codex' / 'AGENTS.md']
+        originals = [b'claude\xff\r\n', b'codex\xfe\n']
+        for path, data in zip(paths, originals):
+            path.write_bytes(data)
+        for outcome in ('success', 'failure', 'exception'):
+            with self.subTest(outcome=outcome):
+                calls = []
+                def installer(plan, dry_run=True, ctx=None):
+                    if dry_run:
+                        return real(plan, dry_run=dry_run, ctx=ctx)
+                    calls.append(plan.tool)
+                    for path in paths:
+                        path.write_bytes(b'rewritten')
+                    if outcome == 'exception':
+                        raise RuntimeError('installer failed')
+                    return {'ok': outcome == 'success', 'error': 'installer failed', 'steps': [],
+                            'tool': plan.tool, 'version': None, 'path': None}
+                real = stack.si.run_plan
+                with mock.patch.object(stack.si, 'run_plan', side_effect=installer), \
+                     mock.patch.object(stack.si, 'record_install'):
+                    try:
+                        self.js('repair', '--tools', 'leanctx', '--yes', '--platform', 'claude')
+                    except RuntimeError:
+                        self.assertEqual(outcome, 'exception')
+                self.assertEqual(calls, ['leanctx'])
+                self.assertEqual([path.read_bytes() for path in paths], originals)
+
     def assert_unreadable_update_snapshot_aborts(self):
         self.hosts(codex=False)
         self.fake_tools(("lean-ctx",))

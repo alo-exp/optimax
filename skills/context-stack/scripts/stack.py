@@ -1057,7 +1057,7 @@ def install_entries(c, view, action):
             continue
         c.ctx.commands = dict(c.ctx.commands)
         plan = si.plan_install(tool, c.ctx, action=action)
-        dry = si.run_plan(plan, dry_run=True, ctx=c.ctx)
+        dry = run_plan_preserving_instructions(c, plan, dry_run=True)
         missing = view.unmet(plan.requires)
         entry.update(plan=plan, status="blocked" if plan.blocked else "planned", blocked=plan.blocked,
                      missing=missing, notes=list(plan.notes), steps=[
@@ -1197,6 +1197,18 @@ def restore_instruction_files(c, snap, errors=None):
     return restored
 
 
+def run_plan_preserving_instructions(c, plan, dry_run=False, restored=None, errors=None):
+    if dry_run:
+        return si.run_plan(plan, dry_run=True, ctx=c.ctx)
+    snapshot = snapshot_instruction_files(c)
+    try:
+        return si.run_plan(plan, dry_run=False, ctx=c.ctx)
+    finally:
+        changed = restore_instruction_files(c, snapshot, errors=errors)
+        if restored is not None:
+            restored.extend(path for path in changed if path not in restored)
+
+
 def rewire_after_tool_change(c):
     """Re-converge host wiring (under the consent already recorded) after an installer or updater ran."""
     wired = [t for t in rt.ACTIVE_TOOLS if si.granted(t, "wire", c.home, c.env)]
@@ -1235,13 +1247,14 @@ def cmd_install(c, action):
     ok = True
     snapshot = snapshot_files(c)
     ran = False
+    restored = []
     try:
         for entry, shown in zip(entries, result["results"]):
             if entry["status"] == "skipped":
                 continue
             ran = True
             plan = entry["plan"]
-            res = si.run_plan(plan, dry_run=False, ctx=c.ctx)
+            res = run_plan_preserving_instructions(c, plan, restored=restored)
             si.record_install(res, c.ctx)
             shown["steps"] = [{"desc": s["desc"], "argv": s["argv"], "status": s["status"], "message": s["message"],
                                "hint": s["hint"]} for s in res["steps"]]
@@ -1253,7 +1266,8 @@ def cmd_install(c, action):
                 shown["status"] = "blocked" if plan.blocked else "failed"
                 shown["error"] = res["error"]
     finally:
-        restored = restore_instruction_files(c, snapshot) if ran else []
+        if ran:
+            restored.extend(path for path in restore_instruction_files(c, snapshot) if path not in restored)
     if ran:
         result["instruction_files_restored"] = restored
         result["host_files_changed_by_installer"] = [
@@ -1631,7 +1645,7 @@ def run_leanctx_config(c, w, result):
                    requires={"opt_ins": ["repair_tool_config"]})
     for change in w.leanctx_cfg:
         plan.steps.append(si.Step(kind="command", argv=list(change.argv), desc=" ".join(change.argv), timeout=60))
-    res = si.run_plan(plan, dry_run=False, ctx=c.ctx)
+    res = run_plan_preserving_instructions(c, plan)
     if not res["ok"]:
         result["notes"].append("`lean-ctx config set` did not succeed (%s); editing config.toml structurally" %
                                (res.get("error") or "unknown error"))
@@ -1706,9 +1720,10 @@ def execute_wire(c, view, w, post_install=True):
                 result["failed_opt_ins"] = sorted(si.OPT_INS)
                 return result
             done = load_post_install(c)
+            restored, restore_errors = [], []
             try:
                 for plan in w.post_plans:
-                    res = si.run_plan(plan, dry_run=False, ctx=c.ctx)
+                    res = run_plan_preserving_instructions(c, plan, restored=restored, errors=restore_errors)
                     for step, shown in zip(plan.steps, res["steps"]):
                         if shown["status"] == "ok":
                             done.add(" ".join(step.argv))
@@ -1717,8 +1732,8 @@ def execute_wire(c, view, w, post_install=True):
             except (OSError, RuntimeError) as exc:
                 result["errors"].append("host command failed: %s" % exc)
             finally:
-                restore_errors = []
-                restored = restore_instruction_files(c, snap, errors=restore_errors)
+                restored.extend(path for path in restore_instruction_files(c, snap, errors=restore_errors)
+                                if path not in restored)
                 if restored:
                     result["instruction_files_restored"] = restored
                     result["notes"].append("a tool command rewrote %s; restored byte for byte" % ", ".join(restored))
@@ -1817,7 +1832,7 @@ def execute_wire(c, view, w, post_install=True):
         if ci:
             result["notes"].append("service not started (CI)")
         else:
-            res = si.run_plan(w.service_plan, dry_run=False, ctx=c.ctx)
+            res = run_plan_preserving_instructions(c, w.service_plan)
             result["backups"].extend(res.get("backups", []))
             for path in res.get("backups", []):
                 result["notes"].append("service file backup: %s" % path)
@@ -1848,7 +1863,7 @@ def execute_wire(c, view, w, post_install=True):
             elif g is not None and g["written"]:
                 result["applied"].append(g["path"])
         if w.index_plan is not None and not w.index_plan.blocked:
-            res = si.run_plan(w.index_plan, dry_run=False, ctx=c.ctx)
+            res = run_plan_preserving_instructions(c, w.index_plan)
             result["notes"].extend(w.index_plan.disclosures)
             if not res["ok"]:
                 failed.add("project_files")
@@ -1919,7 +1934,7 @@ def cmd_wire(c, repair=False):
             if entry["status"] == "blocked":
                 pre["installs"].append({"tool": entry["tool"], "ok": False, "error": entry["blocked"]})
                 continue
-            res = si.run_plan(entry["plan"], dry_run=False, ctx=c.ctx)
+            res = run_plan_preserving_instructions(c, entry["plan"])
             si.record_install(res, c.ctx)
             pre["installs"].append({"tool": entry["tool"], "ok": res["ok"], "error": res["error"]})
         if installs:
