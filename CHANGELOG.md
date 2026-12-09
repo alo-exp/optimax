@@ -239,6 +239,7 @@ Other scripts:
 - `work_breakdown.py` refuses a write path that contains a backslash. `src\app.py` and `src/app.py` used to count as two files and could both be ready; write paths use `/` only, so the request now raises `ValueError`.
 - `work_breakdown.py` also refuses a write path that starts with a Windows drive prefix (`C:/x`, `C:x`, `c:`). It used to count `C:/proj/src/app.py` as a relative path, so it and `src/app.py` could both be ready; write paths are POSIX paths, so the request now raises `ValueError`.
 - `instruction_audit.py` no longer lets a refused symbolic link hide the real file it points to: with `CLAUDE.md` linked to `AGENTS.md` (or `AGENTS.override.md` linked to `AGENTS.md` on Codex), the real `AGENTS.md` is now read and checked, and the link is still refused.
+- `native_dispatch.py`, `ladder.py` and `performance.py` (request file and stdin), `receipt.py pi-preflight` (`models.json`, Claude run meta file) and `activation.py` (preference, team and consent files) read JSON with or without a UTF-8 byte order mark. Before, a request or `models.json` saved by Windows PowerShell 5.1 or Notepad failed with `Unexpected UTF-8 BOM`, and a hand-edited preference or team file with a BOM was ignored as corrupt.
 
 Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed here):
 

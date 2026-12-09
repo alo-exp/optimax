@@ -369,6 +369,19 @@ class DispatchTests(unittest.TestCase):
             self.assertEqual(len(done.stderr.strip().splitlines()), 1)
             self.assertNotIn("Traceback", done.stderr)
 
+    def test_cli_request_file_with_a_utf8_bom_gives_the_same_result_as_without(self):
+        body = b'{"reservation":{},"brief":"x","route":"codex-spawn","capabilities":{}}'
+        results = []
+        with tempfile.TemporaryDirectory() as directory:
+            for name, data in (("plain.json", body), ("bom.json", b"\xef\xbb\xbf" + body)):
+                path = Path(directory) / name
+                path.write_bytes(data)
+                done = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "scripts/native_dispatch.py"), str(path)],
+                                      capture_output=True, text=True, check=False)
+                results.append((done.returncode, done.stdout, done.stderr))
+        self.assertEqual(results[0], results[1])
+        self.assertNotIn("BOM", results[1][2])
+
     def test_cl_003_cli_deep_nesting_fails_with_one_error_line_when_the_parser_has_no_depth_limit(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "deep.json"

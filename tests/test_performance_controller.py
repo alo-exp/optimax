@@ -1711,6 +1711,18 @@ class RequestInputTests(ControllerCase):
         self.assertEqual(done.returncode, 1)
         self.assertIn("request must be an object", done.stderr)
 
+    def test_a_request_file_and_stdin_with_a_utf8_bom_are_read(self):
+        body = json.dumps(self.prepare_request()).encode("utf-8")
+        path = self.base / "bom-request.json"
+        path.write_bytes(b"\xef\xbb\xbf" + body)
+        done = self.cli(self.root, "u1", "s1", "prepare", str(path))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        command = [sys.executable, "-I", "-B", str(SCRIPT), "--root", str(self.root), "--user", "u1",
+                   "--session", "s1", "prepare", "-"]
+        done = subprocess.run(command, input=b"\xef\xbb\xbf" + body, capture_output=True, timeout=60,
+                              env=dict(self.env))
+        self.assertEqual(done.returncode, 0, done.stderr)
+
     def test_a_request_file_is_capped_like_stdin(self):
         limit = performance._REQUEST_LIMIT
         padding = "x" * (limit + 10)

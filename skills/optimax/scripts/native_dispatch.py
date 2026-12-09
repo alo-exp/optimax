@@ -227,7 +227,7 @@ def main(argv=None):
     try:
         if len(argv) != 1:
             raise ValueError("usage: native_dispatch.py request.json")
-        request = json.loads(Path(argv[0]).read_text(encoding="utf-8"))
+        request = json.loads(Path(argv[0]).read_text(encoding="utf-8-sig"))
         if not isinstance(request, dict) or set(request) != {"reservation", "brief", "route", "capabilities"}:
             raise ValueError("request must contain exactly reservation, brief, route, capabilities")
         print(json.dumps(prepare_dispatch(**request), sort_keys=True, allow_nan=False))
