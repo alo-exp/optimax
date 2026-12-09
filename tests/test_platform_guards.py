@@ -212,6 +212,76 @@ def fixture_hazards(source):
     return hazards
 
 
+class BomRewriteScanTests(unittest.TestCase):
+    # Reviewed publication sites: generated state, byte-exact copies/restores,
+    # or transformations that retain the BOM as part of their lossless text.
+    ALLOWLIST = {
+        ("stack_hosts.py", "record_receipts", "_atomic_write"): "generated receipt state",
+        ("stack_hosts.py", "_atomic_write", "atomic_write"): "atomic writer delegation",
+        ("stack_hosts.py", "backup_corrupt_receipts", "replace_contained"): "byte-exact rename",
+        ("stack_install.py", "_save", "_atomic_write"): "generated consent state",
+        ("stack_install.py", "write_wrapper", "_atomic_write"): "generated wrapper",
+        ("stack_install.py", "write_file", "_atomic_write"): "generated service file",
+        ("stack_install.py", "spawn_background", "_atomic_write"): "generated pid",
+        ("stack_install.py", "record_install", "_atomic_write"): "generated install state",
+        ("stack_install.py", "_load_for_update", "_atomic_write"): "byte-exact corrupt backup",
+        ("stack_install.py", "_load_for_update", "replace_contained"): "byte-exact corrupt backup rename",
+        ("stack_install.py", "_run_service_file_plan", "_atomic_write"): "byte-exact backup and restore",
+        ("stack_install.py", "provision_node", "replace_contained"): "publish downloaded binary",
+        ("stack_install.py", "apply_agentmemory_env", "backup_file"): "byte-exact backup",
+        ("stack_install.py", "apply_agentmemory_env", "_atomic_write"): "lossless decoding retains BOM",
+        ("stack_install.py", "apply_project_gitignore", "_atomic_write"): "lossless decoding retains BOM",
+        ("stack.py", "save_post_install", "atomic_write"): "generated state",
+        ("stack.py", "run_leanctx_config", "atomic_write"): "generated receipt",
+        ("stack.py", "run_leanctx_config", "backup_file"): "byte-exact backup",
+        ("stack.py", "save_tool_snapshot", "atomic_write"): "byte-exact snapshot",
+        ("stack.py", "restore_instruction_files", "atomic_write"): "byte-exact restore",
+        ("stack_runtime.py", "write_manifest", "atomic_write"): "generated manifest",
+        ("stack_probe.py", "ask", "atomic_write"): "temporary probe fixture",
+        ("stack_write.py", "backup_file", "atomic_write"): "byte-exact backup",
+        ("stack_write.py", "atomic_write", "os.replace"): "atomic publication primitive",
+        ("stack_write.py", "replace_contained", "os.replace"): "byte-exact rename primitive",
+    }
+
+    def violations(self, filename, source):
+        tree = ast.parse(source)
+        parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+        failures = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
+            if name == "replace":
+                if not (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == "os"):
+                    continue
+                name = "os.replace"
+            if name not in ("write_text", "write_bytes", "atomic_write", "_atomic_write", "backup_file", "replace_contained", "os.replace"):
+                continue
+            parent = node
+            while parent in parents and not isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                parent = parents[parent]
+            key = (filename, getattr(parent, "name", "<module>"), name)
+            # A rewritten value must explicitly pass through the shared helper.
+            guarded = any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                          and n.func.attr == "preserve_bom" for arg in node.args for n in ast.walk(arg))
+            byte_copy = (key == ("stack_hosts.py", "apply", "_atomic_write") and len(node.args) > 1
+                         and isinstance(node.args[1], ast.Name) and node.args[1].id == "original")
+            if not guarded and not byte_copy and not self.ALLOWLIST.get(key):
+                failures.append("%s:%s %s" % (filename, node.lineno, key))
+        return failures
+
+    def test_context_stack_rewrites_are_reviewed_and_guarded(self):
+        scripts = HERE.parent / "skills/context-stack/scripts"
+        violations = []
+        for path in sorted(scripts.glob("*.py")):
+            violations.extend(self.violations(path.name, path.read_text(encoding="utf-8")))
+        self.assertEqual(violations, [])
+
+    def test_sweep_rejects_deliberate_unguarded_write(self):
+        self.assertTrue(self.violations("example.py", "def rewrite(p, text):\n    p.write_text(text)\n"))
+
+
 class DiffMaskingScanTests(unittest.TestCase):
     # Only unified() may call the raw diff builder; it masks every emitted line.
     ALLOWLIST = {("stack.py", "unified", "unified_diff"): "masked by mask_secrets before return"}

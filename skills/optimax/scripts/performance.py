@@ -1972,7 +1972,11 @@ class Engine:
 
     # ------------------------------------------------------------ damaged ledgers (doctor, lenient off)
     def _read_ledger_bytes(self, access):
-        """The ledger's exact bytes (bounded), or None when there is no ledger. Never follows a symlink."""
+        """Read a damaged ledger for a bounded rewrite."""
+        return self._ledger_bytes(access, bounded=True)
+
+    def _ledger_bytes(self, access, bounded=False, existence_only=False):
+        """Read exact bytes, or check existence, without following a symlink."""
         if not access.directory_present:
             return None
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -1987,8 +1991,10 @@ class Engine:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                 raise ValueError("ledger must be a regular file")
             access.ledger_present = True
-            payload = stream.read(_DAMAGED_LEDGER_LIMIT + 1)
-        if len(payload) > _DAMAGED_LEDGER_LIMIT:
+            if existence_only:
+                return True
+            payload = stream.read(_DAMAGED_LEDGER_LIMIT + 1 if bounded else -1)
+        if bounded and len(payload) > _DAMAGED_LEDGER_LIMIT:
             raise ValueError("ledger is larger than %d bytes; inspect it by hand" % _DAMAGED_LEDGER_LIMIT)
         return payload
 
@@ -2183,7 +2189,7 @@ class Engine:
             return self._doctor(access, False)
 
     def _doctor(self, access, repair):
-        payload = self._read_ledger_bytes(access)
+        payload = self._read_ledger_bytes(access) if repair else self._ledger_bytes(access)
         report = dict(command="doctor", user_id=self.user, ledger=str(self.path),
                       relative=self._relative_ledger(), exists=payload is not None)
         if payload is None:
@@ -3453,7 +3459,7 @@ class Engine:
         result["branch"] = repo["branch"]
         if not repo["merging"]:
             with self._locked(create=False) as access:
-                if self._read_ledger_bytes(access) is None:
+                if self._ledger_bytes(access, existence_only=True) is None:
                     return refuse("no_ledger", status="nothing_to_commit")
         if repo["branch"] is None:
             return refuse("detached_head")
@@ -3527,7 +3533,7 @@ class Engine:
                         result["reconcile"] = dict(changed=False, base_rows=0)
                     else:
                         base, _ = self._parse_ledger_bytes(blob)
-                        original = self._read_ledger_bytes(access)
+                        original = self._ledger_bytes(access)
                         if original is None:
                             raise ValueError("ledger disappeared before reconciliation")
                         result["reconcile"] = self._reconcile_locked(access, rows, base, session,

@@ -664,6 +664,16 @@ class LeanctxInstructionBlockTests(HostCase):
         self.assertIn(str(agents), changes[0].description)
         self.assertEqual(agents.read_text(), "# A\n<!-- lean-ctx -->\nno close\n")
 
+    def test_apply_preserves_instruction_bom_and_unrelated_bytes(self):
+        for prefix in (b"", b"\xef\xbb\xbf"):
+            with self.subTest(prefix=prefix):
+                path = self.put(self.home / ".claude" / "CLAUDE.md", "placeholder")
+                before = b"# Mine\r\n" + LEANCTX_BLOCK.replace("\n", "\r\n").encode() + "Après  text\r\n".encode()
+                path.write_bytes(prefix + before)
+                result = sh.apply(sh.plan_leanctx_instruction_blocks([("claude", path)]), self.env, self.home)
+                self.assertTrue(result.ok, result.errors)
+                self.assertEqual(path.read_bytes(), prefix + "# Mine\r\nAprès  text\r\n".encode())
+
     def test_apply_backs_up_the_file_and_keeps_its_mode(self):
         claude = self.put(self.home / ".claude" / "CLAUDE.md", "# Mine\n\n" + LEANCTX_BLOCK)
         os.chmod(claude, 0o640)

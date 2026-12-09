@@ -24,6 +24,7 @@ Why.
 - Test fixtures now quote temporary paths in fake Git scripts, so checks work when the temporary directory contains spaces.
 - Diff-header and CRLF test fixtures now preserve native path spelling and exact line endings across platforms.
 - Process teardown tests no longer use a signal-zero probe on Windows or risk terminating the test runner.
+- Context-stack host rewrites preserve existing UTF-8 byte order marks in instruction and configuration files.
 
 Upgrading from 0.7.5 (steps, in order):
 
@@ -188,6 +189,8 @@ Controller (`performance.py`):
 - Request files inside `model-perf/` are refused even when the path uses another spelling on a case-insensitive filesystem.
 - A damaged ledger row is reported with its line number even when another row has a field over the CSV size limit.
 - Sync returns `no_ledger` on protected branches when there is no ledger; the team sync guide distinguishes a linked worktree's committed copy from the primary session ledger.
+
+- Valid large ledgers can be diagnosed and synced without the damaged-ledger rewrite size cap.
 
 Receipt (`receipt.py`):
 
@@ -427,6 +430,7 @@ Docs.
 - The team-sync guide distinguishes byte-preserving schema-2 reconciliation from the schema-1 upgrade on write.
 - Help clarifies where linked-worktree learning is synced and distinguishes the Codex sync smoke test from untested team-gate and Windows coverage.
 - Test fixtures for long graph and project paths now accommodate long temporary-directory paths.
+- Damaged-header recovery guidance now directs readers to a valid committed copy or a backup instead of a repair that cannot keep any rows.
 
 Review ladder (`skills/review-ladder`):
 

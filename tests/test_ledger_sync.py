@@ -1,6 +1,7 @@
 """Ledger git sync, repository binding and main-wins reconcile, using real temporary git repositories."""
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import _hostcase
+import ast
 import csv
 import io
 import json
@@ -111,6 +112,32 @@ class LedgerSyncTests(unittest.TestCase):
     def merge_to_main(self, path, branch):
         """Simulate a PR merge that fast-forwards origin/main to the thread branch."""
         git(path, "push", "-q", "origin", "refs/heads/%s:refs/heads/main" % branch)
+
+    def test_large_valid_ledger_sync_and_doctor_ignore_damage_cap(self):
+        root = self.clone("large", "thread-large")
+        engine = Engine(root, USER)
+        self.work(engine, "session-large")
+        before = (root / LEDGER).read_bytes()
+        with patch.object(performance, "_DAMAGED_LEDGER_LIMIT", 16):
+            report = engine.doctor()
+            self.assertTrue(report["healthy"])
+            self.assertEqual((root / LEDGER).read_bytes(), before)
+            self.assertEqual(self.sync(engine, "session-large")["status"], "committed")
+        committed = subprocess.check_output(["git", "-C", str(root), "show", "HEAD:" + LEDGER])
+        self.assertEqual(committed, before)
+
+    def test_bounded_reader_callers_are_only_damaged_rewrites(self):
+        tree = ast.parse((SCRIPTS / "performance.py").read_text(encoding="utf-8"))
+        callers = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if any(isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                       and call.func.attr == "_read_ledger_bytes" for call in ast.walk(node)):
+                    callers.add(node.name)
+        # Rewrites of damaged files must not buffer unbounded input.
+        allowlist = {"_doctor": "repair only", "_lenient_off": "damaged off rewrite",
+                     "_sync_merge": "conflict-marker rollback"}
+        self.assertEqual(callers, set(allowlist))
 
     # ---------------------------------------------------------------- binding
 

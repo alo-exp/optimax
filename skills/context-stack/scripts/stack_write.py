@@ -24,6 +24,11 @@ def contained_path(path, root, *, follow_leaf=True):
     return resolved
 
 
+def preserve_bom(text, original):
+    """Restore the UTF-8 signature stripped while decoding an existing file."""
+    return "\ufeff" + text if original is not None and original.startswith(b"\xef\xbb\xbf") else text
+
+
 def atomic_write(path, text, *, root, mode=0o600, private_dir=False,
                  preserve_mode=False, follow_leaf=True, check_target=None, sync_directory=False):
     """Write text or bytes atomically, preserving authorized symlinks by default."""

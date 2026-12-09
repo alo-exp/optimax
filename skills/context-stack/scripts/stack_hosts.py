@@ -36,11 +36,13 @@ try:
     import stack_redact
     import stack_runtime as rt
     import stack_toml
+    import stack_write
 except ImportError:  # imported as part of a package
     from . import stack_probe  # type: ignore
     from . import stack_redact  # type: ignore
     from . import stack_runtime as rt  # type: ignore
     from . import stack_toml  # type: ignore
+    from . import stack_write  # type: ignore
 
 CM_PLUGIN = "context-mode@context-mode"
 LEANCTX_PLUGIN_PREFIX = "lean-ctx@"
@@ -1374,7 +1376,7 @@ def _validate_written(path: Path, expected: str) -> None:
         raise ValueError("written content differs from the plan")
     suffix = Path(path).suffix.lower()
     if suffix == ".json":
-        json.loads(raw)
+        json.loads(raw.removeprefix("\ufeff"))
     elif suffix == ".toml":
         problem = stack_toml.check(raw.removeprefix("\ufeff"))
         if problem:
@@ -1480,9 +1482,8 @@ def apply(changes: Iterable[Change], env: Optional[Mapping[str, str]] = None, ho
                 result.backups.append(str(backup))
             try:
                 # Write the already checked destination, never re-resolve the user link.
-                written = ("\ufeff" + final if path.suffix.lower() == ".toml" and original is not None
-                           and original.startswith(b"\xef\xbb\xbf") else final)
-                _atomic_write(target, written, root=root)
+                written = stack_write.preserve_bom(final, original)
+                _atomic_write(target, stack_write.preserve_bom(final, original), root=root)
             except OSError as exc:
                 result.errors.append("could not write {}: {}".format(path, exc))
                 continue

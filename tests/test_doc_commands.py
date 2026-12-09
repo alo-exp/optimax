@@ -75,6 +75,22 @@ def code_seconds(relative, name):
     return f"{float(match.group(1)):.1f}"
 
 
+class HeaderRecoveryDocTests(unittest.TestCase):
+    def test_damaged_header_recovery_never_prescribes_repair(self):
+        paths = ("site/content/help/troubleshooting.md", "skills/optimax/references/calculator.md")
+        # No sentence prescribing repair for a damaged header is safe: no valid row can be kept.
+        allowlist = {}
+        seen = 0
+        for path in paths:
+            text = read(path)
+            for sentence in re.split(r"(?<=[.!?])\s+", text):
+                if re.search(r"(?:corrupt|damaged|mangled|unsupported)[^.!?\n]*header|header[^.!?\n]*(?:corrupt|damaged|mangled|unsupported)", sentence, re.I):
+                    seen += 1
+                    if (path, sentence) not in allowlist:
+                        self.assertNotIn("doctor --repair", sentence, (path, sentence))
+        self.assertGreaterEqual(seen, 2)
+
+
 class ActivationGitDocTests(unittest.TestCase):
     def test_policy_discloses_hook_identity_lookup(self):
         for path in ("skills/optimax/references/platforms.md", "site/content/docs/hosts-and-native-modes.md",
