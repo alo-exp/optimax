@@ -511,6 +511,60 @@ class LedgerSyncTests(unittest.TestCase):
         self.assertEqual(self.head(path), start)
         self.assertEqual(git(path, "diff", "--cached", "--name-only").stdout, "")
 
+    def test_sync_commit_field_does_not_echo_non_commit_stdout(self):
+        path = self.clone("commit-id", "thread-commit-id")
+        engine = Engine(path, USER)
+        self.work(engine, "session")
+        real_git = performance._git
+
+        def run(root, *args, **kwargs):
+            if args == ("rev-parse", "HEAD"):
+                return performance._GitResult(0, b"token-secret-xyz", "")
+            return real_git(root, *args, **kwargs)
+
+        with patch.object(performance, "_git", side_effect=run):
+            result = self.sync(engine, "session")
+        self.assertEqual(result["status"], "committed")
+        self.assertIsNone(result["commit"])
+
+    def test_git_toplevel_mismatch_does_not_echo_stdout(self):
+        wrong = self.base / "token-secret-xyz"
+        wrong.mkdir()
+        engine = Engine(self.base, USER)
+        with patch.object(performance, "_git", return_value=performance._GitResult(0, os.fsencode(wrong), "")):
+            _, reason, detail = engine._repository()
+        self.assertEqual(reason, "root_not_git_toplevel")
+        self.assertNotIn("token-secret-xyz", detail)
+
+    def test_sync_git_failures_hide_command_output(self):
+        path = self.clone("diagnostics", "thread-diagnostics")
+        engine = Engine(path, USER)
+        self.work(engine, "session")
+        real_git = performance._git
+        # Mock only the failing command. A fresh unsuccessful attempt uses the same temporary ledger.
+        cases = (
+            (("rev-parse", "--show-toplevel"), False, "not_git_repository"),
+            (("config", "--show-scope"), False, "hooks_overridden"),
+            (("-c", "core.fsmonitor=false", "ls-files"), False, "index_not_restorable"),
+            (("ls-remote",), True, "default_branch_unknown"),
+            (("add",), False, "add_failed"),
+            (("diff", "--cached"), False, "diff_failed"),
+            (("commit",), False, "commit_failed"),
+            (("fetch",), True, "fetch_failed"),
+            (("push",), True, "push_rejected"),
+        )
+        for prefix, push, reason in cases:
+            with self.subTest(command=prefix):
+                def run(root, *args, **kwargs):
+                    if args[:len(prefix)] == prefix:
+                        return performance._GitResult(3, b"stdout-token-secret-xyz", "stderr-token-secret-xyz")
+                    return real_git(root, *args, **kwargs)
+
+                with patch.object(performance, "_git", side_effect=run):
+                    result = self.sync(engine, "session", push=push)
+                self.assertIn(reason, result["reasons"], result)
+                self.assertNotIn("token-secret-xyz", result["detail"])
+
     def test_hook_rejected_commit_is_reported_and_not_bypassed(self):
         path = self.clone("hooked", "thread-h")
         engine = Engine(path, USER)
@@ -522,7 +576,7 @@ class LedgerSyncTests(unittest.TestCase):
         result = self.sync(engine, "session-h", push=True)
         self.assertEqual((result["status"], result["reasons"], result["committed"], result["pushed"]),
                          ("commit_failed", ["commit_failed"], False, False))
-        self.assertIn("ledger blocked by policy hook", result["detail"])
+        self.assertEqual(result["detail"], "<redacted>")
         self.assertEqual(self.head(path), start)
         self.assertEqual(git(self.origin, "branch", "--list", "thread-h").stdout, "")
         output = io.StringIO()
@@ -609,7 +663,7 @@ class LedgerSyncTests(unittest.TestCase):
         rejected = self.sync(engine, "session-f2", push=True)
         self.assertEqual((rejected["status"], rejected["reasons"], rejected["push_attempts"], rejected["committed"]),
                          ("push_failed", ["push_rejected"], 1, True))
-        self.assertIn("push refused by hook", rejected["detail"])
+        self.assertEqual(rejected["detail"], "<redacted>")
         self.assertEqual(self.head(path), rejected["commit"])
         self.assertNotEqual(self.head(path), pre_push_head)
         self.assertEqual(git(self.origin, "rev-parse", "refs/heads/thread-f").stdout, remote_head)
@@ -758,13 +812,14 @@ class LedgerSyncTests(unittest.TestCase):
             if args and args[0] == "add":
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(git(thread_b, "ls-files", "-u", "--", LEDGER).stdout, "")
-                return performance._GitResult(1, b"", "staging failed after updating the ledger entry")
+                return performance._GitResult(1, b"", "staging failed: token-secret-xyz")
             return result
 
         with patch.object(performance, "_git", side_effect=refuse_add):
             failed = self.sync(engine_b, "session-b", push=True)
         self.assertEqual((failed["status"], failed["reasons"], failed["restored"]),
                          ("commit_failed", ["add_failed"], True))
+        self.assertNotIn("token-secret-xyz", failed["detail"])
         self.assertEqual((thread_b / LEDGER).read_bytes(), before, "the working ledger is as it was before sync")
         self.assertEqual(git(thread_b, "ls-files", "--stage").stdout, unmerged)
         resolved = self.sync(engine_b, "session-b", push=True)  # and a later sync still resolves the conflict
@@ -991,7 +1046,8 @@ class LedgerSyncTests(unittest.TestCase):
             self.assertEqual(self.sync(engine, "session-x")["status"], "committed")
         self.assertEqual(git(path, "show", "--name-only", "--format=", "HEAD").stdout.split(), [LEDGER])
         hook = path / ".git" / "hooks" / "pre-commit"
-        hook.write_text("#!/bin/sh\necho 'hook ran' >&2\nexit 1\n", encoding="utf-8")
+        proof = path / ".git" / "hook-ran"
+        hook.write_text("#!/bin/sh\nprintf ran > .git/hook-ran\necho 'hook ran' >&2\nexit 1\n", encoding="utf-8")
         hook.chmod(0o755)
         self.work(engine, "session-y", label="y")
         bypass = {"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": "/dev/null",
@@ -1000,7 +1056,8 @@ class LedgerSyncTests(unittest.TestCase):
         with patch.dict(os.environ, bypass):
             environment = performance._git_environment(literal=False)
             result = self.sync(engine, "session-y")
-        self.assertEqual((result["status"], "hook ran" in result["detail"]), ("commit_failed", True))
+        self.assertEqual((result["status"], result["detail"]), ("commit_failed", "<redacted>"))
+        self.assertEqual(proof.read_text(), "ran")
         # Other environment configuration (cloud URL rewrites, credentials) is preserved.
         self.assertEqual((environment["GIT_CONFIG_COUNT"], environment["GIT_CONFIG_KEY_0"]),
                          ("1", "url.https://example.invalid/.insteadOf"))
@@ -1038,7 +1095,8 @@ class LedgerSyncTests(unittest.TestCase):
         path = self.clone("includes", "thread-i")
         engine = Engine(path, USER)
         hook = path / ".git" / "hooks" / "pre-commit"
-        hook.write_text("#!/bin/sh\necho 'hook ran' >&2\nexit 1\n", encoding="utf-8")
+        proof = path / ".git" / "hook-ran"
+        hook.write_text("#!/bin/sh\nprintf ran > .git/hook-ran\necho 'hook ran' >&2\nexit 1\n", encoding="utf-8")
         hook.chmod(0o755)
         self.work(engine, "session-i", label="i")
         cases = {
@@ -1053,7 +1111,9 @@ class LedgerSyncTests(unittest.TestCase):
             with self.subTest(case=name), patch.dict(os.environ, env):
                 result = self.sync(engine, "session-i")
                 self.assertEqual(result["status"], "commit_failed")
-                self.assertIn("hook ran", result["detail"])  # the hook still ran and was honored
+                self.assertEqual(result["detail"], "<redacted>")
+                self.assertEqual(proof.read_text(), "ran")
+                proof.unlink()
         # An inherited custom global config that sets hooksPath is refused before any git write.
         evil_global = self.base / "evil-global"
         evil_global.write_text("[core]\n\thooksPath = /nonexistent-hooks\n", encoding="utf-8")

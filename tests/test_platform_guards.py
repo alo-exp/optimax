@@ -193,36 +193,248 @@ def label(target):
     return "%s.%s.%s" % target
 
 
-class LogDiagnosticScanTests(unittest.TestCase):
-    # Gateway scan returns parsed model/effort fields, not raw log lines.
-    ALLOWLIST = {'receipt.py:_gateway_scan:open(path, encoding="utf-8", errors="replace")':
-                 "Gateway records are parsed into model and effort fields for receipts."}
+def diagnostic_flows(source, filename):
+    """Conservative local data-flow check, with explicit boundaries for repo-specific I/O helpers.
 
-    def test_log_read_diagnostics_are_redacted_or_reviewed(self):
+    Labels name the function containing the unsanitised flow, not the eventual CLI renderer.
+    Returned protocol/data values are reviewed separately from diagnostics in the allowlist.
+    """
+    scopes = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    tree = ast.parse(source)
+    found = set()
+
+    def walk(node):
+        yield node
+        for child in ast.iter_child_nodes(node):
+            if not isinstance(child, scopes):
+                yield from walk(child)
+
+    def name(expr):
+        return expr.attr if isinstance(expr, ast.Attribute) else getattr(expr, "id", "")
+
+    def root(expr):
+        while isinstance(expr, (ast.Subscript, ast.Attribute)):
+            expr = expr.value
+        return name(expr)
+
+    def stream(expr):
+        return (isinstance(expr, ast.Attribute) and name(expr.value) == "sys"
+                and expr.attr in ("stdout", "stderr"))
+
+    def log_path(expr):
+        for node in ast.walk(expr):
+            value = node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else name(node)
+            if any(word in value.lower() for word in ("log", "server_output", "serveroutput")):
+                return True
+        return False
+
+    for fn in (n for n in ast.walk(tree) if isinstance(n, (ast.Module, *scopes[:2]))):
+        fn_name = getattr(fn, "name", "<module>")
+        nodes = list(walk(fn))
+        tainted = {}
+        log_paths, destinations = set(), set()
+
+        def values(items):
+            return set().union(*(sources(item) for item in items))
+
+        def sources(node):
+            if node is None:
+                return set()
+            if isinstance(node, ast.Call):
+                called = name(node.func)
+                recv = node.func.value if isinstance(node.func, ast.Attribute) else None
+                if ((name(recv) == "stack_redact" and called in ("safe_diagnostic", "mask_log_line"))
+                        or (filename, called) in {("stack_probe.py", "_error_text"),
+                                                   ("performance.py", "_git_diagnostic")}):
+                    return set()
+                if called in ("communicate", "stderr_text", "stdout_text", "log_tail_lines", "_read_back", "ask", "runner"):
+                    return {called}
+                if called == "text" and filename == "performance.py":
+                    return {"stdout"}  # _GitResult.text()
+                if called in ("response", "probe_mcp", "mcp_handshake") and filename in ("stack.py", "stack_probe.py"):
+                    return {"mcp_response"}
+                if called in ("_default_opener", "_agentmemory_get") and filename == "stack_probe.py":
+                    return {"http_body"}
+                if called in ("open", "read_text", "readlines", "read"):
+                    paths = ([recv] if recv else []) + node.args[:1]
+                    mode = next((kw.value for kw in node.keywords if kw.arg == "mode"),
+                                node.args[1] if len(node.args) > 1 else None)
+                    if (called == "open" and isinstance(mode, ast.Constant) and isinstance(mode.value, str)
+                            and not any(flag in mode.value for flag in "r+")):
+                        return set()
+                    if (any(log_path(path) or root(path) in log_paths for path in paths)
+                            or filename == "receipt.py" and fn_name == "_gateway_scan" and called == "open"
+                            or filename == "stack.py" and fn_name == "log_tail_lines" and called == "read_text"):
+                        return {called} | sources(recv)
+                if called in ("len", "bool", "any", "all", "isinstance", "issubclass", "hasattr", "sum",
+                              "startswith", "endswith", "is_file", "exists", "same_path", "_hint"):
+                    return set()
+                return values([recv, *node.args, *node.keywords])
+            if isinstance(node, ast.Attribute) and node.attr in ("stdout", "stderr", "output"):
+                return set() if stream(node) or name(node.value) == "subprocess" else {node.attr}
+            if isinstance(node, ast.Name):
+                return tainted.get(node.id, set())
+            if isinstance(node, ast.IfExp):
+                return values((node.body, node.orelse))
+            if isinstance(node, (ast.Compare, ast.UnaryOp)) and (
+                    isinstance(node, ast.Compare) or isinstance(node.op, ast.Not)):
+                return set()
+            if isinstance(node, ast.comprehension):
+                return set()  # items are propagated to the loop target below, not to the result directly
+            return values(ast.iter_child_nodes(node))
+
+        def bind(target, value, labels):
+            if isinstance(target, (ast.Tuple, ast.List)):
+                if isinstance(value, (ast.Tuple, ast.List)) and len(target.elts) == len(value.elts):
+                    for part, item in zip(target.elts, value.elts):
+                        bind(part, item, sources(item))
+                else:
+                    for index, part in enumerate(target.elts):
+                        # These runners return (exit status, stdout, stderr), not three strings.
+                        if index == 0 and isinstance(value, ast.Call) and name(value.func) in ("runner", "ask"):
+                            continue
+                        bind(part, value, labels)
+                return
+            key = root(target)
+            if not key or key == "_":
+                return
+            tainted.setdefault(key, set()).update(labels)
+            if isinstance(target, ast.Name) and value is not None:
+                if log_path(value) or root(value) in log_paths or "open" in labels:
+                    log_paths.add(key)
+                if stream(value) or root(value) in destinations:
+                    destinations.add(key)
+
+        def diagnostic_labels(value):
+            # Report only the value passed to a message/result sink, not its destination or condition.
+            for label in sources(value):
+                found.add(f"{filename}:{fn_name}:{label}")
+
+        def writing_to_stream(recv):
+            return recv is not None and (stream(recv) or name(recv) in destinations
+                                        or name(recv) in ("out", "err") and filename == "stack.py")
+
+        previous = None
+        while True:
+            state = ({k: frozenset(v) for k, v in tainted.items()}, frozenset(log_paths), frozenset(destinations))
+            if state == previous:
+                break
+            previous = state
+            for node in nodes:
+                if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                    for target in node.targets if isinstance(node, ast.Assign) else (node.target,):
+                        bind(target, node.value, sources(node.value))
+                elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+                    bind(node.target, node.iter, sources(node.iter))
+                elif isinstance(node, ast.withitem) and node.optional_vars:
+                    bind(node.optional_vars, node.context_expr, sources(node.context_expr))
+                elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in (
+                        "append", "extend", "update", "add", "setdefault", "insert"):
+                    bind(node.func.value, None, values([*node.args, *node.keywords]))
+
+        for node in nodes:
+            if isinstance(node, ast.Return):
+                diagnostic_labels(node.value)
+            elif isinstance(node, ast.Raise):
+                diagnostic_labels(node.exc)
+            elif isinstance(node, ast.Call):
+                called = name(node.func)
+                recv = node.func.value if isinstance(node.func, ast.Attribute) else None
+                if (called in ("print", "say", "dump", "_fail", "fail", "refuse")
+                        or called in ("write", "writelines") and writing_to_stream(recv)
+                        or filename == "stack.py" and fn_name == "run_verify" and called == "add" and recv is None
+                        or filename == "stack_install.py" and fn_name == "run_one" and called == "update"
+                        and name(recv) == "entry"):
+                    for value in [*node.args, *(kw.value for kw in node.keywords if kw.arg not in ("file", "flush"))]:
+                        diagnostic_labels(value)
+    return sorted(found)
+
+
+class LogDiagnosticScanTests(unittest.TestCase):
+    def test_scanner_flags_indirect_subprocess_and_log_output(self):
+        source = '''\ndef leak(result, log_path):\n    text = result.stderr\n    print("failed: " + text)\n    content = log_path.read_text()\n    return {"error": content}\n'''
+        self.assertEqual(set(diagnostic_flows(source, "sample.py")),
+                         {"sample.py:leak:stderr", "sample.py:leak:read_text"})
+
+    def test_scanner_tracks_message_values_not_control_flow_or_stream_destinations(self):
+        source = '''
+import json, sys
+
+def report(proc, log_path):
+    out, err = proc.communicate()
+    data = {"status": "failed" if out else "empty"}
+    data["error"] = err
+    sys.stdout.write(json.dumps(data))
+    with open(log_path) as stream:
+        for line in stream:
+            print(line, file=sys.stderr)
+
+def other(proc, server_output):
+    if proc.stderr:
+        print("failed", file=sys.stderr)
+    contents = server_output.read_text()
+    print(len(contents))
+    return stack_redact.safe_diagnostic(proc.stderr)
+
+def status_only(ctx):
+    rc, stdout, stderr = ctx.runner(["tool"])
+    return {"rc": rc}
+
+def streamed(log_path):
+    alias = log_path
+    handle = open(alias)
+    return handle.readlines()
+
+def update(result, failed):
+    report = {}
+    report.update(error=failed.output)
+    sys.stderr.write(json.dumps(report))
+
+print(result.stderr)
+'''
+        self.assertEqual(set(diagnostic_flows(source, "sample.py")), {
+            "sample.py:report:communicate", "sample.py:report:open", "sample.py:update:output",
+            "sample.py:streamed:open", "sample.py:streamed:readlines", "sample.py:<module>:stderr",
+        })
+
+    ALLOWLIST = {
+        "stack.py:build_wire:mcp_response": "Structured MCP tool IDs are needed for disabled_tools and review of unknown capabilities.",
+        "stack.py:log_tail_lines:read_text": "Internal line reader; the diagnostic caller masks lines and uses raw lines only to select a fixed hint.",
+        "stack.py:run_verify:mcp_response": "Structured MCP tool IDs identify collisions and exposed capabilities; errors and serverInfo are sanitised.",
+        "stack_install.py:node_version:ask": "Returns a numeric version tuple, never command output.",
+        "stack_install.py:resolve_rtk_tag:ask": "The returned tag is restricted to vX.Y.Z.",
+        "stack_probe.py:_default_runner:_read_back": "Internal subprocess adapter; consumers of ask/runner are scanned separately.",
+        "stack_probe.py:agentmemory_health:http_body": "Health CLI prints HTTP status and fixed endpoint, never the body returned to API callers.",
+        "stack_probe.py:ask:runner": "Internal subprocess adapter; consumers of ask/runner are scanned separately.",
+        "stack_probe.py:mcp_handshake:mcp_response": "Internal parsed JSON-RPC data; CLI display of structured fields is reviewed separately.",
+        "stack_probe.py:rtk_identity:ask": "Success returns a parsed version; failure text is sanitised.",
+        "stack_probe.py:tool_versions:ask": "Success returns a parsed version; failure text is sanitised.",
+        "identity.py:git_github_user:communicate": "Returns a git config username to the identity resolver, which validates it as a user ID.",
+        "performance.py:_git:stderr": "Internal git result; consumers of stderr are scanned separately.",
+        "performance.py:_git:stdout": "Internal git result; consumers of stdout are scanned separately.",
+        "performance.py:_hooks_overridden:stdout": "Reported scope is restricted to the literal command and global values.",
+        "performance.py:_index_entry:stdout": "Raw binary index entry is private rollback data consumed by git update-index.",
+        "performance.py:_read_ledger_csv:communicate": "Internal CSV parser transport; payload is parsed and checked, not a diagnostic.",
+        "performance.py:_ref_ledger:stdout": "Internal git blob bytes go to the ledger parser, not a diagnostic.",
+        "performance.py:_remote_default:stdout": "Extracts a branch name from a symbolic HEAD ref, not git failure text.",
+        "performance.py:_repository:stdout": "Exposes symbolic branch identifiers; does not expose the raw command output or toplevel.",
+        "performance.py:_sync_merge:stdout": "Git blob bytes go into the ledger parser; ref comparisons control only fixed messages.",
+        "performance.py:sync:stdout": "The commit field accepts only validated SHA-1/SHA-256 object IDs; failure streams are sanitised.",
+        "performance.py:text:stdout": "Internal GitResult decoder; consumers of text() are scanned separately.",
+        "receipt.py:_gateway_scan:open": "Log records are parsed into receipt model/effort fields; only fixed tags appear in errors.",
+    }
+
+    def test_subprocess_and_log_diagnostic_flows_are_reviewed(self):
+        sites = set()
         root = HERE.parent / "skills"
-        sites, unsafe = [], []
         for folder in (root / "context-stack/scripts", root / "optimax/scripts"):
             for path in sorted(folder.glob("*.py")):
-                tree = ast.parse(path.read_text(encoding="utf-8"))
-                for fn in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
-                    for node in ast.walk(fn):
-                        if not isinstance(node, ast.Call):
-                            continue
-                        name = node.func.id if isinstance(node.func, ast.Name) else (
-                            node.func.attr if isinstance(node.func, ast.Attribute) else "")
-                        if name not in ("open", "read_text", "readlines", "log_tail_lines"):
-                            continue
-                        source = path.read_text(encoding="utf-8")
-                        text = ast.get_source_segment(source, node)
-                        context = ast.get_source_segment(source, fn)
-                        if not ("log" in text.lower() or (fn.name == "_gateway_scan" and name == "open")):
-                            continue
-                        key = "%s:%s:%s" % (path.name, fn.name, text)
-                        sites.append(key)
-                        if key not in self.ALLOWLIST and "stack_redact.mask_log_line(" not in context:
-                            unsafe.append(key)
-        self.assertTrue(any("server.log" in site for site in sites), sites)
-        self.assertFalse(unsafe, "Unreviewed log reads: " + repr(unsafe))
+                sites.update(diagnostic_flows(path.read_text(encoding="utf-8"), path.name))
+        self.assertFalse(sites - self.ALLOWLIST.keys(), "Unreviewed diagnostic flows: " +
+                         repr(sorted(sites - self.ALLOWLIST.keys())))
+        self.assertFalse(self.ALLOWLIST.keys() - sites, "Stale diagnostic allowlist entries: " +
+                         repr(sorted(self.ALLOWLIST.keys() - sites)))
+
 
 
 class WindowsLikeHostTests(unittest.TestCase):

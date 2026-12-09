@@ -65,9 +65,13 @@ def _mask_url_text(text, found):
     return "".join(parts) + text[end:]
 
 
+def safe_diagnostic(value):
+    """Retain only a fixed diagnostic from untrusted process or server output."""
+    return "EADDRINUSE" if "EADDRINUSE" in str(value) else REDACTED
+
 def mask_log_line(value):
-    """Log text is untrusted: retain only a known diagnostic, never arbitrary log content."""
-    return "EADDRINUSE" if "EADDRINUSE" in value else REDACTED
+    """Compatibility alias for untrusted log text."""
+    return safe_diagnostic(value)
 
 def mask_url(value):
     """A server ``url`` with the user-info password and secret-looking query values hidden (host, path and the other

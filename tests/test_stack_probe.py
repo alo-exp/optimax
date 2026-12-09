@@ -111,16 +111,40 @@ class McpHandshakeTests(unittest.TestCase):
         self.assertIn("timed out", result["error"])
         self.assertEqual(result["tools"], [])
 
-    def test_early_exit_reports_stderr(self):
+    def test_early_exit_never_exposes_server_stderr(self):
+        self.server.write_text('import sys\nsys.stderr.write("token-secret-xyz\\n")\nsys.exit(3)\n')
+        result = stack_probe.mcp_handshake([sys.executable, str(self.server)], {}, timeout=5)
+        self.assertFalse(result['ok'])
+        self.assertIn('exited', result['error'])
+        self.assertNotIn('token-secret-xyz', json.dumps(result))
+
+    def test_early_exit_reports_redacted_stderr(self):
         result = stack_probe.mcp_handshake(self.argv("exit"), {}, timeout=10)
         self.assertFalse(result["ok"])
         self.assertIn("exited", result["error"])
-        self.assertIn("boom", result["error"])
+        self.assertIn("<redacted>", result["error"])
+        self.assertNotIn("boom", result["error"])
+
+    def test_jsonrpc_error_does_not_expose_server_output(self):
+        self.server.write_text('import json,sys\nmsg=json.loads(sys.stdin.readline())\nprint(json.dumps({"id":msg["id"],"error":{"message":"token-secret-xyz"}}),flush=True)\n')
+        result = stack_probe.mcp_handshake([sys.executable, str(self.server)], {}, timeout=5)
+        self.assertFalse(result['ok'])
+        self.assertIn('initialize failed', result['error'])
+        self.assertNotIn('token-secret-xyz', json.dumps(result))
+
+    def test_rtk_failure_does_not_expose_subprocess_output(self):
+        def runner(argv, **kwargs):
+            return 1, 'token-secret-xyz', 'token-secret-xyz'
+        result = stack_probe.rtk_identity('rtk', runner=runner, env={})
+        self.assertFalse(result['ok'])
+        self.assertIn('failed', result['error'])
+        self.assertNotIn('token-secret-xyz', json.dumps(result))
 
     def test_jsonrpc_error_response_is_reported(self):
         result = stack_probe.mcp_handshake(self.argv("initerror"), {}, timeout=10)
         self.assertFalse(result["ok"])
-        self.assertIn("nope", result["error"])
+        self.assertIn("<redacted>", result["error"])
+        self.assertNotIn("nope", result["error"])
 
     def test_missing_executable_is_an_error_not_an_exception(self):
         result = stack_probe.mcp_handshake([str(Path(self.tmp.name) / "absent-binary")], {}, timeout=5)
@@ -520,6 +544,16 @@ class ToolVersionsTests(unittest.TestCase):
         self.assertFalse(versions["graphify"]["ok"])
         self.assertIsNone(versions["graphify"]["version"])
         self.assertIsNone(versions["graphify"]["path"])
+
+    def test_failed_version_probe_hides_command_output(self):
+        for out, err in (("token-secret-xyz", ""), ("", "token-secret-xyz")):
+            with self.subTest(out=out, err=err):
+                runner = FakeRunner({("/opt/x/lean-ctx", "--version"): (3, out, err)})
+                entry = stack_probe.tool_versions(commands={"leanctx": "/opt/x/lean-ctx"}, env={},
+                                                  runner=runner, tools=("leanctx",))["leanctx"]
+                self.assertFalse(entry["ok"])
+                self.assertIn("failed (rc=3)", entry["error"])
+                self.assertNotIn("token-secret-xyz", entry["error"])
 
     def test_explicit_commands_override_path(self):
         runner = FakeRunner({("/opt/x/lean-ctx", "--version"): (0, "lean-ctx 3.12.9", "")})

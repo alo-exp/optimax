@@ -1807,7 +1807,7 @@ def execute_wire(c, view, w, post_install=True):
             rc, _out, err = c.ctx.runner([w.leanctx_cmd, "telemetry", "off"], env=None, timeout=30)
             if rc != 0:
                 failed.add("telemetry_off")
-                result["errors"].append("`lean-ctx telemetry off` failed (rc=%s): %s" % (rc, err.strip()[:200]))
+                result["errors"].append("`lean-ctx telemetry off` failed (rc=%s): %s" % (rc, stack_redact.safe_diagnostic(err)))
             else:
                 result["notes"].append("lean-ctx telemetry is off")
                 w.completed_gates.add("telemetry_off")
@@ -2146,9 +2146,9 @@ def run_verify(c):
         if tool == "leanctx":
             names = [t for t in names if t not in disabled_cfg]
         exposed[tool] = names
-        server = got["server"] or {}
-        add("mcp:%s" % name, "pass", "%s: %d tools%s" % (name, len(names), " (%s %s)" % (
-            server.get("name"), server.get("version")) if server.get("name") else ""), tools=names)
+        server = got["server"]
+        add("mcp:%s" % name, "pass", "%s: %d tools%s" % (
+            name, len(names), " (%s)" % stack_redact.safe_diagnostic(server) if server else ""), tools=names)
     guarded = list(exposed)  # every selected MCP server whose handshake succeeded
     if len(guarded) >= 2:
         overlap = {}

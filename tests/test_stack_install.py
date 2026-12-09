@@ -391,7 +391,18 @@ class RunPlanTests(Base):
         self.assertFalse(result["ok"])
         self.assertEqual(result["steps"][0]["status"], "skipped")
 
-    def test_runs_with_consent_and_records_output(self):
+    def test_step_report_hides_both_command_streams(self):
+        self.grant("rtk")
+        for rc in (0, 3):
+            with self.subTest(rc=rc):
+                runner = FakeRunner({("brew",): (rc, "stdout-token-secret-xyz", "stderr-token-secret-xyz")})
+                plan = self.plan([si._cmd(["brew", "install", "rtk"])])
+                step = si.run_plan(plan, dry_run=False, ctx=self.ctx(runner=runner))["steps"][0]
+                self.assertEqual(step["rc"], rc)
+                self.assertNotIn("stdout-token-secret-xyz", step["stdout"])
+                self.assertNotIn("stderr-token-secret-xyz", step["stderr"])
+
+    def test_runs_with_consent_and_records_redacted_output(self):
         self.grant("rtk")
         runner = FakeRunner({("brew",): (0, "done\n", "warn\n")})
         result = si.run_plan(self.plan([si._cmd(["brew", "install", "rtk"], timeout=77)]), dry_run=False,
@@ -399,7 +410,8 @@ class RunPlanTests(Base):
         self.assertTrue(result["ok"], result)
         self.assertEqual(runner.calls[0]["argv"], ["brew", "install", "rtk"])
         self.assertEqual(runner.calls[0]["timeout"], 77)
-        self.assertEqual(result["steps"][0]["stdout"], "done\n")
+        self.assertEqual(result["steps"][0]["stdout"], "<redacted>")
+        self.assertEqual(result["steps"][0]["stderr"], "<redacted>")
 
     def test_context_mode_needs_licence_acceptance_as_well_as_install_consent(self):
         self.grant("context_mode")
@@ -494,11 +506,13 @@ class RunPlanTests(Base):
     @_hostcase.needs_posix_shell
     def test_real_subprocess_runner_executes_a_fake_binary(self):
         self.grant("rtk")
-        self.exe("faketool", 'echo "hello $1"')
-        plan = self.plan([si._cmd(["faketool", "world"])])
+        self.exe("faketool", 'printf "hello %s" "$1" > "$2"; echo "hello $1"')
+        proof = self.home / "ran.txt"
+        plan = self.plan([si._cmd(["faketool", "world", str(proof)])])
         result = si.run_plan(plan, dry_run=False, ctx=self.ctx())
         self.assertTrue(result["ok"], result)
-        self.assertEqual(result["steps"][0]["stdout"].strip(), "hello world")
+        self.assertEqual(proof.read_text(), "hello world")
+        self.assertEqual(result["steps"][0]["stdout"], "<redacted>")
 
     @_hostcase.needs_posix_shell
     def test_real_runner_timeout_path(self):
