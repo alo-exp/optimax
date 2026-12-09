@@ -102,6 +102,8 @@ Dispatch guard (`dispatch_guard.py`):
 - A hook payload over the guard's 25 MiB cap is now blocked in the shape of its event: `UserPromptSubmit` and `Stop` get `decision: block` instead of a `PreToolUse` deny that those events ignored, so an over-cap prompt or stop no longer passes.
 - Dispatch and follow-up denials now suggest a one-line `prepare --json` template usable with the documented headless script permission rule.
 
+- Codex trust guidance describes SessionStart as context, not activation, and the references clarify that the guard uses an inherited project only when `cwd` is unusable.
+
 Controller (`performance.py`):
 
 - The controller works on the primary checkout, as the guard does. `--root` at a subdirectory or a linked worktree is normalized, and the output carries `root` and, when it changed, `root_normalized_from`. If a ledger was already left at the given directory, the output carries `stray_ledger` with its path and `pending_runs`. It is not migrated. `--exact-root` uses `--root` verbatim so those runs can still be assessed, and is refused for `on` and `prepare` away from the primary checkout. `sync` and `reconcile` still follow the checkout they are given, and refuse a plain subdirectory with `root_not_primary_checkout`. `assess` with an unknown run id from a subdirectory root now names the stray ledger and `--exact-root`.

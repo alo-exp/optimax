@@ -490,6 +490,47 @@ class UsageStringTests(DocTestCase):
 
 
 class DispatchGuardDocTests(DocTestCase):
+    def test_codex_guard_root_reference_wording(self):
+        for name in ("platforms.md", "calculator.md"):
+            with self.subTest(name=name):
+                text = normal(read("skills/optimax/references/" + name))
+                self.assertIn("uses the payload `cwd` when usable, and `claude_project_dir` only when `cwd` is unusable", text)
+
+    def test_repo_wide_hook_and_guard_claims(self):
+        scripts = ROOT / "skills/optimax/scripts"
+        bad = re.compile(r"sessionstart\s+hook\s+(?:directly\s+)?(?:activates?|enables?)\s+(?:optimax|(?:the|a)\s+session)", re.I)
+        violations = []
+        for path in sorted(scripts.rglob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str) and bad.search(node.value):
+                    violations.append("%s:%s: %s" % (path.name, node.lineno, bad.search(node.value).group()))
+        sys.path.insert(0, str(scripts))
+        try:
+            import dispatch_guard
+            with tempfile.TemporaryDirectory() as tmp:
+                cwd, inherited = Path(tmp) / "cwd", Path(tmp) / "inherited"
+                cwd.mkdir()
+                inherited.mkdir()
+                env = {"CLAUDE_PROJECT_DIR": str(inherited)}
+                payload = {"session_id": "test-session", "tool_name": "spawn_agent", "cwd": str(cwd)}
+                actual = dispatch_guard._request(payload, env).bases
+                payload["cwd"] = str(cwd / "missing")
+                fallback = dispatch_guard._request(payload, env).bases
+        finally:
+            sys.path.pop(0)
+        self.assertEqual([str(cwd)], actual)
+        self.assertEqual([str(inherited)], fallback)
+        for path in REFERENCES:
+            for sentence in re.split(r"(?<=[.!?])\s+", path.read_text(encoding="utf-8")):
+                lower = normal(sentence)
+                if "`cwd`" in lower and "`claude_project_dir`" in lower and ("guard" in lower or "base directory" in lower):
+                    if "codex" in lower or path.name == "platforms.md" and "payload `cwd` first" in lower:
+                        expected = "uses the payload `cwd` when usable, and `claude_project_dir` only when `cwd` is unusable"
+                        if expected not in lower:
+                            violations.append("%s: %s" % (path.name, sentence[-300:]))
+        self.assertEqual([], violations)
+
     def test_skill_states_the_followup_rule(self):
         text = normal(read("skills/optimax/SKILL.md"))
         for contract in ("a finished helper whose run is assessed gets no follow-up work",

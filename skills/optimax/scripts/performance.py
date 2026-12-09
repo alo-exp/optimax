@@ -633,7 +633,8 @@ def codex_guard_trust(env=None, script=None):
     if missing and state == "unverified":
         names = missing[0] if len(missing) == 1 else ", ".join(missing[:-1]) + " and " + missing[-1]
         lead += ("There is no entry for the %s hook%s: trust %s too in the startup review (the SessionStart hook "
-                 "activates Optimax, the Stop hook reminds about unassessed runs, the UserPromptSubmit hook checks "
+                 "supplies activation context and reminders but cannot enable a session, the Stop hook reminds about "
+                 "unassessed runs, the UserPromptSubmit hook checks "
                  "review prompts). "
                  % (names, "s" if len(missing) > 1 else "", "them" if len(missing) > 1 else "it"))
     advice = ("Ask the user to start a new Codex session, review the \"Hooks need review\" prompt and press `t` "

@@ -2750,6 +2750,13 @@ class CodexTrustIsScopedToThisInstall(ControllerCase):
         self.config.write_text(self.entry("optimax-local") + self.entry("alo-labs-codex"), encoding="utf-8")
         self.assertEqual(self.trust(self.cache_script("alo-labs-codex"))["guard_trust"], "unverified")
 
+    def test_missing_session_start_describes_context_not_activation(self):
+        self.config.write_text(self.entry("alo-labs-codex"), encoding="utf-8")
+        text = self.trust(self.cache_script("alo-labs-codex"))["guard_trust_instruction"]
+        self.assertIn("supplies activation context and reminders", text)
+        self.assertIn("cannot enable a session", text)
+        self.assertNotIn("hook activates Optimax", text)
+
     def test_all_four_hooks_are_checked_and_missing_ones_are_named(self):
         script = self.cache_script("alo-labs-codex")
         self.config.write_text(self.entry("alo-labs-codex"), encoding="utf-8")  # pre_tool_use only
