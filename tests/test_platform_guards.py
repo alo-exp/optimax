@@ -453,6 +453,25 @@ class StaticPlatformChecks(unittest.TestCase):
         offenders = [key for key in script_write_sites() if key not in ALLOWLIST]
         self.assertEqual(offenders, [], "Write sites without a shared containment-checked writer: " + repr(offenders))
 
+    def test_fcntl_acquisitions_have_non_fcntl_lock_paths(self):
+        sites = []
+        offenders = []
+        for path in sorted((HERE.parent / 'skills').rglob('*.py')):
+            tree = ast.parse(path.read_text(encoding='utf-8'))
+            for fn in (node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))):
+                calls = [node for node in ast.walk(fn) if isinstance(node, ast.Call)
+                         and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name)
+                         and node.func.value.id == 'fcntl' and node.func.attr == 'flock'
+                         and any(isinstance(arg, ast.Attribute) and arg.attr == 'LOCK_EX'
+                                 for part in node.args for arg in ast.walk(part))]
+                for call in calls:
+                    sites.append((str(path.relative_to(HERE.parent)), call.lineno))
+                    text = ast.get_source_segment(path.read_text(encoding='utf-8'), fn)
+                    if not ('msvcrt' in text or '_locked_windows' in text):
+                        offenders.append(sites[-1])
+        self.assertTrue(sites, 'no fcntl acquisitions found')
+        self.assertEqual(offenders, [], 'fcntl acquisitions without a fallback: %s' % (offenders,))
+
     def test_all_stack_plan_calls_use_instruction_preservation(self):
         sites = []
         offenders = []

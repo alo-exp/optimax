@@ -25,10 +25,14 @@ try:
 except ImportError:  # scripts/ is on sys.path
     from stack_write import atomic_write, backup_file, contained_path, open_append, replace_contained
 
-try:  # advisory locking is unavailable on Windows; the hash check still guards writes
+try:  # POSIX advisory locking; Windows uses msvcrt below
     import fcntl
 except ImportError:  # pragma: no cover
     fcntl = None  # type: ignore
+try:
+    import msvcrt
+except ImportError:  # pragma: no cover
+    msvcrt = None  # type: ignore
 
 MANIFEST_SCHEMA = "optimax-context-stack/v1"
 LEGACY_MANIFEST_SCHEMA = "five-tool-stack/v1"
@@ -670,19 +674,31 @@ def write_manifest(payload: Mapping[str, Any], expected_hash: Optional[str],
     root = target.parent if path else state_write_root(env, home)
     resolved = contained_path(target, root)
     lock_handle = None
+    windows_locked = False
     try:
+        if fcntl is None and msvcrt is None:
+            raise OSError("manifest locking is unavailable")
+        lock_path = contained_path(target.parent / ".manifest.lock", root)
+        lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        lock_handle = open_append(lock_path, root=root)
         if fcntl is not None:
-            lock_path = contained_path(target.parent / ".manifest.lock", root)
-            lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            lock_handle = open_append(lock_path, root=root)
             fcntl.flock(lock_handle, fcntl.LOCK_EX)
+        else:
+            lock_handle.seek(0)
+            msvcrt.locking(lock_handle.fileno(), msvcrt.LK_LOCK, 1)
+            windows_locked = True
         if manifest_hash(path=target) != expected_hash:
             raise ManifestConflict("manifest changed since it was read: {}".format(target))
         atomic_write(resolved, _encode(payload), root=root, private_dir=True,
                      check_target=lambda destination: _check_not_forbidden(destination, home, env))
     finally:
         if lock_handle is not None:
-            lock_handle.close()
+            try:
+                if windows_locked:
+                    lock_handle.seek(0)
+                    msvcrt.locking(lock_handle.fileno(), msvcrt.LK_UNLCK, 1)
+            finally:
+                lock_handle.close()
     return target
 
 

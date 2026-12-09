@@ -8,6 +8,7 @@ from pathlib import Path
 import stat
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -83,6 +84,58 @@ class HostCase(unittest.TestCase):
 
     def commands(self, groups):
         return [[h["command"] for h in g["hooks"]] for g in groups]
+
+
+class ManifestLockTests(HostCase):
+    def test_no_fcntl_competing_manifest_writers_conflict(self):
+        payload, _ = rt.plan_manifest(self.env, self.home)
+        expected = rt.manifest_hash(self.env, self.home)
+        barrier = threading.Barrier(2)
+        real_hash = rt.manifest_hash
+        mutex = threading.Lock()
+
+        class WindowsLock:
+            LK_LOCK = 1
+            LK_UNLCK = 2
+
+            @staticmethod
+            def locking(fd, mode, size):
+                if mode == WindowsLock.LK_LOCK:
+                    if not mutex.acquire(timeout=3):
+                        raise RuntimeError('lock timed out')
+                else:
+                    mutex.release()
+
+        def synchronized_hash(*args, **kwargs):
+            result = real_hash(*args, **kwargs)
+            try:
+                barrier.wait(timeout=0.3)
+            except threading.BrokenBarrierError:
+                pass
+            return result
+
+        results = []
+
+        def writer(value):
+            updated = copy.deepcopy(payload)
+            updated['test_writer'] = value
+            try:
+                rt.write_manifest(updated, expected, self.env, self.home)
+                results.append(('success', value))
+            except Exception as exc:
+                results.append((type(exc).__name__, value))
+
+        with mock.patch.object(rt, 'fcntl', None), mock.patch.object(rt, 'msvcrt', WindowsLock, create=True), \
+             mock.patch.object(rt, 'manifest_hash', side_effect=synchronized_hash):
+            threads = [threading.Thread(target=writer, args=(value,)) for value in (1, 2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=4)
+            self.assertFalse(any(thread.is_alive() for thread in threads))
+        self.assertEqual(sorted(result[0] for result in results), ['ManifestConflict', 'success'])
+        winner = next(value for result, value in results if result == 'success')
+        self.assertEqual(json.loads(rt.manifest_path(self.env, self.home).read_text())['test_writer'], winner)
 
 
 # ===================================================================== Claude hooks
