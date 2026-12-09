@@ -196,6 +196,46 @@ class DocTestCase(unittest.TestCase):
         self.assertEqual(missing, [], f"{label} lacks: {missing}")
 
 
+class ByteIdentityDocTests(DocTestCase):
+    def test_team_sync_reconcile_schema_exception(self):
+        for name in ("site/content/docs/team-sync.md", "skills/optimax/references/calculator.md"):
+            with self.subTest(doc=name):
+                text = normal(read(name)).split("otherwise main's validated rows become the base", 1)[1].split("our rows after the longest common prefix", 1)[0]
+                self.assertDocHasAll(text, ("schema-2", "byte-identical", "schema-1", "upgraded", "event history", "not its serialized bytes"), name)
+
+    def test_byte_identity_claims_have_reviewed_context(self):
+        # Each claim is classified by an anchor in its sentence and its necessary context.
+        claims = {
+            "two builds from the same tree": ("releasing.md", "archives"),
+            "manifests inside the archive": ("releasing.md", "source files"),
+            "installed files were byte-identical": ("releasing.md", "release zip"),
+            "restores the instruction files byte for byte": ("context-stack.md", "snapshots them first"),
+            "blob equals the working file byte for byte": ("team-sync.md", "team_not_committed"),
+            "main's validated rows become the base": ("team-sync.md", "schema-1"),
+            "two-thread reconcile": ("team-sync.md", "0.4.0 run"),
+            "instruction files are byte-identical": ("routing.md", "stack.py update"),
+            "saves the original byte for byte": ("calculator.md", "ledger_backup"),
+            "schema-2 base stays first and byte-identical": ("calculator.md", "schema-1 base"),
+            "hooks/hooks.json` is byte-identical": ("platforms.md", "upgrade resets trust"),
+            "blob equals the working file byte for byte, so an uncommitted or staged-only": ("policy.md", "team_not_committed"),
+        }
+        paths = sorted((ROOT / "site/content/docs").glob("*.md"))
+        paths += sorted((ROOT / "skills").glob("**/references/*.md"))
+        seen = set()
+        for path in paths:
+            for paragraph in path.read_text(encoding="utf-8").splitlines():
+                for sentence in re.split(r'(?<=[.!?])\s+', paragraph):
+                    if not re.search(r'byte-identical|byte for byte', sentence, re.I):
+                        continue
+                    matches = [anchor for anchor in claims if anchor in sentence.lower() and claims[anchor][0] == path.name]
+                    with self.subTest(path=str(path.relative_to(ROOT)), sentence=sentence):
+                        self.assertEqual(len(matches), 1, "unreviewed or ambiguous byte-identity claim")
+                        anchor = matches[0]
+                        self.assertNotIn(anchor, seen, "duplicate claim")
+                        seen.add(anchor)
+                        self.assertIn(claims[anchor][1], paragraph.lower())
+        self.assertEqual(seen, set(claims), "reviewed claims disappeared")
+
 class PublicBehaviorDocTests(DocTestCase):
     def test_calculator_overview_separates_ledger_and_review_checks(self):
         text = read("skills/optimax/references/calculator.md").split("### The dispatch guard", 1)[1].split("\n\n", 2)[1]

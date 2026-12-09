@@ -69,7 +69,7 @@ Network retries are limited. Only network-looking failures on git's own `fatal:`
 `reconcile` runs inside `sync --push`, and can run alone. It does no network access and changes only the ledger file, working against the already-fetched default branch.
 
 - If that revision has no ledger, ours stands (`ours_stands`). If its rows are a prefix of ours, nothing changes (`up_to_date`).
-- Otherwise main's validated rows become the base and stay first and byte-identical. Our rows after the longest common prefix are replayed in order through the controller's own validation.
+- Otherwise main's validated rows become the base; a schema-2 base stays first and byte-identical in the working ledger, and only the replayed suffix is serialized. A schema-1 base is upgraded to schema 2 on write, retaining its event history but not its serialized bytes. Our rows after the longest common prefix are replayed in order through the controller's own validation.
 - A launch is kept only if the merged state accepts it: its epoch, rung, model, effort, session and generation must still match.
 - A launch that differs only in its epoch is re-anchored to main's current epoch (`reanchored`). This needs the same platform, role, tier, rung, exact model and model map, no reset pending, an epoch unknown to main, and a `previous_epoch` equal to main's current one. That is the case where two threads independently started the same track. A run from an earlier visit to a rung never joins a later visit.
 - Each kept run's assessment is re-recorded through the normal path, so eligibility, exclusions and any promotion or demotion are recomputed on the merged window.
