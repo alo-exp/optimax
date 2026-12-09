@@ -268,12 +268,32 @@ STASH_SOURCES = {"graphify": GRAPHIFY, "graphify-mcp": GRAPHIFY, "agentmemory": 
                  "context-mode": CONTEXT_MODE, "lean-ctx": LEANCTX, "rtk": RTK}
 
 
+class FakeExecutablePathTests(unittest.TestCase):
+    def test_interpreter_with_spaces_and_long_path(self):
+        _hostcase.require_posix_shell(self, "fake executables use a shell")
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / ("interpreter space " + "x" * 150) / ("y" * 120)
+            directory.mkdir(parents=True)
+            interpreter = directory / "python"
+            try:
+                interpreter.symlink_to(sys.executable)
+            except OSError as exc:
+                self.skipTest("symlinks unavailable: %s" % exc)
+            executable = Path(tmp) / "fake"
+            with mock.patch.object(sys, "executable", str(interpreter)):
+                write_exe(executable, "import sys\nprint(sys.argv[1])\n")
+            result = subprocess.run([str(executable), "argument with space"], capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "argument with space")
+
+
 def write_exe(path, body):
     if _hostcase.is_windows():
         raise unittest.SkipTest("the fake tools are POSIX shebang scripts")
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("#!%s\n%s" % (sys.executable, body), encoding="utf-8")
+    path.write_text("#!/bin/sh\n'''exec' %s \"$0\" \"$@\"\n' '''\n%s" %
+                    (shlex.quote(sys.executable), body), encoding="utf-8")
     path.chmod(0o755)
     return path
 

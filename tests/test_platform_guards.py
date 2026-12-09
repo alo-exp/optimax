@@ -256,6 +256,33 @@ def guarded(deco, cls_deco, source):
 
 
 class StaticPlatformChecks(unittest.TestCase):
+    def test_fake_shebangs_and_proc_reads_use_safe_sites(self):
+        offenders = []
+        sites = []
+        for path in sorted(HERE.glob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                    continue
+                if node.func.attr not in ("write_text", "write_bytes", "read_text", "read_bytes"):
+                    continue
+                for child in ast.walk(node):
+                    if not isinstance(child, ast.Constant) or not isinstance(child.value, str):
+                        continue
+                    value = child.value
+                    if node.func.attr.startswith("write") and value.startswith("#!"):
+                        sites.append((path.name, node.lineno, "shebang"))
+                        if not value.startswith(("#!/bin/sh\n", "#!/usr/bin/env node\n")):
+                            offenders.append((path.name, node.lineno, "unsafe shebang"))
+                    if node.func.attr.startswith("read") and value.startswith("/proc/"):
+                        sites.append((path.name, node.lineno, "proc"))
+                        helper = next((item for item in tree.body if isinstance(item, ast.FunctionDef)
+                                       and item.name == "_process_alive"), None)
+                        if path.name != "test_stack_probe.py" or helper is None or not (helper.lineno <= node.lineno <= helper.end_lineno):
+                            offenders.append((path.name, node.lineno, "unshared proc read"))
+        self.assertTrue(sites)
+        self.assertEqual(offenders, [], sites)
+
     def test_skill_commonpath_calls_guard_valueerror(self):
         offenders = []
         sites = []
@@ -328,7 +355,7 @@ class StaticPlatformChecks(unittest.TestCase):
             "test_dispatch_guard.py": {"test_quote_helper_for_windows_paths"},
             "test_performance_user.py": {"check_printed_commands_parse_with_performance_py"},
             "test_doc_commands.py": {"test_repo_wide_stack_command_contract"},
-            "test_stack_cli.py": {"test_json_body_carries_the_requirement_and_the_rerun_command", "test_the_rerun_prefers_python313_then_312_then_311_found_on_path", "test_the_rerun_is_shell_quoted", "test_the_rerun_falls_back_to_python311_when_no_new_python_is_on_path", "test_the_toml_rerun_command_ignores_a_relative_path_entry"},
+            "test_stack_cli.py": {"write_exe", "test_json_body_carries_the_requirement_and_the_rerun_command", "test_the_rerun_prefers_python313_then_312_then_311_found_on_path", "test_the_rerun_is_shell_quoted", "test_the_rerun_falls_back_to_python311_when_no_new_python_is_on_path", "test_the_toml_rerun_command_ignores_a_relative_path_entry"},
         }
         found = []
         for path in sorted(HERE.glob("*.py")):
