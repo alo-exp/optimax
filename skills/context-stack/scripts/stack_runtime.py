@@ -273,7 +273,7 @@ def _check_not_forbidden(path: Path, home: Optional[Any], env: Optional[Mapping[
 
 def _read_json(path: Path) -> Dict[str, Any]:
     try:
-        with Path(path).open("r", encoding="utf-8", newline="") as handle:
+        with Path(path).open("r", encoding="utf-8-sig", newline="") as handle:
             value = json.load(handle)
     except (OSError, ValueError, TypeError):
         return {}

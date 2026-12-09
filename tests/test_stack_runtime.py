@@ -849,5 +849,13 @@ class BatchThreeRuntimeTests(SandboxCase):
                          {"AGENTMEMORY_URL": "http://localhost:9", "X": "1"})
 
 
+class Utf8BomManifestTests(unittest.TestCase):
+    def test_a_hand_edited_manifest_with_a_bom_loads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "manifest.json"
+            path.write_bytes(b"\xef\xbb\xbf" + b'{"schema": "x", "tools": {}}\n')
+            self.assertEqual(rt._read_json(path), {"schema": "x", "tools": {}})
+
+
 if __name__ == "__main__":
     unittest.main()

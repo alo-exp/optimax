@@ -5240,5 +5240,14 @@ class ChildEnvScratchTests(unittest.TestCase):
         self.assertNotIn("CLAUDE_CONFIG_DIR", self._controller({}).child_env())
 
 
+class Utf8BomReadTests(unittest.TestCase):
+    def test_read_json_and_read_text_ignore_a_bom(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.json"
+            path.write_bytes(b"\xef\xbb\xbf" + b'{"a": 1}\n')
+            self.assertEqual(stack.read_json(path), {"a": 1})
+            self.assertEqual(stack.read_text(path), '{"a": 1}\n')
+
+
 if __name__ == "__main__":
     unittest.main()

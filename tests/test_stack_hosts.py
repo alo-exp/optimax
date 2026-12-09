@@ -1812,5 +1812,47 @@ class BatchFiveLeanCtxFoldTests(HostCase):
             self.assertEqual("[mcp_servers.lean-ctx]" not in after, folded, entry)
 
 
+class Utf8BomHostConfigTests(HostCase):
+    """A host config saved with a UTF-8 byte order mark reads the same as the file without it."""
+
+    def put_bom(self, path, text):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\xef\xbb\xbf" + text.encode("utf-8"))
+
+    def test_claude_mcp_plan_ignores_a_bom(self):
+        body = json.dumps({"theme": "dark", "mcpServers": {"keep": {"command": "x"}}}, indent=2) + "\n"
+        self.put(self.claude_json, body)
+        want = self.only(sh.plan_claude_mcp(ENTRIES, self.home, self.env)).after
+        self.put_bom(self.claude_json, body)
+        got = self.only(sh.plan_claude_mcp(ENTRIES, self.home, self.env))
+        self.assertEqual(got.after, want)
+        self.assertFalse(got.after.startswith("\ufeff"))
+        self.assertIn('"keep"', got.after)
+
+    def test_claude_hooks_plan_ignores_a_bom(self):
+        body = json.dumps({"theme": "dark"}, indent=2) + "\n"
+        self.put(self.settings, body)
+        want = [c.after for c in sh.plan_retire_claude(self.home, self.env, ("rtk",))]
+        self.put_bom(self.settings, body)
+        got = sh.plan_retire_claude(self.home, self.env, ("rtk",))
+        self.assertEqual([c.after for c in got], want)
+        self.assertFalse(any(c.kind == "blocked" for c in got), [c.description for c in got])
+
+    def test_retired_wiring_reads_a_bom_file(self):
+        body = json.dumps({"mcpServers": {"context-mode": {"command": "x"}}}, indent=2) + "\n"
+        self.put_bom(self.claude_json, body)
+        unreadable = []
+        found = sh.retired_wiring(self.home, ("claude",), unreadable=unreadable)
+        self.assertEqual(unreadable, [])
+        self.assertEqual([f["detail"] for f in found], ["mcpServers.context-mode"])
+
+    @needs_toml
+    def test_codex_toml_with_a_bom_is_read(self):
+        self.put_bom(self.codex_toml, '[mcp_servers.graphify]\ncommand = "/b/g"\n')
+        change = self.only(sh.plan_codex_mcp({"leanctx": ENTRIES["leanctx"]}, self.home, self.env))
+        self.assertIn("graphify", change.after)
+        self.assertFalse(change.after.startswith("\ufeff"))
+
+
 if __name__ == "__main__":
     unittest.main()
