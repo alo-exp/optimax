@@ -170,7 +170,7 @@ def _read_text(path: Path, pending: Optional[Mapping[str, str]] = None) -> Optio
     if pending is not None and str(path) in pending:
         return pending[str(path)]
     try:
-        return Path(path).read_bytes().decode("utf-8")
+        return Path(path).read_bytes().decode("utf-8-sig")  # a leading BOM is not content; a rewrite drops it
     except FileNotFoundError:
         return None
     except (OSError, UnicodeDecodeError) as exc:
@@ -1097,7 +1097,7 @@ def retired_wiring(home: Optional[Any] = None, hosts: Sequence[str] = ("claude",
 
     def load(path: Path, report: bool = True) -> Dict[str, Any]:
         try:
-            data = json.loads(Path(path).read_bytes().decode("utf-8"))
+            data = json.loads(Path(path).read_bytes().decode("utf-8-sig"))
         except FileNotFoundError:
             return {}
         except (OSError, ValueError, UnicodeDecodeError) as exc:
