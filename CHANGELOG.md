@@ -353,6 +353,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - Context-stack writes and backups, activation preferences and the Windows ledger lock now stay within their authorized home, project or explicitly configured directory.
 - Codex registration and duplicate checks accept a UTF-8 byte order mark, which is preserved when TOML wiring is updated.
 - Concurrent manifest updates on Windows are locked through the hash check and replacement, so a stale writer reports a conflict instead of losing an update.
+- Context-stack guidance now explains that editing an installed plugin file, like upgrading, requires Codex hook review and a new session.
 
 Release and packaging:
 

@@ -87,6 +87,17 @@ class ReviewPromptSummaryDocTests(unittest.TestCase):
 
 
 class ContextStackPlatformDocTests(unittest.TestCase):
+    def test_codex_plugin_trust_covers_installed_file_edits(self):
+        for path in ("skills/context-stack/SKILL.md", "skills/context-stack/references/routing.md"):
+            with self.subTest(path=path):
+                text = normal(read(path))
+                self.assertNotIn("only after a plugin upgrade", text)
+                for phrase in ("plugin upgrade", "editing any installed plugin file", "silently",
+                               "re-trust", "new session", "trust the changed user hooks",
+                               "changing the user's hooks file alone does not require re-trusting plugin hooks"):
+                    self.assertIn(phrase, text, path)
+                self.assertNotIn("trust all four optimax hooks", text)
+
     def test_wire_missing_tool_policy_is_in_skill_and_help(self):
         import importlib.util
         import sys
@@ -1974,14 +1985,6 @@ class Batch4DocTests(DocTestCase):
     FULL_REDACTION_PAGES = ("skills/context-stack/SKILL.md", "site/content/docs/context-stack.md",
                             "site/content/help/context-stack.md")
     REDACTION_PAGES = (*FULL_REDACTION_PAGES, "skills/context-stack/references/routing.md")
-
-    def test_the_context_stack_trust_advice_trusts_only_the_changed_user_hooks(self):
-        for path in self.TRUST_PAGES:
-            text = normal(read(path))
-            with self.subTest(path=path):
-                self.assertDocHasAll(text, ("trust the changed user hooks", "need trusting again only after a plugin upgrade"),
-                                     path)
-                self.assertDocLacks(text, "trust all four optimax hooks", path)
 
     def test_every_codex_receipt_command_in_the_docs_carries_since(self):
         for path in OWNED_DOCS:
