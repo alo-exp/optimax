@@ -95,7 +95,7 @@ A merge in progress without a ledger conflict is refused until you finish it.
 
 ## Limits
 
-- Live testing exercised sync with Claude Code on Linux. It was not exercised on Codex or Windows.
+- Live testing exercised sync with Claude Code on Linux. A Codex smoke test of the released 0.4.0 package ran `prepare`, `assess` and `sync --push` on a branch, using the old `OPTIMAX_SYNC=1` enabler. No Codex run of the 0.6.0 team gate is recorded, and Windows was not exercised for sync.
 - The ledger commit runs your repository's commit hooks while the ledger is locked, so those hooks must not call the controller.
 - Older controllers (0.3.0 to 0.5.0) read a team file with a `sync` key as invalid. This does not affect activation, and they never sync from it.
 

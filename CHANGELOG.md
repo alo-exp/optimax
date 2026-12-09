@@ -415,6 +415,7 @@ Known limits.
 - The Pi session and OmniRoute log formats and the model-over-provider `compat` precedence were observed on Pi 1.7.0 and OmniRoute on 2026-12-04, not taken from Pi's source. The 5 s window slack is a judgement, not measured.
 - The README's five-tool upgrade steps and its `retire` example now show `--dry-run` and `--yes`, so they run without a TTY; without `--yes` the commands print the plan and exit 2.
 - The context-stack scripts accept a UTF-8 byte order mark in a Claude or Codex config, the lean-ctx config and a hand-edited manifest. A file saved by a Windows tool is read as if the mark were absent, instead of being reported as invalid JSON or TOML. A rewrite of such a file drops the mark and keeps everything else.
+- Help now distinguishes the released 0.4.0 Codex sync smoke test from the unrecorded Codex test of the 0.6.0 team gate and the untested Windows sync path.
 
 
 ## 0.7.5
