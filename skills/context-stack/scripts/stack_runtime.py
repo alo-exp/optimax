@@ -16,11 +16,14 @@ import json
 import os
 import re
 import shutil
-import stat
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
+
+try:
+    from .stack_write import atomic_write, backup_file, contained_path, open_append, replace_contained
+except ImportError:  # scripts/ is on sys.path
+    from stack_write import atomic_write, backup_file, contained_path, open_append, replace_contained
 
 try:  # advisory locking is unavailable on Windows; the hash check still guards writes
     import fcntl
@@ -236,19 +239,23 @@ def prune_backups(env: Optional[Mapping[str, str]] = None, home: Optional[Any] =
     each keep their newest ``keep``.  Never raises."""
     removed = []  # type: List[str]
     try:
-        root = backups_dir(env, home)
+        boundary = state_write_root(env, home)
+        root = contained_path(backups_dir(env, home), boundary)
         entries = sorted(p for p in root.iterdir() if _BACKUP_STAMP.match(p.name)) if root.is_dir() else []
         groups = ([p for p in entries if not p.name.endswith("-pre-install")],
                   [p for p in entries if p.name.endswith("-pre-install")])
         stale = [p for group in groups for p in group[:max(len(group) - keep, 0)]]
-        state = state_dir(env, home)
+        state = contained_path(state_dir(env, home), boundary)
         for prefix in ("consent.json.corrupt-", "receipts.json.corrupt-"):
             copies = sorted(p for p in state.iterdir() if p.name.startswith(prefix)) if state.is_dir() else []
             stale += copies[:max(len(copies) - keep_corrupt, 0)]
     except OSError:
         return removed
     for path in stale:
-        _remove(path)
+        try:
+            _remove(contained_path(path, boundary, follow_leaf=False))
+        except OSError:
+            continue
         removed.append(str(path))
     return removed
 
@@ -632,6 +639,11 @@ def validate(payload: Mapping[str, Any], require_commands: bool = False,
 
 # ---------------------------------------------------------------- writing
 
+def state_write_root(env=None, home=None):
+    """An explicit state directory is authorized; the default must stay in HOME."""
+    return state_dir(env, home) if _value(_environ(env), "OPTIMAX_STACK_HOME") else _home(home)
+
+
 def _encode(payload: Mapping[str, Any]) -> str:
     persisted = {key: value for key, value in payload.items() if not str(key).startswith("_")}
     return json.dumps(persisted, indent=2, ensure_ascii=False) + "\n"
@@ -652,38 +664,20 @@ def write_manifest(payload: Mapping[str, Any], expected_hash: Optional[str],
     verdict = validate({k: v for k, v in payload.items() if not str(k).startswith("_")})
     if not verdict["valid"]:
         raise ValueError("invalid manifest: " + "; ".join(verdict["errors"]))
-    encoded = _encode(payload)
-    created = not target.parent.exists()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if created:  # a state folder that already existed (possibly shared) keeps its mode
-        try:
-            target.parent.chmod(stat.S_IRWXU)
-        except OSError:
-            pass
+    root = target.parent if path else state_write_root(env, home)
+    resolved = contained_path(target, root)
     lock_handle = None
-    temporary = None  # type: Optional[Path]
     try:
         if fcntl is not None:
-            lock_handle = open(str(target.parent / ".manifest.lock"), "a")
+            lock_path = contained_path(target.parent / ".manifest.lock", root)
+            lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            lock_handle = open_append(lock_path, root=root)
             fcntl.flock(lock_handle, fcntl.LOCK_EX)
         if manifest_hash(path=target) != expected_hash:
             raise ManifestConflict("manifest changed since it was read: {}".format(target))
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n", dir=str(target.parent),
-                                         prefix=".manifest-", delete=False) as handle:
-            handle.write(encoded)
-            temporary = Path(handle.name)
-        try:
-            temporary.chmod(stat.S_IRUSR | stat.S_IWUSR)
-        except OSError:
-            pass
-        os.replace(str(temporary), str(target))
-        temporary = None
+        atomic_write(resolved, _encode(payload), root=root, private_dir=True,
+                     check_target=lambda destination: _check_not_forbidden(destination, home, env))
     finally:
-        if temporary is not None:
-            try:
-                temporary.unlink()
-            except OSError:
-                pass
         if lock_handle is not None:
             lock_handle.close()
     return target

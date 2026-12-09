@@ -825,6 +825,17 @@ class ApplyTests(HostCase):
         self.assertEqual(self.jread(self.settings), {"b": 1})
         self.assertIn("graphify", sh.load_receipts(self.env, self.home)["projections"]["claude"])
 
+    @_hostcase.needs_symlinks
+    def test_receipts_refuse_external_target(self):
+        path = rt.receipts_path({}, self.home)
+        path.parent.mkdir(parents=True)
+        outside = self.home / ".." / "outside-receipts"
+        outside.write_bytes(b"{}")
+        path.symlink_to(outside)
+        with self.assertRaisesRegex(OSError, "outside"):
+            sh.record_receipts([("claude", "agentmemory", {})], {}, self.home)
+        self.assertEqual(outside.read_bytes(), b"{}")
+
     def test_receipts_preserve_foreign_keys(self):
         path = rt.receipts_path(self.env, self.home)
         path.parent.mkdir(parents=True)

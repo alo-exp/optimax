@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -255,7 +256,135 @@ def guarded(deco, cls_deco, source):
     return any(token in deco + cls_deco + source for token in SKIP_TOKENS)
 
 
+STACK = "skills/context-stack/scripts/"
+OPTIMAX = "skills/optimax/scripts/"
+ALLOWLIST = {
+    STACK + "stack_write.py:atomic_write:tempfile.mkstemp": "Exclusive staging beside the checked destination.",
+    STACK + "stack_write.py:atomic_write:os.fdopen": "Writes only through the exclusive staging descriptor.",
+    STACK + "stack_write.py:atomic_write:os.replace": "Publishes to the rechecked destination without following the leaf.",
+    STACK + "stack_write.py:replace_contained:os.replace": "Resolves and checks both parents before replacing an entry.",
+    STACK + "stack_write.py:open_append:open": "Opens only the resolved, checked path.",
+    STACK + "stack_install.py:_consent_lock:os.open": "Windows lock name resolves through contained_path before opening.",
+    STACK + "stack_install.py:provision_node:tar.extractall": "Extracts validated members only into a private mkdtemp directory.",
+    OPTIMAX + "performance.py:_commit:tempfile.mkstemp": "Exclusive staging in model-perf after _safe_paths and _check_access.",
+    OPTIMAX + "performance.py:_commit:os.open": "Exclusive staging relative to the _check_access-bound directory.",
+    OPTIMAX + "performance.py:_commit:os.fdopen": "Writes only to the exclusive staging descriptor.",
+    OPTIMAX + "performance.py:_commit:os.link": "No-replace publication relative to the _check_access-bound directory.",
+    OPTIMAX + "performance.py:_commit:os.rename": "Windows no-replace publication after _safe_paths and _check_access.",
+    OPTIMAX + "performance.py:_replace_file:os.replace": "Ledger publication after _safe_paths and _check_access in its callers.",
+    OPTIMAX + "performance.py:_replace_ledger_bytes:tempfile.mkstemp": "Exclusive staging in model-perf after _safe_paths and _check_access.",
+    OPTIMAX + "performance.py:_replace_ledger_bytes:os.open": "Exclusive staging relative to the _check_access-bound directory.",
+    OPTIMAX + "performance.py:_replace_ledger_bytes:os.fdopen": "Writes only to the exclusive staging descriptor.",
+    OPTIMAX + "performance.py:_write_backup:os.open": "Creates a new model-perf backup exclusively under the existing ledger transaction.",
+    OPTIMAX + "performance.py:_write_backup:os.fdopen": "Writes only to the exclusive backup descriptor.",
+}
+
+# Only the imports/adapters actually wired to stack_write may accept root=.
+# A similarly named helper in a new file is not automatically trusted.
+CONTAINED_CALLS = {
+    STACK + "stack.py": {"si.atomic_write"},
+    STACK + "stack_hosts.py": {"_atomic_write", "rt.atomic_write", "rt.replace_contained"},
+    STACK + "stack_install.py": {"_atomic_write", "rt.atomic_write", "rt.open_append", "rt.backup_file", "rt.replace_contained"},
+    STACK + "stack_probe.py": {"stack_runtime.atomic_write"},
+    STACK + "stack_runtime.py": {"atomic_write", "open_append"},
+    STACK + "stack_write.py": {"atomic_write"},
+    OPTIMAX + "activation.py": {"_atomic_write", "_writer_runtime().atomic_write"},
+    OPTIMAX + "performance.py": {"activation._writer_runtime().open_append"},
+}
+
+
+def script_write_sites():
+    raw_names = {"write_text", "write_bytes", "touch", "atomic_write", "_atomic_write",
+                 "open_append", "backup_file", "replace_contained", "rename", "extractall"}
+    raw_calls = {"os.replace", "os.rename", "os.link", "os.symlink", "tempfile.mkstemp",
+                 "tempfile.NamedTemporaryFile", "shutil.move", "shutil.copy", "shutil.copyfile",
+                 "shutil.copy2", "shutil.copytree", "shutil.copyfileobj", "shutil.copymode", "shutil.copystat"}
+    for path in sorted((HERE.parent / "skills").glob("**/scripts/*.py")):
+        file = path.relative_to(HERE.parent).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+        aliases = {}
+        flag_assignments = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                aliases.update((item.asname, item.name) for item in node.names if item.asname)
+            elif isinstance(node, ast.ImportFrom):
+                aliases.update((item.asname or item.name, (node.module or "") + "." + item.name) for item in node.names)
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        if isinstance(node.value, (ast.Name, ast.Attribute)):
+                            aliases[target.id] = ast.unparse(node.value)
+                        if {"O_WRONLY", "O_RDWR", "O_CREAT", "O_APPEND", "O_TRUNC"} & set(re.findall(r"\w+", ast.unparse(node.value))):
+                            scope = parents.get(node)
+                            while scope is not None and not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                                scope = parents.get(scope)
+                            flag_assignments.setdefault(scope, set()).add(target.id)
+
+        def resolve(qualified):
+            seen = set()
+            while qualified.split(".", 1)[0] in aliases and qualified not in seen:
+                seen.add(qualified)
+                head, dot, tail = qualified.partition(".")
+                replacement = aliases[head]
+                qualified = replacement + dot + tail
+                if replacement.split(".", 1)[0] == head:
+                    break
+            return qualified
+
+        for call in (node for node in ast.walk(tree) if isinstance(node, ast.Call)):
+            function = parents.get(call)
+            while function is not None and not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                function = parents.get(function)
+            spelling = ast.unparse(call.func)
+            qualified = resolve(spelling)
+            name = qualified.rsplit(".", 1)[-1]
+            is_write = name in raw_names or qualified in raw_calls
+            if name == "replace" and qualified not in raw_calls:
+                is_write = len(call.args) == 1 or any(kw.arg == "target" for kw in call.keywords)
+            if qualified == "os.open":
+                flags = list(call.args[1:2]) + [kw.value for kw in call.keywords if kw.arg == "flags"]
+                tokens = set(re.findall(r"\w+", " ".join(ast.unparse(flag) for flag in flags)))
+                write_flags = {"O_WRONLY", "O_RDWR", "O_CREAT", "O_APPEND", "O_TRUNC"}
+                is_write = bool(tokens & (write_flags | flag_assignments.get(function, set()) |
+                                         flag_assignments.get(None, set())))
+            elif name in ("open", "fdopen"):
+                # Builtin/io opens take a file first; Path.open takes the mode first.
+                method = isinstance(call.func, ast.Attribute) and qualified not in {
+                    "io.open", "builtins.open", "os.fdopen", "tarfile.open"}
+                index = 0 if method else 1
+                modes = list(call.args[index:index + 1]) + [kw.value for kw in call.keywords if kw.arg == "mode"]
+                is_write = any(not isinstance(mode, ast.Constant) or
+                               (isinstance(mode.value, str) and any(flag in mode.value for flag in "wax+"))
+                               for mode in modes)
+            if not is_write:
+                continue
+            if spelling in CONTAINED_CALLS.get(file, ()) and any(kw.arg == "root" for kw in call.keywords):
+                continue
+            yield "%s:%s:%s" % (file, function.name if function else "<module>", spelling)
+
+
 class StaticPlatformChecks(unittest.TestCase):
+    def test_write_scanner_catches_aliased_unsafe_helper(self):
+        with tempfile.TemporaryDirectory(dir=HERE.parent) as folder:
+            path = Path(folder) / "synthetic.py"
+            path.write_text("alias = atomic_write\ndef unsafe(path):\n    alias(path, 'x')\n")
+            with mock.patch.object(Path, "glob", return_value=iter([path])):
+                with self.assertRaisesRegex(AssertionError, "synthetic.py:unsafe:alias"):
+                    self.test_script_writes_use_containment_checked_writer()
+
+    def test_write_scanner_catches_path_open_at_module_scope(self):
+        with tempfile.TemporaryDirectory(dir=HERE.parent) as folder:
+            path = Path(folder) / "synthetic.py"
+            path.write_text("Path('config').open('ab')\n")
+            with mock.patch.object(Path, "glob", return_value=iter([path])):
+                with self.assertRaisesRegex(AssertionError, r"synthetic.py:<module>:Path\('config'\)\.open"):
+                    self.test_script_writes_use_containment_checked_writer()
+
+    def test_script_writes_use_containment_checked_writer(self):
+        offenders = [key for key in script_write_sites() if key not in ALLOWLIST]
+        self.assertEqual(offenders, [], "Write sites without a shared containment-checked writer: " + repr(offenders))
+
     def test_all_stack_plan_calls_use_instruction_preservation(self):
         sites = []
         offenders = []

@@ -347,6 +347,8 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - `wire` now fails with a diagnostic when an explicitly named tool is not installed; `--tools all` continues to skip missing tools.
 - LeanCTX repair removes retired overlap names only when recorded as added by Optimax; user names and names from older wiring without a receipt remain disabled for manual review.
 - On Windows, host wiring accepts a `CODEX_HOME` on a different drive from the home directory while still refusing targets outside their host roots.
+- Agentmemory environment writes refuse a target that resolves outside the home directory, and `wire` reports the refusal as an error.
+- Context-stack writes and backups, activation preferences and the Windows ledger lock now stay within their authorized home, project or explicitly configured directory.
 
 Release and packaging:
 

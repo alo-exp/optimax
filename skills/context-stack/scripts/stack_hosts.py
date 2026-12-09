@@ -25,8 +25,6 @@ import json
 import os
 import re
 import shlex
-import stat
-import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -287,6 +285,8 @@ def backup_corrupt_receipts(env: Optional[Mapping[str, str]] = None, home: Optio
     """Move an unreadable or wrongly shaped ``receipts.json`` aside (``receipts.json.corrupt-<time>``) so the next
     write does not destroy it; returns the backup path, or None when the file is absent or fine."""
     path = rt.receipts_path(env, home)
+    root = rt.state_write_root(env, home)
+    rt.contained_path(path, root)
     try:
         raw = path.read_bytes()
     except OSError:
@@ -303,7 +303,7 @@ def backup_corrupt_receipts(env: Optional[Mapping[str, str]] = None, home: Optio
         if not backup.exists():
             break
     try:
-        os.replace(str(path), str(backup))
+        rt.replace_contained(path, backup, root=root)
     except OSError:
         return None
     return backup
@@ -320,7 +320,7 @@ def record_receipts(receipts: Iterable[Tuple[str, str, Optional[Dict[str, Any]]]
         else:
             bucket[name] = copy.deepcopy(entry)
     path = rt.receipts_path(env, home)
-    _atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n", default_mode=0o600)
+    _atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n", root=rt.state_write_root(env, home))
     return path
 
 
@@ -1366,28 +1366,8 @@ def plan_all(entries: Mapping[str, Mapping[str, Any]], home: Optional[Any] = Non
 
 # ---------------------------------------------------------------- applier
 
-def _atomic_write(path: Path, text: Any, default_mode: int = 0o600) -> None:
-    target = Path(os.path.realpath(str(path)))
-    target.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        mode = stat.S_IMODE(target.stat().st_mode)
-    except OSError:
-        mode = default_mode
-    handle, name = tempfile.mkstemp(dir=str(target.parent), prefix=".{}.".format(target.name), suffix=".tmp")
-    try:
-        with os.fdopen(handle, "wb") as out:
-            out.write(text if isinstance(text, bytes) else text.encode("utf-8"))
-            out.flush()
-            os.fsync(out.fileno())
-        os.chmod(name, mode)
-        os.replace(name, str(target))
-        name = ""
-    finally:
-        if name:
-            try:
-                os.unlink(name)
-            except OSError:
-                pass
+def _atomic_write(path: Path, text: Any, *, root: Path, private_dir: bool = False) -> None:
+    rt.atomic_write(path, text, root=root, preserve_mode=True, private_dir=private_dir)
 
 
 def _validate_written(path: Path, expected: str) -> None:
@@ -1433,6 +1413,7 @@ def apply(changes: Iterable[Change], env: Optional[Mapping[str, str]] = None, ho
             ordered.append((key, []))
         ordered[index[key]][1].append(change)
     backup_root = None  # type: Optional[Path]
+    state_root = rt.state_write_root(env, home)
     pending_receipts = []  # type: list
     for key, chain in ordered:
         path = Path(key)
@@ -1443,7 +1424,9 @@ def apply(changes: Iterable[Change], env: Optional[Mapping[str, str]] = None, ho
         lexical = Path(os.path.abspath(str(path)))
         applicable = [r for r in roots if _under_root(str(lexical), os.path.abspath(str(r)))]
         target = Path(os.path.realpath(str(path)))
-        if not any(_under_root(str(target), os.path.realpath(str(r))) for r in applicable):
+        root = next((Path(r).resolve() for r in applicable
+                     if _under_root(str(target), os.path.realpath(str(r)))), None)
+        if root is None:
             result.errors.append("{} resolves outside its host root; refusing to write".format(path))
             continue
         try:
@@ -1492,27 +1475,26 @@ def apply(changes: Iterable[Change], env: Optional[Mapping[str, str]] = None, ho
                     backup_root = rt.backups_dir(env, home) / stamp
                 try:
                     backup = backup_root / _backup_name(path)
-                    backup.parent.mkdir(parents=True, exist_ok=True)
-                    try:
-                        os.chmod(str(backup.parent), 0o700)
-                    except OSError:
-                        pass
-                    _atomic_write(backup, original, default_mode=0o600)
+                    _atomic_write(backup, original, root=state_root, private_dir=True)
                 except OSError as exc:
                     result.errors.append("could not back up {} before writing ({}); left it unchanged".format(path, exc))
                     continue
                 result.backups.append(str(backup))
             try:
                 # Write the already checked destination, never re-resolve the user link.
-                _atomic_write(target, final)
+                _atomic_write(target, final, root=root)
+            except OSError as exc:
+                result.errors.append("could not write {}: {}".format(path, exc))
+                continue
+            try:
                 _validate_written(target, final)
-            except Exception as exc:  # restore the pre-image no matter what went wrong
+            except Exception as exc:  # restore the pre-image after a successful write
                 try:
                     if backup is not None and current is not None:
-                        _atomic_write(target, original)
+                        _atomic_write(target, original, root=root)
                         restored = "restored {} from backup".format(path)
                     else:
-                        os.unlink(str(target))
+                        rt.contained_path(target, root, follow_leaf=False).unlink()
                         restored = "removed the new file {}".format(path)
                 except OSError as inner:
                     restored = "COULD NOT restore {} ({}); backup is {}".format(path, inner, backup)

@@ -243,6 +243,16 @@ class DetachedDescendantTests(unittest.TestCase):
 
 
 class ChildEnvironmentTests(unittest.TestCase):
+    def test_ask_refuses_a_seed_outside_scratch_home(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "source"
+            source.write_bytes(b"fixture")
+            destination = Path(folder) / "outside"
+            with self.assertRaisesRegex(OSError, "outside"):
+                stack_probe.ask(lambda *a, **kw: self.fail("runner called"), {}, ["unused"],
+                                seed={str(destination): source})
+            self.assertFalse(destination.exists())
+
     """P4-09: children get the controller's environment as their complete environment."""
 
     def setUp(self):

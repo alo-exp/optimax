@@ -33,6 +33,7 @@ CONTEXT_STACK_FILES = (
     'SKILL.md', 'agents/openai.yaml', 'references/routing.md',
     'scripts/__init__.py', 'scripts/stack.py', 'scripts/stack_runtime.py', 'scripts/stack_toml.py',
     'scripts/stack_hosts.py', 'scripts/stack_probe.py', 'scripts/stack_install.py', 'scripts/stack_redact.py',
+    'scripts/stack_write.py',
 )
 # Never add a root `plugin.json` (the agent-plugins.org portable manifest). Codex prefers a root
 # plugin.json over `.codex-plugin/plugin.json` and then ignores both hooks/hooks.json and the hooks

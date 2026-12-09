@@ -88,35 +88,10 @@ def utc_now(now=None):
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def atomic_write(path, text, mode=0o600, private_dir=False):
-    """Write ``text`` (or bytes) to ``path`` atomically, following symlinks so a linked file stays a link.
-
-    Text is encoded as UTF-8 with ``surrogateescape``, the inverse of the lossless read the callers use, so
-    non-UTF-8 files round-trip byte for byte."""
-    path = Path(os.path.realpath(str(path)))
-    data = text if isinstance(text, (bytes, bytearray)) else text.encode("utf-8", "surrogateescape")
-    if private_dir:
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    else:
-        path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temp = tempfile.mkstemp(prefix="." + path.name + ".", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(temp, mode)
-        os.replace(temp, str(path))
-    except BaseException:
-        try:
-            os.unlink(temp)
-        except OSError:
-            pass
-        raise
+atomic_write = _atomic_write = rt.atomic_write
 
 
 _utc_now = utc_now  # the short names stay for this module's own callers
-_atomic_write = atomic_write
 
 
 # =========================================================================== consent store
@@ -181,17 +156,18 @@ def _consent_lock(home, env):
     another just changed.  On POSIX the state folder itself is locked (no extra file appears in it); on Windows a
     ``consent.json.lock`` file is; a Windows lock failure refuses the update. The POSIX and unsupported-platform
     fallback is unchanged."""
+    root = rt.state_write_root(env, home)
+    folder = rt.contained_path(consent_path(home, env).parent, root)
     fd = None
     windows_lock = fcntl is None and msvcrt is not None
     lock_name = "consent.json.lock"
     try:
-        folder = consent_path(home, env).parent
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         if fcntl is not None:
             fd = os.open(str(folder), os.O_RDONLY)
             fcntl.flock(fd, fcntl.LOCK_EX)
         elif windows_lock:
-            lock_name = str(folder / lock_name)
+            lock_name = str(rt.contained_path(folder / lock_name, root))
             fd = os.open(lock_name, os.O_RDWR | os.O_CREAT, 0o600)
             os.lseek(fd, 0, os.SEEK_SET)
             for attempt in range(10):
@@ -239,6 +215,8 @@ def _locked_update(function):
 
 def _load_for_update(home, env):
     path = consent_path(home, env)
+    root = rt.state_write_root(env, home)
+    rt.contained_path(path, root)
     if path.exists():
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
@@ -246,14 +224,14 @@ def _load_for_update(home, env):
                 loaded = load_consent(home, env)
                 if _drops_entries(data, loaded):  # the save below would silently lose them: keep a copy first
                     try:
-                        shutil.copyfile(str(path), str(_corrupt_copy_name(path)))
+                        _atomic_write(_corrupt_copy_name(path), path.read_bytes(), root=root, follow_leaf=False)
                     except OSError:
                         pass
                 return loaded
         except (OSError, ValueError):
             pass
         try:
-            os.replace(str(path), str(_corrupt_copy_name(path)))
+            rt.replace_contained(path, _corrupt_copy_name(path), root=root)
         except OSError:
             pass
     return _empty_consent()
@@ -262,7 +240,7 @@ def _load_for_update(home, env):
 def _save(data, home, env):
     data["log"] = data["log"][-CONSENT_LOG_LIMIT:]
     _atomic_write(consent_path(home, env), json.dumps(data, indent=2, ensure_ascii=False) + "\n",
-                  mode=0o600, private_dir=True)
+                  root=rt.state_write_root(env, home), private_dir=True)
     rt.prune_backups(env, home)  # every consented change passes here, so old backups never pile up
 
 
@@ -500,7 +478,7 @@ class Context:
         return _default_runner(argv, env=self._child_env(env), timeout=timeout, cwd=cwd)
 
     def _spawn_in_env(self, argv, env, log_path, cwd=None):
-        return _default_spawn(argv, self._child_env(env), log_path, cwd=cwd)
+        return _default_spawn(argv, self._child_env(env), log_path, root=self.home, cwd=cwd)
 
     def extra_bin_dirs(self):
         return [self.home / ".cargo" / "bin", self.home / ".local" / "bin",
@@ -576,10 +554,9 @@ def _pid_alive(pid):
         return True
 
 
-def _default_spawn(argv, env, log_path, cwd=None):
+def _default_spawn(argv, env, log_path, *, root, cwd=None):
     """Start argv detached; ``env`` is its complete environment (None: this process's own)."""
-    Path(log_path).parent.mkdir(parents=True, exist_ok=True)
-    log = open(str(log_path), "ab")
+    log = rt.open_append(log_path, root=root)
     full = dict(os.environ) if env is None else {str(k): str(v) for k, v in env.items()}
     kwargs = {"start_new_session": True} if hasattr(os, "setsid") else {}
     try:
@@ -1015,6 +992,7 @@ def _run_service_file_plan(plan, ctx, result):
     path = Path(params["path"])
     before = backup = mode = None
     try:
+        rt.contained_path(path, ctx.home)
         if ctx.platform == "darwin":
             plistlib.loads(params["content"].encode("utf-8"))
         try:
@@ -1026,7 +1004,7 @@ def _run_service_file_plan(plan, ctx, result):
         if before is not None and before != params["content"].encode("utf-8"):
             stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
             backup = rt.backups_dir(ctx.env, ctx.home) / stamp / path.name
-            _atomic_write(backup, before, private_dir=True)
+            _atomic_write(backup, before, root=rt.state_write_root(ctx.env, ctx.home), private_dir=True)
             result["backups"] = [str(backup)]
             rt.prune_backups(ctx.env, ctx.home)
     except Exception as exc:
@@ -1047,9 +1025,9 @@ def _run_service_file_plan(plan, ctx, result):
         if not result["ok"] and result["steps"][0]["status"] == "ok":
             try:
                 if backup:
-                    _atomic_write(path, before, mode=mode)
+                    _atomic_write(path, before, root=ctx.home, mode=mode)
                 elif before is None:
-                    path.unlink()
+                    rt.contained_path(path, ctx.home, follow_leaf=False).unlink()
                 # else: the write was a no-op (identical content); the file is already the pre-image,
                 # but the bootout/reload steps may have unloaded the job, so registration is recovered.
                 _recover_service_registration(plan, ctx, result, restore=before is not None)
@@ -1122,7 +1100,11 @@ def _safe_members(tar, top):
 
 def provision_node(params, ctx):
     """Download a Node tarball, verify its SHA256 against SHASUMS256.txt, extract into dest."""
-    release, dest = params["release"], Path(params["dest"])
+    release = params["release"]
+    try:
+        dest = rt.contained_path(params["dest"], ctx.home)
+    except OSError as exc:
+        return {"ok": False, "message": str(exc)}
     if (dest / "bin" / "node").exists():
         return {"ok": True, "message": "Node %s already provisioned at %s" % (release["version"], dest)}
     try:
@@ -1155,7 +1137,7 @@ def provision_node(params, ctx):
             return {"ok": False, "message": "archive has no %s/bin/node" % top}
         if dest.exists():
             shutil.rmtree(str(dest))
-        os.replace(str(extracted), str(dest))
+        rt.replace_contained(extracted, dest, root=ctx.home)
     except (tarfile.TarError, StackInstallError, OSError) as exc:
         return {"ok": False, "message": "cannot unpack Node archive: %s" % exc}
     finally:
@@ -1193,23 +1175,25 @@ def write_wrapper(params, ctx):
         return {"ok": False, "message": "context-mode entry not found at %s (npm install may have failed)" % entry}
     text = ("#!/bin/sh\n# optimax-wrapper entry=%s\nexec %s %s \"$@\"\n"
             % (entry, shlex.quote(node), shlex.quote(str(entry))))
-    _atomic_write(wrapper, text, mode=0o755)
+    _atomic_write(wrapper, text, root=ctx.home, mode=0o755)
     return {"ok": True, "message": "wrote %s" % wrapper, "path": str(wrapper)}
 
 
 def write_file(params, ctx):
-    path, content = Path(params["path"]), params["content"]
+    path, content = rt.contained_path(params["path"], ctx.home), params["content"]
     try:
         if path.is_file() and path.read_text(encoding="utf-8") == content:
             return {"ok": True, "message": "%s unchanged" % path}
     except (OSError, UnicodeDecodeError):
         pass
-    _atomic_write(path, content, mode=int(params.get("mode", 0o644)))
+    _atomic_write(path, content, root=ctx.home, mode=int(params.get("mode", 0o644)))
     return {"ok": True, "message": "wrote %s" % path}
 
 
 def spawn_background(params, ctx):
-    pidfile = Path(params["pidfile"])
+    root = rt.state_write_root(ctx.env, ctx.home)
+    pidfile = rt.contained_path(params["pidfile"], root)
+    rt.contained_path(params["log"], ctx.home)
     try:
         pid = int(pidfile.read_text().strip())
         if ctx.pid_alive(pid):
@@ -1217,7 +1201,7 @@ def spawn_background(params, ctx):
     except (OSError, ValueError):
         pass
     pid = ctx.spawn(params["argv"], params.get("env") or {}, params["log"])
-    _atomic_write(pidfile, "%s\n" % pid, mode=0o600, private_dir=True)
+    _atomic_write(pidfile, "%s\n" % pid, root=root, private_dir=True)
     return {"ok": True, "message": "started pid %s, log %s" % (pid, params["log"])}
 
 
@@ -1254,7 +1238,8 @@ def record_install(result, ctx=None):
     data["tools"][result["tool"]] = {"version": result["version"], "path": result.get("path"),
                                      "action": result.get("action"), "resolved": result.get("resolved") or {},
                                      "at": _utc_now()}
-    _atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n", mode=0o600, private_dir=True)
+    _atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n",
+                  root=rt.state_write_root(ctx.env, ctx.home), private_dir=True)
     return str(path)
 
 
@@ -1498,13 +1483,14 @@ def apply_agentmemory_env(ctx=None, dry_run=False):
     if dry_run or result["missing"] or result["action"] in ("unchanged", "skip-existing"):
         return result
     path = Path(result["path"])
+    try:
+        rt.contained_path(path, ctx.home)
+    except PermissionError as exc:
+        result["error"] = str(exc)
+        return result
     if result["existed"]:
-        backup = str(path) + ".bak"
-        if os.path.lexists(backup):
-            os.unlink(backup)  # a symlink here must be replaced, never followed to overwrite its target
-        shutil.copyfile(str(path), backup)
-        os.chmod(backup, 0o600)
-    _atomic_write(path, result["text"], mode=0o600)
+        rt.backup_file(path, path.with_name(path.name + ".bak"), root=ctx.home)
+    _atomic_write(path, result["text"], root=ctx.home)
     result["written"] = True
     result["note"] = "restart the agentmemory server for .env changes to take effect"
     return result
@@ -1575,7 +1561,7 @@ def apply_project_gitignore(project_root, ctx=None, dry_run=False):
     mode = 0o644
     if path.exists():
         mode = path.stat().st_mode & 0o777
-    _atomic_write(path, result["text"], mode=mode)
+    _atomic_write(path, result["text"], root=project_root, mode=mode)
     result["written"] = True
     return result
 

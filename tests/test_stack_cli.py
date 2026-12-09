@@ -721,6 +721,21 @@ class InstallTests(StackCase):
 
 # ===================================================================== wire
 class WireTests(StackCase):
+    @_hostcase.needs_symlinks
+    def test_wire_reports_agentmemory_env_escape(self):
+        self.hosts(codex=False)
+        self.fake_tools(("agentmemory",))
+        folder = self.home / ".agentmemory"
+        folder.mkdir()
+        sentinel = self.base / "outside-env"
+        sentinel.write_bytes(b"sentinel\n")
+        (folder / ".env").symlink_to(sentinel)
+        code, result = self.js("wire", "--platform", "claude", "--tools", "agentmemory", "--yes")
+        self.assertNotEqual(code, 0, result)
+        self.assertIn("outside", " ".join(result["errors"]).lower())
+        self.assertEqual(sentinel.read_bytes(), b"sentinel\n")
+        self.assertFalse((folder / ".env.bak").exists())
+
     def test_explicit_missing_tool_fails_wire(self):
         self.hosts(codex=False)
         code, result = self.js("wire", "--platform", "claude", "--tools", "leanctx", "--yes")
@@ -4492,7 +4507,7 @@ class ByteExactAndHomeIsolationTests(StackCase):
     @_hostcase.needs_symlinks
     def test_a_non_utf8_symlinked_claude_md_is_restored_byte_for_byte(self):
         self.full_stack()
-        real = self.base / "dotfiles" / "CLAUDE.md"
+        real = self.home / "dotfiles" / "CLAUDE.md"
         real.parent.mkdir()
         before = b"# r\xe9gles \xff\xfe\n\n## routing\nkeep me\r\n"
         real.write_bytes(before)
@@ -4504,6 +4519,21 @@ class ByteExactAndHomeIsolationTests(StackCase):
         self.assertEqual(os.path.realpath(str(link)), str(real))
         self.assertEqual(real.read_bytes(), before)
         self.assertEqual(result["instruction_files_restored"], [str(link)])
+
+    @_hostcase.needs_symlinks
+    def test_instruction_restore_refuses_external_target(self):
+        from types import SimpleNamespace
+        outside = self.base / "outside-instructions"
+        outside.write_bytes(b"current")
+        path = self.home / ".claude" / "CLAUDE.md"
+        path.parent.mkdir(exist_ok=True)
+        path.symlink_to(outside)
+        errors = []
+        c = SimpleNamespace(home=self.home, env={})
+        restored = stack.restore_instruction_files(c, {str(path): b"previous"}, errors)
+        self.assertEqual(restored, [])
+        self.assertIn("outside", " ".join(errors))
+        self.assertEqual(outside.read_bytes(), b"current")
 
     def test_install_keeps_a_byte_exact_pre_install_copy_of_a_non_utf8_instruction_file(self):
         self.fake_tools()
@@ -4608,12 +4638,12 @@ class FailedGateWithdrawsOptInTests(StackCase):
         self.fake_tools(("agentmemory", "graphify", "graphify-mcp"))
         write_exe(self.bin / "node", NODE)
         path = self.put(self.home / ".agentmemory" / ".env", "KEEP=1\n")
-        copyfile = stack.si.shutil.copyfile
+        backup_file = rt.backup_file
 
         def refuse_backup(source, destination, *args, **kwargs):
             if Path(source) == path:
                 raise PermissionError("fixture .env backup denied")
-            return copyfile(source, destination, *args, **kwargs)
+            return backup_file(source, destination, *args, **kwargs)
 
         for existing in (False, True):
             with self.subTest(existing=existing):
@@ -4622,7 +4652,7 @@ class FailedGateWithdrawsOptInTests(StackCase):
                     self.assertTrue(stack.si.opted_in("service", self.home, self.env))
                 spawn = mock.Mock(return_value=4242)
                 overrides = dict(self.service_overrides(healthy=True), spawn=spawn)
-                with mock.patch.object(stack.si.shutil, "copyfile", side_effect=refuse_backup):
+                with mock.patch.object(rt, "backup_file", side_effect=refuse_backup):
                     code, result = self.wire("service", overrides=overrides)
                 self.assertEqual(code, 1, result)
                 self.assertIn("fixture .env backup denied", result["error"])

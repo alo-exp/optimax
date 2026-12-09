@@ -99,6 +99,18 @@ class WindowsLockingTests(unittest.TestCase):
         self.addCleanup(stack.close)
         return stack
 
+    def test_windows_lock_refuses_external_directory(self):
+        import _hostcase
+        _hostcase.require_symlinks(self)
+        outside = self.base / "outside"
+        outside.mkdir()
+        (self.home / ".optimax").symlink_to(outside, target_is_directory=True)
+        self.windows(Mock(LK_NBLCK=1, LK_UNLCK=2))
+        with self.assertRaisesRegex(OSError, "outside"):
+            with self.engine._locked_windows():
+                self.fail("external lock was acquired")
+        self.assertEqual(list(outside.iterdir()), [])
+
     def test_windows_root_guard_spans_validation_and_ledger_creation(self):
         import ctypes
         opened = []
