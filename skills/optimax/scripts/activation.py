@@ -654,42 +654,23 @@ def resolve(root, env=None, home=None, team_check=None):
 
 # ---------------------------------------------------------------- writes
 
-def _atomic_write(path, text, mode=None, check_target=None):
-    import tempfile
-    path = Path(path)
-    if check_target is not None:
-        # Stage via the resolved parent so cleanup still works if an alias is redirected.
-        path = path.parent.resolve() / path.name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(prefix="." + path.name + ".", suffix=".tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
-            stream.write(text)
-            stream.flush()
-            os.fsync(stream.fileno())
-        if mode is not None and os.name != "nt":
-            os.chmod(temporary, mode)
-        if check_target is not None:
-            check_target(path)
-        os.replace(temporary, path)
-    except BaseException:
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
-        raise
-    if os.name != "nt":
-        try:
-            directory = os.open(str(path.parent), os.O_RDONLY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-        except OSError:
-            pass
+def _writer_runtime():
+    # Load from the installed plugin, not an ambient module search path. Keep
+    # read-only hooks independent of the context stack's write implementation.
+    import importlib.util
+    path = Path(__file__).resolve().parents[2] / "context-stack" / "scripts" / "stack_write.py"
+    spec = importlib.util.spec_from_file_location("_optimax_stack_writer", path)
+    runtime = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runtime)
+    return runtime
 
 
-def _ensure_gitignore(directory, line=GITIGNORE_LINE):
+def _atomic_write(path, text, *, root, mode, check_target=None):
+    _writer_runtime().atomic_write(path, text, root=root, mode=mode,
+                                   follow_leaf=False, check_target=check_target, sync_directory=True)
+
+
+def _ensure_gitignore(directory, line=GITIGNORE_LINE, *, root):
     """Make `.optimax/.gitignore` ignore the preference files; return a warning string or None."""
     path = directory / ".gitignore"
     if os.path.islink(path):
@@ -710,7 +691,7 @@ def _ensure_gitignore(directory, line=GITIGNORE_LINE):
         except OSError:
             pass
     separator = "" if not existing or existing.endswith("\n") else "\n"
-    _atomic_write(path, existing + separator + line + "\n", mode=mode)
+    _atomic_write(path, existing + separator + line + "\n", root=root, mode=mode)
     return None
 
 
@@ -758,11 +739,18 @@ def check_target(root, scope, env=None, home=None):
         raise ValueError("root must be an existing project directory")
     path = _target(root, scope, env, home)
     _check_not_ledger(path, root)
+    _writer_runtime().contained_path(path, _preference_write_root(path, root, scope, env, home), follow_leaf=False)
     if path.is_dir():
         raise ValueError("preference path is a directory")
     if path.parent.exists() and not path.parent.is_dir():
         raise ValueError("preference path parent is not a directory")
     return path
+
+
+def _preference_write_root(path, root, scope, env, home):
+    if scope == "project":
+        return primary_root(root)
+    return path.parent if env.get("OPTIMAX_PREFS_PATH") else _home(home)
 
 
 def write_default(root, scope, user_id, enabled, env=None, home=None, now=None):
@@ -791,7 +779,7 @@ def write_default(root, scope, user_id, enabled, env=None, home=None, now=None):
         if binding["root_id"] is not None:
             record["root_id"] = binding["root_id"]
             path.parent.mkdir(parents=True, exist_ok=True)
-            warning = _ensure_gitignore(path.parent)
+            warning = _ensure_gitignore(path.parent, root=Path(binding["root"]))
             if warning:
                 warnings["gitignore_warning"] = warning
         else:
@@ -801,7 +789,7 @@ def write_default(root, scope, user_id, enabled, env=None, home=None, now=None):
         _check_not_ledger(destination, root)
 
     _atomic_write(path, json.dumps(record, indent=2, sort_keys=True) + "\n", mode=0o600,
-                  check_target=check_publication)
+                  root=_preference_write_root(path, root, scope, env, home), check_target=check_publication)
     applied = resolve(root, env=env, home=home)
     if applied["default"] != record["default"] or applied["source"] != _SOURCES[scope]:
         warnings["default_not_applied_warning"] = (
@@ -934,10 +922,11 @@ def write_pin(root, user_id, now=None):
     directory.mkdir(parents=True, exist_ok=True)
     if binding["root_id"] is not None:
         record["root_id"] = binding["root_id"]
-        warning = _ensure_gitignore(directory, PROJECT_PIN)
+        warning = _ensure_gitignore(directory, PROJECT_PIN, root=Path(binding["root"]))
         if warning:
             raise ValueError(warning)
-    _atomic_write(directory / PROJECT_PIN, json.dumps(record, indent=2, sort_keys=True) + "\n", mode=0o600)
+    _atomic_write(directory / PROJECT_PIN, json.dumps(record, indent=2, sort_keys=True) + "\n",
+                  root=Path(binding["root"]), mode=0o600)
     return True
 
 

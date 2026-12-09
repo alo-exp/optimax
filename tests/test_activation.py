@@ -418,6 +418,15 @@ class WriteTests(Sandbox):
         activation.write_default(self.root, "project", "alice", False, env={}, home=self.home, now=NOW)
         self.assertEqual(gitignore.read_text(), "# custom\nactivation*.json\n")
 
+    @_hostcase.needs_symlinks
+    def test_user_default_refuses_symlinked_parent_outside_home(self):
+        outside = self.base / "outside-prefs"
+        outside.mkdir()
+        (self.home / ".optimax").symlink_to(outside, target_is_directory=True)
+        with self.assertRaisesRegex((OSError, ValueError), "outside"):
+            activation.write_default(self.root, "user", "alice", True, env={}, home=self.home, now=NOW)
+        self.assertEqual(list(outside.iterdir()), [])
+
     def test_user_write_default_and_custom_path(self):
         activation.write_default(self.root, "user", "alice", True, env={}, home=self.home, now=NOW)
         self.assertTrue(self.user_file().is_file())

@@ -309,9 +309,7 @@ def ask(runner, base_env, argv, timeout=None, cwd=None, seed=None):
                 data = Path(source).read_bytes()
             except OSError:
                 continue
-            target = Path(scratch) / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
+            stack_runtime.atomic_write(Path(scratch) / rel, data, root=scratch)
         return runner(list(argv), env=scratch_env(base_env, scratch), timeout=timeout, cwd=cwd)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)

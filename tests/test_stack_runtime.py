@@ -446,6 +446,19 @@ class WriteManifestTests(SandboxCase):
         with self.assertRaises(ValueError):
             rt.write_manifest({"schema": "nope"}, None, env=self.env, home=self.home)
 
+    @_hostcase.needs_symlinks
+    def test_manifest_refuses_external_symlink(self):
+        target = rt.manifest_path(self.env, self.home)
+        target.parent.mkdir(parents=True)
+        outside = self.home / ".." / "outside-manifest"
+        outside.write_bytes(b"original")
+        target.symlink_to(outside)
+        payload, _ = rt.plan_manifest(self.env, self.home)
+        with self.assertRaisesRegex(OSError, "outside"):
+            rt.write_manifest(payload, rt.manifest_hash(self.env, self.home), self.env, self.home)
+        self.assertTrue(target.is_symlink())
+        self.assertEqual(outside.read_bytes(), b"original")
+
     def test_manifest_hash_of_missing_file_is_none(self):
         self.assertIsNone(rt.manifest_hash(self.env, self.home))
 

@@ -1155,7 +1155,7 @@ def save_tool_snapshot(c, snap):
         if data is not None:
             target = root / hosts_mod._backup_name(Path(key))
             try:
-                si.atomic_write(target, data.decode("utf-8", "surrogateescape"), mode=0o600, private_dir=True)
+                si.atomic_write(target, data, root=rt.state_write_root(c.env, c.home), private_dir=True)
             except OSError as exc:
                 raise OSError("could not save snapshot of %s to %s: %s" % (key, target, exc)) from exc
     rt.prune_backups(c.env, c.home)  # this copy is written after the consent save pruned; keep the bound
@@ -1175,7 +1175,8 @@ def snapshot_instruction_files(c):
 def restore_instruction_files(c, snap, errors=None):
     """Updaters (lean-ctx update, brew upgrade) rewrite CLAUDE.md and AGENTS.md; put them back byte for byte."""
     restored = []
-    for path in instruction_files(c):
+    for path, override in zip(instruction_files(c), ("CLAUDE_CONFIG_DIR", "CODEX_HOME")):
+        root = hosts_mod._override_dir(c.env, override) or c.home
         before = snap.get(str(path))
         try:
             try:
@@ -1185,10 +1186,9 @@ def restore_instruction_files(c, snap, errors=None):
             if now == before:
                 continue
             if before is None:
-                path.unlink()
+                rt.contained_path(path, root, follow_leaf=False).unlink()
             else:
-                si.atomic_write(path, before.decode("utf-8", "surrogateescape"), mode=path.stat().st_mode & 0o777
-                                if path.exists() else 0o644)
+                si.atomic_write(path, before, root=root, mode=0o644, preserve_mode=True)
             restored.append(str(path))
         except OSError as exc:
             if errors is None:
@@ -1618,7 +1618,7 @@ def load_post_install(c):
 
 def save_post_install(c, done):
     si.atomic_write(post_install_path(c), json.dumps({"schema": 1, "done": sorted(done)}, indent=2) + "\n",
-                     mode=0o600, private_dir=True)
+                     root=rt.state_write_root(c.env, c.home), private_dir=True)
 
 
 def wire_view_result(c, w):
@@ -1684,7 +1684,7 @@ def run_leanctx_config(c, w, result):
         receipt = hosts_mod.leanctx_config_path(c.home, c.env).parent / "optimax-disabled-tools.json"
         try:
             si.atomic_write(receipt, json.dumps({"schema": 1, "disabled_tools": sorted(owned)}, indent=2) + "\n",
-                            mode=0o600, private_dir=True)
+                            root=hosts_mod._override_dir(c.env, "XDG_CONFIG_HOME") or c.home, private_dir=True)
         except OSError as exc:
             result["errors"].append("lean-ctx disabled-tools receipt not written: %s" % exc)
 
@@ -1752,6 +1752,8 @@ def execute_wire(c, view, w, post_install=True):
             result["notes"].append("CI/OPTIMAX_STACK_SKIP_HOST set: the agentmemory .env block was not written")
         else:
             env_res = si.apply_agentmemory_env(c.ctx)
+            if env_res.get("error"):
+                result["errors"].append("agentmemory .env: " + env_res["error"])
             if env_res["written"]:
                 result["applied"].append(env_res["path"])
                 result["notes"].append(env_res.get("note", ""))

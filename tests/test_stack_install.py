@@ -50,6 +50,15 @@ class Base(unittest.TestCase):
 
 
 class ConsentTests(Base):
+    @_hostcase.needs_symlinks
+    def test_consent_refuses_state_directory_escape(self):
+        outside = self.home.with_name("outside")
+        outside.mkdir()
+        (self.home / ".optimax").symlink_to(outside, target_is_directory=True)
+        with self.assertRaisesRegex(OSError, "outside"):
+            si.grant(["rtk"], ["wire"], "test", home=self.home, env={})
+        self.assertEqual(list(outside.iterdir()), [])
+
     def test_grant_then_granted_only_for_that_tool_and_capability(self):
         si.grant(["graphify", "rtk"], ["install"], "test", home=self.home, env={})
         self.assertTrue(si.granted("graphify", "install", home=self.home, env={}))
@@ -1479,7 +1488,7 @@ class PublicOptApiTests(Base):
     def test_public_clock_and_atomic_write_exist(self):
         self.assertRegex(si.utc_now(), r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         target = self.home / "sub" / "f.txt"
-        si.atomic_write(target, "x", mode=0o600, private_dir=True)
+        si.atomic_write(target, "x", root=self.home, mode=0o600, private_dir=True)
         self.assertEqual(target.read_text(), "x")
 
 
@@ -1573,6 +1582,72 @@ class ProjectFilesTests(Base):
         self.assertIn("graphify", si.plan_graphify_index(self.project, self.ctx()).blocked)
 
 
+class ContainedWriterTests(Base):
+    @_hostcase.needs_symlinks
+    def test_install_actions_refuse_external_destinations(self):
+        ctx = self.ctx()
+        outside = self.home.with_name("outside")
+        outside.write_bytes(b"original")
+        link = self.home / "link"
+        link.symlink_to(outside)
+        for action, params in (
+            (si.write_file, {"path": link, "content": "new"}),
+            (si.write_wrapper, {"wrapper": link, "entry": str(outside), "node": "node"}),
+            (si.spawn_background, {"pidfile": link, "argv": ["node"], "log": self.home / "log"}),
+        ):
+            with self.subTest(action=action.__name__):
+                ctx.spawn = mock.Mock(return_value=42)
+                try:
+                    action(params, ctx)
+                except OSError as exc:
+                    self.assertIn("outside", str(exc))
+                self.assertEqual(outside.read_bytes(), b"original")
+                ctx.spawn.assert_not_called()
+
+    @_hostcase.needs_symlinks
+    def test_default_spawn_refuses_external_log(self):
+        outside = self.home.with_name("outside")
+        outside.write_bytes(b"original")
+        link = self.home / "log"
+        link.symlink_to(outside)
+        with mock.patch.object(si.subprocess, "Popen") as popen:
+            with self.assertRaisesRegex(OSError, "outside"):
+                self.ctx().spawn(["unused"], {}, link)
+        popen.assert_not_called()
+        self.assertEqual(outside.read_bytes(), b"original")
+
+    def test_entry_operations_refuse_parent_traversal(self):
+        # Non-following operations may replace a symlink directory entry, but
+        # '..' is traversal, not the name of a replaceable entry.
+        with self.assertRaisesRegex(OSError, "outside"):
+            si.rt.contained_path(self.home / "..", self.home, follow_leaf=False)
+
+    def test_normal_write(self):
+        path = self.home / "config"
+        si.atomic_write(path, b"fresh\n", root=self.home)
+        self.assertEqual(path.read_bytes(), b"fresh\n")
+
+    @_hostcase.needs_symlinks
+    def test_inside_symlink_is_preserved(self):
+        real = self.home / "real"
+        link = self.home / "config"
+        link.symlink_to(real)
+        si.atomic_write(link, b"fresh\n", root=self.home)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(real.read_bytes(), b"fresh\n")
+
+    @_hostcase.needs_symlinks
+    def test_outside_symlink_is_refused(self):
+        real = self.home.with_name("outside")
+        real.write_bytes(b"original\n")
+        link = self.home / "config"
+        link.symlink_to(real)
+        with self.assertRaisesRegex(OSError, "outside"):
+            si.atomic_write(link, b"fresh\n", root=self.home)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(real.read_bytes(), b"original\n")
+
+
 class SymlinkedTargetTests(Base):
     """P4-02: writes and restores go through the link; a symlinked file stays a symlink."""
 
@@ -1587,7 +1662,7 @@ class SymlinkedTargetTests(Base):
     @_hostcase.needs_symlinks
     def test_atomic_write_keeps_the_symlink_and_updates_the_target(self):
         link, real = self.link()
-        si._atomic_write(link, "restored\n", mode=0o644)
+        si._atomic_write(link, "restored\n", root=Path(self.tmp.name), mode=0o644)
         self.assertTrue(link.is_symlink())
         self.assertEqual(os.readlink(str(link)), str(real))
         self.assertEqual(real.read_bytes(), b"restored\n")
@@ -1596,15 +1671,29 @@ class SymlinkedTargetTests(Base):
     def test_atomic_write_through_a_dangling_symlink_creates_the_target(self):
         link, real = self.link()
         real.unlink()
-        si._atomic_write(link, "fresh\n", mode=0o644)
+        si._atomic_write(link, "fresh\n", root=Path(self.tmp.name), mode=0o644)
         self.assertTrue(link.is_symlink())
         self.assertEqual(real.read_bytes(), b"fresh\n")
+
+    @_hostcase.needs_symlinks
+    def test_agentmemory_env_refuses_external_symlink(self):
+        si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})
+        folder = self.home / ".agentmemory"
+        folder.mkdir()
+        sentinel = Path(self.tmp.name) / "outside-env"
+        sentinel.write_bytes(b"sentinel\n")
+        (folder / ".env").symlink_to(sentinel)
+        result = si.apply_agentmemory_env(self.ctx())
+        self.assertFalse(result["written"], result)
+        self.assertIn("outside", result.get("error", "").lower())
+        self.assertEqual(sentinel.read_bytes(), b"sentinel\n")
+        self.assertFalse((folder / ".env.bak").exists())
 
     @_hostcase.needs_symlinks
     def test_agentmemory_env_symlink_is_kept(self):
         si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})
         (self.home / ".agentmemory").mkdir()
-        real = Path(self.tmp.name) / "dotfiles" / "env"
+        real = self.home / "dotfiles" / "env"
         real.parent.mkdir()
         real.write_text("KEEP=1\n")
         (self.home / ".agentmemory" / ".env").symlink_to(real)
@@ -1622,12 +1711,12 @@ class NonUtf8BytesTests(Base):
 
     def test_atomic_write_restores_non_utf8_bytes_exactly(self):
         path = self.home / "CLAUDE.md"
-        si._atomic_write(path, self.RAW.decode("utf-8", "surrogateescape"), mode=0o644)
+        si._atomic_write(path, self.RAW.decode("utf-8", "surrogateescape"), root=self.home, mode=0o644)
         self.assertEqual(path.read_bytes(), self.RAW)
 
     def test_atomic_write_accepts_bytes(self):
         path = self.home / "AGENTS.md"
-        si._atomic_write(path, self.RAW, mode=0o644)
+        si._atomic_write(path, self.RAW, root=self.home, mode=0o644)
         self.assertEqual(path.read_bytes(), self.RAW)
 
     def test_agentmemory_env_with_latin1_content_is_preserved(self):
@@ -1892,6 +1981,18 @@ class WindowsPidAliveTests(unittest.TestCase):
 
 
 class BackupPruneTests(Base):
+    @_hostcase.needs_symlinks
+    def test_pruning_leaves_escaped_backup_directory_alone(self):
+        outside = self.home.with_name("outside-backups")
+        outside.mkdir()
+        sentinel = outside / "20260101T010101Z"
+        sentinel.mkdir()
+        root = si.rt.backups_dir({}, self.home)
+        root.parent.mkdir(parents=True)
+        root.symlink_to(outside, target_is_directory=True)
+        self.assertEqual(si.rt.prune_backups({}, self.home, keep=0), [])
+        self.assertTrue(sentinel.is_dir())
+
     """P4-23: backup directories and corrupt-consent copies stay bounded."""
 
     def test_saving_consent_prunes_old_backups_to_a_bounded_number(self):

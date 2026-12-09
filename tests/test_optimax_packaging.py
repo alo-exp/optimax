@@ -309,7 +309,7 @@ class OptimaxPackagingTests(unittest.TestCase):
         self.assertEqual(set(builder.CONTEXT_STACK_FILES), {
             'SKILL.md', 'agents/openai.yaml', 'references/routing.md', 'scripts/__init__.py', 'scripts/stack.py',
             'scripts/stack_runtime.py', 'scripts/stack_toml.py', 'scripts/stack_hosts.py', 'scripts/stack_probe.py',
-            'scripts/stack_install.py', 'scripts/stack_redact.py'})
+            'scripts/stack_install.py', 'scripts/stack_redact.py', 'scripts/stack_write.py'})
         on_disk = {p.relative_to(ROOT / 'skills/context-stack').as_posix()
                    for p in (ROOT / 'skills/context-stack').rglob('*') if p.is_file() and '__pycache__' not in p.parts}
         self.assertEqual(on_disk, set(builder.CONTEXT_STACK_FILES))
@@ -545,6 +545,7 @@ class ReleaseDocAndListTests(unittest.TestCase):
 
     def test_the_releasing_page_states_the_archive_member_count_the_builder_writes(self):
         page = (ROOT / 'site/content/docs/releasing.md').read_text(encoding='utf-8')
+        self.assertIn('`stack_write.py`', page, 'releasing.md must list the shared containment writer')
         stated = re.search(r'It holds (\d+) files', page)
         self.assertIsNotNone(stated, 'releasing.md must state how many files the archive holds')
         with tempfile.TemporaryDirectory() as tmp:

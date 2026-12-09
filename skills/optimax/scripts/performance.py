@@ -1024,8 +1024,7 @@ class Engine:
                 self._safe_paths()
                 yield
             return
-        lock_directory.mkdir(parents=True, exist_ok=True)
-        with open(lock_path, "a+b") as stream:
+        with activation._writer_runtime().open_append(lock_path, root=Path.home()) as stream:
             def attempt():
                 stream.seek(0)
                 msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
