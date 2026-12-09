@@ -397,6 +397,7 @@ Docs.
 - The local site preview server (`npm run preview`) now answers a malformed percent escape, a NUL byte, a path outside `dist`, a directory and an unparseable request target with the 404 page instead of crashing, and keeps serving.
 - Clarified review-marker and stack-line checks, their ledger and manifest boundaries, and the Codex child-task limitation across the guides.
 - Docs and Help pages saved with a UTF-8 byte-order mark now build normally.
+- The install guide explains the Windows vendor-install workaround, and the homepage upgrade command includes the opt-ins needed to restore LeanCTX tools.
 
 Review ladder (`skills/review-ladder`):
 
