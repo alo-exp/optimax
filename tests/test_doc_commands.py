@@ -259,6 +259,13 @@ class ByteIdentityDocTests(DocTestCase):
 
 class PublicBehaviorDocTests(DocTestCase):
     def test_calculator_overview_separates_ledger_and_review_checks(self):
+        text = normal(read("site/content/help/troubleshooting.md").split("The guard has limits:", 1)[1].split("To turn the guard off", 1)[0])
+        self.assertDocHasAll(text, ("explicitly off", "unset root session", "standing default", "recorded user id", "denied", "activate", "`off`", "unreadable", "very large", "256 ledgers", "1.5 seconds"), "guard limits")
+        self.assertNotIn("a session that is not on", text)
+        limits = normal(read("site/content/help/limits.md"))
+        self.assertNotIn("when the session is not on", limits)
+        self.assertDocHasAll(limits, ("explicitly off", "unset root session", "standing default", "recorded user id", "denied"), "limits page")
+
         text = read("skills/optimax/references/calculator.md").split("### The dispatch guard", 1)[1].split("\n\n", 2)[1]
         self.assertDocLacks(text, "Only when the session is `on` in a ledger does it check anything", "calculator overview")
         self.assertDocHasAll(text, ("scored-dispatch and follow-up checks", "review checks run independently of ledger state"), "calculator overview")
