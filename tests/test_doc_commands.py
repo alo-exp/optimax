@@ -89,6 +89,39 @@ class DocTestCase(unittest.TestCase):
 
 
 class PublicBehaviorDocTests(DocTestCase):
+    def test_calculator_overview_separates_ledger_and_review_checks(self):
+        text = read("skills/optimax/references/calculator.md").split("### The dispatch guard", 1)[1].split("\n\n", 2)[1]
+        self.assertDocLacks(text, "Only when the session is `on` in a ledger does it check anything", "calculator overview")
+        self.assertDocHasAll(text, ("scored-dispatch and follow-up checks", "review checks run independently of ledger state"), "calculator overview")
+
+    def test_install_review_prompt_distinguishes_codex_children(self):
+        text = next(line for line in read("INSTALL.md").splitlines() if "The `UserPromptSubmit` hook checks a prompt" in line)
+        self.assertDocHasAll(text, ("Codex root", "Codex does not fire `UserPromptSubmit` for a child's task", "a Codex review child has no stack-line check"), "INSTALL.md")
+
+    def test_native_overview_includes_limited_review_checks(self):
+        text = next(line for line in read("skills/optimax/references/native-modes.md").splitlines() if "The modes are `direct`" in line)
+        self.assertDocLacks(text, "pending runs, nothing else", "native-modes.md")
+        self.assertDocHasAll(text, ("review briefs", "review prompt", "review tool calls", "calculator.md#the-dispatch-guard"), "native-modes.md")
+
+    def test_platforms_claude_review_marker_has_manifest_condition(self):
+        text = next(line for line in read("skills/optimax/references/platforms.md").splitlines() if line.startswith("Hooks: Claude Code"))
+        self.assertDocHasAll(text, ("review marker also requires", "stack line", "manifest", "calculator.md#the-dispatch-guard"), "platforms.md")
+
+    def test_other_hook_summaries_qualify_review_boundaries(self):
+        anchors = {
+            "skills/optimax/references/parallel-execution.md": "The host must render a visible checkpoint",
+            "skills/optimax/references/policy.md": "Recover from late deviations",
+            "site/content/docs/architecture.md": "The package ships four hooks",
+            "site/content/docs/hosts-and-native-modes.md": "The plugin ships four read-only hooks",
+            "site/content/docs/roadmap.md": "Today the package ships four read-only hooks",
+            "site/content/docs/index.md": "- **Four hooks**",
+            "site/content/help/session-controls.md": "The `UserPromptSubmit` hook checks marked review prompts",
+        }
+        for name, anchor in anchors.items():
+            with self.subTest(doc=name):
+                text = next(line for line in read(name).splitlines() if anchor in line)
+                self.assertDocHasAll(text, ("Codex review child", "no stack-line check"), name)
+
     def test_calculator_states_the_over_cap_block_follows_the_event(self):
         text = (ROOT / "skills/optimax/references/calculator.md").read_text(encoding="utf-8")
         self.assertDocHasAll(text, ["in the shape of its event", "`decision: block` for a `UserPromptSubmit` or `Stop`",
