@@ -170,7 +170,7 @@ def _read_text(path: Path, pending: Optional[Mapping[str, str]] = None) -> Optio
     if pending is not None and str(path) in pending:
         return pending[str(path)]
     try:
-        return Path(path).read_bytes().decode("utf-8-sig")  # a leading BOM is not content; a rewrite drops it
+        return stack_toml.read_utf8(Path(path))  # a leading BOM is not content; a rewrite drops it
     except FileNotFoundError:
         return None
     except (OSError, UnicodeDecodeError) as exc:
@@ -252,7 +252,7 @@ def load_receipts(env: Optional[Mapping[str, str]] = None, home: Optional[Any] =
     path = rt.receipts_path(env, home)
     data = {}  # type: Dict[str, Any]
     try:
-        loaded = json.loads(path.read_text(encoding="utf-8"))
+        loaded = json.loads(stack_toml.read_utf8(path))
         if isinstance(loaded, dict):
             data = loaded
     except (OSError, ValueError):
@@ -288,13 +288,11 @@ def backup_corrupt_receipts(env: Optional[Mapping[str, str]] = None, home: Optio
     write does not destroy it; returns the backup path, or None when the file is absent or fine."""
     path = rt.receipts_path(env, home)
     try:
-        raw = path.read_bytes()
-    except OSError:
-        return None
-    try:
-        loaded = json.loads(raw.decode("utf-8"))
+        loaded = json.loads(stack_toml.read_utf8(path))
         if isinstance(loaded, dict) and _receipt_shape_ok(loaded):
             return None
+    except OSError:
+        return None
     except (ValueError, UnicodeDecodeError):
         pass
     stamp = time.strftime("%Y%m%d%H%M%S")
@@ -1066,7 +1064,7 @@ def _hook_findings(events: Mapping[str, Any], table: Mapping[str, Any], host: st
 def read_codex_servers(path: Path) -> Tuple[Dict[str, Any], Optional[str]]:
     """Read the decoded server map and distinguish a missing file from an unreadable config."""
     try:
-        text = path.read_bytes().decode("utf-8")
+        text = stack_toml.read_utf8(path)
     except FileNotFoundError:
         return {}, None
     except (OSError, UnicodeDecodeError) as exc:
@@ -1097,7 +1095,7 @@ def retired_wiring(home: Optional[Any] = None, hosts: Sequence[str] = ("claude",
 
     def load(path: Path, report: bool = True) -> Dict[str, Any]:
         try:
-            data = json.loads(Path(path).read_bytes().decode("utf-8-sig"))
+            data = json.loads(stack_toml.read_utf8(Path(path)))
         except FileNotFoundError:
             return {}
         except (OSError, ValueError, UnicodeDecodeError) as exc:
@@ -1180,7 +1178,7 @@ def leanctx_owned_disabled(home: Optional[Any] = None, env: Optional[Mapping[str
     """Only a valid receipt is evidence that Optimax added a disabled name."""
     path = leanctx_config_path(home, env).parent / "optimax-disabled-tools.json"
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(stack_toml.read_utf8(path))
         names = data.get("disabled_tools") if isinstance(data, dict) and data.get("schema") == 1 else None
         return names if isinstance(names, list) and all(isinstance(n, str) for n in names) else []
     except (OSError, ValueError):
@@ -1398,7 +1396,7 @@ def _validate_written(path: Path, expected: str) -> None:
     if suffix == ".json":
         json.loads(raw)
     elif suffix == ".toml":
-        problem = stack_toml.check(raw)
+        problem = stack_toml.check(raw.removeprefix("\ufeff"))
         if problem:
             raise ValueError(problem)
 
@@ -1504,8 +1502,10 @@ def apply(changes: Iterable[Change], env: Optional[Mapping[str, str]] = None, ho
                 result.backups.append(str(backup))
             try:
                 # Write the already checked destination, never re-resolve the user link.
-                _atomic_write(target, final)
-                _validate_written(target, final)
+                written = ("\ufeff" + final if path.suffix.lower() == ".toml" and original is not None
+                           and original.startswith(b"\xef\xbb\xbf") else final)
+                _atomic_write(target, written)
+                _validate_written(target, written)
             except Exception as exc:  # restore the pre-image no matter what went wrong
                 try:
                     if backup is not None and current is not None:

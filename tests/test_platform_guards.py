@@ -255,6 +255,74 @@ def guarded(deco, cls_deco, source):
     return any(token in deco + cls_deco + source for token in SKIP_TOKENS)
 
 
+# Exceptions are keyed by relative file, enclosing function, and read expression.
+BOM_READ_ALLOWLIST = {
+    'skills/context-stack/scripts/stack_hosts.py:_validate_written:Path(path).read_bytes()':
+        'Byte-exact comparison of a file just written; TOML BOM is stripped before parsing.',
+    'skills/context-stack/scripts/stack_hosts.py:apply:target.read_bytes()':
+        'Preimage bytes are preserved for backup and BOM-safe decoded separately.',
+    "skills/optimax/scripts/ladder.py:main:Path(arguments[0]).read_text(encoding='utf-8-sig')":
+        'Isolated standalone entry point already decodes the BOM.',
+    "skills/optimax/scripts/native_dispatch.py:main:Path(argv[0]).read_text(encoding='utf-8-sig')":
+        'Isolated standalone entry point already decodes the BOM.',
+    'skills/optimax/scripts/performance.py:_read_ledger_csv:stream.buffer.read()':
+        'Byte read checks the ledger CSV preimage, not the JSON fields parsed later.',
+    'skills/optimax/scripts/receipt.py:_read_jsonl:Path(path).read_bytes()':
+        'JSONL must retain individual invalid UTF-8 lines; the leading BOM is removed in bytes.',
+    "skills/optimax/scripts/receipt.py:_claude_completion:meta_path.read_text(encoding='utf-8-sig')":
+        'Standalone receipt script already decodes the BOM.',
+    "skills/optimax/scripts/receipt.py:_load_models:Path(path).read_text(encoding='utf-8-sig')":
+        'Standalone receipt script already decodes the BOM.',
+    'skills/optimax/scripts/work_breakdown.py:main:sys.stdin.buffer.read()':
+        'Standard input is not a file path and is already decoded with utf-8-sig.',
+}
+
+
+def parser_read_sites(source, filename):
+    """Conservatively inventory reads in functions that parse JSON or TOML."""
+    tree = ast.parse(source, filename=filename)
+    sites = []
+    for function in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
+        calls = [n for n in ast.walk(function) if isinstance(n, ast.Call)]
+        parses = any(isinstance(c.func, ast.Attribute) and isinstance(c.func.value, ast.Name)
+                     and c.func.value.id in ('json', 'tomllib', 'stack_toml')
+                     and c.func.attr in ('load', 'loads', 'check', 'list_servers', 'get_server') for c in calls)
+        if not parses:
+            continue
+        for call in calls:
+            if (isinstance(call.func, ast.Attribute) and call.func.attr in ('read_text', 'read_bytes', 'read')
+                    or isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name)
+                    and call.func.value.id in ('json', 'tomllib') and call.func.attr == 'load'):
+                sites.append('%s:%s:%s' % (filename, function.name, ast.unparse(call)))
+    return sites
+
+
+class BomParserReadTests(unittest.TestCase):
+    def test_sweep_detects_synthetic_unsafe_read(self):
+        source = 'def parse(path):\n    return json.loads(path.read_text())\n'
+        self.assertEqual(parser_read_sites(source, 'example.py'),
+                         ['example.py:parse:path.read_text()'])
+
+    def test_jsonl_reader_accepts_leading_bom(self):
+        import tempfile
+        sys.path.insert(0, str(HERE.parent / 'skills/optimax/scripts'))
+        try:
+            receipt = importlib.import_module('receipt')
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / 'events.jsonl'
+                path.write_bytes(b'\xef\xbb\xbf{"type":"event"}\n')
+                self.assertEqual(receipt._read_jsonl(path), ([{'type': 'event'}], False))
+        finally:
+            sys.path.pop(0)
+
+    def test_parser_reads_use_shared_bom_reader(self):
+        sites = []
+        root = HERE.parent
+        for path in sorted((root / 'skills').glob('**/scripts/*.py')):
+            sites.extend(parser_read_sites(path.read_text(encoding='utf-8'), path.relative_to(root).as_posix()))
+        self.assertEqual([site for site in sites if site not in BOM_READ_ALLOWLIST], [])
+
+
 class StaticPlatformChecks(unittest.TestCase):
     def test_all_stack_plan_calls_use_instruction_preservation(self):
         sites = []

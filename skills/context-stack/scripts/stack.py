@@ -162,7 +162,7 @@ def resolve_cmd(value, env):
 
 def read_text(path):
     try:
-        return Path(path).read_bytes().decode("utf-8-sig")  # a leading BOM is not content
+        return stack_toml.read_utf8(Path(path))  # a leading BOM is not content
     except (OSError, UnicodeDecodeError):
         return None
 

@@ -110,6 +110,8 @@ def _read_jsonl(path):
     """Return (records, truncated). A final line the host has not finished writing is reported as truncated."""
     try:
         data = Path(path).read_bytes()
+        if data.startswith(b"\xef\xbb\xbf"):
+            data = data[3:]
     except OSError as exc:
         _fail("unrecognised_format", f"cannot read {path}: {exc}")
     # Only "\n" ends a JSONL record; splitlines() would also break on U+2028 etc.

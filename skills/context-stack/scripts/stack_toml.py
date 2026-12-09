@@ -46,6 +46,11 @@ def available() -> bool:
 
 # ---------------------------------------------------------------- parsing helpers
 
+def read_utf8(path):
+    """Read UTF-8 parser input, accepting an optional leading byte-order mark."""
+    return path.read_bytes().decode("utf-8-sig")
+
+
 def _require_tomllib() -> None:
     if tomllib is None:
         raise TomlUnavailable("reading or editing a config.toml needs Python 3.11+ (tomllib is unavailable on this "

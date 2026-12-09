@@ -35,9 +35,11 @@ from pathlib import Path
 try:  # works as a package member and as a top-level script module
     from . import stack_probe
     from . import stack_runtime as rt
+    from . import stack_toml
 except ImportError:  # pragma: no cover - exercised when scripts/ is on sys.path
     import stack_probe
     import stack_runtime as rt
+    import stack_toml
 
 TOOLS = ("graphify", "agentmemory", "context_mode", "leanctx", "rtk")
 CAPABILITIES = ("install", "wire")
@@ -128,7 +130,7 @@ def _empty_consent():
 def load_consent(home=None, env=None):
     """Return the store contents; a missing or corrupt store reads as empty (fail closed)."""
     try:
-        data = json.loads(consent_path(home, env).read_text(encoding="utf-8"))
+        data = json.loads(stack_toml.read_utf8(consent_path(home, env)))
     except (OSError, ValueError):
         return _empty_consent()
     if not isinstance(data, dict) or data.get("schema") != CONSENT_SCHEMA:
@@ -241,7 +243,7 @@ def _load_for_update(home, env):
     path = consent_path(home, env)
     if path.exists():
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(stack_toml.read_utf8(path))
             if isinstance(data, dict) and data.get("schema") == CONSENT_SCHEMA:
                 loaded = load_consent(home, env)
                 if _drops_entries(data, loaded):  # the save below would silently lose them: keep a copy first
@@ -1167,7 +1169,7 @@ def _package_entry(package_dir, fallback=None):
     """The executable entry of an npm package: package.json `bin`, else cli.mjs, else cli.bundle.mjs."""
     pkg = Path(package_dir)
     try:
-        manifest = json.loads((pkg / "package.json").read_text(encoding="utf-8"))
+        manifest = json.loads(stack_toml.read_utf8(pkg / "package.json"))
     except (OSError, ValueError):
         manifest = {}
     declared = manifest.get("bin") if isinstance(manifest, dict) else None
@@ -1246,7 +1248,7 @@ def record_install(result, ctx=None):
         return None
     path = ctx.stack_home / "installs.json"
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(stack_toml.read_utf8(path))
         if not isinstance(data, dict) or not isinstance(data.get("tools"), dict):
             raise ValueError
     except (OSError, ValueError):

@@ -249,6 +249,7 @@ Other scripts:
 - `work_breakdown.py` also refuses a write path that starts with a Windows drive prefix (`C:/x`, `C:x`, `c:`). It used to count `C:/proj/src/app.py` as a relative path, so it and `src/app.py` could both be ready; write paths are POSIX paths, so the request now raises `ValueError`.
 - `instruction_audit.py` no longer lets a refused symbolic link hide the real file it points to: with `CLAUDE.md` linked to `AGENTS.md` (or `AGENTS.override.md` linked to `AGENTS.md` on Codex), the real `AGENTS.md` is now read and checked, and the link is still refused.
 - `native_dispatch.py`, `ladder.py` and `performance.py` (request file and stdin), `receipt.py pi-preflight` (`models.json`, Claude run meta file) and `activation.py` (preference, team and consent files) read JSON with or without a UTF-8 byte order mark. Before, a request or `models.json` saved by Windows PowerShell 5.1 or Notepad failed with `Unexpected UTF-8 BOM`, and a hand-edited preference or team file with a BOM was ignored as corrupt.
+- Receipt JSONL transcripts now accept a leading UTF-8 byte order mark without misclassifying the first record as truncated.
 
 Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed here):
 
@@ -347,6 +348,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - `wire` now fails with a diagnostic when an explicitly named tool is not installed; `--tools all` continues to skip missing tools.
 - LeanCTX repair removes retired overlap names only when recorded as added by Optimax; user names and names from older wiring without a receipt remain disabled for manual review.
 - On Windows, host wiring accepts a `CODEX_HOME` on a different drive from the home directory while still refusing targets outside their host roots.
+- Codex registration and duplicate checks accept a UTF-8 byte order mark, which is preserved when TOML wiring is updated.
 
 Release and packaging:
 

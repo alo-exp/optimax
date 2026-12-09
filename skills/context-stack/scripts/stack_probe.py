@@ -403,8 +403,11 @@ def _package_version_near(entry, package="context-mode"):
         candidate = os.path.join(directory, "package.json")
         if os.path.isfile(candidate):
             try:
-                with open(candidate, encoding="utf-8") as handle:
-                    data = json.load(handle)
+                try:
+                    from . import stack_toml
+                except ImportError:
+                    import stack_toml
+                data = json.loads(stack_toml.read_utf8(Path(candidate)))
             except (OSError, ValueError):
                 data = {}
             if data.get("name") == package and isinstance(data.get("version"), str):
