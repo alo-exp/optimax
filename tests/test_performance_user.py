@@ -362,7 +362,8 @@ class StoredBytesTests(UserCase):
                                                                  "assessment", "policy_adoption"},
                         {row["event_type"] for row in rows})
         for word in ("user_source", "user_note", "identity", "pin", "gh", "github", "auto"):
-            self.assertNotIn(word, text.replace("github.com", ""), word)
+            # The project root is a random temp path that can itself contain "gh".
+            self.assertNotIn(word, text.replace(str(self.root), "").replace("github.com", ""), word)
 
     def test_the_pin_file_is_not_a_ledger_and_is_never_inside_model_perf(self):
         self.gh_user("alice")

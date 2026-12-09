@@ -388,7 +388,8 @@ with engine._locked() as access:
         status = self.assertSameState(self.repo, "alice", "s1", "0.7.5 reads an automatic-id ledger")
         self.assertEqual(status["session_state"], "on")
         # nothing about the automatic id is stored in the ledger
-        stored = ledger.read_text(encoding="utf-8")
+        # The repo is a random temp path that can itself contain one of these words.
+        stored = ledger.read_text(encoding="utf-8").replace(str(self.repo), "")
         for word in ("user_source", "user_note", "identity", "pin", "hosts.yml", "github"):
             self.assertNotIn(word, stored)
         # 0.7.5 ignores the extra file: it writes its own preference beside it and appends to the ledger
