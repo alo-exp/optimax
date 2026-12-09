@@ -1454,10 +1454,16 @@ def _shown_root(holder, root):
 
 
 def _stdin_lines(base, verb, request, windows):
-    """The command lines that hand `request` (one JSON line) to `verb` on stdin: no shared /tmp file."""
+    """A one-line JSON template, usable under the headless script permission rule."""
     if windows:
-        return ["Save this request as request.json:", request, "{} {} request.json".format(base, verb)]
-    return ["{} {} - <<'EOF'".format(base, verb), request, "EOF"]
+        # Unsafe Windows shell expansions in saved model names require the status template instead.
+        if any(char in request for char in "%$`"):
+            return ["Run {} status and fill in prepare_json_template.".format(base)]
+        import subprocess
+        argument = subprocess.list2cmdline([request])
+    else:
+        argument = shlex.quote(request)
+    return ["{} {} --json {}".format(base, verb, argument)]
 
 
 _CODEX_ESCAPE_POINTER = "Read-only review and research helpers are documented in the optimax skill"

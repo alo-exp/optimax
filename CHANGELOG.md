@@ -50,7 +50,7 @@ Dispatch guard (`dispatch_guard.py`):
 - A torn CSV row that names the session is handled as ledger damage, not as a session that was never activated.
 - `OPTIMAX_USER=auto` in any casing asks the guard to resolve the id; a reserved id from a saved choice cannot select a ledger, and reserved filenames do not use the scan budget.
 - A damaged ledger no longer hides the session or crashes the guard. The bad row is skipped, and the deny text switches to a recovery text that names `doctor` and `off`.
-- Deny texts are shell-safe: paths and ids are quoted, and Windows gets double quotes and no heredoc. The `prepare` request goes on stdin in a ready heredoc, built from the session's own earlier launch when there is one. The text says `advisor: omit tier`, names the ledger file when a run is unknown, and ends with the exact `off` command.
+- Deny texts are shell-safe: paths and ids are quoted, and Windows gets double quotes and no heredoc. The `prepare` request is built from the session's own earlier launch when there is one. The text says `advisor: omit tier`, names the ledger file when a run is unknown, and ends with the exact `off` command.
 - The guard's payload reader returns as soon as the input is one complete JSON object, and gives up after 2.0 seconds. Partial JSON fails open.
 - The base directory is tried in a fixed order. Claude Code and unknown hosts try `CLAUDE_PROJECT_DIR`, then the payload `cwd`. Codex tries `cwd` first, because a Codex started from a Claude terminal inherits another project's `CLAUDE_PROJECT_DIR`. The first project whose ledger says the session is on wins. A nested repository stays its own project.
 - A ledger scan reads named users first, then the newest files, at most 256 files and 1.5 seconds. Beyond that the guard allows the dispatch.
@@ -100,6 +100,7 @@ Dispatch guard (`dispatch_guard.py`):
 - A legacy context-stack manifest now honours `consent.json` in the review stack-line check: a tool whose wire consent is not granted is not listed, so `graphify=unavailable` is accepted when only `leanctx` is wired. With no consent file both installed tools are still listed.
 - The dispatch guard tests that create symlinks now skip, instead of erroring, on a host that cannot create them, such as native Windows.
 - A hook payload over the guard's 25 MiB cap is now blocked in the shape of its event: `UserPromptSubmit` and `Stop` get `decision: block` instead of a `PreToolUse` deny that those events ignored, so an over-cap prompt or stop no longer passes.
+- Dispatch and follow-up denials now suggest a one-line `prepare --json` template usable with the documented headless script permission rule.
 
 Controller (`performance.py`):
 

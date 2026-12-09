@@ -43,7 +43,11 @@ ENCRYPTED = "gAAAAABp" + "x7Qe_-" * 40
 READ_ONLY_TYPES = ("Explore", "Plan", "claude-code-guide", "web-fetch")
 LEDGER_HEADER = ["schema_version", "sequence", "timestamp", "event_type", "user_id", "platform", "role", "tier", "run_id",
                  "epoch", "data"]
-STDIN_PREPARE = " prepare - <<'EOF'"  # the request goes on stdin: no shared /tmp file between concurrent sessions
+JSON_PREPARE = " prepare --json "
+
+
+def request_from_reason(reason):
+    return json.loads(shlex.split(next(line for line in reason.splitlines() if JSON_PREPARE in line))[-1])
 
 
 class GuardCase(unittest.TestCase):
@@ -321,17 +325,32 @@ class DenyTests(GuardCase):
         super().setUp()
         self.engine_ = self.enable()
 
-    def test_missing_marker_names_prepare_command(self):
+    def test_headless_prepare_corrections_are_single_json_commands(self):
         reason = self.denial(self.payload())
         self.assertIn("prepare", reason)
-        argv = _hostcase.split(next(line for line in reason.splitlines() if line.endswith(STDIN_PREPARE)))
-        self.assertEqual(argv, ["python3", "-I", "-B", str(PERFORMANCE), "--root", str(self.root), "--user", "alice",
-                                "--session", SESSION, "prepare", "-", "<<EOF"])
+        argv = _hostcase.split(next(line for line in reason.splitlines() if JSON_PREPARE in line))
+        self.assertEqual(argv[:-1], ["python3", "-I", "-B", str(PERFORMANCE), "--root", str(self.root), "--user", "alice",
+                                    "--session", SESSION, "prepare", "--json"])
         self.assertNotIn("/tmp/optimax-request.json", reason)
         self.assertNotIn("cat >", reason)
         self.assertIn("optimax-run: <run_id>", reason)
         self.assertIn("optimax-run: unscored (review|research)", reason)
         self.assertNotIn("native", reason)
+        run = self.prepare(self.engine_)
+        self.assess(run, self.engine_, "agent-1")
+        nested = self.payload(agent_id="agent-lead-1", agent_type="general-purpose")
+        followup = {"session_id": SESSION, "cwd": str(self.root), "hook_event_name": "PreToolUse",
+                    "tool_name": "SendMessage", "tool_input": {"recipient": "agent-1", "content": "fix"}}
+        for payload in (self.payload(), nested, followup):
+            with self.subTest(tool=payload["tool_name"], nested="agent_id" in payload):
+                reason = self.denial(payload)
+                commands = [line for line in reason.splitlines() if " prepare --json " in line]
+                self.assertEqual(len(commands), 1, reason)
+                argv = shlex.split(commands[0])
+                self.assertEqual(argv[-2], "--json")
+                self.assertEqual(json.loads(argv[-1])["platform"], "claude")
+                self.assertNotIn("<<", reason)
+                self.assertNotIn("request.json", reason)
 
     def test_unknown_run_id(self):
         reason = self.denial(self.payload(brief="x\noptimax-run: " + "0" * 32))
@@ -382,7 +401,7 @@ class DenyTests(GuardCase):
                 reason = self.denial(call)
                 self.assertTrue(reason.splitlines()[1].startswith(starts), reason)
                 self.assertIn(correction, reason)
-                self.assertNotIn(STDIN_PREPARE, reason)
+                self.assertNotIn(JSON_PREPARE, reason)
                 if starts == "Marker run":
                     self.assertIn(marker, reason.splitlines())
                     self.assertNotIn("or prepare a new run", reason)
@@ -400,7 +419,7 @@ class DenyTests(GuardCase):
                 reason = self.denial(self.claude_payload(open_run["brief_marker"] + "\n" + bad["brief_marker"]))
                 self.assertIn(open_run["brief_marker"], reason.splitlines())
                 self.assertNotIn(bad["run_id"], reason)
-                self.assertNotIn(STDIN_PREPARE, reason)
+                self.assertNotIn(JSON_PREPARE, reason)
 
     def test_all_dispatch_tool_names_denied(self):
         for tool in SPAWN_TOOLS:
@@ -740,49 +759,48 @@ class ClaudeUnscoredTests(GuardCase):
     def test_deny_text_is_claude_specific(self):
         reason = self.denial(self.claude_payload())
         lines = reason.splitlines()
-        self.assertTrue(lines[1].startswith("python3 -I -B ") and lines[1].endswith(STDIN_PREPARE), lines[1])
-        self.assertEqual(json.loads(lines[2])["platform"], "claude")
-        self.assertEqual(lines[3], "EOF")
-        self.assertEqual(lines[4], "Then put the run_id from its output on its own line in the brief, exactly:")
-        self.assertEqual(lines[5], "optimax-run: <run_id>")
-        self.assertEqual(lines[6], 'For an advisor run use "role":"advisor" and omit "tier".')
-        self.assertEqual(lines[7], "Only for a non-implementation helper (reviewer, or read-only research with Explore, Plan, "
+        self.assertTrue(lines[1].startswith("python3 -I -B ") and JSON_PREPARE in lines[1], lines[1])
+        self.assertEqual(request_from_reason(reason)["platform"], "claude")
+        self.assertEqual(lines[2], "Then put the run_id from its output on its own line in the brief, exactly:")
+        self.assertEqual(lines[3], "optimax-run: <run_id>")
+        self.assertEqual(lines[4], 'For an advisor run use "role":"advisor" and omit "tier".')
+        self.assertEqual(lines[5], "Only for a non-implementation helper (reviewer, or read-only research with Explore, Plan, "
                                    "claude-code-guide or web-fetch), use instead: "
                                    "optimax-run: unscored (review|research)")
-        self.assertTrue(lines[8].startswith("Stop the guard for this session: python3 -I -B "), lines[8])
-        self.assertTrue(lines[8].endswith(" --session %s off" % SESSION), lines[8])
-        self.assertEqual(len(lines), 9, reason)
+        self.assertTrue(lines[6].startswith("Stop the guard for this session: python3 -I -B "), lines[6])
+        self.assertTrue(lines[6].endswith(" --session %s off" % SESSION), lines[6])
+        self.assertEqual(len(lines), 7, reason)
         self.assertNotIn("ox_", reason)
         self.assertNotIn("`", reason)
 
-    def test_request_example_is_a_json_line_in_the_heredoc(self):
-        placeholder = json.loads(self.denial(self.claude_payload()).splitlines()[2])
+    def test_request_example_is_a_json_argument(self):
+        placeholder = request_from_reason(self.denial(self.claude_payload()))
         self.assertEqual(placeholder["platform"], "claude")
         self.assertEqual(placeholder["role"], "executor")
         self.assertEqual(placeholder["tier"], "<low|medium|high|design>")
         self.assertEqual(placeholder["models"], {"<family>": "<model id>"})
         self.prepare(self.engine_)
-        filled = json.loads(self.denial(self.claude_payload()).splitlines()[2])
+        filled = request_from_reason(self.denial(self.claude_payload()))
         self.assertEqual((filled["platform"], filled["role"], filled["models"], filled["available_steps"]),
                          ("claude", "executor", MODELS, STEPS))
         self.assertEqual(filled["tier"], "<low|medium|high|design>")
 
     def test_example_is_never_built_from_an_advisor_launch(self):
         self.engine_.prepare(SESSION, "claude", "advisor", None, MODELS, [0, 1, 2, 3])
-        example = json.loads(self.denial(self.claude_payload()).splitlines()[2])
+        example = request_from_reason(self.denial(self.claude_payload()))
         self.assertEqual(example["models"], {"<family>": "<model id>"})
         self.assertNotEqual(example["available_steps"], [0, 1, 2, 3])
         self.prepare(self.engine_)  # an executor launch after the advisor one
-        example = json.loads(self.denial(self.claude_payload()).splitlines()[2])
+        example = request_from_reason(self.denial(self.claude_payload()))
         self.assertEqual(example["available_steps"], STEPS)
 
     def test_problem_line_immediately_follows_the_banner(self):
         lines = self.denial(self.claude_payload("optimax-run: " + "0" * 32)).splitlines()
-        self.assertEqual(len(lines), 10)
+        self.assertEqual(len(lines), 8)
         self.assertEqual(lines[1], "Marker run %s is unknown in model-perf/alice-model-perf.csv; copy the run_id from the "
                                    "prepare output exactly." % ("0" * 32))
-        self.assertTrue(lines[8].startswith("Only for a non-implementation helper"))
-        self.assertTrue(lines[9].startswith("Stop the guard for this session: "))
+        self.assertTrue(lines[6].startswith("Only for a non-implementation helper"))
+        self.assertTrue(lines[7].startswith("Stop the guard for this session: "))
 
     def test_problem_lines(self):
         run = self.prepare(self.engine_)
@@ -804,7 +822,7 @@ class ClaudeUnscoredTests(GuardCase):
         self.root = hostile
         self.enable()
         reason = self.denial(self.payload())
-        for line in (line for line in reason.splitlines() if line.endswith((STDIN_PREPARE, " off"))):
+        for line in (line for line in reason.splitlines() if (JSON_PREPARE in line or line.endswith(" off"))):
             argv = _hostcase.split(line.replace("Stop the guard for this session: ", ""))
             self.assertEqual(argv[4:10], ["--root", str(hostile), "--user", "alice", "--session", SESSION], line)
             self.assertEqual(argv[3], str(PERFORMANCE))
@@ -829,10 +847,10 @@ class ClaudeUnscoredTests(GuardCase):
         judged = [(None, [], [])]
         text = dispatch_guard._deny_reason("C:\\Users\\a b\\proj", "S", "C:\\plug in\\scripts", "claude", [holder],
                                            judged, windows=True)
-        self.assertIn('--root "C:\\Users\\a b\\proj" --user "alice" --session "S" prepare request.json', text)
+        self.assertIn('--root "C:\\Users\\a b\\proj" --user "alice" --session "S" prepare --json ', text)
         self.assertIn('python3 -I -B "C:\\plug in\\scripts', text)
         self.assertNotIn("cat >", text)
-        self.assertIn("Save this request as request.json:", text)
+        self.assertNotIn("request.json", text)
         hostile = dispatch_guard._deny_reason("C:\\100%\\proj", "S", "C:\\x", "claude", [holder], judged, windows=True)
         self.assertIn("--root <project-root>", hostile)
 
@@ -918,7 +936,7 @@ class CodexAllowDenyTests(GuardCase):
         name = self.name_for(run)
         reason = self.denial(self.codex_payload(task_name=name, model="sol-test", effort=run["effort"]))
         self.assertIn("model sol-test", reason.splitlines()[1])
-        self.assertNotIn(STDIN_PREPARE, reason)
+        self.assertNotIn(JSON_PREPARE, reason)
         self.assertIn("model: " + run["model_id"], reason)
         self.assertIn("reasoning_effort: " + run["effort"], reason)
         self.assertIn(name, reason)
@@ -1100,19 +1118,17 @@ class CodexAllowDenyTests(GuardCase):
     def test_deny_text_is_codex_specific(self):
         reason = self.denial(self.codex_payload())
         lines = reason.splitlines()
-        self.assertEqual(len(lines), 8, reason)
+        self.assertEqual(len(lines), 6, reason)
         argv = _hostcase.split(lines[1])
-        self.assertEqual(argv[4:], ["--root", str(self.root), "--user", "alice", "--session", SESSION, "prepare", "-",
-                                    "<<EOF"])
-        self.assertEqual(json.loads(lines[2])["platform"], "codex")
-        self.assertEqual(lines[3], "EOF")
-        self.assertEqual(lines[4], "Then name the task `ox_<first 12 of run_id>[_<label>]` (task_name_marker in the prepare "
+        self.assertEqual(argv[4:-1], ["--root", str(self.root), "--user", "alice", "--session", SESSION, "prepare", "--json"])
+        self.assertEqual(json.loads(argv[-1])["platform"], "codex")
+        self.assertEqual(lines[2], "Then name the task `ox_<first 12 of run_id>[_<label>]` (task_name_marker in the prepare "
                                    "output); Codex hides the brief from hooks.")
-        self.assertEqual(lines[5], 'For an advisor run use "role":"advisor" and omit "tier".')
-        self.assertEqual(lines[6], "Read-only review and research helpers are documented in the optimax skill")
-        self.assertTrue(lines[7].startswith("Stop the guard for this session: "), lines[7])
+        self.assertEqual(lines[3], 'For an advisor run use "role":"advisor" and omit "tier".')
+        self.assertEqual(lines[4], "Read-only review and research helpers are documented in the optimax skill")
+        self.assertTrue(lines[5].startswith("Stop the guard for this session: "), lines[5])
         self.assertNotIn("optimax-run:", reason)
-        self.assertNotIn("unscored", reason)  # no escape name is handed out on Codex: the type cannot be checked
+        self.assertNotIn("unscored", reason)
         self.assertNotIn("controller", reason)
 
     def test_codex_deny_with_pending_runs_names_the_task_to_use(self):
@@ -1136,17 +1152,17 @@ class CodexAllowDenyTests(GuardCase):
         self.assess(run, self.engine_)
         reason = self.denial(self.codex_payload(task_name=self.name_for(run)))
         lines = reason.splitlines()
-        self.assertEqual(len(lines), 9, reason)
+        self.assertEqual(len(lines), 7, reason)
         self.assertIn("Marker run %s is already assessed; prepare a new run." % run["run_id"][:12], lines)
         self.assertNotIn("optimax-run:", reason)
 
     def test_request_example_uses_same_role_launch_and_placeholders(self):
-        placeholder = json.loads(self.denial(self.codex_payload()).splitlines()[2])
+        placeholder = request_from_reason(self.denial(self.codex_payload()))
         self.assertEqual((placeholder["platform"], placeholder["role"], placeholder["tier"]),
                          ("codex", "executor", "<low|medium|high|design>"))
         run = self.prepare_codex(self.engine_)
         self.assess(run, self.engine_)
-        filled = json.loads(self.denial(self.codex_payload()).splitlines()[2])
+        filled = request_from_reason(self.denial(self.codex_payload()))
         self.assertEqual((filled["platform"], filled["models"], filled["available_steps"]),
                          ("codex", CODEX_MODELS, list(range(7))))
 
@@ -2117,13 +2133,12 @@ class FollowUpTests(GuardCase):
         lines = reason.splitlines()
         self.assertEqual(lines[1], "Helper %s finished run %s and it is assessed. New or fix work is a new prepared "
                                    "dispatch:" % (AGENT_ID, run["run_id"]))
-        self.assertTrue(lines[2].startswith("python3 -I -B ") and lines[2].endswith(STDIN_PREPARE), lines[2])
-        self.assertEqual(json.loads(lines[3])["platform"], "claude")
-        self.assertEqual(lines[4], "EOF")
-        self.assertEqual(lines[5], "Give the new helper the files and the previous report. If the user asked for the same "
+        self.assertTrue(lines[2].startswith("python3 -I -B ") and JSON_PREPARE in lines[2], lines[2])
+        self.assertEqual(request_from_reason(reason)["platform"], "claude")
+        self.assertEqual(lines[3], "Give the new helper the files and the previous report. If the user asked for the same "
                                    "helper, tell them Optimax scores each piece of work separately.")
         self.assertNotIn(" --session %s off" % SESSION, reason)
-        self.assertEqual(len(lines), 6, reason)
+        self.assertEqual(len(lines), 4, reason)
         self.assertNotIn("optimax-run:", reason)  # no marker escape: a follow-up is never unscored
         self.assertNotIn("unscored", reason)
 
@@ -2234,8 +2249,8 @@ class FollowUpTests(GuardCase):
                     reason = self.denial(self.codex_followup(target, tool=tool))
                     self.assertIn("Helper %s finished run %s and it is assessed." % (target.rsplit("/", 1)[-1],
                                                                                    run["run_id"]), reason)
-                    self.assertIn(STDIN_PREPARE, reason)
-                    self.assertEqual(json.loads(reason.splitlines()[3])["platform"], "codex")
+                    self.assertIn(JSON_PREPARE, reason)
+                    self.assertEqual(request_from_reason(reason)["platform"], "codex")
 
     def test_followup_to_an_abandoned_run_says_abandoned_not_assessed(self):
         # RT-C1-codex-3: `abandon` closes a run with an assessment row, but its helper never finished or was scored.
@@ -2246,7 +2261,7 @@ class FollowUpTests(GuardCase):
         self.assertIn(run["run_id"], reason)
         self.assertIn("abandoned", reason.splitlines()[1])
         self.assertNotIn("is assessed", reason)
-        self.assertIn(STDIN_PREPARE, reason)
+        self.assertIn(JSON_PREPARE, reason)
         done = self.prepare_codex(self.engine_)
         self.assess(done, self.engine_, "thread-2")
         reason = self.denial(self.codex_followup(done["task_name_marker"], tool="followup_task"))
@@ -2317,13 +2332,12 @@ class NestedHelperTests(GuardCase):
         lines = reason.splitlines()
         self.assertEqual(lines[1], "You are a helper inside an Optimax session. Use the `optimax-run:` line (Codex: task "
                                    "name) your lead gave you for this sub-helper, or prepare one:")
-        self.assertTrue(lines[2].startswith("python3 -I -B ") and lines[2].endswith(STDIN_PREPARE), lines[2])
-        self.assertEqual(json.loads(lines[3])["platform"], "claude")
-        self.assertEqual(lines[4], "EOF")
-        self.assertEqual(lines[5], "If you cannot run it, stop and report that to your lead.")
-        self.assertTrue(lines[6].startswith("Read-only research:"), lines[6])
-        self.assertIn("optimax-run: unscored (review|research)", lines[6])
-        self.assertEqual(len(lines), 7, reason)
+        self.assertTrue(lines[2].startswith("python3 -I -B ") and JSON_PREPARE in lines[2], lines[2])
+        self.assertEqual(request_from_reason(reason)["platform"], "claude")
+        self.assertEqual(lines[3], "If you cannot run it, stop and report that to your lead.")
+        self.assertTrue(lines[4].startswith("Read-only research:"), lines[4])
+        self.assertIn("optimax-run: unscored (review|research)", lines[4])
+        self.assertEqual(len(lines), 5, reason)
         self.assertNotIn("Stop the guard", reason)  # a helper never switches the session off
         self.assertNotIn("Then put the run_id", reason)
 
@@ -2962,7 +2976,7 @@ class CloudBranchGuardTests(GuardCase):
     # ------------------------------------------------------------ Claude marker lines
     @_hostcase.posix_only('a dollar sign makes Windows print the placeholder')
     def test_command_quotes_user_session_and_root(self):
-        # Adapted: the command takes the request on stdin (`prepare - <<'EOF'`), so the line is not `... <request.json>`.
+        # The inline JSON command also quotes the root safely.
         odd = self.root.parent / "my proj's $dir"
         odd.mkdir()
         engine = Engine(odd, "alice")
@@ -2972,7 +2986,7 @@ class CloudBranchGuardTests(GuardCase):
         reason = self.denial(data)
         self.assertIn("--root %s" % _hostcase.quote(str(odd)), reason)
         self.assertIn("--user alice --session %s prepare" % SESSION, reason)
-        line = next(line for line in reason.splitlines() if line.endswith(STDIN_PREPARE))
+        line = next(line for line in reason.splitlines() if JSON_PREPARE in line)
         self.assertEqual(_hostcase.split(line)[4:8], ["--root", str(odd), "--user", "alice"])
 
     def test_marker_inside_list_item_or_quote_does_not_count(self):
@@ -3042,7 +3056,7 @@ class CloudBranchGuardTests(GuardCase):
             if tool_data is None:
                 self.enable_codex()
                 tool_data = self.codex_payload()
-            example = json.loads(next(line for line in self.denial(tool_data).splitlines() if line.startswith("{")))
+            example = request_from_reason(self.denial(tool_data))
             self.assertEqual((example["platform"], example["role"]), (platform, "executor"))
             self.assertEqual(example["models"], {"<family>": "<model id>"})
             self.assertEqual(example["available_steps"], "<ladder step indices available>")
@@ -3651,14 +3665,14 @@ class BatchTwoGuardTests(GuardCase):
         reason = self.denial(self.payload(brief="Run X.\n```\noptimax-run: %s\n```\nGo." % run["run_id"]))
         self.assertIn("put this line alone, above any code fence", reason)
         self.assertIn("optimax-run: " + run["run_id"], reason.splitlines())
-        self.assertNotIn(STDIN_PREPARE, reason)
+        self.assertNotIn(JSON_PREPARE, reason)
         self.assertNotIn('"available_steps"', reason)
         self.assertLessEqual(len(reason.splitlines()), 8, reason)
 
     def test_near_miss_without_a_prepared_run_still_prints_the_prepare_block(self):
         self.enable()
         reason = self.denial(self.payload(brief="see optimax-run: x"))
-        self.assertIn(STDIN_PREPARE, reason)
+        self.assertIn(JSON_PREPARE, reason)
         self.assertIn("No marker line found", reason)
         self.assertNotIn("put this line alone", reason)
 
@@ -3669,7 +3683,7 @@ class BatchTwoGuardTests(GuardCase):
         other = self.enable("sess-other")
         self.prepare(other, "sess-other")
         reason = self.denial(self.payload(brief="see optimax-run: x"))
-        self.assertIn(STDIN_PREPARE, reason)
+        self.assertIn(JSON_PREPARE, reason)
         self.assertNotIn("put this line alone", reason)
 
     # ------------------------------------------------------------ a ledger cut inside its last quoted field
@@ -3684,7 +3698,7 @@ class BatchTwoGuardTests(GuardCase):
         self.assertIn("has a damaged row", reason)
         self.assertIn(" doctor", reason)
         self.assertIn(" off", reason)
-        self.assertNotIn(STDIN_PREPARE, reason)
+        self.assertNotIn(JSON_PREPARE, reason)
 
     def test_whole_ledgers_are_not_damaged_by_the_strict_reader(self):
         run = self.prepare(self.enable())
