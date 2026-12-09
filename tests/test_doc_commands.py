@@ -76,6 +76,53 @@ def code_seconds(relative, name):
 
 
 class ContextStackPlatformDocTests(unittest.TestCase):
+    def test_install_recipe_windows_workaround(self):
+        text = normal(read("INSTALL.md").split("S=\"<plugin dir>/skills/context-stack/scripts/stack.py\"", 1)[1].split("- Upgrading", 1)[0])
+        for phrase in ("windows", "macos and linux only", "vendor instructions", "doctor", "wire"):
+            self.assertIn(phrase, text)
+
+    def test_homepage_upgrade_wire_opt_ins(self):
+        text = read("site/src/index.html").split('data-stack-note="migrate"', 1)[1].split('</div>', 1)[0]
+        self.assertIn("stack.py wire --tools all --yes --opt-in remove_conflicting_hooks,repair_tool_config", text)
+
+    def test_repo_wide_stack_command_contract(self):
+        import importlib.util
+        import shlex
+        scripts = str(ROOT / "skills/context-stack/scripts")
+        sys.path.insert(0, scripts)
+        try:
+            spec = importlib.util.spec_from_file_location("stack_doc_guard", scripts + "/stack.py")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            parser = module.build_parser()
+            files = [ROOT / "README.md", ROOT / "INSTALL.md"]
+            files += sorted((ROOT / "site/src").rglob("*.html"))
+            files += sorted((ROOT / "site/content").rglob("*.md"))
+            command = re.compile(r'(?:stack\.py|"\$S")\s+((?:status|plan|install|update|wire|verify|doctor|repair|retire|migrate)\b[^`<\n]*)')
+            errors = []
+            seen = 0
+            for path in files:
+                text = path.read_text(encoding="utf-8")
+                for match in command.finditer(text):
+                    args = shlex.split(match.group(1).strip())
+                    try:
+                        parsed = parser.parse_args(args)
+                    except SystemExit:
+                        errors.append(f"{path.relative_to(ROOT)}: invalid arguments {args}")
+                        continue
+                    seen += 1
+                    # A retire followed by wire in the same upgrade section is a migration sequence.
+                    prefix = text[:match.start()]
+                    section = re.split(r'\n## |<div data-stack-note=', prefix)[-1]
+                    if parsed.command == "wire" and parsed.tools == "all" and re.search(r'retire\s+--tools\s+rtk,context_mode', section):
+                        opts = set(",".join(parsed.opt_in).split(","))
+                        if not {"remove_conflicting_hooks", "repair_tool_config"} <= opts:
+                            errors.append(f"{path.relative_to(ROOT)}: migration wire lacks required opt-ins")
+            self.assertGreater(seen, 20)
+            self.assertEqual(errors, [])
+        finally:
+            sys.path.remove(scripts)
+
     def test_installer_platform_limit_and_alternative(self):
         for path in ("skills/context-stack/SKILL.md", "site/content/docs/context-stack.md",
                      "site/content/help/context-stack.md"):
