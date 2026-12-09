@@ -384,6 +384,8 @@ def script_write_sites():
 BOM_READ_ALLOWLIST = {
     'skills/context-stack/scripts/stack_hosts.py:_validate_written:Path(path).read_bytes()':
         'Byte-exact comparison of a file just written; TOML BOM is stripped before parsing.',
+    'skills/context-stack/scripts/stack_install.py:_load_for_update:path.read_bytes()':
+        'Byte-exact backup copy of the consent file before a lossy save; parsing uses read_utf8.',
     'skills/context-stack/scripts/stack_hosts.py:apply:target.read_bytes()':
         'Preimage bytes are preserved for backup and BOM-safe decoded separately.',
     "skills/optimax/scripts/ladder.py:main:Path(arguments[0]).read_text(encoding='utf-8-sig')":
@@ -448,6 +450,16 @@ class BomParserReadTests(unittest.TestCase):
         self.assertEqual([site for site in sites if site not in BOM_READ_ALLOWLIST], [])
 
 
+SHELL_INTERPOLATION_ALLOWLIST = {
+    'test_stack_cli.py:write_exe:body': 'Python source is intentionally inserted as the program body.',
+    'test_stack_install.py:exe:body': 'Caller supplies the complete shell program body.',
+    'test_stack_install.py:test_explicit_command_for_context_mode_wrapper:pkg / "cli.bundle.mjs"': 'Fixture metadata is in a shell comment.',
+    'test_stack_probe.py:exe:output': 'All callers supply fixed version literals.',
+    'test_stack_probe.py:test_context_mode_wrapper_version_is_read_from_package_next_to_entry:pkg / "cli.bundle.mjs"': 'Fixture metadata is in a shell comment.',
+    'test_stack_probe.py:test_p4b_r1_10_a_wrapper_entry_path_with_a_space_resolves_whole:entry': 'Fixture metadata is in a shell comment.',
+}
+
+
 class StaticPlatformChecks(unittest.TestCase):
     def test_write_scanner_catches_aliased_unsafe_helper(self):
         with tempfile.TemporaryDirectory(dir=HERE.parent) as folder:
@@ -488,16 +500,6 @@ class StaticPlatformChecks(unittest.TestCase):
         self.assertTrue(sites, 'no fcntl acquisitions found')
         self.assertEqual(offenders, [], 'fcntl acquisitions without a fallback: %s' % (offenders,))
 
-SHELL_INTERPOLATION_ALLOWLIST = {
-    'test_stack_cli.py:write_exe:body': 'Python source is intentionally inserted as the program body.',
-    'test_stack_install.py:exe:body': 'Caller supplies the complete shell program body.',
-    'test_stack_install.py:test_explicit_command_for_context_mode_wrapper:pkg / "cli.bundle.mjs"': 'Fixture metadata is in a shell comment.',
-    'test_stack_probe.py:exe:output': 'All callers supply fixed version literals.',
-    'test_stack_probe.py:test_context_mode_wrapper_version_is_read_from_package_next_to_entry:pkg / "cli.bundle.mjs"': 'Fixture metadata is in a shell comment.',
-    'test_stack_probe.py:test_p4b_r1_10_a_wrapper_entry_path_with_a_space_resolves_whole:entry': 'Fixture metadata is in a shell comment.',
-}
-
-class StaticPlatformChecks(unittest.TestCase):
     def check_shell_scanner_rejects_unsafe_interpolations(self):
         samples = (
             'p.write_text("#!/bin/sh\\necho %s" % value); p.chmod(0o755)',

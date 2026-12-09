@@ -25,6 +25,11 @@ try:
 except ImportError:  # scripts/ is on sys.path
     from stack_write import atomic_write, backup_file, contained_path, open_append, replace_contained
 
+try:
+    from . import stack_toml
+except ImportError:  # scripts/ is on sys.path
+    import stack_toml
+
 try:  # POSIX advisory locking; Windows uses msvcrt below
     import fcntl
 except ImportError:  # pragma: no cover
@@ -284,10 +289,6 @@ def _check_not_forbidden(path: Path, home: Optional[Any], env: Optional[Mapping[
 
 def _read_json(path: Path) -> Dict[str, Any]:
     try:
-        try:
-            from . import stack_toml
-        except ImportError:
-            import stack_toml
         value = json.loads(stack_toml.read_utf8(Path(path)))
     except (OSError, ValueError, TypeError):
         return {}

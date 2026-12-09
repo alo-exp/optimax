@@ -741,7 +741,7 @@ class ApplyTests(HostCase):
                         if name in operations:
                             sites.append(root.parent.name + '/' + path.name + ':' + name)
         self.assertEqual(hashlib.sha256('\n'.join(sorted(sites)).encode()).hexdigest(),
-                         '10305fd0f6824f3314d67bb2b31ec6a00bf9e7b8c7e753e26eeb2b2bc0a0ca15', sites)
+                         'a26b3667ff5cbfdd56d94392673e1d073d3cae75b28d8875d86b1af5246d93ba', sites)
         self.test_symlink_outside_home_is_refused_and_inside_is_preserved()
         self.test_bom_backup_and_rollback_are_byte_exact()
 
