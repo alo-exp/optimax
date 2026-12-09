@@ -342,6 +342,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - Context-stack tests no longer require POSIX permission bits on Windows, while retaining exact checks on POSIX.
 - Host wiring refuses links outside the host root and preserves original bytes in backups and rollback, including a UTF-8 byte order mark.
 - `wire` now fails with a diagnostic when an explicitly named tool is not installed; `--tools all` continues to skip missing tools.
+- LeanCTX repair removes retired overlap names only when recorded as added by Optimax; user names and names from older wiring without a receipt remain disabled for manual review.
 
 Release and packaging:
 

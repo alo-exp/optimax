@@ -1176,14 +1176,25 @@ def context_mode_registered(home: Optional[Any] = None, env: Optional[Mapping[st
 
 # ---------------------------------------------------------------- lean-ctx config
 
+def leanctx_owned_disabled(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None) -> List[str]:
+    """Only a valid receipt is evidence that Optimax added a disabled name."""
+    path = leanctx_config_path(home, env).parent / "optimax-disabled-tools.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        names = data.get("disabled_tools") if isinstance(data, dict) and data.get("schema") == 1 else None
+        return names if isinstance(names, list) and all(isinstance(n, str) for n in names) else []
+    except (OSError, ValueError):
+        return []
+
+
 def plan_leanctx_config(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None,
                         disabled_tools: Optional[Iterable[str]] = None, command: str = "lean-ctx",
                         shrink_cm_overlap: bool = False) -> List[Change]:
     """Command plans (never executed here) that bring ``lean-ctx`` config in line with the stack.
 
     ``excluded_commands`` is never touched (RTK is retired).  With ``shrink_cm_overlap`` (Context Mode is not
-    registered anywhere) ``disabled_tools`` also loses the names the pre-0.7.0 policy added only because Context Mode
-    overlapped them; shell, memory, knowledge, graph and session tools stay disabled and user-added names are kept."""
+    registered anywhere) ``disabled_tools`` also loses recorded Optimax-added overlap names; shell, memory,
+    knowledge, graph and session tools stay disabled and names without a receipt are kept."""
     path = leanctx_config_path(home, env)
     try:
         text = _read_text(path)
@@ -1219,7 +1230,8 @@ def plan_leanctx_config(home: Optional[Any] = None, env: Optional[Mapping[str, s
         plans.append(("lean-ctx setup.auto_inject_rules must be false so it stops writing those rules into "
                       "CLAUDE.md and AGENTS.md", ["setup.auto_inject_rules", "false"]))
     current = as_list(data.get("disabled_tools"))
-    removable = stack_probe.leanctx_cm_overlap_names(current) if shrink_cm_overlap else []
+    owned = set(leanctx_owned_disabled(home, env))
+    removable = [name for name in stack_probe.leanctx_cm_overlap_names(current) if name in owned] if shrink_cm_overlap else []
     missing = sorted(set(disabled_tools or ()) - set(current))
     if missing or removable:
         target = sorted((set(current) - set(removable)) | set(disabled_tools or ()))

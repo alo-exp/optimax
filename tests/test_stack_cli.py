@@ -1405,7 +1405,31 @@ class LeanctxPolicyCliTests(StackCase):
         self.assertEqual(self.check(verdict, "leanctx-disabled-tools")["status"], "pass")
         self.assertEqual(self.check(verdict, "leanctx-hidden-tools")["status"], "pass")
 
+    def test_repair_preserves_user_disabled_overlap_name(self):
+        self.full_stack()
+        self.put(self.leanctx_toml, 'disabled_tools = ["ctx_search"]\n')
+        code, result = self.js("wire", "--tools", "leanctx", "--yes", "--opt-in", "repair_tool_config")
+        self.assertEqual(code, 0, result)
+        self.assertIn("ctx_search", self.config()["disabled_tools"])
+
+    def test_repair_removes_overlap_added_by_wiring(self):
+        self.legacy_stack()
+        code, result = self.js("wire", "--tools", "leanctx", "--yes", "--platform", "both",
+                               "--opt-in", "repair_tool_config")
+        self.assertEqual(code, 0, result)
+        self.assertIn("ctx_search", self.config()["disabled_tools"])
+        self.assertEqual(self.js("retire", "--tools", "all", "--yes", "--platform", "both")[0], 0)
+        code, result = self.js("wire", "--tools", "leanctx", "--yes", "--platform", "both",
+                               "--opt-in", "repair_tool_config")
+        self.assertEqual(code, 0, result)
+        self.assertNotIn("ctx_search", self.config()["disabled_tools"])
+
+    def receipt_old_overlap(self):
+        self.put(self.leanctx_toml.parent / 'optimax-disabled-tools.json',
+                 {'schema': 1, 'disabled_tools': ['ctx_search', 'ctx_execute', 'ctx_url_read', 'ctx_index']})
+
     def test_the_old_context_mode_overlap_names_are_removed_and_user_names_kept(self):
+        self.receipt_old_overlap()
         self.full_stack()
         self.put(self.leanctx_toml, self.OLD_POLICY)
         before = self.js("verify", env=self.EXTRA)[1]
@@ -1418,6 +1442,7 @@ class LeanctxPolicyCliTests(StackCase):
         self.assertEqual(self.check(after, "leanctx-hidden-tools")["status"], "pass")
 
     def test_the_shrink_is_gated_by_repair_tool_config_and_shown_in_the_plan(self):
+        self.receipt_old_overlap()
         self.full_stack()
         self.put(self.leanctx_toml, self.OLD_POLICY)
         before = self.leanctx_toml.read_text()
@@ -1441,6 +1466,7 @@ class LeanctxPolicyCliTests(StackCase):
                         <= disabled, disabled)
 
     def test_project_only_context_mode_preserves_the_overlap_until_it_is_removed(self):
+        self.receipt_old_overlap()
         self.fake_tools(("lean-ctx",))
         self.hosts(codex=False)
         self.put(self.leanctx_toml, self.OLD_POLICY)
@@ -1463,6 +1489,7 @@ class LeanctxPolicyCliTests(StackCase):
         self.assertNotIn("ctx_execute", planned)
 
     def test_retiring_context_mode_lets_the_next_repair_shrink_the_list(self):
+        self.receipt_old_overlap()
         self.legacy_stack()
         self.put(self.leanctx_toml, self.OLD_POLICY)
         self.assertEqual(self.js("retire", "--tools", "all", "--yes", "--platform", "both")[0], 0)
