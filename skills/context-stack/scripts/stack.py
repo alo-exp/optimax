@@ -1680,7 +1680,7 @@ def run_leanctx_config(c, w, result):
             result["errors"].append("lean-ctx config could not be read for receipt: %s" % error)
             return
         after_disabled = set(as_list((after_config or {}).get("disabled_tools")))
-        owned = (owned_before | ((after_disabled - before_disabled) & set(w.disabled))) & after_disabled
+        owned = (owned_before | ((after_disabled - before_disabled) & set(w.disabled or ()))) & after_disabled
         receipt = hosts_mod.leanctx_config_path(c.home, c.env).parent / "optimax-disabled-tools.json"
         try:
             si.atomic_write(receipt, json.dumps({"schema": 1, "disabled_tools": sorted(owned)}, indent=2) + "\n",
