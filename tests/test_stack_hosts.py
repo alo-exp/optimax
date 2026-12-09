@@ -595,6 +595,61 @@ class LeanctxInstructionBlockTests(HostCase):
 
 # ===================================================================== apply
 class ApplyTests(HostCase):
+    def test_symlink_outside_home_is_refused_and_inside_is_preserved(self):
+        original = '{"a": 1}\n'
+        outside = self.put(self.root / 'outside.json', original)
+        self.settings.parent.mkdir(parents=True)
+        self.settings.symlink_to(outside)
+        change = sh.Change(self.settings, 'test', original, '{"a": 2}\n')
+        result = sh.apply([change], self.env, self.home)
+        self.assertFalse(result.ok, result.errors)
+        self.assertTrue(any('outside' in e.lower() for e in result.errors), result.errors)
+        self.assertEqual(outside.read_text(), original)
+        self.assertTrue(self.settings.is_symlink())
+        self.settings.unlink()
+        inside = self.put(self.home / 'inside.json', original)
+        self.settings.symlink_to(inside)
+        result = sh.apply([change], self.env, self.home)
+        self.assertTrue(result.ok, result.errors)
+        self.assertEqual(inside.read_text(), '{"a": 2}\n')
+        self.assertTrue(self.settings.is_symlink())
+
+    def test_repo_wide_class_guard(self):
+        # Inventory all file I/O sites, including newly introduced calls, for review.
+        import ast
+        import hashlib
+        roots = [SCRIPTS, SCRIPTS.parents[1] / 'optimax' / 'scripts']
+        sites = []
+        operations = {'read_bytes', 'read_text', 'write_bytes', 'write_text',
+                      'open', 'replace', 'atomic_write', '_atomic_write'}
+        for root in roots:
+            for path in sorted(root.glob('*.py')):
+                tree = ast.parse(path.read_text(encoding='utf-8'))
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Call):
+                        func = node.func
+                        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, 'id', '')
+                        if name in operations:
+                            sites.append(root.parent.name + '/' + path.name + ':' + name)
+        self.assertEqual(hashlib.sha256('\n'.join(sorted(sites)).encode()).hexdigest(),
+                         '8c01ccc0dd309e22fd6a571bbf3e41a6d6cb5037e7ef4a185d2eece3c390c015', sites)
+        self.test_symlink_outside_home_is_refused_and_inside_is_preserved()
+        self.test_bom_backup_and_rollback_are_byte_exact()
+
+    def test_bom_backup_and_rollback_are_byte_exact(self):
+        original = b'\xef\xbb\xbf{"a": 1}\n'
+        self.claude_json.write_bytes(original)
+        change = sh.Change(self.claude_json, 'test', '{"a": 1}\n', '{"a": 2}\n')
+        result = sh.apply([change], self.env, self.home)
+        self.assertTrue(result.ok, result.errors)
+        self.assertEqual(Path(result.backups[0]).read_bytes(), original)
+        self.claude_json.write_bytes(original)
+        bad = sh.Change(self.claude_json, 'test', '{"a": 1}\n', '{broken')
+        result = sh.apply([bad], self.env, self.home)
+        self.assertFalse(result.ok)
+        self.assertEqual(Path(result.backups[0]).read_bytes(), original)
+        self.assertEqual(self.claude_json.read_bytes(), original)
+
     def test_mode_checks_accept_windows_chmod_semantics(self):
         cases = [
             (LeanctxInstructionBlockTests, "test_apply_backs_up_the_file_and_keeps_its_mode"),
