@@ -4,12 +4,13 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { before, describe, test } from 'node:test';
 import { promisify } from 'node:util';
 import vm from 'node:vm';
 import { buildCli, canonical, fixtureContent, isContentPage, listFiles, meta, read, servedAt, siteDir, tags, textOf } from './helpers.js';
+import { loadContent } from '../scripts/content.mjs';
 
 const TARGETS = [
   { name: 'project path', siteUrl: 'https://alo-exp.github.io/optimax', root: 'https://alo-exp.github.io/optimax/', base: '/optimax/' },
@@ -27,6 +28,20 @@ const PAGES = {
 const NETWORK = /https?:\/\/|fetch\(|XMLHttpRequest|sendBeacon|import\(/;
 const hrefs = (html) => tags(html).filter((t) => t.tag === 'a').map((t) => t.attrs.href);
 const part = (html, re) => html.match(re)?.[0] ?? '';
+
+test('local page with UTF-8 BOM retains its frontmatter title', async () => {
+  const root = path.join(siteDir, 'test-results');
+  await mkdir(root, { recursive: true });
+  const contentDir = await mkdtemp(path.join(root, 'bom-'));
+  try {
+    await mkdir(path.join(contentDir, 'docs'));
+    await writeFile(path.join(contentDir, 'docs', 'index.md'), '\uFEFF---\ntitle: BOM title\nsummary: A page\norder: 1\nkeywords: [one, two, three]\n---\nBody\n');
+    const sections = await loadContent({ contentDir, base: '/' });
+    assert.equal(sections.find((section) => section.id === 'docs').pages[0].title, 'BOM title');
+  } finally {
+    await rm(contentDir, { recursive: true, force: true });
+  }
+});
 
 for (const target of TARGETS) {
   describe(`content build for ${target.name}`, () => {

@@ -92,6 +92,7 @@ function clip(text, limit) {
 }
 
 function frontmatter(source, file, errors) {
+  source = source.replace(/^\uFEFF/, '');
   const match = source.match(/^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/);
   if (!match) { errors.push(`${file}: no frontmatter. The page must start with a "---" block (see site/content/CONTRACT.md)`); return null; }
   let data;
