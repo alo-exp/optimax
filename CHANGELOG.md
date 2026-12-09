@@ -400,6 +400,7 @@ Docs.
 - Clarified review-marker and stack-line checks, their ledger and manifest boundaries, and the Codex child-task limitation across the guides.
 - Docs and Help pages saved with a UTF-8 byte-order mark now build normally.
 - The install guide explains the Windows vendor-install workaround, and the homepage upgrade command includes the opt-ins needed to restore LeanCTX tools.
+- Verify distinguishes receipted LeanCTX disabled tools from names needing manual review, and the parallel execution reference explains the review prompt's missing-manifest exception.
 
 Review ladder (`skills/review-ladder`):
 

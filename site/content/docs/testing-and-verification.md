@@ -26,7 +26,7 @@ Run it from the repository root with `python3 -B -m unittest discover -s tests`.
 | `test_platform_guards.py` | 13 | That each test needing a POSIX shell, a symbolic link or a POSIX-only name skips or adapts on a Windows-like host, and that a "nothing ran" check has a positive control |
 | `test_activation.py` | 177 | The read-only preference resolver and `SessionStart` hook: precedence, consent records, ownership and root binding, the team file |
 | `test_dispatch_guard.py` | 439 | The read-only `PreToolUse` dispatch guard: denials and allowances, marker parsing, fail-open paths, and that it writes nothing |
-| `test_doc_commands.py` | 175 | Doc contracts: controller commands and their flags, dispatch-guard text, the changelog, the skill and references, the mirrored messages, and this page's counts. They read documents only, so they show what the docs say, not that a host follows it |
+| `test_doc_commands.py` | 176 | Doc contracts: controller commands and their flags, dispatch-guard text, the changelog, the skill and references, the mirrored messages, and this page's counts. They read documents only, so they show what the docs say, not that a host follows it |
 | `test_policy_v5.py` | 23 | Policy v5 ledgers: v4-to-v5 adoption, Claude track migration, the Design tier, and frozen v4 and v5 replay |
 | `test_policy_v6.py` | 26 | Policy v6 ledgers: `business_doc` merging into `design`, adoption, migration, replay and routing |
 | `test_ladder.py` | 56 | The pure calculator and its CLI: windows, thresholds, floors, capability fallback |
@@ -45,7 +45,7 @@ Run it from the repository root with `python3 -B -m unittest discover -s tests`.
 | `test_windows_locking.py` | 17 | Portable regressions for Windows lock selection, errors and cleanup |
 | `test_optimax_packaging.py` | 34 | Archive contents, manifests, versions against the changelog, four hooks, no root `plugin.json`, determinism |
 | `test_release_safety.py` | 21 | Failure safety for archive building and promotion: rollback, interruption, symlinks, foreign files |
-| `test_stack_cli.py` | 380 | The `stack.py` CLI against temporary homes, fake binaries and fake MCP servers |
+| `test_stack_cli.py` | 382 | The `stack.py` CLI against temporary homes, fake binaries and fake MCP servers |
 | `test_stack_hosts.py` | 199 | Claude and Codex host planners and the atomic applier |
 | `test_stack_install.py` | 152 | The consent store, install plans, services and project files |
 | `test_stack_probe.py` | 61 | MCP handshakes, health, identity, versions and duplicate detection |

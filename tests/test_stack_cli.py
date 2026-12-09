@@ -1405,6 +1405,19 @@ class LeanctxPolicyCliTests(StackCase):
         self.assertEqual(self.check(verdict, "leanctx-disabled-tools")["status"], "pass")
         self.assertEqual(self.check(verdict, "leanctx-hidden-tools")["status"], "pass")
 
+    def test_verify_unreceipted_overlap_requires_manual_review_after_repair(self):
+        self.full_stack()
+        self.put(self.leanctx_toml, 'disabled_tools = ["ctx_search"]\n')
+        code, result = self.js("repair", "--tools", "leanctx", "--yes", "--opt-in",
+                               "repair_tool_config,remove_conflicting_hooks,telemetry_off")
+        self.assertEqual(code, 0, result)
+        self.assertIn("ctx_search", self.config()["disabled_tools"])
+        check = self.check(self.js("verify")[1], "leanctx-hidden-tools")
+        self.assertEqual(check["status"], "warn")
+        self.assertIn("unreceipted", check["message"])
+        self.assertIn("manual review", check["message"])
+        self.assertIn("config.toml disabled_tools", check["message"])
+
     def test_repair_preserves_user_disabled_overlap_name(self):
         self.full_stack()
         self.put(self.leanctx_toml, 'disabled_tools = ["ctx_search"]\n')
@@ -1433,7 +1446,10 @@ class LeanctxPolicyCliTests(StackCase):
         self.full_stack()
         self.put(self.leanctx_toml, self.OLD_POLICY)
         before = self.js("verify", env=self.EXTRA)[1]
-        self.assertEqual(self.check(before, "leanctx-hidden-tools")["status"], "warn")
+        check = self.check(before, "leanctx-hidden-tools")
+        self.assertEqual(check["status"], "warn")
+        self.assertIn("receipted names: ctx_execute, ctx_index, ctx_search, ctx_url_read", check["message"])
+        self.assertIn("unreceipted names: none", check["message"])
         code, result = self.wire_all(env=self.EXTRA)
         self.assertEqual(code, 0, result)
         self.assertEqual(self.config()["disabled_tools"],
@@ -1552,6 +1568,26 @@ class LeanctxPolicyCliTests(StackCase):
         self.put(self.leanctx_toml, self.OLD_POLICY)
         check = self.check(self.js("verify", "--platform", "both")[1], "leanctx-hidden-tools")
         self.assertEqual(check["status"], "pass")
+
+
+class RepairHintSweepTests(unittest.TestCase):
+    def test_verify_doctor_repair_hints_respect_receipts(self):
+        import ast
+        tree = ast.parse((SCRIPTS / "stack.py").read_text())
+        functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)
+                     and node.name in ("leanctx_hidden_by_host", "run_verify", "instruction_block_verdict")]
+        hints = [node.value for fn in functions for node in ast.walk(fn)
+                 if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                 and "repair_tool_config" in node.value]
+        self.assertEqual(len(hints), 3)
+        overlap = [hint for hint in hints if "disabled_tools hides" in hint]
+        self.assertEqual(len(overlap), 1)
+        self.assertIn("receipted", overlap[0])
+        self.assertIn("unreceipted", overlap[0])
+        self.assertIn("manual review", overlap[0])
+        for hint in hints:
+            if hint not in overlap:
+                self.assertNotIn("removes them", hint)
 
 
 class LeanctxTelemetryCliTests(StackCase):

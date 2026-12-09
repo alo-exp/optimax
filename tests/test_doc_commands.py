@@ -75,6 +75,17 @@ def code_seconds(relative, name):
     return f"{float(match.group(1)):.1f}"
 
 
+class ReviewPromptSummaryDocTests(unittest.TestCase):
+    def test_parallel_summary_discloses_missing_manifest_exception(self):
+        text = normal(read("skills/optimax/references/parallel-execution.md"))
+        summary = text.split("the read-only `userpromptsubmit` review prompt check", 1)[1].split("the read-only `stop` hook", 1)[0]
+        self.assertIn("missing or unusable", summary)
+        self.assertIn("no review tools", summary)
+        self.assertIn("may be omitted", summary)
+        self.assertIn("when supplied", summary)
+        self.assertIn("validated", summary)
+
+
 class ContextStackPlatformDocTests(unittest.TestCase):
     def test_wire_missing_tool_policy_is_in_skill_and_help(self):
         import importlib.util

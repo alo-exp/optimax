@@ -2015,8 +2015,13 @@ def leanctx_hidden_by_host(c, lean_cfg, lean_cfg_err, codex_config):
         unknown.append("lean-ctx config.toml: %s" % lean_cfg_err)
     hidden = _overlap_in((lean_cfg or {}).get("disabled_tools"))
     if hidden:
+        owned = set(hosts_mod.leanctx_owned_disabled(c.home, c.env))
+        receipted = [name for name in hidden if name in owned]
+        unreceipted = [name for name in hidden if name not in owned]
         found.append("lean-ctx config.toml disabled_tools hides %s (wire/repair with --opt-in repair_tool_config "
-                     "removes them)" % ", ".join(hidden))
+                     "removes receipted names: %s; unreceipted names: %s require manual review: edit lean-ctx "
+                     "config.toml disabled_tools)" % (", ".join(hidden), ", ".join(receipted) or "none",
+                                                      ", ".join(unreceipted) or "none"))
     found += _env_hides(c.env, "the environment")
 
     def from_servers(servers, host, where):
