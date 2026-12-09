@@ -1,5 +1,6 @@
 """Qualification for the Claude/Codex host planners and the atomic applier."""
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import _hostcase
 import copy
 import json
 import os
@@ -587,12 +588,29 @@ class LeanctxInstructionBlockTests(HostCase):
         result = sh.apply(sh.plan_leanctx_instruction_blocks([("claude", claude)]), self.env, self.home)
         self.assertTrue(result.ok, result.errors)
         self.assertEqual(claude.read_text(), "# Mine\n")
-        self.assertEqual(stat.S_IMODE(claude.stat().st_mode), 0o640)
+        if not _hostcase.is_windows():
+            self.assertEqual(stat.S_IMODE(claude.stat().st_mode), 0o640)
         self.assertEqual(Path(result.backups[0]).read_text(), original)
 
 
 # ===================================================================== apply
 class ApplyTests(HostCase):
+    def test_mode_checks_accept_windows_chmod_semantics(self):
+        cases = [
+            (LeanctxInstructionBlockTests, "test_apply_backs_up_the_file_and_keeps_its_mode"),
+            (ApplyTests, "test_writes_atomically_with_backup_and_preserves_mode"),
+            (ApplyTests, "test_new_file_gets_private_mode_and_no_backup"),
+            (ApplyTests, "test_receipts_are_recorded_after_a_successful_write_only"),
+        ]
+        for cls, name in cases:
+            with self.subTest(name=name), mock.patch.object(_hostcase, "is_windows", return_value=True), \
+                    mock.patch.object(stat, "S_IMODE", return_value=0o666):
+                result = unittest.TestResult()
+                cls(name).run(result)
+                self.assertEqual(result.errors, [])
+                self.assertEqual(result.failures, [])
+                self.assertEqual(result.skipped, [])
+
     def test_writes_atomically_with_backup_and_preserves_mode(self):
         self.put(self.claude_json, {"a": 1})
         os.chmod(self.claude_json, 0o600)
@@ -600,7 +618,8 @@ class ApplyTests(HostCase):
         result = sh.apply([change], self.env, self.home)
         self.assertTrue(result.ok, result.errors)
         self.assertEqual(self.jread(self.claude_json), {"a": 2})
-        self.assertEqual(stat.S_IMODE(self.claude_json.stat().st_mode), 0o600)
+        if not _hostcase.is_windows():
+            self.assertEqual(stat.S_IMODE(self.claude_json.stat().st_mode), 0o600)
         backup = Path(result.backups[0])
         self.assertTrue(str(backup).startswith(str(self.root / "state" / "backups")))
         self.assertEqual(json.loads(backup.read_text()), {"a": 1})
@@ -611,7 +630,8 @@ class ApplyTests(HostCase):
         result = sh.apply([change], self.env, self.home)
         self.assertTrue(result.ok)
         self.assertEqual(result.backups, [])
-        self.assertEqual(stat.S_IMODE(self.settings.stat().st_mode), 0o600)
+        if not _hostcase.is_windows():
+            self.assertEqual(stat.S_IMODE(self.settings.stat().st_mode), 0o600)
 
     def test_invalid_json_after_write_restores_the_original(self):
         self.put(self.claude_json, {"a": 1})
@@ -681,7 +701,8 @@ class ApplyTests(HostCase):
         self.assertTrue(sh.apply([change], self.env, self.home).ok)
         self.assertEqual(sh.load_receipts(self.env, self.home)["projections"]["claude"]["graphify"],
                          ENTRIES["graphify"])
-        self.assertEqual(stat.S_IMODE(rt.receipts_path(self.env, self.home).stat().st_mode), 0o600)
+        if not _hostcase.is_windows():
+            self.assertEqual(stat.S_IMODE(rt.receipts_path(self.env, self.home).stat().st_mode), 0o600)
         bad = sh.Change(self.settings, "t", None, "{broken", receipts=[("claude", "x", {"command": "y"})])
         self.assertFalse(sh.apply([bad], self.env, self.home).ok)
         self.assertNotIn("x", sh.load_receipts(self.env, self.home)["projections"]["claude"])

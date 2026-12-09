@@ -1208,6 +1208,17 @@ GITIGNORE_BLOCK = (
 
 
 class BatchThreeInstallTests(Base):
+    def test_symlink_backup_mode_checks_accept_windows_chmod_semantics(self):
+        actual_windows = _hostcase.is_windows()
+        with mock.patch.object(_hostcase, "is_windows", return_value=True), \
+                mock.patch.object(stat, "S_IMODE", return_value=0o666):
+            result = unittest.TestResult()
+            self.__class__("test_cl024_a_symlinked_env_backup_is_replaced_not_followed").run(result)
+            self.assertEqual(result.errors, [])
+            self.assertEqual(result.failures, [])
+            if not actual_windows:
+                self.assertEqual(result.skipped, [])
+
     """P4b-R1-06, -09 and -12 (ladder rung 1 pass 1)."""
     BLOCK = AgentmemoryEnvTests.BLOCK
     OLD_BLOCK = AgentmemoryEnvTests.OLD_BLOCK
@@ -1288,11 +1299,13 @@ class BatchThreeInstallTests(Base):
         result = si.apply_agentmemory_env(self.ctx())
         self.assertTrue(result["written"], result)
         self.assertEqual(victim.read_text(), "precious")
-        self.assertEqual(stat.S_IMODE(victim.stat().st_mode), 0o644)
+        if not _hostcase.is_windows():
+            self.assertEqual(stat.S_IMODE(victim.stat().st_mode), 0o644)
         backup = Path(str(self.env_file()) + ".bak")
         self.assertFalse(backup.is_symlink())
         self.assertEqual(backup.read_text(), "A=1\n")
-        self.assertEqual(stat.S_IMODE(backup.stat().st_mode), 0o600)
+        if not _hostcase.is_windows():
+            self.assertEqual(stat.S_IMODE(backup.stat().st_mode), 0o600)
 
     def test_cl026_a_bom_led_env_file_keeps_its_first_key_and_its_bom(self):
         si.grant(["agentmemory"], ["wire"], "t", home=self.home, env={})

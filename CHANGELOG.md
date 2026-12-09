@@ -333,6 +333,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - When a service file is already current but the manager rejects the reload, the install now tries to put the registration back instead of leaving the agent unloaded.
 - A project root, home folder or state folder that is spelled in a different letter case on a case-insensitive disk (macOS, Windows) is now the same one: a repository that was granted `project_files` stays granted, is not listed twice and can be withdrawn, and a state override inside `--home` is kept.
 - On Windows the agentmemory start check reads the access-denied error from a `kernel32` loaded with `use_last_error`, so a running process owned by another account is reported as running.
+- Context-stack tests no longer require POSIX permission bits on Windows, while retaining exact checks on POSIX.
 
 Release and packaging:
 
