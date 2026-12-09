@@ -2238,6 +2238,11 @@ class FollowUpTests(GuardCase):
         self.assertEqual(self.tree(), before)
 
     # ---------------------------------------------------------------- Codex followup_task / send_message
+    def test_codex_followup_ignores_assessed_claude_reservation(self):
+        run = self.assessed_claude_run()
+        target = "/root/ox_" + run["run_id"][:12]
+        self.assertAllowed(self.codex_followup(target, tool="followup_task"))
+
     def test_codex_followup_to_assessed_child_is_denied(self):
         self.engine_.set_enabled(SESSION, True, platform="codex")
         run = self.prepare_codex(self.engine_)

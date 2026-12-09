@@ -1193,7 +1193,8 @@ def _decide_followup(payload, env, name):
             hit = next(((target, scan.executions[target]) for target in targets if target in scan.executions), None)
         else:
             matches = [run_id for run_id, data in scan.launches.items()
-                       if data.get("session") == holder.session and run_id.startswith(prefix)]
+                       if data.get("session") == holder.session and data.get("platform") == "codex"
+                       and run_id.startswith(prefix)]
             hit = ((target.rsplit("/", 1)[-1], matches[0])
                    if len(matches) == 1 and matches[0] in scan.assessed else None)
         if hit:

@@ -460,7 +460,62 @@ SHELL_INTERPOLATION_ALLOWLIST = {
 }
 
 
+# Session-wide reporting and diagnostics intentionally include runs from both platforms.
+RESERVATION_SESSION_ALLOWLIST = {
+    'dispatch_guard.py:data.get("session") == holder.session': 'Follow-up diagnostics need all session launches.',
+    'dispatch_guard.py:data.get("session") == session': 'Dispatch diagnostics and foreign-platform rejection need all launches.',
+    'dispatch_guard.py:data.get("session") == holder.session and run_id not in scan.assessed and _RUN_ID.fullmatch(run_id) and (generation is None or data.get("session_generation") == generation)': 'Stop reports pending runs on either platform.',
+    'performance.py:run["session"] == session and run_id not in state["assessments"] and (latest is not None) and (run["session_generation"] != latest["generation"])': 'Status reports stale runs on either platform.',
+    'performance.py:run["session"] == session and run_id in state["assessments"] and ((data := state["assessments"][run_id])["request"]["verified"] is False) and (abandoned_target(data["request"]["execution_id"], run_id, run["platform"]) is None)': 'Status reports unverified runs on either platform.',
+    'performance.py:run["session"] == session': 'Template inference finds the latest platform for the session.',
+    'performance.py:item["session"] == session': 'Assessment guidance infers the latest platform for the session.',
+}
+
+
+def reservation_session_filters(source, filename):
+    def field(node):
+        if (isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name)
+                and isinstance(node.slice, ast.Constant)):
+            return node.value.id, node.slice.value
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == 'get' and isinstance(node.func.value, ast.Name)
+                and node.args and isinstance(node.args[0], ast.Constant)):
+            return node.func.value.id, node.args[0].value
+        return None
+
+    for node in ast.walk(ast.parse(source, filename=filename)):
+        if isinstance(node, ast.comprehension):
+            conditions = node.ifs
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+              and node.func.id == 'filter' and node.args and isinstance(node.args[0], ast.Lambda)):
+            conditions = [node.args[0].body]
+        else:
+            continue
+        for condition in conditions:
+            comparisons = [n for n in ast.walk(condition) if isinstance(n, ast.Compare)]
+            sessions = {f[0] for c in comparisons for n in [c.left] + c.comparators
+                        if (f := field(n)) and f[1] == 'session'}
+            platforms = {f[0] for c in comparisons for n in [c.left] + c.comparators
+                         if (f := field(n)) and f[1] == 'platform'}
+            if sessions:
+                key = filename + ':' + ast.unparse(condition).replace("'", '"')
+                yield key, sessions <= platforms
+
+
 class StaticPlatformChecks(unittest.TestCase):
+    def test_reservation_scanner_finds_filter_calls(self):
+        source = 'filter(lambda data: data.get("session") == session, launches)'
+        self.assertEqual(list(reservation_session_filters(source, 'example.py')),
+                         [('example.py:data.get("session") == session', False)])
+
+    def test_reservation_session_filters_check_platform(self):
+        scripts = HERE.parent / 'skills' / 'optimax' / 'scripts'
+        sites = [site for path in sorted(scripts.glob('*.py'))
+                 for site in reservation_session_filters(path.read_text(encoding='utf-8'), path.name)]
+        missing = [key for key, checked in sites if not checked and key not in RESERVATION_SESSION_ALLOWLIST]
+        self.assertFalse(missing, '\n'.join(missing))
+
+
     def test_write_scanner_catches_aliased_unsafe_helper(self):
         with tempfile.TemporaryDirectory(dir=HERE.parent) as folder:
             path = Path(folder) / "synthetic.py"
