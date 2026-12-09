@@ -396,7 +396,8 @@ for (const target of TARGETS) {
       const migrate = elementsText(index, 'data-stack-note', 'migrate');
       assert.equal(migrate.length, 1, 'expected one migration note');
       assert.match(migrate[0], /0\.6\.x/);
-      assert.match(migrate[0], /stack\.py retire --tools rtk,context_mode/);
+      assert.match(migrate[0], /stack\.py retire --tools rtk,context_mode --yes/);
+      assert.match(migrate[0], /wire --tools all --yes/);
       assert.match(migrate[0], /wire/);
       assert.match(migrate[0], /verify/);
 

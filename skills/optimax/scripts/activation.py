@@ -1740,8 +1740,9 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=Fals
             parts.append(
                 "Optimax: a saved project default does not apply to this checkout (stale, copied or corrupt), so "
                 "no standing default is applied and Optimax stays off. The user can run `{} on "
-                "--scope project` or `off --scope project` to replace it, or `activation.py clear-default "
-                "--root <project-root> --scope project` to remove it.".format(invoke))
+                "--scope project` or `off --scope project` to replace it, or `python3 -I -B {} clear-default "
+                "--root <project-root> --scope project` to remove it.".format(
+                    invoke, _shell_path(Path(__file__).resolve(), "<path-to-optimax>/activation.py", shorten)))
         if not parts and state["suggest"] and state["default"] == "unset" and "kill_switch" not in state["reasons"]:
             parts.append("Optimax: this project suggests a standing default. Optimax stays off unless the user "
                          "chooses; they may run `{} on --scope project`.".format(invoke))

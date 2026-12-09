@@ -1670,6 +1670,7 @@ class SecondRoundTests(Sandbox):
                     self.assertIn("does not apply to this checkout", text)
                     self.assertIn("--scope project", text)
                     self.assertIn("clear-default", text)
+                    self.assertRegex(text, r"python3 -I -B \S*activation\.py clear-default --root \S+ --scope project")
                     self.assertNotIn("standing default is ON", text)
                     self.assertNotIn("elsewhere", text)
                 self.assertIsNone(self.hook_text("resume", {"OPTIMAX_DEFAULT": "on"}))

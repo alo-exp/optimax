@@ -218,6 +218,7 @@ Hooks and activation:
 - A project default can be saved for a checkout that sits under a directory named `model-perf`. Only a preference path inside the project's own `model-perf/` is refused, also through a symlink.
 - A saved project default still applies when the same checkout is reached by a path that differs only in letter case on a case-insensitive filesystem. A copied or different checkout is still refused.
 - Every project-path comparison now uses one rule (`same_path` in `activation.py`: file identity when both paths exist, else the platform's case rule), so a pin, the ledger binding, the git toplevel and team.json checks, the guard's project lookup and the instruction audit treat a path that differs only in letter case on a case-insensitive volume as the same project, and still treat `Proj` and `proj` on a case-sensitive volume as two.
+- The text shown when a saved project default does not apply gives the `clear-default` command with its `python3 -I -B` interpreter prefix and script path, so it runs as written. The homepage upgrade note and the context-stack routing guide now show `retire` and `wire` with the `--yes` and `--tools` they need.
 
 Other scripts:
 
