@@ -107,6 +107,7 @@ Dispatch guard (`dispatch_guard.py`):
 
 - Codex trust guidance describes SessionStart as context, not activation, and the references clarify that the guard uses an inherited project only when `cwd` is unusable.
 - Codex unset-session dispatch and Stop denials explain why an environment-only default's activation command omits `--source`.
+- Troubleshooting and limits guidance distinguish standing-default denials for unset root sessions from explicitly off sessions and unreadable-ledger or scan-limit cases.
 
 Controller (`performance.py`):
 
