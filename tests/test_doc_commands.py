@@ -75,6 +75,16 @@ def code_seconds(relative, name):
     return f"{float(match.group(1)):.1f}"
 
 
+class DefaultStopScopeDocTests(unittest.TestCase):
+    def test_stop_guidance_explains_winning_scope(self):
+        for path in ("skills/optimax/SKILL.md", "skills/optimax/references/policy.md",
+                     "site/content/help/session-controls.md"):
+            with self.subTest(path=path):
+                text = normal(read(path))
+                self.assertIn("a user-scope off cannot override a project default", text)
+                self.assertIn("`optimax_default`", text)
+
+
 class ReviewPromptSummaryDocTests(unittest.TestCase):
     def test_parallel_summary_discloses_missing_manifest_exception(self):
         text = normal(read("skills/optimax/references/parallel-execution.md"))

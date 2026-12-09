@@ -17,7 +17,7 @@ You control Optimax with one command: `/optimax:optimax` in Claude Code or `$opt
 | `/optimax:optimax status` or `$optimax status` | Show what applies here and why, without changing anything |
 | `on --scope project` | On for every new session in this project |
 | `on --scope user` | On for every project you open |
-| `off --scope project` or `off --scope user` | Remove that default, or override a broader one |
+| `off --scope project` or `off --scope user` | Replace that scope's default with off; project scope can override broader defaults |
 
 A bare `/optimax:optimax` or `$optimax` means `on`. These are instructions your host interprets. Optimax cannot promise that every host registers every slash command, so use the name your host discovered.
 
@@ -69,7 +69,7 @@ python3 -I -B skills/optimax/scripts/activation.py clear-default --root <project
 
 Set `OPTIMAX_AUTOACTIVATE=0` in your environment to stop every standing default from applying, without deleting any of them. It is the quickest way to stop auto-activation. Sessions you turn on by hand with `on` still work. It also stops [team sync](team-sync.md), the scored dispatch and follow-up checks, and the `Stop` hook. The review checks keep running while it is set: only `OPTIMAX_GUARD=0` turns them off.
 
-When you run `off` in a session that was auto-activated, Optimax reminds you that `off --scope project` or `off --scope user` stops auto-activation for good, and that `OPTIMAX_AUTOACTIVATE=0` is the kill switch.
+When you run `off` in a session that was auto-activated, use `off --scope project` for a project default, `off --scope user` for a user default, or unset `OPTIMAX_DEFAULT` for an environment default. A user-scope off cannot override a project default. `OPTIMAX_AUTOACTIVATE=0` is the kill switch.
 
 ## Which setting wins
 

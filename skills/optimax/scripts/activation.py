@@ -1716,8 +1716,10 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=Fals
             if state["source"] == _SOURCES["env"]:
                 stop = ("The user can stop the default by unsetting OPTIMAX_DEFAULT, setting OPTIMAX_AUTOACTIVATE=0, "
                         "or running `off --scope project` (a project off overrides the env default).")
+            elif state["source"] == _SOURCES["project"]:
+                stop = "The user can stop the default with `off --scope project`."
             else:
-                stop = "The user can stop the default with `off --scope project` or `off --scope user`."
+                stop = "The user can stop the default with `off --scope user`."
             parts.append(
                 "Optimax: a standing default is ON ({}). It is saved user consent, not an active session. {}"
                 "Load the Optimax skill instructions first (Claude: the `optimax:optimax` skill; Codex: `$optimax`). "

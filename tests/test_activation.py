@@ -650,6 +650,14 @@ class HookOutputTests(Sandbox):
                 self.assertIn("$optimax", text)
                 self.assertLess(text.index("optimax:optimax"), text.index("run the explicit activation flow"))
 
+    def test_project_default_stop_hint_respects_precedence(self):
+        self.put(self.project_file(), record("on"))
+        self.put(self.user_file(), record("off", scope="user"))
+        self.assertEqual(self.resolve()["source"], "auto:project")
+        text = self.context(self.payload())
+        self.assertIn("`off --scope project`", text)
+        self.assertNotIn("`off --scope user`", text)
+
     def test_startup_sources_env_and_user(self):
         env = dict(self.env, OPTIMAX_DEFAULT="on", OPTIMAX_USER="bob")
         text = self.context(self.payload(), env)
@@ -1571,8 +1579,13 @@ class ReviewFixTests(Sandbox):
         self.put(self.project_file(), record("on"))
         text = self.startup_text()
         self.assertIn("off --scope project", text)
-        self.assertIn("off --scope user", text)
+        self.assertNotIn("off --scope user", text)
         self.assertNotIn("OPTIMAX_AUTOACTIVATE=0", text)
+        self.project_file().unlink()
+        self.put(self.user_file(), record("on", scope="user"))
+        text = self.startup_text()
+        self.assertIn("off --scope user", text)
+        self.assertNotIn("off --scope project", text)
 
 
 def stat_mode(path):
