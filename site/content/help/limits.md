@@ -111,7 +111,7 @@ Verification is dated and narrow. The [verification report](https://github.com/a
 - Adaptive learning over many runs.
 - Complete ladder execution.
 - Native Windows installation and execution. Portable tests cover the locking paths on POSIX only.
-- Ledger sync on Codex or Windows.
+- The 0.6.0 team gate on Codex and ledger sync on Windows. A Codex smoke test of the released 0.4.0 package ran `prepare`, `assess` and `sync --push` using the old `OPTIMAX_SYNC=1` enabler. No Codex run of the 0.6.0 team gate is recorded, and Windows was not exercised for sync.
 - A persistent marketplace installation on Claude Code. The Claude Code runs loaded the plugin for one session only.
 
 If you depend on one of these, treat it as unverified and check the result yourself.
