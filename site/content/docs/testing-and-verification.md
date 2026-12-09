@@ -48,7 +48,7 @@ Run it from the repository root with `python3 -B -m unittest discover -s tests`.
 | `test_stack_cli.py` | 383 | The `stack.py` CLI against temporary homes, fake binaries and fake MCP servers |
 | `test_stack_hosts.py` | 200 | Claude and Codex host planners and the atomic applier |
 | `test_stack_install.py` | 152 | The consent store, install plans, services and project files |
-| `test_stack_probe.py` | 61 | MCP handshakes, health, identity, versions and duplicate detection |
+| `test_stack_probe.py` | 62 | MCP handshakes, health, identity, versions and duplicate detection |
 | `test_stack_runtime.py` | 82 | The manifest runtime |
 | `test_stack_toml.py` | 55 | The structural, text-preserving Codex `config.toml` editor |
 

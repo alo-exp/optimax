@@ -436,6 +436,7 @@ Known limits.
 - The context-stack scripts accept a UTF-8 byte order mark in a Claude or Codex config, the lean-ctx config and a hand-edited manifest. A file saved by a Windows tool is read as if the mark were absent, instead of being reported as invalid JSON or TOML. A rewrite of such a file drops the mark and keeps everything else.
 - Help now distinguishes the released 0.4.0 Codex sync smoke test from the unrecorded Codex test of the 0.6.0 team gate and the untested Windows sync path.
 - Context-stack repair preserves both instruction files byte for byte when an installer rewrites them, including on failure.
+- Context-stack test helpers now detect surviving processes without Linux `/proc` and run fake tools with long or space-containing Python paths.
 
 
 ## 0.7.5

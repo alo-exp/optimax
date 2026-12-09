@@ -66,6 +66,20 @@ FAKE_SERVER = textwrap.dedent('''
 ''')
 
 
+def _process_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:
+        state = Path("/proc/%d/stat" % pid).read_text().rsplit(")", 1)[1].split()[0]
+        return state != "Z"
+    except OSError:
+        return True  # /proc may be unavailable; kill(0) remains authoritative
+
+
 class McpHandshakeTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -112,6 +126,26 @@ class McpHandshakeTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertTrue(result["error"])
 
+    def test_surviving_grandchild_without_proc_fails_teardown_check(self):
+        pid_file = Path(self.tmp.name) / "child.pid"
+        pid_file.write_text(str(os.getpid()))
+        case = McpHandshakeTests("test_whole_process_group_is_terminated")
+        case.tmp = self.tmp
+        case.server = self.server
+        original = Path.read_text
+
+        def read_text(path, *args, **kwargs):
+            if str(path).startswith("/proc/"):
+                raise OSError("proc unavailable")
+            return original(path, *args, **kwargs)
+
+        with mock.patch.object(stack_probe, "mcp_handshake", return_value={"ok": True}), \
+             mock.patch.object(Path, "read_text", read_text), \
+             mock.patch.object(time, "monotonic", side_effect=[0, 1, 2, 6]), \
+             mock.patch.object(time, "sleep"):
+            with self.assertRaisesRegex(AssertionError, "grandchild survived handshake teardown"):
+                case.test_whole_process_group_is_terminated()
+
     def test_whole_process_group_is_terminated(self):
         pid_file = Path(self.tmp.name) / "child.pid"
         result = stack_probe.mcp_handshake(self.argv("child"), {"CHILD_PID_FILE": str(pid_file)}, timeout=10)
@@ -120,21 +154,9 @@ class McpHandshakeTests(unittest.TestCase):
         deadline = time.monotonic() + 5
         alive = True
         while time.monotonic() < deadline:
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                alive = False
-                break
-            except PermissionError:
-                break
-            # a zombie child of an init-less container still answers kill(0); treat state Z as dead
-            try:
-                state = Path("/proc/%d/stat" % pid).read_text().rsplit(")", 1)[1].split()[0]
-                if state == "Z":
-                    alive = False
-                    break
-            except OSError:
-                alive = False
+            # A zombie in an init-less container still answers kill(0).
+            alive = _process_alive(pid)
+            if not alive:
                 break
             time.sleep(0.1)
         self.assertFalse(alive, "grandchild survived handshake teardown")
