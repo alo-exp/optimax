@@ -410,6 +410,7 @@ Docs.
 - Docs and Help pages saved with a UTF-8 byte-order mark now build normally.
 - The install guide explains the Windows vendor-install workaround, and the homepage upgrade command includes the opt-ins needed to restore LeanCTX tools.
 - Verify distinguishes receipted LeanCTX disabled tools from names needing manual review, and the parallel execution reference explains the review prompt's missing-manifest exception.
+- The team-sync guide distinguishes byte-preserving schema-2 reconciliation from the schema-1 upgrade on write.
 
 Review ladder (`skills/review-ladder`):
 
