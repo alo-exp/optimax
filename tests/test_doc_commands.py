@@ -75,6 +75,34 @@ def code_seconds(relative, name):
     return f"{float(match.group(1)):.1f}"
 
 
+class ContextStackPlatformDocTests(unittest.TestCase):
+    def test_installer_platform_limit_and_alternative(self):
+        for path in ("skills/context-stack/SKILL.md", "site/content/docs/context-stack.md",
+                     "site/content/help/context-stack.md"):
+            with self.subTest(path=path):
+                text = normal(read(path))
+                for phrase in ("macos and linux only", "vendor instructions", "doctor", "wire",
+                               "install", "update", "repair"):
+                    self.assertIn(phrase, text, path)
+        import importlib.util
+        import sys
+        scripts = str(ROOT / "skills/context-stack/scripts")
+        sys.path.insert(0, scripts)
+        try:
+            spec = importlib.util.spec_from_file_location("stack_help_platform", scripts + "/stack.py")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            parser = module.build_parser()
+            subparsers = next(a for a in parser._actions if isinstance(a, __import__("argparse")._SubParsersAction))
+            for command in ("install", "update", "repair"):
+                with self.subTest(command=command):
+                    help_text = normal(subparsers.choices[command].format_help())
+                    self.assertIn("macos and linux only", help_text)
+                    self.assertIn("vendor instructions", help_text)
+        finally:
+            sys.path.remove(scripts)
+
+
 class DocTestCase(unittest.TestCase):
     def assertDocHas(self, text, needle, label):
         # A short message: the default assertIn message would print the whole document.
