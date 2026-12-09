@@ -14,6 +14,7 @@ on 2026-12-04, with invented ids, prompts and fixture-only key strings. The Pi v
 derived from them inside the tests.
 """
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import ast
 import contextlib
 import hashlib
 import importlib.util
@@ -494,6 +495,68 @@ class CodexReceiptTests(ReceiptTestCase):
                     err = self.assertError(result, 4, "mixed_or_unknown_settings")
                     self.assertIn("inherited its parent's history", err["message"])
                     self.assertIn('fork_turns "none"', err["message"])
+
+    def test_marked_inherited_history_is_refused_before_child_evidence(self):
+        path = self.sessions / CHILD_A_REL
+        child = read_records(path)
+        context = next(r for r in child if r["type"] == "turn_context")
+        start = {"type": "event_msg", "payload": {"type": "task_started"}}
+        marker = {"type": "response_item", "payload": {"type": "message", "role": "user"},
+                  "metadata": {"inherited_user_message": True}}
+        for variant in ("same", "different", "no_parent_start", "control"):
+            with self.subTest(variant=variant):
+                parent_context = json.loads(json.dumps(context))
+                if variant == "different":
+                    parent_context["payload"]["effort"] = "different"
+                history = [marker, parent_context]
+                if variant not in ("no_parent_start", "control"):
+                    history.insert(1, start)
+                write_records(path, child if variant == "control" else child[:1] + history + child[1:])
+                result = self.codex(PARENT_A, "--since", "2026-12-02T00:00:00Z")
+                if variant == "control":
+                    code, out, err = result
+                    self.assertEqual(code, 0, err)
+                    self.assertEqual(out["record_count"], 1)
+                else:
+                    err = self.assertError(result, 4, "mixed_or_unknown_settings")
+                    self.assertIn("inherited its parent's history", err["message"])
+                    self.assertIn('fork_turns "none"', err["message"])
+
+    def test_repo_rollout_inheritance_markers_are_refused(self):
+        # Discover marker names in all Python fixture builders and JSONL fixtures; an unfamiliar
+        # marker forces an explicit interpretation here instead of silently losing coverage.
+        marker_name = re.compile(r"(?:inherited|copied|forked_from)_[a-z_]+$")
+        markers = set()
+        for source in (ROOT / "tests").rglob("*.py"):
+            tree = ast.parse(source.read_text(encoding="utf-8"))
+            markers.update(n.value for n in ast.walk(tree) if isinstance(n, ast.Constant)
+                           and isinstance(n.value, str) and marker_name.fullmatch(n.value))
+        for source in (ROOT / "tests/fixtures").rglob("*.jsonl"):
+            text = source.read_text(encoding="utf-8")
+            markers.update(re.findall(r'"((?:inherited|copied|forked_from)_[a-z_]+)"\s*:', text))
+        variants = {
+            "inherited_user_message": {"type": "response_item", "payload": {"type": "message", "role": "user"},
+                                       "metadata": {"inherited_user_message": True}},
+            "forked_from_id": None,  # A non-null fork source is on the initial child session_meta.
+            "later_session_meta": {"type": "session_meta", "payload": {"id": PARENT_A}},
+        }
+        self.assertEqual(markers, set(variants) - {"later_session_meta"})
+        # Verify later session_meta occurs in actual rollout fixtures, not just our synthetic variant.
+        self.assertTrue(any(sum(r.get("type") == "session_meta" for r in read_records(p)) > 1
+                            for p in (FIXTURES / "codex/sessions").rglob("*.jsonl")))
+        path = self.sessions / CHILD_A_REL
+        child = read_records(path)
+        for name, marker in variants.items():
+            with self.subTest(marker=name):
+                records = json.loads(json.dumps(child))
+                if name == "forked_from_id":
+                    records[0]["payload"][name] = PARENT_A
+                else:
+                    records.insert(1, marker)
+                write_records(path, records)
+                err = self.assertError(self.codex(PARENT_A, "--since", "2026-12-02T00:00:00Z"),
+                                       4, "mixed_or_unknown_settings")
+                self.assertIn("inherited its parent's history", err["message"])
 
     def test_thread_settings_disagreeing_with_turn_context_are_refused(self):
         # Derived: the applied thread settings disagree with the turn context.

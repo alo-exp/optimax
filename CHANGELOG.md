@@ -192,6 +192,7 @@ Receipt (`receipt.py`):
 - A Codex helper that inherited its parent's history is refused with a message that says why and what to do: launch it with fork_turns "none".
 - `receipt.py codex --task-name /root/ox_<12hex>` finds that run's task whether or not it has a label, and reports ambiguous (exit 3) when two tasks share the 12 hex. A name with a label still matches exactly, and a bare name never matches a longer name.
 - Codex rollouts containing inherited session history are refused even when parent and child settings match, rather than mistaken for a receipt or a resumed child.
+- Codex receipts also refuse forked rollouts and copied history marked in record metadata before counting child evidence.
 
 Hooks and activation:
 

@@ -599,9 +599,13 @@ def find_codex(parent_thread, task_name=None, since=None, sessions_dir=None, now
     execution_id, (path, _) = next(iter(candidates.items()))
     records, truncated = _read_jsonl(path)
 
-    # A later session_meta marks inherited rollout history, not this child's turn.
-    # Refuse it before interpreting any settings or counting turn starts.
-    if any(record["type"] == "session_meta" for record in records[1:]):
+    # Fork provenance, a later session_meta, or a host-marked inherited message
+    # means the rollout can contain parent evidence. Refuse before interpreting it.
+    if (records and records[0].get("payload", {}).get("forked_from_id")
+            or any(record["type"] == "session_meta"
+                   or (isinstance(record.get("metadata"), dict)
+                       and record["metadata"].get("inherited_user_message") is True)
+                   for record in records[1:])):
         _fail("mixed_or_unknown_settings", f"{path} contains inherited session history" + _FORK_HINT,
               source_path=str(path))
 
