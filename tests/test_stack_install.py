@@ -1549,6 +1549,16 @@ class ProjectFilesTests(Base):
         self.assertEqual(again["action"], "unchanged")
         self.assertFalse(again["written"])
 
+    def test_ambiguous_gitignore_markers_preserve_user_rules(self):
+        self.optin()
+        path = self.project / ".gitignore"
+        original = (si.GITIGNORE_LINES[0] + "\nprivate-user-rule/\n" + GITIGNORE_BLOCK).encode()
+        path.write_bytes(original)
+        result = si.apply_project_gitignore(self.project, self.ctx())
+        self.assertEqual(result["action"], "refused")
+        self.assertFalse(result["written"])
+        self.assertEqual(path.read_bytes(), original)
+
     def test_repairs_block_missing_recursive_negation(self):
         self.optin()
         old = GITIGNORE_BLOCK.replace("!.agentmemory/memory/**\n", "").replace("!.agentmemory/snapshots/**\n", "")

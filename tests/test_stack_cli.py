@@ -5435,6 +5435,19 @@ class BatchFiveWireTests(StackCase):
 class DiffRedactionUnitTests(unittest.TestCase):
     SENTINEL = "SENTINEL-UNIT-3d7a"
 
+    def test_systemd_stop_commands_hide_tokens_on_both_sides_and_continuations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.service"
+            for directive in ("ExecStop", "ExecStopPost"):
+                for continuation in (False, True):
+                    old = "%s=/bin/old --token %s\n" % (directive, self.SENTINEL)
+                    new = "%s=/bin/new --token %s-new\n" % (directive, self.SENTINEL)
+                    if continuation:
+                        old = old.replace("--token ", "--token \\\n  ")
+                    path.write_text(old, encoding="utf-8")
+                    diff = stack.service_file_diff(str(path), new)
+                    self.assertNotIn(self.SENTINEL, diff)
+
     def test_json_env_values_are_hidden_and_key_names_kept(self):
         before = json.dumps({"mcpServers": {"a": {"command": "x", "env": {"ORG": self.SENTINEL}}}}, indent=2) + "\n"
         after = json.dumps({"mcpServers": {"a": {"command": "y", "env": {"ORG": self.SENTINEL, "NEW": "1"}}}},

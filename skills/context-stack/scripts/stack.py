@@ -388,7 +388,7 @@ def service_file_diff(path, content):
                           lambda m: m[1] + "***", text, flags=re.I)
         else:
             # A continued command cannot be safely redacted one line at a time.
-            if re.search(r'(?im)^\s*Exec(?:Start(?:Pre|Post)?|Reload)\s*=.*\\\s*$', text):
+            if re.search(r'(?im)^\s*Exec[A-Za-z]*\s*=.*\\\s*$', text):
                 return "(service diff withheld: continued command)\n"
             def command(match):
                 try:
@@ -396,7 +396,7 @@ def service_file_diff(path, content):
                     return match[1] + " ".join(shlex.quote(arg) for arg in stack_redact.mask_args(args))
                 except ValueError:
                     return match[1] + REDACTED
-            text = re.sub(r'(?im)^(\s*Exec(?:Start(?:Pre|Post)?|Reload)\s*=)([^\r\n]*)', command, text)
+            text = re.sub(r'(?im)^(\s*Exec[A-Za-z]*\s*=)([^\r\n]*)', command, text)
             text = re.sub(r'(?im)^(\s*Environment\s*=.*?\b[\w.-]*%s[\w.-]*=).*$' % _SECRET_NAME,
                           lambda m: m[1] + "***", text)
         # launchd plists may encode query separators as XML entities.
