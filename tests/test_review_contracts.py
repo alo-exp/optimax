@@ -481,6 +481,46 @@ class ReviewContractTests(unittest.TestCase):
         self.assertTrue({"references/sweep/modes.md"} <= on_disk, "modes.md topic file is missing")
         self.assertEqual(on_disk - set(builder.REVIEW_LADDER_FILES), set())
 
+    # ---- Borrowed process rules (Dec 10 2026): recurring classes, failed launches, verify pass, cycle cap, dismissals
+    def test_a_recurring_class_is_removed_at_its_source(self):
+        text = self.document("skills/review-ladder/SKILL.md")
+        for contract in (
+            "when the same kind of finding is confirmed in two or more passes or cycles, remove the class at its source",
+            "an automated check that fails on any instance",
+            "reviewers tag such a finding `recurring: <class>`",
+            "an instance found after the guard exists is a defect in the guard",
+        ):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, text)
+
+    def test_a_rung_that_fails_to_launch_is_skipped_then_retried_once(self):
+        text = self.document("skills/review-ladder/SKILL.md")
+        for contract in (
+            "after two failed launch attempts at the same rung",
+            "mark the rung skipped and continue up the ladder",
+            "retry each skipped rung once after the ceiling",
+            "a skipped rung is never clean, never substituted",
+        ):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, text)
+
+    def test_fix_after_ladder_verifies_the_fix_batch_before_the_next_cycle(self):
+        text = self.document("skills/review-ladder/SKILL.md")
+        for contract in (
+            "a fresh read-only verify pass checks each fixed id, resolved or open with evidence",
+            "an open id goes back to the fix batch before the next cycle starts",
+        ):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, text)
+
+    def test_fix_after_ladder_has_a_default_cycle_cap(self):
+        self.assertIn("after five fix batches without a clean cycle, stop and report the open ids with file and line",
+                      self.document("skills/review-ladder/SKILL.md"))
+
+    def test_triage_names_the_reasons_that_never_dismiss_a_finding(self):
+        self.assertIn("never dismiss a finding as advisory, doc-only, a nit, non-blocking, or clean for ladder purposes",
+                      self.document("skills/review-ladder/SKILL.md"))
+
 
 if __name__ == "__main__":
     unittest.main()
