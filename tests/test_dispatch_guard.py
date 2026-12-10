@@ -22,6 +22,7 @@ GUARD = SCRIPTS / "dispatch_guard.py"
 PERFORMANCE = SCRIPTS / "performance.py"
 sys.path.insert(0, str(SCRIPTS))
 sys.dont_write_bytecode = True
+from ladder import POLICY_VERSION, track_ladder
 from performance import Engine
 
 def _symlink_or_skip(testcase, link, target, target_is_directory=False):
@@ -32,7 +33,6 @@ def _symlink_or_skip(testcase, link, target, target_is_directory=False):
 
 
 MODELS = {"haiku": "haiku-test", "sonnet": "sonnet-test", "opus": "opus-test", "fable": "fable-test"}
-STEPS = list(range(8))
 SESSION = "sess-main"
 SPAWN_TOOLS = ("Agent", "Task", "spawn_agent", "collaborationspawn_agent")
 CLAUDE_TOOLS = ("Agent", "Task")
@@ -44,6 +44,10 @@ READ_ONLY_TYPES = ("Explore", "Plan", "claude-code-guide", "web-fetch")
 LEDGER_HEADER = ["schema_version", "sequence", "timestamp", "event_type", "user_id", "platform", "role", "tier", "run_id",
                  "epoch", "data"]
 JSON_PREPARE = " prepare --json "
+
+
+def _steps(platform, tier="low", *, role="executor"):
+    return list(range(len(track_ladder(POLICY_VERSION, platform, role, tier))))
 
 
 def request_from_reason(reason):
@@ -74,9 +78,10 @@ class GuardCase(unittest.TestCase):
         engine.set_enabled(session, True, platform="claude")
         return engine
 
-    def prepare(self, engine=None, session=SESSION):
+    def prepare(self, engine=None, session=SESSION, tier="low"):
         engine = engine or self.engine()
-        return engine.prepare(session, "claude", "executor", tier="low", models=MODELS, available_steps=STEPS)
+        return engine.prepare(session, "claude", "executor", tier=tier, models=MODELS,
+                              available_steps=_steps("claude", tier))
 
     def enable_codex(self, session=SESSION, user="alice"):
         engine = self.engine(user)
@@ -85,7 +90,7 @@ class GuardCase(unittest.TestCase):
 
     def prepare_codex(self, engine=None, session=SESSION, tier="low"):
         engine = engine or self.engine()
-        return engine.prepare(session, "codex", "executor", tier, CODEX_MODELS, list(range(6)))
+        return engine.prepare(session, "codex", "executor", tier, CODEX_MODELS, _steps("codex", tier))
 
     def assess(self, run, engine=None, execution="exec-1"):
         engine = engine or self.engine()
@@ -518,7 +523,7 @@ class MarkerAllowTests(GuardCase):
     def test_cli_prepare_output_has_brief_marker(self):
         request = self.root.parent / "request.json"
         request.write_text(json.dumps(dict(platform="claude", role="executor", tier="low", models=MODELS,
-                                           available_steps=STEPS)), encoding="utf-8")
+                                           available_steps=_steps("claude"))), encoding="utf-8")
         result = subprocess.run([sys.executable, "-I", "-B", str(PERFORMANCE), "--root", str(self.root), "--user", "alice",
                                  "--session", SESSION, "prepare", str(request)], text=True, capture_output=True, env=self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -556,13 +561,13 @@ class ClaudeModelAndEffortTests(GuardCase):
         haiku = self.prepare(self.engine_)
         self.assertEqual(haiku["family"], "haiku")
         self.assertAllowed(self.real_call(haiku))
-        opus = self.engine_.prepare(SESSION, "claude", "executor", tier="design", models=MODELS, available_steps=STEPS)
-        self.assertEqual((opus["family"], opus["effort"]), ("opus", "medium"))
+        opus = self.prepare(self.engine_, tier="design")
+        self.assertEqual((opus["family"], opus["effort"]), ("opus", "high"))
         reason = self.denial(self.real_call(opus))
-        self.assertIn(self.message(opus, "haiku", "opus", "medium"), reason.splitlines())
+        self.assertIn(self.message(opus, "haiku", "opus", "high"), reason.splitlines())
 
     def test_an_alias_or_a_full_id_naming_another_family_is_denied_the_same_family_is_allowed(self):
-        run = self.engine_.prepare(SESSION, "claude", "executor", tier="high", models=MODELS, available_steps=STEPS)
+        run = self.prepare(self.engine_, tier="high")
         self.assertEqual(run["family"], "sonnet")
         for asked in ("sonnet", "Sonnet", " sonnet ", "claude-sonnet-5-5", "anthropic/claude-sonnet-5-5",
                       "claude-sonnet-5-5-20261201", "sonnet-test"):
@@ -598,7 +603,7 @@ class ClaudeModelAndEffortTests(GuardCase):
         self.assertIn("asks for effort low", reason)
 
     def test_the_effort_spellings_of_the_ladder_are_matched(self):
-        run = self.engine_.prepare(SESSION, "claude", "executor", tier="medium", models=MODELS, available_steps=STEPS)
+        run = self.prepare(self.engine_, tier="medium")
         self.assertEqual(run["effort"], "max")
         for asked in ("max", "MAX"):
             self.assertAllowed(self.call(run, effort=asked))
@@ -610,7 +615,7 @@ class ClaudeModelAndEffortTests(GuardCase):
         self.assertIn(self.message(run, "opus", "haiku", "high"), reason.splitlines())
 
     def test_absent_unknown_or_unreadable_fields_change_nothing(self):
-        run = self.engine_.prepare(SESSION, "claude", "executor", tier="design", models=MODELS, available_steps=STEPS)
+        run = self.prepare(self.engine_, tier="design")
         self.assertAllowed(self.call(run))
         self.assertAllowed(self.call(run, model=None, effort=None))
         for asked in ("inherit", "default", "", 5, ["haiku"], {"name": "haiku"}):
@@ -799,17 +804,18 @@ class ClaudeUnscoredTests(GuardCase):
         self.prepare(self.engine_)
         filled = request_from_reason(self.denial(self.claude_payload()))
         self.assertEqual((filled["platform"], filled["role"], filled["models"], filled["available_steps"]),
-                         ("claude", "executor", MODELS, STEPS))
+                         ("claude", "executor", MODELS, _steps("claude")))
         self.assertEqual(filled["tier"], "<low|medium|high|design>")
 
     def test_example_is_never_built_from_an_advisor_launch(self):
-        self.engine_.prepare(SESSION, "claude", "advisor", None, MODELS, [0, 1, 2, 3])
+        advisor_steps = _steps("claude", None, role="advisor")
+        self.engine_.prepare(SESSION, "claude", "advisor", None, MODELS, advisor_steps)
         example = request_from_reason(self.denial(self.claude_payload()))
         self.assertEqual(example["models"], {"<family>": "<model id>"})
-        self.assertNotEqual(example["available_steps"], [0, 1, 2, 3])
+        self.assertNotEqual(example["available_steps"], advisor_steps)
         self.prepare(self.engine_)  # an executor launch after the advisor one
         example = request_from_reason(self.denial(self.claude_payload()))
-        self.assertEqual(example["available_steps"], STEPS)
+        self.assertEqual(example["available_steps"], _steps("claude"))
 
     def test_problem_line_immediately_follows_the_banner(self):
         lines = self.denial(self.claude_payload("optimax-run: " + "0" * 32)).splitlines()
@@ -932,7 +938,7 @@ class CodexAllowDenyTests(GuardCase):
     def test_cli_prepare_output_has_task_name_marker(self):
         request = self.root.parent / "request.json"
         request.write_text(json.dumps(dict(platform="codex", role="executor", tier="low", models=CODEX_MODELS,
-                                           available_steps=list(range(6)))), encoding="utf-8")
+                                           available_steps=_steps("codex"))), encoding="utf-8")
         result = subprocess.run([sys.executable, "-I", "-B", str(PERFORMANCE), "--root", str(self.root), "--user", "alice",
                                  "--session", SESSION, "prepare", str(request)], text=True, capture_output=True, env=self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1181,7 +1187,7 @@ class CodexAllowDenyTests(GuardCase):
         self.assess(run, self.engine_)
         filled = request_from_reason(self.denial(self.codex_payload()))
         self.assertEqual((filled["platform"], filled["models"], filled["available_steps"]),
-                         ("codex", CODEX_MODELS, list(range(6))))
+                         ("codex", CODEX_MODELS, _steps("codex")))
 
     def test_codex_zero_writes(self):
         run = self.prepare_codex(self.engine_)
@@ -1270,7 +1276,7 @@ class CodexEscapeTests(GuardCase):
         data = self.fixture("codex-root-token-worker")
         engine = self.enable_codex(data["session_id"])
         models = dict(CODEX_MODELS, terra=data["tool_input"]["model"])
-        run = engine.prepare(data["session_id"], "codex", "executor", "low", models, list(range(6)))
+        run = engine.prepare(data["session_id"], "codex", "executor", "low", models, _steps("codex"))
         data["tool_input"]["task_name"] = "ox_" + run["run_id"][:12]
         self.assertAllowed(data)
         data["tool_input"]["task_name"] = "ox_" + run["run_id"][:12] + "_extra"
@@ -2105,8 +2111,7 @@ class ToolNameTests(GuardCase):
         self.assertIn("You are a helper inside an Optimax session", self.denial(fixture))
         self.assertNotIn("You are a helper", self.denial(self.fixture("claude-root-no-marker")))
         marked = self.fixture("claude-nested-with-marker")
-        run = self.engine_.prepare(marked["session_id"], "claude", "executor", tier="low", models=MODELS,
-                                   available_steps=STEPS)
+        run = self.prepare(self.engine_, marked["session_id"])
         marked["tool_input"]["prompt"] = "Role: executor\noptimax-run: %s\nScope: x" % run["run_id"]
         self.assertAllowed(marked)
 
@@ -2408,11 +2413,11 @@ class NestedHelperTests(GuardCase):
         # The lead ran `on` and `prepare` under its own thread id: that reservation counts.
         engine.set_enabled(lead, True, platform="codex")
         models = dict(CODEX_MODELS, terra=fixture["tool_input"]["model"])
-        run = engine.prepare(lead, "codex", "executor", "low", models, list(range(6)))
+        run = engine.prepare(lead, "codex", "executor", "low", models, _steps("codex"))
         fixture["tool_input"]["task_name"] = run["task_name_marker"]
         self.assertAllowed(fixture)
         # A run reserved under the root's session counts as well.
-        root_run = engine.prepare(fixture["session_id"], "codex", "executor", "low", models, list(range(6)))
+        root_run = engine.prepare(fixture["session_id"], "codex", "executor", "low", models, _steps("codex"))
         fixture["tool_input"]["task_name"] = "/root/" + root_run["task_name_marker"] + "_tests"
         self.assertAllowed(fixture)
         # ...but an assessed one does not.
@@ -2425,7 +2430,7 @@ class NestedHelperTests(GuardCase):
         engine = self.enable_codex(lead)  # only the lead's thread is on
         self.assertIn(self.helper, self.denial(fixture))
         models = dict(CODEX_MODELS, terra=fixture["tool_input"]["model"])
-        run = engine.prepare(lead, "codex", "executor", "low", models, list(range(6)))
+        run = engine.prepare(lead, "codex", "executor", "low", models, _steps("codex"))
         fixture["tool_input"]["task_name"] = run["task_name_marker"]
         self.assertAllowed(fixture)
 
