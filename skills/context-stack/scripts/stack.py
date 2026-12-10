@@ -1322,7 +1322,6 @@ class Wire:
         self.env_plan = None
         self.service_plan = None
         self.gitignore_plan = None
-        self.index_plan = None
         self.pending_gates = []
         self.with_rtk = False
         self.host_entries = {}
@@ -1804,9 +1803,9 @@ def execute_wire(c, view, w, post_install=True):
     if post_install and w.post_plans:
         if ci:
             result["host_writes_skipped"] = True
-            result["notes"].append("CI/OPTIMAX_STACK_SKIP_HOST set: host commands (graphify install, agentmemory connect) skipped")
+            result["notes"].append("CI/OPTIMAX_STACK_SKIP_HOST set: host commands (agentmemory connect) skipped")
         else:
-            # Tool commands such as `graphify install` may rewrite CLAUDE.md / AGENTS.md; whatever happens
+            # A tool's own host command may rewrite CLAUDE.md / AGENTS.md; whatever happens
             # (failure or exception), put the instruction files back byte for byte before going on.
             snap = snapshot_instruction_files(c)
             done = load_post_install(c)
@@ -1926,10 +1925,9 @@ def execute_wire(c, view, w, post_install=True):
                                        else "agentmemory service started")
     # 7. project files (opt-in, for this repository root only)
     if view.project(c.project_dir()) and not project_refusal(c, c.project_dir()) and ci and (
-            w.gitignore_plan is not None or w.index_plan is not None):
+            w.gitignore_plan is not None):
         result["host_writes_skipped"] = True
-        result["notes"].append("CI/OPTIMAX_STACK_SKIP_HOST set: project files (.gitignore block, Graphify index) were "
-                               "not written or run")
+        result["notes"].append("CI/OPTIMAX_STACK_SKIP_HOST set: project files (.gitignore block) were not written")
     elif view.project(c.project_dir()) and not project_refusal(c, c.project_dir()):
         if w.gitignore_plan is not None and w.gitignore_plan["action"] not in ("unchanged", "refused"):
             try:
@@ -1943,12 +1941,6 @@ def execute_wire(c, view, w, post_install=True):
                 result["errors"].append("project .gitignore not changed: %s" % g["reason"])
             elif g is not None and g["written"]:
                 result["applied"].append(g["path"])
-        if w.index_plan is not None and not w.index_plan.blocked:
-            res = si.run_plan(w.index_plan, dry_run=False, ctx=c.ctx)
-            result["notes"].extend(w.index_plan.disclosures)
-            if not res["ok"]:
-                failed.add("project_files")
-                result["errors"].append("graphify index: %s" % res["error"])
     result["failed_opt_ins"] = sorted(failed | w.failed_gates)
     result["errors"] = list(dict.fromkeys(result["errors"]))  # a problem seen at planning and again at apply is one problem
     return result
