@@ -117,19 +117,26 @@ import io
 import json
 import sys
 csv.field_size_limit(int(sys.argv[1]))
+lenient = len(sys.argv) > 2
+stream = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", newline="",
+                          errors="surrogateescape" if lenient else "strict")
+reader = csv.DictReader(stream, strict=True)
+header, rows, lines, first, failure = [], [], [], 1, None
 try:
-    stream = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", newline="")
-    reader = csv.DictReader(stream, strict=True)
     header = reader.fieldnames or []
     first = reader.line_num
-    rows, lines = [], []
+    # A JSON object key cannot preserve the None key DictReader uses for extra columns.
+    # For lenient parsing, encode rows as pairs instead.
     for row in reader:
-        rows.append(row)
+        rows.append(list(row.items()) if lenient else row)
         lines.append(reader.line_num)
-except (csv.Error, UnicodeError):
-    print("invalid ledger CSV", file=sys.stderr)
-    raise SystemExit(1)
-print(json.dumps([header, rows, lines, first], ensure_ascii=True, separators=(",", ":")))
+except (csv.Error, UnicodeError) as error:
+    failure = (len(rows) + 1 if header else None, reader.line_num + 1,
+               "invalid CSV: " + " ".join(str(error).splitlines()))
+result = [header, rows, lines, first]
+if lenient or failure is not None:
+    result.append(failure)
+print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))
 """
 
 try:
@@ -381,7 +388,43 @@ def _start_line(ends, first, sequence):
     return (ends[sequence - 2] if sequence >= 2 else first) + 1
 
 
-def _read_ledger_csv(stream):
+def _read_ledger_csv(stream=None, *, lenient_bytes=None):
+    if lenient_bytes is None:
+        try:
+            return _read_native_csv(stream)
+        except csv.Error as error:
+            line = error.ledger_line
+            stream.seek(0)  # Reuse the guarded descriptor, never its path.
+        fed = None
+        try:
+            stream.fileno()
+        except (OSError, ValueError, AttributeError):
+            stream.buffer.seek(0)
+            fed = stream.buffer.read()
+    else:
+        fed = lenient_bytes
+    args = [sys.executable, "-I", "-c", _CSV_READER_CODE, str(_CSV_FIELD_LIMIT)]
+    if lenient_bytes is not None:
+        args.append("lenient")
+    with subprocess.Popen(args, stdin=stream if fed is None else subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          shell=False, close_fds=True) as process:
+        try:
+            output, _ = process.communicate(fed)
+        except BaseException:
+            process.kill()
+            process.wait()
+            raise
+        if process.returncode:
+            if lenient_bytes is not None:
+                raise ValueError("invalid isolated ledger CSV response")
+            raise _csv_damage("invalid ledger CSV near line %d" % line, line)
+    if lenient_bytes is not None:
+        return json.loads(output)
+    return _decode_isolated_csv(output)
+
+
+def _read_native_csv(stream):
     try:
         reader = csv.DictReader(stream, strict=True)
         header = tuple(reader.fieldnames or ())
@@ -392,46 +435,44 @@ def _read_ledger_csv(stream):
             rows.append(row)
             rows.lines.append(reader.line_num)
         return header, rows
-    except csv.Error:
-        # Discard the failed parse and reuse the guarded descriptor, never its path.
-        line = reader.line_num + 1  # DictReader keeps the last good row's line: the bad row starts after it
-        stream.seek(0)
-    fed = None
-    try:
-        stream.fileno()
-    except (OSError, ValueError, AttributeError):  # an in-memory stream: hand its bytes to the child instead
-        stream.buffer.seek(0)
-        fed = stream.buffer.read()
-    with subprocess.Popen(
-            [sys.executable, "-I", "-c", _CSV_READER_CODE, str(_CSV_FIELD_LIMIT)],
-            stdin=stream if fed is None else subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            shell=False, close_fds=True) as process:
-        try:
-            output, _ = process.communicate(fed)
-        except BaseException:
-            process.kill()
-            process.wait()
-            raise
-        if process.returncode:
-            raise _csv_damage("invalid ledger CSV near line %d" % line, line)
+    except csv.Error as error:
+        error.ledger_line = reader.line_num + 1  # The bad row starts after the last good one.
+        raise
+
+
+def _decode_isolated_csv(output):
     try:
         payload = json.loads(output.decode("utf-8"))
     except (UnicodeError, ValueError, AttributeError):
         raise ValueError("invalid isolated ledger CSV response") from None
+    if isinstance(payload, list) and len(payload) == 5:
+        failure = payload[4]
+        if (isinstance(failure, list) and len(failure) == 3
+                and (failure[0] is None or type(failure[0]) is int)
+                and type(failure[1]) is int and isinstance(failure[2], str)):
+            sequence, line, reason = failure
+            location = "line %d" % line if sequence is None else "sequence %d, line %d" % (sequence, line)
+            raise _csv_damage("%s (%s)" % (reason, location), line)
     if (not isinstance(payload, list) or len(payload) != 4
             or not isinstance(payload[0], list)
             or any(not isinstance(field, str) for field in payload[0])
             or not isinstance(payload[1], list)
             or any(not isinstance(row, dict)
-                   or any(not isinstance(field, str) or (value is not None and not isinstance(value, str))
+                   or any(value is not None and not isinstance(value, str)
+                          and not (field == "null" and isinstance(value, list)
+                                   and all(isinstance(item, str) for item in value))
                           for field, value in row.items())
                    for row in payload[1])
             or not isinstance(payload[2], list) or len(payload[2]) != len(payload[1])
             or any(type(number) is not int for number in payload[2]) or type(payload[3]) is not int):
         raise ValueError("invalid isolated ledger CSV response")
     rows = _Rows(payload[1])
+    for row in rows:
+        if isinstance(row.get("null"), list):
+            row[None] = row.pop("null")  # JSON's spelling of the DictReader extra-column key
     rows.lines, rows.first = payload[2], payload[3]
     return tuple(payload[0]), rows
+
 
 def _write_ledger_csv(stream, rows, *, write_header=True):
     # The parser counts decoded characters, excluding CSV quoting and encoding.
@@ -1976,7 +2017,7 @@ class Engine:
             if not rows:
                 raise ValueError("ledger metadata is missing")
             self._state(rows)
-            self._append(rows, "relocation", {"from_root": from_root, "to_root": str(self.root)})
+            self._append(rows, "relocation", {"from_root": self._bound_root(rows), "to_root": str(self.root)})
             self._commit(rows, root_fd)
         return {"from_root": from_root, "to_root": str(self.root)}
 
@@ -2089,22 +2130,12 @@ class Engine:
         """Parse ledger bytes without validating them: header, rows, the end line of each row, and where
         the CSV itself stops parsing (sequence, line, reason) if it does."""
         lines = list(io.StringIO(payload.decode("utf-8", "surrogateescape"), newline=""))
-        previous = csv.field_size_limit(_CSV_FIELD_LIMIT)
-        header, rows, ends, failure, first = (), [], [], None, 1
         try:
-            reader = csv.DictReader(iter(lines), strict=True)
-            try:
-                header = tuple(reader.fieldnames or ())
-                first = reader.line_num
-                for row in reader:
-                    rows.append(row)
-                    ends.append(reader.line_num)
-            except csv.Error as error:
-                failure = (len(rows) + 1 if header else None, reader.line_num + 1,  # the bad row starts after the last good one
-                           "invalid CSV: " + " ".join(str(error).splitlines()))
-        finally:
-            csv.field_size_limit(previous)
-        return dict(lines=lines, header=header, rows=rows, ends=ends, failure=failure, first=first)
+            header, rows, ends, first, failure = _read_ledger_csv(lenient_bytes=payload)
+            return dict(lines=lines, header=tuple(header), rows=[dict(row) for row in rows],
+                        ends=ends, failure=None if failure is None else tuple(failure), first=first)
+        except (TypeError, ValueError):
+            raise ValueError("invalid isolated ledger CSV response") from None
 
     def _first_damage(self, header, rows):
         """(sequence, reason) of the first row this controller cannot accept, else None. Copies the rows."""
@@ -2452,6 +2483,9 @@ class Engine:
     def _require_backed_source(self, source, session):
         """Refuse an auto:* activation unless a standing default of exactly that source applies."""
         resolved = activation.resolve(self.root)
+        if source.removeprefix("auto:") in resolved["reconfirm_scopes"]:
+            raise ValueError("source %s requires the user to reconfirm the saved default with an explicit user id"
+                             % source)
         if resolved["default"] != "on" or resolved["source"] != source:
             raise ValueError(
                 "source %s is not backed by an applicable standing default in this shell (%s); rerun `on` without "

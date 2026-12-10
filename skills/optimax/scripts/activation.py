@@ -377,6 +377,8 @@ def _check_record(data, scope, binding):
         if not _same_root(data["root"], binding["root"]) or (binding["root_id"] is not None
                                                               and data["root_id"] != binding["root_id"]):
             return None, "foreign_pref"
+    if _is_auto(data["user_id"]):
+        return None, "reconfirm_required"
     return data, None
 
 
@@ -765,7 +767,7 @@ def write_default(root, scope, user_id, enabled, env=None, home=None, now=None):
     """
     env = os.environ if env is None else env
     _check_scope(scope)
-    if not _safe_id(user_id):
+    if not _eligible_ledger_id(user_id):
         raise ValueError("user must be an explicit safe user ID (letters, digits, _, ., -)")
     if not isinstance(enabled, bool):
         raise ValueError("enabled must be a boolean")
@@ -970,18 +972,28 @@ def _record_user(root, env, home):
     return (found, "user_record") if found and not _is_auto(found) else (None, None)
 
 
+def _bounded_ledger_names(directory, dir_fd, deadline):
+    """Yield eligible names, counting all entries against the enumeration cap."""
+    with os.scandir(directory if dir_fd is None else dir_fd) as entries:
+        for index, entry in enumerate(entries):
+            if index >= _LEDGER_LISTING_LIMIT or time.monotonic() >= deadline:
+                raise TimeoutError("ledger enumeration incomplete")
+            name = entry.name
+            if name.endswith(_LEDGER_SUFFIX) and _eligible_ledger_id(name[:-len(_LEDGER_SUFFIX)]):
+                yield name
+    if time.monotonic() >= deadline:
+        raise TimeoutError("ledger enumeration incomplete")
+
+
 def _ledger_ids(root):
     """Ids of the `*-model-perf.csv` files in `model-perf/`, as spelled, sorted. Names only: no file is opened."""
     directory = os.path.join(str(primary_root(root)), "model-perf")
+    deadline = time.monotonic() + _HOLDER_BUDGET
     try:
-        if os.path.islink(directory) or not os.path.isdir(directory):
-            return []
-        names = os.listdir(directory)
+        with _ledger_directory(directory) as dir_fd:
+            return sorted(name[:-len(_LEDGER_SUFFIX)] for name in _bounded_ledger_names(directory, dir_fd, deadline))
     except (OSError, ValueError):
         return []
-    found = [name[:-len(_LEDGER_SUFFIX)] for name in names
-             if name.endswith(_LEDGER_SUFFIX) and len(name) > len(_LEDGER_SUFFIX)]
-    return sorted(item for item in found if _eligible_ledger_id(item))[:_LEDGER_LISTING_LIMIT]
 
 
 @contextmanager
@@ -990,7 +1002,7 @@ def _ledger_directory(directory):
     if not stat.S_ISDIR(os.lstat(directory).st_mode):
         raise NotADirectoryError(directory)
     nofollow = getattr(os, "O_NOFOLLOW", 0)
-    if nofollow and os.listdir in os.supports_fd and os.open in os.supports_dir_fd:
+    if nofollow and os.scandir in os.supports_fd and os.open in os.supports_dir_fd:
         fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | nofollow)
         try:
             yield fd
@@ -1020,16 +1032,17 @@ def _file_holds(path, needles, chunk=1 << 20, dir_fd=None):
             tail = window[-keep:] if keep else b""
 
 
-def _file_has_session(path, user, session, deadline, dir_fd=None, clock=time.monotonic):
-    """Return (found, truncated), inspecting session rows without replaying imported records."""
+def _file_has_session(path, user, session, deadline, dir_fd=None, clock=time.monotonic, *, latest=False):
+    """Return (found, truncated); with latest, return the last enabled flag or None if absent."""
+    found = None
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     if not getattr(os, "O_NOFOLLOW", 0) and stat.S_ISLNK(os.lstat(path, dir_fd=dir_fd).st_mode):
-        return False, False
+        return (None if latest else False), False
     descriptor = os.open(path, flags) if dir_fd is None else os.open(path, flags, dir_fd=dir_fd)
     with os.fdopen(descriptor, "rb") as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode):
-            return False, False
+            return (None if latest else False), False
         truncated = info.st_size > _HOLDER_BYTES
 
         def lines():
@@ -1046,26 +1059,28 @@ def _file_has_session(path, user, session, deadline, dir_fd=None, clock=time.mon
             reader = csv.reader(lines(), strict=True)
             header = tuple(next(reader, ()))
             if header not in (_SESSION_HEADER, _LEGACY_SESSION_HEADER):
-                return False, truncated
+                return (None if latest else False), truncated
             schema = "2" if header == _SESSION_HEADER else "1"
             for sequence, row in enumerate((row for row in reader if row), 1):
                 if clock() >= deadline:
                     break
                 if (len(row) != len(header) or row[:2] != [schema, str(sequence)] or row[4] != user
                         or (sequence == 1) != (row[3] == "metadata")):
-                    return False, truncated
+                    return (found if latest else False), truncated
                 if row[3] != "session" or any(row[5:-1]):
                     continue
                 event = json.loads(row[-1])
                 if (isinstance(event, dict) and event.get("session") == session
                         and type(event.get("enabled")) is bool and isinstance(event.get("generation"), str)
                         and event["generation"].strip() and isinstance(event.get("source", ""), str)):
-                    return True, False
+                    if not latest:
+                        return True, False
+                    found = event["enabled"]
         except (csv.Error, ValueError, RecursionError):
             pass
         finally:
             csv.field_size_limit(previous)
-    return False, truncated
+    return (found if latest else False), truncated
 
 
 def session_holders(root, session, with_incomplete=False):
@@ -1075,15 +1090,19 @@ def session_holders(root, session, with_incomplete=False):
     Never follows symlinks and never raises. With `with_incomplete` it returns `(holders, incomplete)`, where
     `incomplete` is true when a file, byte or time limit cuts the scan short (a partial list).
     """
+    holders, incomplete = _scan_session(root, session)
+    return (holders, incomplete) if with_incomplete else holders
+
+
+def _scan_session(root, session, *, latest=False):
     if not (isinstance(session, str) and _SESSION_ID.fullmatch(session)):
-        return ([], False) if with_incomplete else []
+        return [], False
     holders, incomplete = [], False
     try:
         directory = os.path.join(str(root), "model-perf")
+        deadline = time.monotonic() + _HOLDER_BUDGET
         with _ledger_directory(directory) as dir_fd:
-            names = sorted(name for name in os.listdir(directory if dir_fd is None else dir_fd)
-                           if name.endswith(_LEDGER_SUFFIX) and _eligible_ledger_id(name[:-len(_LEDGER_SUFFIX)]))
-            deadline = time.monotonic() + _HOLDER_BUDGET
+            names = sorted(_bounded_ledger_names(directory, dir_fd, deadline))
             incomplete = len(names) > _HOLDER_FILES
             for name in names[:_HOLDER_FILES]:
                 if time.monotonic() > deadline:
@@ -1091,17 +1110,25 @@ def session_holders(root, session, with_incomplete=False):
                     break
                 try:
                     path = os.path.join(directory, name) if dir_fd is None else name
-                    found, truncated = _file_has_session(path, name[:-len(_LEDGER_SUFFIX)], session, deadline, dir_fd)
+                    user = name[:-len(_LEDGER_SUFFIX)]
+                    options = {"latest": True} if latest else {}
+                    found, truncated = _file_has_session(path, user, session, deadline, dir_fd, **options)
                     incomplete |= truncated
-                    if found:
-                        holders.append(name[:-len(_LEDGER_SUFFIX)])
+                    if latest and found is not None:
+                        holders.append((user, found))
+                    elif not latest and found:
+                        holders.append(user)
                 except (OSError, ValueError):
                     continue
                 if time.monotonic() >= deadline:
                     incomplete = True  # the file may have been cut short by the deadline
+    except (FileNotFoundError, NotADirectoryError):
+        return [], False
+    except OSError:
+        return [], True
     except Exception:
-        return ([], False) if with_incomplete else []
-    return (holders, incomplete) if with_incomplete else holders
+        return [], False
+    return holders, incomplete
 
 
 def _sync_enabled(root, env, home, team_check):
@@ -1411,19 +1438,16 @@ def _shell_path(value, placeholder, force_placeholder=False, windows=None):
 
 def _has_ledger(directory):
     """Check for a regular ledger by name and metadata only, without opening any ledger file."""
+    deadline = time.monotonic() + _HOLDER_BUDGET
     try:
         with _ledger_directory(directory) as dir_fd:
-            with os.scandir(directory if dir_fd is None else dir_fd) as entries:
-                for entry in entries:
-                    name = entry.name
-                    if not name.endswith(_LEDGER_SUFFIX) or not _eligible_ledger_id(name[:-len(_LEDGER_SUFFIX)]):
-                        continue
-                    try:
-                        path = directory / name if dir_fd is None else name
-                        if stat.S_ISREG(os.lstat(path, dir_fd=dir_fd).st_mode):
-                            return True
-                    except OSError:
-                        continue
+            for name in _bounded_ledger_names(directory, dir_fd, deadline):
+                try:
+                    path = directory / name if dir_fd is None else name
+                    if stat.S_ISREG(os.lstat(path, dir_fd=dir_fd).st_mode):
+                        return True
+                except OSError:
+                    continue
             return False
     except OSError:
         return False
@@ -1432,9 +1456,9 @@ def _has_ledger(directory):
 def _hook_project(data, env, home):
     """The project the SessionStart hook describes: the candidates of _hook_bases, deduplicated.
 
-    The first candidate whose project has a standing default (on or off) or a model-perf ledger wins, the same order
-    the dispatch guard uses. When none has one, the first candidate stands, so the notices (suggest, stale preference)
-    still come from the primary project. Returns (root, state, ledger), or None without a usable directory.
+    With competing roots, search for an on session before consulting standing defaults, as the guard does.
+    An off session or an incomplete survey must not be mistaken for an unset one. Returns (root, state, ledger),
+    or None without a usable directory.
     """
     roots = []
     for base in _hook_bases(data, env):
@@ -1443,6 +1467,25 @@ def _hook_project(data, env, home):
         root = primary_root(base)
         if not any(same_path(root, seen) for seen in roots):
             roots.append(root)
+    if len(roots) > 1:
+        known, uncertain = None, False
+        for root in roots:
+            holders, incomplete = _scan_session(root, data.get("session_id"), latest=True)
+            uncertain |= incomplete
+            selected = env.get("OPTIMAX_USER")
+            if not _eligible_ledger_id(selected):
+                selected = read_pin(root)
+            if any(user == selected for user, _ in holders):
+                holders = [(user, enabled) for user, enabled in holders if user == selected]
+            if any(enabled for _, enabled in holders):
+                return root, dict(resolve(root, env=env, home=home), default="unset"), True
+            if holders and known is None:
+                known = root
+        if known is not None:
+            return known, dict(resolve(known, env=env, home=home), default="unset"), True
+        if uncertain:
+            root = roots[0]
+            return root, dict(resolve(root, env=env, home=home), scan_incomplete=True), True
     fallback = None
     startup = data.get("source") in ("startup", "clear")
     for root in roots:
@@ -1602,6 +1645,12 @@ def _ask_for_status(result, placeholder="<user>"):
             + override)
 
 
+def _unknown_holder_text(stack):
+    text = ("Optimax: The session-ledger scan was incomplete, so the session holder is unknown. "
+            "Do not apply a standing default or activate until the holder is established. " + _CONTRACT_LINE)
+    return text + ("\n" + stack if stack else "")
+
+
 def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=False):
     """The SessionStart text (see `hook_output` for the options).
 
@@ -1612,10 +1661,15 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=Fals
     matcher = data.get("source")
     startup = matcher in ("startup", "clear")
     stack = "" if lean else _stack_line(env, home)
-    chosen = _hook_project(data, env, home)
+    memo = {} if memo is None else memo
+    if "project" not in memo:
+        memo["project"] = _hook_project(data, env, home)
+    chosen = memo["project"]
     if chosen is None:
         return stack
     root, state, ledger = chosen
+    if state.get("scan_incomplete"):
+        return _unknown_holder_text(stack)
     session = data.get("session_id")
     session = session if isinstance(session, str) and _SESSION_ID.fullmatch(session) else "<session>"
     session_flag = _session_flag(session)
@@ -1647,9 +1701,7 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=Fals
                 "do nothing and do not activate.").format(shown, status, _CONTRACT_LINE)
         return text + ("\n" + stack if stack else "")
     if resolved and resolved.get("scan_incomplete"):
-        text = ("Optimax: The session-ledger scan was incomplete, so the session holder is unknown. "
-                "Do not apply a standing default or activate until the holder is established. " + _CONTRACT_LINE)
-        return text + ("\n" + stack if stack else "")
+        return _unknown_holder_text(stack)
     user = resolved["user_id"] if resolved else None
     # The id the standing default itself belongs to: `on --source` is refused for any other id.
     default_user = state["user_id"] if default_on else None
@@ -1759,7 +1811,8 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=Fals
         elif (state["reconfirm_scopes"] and state["default"] == "unset"
               and "kill_switch" not in state["reasons"]):
             parts.append(
-                "Optimax: a saved default is from an older activation policy and no longer applies. Do not activate "
+                "Optimax: a saved default is from an older activation policy or has no usable owner and no longer "
+                "applies. Do not activate "
                 "Optimax. To use a standing default the user must run {} again.".format(
                     " or ".join("`{} on --scope {}`".format(invoke, scope)
                                 for scope in state["reconfirm_scopes"])))
