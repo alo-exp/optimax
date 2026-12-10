@@ -1,6 +1,6 @@
 ---
 name: review-ladder
-description: Run an explicitly requested review-and-repair sweep through every rung of the current host's Optimax Executor Ladder, with two complete clean passes per rung, where a blocking finding (a confirmed S1, S2 or S3) stops a pass from being clean, and independent final candidate review.
+description: Run an explicitly requested review-and-repair sweep through every rung of the current host's Optimax Executor Ladder. It by default fixes after the whole ladder has reviewed, then reruns the ladder; `--fix-per-rung` fixes at each rung and needs two clean passes per rung. A blocking finding (a confirmed S1, S2 or S3) stops a pass from being clean.
 ---
 
 # Review Ladder
@@ -15,22 +15,22 @@ This file is the core. The full procedure is in `references/sweep/`; read each t
 
 ## Essentials
 
-- **Rungs.** The ladder is the current host's full Optimax Executor Ladder, lowest rung to ceiling, plus any extra rungs the user authorized for this review only. Resolve exact models and efforts from the installed policy, never from a copied list.
-- **Passes.** Each pass is fresh, read-only and covers the whole contracted scope. A rung advances after two consecutive complete clean passes.
-- **Blocking.** A confirmed S1, S2 or S3 finding blocks a clean pass and resets the rung to 0/2; repair it, verify it, and repeat the rung. Confirmed S4 findings never reset a streak; they are fixed together as one S4 batch after the last rung reaches 2/2.
+- **Mode.** `--fix-after-ladder` (default): each rung reviews once and passes its findings up as known issues; one fix batch after the ceiling, then the ladder reruns until a full run confirms no S1-S3. `--fix-per-rung`: a confirmed S1-S3 resets the rung to 0/2; fix, repeat the rung, advance after two consecutive clean passes; S4 batch after the last rung. Read [sweep/modes.md](references/sweep/modes.md) before launching.
+- **Rungs.** The host's full Optimax Executor Ladder, lowest rung to ceiling, plus extra rungs the user authorized for this review only, resolved from the installed policy. Each pass is fresh, read-only and covers the whole scope.
 - **Reviewers.** Report-only, with one marker: `optimax-run: unscored (review)` on Claude Code (role agent `optimax:optimax-reviewer`, or `optimax:optimax-reviewer-haiku` for Haiku, with `model` and `effort` on the call), or task name `ox_unscored_review` on Codex. Every brief also carries the `optimax-stack:` line for a Graphify graph built on a frozen copy of the candidate.
 - **Ownership.** The Orchestrator triages, repairs through bounded Executors, and records evidence; reviewers never approve their own work.
-- **Finish.** Run the full required checks on the exact final candidate, then get a fresh independent review at the highest contracted rung. Every confirmed finding is closed or deferred by the user.
+- **Finish.** Full required checks on the exact final candidate, then an independent final review at the highest contracted rung. Every confirmed finding is closed or deferred by the user.
 
 ## Read when
 
 | Read | When |
 | --- | --- |
 | [sweep/contract.md](references/sweep/contract.md) | Before launching: scope, candidate, rungs and checks |
+| [sweep/modes.md](references/sweep/modes.md) | Before launching: mode and cycle |
 | [sweep/partition.md](references/sweep/partition.md) | Splitting a pass and writing reviewer briefs |
 | [sweep/reviewer-briefs.md](references/sweep/reviewer-briefs.md) | Markers and the `optimax-stack:` line |
 | [sweep/launch-rules.md](references/sweep/launch-rules.md) | Carrying finding IDs, freezing the candidate, launch mechanics |
 | [sweep/triage.md](references/sweep/triage.md) | Rating, repairing and qualifying findings |
-| [sweep/progression.md](references/sweep/progression.md) | Clean streaks, S4 batches and revisits |
+| [sweep/progression.md](references/sweep/progression.md) | `--fix-per-rung`: clean streaks, S4 batches and revisits |
 | [sweep/delivery.md](references/sweep/delivery.md) | Final candidate review, delivery and the report |
 | [report-template.md](references/report-template.md) | Writing the final report |

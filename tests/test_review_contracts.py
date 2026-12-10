@@ -394,6 +394,93 @@ class ReviewContractTests(unittest.TestCase):
             with self.subTest(contract=contract):
                 self.assertIn(contract, calculator)
 
+    # ---- Review modes: --fix-after-ladder (default) and --fix-per-rung
+    def test_the_skill_names_both_modes_and_the_default(self):
+        text = self.document("skills/review-ladder/SKILL.md")
+        for contract in (
+            "`--fix-after-ladder` (the default)",
+            "`--fix-per-rung`",
+            "with no mode flag, the mode is `--fix-after-ladder`",
+            "both mode flags, or an unknown `--fix-` flag, block the launch until the user picks one mode",
+            "record the mode in the contract and the report",
+        ):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, text)
+
+    def test_the_core_points_at_the_modes_topic_file(self):
+        raw = self.raw("skills/review-ladder/SKILL.md")
+        self.assertIn("(references/sweep/modes.md)", open(ROOT / "skills/review-ladder/SKILL.md").read())
+        self.assertIn("# Review modes", raw)
+
+    def test_the_description_names_the_default_mode(self):
+        match = re.search(r"^description: (.*)$", self.raw("skills/review-ladder/SKILL.md"), re.MULTILINE)
+        self.assertIsNotNone(match, "SKILL.md has no description line")
+        description = match.group(1).lower()
+        self.assertIn("by default fixes after the whole ladder has reviewed", description)
+        self.assertIn("`--fix-per-rung`", description)
+
+    def test_fix_after_ladder_accumulates_known_issues_and_fixes_once_per_cycle(self):
+        text = self.document("skills/review-ladder/SKILL.md")
+        for contract in (
+            "a cycle is one complete fresh pass at every rung, lowest to ceiling, then one fix batch",
+            "triage each rung's findings before the next rung starts",
+            "the next rung's briefs carry the known-issues list",
+            "confirmed and unresolved findings with their ids, severity, location and trigger, and dismissed findings with the reason",
+            "a reviewer does not report a known issue again unless it has new evidence",
+            "no repair runs while a cycle is reviewing; the candidate stays unchanged from the lowest rung to the ceiling",
+            "after the ceiling rung, the orchestrator fixes every confirmed finding of the cycle, s4 included, in one batch",
+            "through bounded executors when optimax is enabled",
+            "then the whole ladder runs again on the fixed candidate, from the lowest rung",
+            "the sweep ends after a complete cycle with no confirmed blocking finding and no unresolved finding",
+            "a cycle with an incomplete rung pass is incomplete, never clean",
+            "an issue that survives two fix batches gets the root-cause rule",
+        ):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, text)
+
+    def test_fix_after_ladder_reuses_the_clean_cycle_ceiling_pass_as_the_final_review_only_when_unchanged(self):
+        text = self.document("skills/review-ladder/SKILL.md")
+        for contract in (
+            "the clean cycle's ceiling-rung pass is the final review when the candidate has not changed since that pass",
+            "otherwise get a fresh final review at the highest contracted rung",
+        ):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, text)
+
+    def test_fix_per_rung_keeps_the_two_clean_pass_state_machine(self):
+        text = self.document("skills/review-ladder/SKILL.md")
+        for contract in (
+            "in `--fix-per-rung` mode, each rung's confirmed blocking findings are fixed before the rung repeats",
+            "two consecutive complete clean passes",
+        ):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, text)
+
+    def test_report_template_records_the_mode_and_the_cycles(self):
+        text = self.document("skills/review-ladder/references/report-template.md")
+        for contract in (
+            "record the mode (`--fix-after-ladder` or `--fix-per-rung`)",
+            "## cycles (`--fix-after-ladder`)",
+            "| cycle | reviewed candidate | per rung: new / known ids | fix batch: ids fixed / commit | blocking ids open after the cycle |",
+        ):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, text)
+
+    def test_codex_default_prompt_names_the_default_mode(self):
+        text = (ROOT / "skills/review-ladder/agents/openai.yaml").read_text(encoding="utf-8")
+        self.assertIn("--fix-after-ladder", text)
+        self.assertIn("--fix-per-rung", text)
+
+    def test_every_review_ladder_topic_file_ships_in_the_plugin(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("build_release_for_test", ROOT / "build_release.py")
+        builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(builder)
+        on_disk = {p.relative_to(ROOT / "skills/review-ladder").as_posix()
+                   for p in (ROOT / "skills/review-ladder/references").rglob("*.md")}
+        self.assertTrue({"references/sweep/modes.md"} <= on_disk, "modes.md topic file is missing")
+        self.assertEqual(on_disk - set(builder.REVIEW_LADDER_FILES), set())
+
 
 if __name__ == "__main__":
     unittest.main()

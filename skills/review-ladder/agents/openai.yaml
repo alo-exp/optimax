@@ -1,4 +1,4 @@
 interface:
   display_name: "Review Ladder"
   short_description: "Review and repair through the Optimax model ladder"
-  default_prompt: "Use $review-ladder to review and repair the authorized scope through every agreed rung."
+  default_prompt: "Use $review-ladder to review and repair the authorized scope through every agreed rung (default --fix-after-ladder; add --fix-per-rung to fix at each rung)."

@@ -5,13 +5,13 @@
 After the sweep and repairs:
 
 1. Identify the exact release candidate after the S4 batch, and run the project's full required checks, preserving hooks and safeguards. Reuse earlier evidence only where candidate, dependencies, configuration, and scope still match.
-2. Obtain a fresh independent review by the highest contracted rung against that exact candidate and the full authorized scope. This is an additional final review, not a substitute for the rung's two clean passes.
+2. Obtain a fresh independent review by the highest contracted rung against that exact candidate and the full authorized scope. In `--fix-per-rung` mode this is an additional final review, not a substitute for the rung's two clean passes. In `--fix-after-ladder` mode, the clean cycle's ceiling-rung pass serves as this review only under the rule in [modes](modes.md#the---fix-after-ladder-cycle).
 3. Triage any new findings. A blocking finding is repaired with the same requirements, resets affected clean streaks, redoes invalidated coverage and final checks, and needs another fresh final review. The final review is clean when it has no confirmed blocking finding and no unresolved finding. An S4 from the final review is repaired (then another final review, unless the repair is wording-only: it changes no executable behavior, public contract, config, or instruction text that a user or agent acts on, and then the full required checks are enough) or explicitly deferred by the user.
 4. Complete already authorized publication or delivery through the normal workflow, and verify the delivered revision where applicable. Do not infer new publication authority from review authorization.
 
 Every confirmed finding, S4 included, is closed or explicitly deferred by the user before the sweep is complete. The Orchestrator cannot defer on its own.
 
-Report complete only when all contracted rungs have valid two-pass evidence, every confirmed finding, S4 included, is closed or explicitly deferred by the user, no finding is left unresolved, required checks pass, the final review is clean, and requested delivery is verified. Otherwise report partial or blocked with the exact remaining requirement. Distinguish local tests, static checks, live host acceptance, deployment, and delivered behavior. Never generalize one host's verification to another; disclose untested Windows or Claude/native paths when relevant.
+Report complete only when all contracted rungs have valid two-pass evidence (`--fix-per-rung`) or a complete clean cycle that covers every contracted rung (`--fix-after-ladder`), every confirmed finding, S4 included, is closed or explicitly deferred by the user, no finding is left unresolved, required checks pass, the final review is clean, and requested delivery is verified. Otherwise report partial or blocked with the exact remaining requirement. Distinguish local tests, static checks, live host acceptance, deployment, and delivered behavior. Never generalize one host's verification to another; disclose untested Windows or Claude/native paths when relevant.
 
 ## Evidence and updates
 

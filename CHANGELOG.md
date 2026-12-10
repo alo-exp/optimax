@@ -23,6 +23,7 @@ Upgrading from 0.7.6 (steps, in order):
 4. If you recorded a context-stack auto-install consent (`stack_ensure.py consent --record <source>`), the auto-install consent must be given again: the pins table now lists `graphify-mcp`, so the pins hash changed and the old record lapsed. The `on --auto-install` preference and `OPTIMAX_STACK_AUTO_INSTALL=1` are not affected.
 5. On Claude Code, dispatch each prepared helper on its role agent with the `model` and `effort` from `prepare`: `optimax:optimax-executor` (or `optimax:optimax-executor-haiku` for a Haiku launch) and `optimax:optimax-advisor`. A role agent must match the run's role. Paste the `brief_budget_line` from `prepare` into each prepared brief. For report-only work, the Orchestrator chooses and states an explicit `Turn budget: N turns` and requests a handoff at about 80%, without preparing a run just for the budget. Dispatch a report-only reviewer with `optimax-run: unscored (review)` on `optimax:optimax-reviewer` (or `optimax:optimax-reviewer-haiku`), with `model` and `effort` on the call.
 6. To use the CLI surface, upgrade Optimax on every host first, then run `stack.py wire --tools all --yes --surface cli` (add `--remove-mcp` to drop the MCP entries Optimax wrote). A 0.7.6 plugin still prints the MCP routing line, and a 0.7.6 `wire` reverts the surface to `mcp`.
+7. A review ladder started with no mode flag now runs `--fix-after-ladder`. Add `--fix-per-rung` to keep the per-rung behavior of 0.7.6.
 
 Changes.
 
@@ -75,6 +76,7 @@ Review ladder (`skills/review-ladder`):
 
 - The review ladder keeps two full-scope clean passes per rung, but verifies a fix batch only against the diff and its blast radius, sizes partitions by tokens (about 60k for Haiku reviewers and 120k for other models), batches read-only calls, and runs long test or build commands in the background with output to a file.
 - The Orchestrator states `Turn budget: N turns` in each reviewer brief. On a plugin install a report-only reviewer runs on `optimax:optimax-reviewer` (or `optimax:optimax-reviewer-haiku` for a Haiku model) with `model` and `effort` on the call.
+- Two review modes, chosen with a flag. `--fix-after-ladder` is the new default: each rung reviews the unchanged candidate once and passes its triaged findings up to the next rung as known issues, nothing is fixed until the ceiling rung has reviewed, then the Orchestrator fixes every confirmed finding in one batch (through Executors when Optimax is on) and the whole ladder runs again, until a complete ladder run confirms no S1, S2 or S3. The clean cycle's ceiling-rung pass is the final review when the candidate has not changed since. `--fix-per-rung` keeps the earlier behavior: fixes at each rung, two clean passes per rung, one S4 batch at the end. A new topic file, `references/sweep/modes.md`, holds the cycle; the report records the mode and a cycle table.
 
 Docs.
 
