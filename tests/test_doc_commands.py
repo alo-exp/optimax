@@ -2601,3 +2601,14 @@ class InstallAllToolsDocTests(unittest.TestCase):
         text = read('INSTALL.md')
         self.assertIn('For `plan` and active-tool commands, `all` means Graphify, agentmemory and LeanCTX.', text)
         self.assertIn('For `retire`, `all` means RTK and Context Mode.', text)
+
+
+class InstallHostSelectionDocTests(unittest.TestCase):
+    def test_default_host_selection_and_overrides(self):
+        hosts = read("INSTALL.md").split("- Hosts:", 1)[1].split("\n- ", 1)[0]
+        self.assertIn("Claude is selected when either `~/.claude` or `~/.claude.json` exists", hosts)
+        self.assertIn("Codex is selected when `~/.codex` exists", hosts)
+        self.assertIn("`CLAUDE_CONFIG_DIR`", hosts)
+        self.assertIn("`CODEX_HOME`", hosts)
+        self.assertIn("`.claude.json` inside `CLAUDE_CONFIG_DIR`", hosts)
+        self.assertIn("explicit `--platform` to isolate", hosts)
