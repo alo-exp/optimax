@@ -13,7 +13,7 @@ keywords: [glossary, terms, definitions, orchestrator, executor, advisor, rung, 
 | Exokernel | An operating system design that stays thin and exposes the machine's resources to the program above it, instead of hiding them. For Optimax it means a thin layer that manages an agent session's three resources (process, context, memory) while the application, your Orchestrator, stays in charge |
 | Process manager | The part of Optimax that decides which model and effort does each delegated task |
 | Context manager | LeanCTX: what enters the context window |
-| Memory manager | Graphify and agentmemory: what persists between sessions |
+| Memory manager | agentmemory: what persists between sessions |
 
 ## Roles
 
@@ -85,8 +85,8 @@ keywords: [glossary, terms, definitions, orchestrator, executor, advisor, rung, 
 
 | Term | Meaning |
 | --- | --- |
-| Context stack | Graphify, agentmemory and LeanCTX, installed and wired by the bundled skill |
-| Graphify | Builds a graph of your code for orientation and structure queries |
+| Context stack | agentmemory and LeanCTX, installed and wired by the bundled skill |
+| Graphify | Builds a code-only map of your repository for your team in CI (`stack.py knowledge`). Agents never load it |
 | agentmemory | Keeps durable memory across sessions |
 | LeanCTX | Handles reads, outlines, search, sandboxed execution, web fetch and path and injection guards |
 | `stack.py` | The command line tool of the context stack skill: `status`, `plan`, `install`, `update`, `wire`, `verify`, `doctor`, `repair`, `retire` |

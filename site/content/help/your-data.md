@@ -98,7 +98,7 @@ Since 0.7.7 the hooks also read these files, and still write nothing:
 | Item | When |
 | --- | --- |
 | Ledger rows: user ID, session IDs, run IDs, model IDs, efforts, scores | Only if [team sync](team-sync.md) is enabled for the repository and a push happens. They then sit in git history |
-| Documentation text for Graphify indexing | Graphify indexing of documentation and other non-code files may call an LLM API. The code-only index does not |
+| Repository code, for a team Graphify map | Only if you run `stack.py knowledge` and its CI workflow runs. The map is built from code only, with no LLM step and no secret, and is published to the `optimax-knowledge` branch (or `docs/knowledge/`) |
 | LeanCTX usage telemetry | LeanCTX sends pseudonymous product telemetry by default: an install ID, version, OS and per-tool call counts, with no code, prompts or file names. You can turn it off with the `telemetry_off` opt-in |
 
 Optimax asks before installing, wiring, retiring or starting anything in the context stack, and it tells you about the last two items first.

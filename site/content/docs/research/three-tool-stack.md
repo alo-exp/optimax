@@ -6,6 +6,8 @@ group: Research
 keywords: [research, comparison, alternatives, benchmark, RTK, Context Mode, LeanCTX, Graphify, agentmemory, CodeGraph, Repowise, Caveman]
 ---
 
+Note: since 0.7.7 Graphify is team knowledge, not an agent tool. The agent stack is agentmemory and LeanCTX. The findings below are as of 0.7.0.
+
 Optimax 0.7.0 manages context and memory with three tools: Graphify for graph and repository structure, agentmemory for memory across sessions, and LeanCTX for reads, AST views, the path jail and injection guard, sandboxed execution where only stdout enters the context, search and web fetch. Shell commands run in the plain host shell with no compressor. RTK and Context Mode, which belonged to the earlier five-tool stack, are retired. This page is the decision record behind that choice: what was compared, what was measured, and where the evidence is thin. A second page, [methodology](methodology.md), gives the study design and error rates in full.
 
 ## Summary of findings

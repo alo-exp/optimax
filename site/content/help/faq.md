@@ -98,7 +98,7 @@ Your user ID, session IDs, run IDs, model IDs, efforts and scores, into git hist
 
 ### Does the context stack send anything off my machine?
 
-Graphify indexing of documentation and other non-code files may call an LLM API. LeanCTX sends pseudonymous product telemetry by default, which you can switch off with the `telemetry_off` opt-in. Neither runs without your yes. See [context stack](context-stack.md).
+LeanCTX sends pseudonymous product telemetry by default, which you can switch off with the `telemetry_off` opt-in. It does not run without your yes. Graphify does not run for agents. A team map built by `stack.py knowledge` uses no LLM and no secret. See [context stack](context-stack.md).
 
 ## Context and memory
 

@@ -6,6 +6,8 @@ group: Research
 keywords: [methodology, rubric, verification, error rates, scoring, licence, OSI, token savings, pre-registered, meta-analysis, benchmark]
 ---
 
+Note: since 0.7.7 Graphify is team knowledge, not an agent tool. The findings here are as of 0.7.0.
+
 This page describes how the two studies behind [Why three tools](three-tool-stack.md) were built and how far their numbers can be trusted. The first is a landscape study that scored 83 tools on a 60-feature rubric. The second is a pre-registered evidence sweep on shell-output compression. Both are dated 2026-12-01. Neither installed or ran any of the tools it assessed.
 
 ## Research lanes

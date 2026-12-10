@@ -64,7 +64,7 @@ Run it from the repository root with `python3 -B -m unittest discover -s tests`.
 
 Each count is the number of tests that `unittest.TestLoader` collects from that file on the same date. Skipped tests are included, subtests are not, and the rows sum to the total above. The table lists every `test_*.py` file in `tests/`.
 
-The suites also cover the current three-tool behaviour and the retirement of the other two. A compatibility fixture, `tests/fixtures/legacy-manifest-v0.6.1.json`, is the 0.6.1 legacy manifest that the migration tests read.
+The suites also cover the current two-tool agent behaviour, the retirement of RTK and Context Mode, and Graphify's removal from the agent stack in 0.7.7. A compatibility fixture, `tests/fixtures/legacy-manifest-v0.6.1.json`, is the 0.6.1 legacy manifest that the migration tests read.
 
 Limits of this suite:
 

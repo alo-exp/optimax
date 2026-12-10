@@ -32,7 +32,7 @@ If you used Optimax 0.5 or 0.6, go straight to [upgrading from 0.6](upgrading-fr
 | Use it in cloud sessions or Claude Projects | [Cloud sessions and Claude Projects](cloud-and-projects.md) |
 | Know where my scores and settings are stored | [Your data](your-data.md) |
 | Know what Optimax cannot do, and what has been tested | [What Optimax cannot do](limits.md) |
-| Install and check Graphify, agentmemory and LeanCTX | [Context stack](context-stack.md) |
+| Install and check agentmemory and LeanCTX | [Context stack](context-stack.md) |
 | Remove RTK and Context Mode after upgrading | [Upgrading from 0.6](upgrading-from-0-6.md) |
 | Fix something that is not working | [Troubleshooting](troubleshooting.md) |
 | Look up a term | [Glossary](glossary.md), [FAQ](faq.md) |

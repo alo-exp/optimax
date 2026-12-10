@@ -12,7 +12,7 @@ Optimax is a cost-optimizing exokernel for Claude and Codex. An operating system
 | --- | --- | --- |
 | Process | Which model, at which effort, does this delegated task? | Optimax's controller and a score ledger |
 | Context | What enters the context window, and how compressed? | LeanCTX |
-| Memory | What persists after the session ends? | Graphify and agentmemory |
+| Memory | What persists after the session ends? | agentmemory |
 
 The model you start your session with stays the **Orchestrator**. It plans, delegates, checks results and decides. Optimax does not change it.
 
@@ -21,7 +21,7 @@ The model you start your session with stays the **Orchestrator**. It plans, dele
 - **Routes delegated work.** Optimax sends bounded tasks to an **Executor** and asks an **Advisor** for planning and design advice. Each has a ladder of model and effort pairs, from lowest rung to highest. See [how routing works](how-routing-works.md).
 - **Learns from scored results.** The Orchestrator checks each delegated result independently and gives it a score from 0 to 5. After five eligible scores for a kind of task, the ladder can move up or down one rung. The scores are kept in a plain CSV file on your machine. See [your data](your-data.md).
 - **Offers a Review Ladder.** A separate, explicitly invoked skill runs staged review, repair and verification of a scope you define. See [Review Ladder](review-ladder.md).
-- **Installs and checks a three-tool stack.** Graphify (structure), agentmemory (memory across sessions) and LeanCTX (reads, search, sandboxed execution, web fetch) are installed, wired and verified only with your explicit consent. See [context stack](context-stack.md).
+- **Installs and checks a two-tool stack.** agentmemory (memory across sessions) and LeanCTX (reads, search, sandboxed execution, web fetch) are installed, wired and verified only with your explicit consent. See [context stack](context-stack.md). Graphify is not an agent tool since 0.7.7: it builds a map of your code for your team in CI.
 - **Can share learning across a team.** A repository can opt in to syncing the score ledger through git so cloud threads and teammates keep learning. See [team sync](team-sync.md).
 
 ## What it does not do
@@ -64,7 +64,7 @@ Testing is dated and narrow. The [verification report](https://github.com/alo-ex
 | 0.7.4 | Policy v6: the `business_doc` tier merges into `design`, so final PDF, Word, PowerPoint, Google Docs and Slides generation runs on the Design Ladder. Codex business-document work starts at Sol High. Business-document tracks move with reason `policy_migrated` |
 | 0.7.5 | A read-only dispatch guard denies helper dispatches that have no prepared run marker, in a session that is on. Codex users trust it under `/hooks`. `prepare` returns the marker and refuses a model revert unless the request allows it. Codex model guidance uses the dated IDs `gpt-6.1-terra`, `gpt-6.2-sol` and `gpt-6-astra`. The startup hook no longer writes `__pycache__`. The ledger binding error names the bound root and the `relocate` command |
 | 0.7.6 | The guard reads an exact marker line, guards helpers that start helpers and denies follow-ups to an assessed helper. Codex has no model and effort fallback, neither host has a `controller_error` escape (Claude Code dropped the `controller-error` escape), and the self-test task `ox_guard_selftest` shows whether the hooks run. A new `Stop` hook blocks a stop while prepared runs are open (Codex users trust one more hook). The controller takes requests on stdin, adds `abandon`, `doctor` and `doctor --repair`, reports the primary checkout, tolerates a damaged ledger, and needs only Python 3.9. No ledger migration |
-| 0.7.7 | Prepared Claude helpers run on Optimax role agents with turn and compaction limits, each brief states a turn budget, and `assess` records what each run used in a local sidecar. The context stack can be wired CLI-first and installed with consent. A fifth hook, `SubagentStart`, gives helpers the context-stack routing line, and the hooks point out costly Claude Code settings and a large context |
+| 0.7.7 | Prepared Claude helpers run on Optimax role agents with turn and compaction limits, each brief states a turn budget, and `assess` records what each run used in a local sidecar. The context stack can be wired CLI-first and installed with consent. A fifth hook, `SubagentStart`, gives helpers the context-stack routing line, and the hooks point out costly Claude Code settings and a large context. Graphify leaves the agent stack and becomes team knowledge built by CI |
 
 Expect changes between versions. The current version is 0.7.7.
 
