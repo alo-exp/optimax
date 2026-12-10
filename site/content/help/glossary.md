@@ -104,7 +104,10 @@ keywords: [glossary, terms, definitions, orchestrator, executor, advisor, rung, 
 | Candidate | The exact code or artifact revision under review: a commit plus working-tree changes |
 | Pass | One full fresh review of the whole scope at one rung |
 | Clean pass | A complete pass with no unresolved finding, no check gap and no accepted fix for a blocking finding. A pass whose only confirmed findings are S4 is clean |
-| Clean streak | Consecutive clean passes at a rung. A blocking finding resets it to 0/2; only S4 does not. Two advance the review to the next rung |
+| Review mode | `--fix-after-ladder` (default): every rung reviews, then one fix batch and the ladder reruns until a full run confirms no blocking finding. `--fix-per-rung`: each rung fixes its own findings and needs two clean passes |
+| Cycle | In `--fix-after-ladder` mode, one pass at every rung on an unchanged candidate, then one fix batch |
+| Known issues | The triaged findings of earlier rungs, passed up in the next rung's briefs so reviewers do not report them again without new evidence |
+| Clean streak | In `--fix-per-rung` mode, consecutive clean passes at a rung. A blocking finding resets it to 0/2; only S4 does not. Two advance the review to the next rung |
 | Blocking finding | A confirmed S1, S2 or S3 finding. It stops a pass from being clean until it is repaired |
 | Severity (S1 to S4) | S1 Critical, S2 High, S3 Medium or S4 Low. A finding with no severity is S3 until triage says otherwise |
 | Finding | A reported issue, tracked with a stable ID and marked confirmed, dismissed or unresolved |

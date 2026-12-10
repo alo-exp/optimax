@@ -3,7 +3,7 @@ title: Review Ladder
 summary: The fixed review and repair sweep bundled with Optimax, covering its contract, the two-clean-pass state machine, the final candidate review and how it relates to adaptive routing.
 order: 25
 group: Concepts
-keywords: [review ladder, code review, repair, two clean passes, clean streak, final candidate review, fixed rung, report-only, rung coverage]
+keywords: [review ladder, code review, repair, fix-after-ladder, fix-per-rung, review modes, two clean passes, clean streak, final candidate review, fixed rung, report-only, rung coverage]
 ---
 
 Review Ladder is a bundled skill that runs a staged, independent review, repair and verification of a bounded scope. It is invoked explicitly: `$review-ladder` in Codex or `/optimax:review-ladder` in Claude Code, subject to host registration. A bare slash alias is host-dependent, so use the command name the host discovered. The normative text is [`skills/review-ladder/SKILL.md`](https://github.com/alo-exp/optimax/blob/main/skills/review-ladder/SKILL.md).
@@ -68,9 +68,22 @@ Triage records both the finder's severity and the triage severity. The Orchestra
 
 After two unsuccessful repair cycles on the same issue, diagnose the root-cause class, revise the approach and check the authorized scope for other live instances of that class.
 
+A kind of finding confirmed in two or more passes or cycles is removed at its source: the text is generated instead of copied, or an automated check fails on any instance. Reviewers tag such findings `RECURRING: <class>`, and an instance found after the guard exists is a defect in the guard. Triage never dismisses a finding as advisory, doc-only, a nit, non-blocking or clean for ladder purposes; it dismisses only a finding that is wrong, duplicated, out of scope, contrary to a locked decision or no longer true. A rung whose reviewer fails to launch twice is skipped and retried once after the ceiling; it is never clean, never substituted, and blocks completion if the retry fails. A usage limit pauses the rung instead.
+
+## Review modes
+
+The invocation picks one mode with a flag. With no flag, the mode is `--fix-after-ladder`. Both flags, or an unknown `--fix-` flag, block the launch until the user picks one. The report records the mode.
+
+| Mode | How it reviews and fixes | When it ends |
+| --- | --- | --- |
+| `--fix-after-ladder` (default) | A cycle is one complete fresh pass at every rung, lowest to ceiling, on an unchanged candidate. Each rung's findings are triaged before the next rung starts, and the next rung's briefs carry them as known issues (confirmed and unresolved findings with ID, severity, location and trigger; dismissed findings with the reason). Reviewers do not report a known issue again without new evidence. After the ceiling rung, the Orchestrator fixes every confirmed finding, S4 included, in one batch (through Executors when Optimax is on), and the whole ladder runs again on the fixed candidate. | After a complete cycle with no confirmed S1, S2 or S3 and no unresolved finding. Its ceiling-rung pass is the final review if the candidate has not changed since. |
+| `--fix-per-rung` | Each rung fixes its own blocking findings and repeats until two consecutive clean passes, then the next rung starts. S4 findings wait for one batch after the last rung. This is the behavior before 0.7.7. | After every rung has two clean passes and a fresh final review is clean. |
+
+After each fix batch, a read-only verify pass checks every fixed ID before the next cycle. An issue that survives two fix batches gets the root-cause rule. Without a contracted limit, the sweep stops and reports the open IDs after five fix batches without a clean cycle. One clean cycle shows that every rung reviewed the same final candidate and confirmed no blocking finding; it is reported as one clean cycle, never as two-pass coverage. The two-clean-pass rules below apply to `--fix-per-rung`.
+
 ## The clean streak
 
-Each rung keeps a streak of 0/2, 1/2 or 2/2:
+In `--fix-per-rung` mode, each rung keeps a streak of 0/2, 1/2 or 2/2:
 
 1. Run a complete fresh pass at the current rung.
 2. A blocking finding (a confirmed S1, S2 or S3) resets the rung's clean streak to 0/2 and blocks a clean pass; only S4 does not. Repair and verify each blocking finding, then repeat that rung. An ordinary fix does not restart the whole ladder.
@@ -85,7 +98,7 @@ A later fix can invalidate earlier evidence. Assess its dependency and behavior 
 
 ## Final candidate and delivery
 
-After the sweep, identify the exact release candidate after the S4 batch and run the project's full required checks with hooks preserved. Then obtain a fresh independent review by the highest contracted rung of that exact candidate and the full scope. This is an additional review, not a substitute for the rung's two clean passes. A blocking finding from this review is repaired, resets the affected streaks, and needs another fresh final review. The final review is clean when it has no confirmed blocking finding and no unresolved finding. An S4 from the final review is repaired (then another final review, unless the repair is wording-only: it changes no executable behavior, public contract, config, or instruction text that a user or agent acts on, and then the full required checks are enough) or explicitly deferred by the user. Once the review is clean and every finding is closed or deferred, already authorized publication is completed and verified. Review authorization is not publication authority.
+After the sweep, identify the exact release candidate after the S4 batch and run the project's full required checks with hooks preserved. Then obtain a fresh independent review by the highest contracted rung of that exact candidate and the full scope. In `--fix-per-rung` mode this is an additional review, not a substitute for the rung's two clean passes; in `--fix-after-ladder` mode the clean cycle's ceiling-rung pass serves as this review when the candidate has not changed since it. A blocking finding from this review is repaired, resets the affected streaks, and needs another fresh final review. The final review is clean when it has no confirmed blocking finding and no unresolved finding. An S4 from the final review is repaired (then another final review, unless the repair is wording-only: it changes no executable behavior, public contract, config, or instruction text that a user or agent acts on, and then the full required checks are enough) or explicitly deferred by the user. Once the review is clean and every finding is closed or deferred, already authorized publication is completed and verified. Review authorization is not publication authority.
 
 The sweep is complete only when all contracted rungs have valid two-pass evidence, every confirmed finding, S4 included, is closed or explicitly deferred by the user, no finding is left unresolved, checks pass, the final review is clean and delivery is verified. The Orchestrator cannot defer on its own. Otherwise the report says partial or blocked and names the exact remaining requirement.
 
