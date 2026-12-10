@@ -1510,8 +1510,9 @@ class StackReminderTests(Sandbox):
         config = json.loads((SCRIPTS.parents[2] / "hooks" / "hooks.json").read_text(encoding="utf-8"))
         # The read-only PreToolUse dispatch guard and its Stop hook ship beside it (tests/test_dispatch_guard.py); the
         # SubagentStart hook is this script's subagent-hook mode (SubagentStartHookTests).
-        self.assertEqual(set(config["hooks"]), {"SessionStart", "SubagentStart", "PreToolUse", "UserPromptSubmit",
-                                                "Stop"})
+        # 0.7.7 adds the PostToolUse review-result capture (tests/test_review_run.py).
+        self.assertEqual(set(config["hooks"]), {"SessionStart", "SubagentStart", "PreToolUse", "PostToolUse",
+                                                "UserPromptSubmit", "Stop"})
         self.assertEqual(len(config["hooks"]["SessionStart"][0]["hooks"]), 1)
 
 

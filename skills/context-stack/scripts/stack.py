@@ -2309,11 +2309,13 @@ def run_verify(c):
         add("codex-leanctx-hooks", "fail" if bad else "pass",
             "lean-ctx Codex hooks present: " + "; ".join(bad) if bad else "no lean-ctx Codex hooks")
         notes.append("Codex trusts hooks by content hash and this check cannot see trust state. At Codex's startup "
-                     "\"Hooks need review\" prompt, trust all five Optimax hooks (the SessionStart hook, the SubagentStart "
-                     "hook, the PreToolUse dispatch guard, the UserPromptSubmit hook and the Stop hook; keys "
+                     "\"Hooks need review\" prompt, trust all six Optimax hooks (the SessionStart hook, the SubagentStart "
+                     "hook, the PreToolUse dispatch guard, the PostToolUse review capture, the UserPromptSubmit hook "
+                     "and the Stop hook; keys "
                      "optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0, "
                      "optimax@alo-labs-codex:hooks/hooks.json:subagent_start:0:0, "
                      "optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0, "
+                     "optimax@alo-labs-codex:hooks/hooks.json:post_tool_use:0:0, "
                      "optimax@alo-labs-codex:hooks/hooks.json:user_prompt_submit:0:0 and "
                      "optimax@alo-labs-codex:hooks/hooks.json:stop:0:0, or optimax@<marketplace>:... for another "
                      "marketplace), and trust ~/.codex/hooks.json after any change (/hooks lists them); then start a new "

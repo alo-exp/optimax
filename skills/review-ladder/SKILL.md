@@ -30,6 +30,7 @@ This file is the core. The full procedure is in `references/sweep/`; read each t
 | [sweep/partition.md](references/sweep/partition.md) | Splitting a pass and writing reviewer briefs |
 | [sweep/reviewer-briefs.md](references/sweep/reviewer-briefs.md) | Markers and the `optimax-stack:` line |
 | [sweep/launch-rules.md](references/sweep/launch-rules.md) | Carrying finding IDs, freezing the candidate, launch mechanics |
+| [sweep/run-tools.md](references/sweep/run-tools.md) | Run dir, briefs, captures, status |
 | [sweep/triage.md](references/sweep/triage.md) | Rating, repairing and qualifying findings |
 | [sweep/progression.md](references/sweep/progression.md) | `--fix-per-rung`: clean streaks, S4 batches and revisits |
 | [sweep/delivery.md](references/sweep/delivery.md) | Final candidate review, delivery and the report |

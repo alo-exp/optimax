@@ -1,5 +1,5 @@
 {
-  "description": "Optimax read-only activation context and helper dispatch guard",
+  "description": "Optimax read-only activation context, helper dispatch guard and review-result capture",
   "hooks": {
     "SessionStart": [
       {
@@ -35,6 +35,19 @@
             "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/dispatch_guard.py\"",
             "timeout": 5,
             "statusMessage": "Optimax: checking helper dispatch"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^(Agent|Task)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/review-ladder/scripts/review_run.py\" hook",
+            "timeout": 10,
+            "statusMessage": "Optimax: capturing review result"
           }
         ]
       }
