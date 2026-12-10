@@ -17,6 +17,14 @@ def task(id, deps=(), paths=(), resources=()):
                 write_paths=list(paths), resources=list(resources))
 
 
+class NormalizedDrivePathTests(unittest.TestCase):
+    def test_normalized_drive_prefix_is_rejected(self):
+        for path in ('C:/x', './C:/x', 'src/../C:/x', './z:relative'):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'POSIX'):
+                readiness([task('a', paths=[path])], [], [], 1, 0)
+        self.assertEqual(readiness([task('a', paths=['src/../lib'])], [], [], 1, 0)['ready'], ['a'])
+
+
 class WorkKindTests(unittest.TestCase):
     def test_work_kind_is_optional_and_validated(self):
         for kind in ("general", "visual_design", "business_doc"):
