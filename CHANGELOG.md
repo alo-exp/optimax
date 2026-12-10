@@ -29,6 +29,8 @@ Why.
 - Activation owner-check tests run on hosts without `os.getuid`.
 - Instruction audit fallback tests run on hosts without `os.O_NOFOLLOW`.
 - Adopt revised v7 Executor, Design and Advisor ladders with fresh track epochs on both hosts.
+- The oversized-input test feeds its pipe concurrently and remains bounded on small-capacity pipes.
+- Git test fixtures ignore inherited repository selectors so they cannot mutate an unrelated checkout.
 
 Upgrading from 0.7.5 (steps, in order):
 
