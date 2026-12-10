@@ -20,6 +20,11 @@ SKILL_BUDGETS = {
     "context-stack": 5 * 1024,
 }
 ALWAYS_LOADED_TOTAL = 15 * 1024
+# Explicit-only skills (`disable-model-invocation: true`): nothing loads until the user invokes them, so they are
+# outside the always-loaded total but still capped.
+EXPLICIT_ONLY_BUDGETS = {
+    "impact-brief": 2 * 1024,
+}
 # A reference topic file is loaded whole when a step needs it.
 REFERENCE_FILE_BUDGET = 8 * 1024
 
@@ -52,7 +57,16 @@ def skill_markdown():
 class SkillBudgetTests(unittest.TestCase):
     def test_every_skill_has_a_budget(self):
         shipped = {path.parent.name for path in SKILLS.glob("*/SKILL.md")}
-        self.assertEqual(shipped, set(SKILL_BUDGETS), "every shipped SKILL.md needs an entry in SKILL_BUDGETS")
+        self.assertEqual(shipped, set(SKILL_BUDGETS) | set(EXPLICIT_ONLY_BUDGETS),
+                         "every shipped SKILL.md needs an entry in SKILL_BUDGETS or EXPLICIT_ONLY_BUDGETS")
+
+    def test_explicit_only_skills_fit_and_never_load_on_their_own(self):
+        for name, budget in EXPLICIT_ONLY_BUDGETS.items():
+            with self.subTest(skill=name):
+                text = (SKILLS / name / "SKILL.md").read_text(encoding="utf-8")
+                self.assertLessEqual(len(text.encode("utf-8")), budget)
+                front = text.split("---", 2)[1]
+                self.assertRegex(front, r"(?m)^disable-model-invocation:\s*true\s*$")
 
     def test_each_skill_core_fits_its_budget(self):
         for name, budget in SKILL_BUDGETS.items():

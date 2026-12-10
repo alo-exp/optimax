@@ -1,13 +1,13 @@
 ---
 name: context-stack
-description: Use when installing, wiring, verifying, repairing, or operating the two-tool context and memory stack (agentmemory, LeanCTX), when setting up the opt-in team Graphify knowledge map (`knowledge`) on Claude Code or Codex, when retiring the former RTK and Context Mode tools (`retire`) from an earlier five-tool setup, or when routing work between those tools.
+description: Use when installing, wiring, verifying, repairing, or operating the two-tool context and memory stack (agentmemory, LeanCTX), when setting up the team Graphify map (`knowledge`) on Claude Code or Codex, when retiring former tools (`retire`), or when routing work between those tools.
 ---
 
 # Context Stack
 
-Optimax treats a coding session like a small operating system: it manages processes (model and effort routing, the main Optimax skill), context (LeanCTX) and memory (agentmemory). This skill installs, wires, verifies and repairs those two tools, and tells you which tool owns which job. Graphify left the agent stack in 0.7.7: it is opt-in team knowledge that CI builds for people (`stack.py knowledge`), and agents never load it. It never changes the user's chosen Orchestrator or Optimax's model policy.
+Optimax treats a coding session like a small operating system: it manages processes (model and effort routing, the main Optimax skill), context (LeanCTX) and memory (agentmemory). This skill installs, wires, verifies and repairs those two tools, and tells you which tool owns which job. It never changes the user's chosen Orchestrator or Optimax's model policy.
 
-Since 0.7.7 the stack has two active tools for agents, agentmemory and LeanCTX; Graphify is no longer wired for agents. Since 0.7.0 the stack had three active tools. RTK (shell-output compression) and Context Mode (sandbox, search and fetch) are retired: an evidence review found shell-output compression gives no net billed-cost saving, and LeanCTX already provides sandboxed execution, fused search, fetch and automatic externalizing of oversized output (Context Mode is also licensed Elastic-2.0, which is not an OSI open-source licence). The shell is now the plain host shell with no compressor. `retire` unwires the two retired tools from a five-tool setup; their binaries and data stay until the user removes them. `retire --tools graphify` removes the Graphify wiring that 0.7.6 and earlier wrote (MCP entries, skill copies and routing).
+Since 0.7.7 Graphify is opt-in team knowledge that CI builds for people (`stack.py knowledge`), not an agent tool. RTK (shell-output compression) and Context Mode (sandbox, search and fetch) are retired: an evidence review found shell-output compression gives no net billed-cost saving, and LeanCTX already provides sandboxed execution, fused search, fetch and automatic externalizing of oversized output (Context Mode is also licensed Elastic-2.0, which is not an OSI open-source licence). The shell is now the plain host shell with no compressor. `retire` unwires the two retired tools from a five-tool setup; `retire --tools graphify` removes the Graphify agent wiring 0.7.6 wrote. Binaries and data stay until removed.
 
 Invoke it as `/optimax:context-stack` in Claude Code and `$context-stack` in Codex. Discovery alone authorizes nothing: every install, wiring change, service start and project file needs the user's explicit yes.
 
