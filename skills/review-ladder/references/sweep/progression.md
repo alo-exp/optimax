@@ -2,6 +2,8 @@
 
 ## Two-clean-pass progression
 
+This is the `--fix-per-rung` state machine. The default `--fix-after-ladder` mode uses the cycle in [modes](modes.md) instead.
+
 Maintain a clean streak of 0/2, 1/2, or 2/2 for each rung and its covered scope:
 
 1. Run a complete fresh pass at the current rung.
