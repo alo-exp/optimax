@@ -180,7 +180,8 @@ class FindingTests(SettingsCase):
         tools_line = [line for line in settings_check.AGENT_TEXT.splitlines() if line.startswith("tools: ")][0]
         tools = {tool.strip() for tool in tools_line[len("tools: "):].split(",")}
         self.assertEqual({tool for tool in tools if tool.startswith("mcp__")},
-                         {"mcp__graphify__*", "mcp__leanctx__*", "mcp__agentmemory__*"})
+                         {"mcp__leanctx__*", "mcp__agentmemory__*"})
+        self.assertNotIn("mcp__graphify__*", tools)  # 0.7.7: Graphify is not an agent tool
         self.assertNotIn("mcp__context-mode__*", tools)
 
     def test_the_troubleshooting_page_states_the_same_1h_write_ratio(self):

@@ -4,7 +4,7 @@ Typical first run:
 
 ```
 stack.py plan --tools all
-# show the plan, disclose Graphify and LeanCTX telemetry, get the user's explicit yes, then:
+# show the plan, disclose LeanCTX telemetry, get the user's explicit yes, then:
 stack.py install --tools all --yes
 stack.py wire --tools all --yes --opt-in remove_conflicting_hooks,repair_tool_config,telemetry_off
 stack.py verify

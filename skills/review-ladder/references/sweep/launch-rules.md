@@ -1,6 +1,6 @@
 # Carry-over, frozen candidate and launch mechanisms
 
-Carry prior finding IDs, dispositions, triggers, reviewed candidates, and resolution evidence into later briefs for deduplication. Previous dispositions never exempt an area from review. Verifying a fix batch is scoped to the diff and its blast radius (`graphify affected`); every clean pass still covers the full scope.
+Carry prior finding IDs, dispositions, triggers, reviewed candidates, and resolution evidence into later briefs for deduplication. Previous dispositions never exempt an area from review. Verifying a fix batch is scoped to the diff and its blast radius (callers and tests found by search); every clean pass still covers the full scope.
 
 Keep the candidate unchanged while a pass runs. If concurrent changes affect it, identify the reviewed snapshot and invalidate affected coverage; do not combine findings from different revisions into one complete clean pass. A missing partition, truncated response, failed launch, or unfinished check leaves the pass incomplete.
 

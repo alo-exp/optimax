@@ -16,7 +16,7 @@ python3 -I -B build_release.py --output dist
 
 [`build_release.py`](https://github.com/alo-exp/optimax/blob/main/build_release.py) writes a single file, `optimax-plugin.zip`, into the output directory. The default output is `dist/`, which is gitignored. If the directory already contains the obsolete `optimax-skill.zip`, the builder refuses, so use a fresh directory. Use one under your exclusive control, because a concurrent non-cooperating replacement of the archive can be overwritten and a normal rebuild intentionally replaces it.
 
-The archive is an allowlist, not a directory copy. It holds 115 files in this checkout:
+The archive is an allowlist, not a directory copy. It holds 119 files in this checkout:
 
 | Group | Files |
 | --- | --- |

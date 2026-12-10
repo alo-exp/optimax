@@ -5143,15 +5143,13 @@ class CliSurfaceDocsTests(unittest.TestCase):
 
     def test_routing_gives_the_cli_route_for_each_job(self):
         routing = self.text("references/routing.md")
-        for needle in ("graphify query", "affected", "explain", "lean-ctx read", "-m map", "stack.py recall",
-                       "--surface cli"):
+        for needle in ("lean-ctx read", "-m map", "stack.py recall", "--surface cli"):
             self.assertIn(needle, routing)
 
     def test_tl1_surfaces_document_launcher_and_switch_requirements(self):
         for name in ("SKILL.md", "references/routing.md"):
             with self.subTest(name=name):
                 text = self.text(name)
-                self.assertRegex(text, r"`graphify-mcp`[^.\n]*only[^.\n]*MCP")
                 self.assertRegex(text, r"`--surface mcp`[^.\n]*every tool in the recorded routing line")
                 self.assertIn("keeps CLI routing unchanged", text)
 
@@ -5186,7 +5184,7 @@ class CliSurfaceDocsTests(unittest.TestCase):
     def test_p5b_5_routing_gives_a_staleness_step_agents_can_perform(self):
         routing = self.text("references/routing.md")
         self.assertNotIn(".head", routing)  # graphify writes no HEAD sidecar
-        self.assertIn("graphify update .", routing)
+        self.assertNotIn("graphify update .", routing)  # 0.7.7: agents never build or read a graph
         self.assertFalse(hasattr(stack.stack_cli_surface, "graph_stale"))  # no check without a production caller
 
     def test_x1_skill_states_the_upgrade_order_the_auto_install_command_and_the_consent_sources(self):

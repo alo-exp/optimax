@@ -10,7 +10,7 @@ Optimax separates four kinds of evidence, and so should every claim about it: a 
 
 ## The Python suite
 
-Run it from the repository root with `python3 -B -m unittest discover -s tests`. On 9 December 2026, a run of the full suite on macOS with Python 3.15.0 ran 3,401 tests with none failing, skipped tests included, against the 0.7.7 source tree. The suite uses temporary directories, fake binaries, fake MCP servers and real temporary git repositories, and its stack tests run against temporary homes.
+Run it from the repository root with `python3 -B -m unittest discover -s tests`. On 10 December 2026, a run of the full suite on macOS with Python 3.15.0 ran 3,471 tests with none failing, skipped tests included, against the 0.7.7 source tree. The suite uses temporary directories, fake binaries, fake MCP servers and real temporary git repositories, and its stack tests run against temporary homes.
 
 | File | Tests | What it covers |
 | --- | --- | --- |
@@ -23,10 +23,10 @@ Run it from the repository root with `python3 -B -m unittest discover -s tests`.
 | `test_activation_user.py` | 161 | The user id resolution in the activation module: precedence, the project pin file, matching against existing ledgers, the one-time question, the `SessionStart` hook text and the guard's read-only hint |
 | `test_performance_user.py` | 59 | The controller's automatic user id: `--user` optional, `user` and `user_source` output, pin writing and `--pin-user`, the ask errors, and that no id is stored in the ledger |
 | `test_performance_usage.py` | 55 | 0.7.7 usage and settings in the controller: usage capture at `assess`, run budgets, the 50-run wave gate, and the `usage` and `settings` sections of `status` |
-| `test_activation.py` | 216 | The read-only preference resolver and `SessionStart` hook: precedence, consent records, ownership and root binding, the team file |
+| `test_activation.py` | 220 | The read-only preference resolver and `SessionStart` hook: precedence, consent records, ownership and root binding, the team file |
 | `test_settings_check.py` | 34 | The read-only Claude Code settings check: effective settings across the user, project and local layers, the environment override for `autoCompactWindow`, printed fixes and the `SessionStart` line |
-| `test_dispatch_guard.py` | 463 | The read-only `PreToolUse` dispatch guard: denials and allowances, marker parsing, fail-open paths, and that it writes nothing |
-| `test_doc_commands.py` | 180 | Doc contracts: controller commands and their flags, dispatch-guard text, the changelog, the skill and references, the mirrored messages, and this page's counts. They read documents only, so they show what the docs say, not that a host follows it |
+| `test_dispatch_guard.py` | 465 | The read-only `PreToolUse` dispatch guard: denials and allowances, marker parsing, fail-open paths, and that it writes nothing |
+| `test_doc_commands.py` | 186 | Doc contracts: controller commands and their flags, dispatch-guard text, the changelog, the skill and references, the mirrored messages, and this page's counts. They read documents only, so they show what the docs say, not that a host follows it |
 | `test_context_budget.py` | 5 | The 0.7.7 context budgets: each `SKILL.md` core under its byte cap (10 KiB for Optimax, 5 KiB for the other two), every skill with a budget, the always-loaded total under 15 KiB, every reference file under 8 KiB, and every relative link and heading anchor in the skills resolving |
 | `test_policy_v5.py` | 23 | Policy v5 ledgers: v4-to-v5 adoption, Claude track migration, the Design tier, and frozen v4 and v5 replay |
 | `test_policy_v6.py` | 26 | Policy v6 ledgers: `business_doc` merging into `design`, adoption, migration, replay and routing |
@@ -46,9 +46,9 @@ Run it from the repository root with `python3 -B -m unittest discover -s tests`.
 | `test_no_bytecode.py` | 3 | Entry scripts never write bytecode into the plugin directory: each sets `sys.dont_write_bytecode` before importing a sibling module |
 | `test_python_floor.py` | 10 | The kernel scripts parse and run on the Python 3.9 floor: a feature-version parse, an AST deny-list of 3.10-only library calls and syntax, and a smoke run under a real 3.9 interpreter when one is present |
 | `test_windows_locking.py` | 17 | Portable regressions for Windows lock selection, errors and cleanup |
-| `test_optimax_packaging.py` | 38 | Archive contents, manifests, versions against the changelog, five hooks, no root `plugin.json`, determinism |
+| `test_optimax_packaging.py` | 42 | Archive contents, manifests, versions against the changelog, five hooks, no root `plugin.json`, determinism |
 | `test_release_safety.py` | 21 | Failure safety for archive building and promotion: rollback, interruption, symlinks, foreign files |
-| `test_stack_cli.py` | 404 | The `stack.py` CLI against temporary homes, fake binaries and fake MCP servers |
+| `test_stack_cli.py` | 402 | The `stack.py` CLI against temporary homes, fake binaries and fake MCP servers |
 | `test_stack_cli_surface.py` | 47 | The context CLI surface: trusted tool resolution, the `SessionStart` routing line, and loopback-only agentmemory recall |
 | `test_stack_hosts.py` | 197 | Claude and Codex host planners and the atomic applier |
 | `test_stack_install.py` | 130 | The consent store, install plans, services and project files |
@@ -57,6 +57,8 @@ Run it from the repository root with `python3 -B -m unittest discover -s tests`.
 | `test_stack_ensure_live.py` | 1 | A live install of the pinned graphify and agentmemory packages into a temporary stack home. It skips unless `OPTIMAX_LIVE_INSTALL=1` |
 | `test_stack_probe.py` | 61 | MCP handshakes, health, identity, versions and duplicate detection |
 | `test_stack_runtime.py` | 86 | The manifest runtime |
+| `test_graphify_knowledge.py` | 26 | 0.7.7 opt-in team knowledge: `stack.py knowledge` writes the CI workflow, its branch and main stores, the pointer line and the `.ignore` and `.gitignore` entries |
+| `test_impact_brief.py` | 30 | The explicit `/optimax:impact-brief` command: the static impact brief of the diff, its pinned-Graphify and text-search fallback, and its arguments |
 | `test_stack_toml.py` | 55 | The structural, text-preserving Codex `config.toml` editor |
 
 Each count is the number of tests that `unittest.TestLoader` collects from that file on the same date. Skipped tests are included, subtests are not, and the rows sum to the total above. The table lists every `test_*.py` file in `tests/`.

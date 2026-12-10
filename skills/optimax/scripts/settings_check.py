@@ -35,7 +35,7 @@ AGENT_TEXT = (
     "---\n"
     "name: general-purpose\n"
     "description: General-purpose agent for research, code search and multi-step tasks.\n"
-    "tools: Read, Edit, Write, Grep, Glob, Bash, WebFetch, WebSearch, mcp__graphify__*, mcp__leanctx__*, "
+    "tools: Read, Edit, Write, Grep, Glob, Bash, WebFetch, WebSearch, mcp__leanctx__*, "
     "mcp__agentmemory__*\n"
     "maxTurns: 200\n"
     "autoCompactWindow: 150000\n"

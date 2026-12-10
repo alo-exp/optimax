@@ -14,15 +14,18 @@ Why.
 - Several Claude Code defaults (a 1-hour subagent cache, a late auto-compact window, large Bash output and skill listings) raise the cost of every turn, and nothing said so.
 - A context of several hundred thousand tokens multiplied the cost of each turn without any warning.
 - Installing the context-stack tools needed a manual step on each machine.
+- Graphify loaded its MCP server and skill into every agent session, about 12k tokens per request, and it saved nothing that the other tools did not already cover.
 
 Upgrading from 0.7.6 (steps, in order):
 
 1. Update to 0.7.7. On Claude Code run `claude plugin marketplace update alo-labs`, then `claude plugin update optimax@alo-labs`, and check `claude plugin list`. On Codex run `codex plugin add optimax@alo-labs-codex`: a marketplace upgrade can say up to date while the installed plugin is old. No ledger migration is needed, and the policy stays `optimal-ultra-ladder-v6`.
 2. On Codex, start a new session. Codex shows a "Hooks need review" prompt at startup. Trust all five Optimax hooks: `optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0`, `optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0`, `optimax@alo-labs-codex:hooks/hooks.json:user_prompt_submit:0:0`, `optimax@alo-labs-codex:hooks/hooks.json:stop:0:0` and `optimax@alo-labs-codex:hooks/hooks.json:subagent_start:0:0` (new in this release, for the `SubagentStart` hook). Codex resets the trust of every hook on an upgrade, even when its content is unchanged. In-session `/hooks` can show a hook as Trusted while the running session still refuses it, so a new session is the check.
 3. On Codex, run the guard self-test after `on`: spawn one helper named `ox_guard_selftest`. The guard must deny it with a message that starts `Optimax guard active (0.7.7)`. If the helper starts, the hooks are not trusted: start a new session and trust them.
-4. If you recorded a context-stack auto-install consent (`stack_ensure.py consent --record <source>`), the auto-install consent must be given again: the pins table now lists `graphify-mcp`, so the pins hash changed and the old record lapsed. The `on --auto-install` preference and `OPTIMAX_STACK_AUTO_INSTALL=1` are not affected.
+4. If you recorded a context-stack auto-install consent (`stack_ensure.py consent --record <source>`), the auto-install consent must be given again: the pins table dropped Graphify, the pins hash changed and the old record lapsed. The `on --auto-install` preference and `OPTIMAX_STACK_AUTO_INSTALL=1` are not affected.
 5. On Claude Code, dispatch each prepared helper on its role agent with the `model` and `effort` from `prepare`: `optimax:optimax-executor` (or `optimax:optimax-executor-haiku` for a Haiku launch) and `optimax:optimax-advisor`. A role agent must match the run's role. Paste the `brief_budget_line` from `prepare` into each prepared brief. For report-only work, the Orchestrator chooses and states an explicit `Turn budget: N turns` and requests a handoff at about 80%, without preparing a run just for the budget. Dispatch a report-only reviewer with `optimax-run: unscored (review)` on `optimax:optimax-reviewer` (or `optimax:optimax-reviewer-haiku`), with `model` and `effort` on the call.
 6. To use the CLI surface, upgrade Optimax on every host first, then run `stack.py wire --tools all --yes --surface cli` (add `--remove-mcp` to drop the MCP entries Optimax wrote). A 0.7.6 plugin still prints the MCP routing line, and a 0.7.6 `wire` reverts the surface to `mcp`.
+7. To remove the Graphify wiring that 0.7.6 wrote (its MCP entries, skill copies and routing), run `stack.py retire --tools graphify` on each host and read the plan first; it needs your yes and revokes Graphify's consent. Graphify is not an agent tool any more, so nothing else needs it. A 0.7.6 reader rejects a 0.7.7 manifest, which no longer lists `graphify`: run `stack.py wire --tools all --yes` on 0.7.7 on every host before you open a 0.7.6 session.
+8. To keep a team knowledge map, run `stack.py knowledge` in the repository (a dry run first, then `--yes`). It writes the CI workflow `.github/workflows/optimax-knowledge.yml`, which builds the Graphify map on each push to the default branch. Commit that workflow yourself; `knowledge` never commits it.
 
 Changes.
 
@@ -30,7 +33,7 @@ Role agents (`agents/*.md`):
 
 - Prepared Claude helpers must use the `optimax:optimax-*` role agents, with the launch row's model and effort: `optimax-executor`, `optimax-executor-haiku`, `optimax-reviewer`, `optimax-reviewer-haiku` and `optimax-advisor`. The role agents now ship in the release archive.
 - The role agents get turn and compaction limits (`maxTurns: 200`, and an `autoCompactWindow` that needs Claude Code 2.1.296 or later; older versions ignore it), and Haiku variants, because Haiku costs 5x above 100k prompt tokens.
-- The role agents' tools now include the stack's MCP servers (Graphify and LeanCTX for every role; agentmemory for the Executors), and nothing else from MCP or other plugins. The Executors have Read, Edit, Write, Grep, Glob, Bash, Skill, WebFetch, WebSearch and Agent, so nested helpers are allowed. The reviewers have Read, Grep, Glob, Bash, WebFetch and WebSearch, and the advisor Read, Grep, Glob, WebFetch and WebSearch.
+- The role agents' tools now include the stack's MCP servers (LeanCTX for every role; agentmemory for the Executors), and nothing else from MCP or other plugins. The Executors have Read, Edit, Write, Grep, Glob, Bash, Skill, WebFetch, WebSearch and Agent, so nested helpers are allowed. The reviewers have Read, Grep, Glob, Bash, WebFetch and WebSearch, and the advisor Read, Grep, Glob, WebFetch and WebSearch.
 - `native_dispatch.py` sets `subagent_type` to the matching role agent for the `claude-agent` route when the schema allows it and the agent file exists in the installation. Without that local file, native dispatch keeps the skill-only fallback even when the scripts are symlinked to a checkout: it leaves `subagent_type` unset unless supplied and preserves otherwise valid static types such as `general-purpose`.
 - Native dispatch adds `brief_budget_line` to the task brief when `prepare` supplied it and the brief does not already contain that exact line.
 
@@ -71,6 +74,13 @@ Context stack (`stack.py` and its modules):
 - A CLI is refused when the PATH directory it is found in lies inside the project or the working directory, even as a symlink to a binary outside them. A home folder is never treated as the project root, so the user's own bin folders stay usable.
 - The context-stack auto-installer (`stack.py ensure`, `stack_ensure.py`) installs pinned versions only with consent. It has a per-host back-off, and keeps a 24-hour per-tool failure back-off that a new pin table resets. `install-log.jsonl` and `ensure.out` rotate to `.1` at 256 KiB. Registry, mirror and CA variables reach the installers, and so does `XDG_CONFIG_HOME`, where uv, pipx and npm read their user config. A foreground `ensure` clears only the host back-offs of the hosts that the tools it tried reach. In `stack.py`, `ensure --tools ""` is a usage error: an empty list is not `all`. A relative `OPTIMAX_STACK_HOME` is ignored by `ensure`, as by activation. A lock file with an overflowing time no longer crashes the lock check, and an npm line such as `added 407 packages` is no longer read as a proxy refusal.
 
+Graphify (team knowledge, not an agent tool):
+
+- Graphify is no longer an agent tool: agents get no Graphify MCP server, skill, CLAUDE.md line, hook or routing line. The routing table, the agents' tools and the review stack line no longer name it.
+- `stack.py knowledge` writes `.github/workflows/optimax-knowledge.yml`, a CI workflow that builds the Graphify knowledge map of the repository for people on each push to the default branch. The build is code-only (`graphify extract . --code-only`, then `graphify cluster-only . --no-label`), has no LLM step and reads no secret, and a floor check fails the job when graph.json has fewer than 50 nodes. The map goes to the `optimax-knowledge` branch by default, or to `docs/knowledge/` with `--store main`. It adds no CLAUDE.md or AGENTS.md line unless `--pointer` is given.
+- `stack.py retire --tools graphify` removes what earlier versions wired for Graphify: its MCP entries, its skill copies and its routing, and it revokes the Graphify consent.
+- `/optimax:impact-brief [base] [paths...]` (Codex `$impact-brief`) is a new explicit-only command. It prints a static impact brief of the current diff (changed symbols, removed definitions, dependents and tests to run) with the pinned Graphify 0.9.126 when it is on PATH, and with a scoped text search otherwise. It is not part of the review ladder and runs nothing on its own.
+
 Review ladder (`skills/review-ladder`):
 
 - The review ladder keeps two full-scope clean passes per rung, but verifies a fix batch only against the diff and its blast radius, sizes partitions by tokens (about 60k for Haiku reviewers and 120k for other models), batches read-only calls, and runs long test or build commands in the background with output to a file.
@@ -83,6 +93,8 @@ Docs.
 Behaviour changes.
 
 - Every Bash call now runs the guard (one short Python start per call, with no file read for an ordinary command). The guard's status message shows on each Bash call.
+- Agents no longer load Graphify: no Graphify MCP server, skill or routing line. The context stack has two tools for agents (agentmemory and LeanCTX). Graphify is team knowledge that CI builds through `stack.py knowledge`.
+- The pins table dropped Graphify, so the pins hash changed and a recorded auto-install consent lapses until it is given again. A 0.7.6 reader rejects a 0.7.7 manifest, which no longer lists `graphify`.
 - A prepared Claude helper on `general-purpose`, `claude` or no agent type is denied on a plugin install. Use the role agent the deny names.
 - Role agents do not see your other MCP servers or plugin tools. To give one another server, copy its file to `~/.claude/agents/` with the same name and add the server's `mcp__<server>__*` entry; dispatch that copy by its bare name (`optimax-executor`).
 - On Claude Code, helpers get the context-stack routing line from the `SubagentStart` hook, so briefs need not repeat it.
