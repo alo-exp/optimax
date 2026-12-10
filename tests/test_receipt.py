@@ -147,6 +147,15 @@ class ReceiptTestCase(unittest.TestCase):
         return err
 
 
+class CodexBomDiscoveryTests(ReceiptTestCase):
+    def test_bom_rollout_matches_plain_receipt(self):
+        plain = self.codex(PARENT_A)
+        self.assertEqual(plain[0], 0, plain[2])
+        path = self.sessions / CHILD_A_REL
+        path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes())
+        self.assertEqual(self.codex(PARENT_A), plain)
+
+
 class ClaudeReceiptTests(ReceiptTestCase):
     def live_path(self, suffix=".jsonl"):
         return self.projects / (LIVE_AGENT_REL + suffix)

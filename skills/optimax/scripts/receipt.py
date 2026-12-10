@@ -466,7 +466,7 @@ def _first_record(path):
         return None  # not a rollout we can read: another file in the folder, so it is skipped
     # Read as bytes: a first line the host stopped writing inside a multi-byte UTF-8 character is still in progress.
     try:
-        record = json.loads(raw.decode("utf-8"))
+        record = json.loads(raw.decode("utf-8-sig"))
     except RecursionError:
         return None
     except ValueError:  # includes UnicodeDecodeError

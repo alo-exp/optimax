@@ -217,6 +217,7 @@ Receipt (`receipt.py`):
 - Codex rollouts containing inherited session history are refused even when parent and child settings match, rather than mistaken for a receipt or a resumed child.
 - Codex receipts also refuse forked rollouts and copied history marked in record metadata before counting child evidence.
 - Receipt guidance now explains that copied parent history prevents assessment and recommends fresh context where supported.
+- Codex receipt discovery now accepts rollouts with a leading UTF-8 byte order mark.
 
 Hooks and activation:
 
