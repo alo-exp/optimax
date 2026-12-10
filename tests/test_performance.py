@@ -2978,9 +2978,10 @@ class ModelRevertGuardTests(unittest.TestCase):
 
 
 def git(cwd, *arguments):
+    from test_performance_controller import fixture_git_env
     done = subprocess.run(["git", "-C", str(cwd), "-c", "user.name=Optimax Test",
                            "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", *arguments],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, env=fixture_git_env())
     if done.returncode:
         raise AssertionError("git %s failed: %s" % (" ".join(arguments), done.stderr))
     return done.stdout.strip()

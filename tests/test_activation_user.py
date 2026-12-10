@@ -1423,11 +1423,44 @@ class WindowsReadTests(base.Sandbox):
         self.assertEqual(value, {"source": "startup", "cwd": "/y"})
 
     def test_an_oversize_payload_is_refused(self):
+        if os.environ.get("OPTIMAX_SMALL_PIPE_CHILD") != "1":
+            env = dict(os.environ, OPTIMAX_SMALL_PIPE_CHILD="1")
+            done = subprocess.run([sys.executable, "-B", "-m", "unittest",
+                                   "test_activation_user.WindowsReadTests.test_an_oversize_payload_is_refused"],
+                                  cwd=str(Path(__file__).parent), env=env, capture_output=True, text=True, timeout=5)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return
         read_end, write_end = self.pipe()
-        os.write(write_end, b'{"pad": "' + b"x" * 30000)
-        with patch.object(os, "name", "nt"), patch.object(activation, "_WINDOWS", True), \
+        try:
+            import fcntl
+            if hasattr(fcntl, "F_SETPIPE_SZ"):
+                fcntl.fcntl(write_end, fcntl.F_SETPIPE_SZ, 4096)
+        except ImportError:
+            pass
+        reader_started = threading.Event()
+        original_write = os.write
+        original_read = activation._read_stdin
+
+        def blocked_write(fd, data):
+            if fd == write_end:
+                reader_started.wait()
+            return original_write(fd, data)
+
+        def start_read(*args, **kwargs):
+            reader_started.set()
+            return original_read(*args, **kwargs)
+
+        with patch.object(os, "write", blocked_write), patch.object(activation, "_read_stdin", start_read), \
+                patch.object(os, "name", "nt"), patch.object(activation, "_WINDOWS", True), \
                 patch.object(sys, "stdin", self.windows_stdin(read_end)):
-            self.assertIsNone(activation._read_stdin(limit=1000, deadline=1.0))
+            writer = threading.Thread(target=os.write, args=(write_end, b'{"pad": "' + b"x" * 2000), daemon=True)
+            writer.start()
+            try:
+                self.assertIsNone(activation._read_stdin(limit=1000, deadline=1.0))
+            finally:
+                reader_started.set()
+                writer.join(2)
+            self.assertFalse(writer.is_alive())
 
 
 class ContextBoundTests(HookSandbox):

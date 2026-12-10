@@ -33,9 +33,16 @@ GIT_ENV = dict(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.test", GIT_COMMI
                GIT_COMMITTER_EMAIL="t@example.test", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
 
 
+def fixture_git_env():
+    # Git's own list includes all repository, index and object selectors.
+    names = subprocess.run(["git", "rev-parse", "--local-env-vars"], capture_output=True, text=True,
+                           check=True).stdout.splitlines()
+    return {key: value for key, value in os.environ.items() if key.upper() not in names}
+
+
 def git(directory, *arguments):
     done = subprocess.run(["git", "-C", str(directory), *arguments], capture_output=True, text=True,
-                          env=dict(os.environ, **GIT_ENV))
+                          env=dict(fixture_git_env(), **GIT_ENV))
     if done.returncode:
         raise AssertionError("git %s failed: %s" % (" ".join(arguments), done.stderr))
     return done.stdout
@@ -57,6 +64,29 @@ class ControllerCase(unittest.TestCase):
         for name in ("GH_CONFIG_DIR", "GH_HOST", "GLAB_CONFIG_DIR", "GITLAB_HOST", "XDG_CONFIG_HOME"):
             self.env.pop(name, None)
         self.env["GIT_CONFIG_GLOBAL"] = os.devnull
+
+    def test_git_fixture_ignores_inherited_repository_selectors(self):
+        if not shutil.which("git"):
+            self.skipTest("requires git")
+        import test_performance
+        a = self.repo("foreign")
+        (a / "staged").write_text("sentinel", encoding="utf-8")
+        git(a, "add", "staged")
+        head = git(a, "rev-parse", "HEAD")
+        index = (a / ".git/index").read_bytes()
+        selectors = {"GIT_DIR": str(a / ".git"), "GIT_WORK_TREE": str(a),
+                     "GIT_INDEX_FILE": str(a / ".git/index"),
+                     "GIT_OBJECT_DIRECTORY": str(a / ".git/objects")}
+        with patch.dict(os.environ, selectors):
+            b = self.repo("target")
+            c = self.base / "other"
+            c.mkdir()
+            test_performance.git(c, "init", "-q")
+            test_performance.git(c, "commit", "-q", "--allow-empty", "-m", "init")
+        self.assertTrue((b / ".git/HEAD").is_file())
+        self.assertTrue((c / ".git/HEAD").is_file())
+        self.assertEqual(git(a, "rev-parse", "HEAD"), head)
+        self.assertEqual((a / ".git/index").read_bytes(), index)
 
     def repo(self, name="repo"):
         path = self.base / name
