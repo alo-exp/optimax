@@ -197,6 +197,9 @@ Controller (`performance.py`):
 
 - Valid large ledgers can be diagnosed and synced without the damaged-ledger rewrite size cap.
 - Damaged-header recovery now explains how to proceed when repair has no valid rows to keep.
+- Clearing a default refuses ledger targets, including aliases, while still clearing corrupt preferences.
+- Scoped defaults protect both the exact checkout's ledger and the primary checkout's ledger before changes and publication.
+- Retired sync cleanup preserves and reports ambiguous sibling files instead of deleting them by name.
 
 Receipt (`receipt.py`):
 
