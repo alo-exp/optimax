@@ -5,6 +5,9 @@ These tests read documents only. They show what the docs say, not that a host fo
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import _hostcase
 import ast
+from collections import Counter
+import html
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -2267,12 +2270,303 @@ class ReviewStackLineDocTests(unittest.TestCase):
         self.assertGreater(seen, 0)
         self.assertEqual(failures, [])
 
-class V7LadderDocContracts(unittest.TestCase):
-    # Historical migrations are not current ladder claims.
-    ALLOWLIST = {'skills/optimax/references/policy.md': 'historical migration tables', 'CHANGELOG.md': 'historical releases'}
 
-    def test_skill_current_ladder_chains(self):
-        text = read('skills/optimax/SKILL.md')
-        self.assertIn('Haiku High → Haiku XHigh → Haiku Max → Sonnet High → Opus Medium → Opus High → Fable Medium → Opus XHigh → Fable High', text)
-        self.assertIn('Sol High → Sol Max → Astra Max', text)
-        self.assertIn('Sol High → Sol Max → Astra XHigh', text)
+class V7LadderDocContracts(unittest.TestCase):
+    SKILL = 'skills/optimax/SKILL.md'
+    POLICY = 'skills/optimax/references/policy.md'
+    CALCULATOR = 'skills/optimax/references/calculator.md'
+    PLATFORMS = 'skills/optimax/references/platforms.md'
+    ROUTING = 'site/content/docs/routing-policy.md'
+    HELP = 'site/content/help/how-routing-works.md'
+    HOSTS = ('claude', 'codex')
+    ALLOWLIST = {
+        ('README.md', 'Policy v5 (0.7.1)'): '0.7.1 release history, not current routing',
+        ('README.md', 'Policy v6 (0.7.4)'): '0.7.4 release history, not current routing',
+        (POLICY, 'v4 → v5'): 'frozen source and destination rungs for historical replay',
+        (POLICY, 'v5 → v6'): 'frozen business_doc migration and historical replay',
+        ('docs/next/workflow-layer-backlog.md', 'Advisor'): 'future pack proposal based on v0.7.5',
+        ('docs/next/workflow-layer-backlog.md', 'Relocated decisions'): 'dated design decisions',
+        ('docs/next/architecture-and-design.md', '12. Decision references'): 'dated design decisions',
+        ('docs/next/architecture-and-design.md', 'Scheduler tables'):
+            'v0.7.5 baseline for the future architecture, not current routing',
+        **{('CHANGELOG.md', version): 'dated release history before v7'
+           for version in ('0.7.5', '0.7.4', '0.7.3', '0.7.2', '0.7.1', '0.7.0',
+                           '0.6.1', '0.6.0', '0.5.0', '0.4.0', '0.3.1',
+                           '0.3.0 (prerelease)', '0.2.0 (prerelease)', '0.1.1 (prerelease)', '0.1.0')},
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location('ladder', ROOT / 'skills/optimax/scripts/ladder.py')
+        cls.ladder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.ladder)
+        cls.version = cls.ladder.POLICY_VERSION
+        _, cls.floors = cls.ladder.policy(cls.version)
+
+    def rungs(self, host, track):
+        role, tier = ('advisor', None) if track == 'advisor' else ('executor', track)
+        pairs = self.ladder.track_ladder(self.version, host, role, tier)
+        floor = self.floors[host][tier] if tier else 0
+        return [' '.join(pair) for pair in pairs[floor:]]
+
+    def current_lines(self, path):
+        section = ''
+        for line in read(path).splitlines():
+            title = re.match(r'^#+ (.*)|^For (v\d+ → v\d+)\b', line)
+            if path == 'CHANGELOG.md' and not line.startswith('## '):
+                title = None
+            if title:
+                section = title.group(1) or title.group(2)
+            if (path, section) not in self.ALLOWLIST:
+                yield line
+
+    def test_current_ladders_and_floors_match_the_registry(self):
+        # Required locations (not alternate catalogs). Count each claim so removing a
+        # row or leaving a duplicate, unlabelled or otherwise unclassified chain fails.
+        both = {(host, track) for host in self.HOSTS for track in ('low', 'advisor', 'design')}
+        expected = {path: Counter(both) for path in ('README.md', self.ROUTING, self.HELP, self.SKILL)}
+        for host in self.HOSTS:
+            del expected[self.SKILL][host, 'design']  # documented inline and in the tier table
+        expected[self.SKILL].update((host, tier) for host in self.HOSTS for tier in self.floors[host])
+        for path in (self.SKILL, self.ROUTING, self.POLICY):
+            expected.setdefault(path, Counter()).update((host, 'design') for host in self.HOSTS)
+        expected_floors = {
+            path: {(host, tier) for host in self.HOSTS for tier in self.floors[host]}
+            for path in ('README.md', self.SKILL, self.ROUTING, self.HELP)
+        }
+        for path in (self.SKILL, self.POLICY, self.CALCULATOR, self.ROUTING, self.HELP):
+            expected_floors.setdefault(path, set()).update(
+                (host, 'advisor:' + level) for host in self.HOSTS for level in self.ladder.ADVICE_FLOORS)
+        expected_floors[self.POLICY].update((host, 'design') for host in self.HOSTS)
+
+        families = {family for version in (*self.ladder.NEXT_POLICY, self.version)
+                    for ladder in self.ladder.policy(version)[0].values() for family, _ in ladder}
+        pair_pattern = rf"(?:{'|'.join(sorted(families))}) (?:low|medium|high|xhigh|max)"
+        separator = r'(?:\s*(?:→|->|>)\s*|,\s*(?:and\s+)?|\s+and\s+)'
+        chain_pattern = re.compile(rf'\b{pair_pattern}(?:{separator}{pair_pattern}\b)+')
+        paths = {*OWNED_DOCS, *ROOT.glob('docs/**/*.md'), ROOT / 'CHANGELOG.md'}
+        for file in sorted(paths):
+            path = file.relative_to(ROOT).as_posix()
+            chains, floors = Counter(), Counter()
+            columns, heading = [], ''
+
+            def chain(host, track, values):
+                chains[host, track] += 1
+                self.assertEqual(values, self.rungs(host, track), f'{path}: {host}/{track}')
+
+            def floor(host, track, value, index=None):
+                floors[host, track] += 1
+                if track.startswith('advisor:'):
+                    step = self.ladder.ADVICE_FLOORS[track.split(':')[1]]
+                    pair = self.rungs(host, 'advisor')[step]
+                else:
+                    step = self.floors[host][track]
+                    pair = self.rungs(host, track)[0]
+                self.assertEqual(value, pair, f'{path}: {host}/{track} floor')
+                if index is not None:
+                    self.assertEqual(int(index), step, f'{path}: {host}/{track} floor index')
+
+            for raw in self.current_lines(path):
+                line = html.unescape(raw).lower().replace('`', '').replace('**', '')
+                if path == self.HELP and re.match(r'^(executor|advisor|design) ladder', line):
+                    heading = line
+                if line.startswith('|'):
+                    cells = [cell.strip() for cell in line.strip('|').split('|')]
+                    if cells[0] in ('host', 'tier', 'executor tier', 'consultation level', 'advice level'):
+                        columns = cells if cells[0] == 'host' or all(
+                            any(column.startswith(host) for column in cells[1:]) for host in self.HOSTS) else []
+                        continue
+                else:
+                    cells, columns = [], []
+
+                with self.subTest(path=path, claim=raw[:150]):
+                    candidates = list(chain_pattern.finditer(line))
+                    if cells and columns and columns[0] == 'host' and cells[0] in self.HOSTS and candidates:
+                        label = re.search(r'(executor|advisor|design) ladder', columns[1] + ' ' + heading)
+                        self.assertIsNotNone(label, 'unclassified host ladder')
+                        track = {'executor': 'low', 'advisor': 'advisor', 'design': 'design'}[label[1]]
+                        self.assertEqual(len(candidates), 1, 'unclassified extra chain')
+                        chain(cells[0], track, re.findall(pair_pattern, candidates[0][0]))
+                    elif candidates and cells and columns and columns[0] == 'executor tier':
+                        self.assertEqual(len(candidates), 2, 'expected one progression for each host')
+                        for host in self.HOSTS:
+                            i = next(i for i, column in enumerate(columns) if column.startswith(host))
+                            self.assertIsNotNone(chain_pattern.fullmatch(cells[i]), 'missing tier progression')
+                            chain(host, cells[0], re.findall(pair_pattern, cells[i]))
+                    elif candidates and 'independent rungs are' in line:
+                        self.assertEqual(len(candidates), 2, 'expected a named Design ladder for each host')
+                        for item in candidates:
+                            host = re.search(r'\b(claude|codex) $', line[:item.start()])
+                            self.assertIsNotNone(host, 'unclassified Design ladder')
+                            chain(host[1], 'design', re.findall(pair_pattern, item[0]))
+                    elif candidates and ('context floors are rungs' in line or 'minimum advisor rungs' in line
+                                         or 'use the consultation context to establish' in line):
+                        self.assertEqual(len(candidates), 2, 'expected a named Advisor floor list for each host')
+                        if path == self.SKILL:
+                            steps = re.findall(r'(medium|super high|high) → (\d+)', line)
+                            self.assertEqual(dict((k.replace(' ', '_'), int(v)) for k, v in steps), self.ladder.ADVICE_FLOORS)
+                        else:
+                            steps = re.search(r'rungs (\d+)[/,] ?(\d+)[/,](?: and)? ?(\d+)', line)
+                            self.assertIsNotNone(steps)
+                        for item in candidates:
+                            host = re.search(r'\b(claude|codex) $', line[:item.start()])
+                            self.assertIsNotNone(host, 'unclassified Advisor floor list')
+                            pairs = re.findall(pair_pattern, item[0])
+                            self.assertEqual(len(pairs), len(self.ladder.ADVICE_FLOORS))
+                            for pos, (level, pair) in enumerate(zip(self.ladder.ADVICE_FLOORS, pairs)):
+                                floor(host[1], 'advisor:' + level, pair, steps[pos + 1] if path != self.SKILL else pos)
+                    else:
+                        self.assertFalse(any(re.search(r'(?:→|->|>|,)', m[0]) for m in candidates),
+                                         'unclassified ladder chain')
+
+                    if cells and columns and columns[0] in ('tier', 'consultation level', 'advice level') and re.fullmatch(r'[\w ]+', cells[0]):
+                        for host in self.HOSTS:
+                            i = next(i for i, column in enumerate(columns) if column.startswith(host))
+                            match = re.fullmatch(rf'({pair_pattern})(?: \((\d+)\))?', cells[i])
+                            self.assertIsNotNone(match, f'{host} floor missing')
+                            track = cells[0] if columns[0] == 'tier' else 'advisor:' + cells[0].replace(' ', '_')
+                            if columns[0] == 'tier' and path in (self.SKILL, self.ROUTING):
+                                self.assertIsNotNone(match[2], 'missing zero-based floor index')
+                            floor(host, track, match[1], cells[1] if columns[0] == 'advice level' else match[2])
+                    if path == self.POLICY and 'its independent rungs are' in line:
+                        for host, pair, index in re.findall(rf'(claude|codex) ({pair_pattern}) \((\d+)\)', line):
+                            floor(host, 'design', pair, index)
+            with self.subTest(path=path):
+                self.assertEqual(chains, expected.get(path, Counter()), 'missing or unclassified ladder')
+                self.assertEqual(floors, Counter(expected_floors.get(path, ())), 'missing or unclassified floor')
+
+    def test_host_guidance_distinguishes_v7_pair_requirements(self):
+        for path in (self.SKILL, self.ROUTING):
+            with self.subTest(path=path):
+                self.assertTrue('astra for the final codex design and advisor rungs' in normal(read(path)), path)
+        hosts = 'site/content/docs/hosts-and-native-modes.md'
+        for tier in ('design', 'advisor'):
+            with self.subTest(path=hosts, tier=tier):
+                self.assertTrue(f"{tier} ends at {self.rungs('codex', tier)[-1]}" in normal(read(hosts)))
+        acceptance = 'docs/CLAUDE-ACCEPTANCE.md'
+        with self.subTest(path=acceptance):
+            procedure = normal(read(acceptance).split('## Fresh enabled-session execution', 1)[1])
+            pair = self.rungs('claude', 'advisor')[self.ladder.ADVICE_FLOORS['medium']]
+            self.assertTrue(f'under policy v7, low-task planning uses the medium floor ({pair})' in procedure)
+
+    def test_codex_capability_pairs_and_consultation_example(self):
+        text = normal(read(self.PLATFORMS))
+        caps = re.search(r'local metadata supports the selected executor (.*?) pairs, design (.*?), and advisor (.*?)\.', text)
+        self.assertIsNotNone(caps, 'missing local Codex supported-pair list')
+        for tier, names in zip(('low', 'design', 'advisor'), caps.groups()):
+            pairs = []
+            for group in names.split(' and '):
+                family = ''
+                for token in group.split('/'):
+                    if ' ' in token:
+                        family, token = token.split()
+                    pairs.append(f'{family} {token}')
+            self.assertEqual(pairs, self.rungs('codex', tier), tier)
+        example = re.search(r'medium-context codex consultation starts at ([^;]+); high requires at least ([^,]+), and super high requires ([^.]+)', text)
+        self.assertIsNotNone(example, 'missing Codex consultation floor example')
+        self.assertEqual(list(example.groups()), [self.rungs('codex', 'advisor')[i]
+                                                  for i in self.ladder.ADVICE_FLOORS.values()])
+
+    def test_site_simulator_and_html_chains_match_the_registry(self):
+        js = read('site/src/app.js')
+        arrays = re.search(r'const LADDERS = \{(.*?)\};', js, re.S)
+        floors = re.search(r'const FLOORS = \{(.*?)\};', js, re.S)
+        self.assertIsNotNone(arrays)
+        self.assertIsNotNone(floors)
+        tracks = re.findall(r'(\w+):\s*(\[[^\]]*\])', arrays[1])
+        self.assertCountEqual([host for host, _ in tracks], self.HOSTS)
+        for host, items in tracks:
+            self.assertEqual([pair.lower() for pair in ast.literal_eval(items)], self.rungs(host, 'low'))
+        self.assertEqual({host: {tier: int(step) for tier, step in re.findall(r'(\w+): (\d+)', body)}
+                          for host, body in re.findall(r'(\w+):\s*\{([^}]+)\}', floors[1])},
+                         {host: {tier: step for tier, step in tiers.items() if tier != 'design'}
+                          for host, tiers in self.floors.items()})
+        page = read('site/src/index.html')
+        seen = Counter()
+        for match in re.finditer(r'<dl class="chain">(.*?)</dl>', page, re.S):
+            heading = re.findall(r'<h3>(.*?)</h3>', page[:match.start()])[-1].lower()
+            track = {'advisor ladder': 'advisor'}.get(heading)
+            hosts = re.findall(r'<dt>(.*?)</dt>', match[1])
+            self.assertEqual(len(hosts), 1)
+            host = {'Claude Code': 'claude', 'Codex': 'codex'}.get(hosts[0])
+            self.assertTrue(host and track, 'unclassified site chain')
+            self.assertEqual([r.lower() for r in re.findall(r'<dd>(.*?)</dd>', match[1])], self.rungs(host, track))
+            seen[host, track] += 1
+        self.assertEqual(seen, Counter((host, 'advisor') for host in self.HOSTS))
+        for host, display in zip(self.HOSTS, ('Claude starts at', 'Codex at')):
+            self.assertIn(f'{display.lower()} {self.rungs(host, "design")[0]}', page.lower())
+        self.assertIn('high-context claude consultations start at ' +
+                      self.rungs('claude', 'advisor')[self.ladder.ADVICE_FLOORS['high']], page.lower())
+
+    def test_runnable_calculator_examples_use_current_track_indices(self):
+        examples = [json.loads(block) for block in re.findall(r'```json\n(.*?)\n```', read(self.CALCULATOR), re.S)]
+        requests = [example for example in examples if 'available_steps' in example]
+        self.assertEqual(len(requests), 3)
+        for example in requests:
+            track = example.get('track', example)
+            with self.subTest(track=track):
+                host, role = track['platform'], track['role']
+                tier = track.get('tier')
+                rungs = self.ladder.track_ladder(self.version, host, role, tier)
+                self.assertEqual(example['available_steps'], list(range(len(rungs))), 'stale runnable availability')
+                if 'track' in example:
+                    self.assertEqual(example['policy_version'], self.version)
+                    self.ladder.recommend(example)
+
+    def test_design_is_not_described_as_an_executor_suffix(self):
+        for path in (self.SKILL, self.ROUTING):
+            with self.subTest(path=path):
+                text = normal(read(path))
+                self.assertNotIn('each tier is a suffix', text)
+                self.assertIn('not a suffix of the codex executor ladder', text)
+
+    def test_upgrade_guides_warn_before_v7_adoption(self):
+        paths = ('README.md', 'INSTALL.md', self.POLICY, self.CALCULATOR,
+                 self.ROUTING, 'site/content/docs/ledger-and-controller.md',
+                 'site/content/help/install.md', 'site/content/help/what-is-optimax.md', 'CHANGELOG.md')
+        for path in paths:
+            with self.subTest(path=path):
+                text = normal('\n'.join(self.current_lines(path)))
+                self.assertIn('versions before 0.7.6 cannot read a ledger that contains the v6 to v7 adoption', text)
+                self.assertNotIn('no ledger migration', text)
+        for path in (self.POLICY, self.ROUTING, 'site/content/docs/ledger-and-controller.md'):
+            self.assertIn(f'current policy is `{self.version}`', normal(read(path)), path)
+
+    def test_v7_migration_describes_fresh_lineage_and_epoch(self):
+        text = read(self.POLICY).split('For v6 → v7', 1)[1].split('New transition,', 1)[0]
+        for phrase in ('`executor-v7`', '`advisor-v7`', 'fresh epoch', '`previous_epoch`',
+                       'empty window', '`policy_migrated`', 'not a performance promotion or demotion',
+                       '`policy_changed`', 'top rung'):
+            self.assertIn(phrase, text)
+
+    def test_v7_migration_table_covers_removed_pairs_by_track(self):
+        text = read(self.POLICY).split('For v6 → v7', 1)[1].split('New transition,', 1)[0]
+        rows = re.findall(r'^\| (Claude|Codex) (Executor|Design|Advisor) \| ([^|]+) \| ([^|]+) \|$', text, re.M)
+        covered = set()
+        for host, role, before, after in rows:
+            host, role = host.lower(), role.lower()
+            tier = 'design' if role == 'design' else 'low' if role == 'executor' else None
+            registry_role = 'executor' if tier else role
+            old = [' '.join(pair) for pair in self.ladder.track_ladder(
+                self.ladder.SIXTH_POLICY_VERSION, host, registry_role, tier)]
+            if tier:
+                old = old[self.ladder.policy(self.ladder.SIXTH_POLICY_VERSION)[1][host][tier]:]
+            new = self.rungs(host, tier or role)
+            self.assertIn(before.strip().lower(), old)
+            self.assertNotIn(before.strip().lower(), new)
+            self.assertIn(after.strip().lower(), new)
+            covered.add((host, role, before.strip().lower()))
+        expected = set()
+        for host in self.HOSTS:
+            for tier in ('low', 'design', 'advisor'):
+                role = 'advisor' if tier == 'advisor' else 'executor'
+                old = self.ladder.track_ladder(self.ladder.SIXTH_POLICY_VERSION, host, role, tier)
+                start = self.ladder.policy(self.ladder.SIXTH_POLICY_VERSION)[1][host].get(tier, 0)
+                expected.update((host, role if tier == 'low' else tier, pair)
+                                for pair in (' '.join(p) for p in old[start:]) if pair not in self.rungs(host, tier))
+        self.assertEqual(covered, expected)
+
+    def test_075_upgrade_instruction_preserves_its_historical_policy(self):
+        entry = read('CHANGELOG.md').split('## 0.7.5\n', 1)[1].split('\n## 0.7.4', 1)[0]
+        self.assertIn('1. Update to 0.7.5. No ledger migration is needed, and the policy stays '
+                      '`optimal-ultra-ladder-v6`.', entry)

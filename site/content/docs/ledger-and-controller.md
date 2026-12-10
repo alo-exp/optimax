@@ -79,7 +79,7 @@ For a deliberate move of an untracked ledger, `relocate` takes `{"from_root":"/v
 
 ## Policy versions and adoption
 
-The ledger is event-sourced, and policy versions are separate from the CSV schema. The current policy is `optimal-ultra-ladder-v6`. `adopt-policy`, or the first successful `prepare`, adopts atomically, stepping through v2, v3, v4 and v5 to v6 when needed. Optimax versions before 0.7.4 cannot read a ledger that contains the v5 to v6 adoption, so upgrade every machine and thread that shares a synced ledger together. `status` reports `pending_migrations`, the retired tracks that the next `prepare` will migrate. Adoption preserves historical attribution and never rewrites outcomes to fit new pairs. See [routing policy](routing-policy.md#policy-versions) for what each version changed.
+The ledger is event-sourced, and policy versions are separate from the CSV schema. The current policy is `optimal-ultra-ladder-v7`. `adopt-policy`, or the first successful `prepare`, adopts atomically, stepping through v2, v3, v4, v5 and v6 to v7 when needed. Optimax versions before 0.7.6 cannot read a ledger that contains the v6 to v7 adoption. Update every machine and thread that shares a synced ledger before any of them adopts v7. `status` reports `pending_migrations`, the retired tracks that the next `prepare` will migrate. Adoption preserves historical attribution and never rewrites outcomes to fit new pairs. See [routing policy](routing-policy.md#policy-versions) for what each version changed.
 
 ## Activation defaults and precedence
 

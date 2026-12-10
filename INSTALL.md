@@ -75,7 +75,7 @@ Upgrade, check the version, then start a new session. A running session does not
 
 On Codex, every upgrade resets hook trust, even when `hooks/hooks.json` is byte-identical, because Codex keys trust to the plugin version as well as the hook content. Editing any file in the plugin does the same. Start a new session, answer the "Hooks need review" prompt by trusting each Optimax hook (all four keys above), then run the guard self-test. Optimax 0.7.6 added the `UserPromptSubmit` and `Stop` hooks, so an upgrade from 0.7.5 has two more hooks to trust.
 
-Upgrading from 0.7.5 needs no ledger migration, and the policy stays `optimal-ultra-ladder-v6`. Controllers 0.7.4 and 0.7.5 read a ledger that 0.7.6 wrote. If you share a synced ledger and are upgrading from before 0.7.4, update every machine and thread together; see [CHANGELOG.md](CHANGELOG.md).
+Optimax 0.7.6 introduces policy `optimal-ultra-ladder-v7`. Optimax versions before 0.7.6 cannot read a ledger that contains the v6 to v7 adoption. Update every machine and thread that shares a synced ledger before any of them adopts v7. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Context and memory: the three-tool stack
 
