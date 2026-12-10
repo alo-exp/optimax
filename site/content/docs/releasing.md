@@ -16,14 +16,14 @@ python3 -I -B build_release.py --output dist
 
 [`build_release.py`](https://github.com/alo-exp/optimax/blob/main/build_release.py) writes a single file, `optimax-plugin.zip`, into the output directory. The default output is `dist/`, which is gitignored. If the directory already contains the obsolete `optimax-skill.zip`, the builder refuses, so use a fresh directory. Use one under your exclusive control, because a concurrent non-cooperating replacement of the archive can be overwritten and a normal rebuild intentionally replaces it.
 
-The archive is an allowlist, not a directory copy. It holds 119 files in this checkout:
+The archive is an allowlist, not a directory copy. It holds 122 files in this checkout:
 
 | Group | Files |
 | --- | --- |
 | Root | `LICENSE`, `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, `hooks/hooks.json` |
 | `agents/` | The five Optimax role agents beside `skills/`: `optimax-executor.md`, `optimax-executor-haiku.md`, `optimax-reviewer.md`, `optimax-reviewer-haiku.md`, `optimax-advisor.md`. The dispatch guard looks for these files next to its own `skills/` folder. |
 | `skills/optimax/` | `SKILL.md`, `agents/openai.yaml`, five reference indexes with their 42 topic files, the 12 rule topics under `references/rules/`, and twelve scripts (`ladder.py`, `performance.py`, `session_policy.py`, `native_dispatch.py`, `work_breakdown.py`, `instruction_audit.py`, `activation.py`, `identity.py`, `dispatch_guard.py`, `receipt.py`, `usage_cost.py`, `settings_check.py`) |
-| `skills/review-ladder/` | `SKILL.md`, `agents/openai.yaml`, `references/report-template.md`, and the seven sweep topics under `references/sweep/` |
+| `skills/review-ladder/` | `SKILL.md`, `agents/openai.yaml`, `references/report-template.md`, the nine sweep topics under `references/sweep/`, and `scripts/review_run.py` (the review-run tools and the `PostToolUse` capture hook) |
 | `skills/context-stack/` | `SKILL.md`, `agents/openai.yaml`, `references/routing.md` with its two topic files, the seven topics under `references/stack/`, and the `scripts/` package (`__init__.py`, `stack.py`, `stack_runtime.py`, `stack_toml.py`, `stack_hosts.py`, `stack_probe.py`, `stack_install.py`, `stack_redact.py`, `stack_pins.py`, `stack_cli_surface.py`, `stack_ensure.py`) |
 
 It excludes project ledgers, caches, tests and session reports. A new runtime file is not shipped until it is added to the matching tuple in the builder, and tests check that each skill's list is exact and covers every file on disk, topic files included.
@@ -58,7 +58,7 @@ This is the sequence the repository's own checks imply. Maintainers publish the 
 4. Build into a fresh directory and compare the archive with the source. The packaging tests already assert that every archive member equals its source file and that the runtime reports `enabled: false` for a fresh ledger.
 5. Create the GitHub release for the tag with the archive attached.
 6. Update the marketplace catalog. The Codex acceptance record shows the shape of the result: `codex plugin add optimax@alo-labs-codex` installed 0.4.0 from git ref `v0.4.0`, commit `4349fae`, through the `alo-labs/agent-plugins` catalog at catalog commit `287fbc6`, and the installed files were byte-identical to the release zip. The catalog entry therefore pins a ref and a commit, and it also carries the version. The catalog's file format and its own tests are in that repository, not this one.
-7. Check the installed version on each host. After a Codex update, the user must trust all five hooks again at the "Hooks need review" prompt and start a new session, even when the hook file is unchanged.
+7. Check the installed version on each host. After a Codex update, the user must trust all six hooks again at the "Hooks need review" prompt and start a new session, even when the hook file is unchanged.
 
 ## Install commands
 

@@ -10,13 +10,13 @@ Optimax separates four kinds of evidence, and so should every claim about it: a 
 
 ## The Python suite
 
-Run it from the repository root with `python3 -B -m unittest discover -s tests`. On 10 December 2026, a run of the full suite on macOS with Python 3.15.0 ran 3,471 tests with none failing, skipped tests included, against the 0.7.7 source tree. The suite uses temporary directories, fake binaries, fake MCP servers and real temporary git repositories, and its stack tests run against temporary homes.
+Run it from the repository root with `python3 -B -m unittest discover -s tests`. On 10 December 2026, a run of the full suite on Linux with Python 3.13.18 ran 3,522 tests with none failing, skipped tests included, against the 0.7.7 source tree. The suite uses temporary directories, fake binaries, fake MCP servers and real temporary git repositories, and its stack tests run against temporary homes.
 
 | File | Tests | What it covers |
 | --- | --- | --- |
 | `test_performance.py` | 135 | The durable controller: ledger validation and replay, locking and directory pinning, schema upgrade, binding and its error messages, durability, identity, assessment rules and the model-revert guard |
 | `test_performance_activation.py` | 53 | Activation-aware controller behaviour: `--scope` defaults, `--source`, `session_state`, old-reader compatibility |
-| `test_performance_controller.py` | 248 | 0.7.6 controller behaviour: root normalisation, user selection, damaged ledgers, lock timeout, model-id canonicalisation, assess and off notices, and the Codex guard-trust probe |
+| `test_performance_controller.py` | 249 | 0.7.6 controller behaviour: root normalisation, user selection, damaged ledgers, lock timeout, model-id canonicalisation, assess and off notices, and the Codex guard-trust probe |
 | `test_performance_crossversion.py` | 9 | 0.7.6 ledgers replayed by the frozen 0.7.5 controller, and the reverse, including a mixed ledger written by both |
 | `test_performance_pending.py` | 6 | Pending reservations: status, prepare and off report this session's unassessed launches, derived from existing rows with no new event type |
 | `test_identity.py` | 73 | The automatic user id detector: GitHub CLI, global git `github.user` and GitLab CLI config files read from fixtures, host choice, hostile and oversized files, the scrubbed git child process and its timeout, and the shared safe-id pattern |
@@ -25,7 +25,7 @@ Run it from the repository root with `python3 -B -m unittest discover -s tests`.
 | `test_performance_usage.py` | 55 | 0.7.7 usage and settings in the controller: usage capture at `assess`, run budgets, the 50-run wave gate, and the `usage` and `settings` sections of `status` |
 | `test_activation.py` | 220 | The read-only preference resolver and `SessionStart` hook: precedence, consent records, ownership and root binding, the team file |
 | `test_settings_check.py` | 34 | The read-only Claude Code settings check: effective settings across the user, project and local layers, the environment override for `autoCompactWindow`, printed fixes and the `SessionStart` line |
-| `test_dispatch_guard.py` | 465 | The read-only `PreToolUse` dispatch guard: denials and allowances, marker parsing, fail-open paths, and that it writes nothing |
+| `test_dispatch_guard.py` | 466 | The read-only `PreToolUse` dispatch guard: denials and allowances, marker parsing, fail-open paths, and that it writes nothing |
 | `test_doc_commands.py` | 186 | Doc contracts: controller commands and their flags, dispatch-guard text, the changelog, the skill and references, the mirrored messages, and this page's counts. They read documents only, so they show what the docs say, not that a host follows it |
 | `test_context_budget.py` | 5 | The 0.7.7 context budgets: each `SKILL.md` core under its byte cap (10 KiB for Optimax, 5 KiB for the other two), every skill with a budget, the always-loaded total under 15 KiB, every reference file under 8 KiB, and every relative link and heading anchor in the skills resolving |
 | `test_policy_v5.py` | 23 | Policy v5 ledgers: v4-to-v5 adoption, Claude track migration, the Design tier, and frozen v4 and v5 replay |
@@ -38,7 +38,8 @@ Run it from the repository root with `python3 -B -m unittest discover -s tests`.
 | `test_native_dispatch.py` | 42 | Dispatch argument preparation, fail-closed capability checks and receipt validation |
 | `test_receipt.py` | 88 | The receipt finder, tested against sanitised copies of real Claude Code and Codex host records, plus the Pi `pi-preflight` check and the gateway-attested `pi` report against synthetic Pi sessions, `models.json` files and gateway logs |
 | `test_receipt_docs.py` | 14 | Packaged instruction contracts for receipts, the Pi gateway section and trusted ids; the module says these do not prove host compliance |
-| `test_review_contracts.py` | 30 | Packaged instruction-contract regressions; the module says these do not prove host compliance |
+| `test_review_contracts.py` | 46 | Packaged instruction-contract regressions; the module says these do not prove host compliance |
+| `test_review_run.py` | 33 | The review-run tools: captured `<review-result>` blocks, stable finding IDs and refused dismissal reasons, the known-issues brief, progress derived at one candidate fingerprint for both modes, the cycle cap, skipped rungs, signals with no shell, quota pauses, recurring-class guards, the matrix and the `PostToolUse` capture hook |
 | `test_role_agents.py` | 17 | The role subagent definitions in `agents/`: frontmatter, models, effort, turn limits and the Haiku variants |
 | `test_usage_cost.py` | 48 | `usage_cost.py`: list-price token cost from Claude transcripts and the observation sidecar, on small synthetic fixtures |
 | `test_isolated_mode.py` | 5 | Scripts run under `-I`, `-P` and `PYTHONSAFEPATH=1` from any working directory |
@@ -46,7 +47,7 @@ Run it from the repository root with `python3 -B -m unittest discover -s tests`.
 | `test_no_bytecode.py` | 3 | Entry scripts never write bytecode into the plugin directory: each sets `sys.dont_write_bytecode` before importing a sibling module |
 | `test_python_floor.py` | 10 | The kernel scripts parse and run on the Python 3.9 floor: a feature-version parse, an AST deny-list of 3.10-only library calls and syntax, and a smoke run under a real 3.9 interpreter when one is present |
 | `test_windows_locking.py` | 17 | Portable regressions for Windows lock selection, errors and cleanup |
-| `test_optimax_packaging.py` | 42 | Archive contents, manifests, versions against the changelog, five hooks, no root `plugin.json`, determinism |
+| `test_optimax_packaging.py` | 42 | Archive contents, manifests, versions against the changelog, six hooks, no root `plugin.json`, determinism |
 | `test_release_safety.py` | 21 | Failure safety for archive building and promotion: rollback, interruption, symlinks, foreign files |
 | `test_stack_cli.py` | 402 | The `stack.py` CLI against temporary homes, fake binaries and fake MCP servers |
 | `test_stack_cli_surface.py` | 47 | The context CLI surface: trusted tool resolution, the `SessionStart` routing line, and loopback-only agentmemory recall |

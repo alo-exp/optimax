@@ -32,7 +32,7 @@ Expected result: the marketplace is added, the plugin installs, and `status` ans
 /optimax:optimax on
 ```
 
-Claude Code auto-discovers the plugin's five hooks, so there is nothing to trust. If a skill or command is missing after install, start a new session: a skill added while a session is running is not registered in that session.
+Claude Code auto-discovers the plugin's six hooks, so there is nothing to trust. If a skill or command is missing after install, start a new session: a skill added while a session is running is not registered in that session.
 
 Limit: the verification runs on Claude Code loaded the plugin archive for a single session only. They do not establish a persistent marketplace installation through the commands above. See [what has been tested](what-is-optimax.md#what-has-been-tested).
 
@@ -50,7 +50,7 @@ Expected result: the plugin list includes Optimax. Confirm that it reports versi
 
 ### Trust the hooks in Codex
 
-Optimax ships five read-only hooks: `SessionStart`, `SubagentStart` (the helper context line), `PreToolUse` (the dispatch guard), `UserPromptSubmit` (the review prompt check) and `Stop`. Codex trusts plugin hooks by content hash and silently skips any hook you have not trusted. Without this step a standing default never loads, the dispatch guard checks nothing and the `Stop` hook does nothing.
+Optimax ships six hooks (five read-only, plus a `PostToolUse` review-result capture that writes only into a started review run directory): `SessionStart`, `SubagentStart` (the helper context line), `PreToolUse` (the dispatch guard), `UserPromptSubmit` (the review prompt check), `Stop` and `PostToolUse` (the review-result capture, new in 0.7.7). Codex trusts plugin hooks by content hash and silently skips any hook you have not trusted. Without this step a standing default never loads, the dispatch guard checks nothing and the `Stop` hook does nothing.
 
 1. Start a new Codex session after you install or upgrade. Codex shows a "Hooks need review" prompt at startup. In a live test on Codex CLI 0.173.0 it offered to review the hooks, to trust all and continue, or to continue without trusting.
 2. Review the hooks and trust each Optimax hook. In `/hooks` they can show as `Unnamed hook`. Tell them apart by their source, `Plugin - optimax@alo-labs-codex`, and by their event and matcher.
@@ -63,6 +63,7 @@ You do this after installing, and again after every Optimax upgrade. Codex keys 
 - `optimax@alo-labs-codex:hooks/hooks.json:user_prompt_submit:0:0` for the `UserPromptSubmit` hook, which 0.7.6 added to check review prompts (this key is confirmed live on Codex CLI 0.173.0).
 - `optimax@alo-labs-codex:hooks/hooks.json:stop:0:0` for the `Stop` hook, which 0.7.6 added.
 - `optimax@alo-labs-codex:hooks/hooks.json:subagent_start:0:0` for the `SubagentStart` hook, which 0.7.7 added to give each helper the context-stack routing line.
+- `optimax@alo-labs-codex:hooks/hooks.json:post_tool_use:0:0` for the `PostToolUse` hook, which 0.7.7 added to capture a review-ladder reviewer's result on Claude Code. Its matcher never fires on Codex, but Codex still asks you to trust it.
 
 If the plugin came from another marketplace, replace `alo-labs-codex` with `<marketplace>` in each key. Claude Code needs no re-trust.
 
@@ -99,7 +100,7 @@ If the version is older than 0.7.7, [update](#update) before following these pag
    - Codex: run `codex plugin add optimax@alo-labs-codex`. Do not rely on `codex plugin marketplace upgrade`: it can say up to date while the installed plugin is old.
 2. Check the version as described above.
 3. Start a new session. A running session does not register skills or hooks that arrived with the upgrade.
-4. In Codex, trust the hooks again at the "Hooks need review" prompt. Trust all five, including the `SubagentStart` hook that 0.7.7 added, then run the guard self-test. Codex resets the trust on each upgrade even when the hook file is unchanged, and prints no warning. Until you trust them, Optimax does not auto-activate and the dispatch guard does not run.
+4. In Codex, trust the hooks again at the "Hooks need review" prompt. Trust all six, including the `SubagentStart` hook that 0.7.7 added, then run the guard self-test. Codex resets the trust on each upgrade even when the hook file is unchanged, and prints no warning. Until you trust them, Optimax does not auto-activate and the dispatch guard does not run.
 5. If you used Optimax 0.5 or 0.6, follow [upgrading from 0.6](upgrading-from-0-6.md).
 6. If you share a synced ledger, update every machine and thread that shares it to 0.7.4 before any of them adopts policy v6. Optimax versions before 0.7.4 cannot read a ledger that contains the v5 to v6 adoption. Upgrading from 0.7.5 to 0.7.6, or from 0.7.6 to 0.7.7, needs no ledger migration, and controllers 0.7.4 and 0.7.5 read a ledger that 0.7.6 wrote.
 

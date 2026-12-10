@@ -4402,6 +4402,11 @@ class GraphifyLeftReviewsTests(StackCase):
         self.assertNotIn("graphify update", reason)
         self.assertNotIn("graph.json", reason)
 
+    def test_without_a_manifest_the_denial_line_names_no_graphify_field(self):
+        reason = self.denial(self.review(self.line(leanctx="unavailable", agentmemory="on")))
+        self.assertIn("optimax-stack: leanctx=unavailable; agentmemory=off", reason)
+        self.assertNotIn("graphify", reason)
+
 
 class ReviewPromptTests(StackCase):
     """S7 (a), session path: a UserPromptSubmit that carries the review marker needs the same stack line."""

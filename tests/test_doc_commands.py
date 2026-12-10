@@ -31,6 +31,7 @@ CODEX_KEYS = (
     "optimax@alo-labs-codex:hooks/hooks.json:user_prompt_submit:0:0",
     "optimax@alo-labs-codex:hooks/hooks.json:stop:0:0",
     "optimax@alo-labs-codex:hooks/hooks.json:subagent_start:0:0",
+    "optimax@alo-labs-codex:hooks/hooks.json:post_tool_use:0:0",
 )
 
 
@@ -273,7 +274,7 @@ class ChangelogDocTests(DocTestCase):
             "omits model and effort, so it would inherit the parent's settings", "the advisor is exempt",
             "skill, webfetch, websearch and agent", "|^bash$`", "subagent_type",
             # hooks
-            "five hooks", "`subagentstart`", "optimax: loading helper context", "subagent_start:0:0",
+            "six hooks", "`subagentstart`", "optimax: loading helper context", "subagent_start:0:0", "post_tool_use:0:0",
             "settings-check line", "claude code only", "context-size line", "`optimax_context_nudge`",
             "`python3 -i -c`", "invalid (inf)",
             # controller
@@ -310,7 +311,7 @@ class ChangelogDocTests(DocTestCase):
         text = normal(self.section("0.7.7"))
         self.assertDocHasAll(text, (
             "upgrading from 0.7.6", "claude plugin update optimax@alo-labs", "codex plugin add optimax@alo-labs-codex",
-            "hooks need review", "all five optimax hooks", "optimax guard active (0.7.7)",
+            "hooks need review", "all six optimax hooks", "optimax guard active (0.7.7)",
             "auto-install consent must be given again", "pins hash changed", "a 0.7.6 reader rejects",
             "stack.py knowledge", "retire --tools graphify", "impact-brief", "$impact-brief",
             "a role agent must match the run's role",
@@ -853,7 +854,7 @@ class StaleClaimDocTests(DocTestCase):
             for stale in ("the only hook shipped", "only hook shipped is", "the only hook that ships"):
                 with self.subTest(doc=str(path.relative_to(ROOT)), phrase=stale):
                     self.assertDocLacks(text, stale, str(path.relative_to(ROOT)))
-        self.assertDocHas(self.owned_text("skills/optimax/references/calculator.md"), "five read-only hooks",
+        self.assertDocHas(self.owned_text("skills/optimax/references/calculator.md"), "six hooks",
                           "calculator.md")
 
     def test_no_doc_says_the_hook_only_checks_the_model_perf_folder_exists(self):
@@ -872,10 +873,10 @@ class StaleClaimDocTests(DocTestCase):
             with self.subTest(doc=name):
                 self.assertDocHasAll(self.owned_text(name), ("file name", "never opens"), name)
 
-    def test_the_homepage_steps_trust_all_five_hooks_and_name_the_guard_exception(self):
+    def test_the_homepage_steps_trust_all_six_hooks_and_name_the_guard_exception(self):
         text = normal(read("site/src/index.html"))
         self.assertDocLacks(text, "after trusting the hook with /hooks", "index.html")
-        self.assertDocHasAll(text, ("trust the five optimax hooks", "start a new session",
+        self.assertDocHasAll(text, ("trust the six optimax hooks", "start a new session",
                                     "except that a trusted dispatch guard"), "index.html")
 
     def test_the_upgrade_page_does_not_say_codex_keeps_trust_across_a_plugin_upgrade(self):
@@ -1042,12 +1043,12 @@ class CountDocTests(DocTestCase):
                      "site/content/docs/website.md", "skills/optimax/SKILL.md"):
             self.assertIsNone(self.COUNT.search(read(name)), f"{name} states a suite count; point to the testing page")
 
-    def test_the_testing_page_describes_five_hooks(self):
+    def test_the_testing_page_describes_six_hooks(self):
         text = normal(read(TESTING_PAGE))
         self.assertDocLacks(text, "both hooks", TESTING_PAGE)
         self.assertDocLacks(text, "three hooks", TESTING_PAGE)
         self.assertDocLacks(text, "four hooks", TESTING_PAGE)
-        self.assertDocHas(text, "five hooks", TESTING_PAGE)
+        self.assertDocHas(text, "six hooks", TESTING_PAGE)
 
 
 class HookCountDocTests(DocTestCase):
@@ -1068,9 +1069,11 @@ class HookCountDocTests(DocTestCase):
                     offenders.append(f"{path.relative_to(ROOT)}:{number}: {line.strip()[:120]}")
         self.assertEqual(offenders, [], "docs still count three hooks:\n" + "\n".join(offenders))
 
-    # "four hooks", "four read-only hooks", "all four Optimax hooks", "four trust keys"; not "all four hosts" or "ladders".
-    FOUR_HOOKS = re.compile(r"\bfour\s+(?:(?:read-only|optimax|codex|plugin|new|all|the|of)\s+)*(?:hooks?|trust keys)\b"
-                            r"|\ball four\b(?=\s*(?:optimax|codex|plugin|hooks?|trust|keys|,))", re.IGNORECASE)
+    # "four hooks", "five read-only hooks", "all five Optimax hooks", "four trust keys"; not "all four hosts" or "ladders".
+    # 0.7.7 ships six hooks (the PostToolUse review-result capture), so a count of four or five is stale.
+    FOUR_HOOKS = re.compile(r"\b(?:four|five)\s+(?:(?:read-only|optimax|codex|plugin|new|all|the|of)\s+)*"
+                            r"(?:hooks?|trust keys)\b"
+                            r"|\ball (?:four|five)\b(?=\s*(?:optimax|codex|plugin|hooks?|trust|keys|,))", re.IGNORECASE)
 
     def test_no_current_doc_says_four_hooks(self):
         paths = [*OWNED_DOCS, *sorted((ROOT / "skills").rglob("*.md")), *sorted((ROOT / "site/src").glob("*.html")),
@@ -1100,7 +1103,7 @@ class HookCountDocTests(DocTestCase):
                      "site/content/help/limits.md"):
             text = normal(read(name))
             self.assertDocHas(text, "subagentstart", name)
-            self.assertDocHas(text, "five", name)
+            self.assertDocHas(text, "six", name)
         platforms = normal(read("skills/optimax/references/platforms.md"))
         self.assertDocHasAll(platforms, ("optimax: loading helper context", "writes nothing", "cli_routing"),
                              "platforms.md")
@@ -1746,7 +1749,7 @@ class FinalReviewDocTodoTests(DocTestCase):
     def test_releasing_states_the_current_version(self):
         text = normal(read("site/content/docs/releasing.md"))
         self.assertDocHas(text, "currently %s" % manifest_version(), "releasing.md")
-        self.assertDocHas(text, "five hooks", "releasing.md")
+        self.assertDocHas(text, "six hooks", "releasing.md")
 
 
 class ReviewLadderBriefDocTests(DocTestCase):

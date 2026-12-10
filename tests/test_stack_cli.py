@@ -1006,10 +1006,11 @@ class VerifyTests(StackCase):
                          "no conflicting lean-ctx hooks (rewrite/observe absent; redirect/read-dedup kept by design)")
 
     @needs_toml
-    def test_codex_trust_note_says_to_trust_all_five_hooks_at_the_startup_prompt_then_start_a_new_session(self):
+    def test_codex_trust_note_says_to_trust_all_six_hooks_at_the_startup_prompt_then_start_a_new_session(self):
         self.wired()
         notes = " ".join(self.js("verify")[1]["notes"])
-        for needle in ("Hooks need review", "all five Optimax hooks", "SessionStart", "PreToolUse", "UserPromptSubmit", "Stop",
+        for needle in ("Hooks need review", "all six Optimax hooks", "SessionStart", "PreToolUse", "UserPromptSubmit", "Stop",
+                       "PostToolUse", "optimax@alo-labs-codex:hooks/hooks.json:post_tool_use:0:0",
                        "SubagentStart", "optimax@alo-labs-codex:hooks/hooks.json:subagent_start:0:0",
                        "optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0",
                        "optimax@alo-labs-codex:hooks/hooks.json:stop:0:0",
@@ -4643,9 +4644,10 @@ class CliSurfaceTests(StackCase):
         self.assertEqual(self.wire_all(opt_ins=False)[0], 0)
         deep = self.base.joinpath("Library", "Application Support", "Some Vendor Toolchain Manager",
                                   "installations", "x86_64-unknown-linux-gnu-toolchain-2026.11.30", "packages",
-                                  "context-stack-command-line-interfaces", "bin")
+                                  "context-stack-command-line-interfaces", "shared-toolchain-binaries-for-every-host", "versions", "current-release-channel",
+                                  "bin")
         write_exe(deep / "lean-ctx", STASH_SOURCES["lean-ctx"])
-        self.assertGreater(len(str(deep)), 170)
+        self.assertGreater(len(str(deep)), 240)  # long on every OS, so the 400-character cap always drops agentmemory
         code, result = self.wire_cli("--remove-mcp", env={"PATH": "%s%s%s" % (deep, os.pathsep, self.bin)})
         self.assertEqual(code, 0, result)
         routing = self.jread(self.manifest)["cli_routing"]

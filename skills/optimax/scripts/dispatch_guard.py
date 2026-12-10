@@ -630,25 +630,12 @@ def _stack_problems(values, listed):
 
 
 def _stack_reason(problems, listed, first=None):
-    """The deny text for a review brief or prompt with a bad stack line: the problems, the graph command, the line."""
-    parts = []
-    if "graphify" in listed:
-        parts.append("graphify=<absolute path to graph.json>")
-    elif "leanctx" not in listed:
-        parts.append("graphify=unavailable")
-    if "leanctx" in listed:
-        parts.append("leanctx=exact")
-    elif "graphify" not in listed:
-        parts.append("leanctx=unavailable")
-    parts.append("agentmemory=off")
+    """The deny text for a review brief or prompt with a bad stack line: the problems and the line to add.
+
+    Graphify left the agent stack in 0.7.7, so the line never names it and no graph command is printed."""
+    parts = ["leanctx=exact" if "leanctx" in listed else "leanctx=unavailable", "agentmemory=off"]
     lines = [first or _FIRST_LINE, "A review brief needs one context stack line: " + "; ".join(problems) + "."]
-    if "graphify" in listed:
-        lines += ["Build the graph on a frozen copy of the candidate, never on the candidate itself (no API key; code "
-                  "only):", "graphify update <copy> --no-cluster",
-                  "The graph is <copy>/graphify-out/graph.json. Put this line alone in the brief, above any code "
-                  "fence:"]
-    else:
-        lines.append("Put this line alone in the brief, above any code fence:")
+    lines.append("Put this line alone in the brief, above any code fence:")
     lines.append("optimax-stack: " + "; ".join(parts))
     return "\n".join(lines)
 
