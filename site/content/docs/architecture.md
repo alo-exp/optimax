@@ -14,7 +14,7 @@ An operating system kernel answers three questions about scarce resources. An ag
 | --- | --- | --- |
 | Process | Which model, at which effort, does this delegated task? | The controller and a score ledger |
 | Context | What enters the context window, and how compressed? | LeanCTX |
-| Memory | What persists after the session ends? | Graphify and agentmemory |
+| Memory | What persists after the session ends? | agentmemory |
 
 The word "exokernel" describes the stance: the layer stays minimal and the application decides. The application here is your session. Your chosen model remains the **Orchestrator**: it plans, delegates and decides, and Optimax does not change it. Optimax recommends a model for the Orchestrator when you turn it on, but it never applies the recommendation.
 

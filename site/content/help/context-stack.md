@@ -1,31 +1,32 @@
 ---
 title: Context and memory stack
-summary: What Graphify, agentmemory and LeanCTX do for you, and how to install, wire and verify them with explicit consent.
+summary: What agentmemory and LeanCTX do for you, and how to install, wire and verify them with explicit consent. Graphify builds a map of your code for your team, not for agents.
 order: 30
 group: Context and memory
 keywords: [context stack, graphify, agentmemory, leanctx, memory, stack.py, install, wire, verify, consent, ctx_execute, manifest]
 ---
 
-Optimax manages what enters your context window and what persists between sessions with three tools, each owning exactly one job so two tools never compress, index or remember the same thing twice. A bundled skill installs, wires, verifies and repairs them. Nothing is installed, wired or started without your explicit yes.
+Optimax manages what enters your context window and what persists between sessions with two tools, each owning exactly one job so two tools never compress or remember the same thing twice. A bundled skill installs, wires, verifies and repairs them. Nothing is installed, wired or started without your explicit yes.
 
 ## What each tool does for you
 
 | Job | Tool | In practice |
 | --- | --- | --- |
-| Graph and structure of your code | Graphify | The agent orients by querying a graph of your repository before reading many files |
 | Memory across sessions | agentmemory | Durable decisions, conventions and fixes are saved and recalled in later sessions |
 | Reads, outlines, search, sandboxed execution, web fetch | LeanCTX | Large files are read as outlines or ranges, a sandbox returns only the answer of a script, and web pages arrive as Markdown |
 | Shell commands | The plain host shell | Commands run normally. There is no output compressor |
 
 Since 0.7.0 there is no shell-output compressor. RTK and Context Mode, part of the earlier five-tool stack, are retired. If you used them, see [upgrading from 0.6](upgrading-from-0-6.md).
 
+Graphify is not an agent tool since 0.7.7. It builds a code-only map of your repository for your team in CI, and agents never load it. If an older Optimax wired Graphify for agents, see [upgrading from 0.6](upgrading-from-0-6.md) to remove that wiring.
+
 Two operating rules you will notice: a compressed or summarized view is a map, never the source for an edit, so the agent re-reads the exact bytes before editing; and memory holds durable facts only, never secrets.
 
 ## Before you start
 
 - Python 3.9 or newer. Python 3.11 or newer is needed to read Codex and LeanCTX TOML files. On an older Python a command that needs them refuses before it records consent or changes anything, and prints the exact command to re-run under `python3.13`, `3.12` or `3.11` found on `PATH`; with `--json` that command is the `rerun` key.
-- `uv` or `pipx` for Graphify, Node 20 or newer with `npm` for agentmemory, and Homebrew or `cargo` for LeanCTX.
-- Two things you should know before saying yes. Graphify indexing of documentation and other non-code files may call an LLM API (the code-only index does not). LeanCTX sends pseudonymous product telemetry by default. The `telemetry_off` opt-in runs `lean-ctx telemetry off`.
+- Node 20 or newer with `npm` for agentmemory, and Homebrew or `cargo` for LeanCTX.
+- One thing you should know before saying yes. LeanCTX sends pseudonymous product telemetry by default. The `telemetry_off` opt-in runs `lean-ctx telemetry off`.
 
 ## Start the skill
 
@@ -57,7 +58,7 @@ python3 -I "$S" status
    python3 -I "$S" plan --tools all
    ```
 
-   `all` means Graphify, agentmemory and LeanCTX.
+   `all` means agentmemory and LeanCTX.
 
 2. **Say yes.** Read the plan and the two disclosures above. A general "go ahead" does not cover an opt-in you were never shown. `--yes` records consent for exactly the tools and opt-ins on that command line.
 
@@ -97,7 +98,7 @@ Each is a separate yes:
 | `telemetry_off` | Runs `lean-ctx telemetry off` |
 | `leanctx_execute_languages` | Lets LeanCTX's `ctx_execute` run Python and JavaScript without its approval prompt, which neither Claude Code nor Codex can show. Off by default. With it on, code the model writes for `ctx_execute` runs as you, with your files and network, outside the host's permission prompt, so say yes only if you accept that. Without it, those calls return `[BLOCKED]`, and `language=shell` still works |
 | `service` | Starts the agentmemory server |
-| `project_files` | Adds an agentmemory block to `.gitignore` and builds a Graphify index in the project. It is recorded for one git repository root (the project you name with `--project`) and never reaches another directory; the home directory and a directory without `.git` are refused with an error, and a fresh opt-in there is not kept |
+| `project_files` | Adds an agentmemory block to `.gitignore` in the project. It is recorded for one git repository root (the project you name with `--project`) and never reaches another directory; the home directory and a directory without `.git` are refused with an error, and a fresh opt-in there is not kept |
 
 You can withdraw an opt-in later with `--opt-out` and a name on `wire` or `repair` (for example `--opt-out leanctx_execute_languages`): it stops the opt-in applying to later runs and changes no file.
 
@@ -142,7 +143,7 @@ Hidden values show as `<redacted>`, with their names or options kept, in plan, w
 ## Limits
 
 - Tool installation needs the prerequisites above. Optimax does not provide them.
-- Graphify, agentmemory and LeanCTX are separate tools with their own behavior. Optimax wires and verifies them.
+- agentmemory and LeanCTX are separate tools with their own behavior. Optimax wires and verifies them.
 - The 0.7.0 stack changes are covered by automated tests. The verification report does not record a live-host run of them.
 
 ## If something goes wrong

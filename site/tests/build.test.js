@@ -360,18 +360,19 @@ for (const target of TARGETS) {
       assert.ok(helpLinks.includes(`${base}help/limits/`), 'the Help index text does not link to the limits page');
     });
 
-    test('describes the three-tool context stack and nothing of the retired five-tool one', async () => {
-      // The stack table: exactly Graphify, agentmemory and LeanCTX, each tagged with its manager.
+    test('describes the two-tool context stack and nothing of the retired five-tool one', async () => {
+      // The stack table: exactly agentmemory and LeanCTX, each tagged with its manager. Graphify is not an agent tool since 0.7.7 (it is team knowledge built by CI).
       const section = index.match(/<section id="stack"[\s\S]*?<\/section>/)?.[0] ?? '';
       const rows = [...(section.match(/<tbody>([\s\S]*?)<\/tbody>/)?.[1] ?? '').matchAll(/<tr>([\s\S]*?)<\/tr>/g)]
         .map((r) => [...r[1].matchAll(/<td>([\s\S]*?)<\/td>/g)].map((c) => textOf(c[1]).trim()));
-      assert.deepEqual(rows.map((r) => [r[0], r[2]]), [['Graphify', 'Memory'], ['agentmemory', 'Memory'], ['LeanCTX', 'Context']]);
-      assert.match(rows[2][1], /read/i);
-      assert.match(rows[2][1], /sandbox/i);
-      assert.match(rows[2][1], /search/i);
-      assert.match(rows[2][1], /web fetch/i);
-      assert.match(textOf(section), /Three tools, one owner per job/);
-      assert.match(textOf(section), /three-tool context stack/);
+      assert.deepEqual(rows.map((r) => [r[0], r[2]]), [['agentmemory', 'Memory'], ['LeanCTX', 'Context']]);
+      assert.match(rows[1][1], /read/i);
+      assert.match(rows[1][1], /sandbox/i);
+      assert.match(rows[1][1], /search/i);
+      assert.match(rows[1][1], /web fetch/i);
+      assert.doesNotMatch(textOf(section), /Graphify/, 'the stack section still names Graphify as an agent tool');
+      assert.match(textOf(section), /Two tools, one owner per job/);
+      assert.match(textOf(section), /two-tool context stack/);
       assert.match(textOf(section), /plain host shell with no compressor/);
 
       // The retired tools are named only in the two marked notes: why they went, and how to migrate.

@@ -1,27 +1,26 @@
 ---
 title: Context stack
-summary: The three-tool stack (Graphify, agentmemory, LeanCTX), what each owns, how stack.py installs and verifies it under explicit consent, and how to retire RTK and Context Mode.
+summary: The two-tool stack (agentmemory, LeanCTX), what each owns, how stack.py installs and verifies it under explicit consent, how to retire RTK, Context Mode and Graphify's agent wiring, and what Graphify does now.
 order: 23
 group: Concepts
-keywords: [context stack, graphify, agentmemory, leanctx, stack.py, consent, manifest, verify, retire, rtk, context mode]
+keywords: [context stack, graphify, team knowledge, agentmemory, leanctx, stack.py, consent, manifest, verify, retire, rtk, context mode]
 ---
 
-The context and memory managers are a three-tool stack in which every job has exactly one owner, so two tools never compress, index or remember the same thing twice. The bundled `context-stack` skill installs, wires, verifies and repairs it on Claude Code and Codex. Invoke it as `/optimax:context-stack` in Claude Code or `$context-stack` in Codex. Discovery alone authorizes nothing, and the skill never changes the Orchestrator or the model policy.
+The context and memory managers are a two-tool stack in which every job has exactly one owner, so two tools never compress, index or remember the same thing twice. The bundled `context-stack` skill installs, wires, verifies and repairs it on Claude Code and Codex. Invoke it as `/optimax:context-stack` in Claude Code or `$context-stack` in Codex. Discovery alone authorizes nothing, and the skill never changes the Orchestrator or the model policy.
 
-The tools are Graphify, agentmemory and LeanCTX. The evidence for the choice, and for removing the two tools that used to be part of the stack, is in the [three-tool stack research report](research/three-tool-stack.md).
+The tools are agentmemory and LeanCTX. The evidence for the choice, and for removing RTK and Context Mode, is in the [three-tool stack research report](research/three-tool-stack.md). Graphify is not an agent tool since 0.7.7. See the Graphify section below.
 
 ## Routing
 
 | Job | Owner | Manager |
 | --- | --- | --- |
-| Graph and structure; orient first | Graphify | Memory |
 | Memory across sessions | agentmemory | Memory |
 | Reads, AST views, path jail, injection guard, sandboxed execution, search, web fetch | LeanCTX | Context |
 | Shell commands | The plain host shell, with no compressor | Context |
 
 Operating rules from [`references/routing.md`](https://github.com/alo-exp/optimax/blob/main/skills/context-stack/references/routing.md):
 
-1. Orient with Graphify before reading many files; fall back to LeanCTX search only when the graph is missing or stale.
+1. Search before reading many files, with LeanCTX `ctx_search` or the host Grep tool.
 2. A compressed or summarized view is a map, not the file. Re-read the exact bytes before editing, and never write a compression marker such as `[lean-ctx: ...]` into a file.
 3. Long jobs get one PID, one log and one exit marker: start once, detached, then poll.
 4. Fetch web content with `ctx_url_read` instead of `curl` or `wget` of a large page.
@@ -29,13 +28,20 @@ Operating rules from [`references/routing.md`](https://github.com/alo-exp/optima
 6. Memory is for durable facts such as decisions, conventions and fixes. It is not a transcript store, and secrets are never saved.
 7. If a tool is missing, unhealthy or blocked, say which one, what `verify` reported and what you did instead.
 
-The overlap between LeanCTX and the other owners is resolved by `disabled_tools` in `~/.config/lean-ctx/config.toml`, computed from live MCP tool lists. It hides only what another owner has: LeanCTX's shell tools (`ctx_shell`, `shell`), memory, knowledge and session tools (agentmemory), and the graph tool (Graphify). LeanCTX's execute, search and fetch tools stay available.
+The overlap between LeanCTX and the other owners is resolved by `disabled_tools` in `~/.config/lean-ctx/config.toml`, computed from live MCP tool lists. It hides only what another owner has: LeanCTX's shell tools (`ctx_shell`, `shell`), memory, knowledge and session tools (agentmemory). LeanCTX's execute, search and fetch tools stay available.
 
 ## Retired in 0.7.0
 
 RTK (shell-output compression) and Context Mode (sandbox, search, fetch) were part of an earlier five-tool stack. The 0.7.0 changelog records the reasons: an evidence review found no net billed-cost saving from shell-output compression (pooled +2.7% cost, interval -0.9% to +6.3%, across 8 independent studies, with hidden exit codes and raw re-runs unresolved); LeanCTX already provides sandboxed execution that returns only stdout, fused search, URL fetch and automatic externalizing of oversized output; and Context Mode is licensed Elastic-2.0, which is source-available rather than OSI open source.
 
 `stack.py` refuses to name `rtk` or `context_mode` in any command except `status` and `retire` (exit 2, with a pointer to `retire`), and stored consent for them is ignored, so they are never re-wired.
+
+## Graphify is team knowledge (0.7.7)
+
+Graphify left the agent stack in 0.7.7. Agents get no Graphify MCP server, skill, CLAUDE.md line, hook or routing line, and the reviewer stack line no longer names it. Two commands touch Graphify now:
+
+- `stack.py knowledge` writes `.github/workflows/optimax-knowledge.yml`. On each push to the default branch, CI builds a code-only Graphify map for people: `graphify extract . --code-only` (tests excluded), then `graphify cluster-only . --no-label`. The build has no LLM step and reads no secret, and it fails when the graph has fewer than 50 nodes. The map goes to the `optimax-knowledge` branch by default, or to `docs/knowledge/` with `--store main`. No CLAUDE.md or AGENTS.md line is added unless you pass `--pointer`. Agents never load the map. Run a dry run first, then `--yes`. Commit the workflow yourself: `knowledge` never commits it.
+- `stack.py retire --tools graphify` removes what 0.7.6 and earlier wired for Graphify (MCP entries, skill copies and routing) and revokes its consent. It needs your yes after the plan.
 
 ## The CLI
 
@@ -52,24 +58,25 @@ python3 -I "$S" verify
 
 | Command | What it does |
 | --- | --- |
-| `status` | Manifest source (`current`, `legacy` or `none`) with `migration_pending`, consent, and the versions of the three active tools (any retired entry flagged). Read only. |
+| `status` | Manifest source (`current`, `legacy` or `none`) with `migration_pending`, consent, and the versions of the two active tools (any retired entry flagged). Read only. |
 | `plan` | Dry run of install, update and wire, with a diff of every host file and every command. Writes nothing. |
 | `install`, `update` | Install missing tools or upgrade to latest, from a built-in table only. Records install consent. |
 | `wire` | Writes the manifest, MCP entries and tool setup commands. Records wire consent. Opt-ins gate the rest. |
 | `verify` | Checks the stack end to end; exits nonzero on any failure. |
 | `doctor` | `verify` plus the repair plan. Writes nothing. |
 | `repair` | Re-converges under consent already recorded, then re-verifies. |
-| `retire` | Unwires RTK and Context Mode and revokes their consent. |
+| `retire` | Unwires RTK and Context Mode and revokes their consent. `retire --tools graphify` removes what 0.7.6 and earlier wired for Graphify (MCP entries, skill copies, routing) and revokes its consent. |
+| `knowledge` | Writes the CI workflow that builds the team Graphify map (see the Graphify section). Dry run first, then `--yes`. |
 | `migrate` | Writes the Optimax manifest from an Optimax 0.5 to 0.7.2 manifest. `--dry-run` shows the result first. Idempotent; reports `changed`. |
 
-Options: `--platform claude|codex|both` (default: every host whose config directory exists), `--tools graphify,agentmemory,leanctx` or `all`, `--yes`, `--dry-run`, `--opt-in LIST`, `--adopt`, `--project DIR`, `--home DIR` and `--json`. Exit codes are 0 for success, 1 for a failure and 2 for a refusal. Without a TTY and without `--yes`, a mutating command prints its plan and exits 2. Mutating commands need an explicit `--tools`, so a bare `--yes` cannot consent to everything. Host writes are skipped when `CI=true` or `OPTIMAX_STACK_SKIP_HOST=1`. `wire --dry-run` and `repair --dry-run` report drift and exit 1 when the real run would fail, because a drifted entry is left unchanged unless `--adopt` overwrites it.
+Options: `--platform claude|codex|both` (default: every host whose config directory exists), `--tools agentmemory,leanctx` or `all` (`retire` also takes `graphify`), `--yes`, `--dry-run`, `--opt-in LIST`, `--adopt`, `--project DIR`, `--home DIR` and `--json`. Exit codes are 0 for success, 1 for a failure and 2 for a refusal. Without a TTY and without `--yes`, a mutating command prints its plan and exits 2. Mutating commands need an explicit `--tools`, so a bare `--yes` cannot consent to everything. Host writes are skipped when `CI=true` or `OPTIMAX_STACK_SKIP_HOST=1`. `wire --dry-run` and `repair --dry-run` report drift and exit 1 when the real run would fail, because a drifted entry is left unchanged unless `--adopt` overwrites it.
 
 ## Consent model
 
 Consent comes before every mutation, and it is never taken from a repository file.
 
 1. Run `status` and `plan` and show the whole plan: tools to install, every host file change as a diff, every command and the opt-ins that gate extra work.
-2. Disclose two things before asking. Graphify indexing of documentation and other non-code files may call an LLM API (the code-only `graphify update . --no-cluster` index does not cluster). LeanCTX sends pseudonymous product telemetry by default (an install ID, version, OS and per-tool call counts, no code, prompts or file names).
+2. Disclose LeanCTX's telemetry before asking. LeanCTX sends pseudonymous product telemetry by default (an install ID, version, OS and per-tool call counts, no code, prompts or file names).
 3. Get an explicit yes naming the tools and each opt-in. `--yes` records consent for exactly the `--tools` and `--opt-in` values on that command line.
 4. Run `verify` and report failures plainly. A stack is not wired until `verify` exits 0.
 
@@ -85,13 +92,13 @@ The opt-ins are separate yeses:
 | `telemetry_off` | Runs `lean-ctx telemetry off`. |
 | `leanctx_execute_languages` | Adds `python` and `javascript` to `execute_allowed_languages` in `~/.config/lean-ctx/config.toml`, so `ctx_execute` runs them without LeanCTX's approval prompt. Existing entries are kept, the file is backed up, and an invalid config is left alone. Off by default, and shown in `plan` only once requested. With it on, code the model writes for `ctx_execute` runs as you, with your files and network, outside the host's permission prompt. |
 | `service` | Starts the agentmemory server. |
-| `project_files` | Writes the agentmemory `.gitignore` block and a Graphify index in the project. The opt-in is recorded for one git repository root, so it never reaches another directory; the home directory and a directory without `.git` are refused with an error and a fresh opt-in there is not kept, and an opt-in stored by an older release applies nowhere until it is given again with `--project`. The `.gitignore` block is written only for the repository root that the opt-in covers. |
+| `project_files` | Writes the agentmemory `.gitignore` block in the project. The opt-in is recorded for one git repository root, so it never reaches another directory; the home directory and a directory without `.git` are refused with an error and a fresh opt-in there is not kept, and an opt-in stored by an older release applies nowhere until it is given again with `--project`. The `.gitignore` block is written only for the repository root that the opt-in covers. |
 
 An opt-in can be withdrawn with `--opt-out` and a name on `wire` or `repair`: it records the withdrawal in `consent.json`, stops the opt-in applying to later runs and changes no file. Optimax edits `AGENTS.md` or `CLAUDE.md` only to remove lean-ctx's marked rules block under `repair_tool_config`, because that block routes agents to `ctx_shell` and `ctx_search` instead of this stack's tools. It never runs `rtk init --codex`. When `lean-ctx update` rewrites instruction files and hooks, `stack.py update` snapshots them first, restores the instruction files byte for byte and re-wires under stored consent.
 
 ## The manifest
 
-Since 0.7.3 Optimax owns its manifest. Its schema is `optimax-context-stack/v1` and it lives at `$OPTIMAX_STACK_HOME/manifest.json` on every OS (default `~/.optimax/stack/manifest.json`). It holds `tools` for the three active tools (Graphify, agentmemory and LeanCTX), the `hosts` block, a `coordination` block, an optional `retired` object with informational entries for RTK and Context Mode, and an optional `migration` record. Optimax keeps its consent and receipts in the same folder.
+Since 0.7.3 Optimax owns its manifest. Its schema is `optimax-context-stack/v1` and it lives at `$OPTIMAX_STACK_HOME/manifest.json` on every OS (default `~/.optimax/stack/manifest.json`). It holds `tools` for the two active tools (agentmemory and LeanCTX), the `hosts` block, a `coordination` block, an optional `retired` object with informational entries for RTK and Context Mode, and an optional `migration` record. Optimax keeps its consent and receipts in the same folder.
 
 ### Migration from the five-tool-stack manifest
 
@@ -127,7 +134,7 @@ Each check reports `pass`, `warn`, `fail` or `skip`, and `verify` exits nonzero 
 | `claude-mcp`, `codex-mcp` | fail when a selected MCP server is not registered on the host |
 | `claude-leanctx-hooks`, `codex-leanctx-hooks` | fail while lean-ctx rewrite, observe or Codex hooks remain. The `redirect` and `read-dedup` hooks stay on Claude by design and are listed in the pass message |
 | `claude-cm-cache-heal` | warn on the obsolete Context Mode cache-heal hook |
-| `retired-wiring` | fail while RTK or Context Mode wiring is left; warn when it is project-scoped |
+| `retired-wiring` | fail while RTK, Context Mode or Graphify agent wiring is left; warn when it is project-scoped |
 | `agentmemory-health` | fail when the server is unhealthy; includes the `server.log` tail |
 | `agentmemory-bridge` | warn when the bridge is installed but Python `watchdog` is missing |
 | `leanctx-telemetry` | warn while telemetry is on |
@@ -163,4 +170,4 @@ Add `--opt-in disable_cm_plugin` to the `retire` step if a Context Mode Claude p
 
 - The install guide and changelog record specific host behaviours as live-verified. The dated acceptance report does not, however, contain a live acceptance run of the 0.7.0 stack as a whole, and the stack's automated tests use temporary home directories, fake binaries and fake MCP servers. See [testing and verification](testing-and-verification.md). The red and green development log for 0.7.0 is [`docs/dev/three-tool-tdd-log.md`](https://github.com/alo-exp/optimax/blob/main/docs/dev/three-tool-tdd-log.md).
 - `verify` reports configuration and health. It does not prove the models will use the tools as the routing table intends.
-- LeanCTX telemetry is on until the user turns it off, and Graphify documentation indexing may send content to an LLM provider. These are disclosed in every plan because the stack's consent depends on it.
+- LeanCTX telemetry is on until the user turns it off. It is disclosed in every plan because the stack's consent depends on it.

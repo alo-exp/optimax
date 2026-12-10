@@ -65,7 +65,7 @@
             <div class="layer-tag">Resources</div>
             <div class="cell"><b>Models and effort</b><span>Executor and Advisor ladders</span></div>
             <div class="cell"><b>Context window</b><span>LeanCTX</span></div>
-            <div class="cell"><b>Across sessions</b><span>Graphify, agentmemory</span></div>
+            <div class="cell"><b>Across sessions</b><span>agentmemory</span></div>
           </div>
           <div class="conn c3" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
           <div class="layer s4" data-layer="agent-host" aria-hidden="true">
@@ -98,7 +98,7 @@
         <div class="row" data-layer="resources">
           <span class="n">03</span><span class="k">Resources</span>
           <h3>Models, context, memory</h3>
-          <p>Models and effort, through the Executor and Advisor ladders. The context window, through LeanCTX. Memory across sessions, through Graphify and agentmemory.</p>
+          <p>Models and effort, through the Executor and Advisor ladders. The context window, through LeanCTX. Memory across sessions, through agentmemory.</p>
         </div>
         <div class="row" data-layer="agent-host">
           <span class="n">04</span><span class="k">Agent host</span>
@@ -133,9 +133,9 @@
         <article class="card">
           <div class="viz" aria-hidden="true"><div class="viz-mem"><i></i><i></i><i></i></div></div>
           <p class="label">Memory</p>
-          <h3>Structure and decisions that outlast the session</h3>
-          <p>Graphify keeps a graph of the repository to orient in before reading files. agentmemory stores decisions, conventions and fixes for the next session to&nbsp;recall.</p>
-          <div class="runby"><div>Run by <b>Graphify and agentmemory</b></div></div>
+          <h3>Decisions that outlast the session</h3>
+          <p>agentmemory stores decisions, conventions and fixes for the next session to&nbsp;recall. Graphify builds a code map for your team in CI. Agents never load it.</p>
+          <div class="runby"><div>Run by <b>agentmemory</b></div></div>
         </article>
       </div>
     </div>
@@ -216,8 +216,8 @@
   <section id="stack" aria-labelledby="h-stack">
     <div class="wrap">
       <div class="sec-head">
-        <h2 id="h-stack">Three tools, one owner per job</h2>
-        <p class="lead">The three-tool context stack is Graphify, agentmemory and LeanCTX. All three are OSI open source, and no job has two owners. One bundled skill installs, wires, verifies and repairs it on both&nbsp;hosts.</p>
+        <h2 id="h-stack">Two tools, one owner per job</h2>
+        <p class="lead">The two-tool context stack is agentmemory and LeanCTX. Both are OSI open source, and no job has two owners. One bundled skill installs, wires, verifies and repairs it on both&nbsp;hosts.</p>
       </div>
       <div class="split">
         <div class="a">
@@ -225,7 +225,6 @@
             <caption>Which tool owns which job</caption>
             <thead><tr><th scope="col">Owner</th><th scope="col">Job</th><th scope="col">Manager</th></tr></thead>
             <tbody>
-              <tr><td>Graphify</td><td>Graph and repo structure, to orient in before reading files</td><td><span class="tag">Memory</span></td></tr>
               <tr><td>agentmemory</td><td>Memory across sessions: decisions, conventions and fixes</td><td><span class="tag">Memory</span></td></tr>
               <tr><td>LeanCTX</td><td>Reads and AST views, sandboxed execution where only stdout enters context, search and web fetch</td><td><span class="tag tag--ctx">Context</span></td></tr>
             </tbody>
@@ -233,7 +232,7 @@
           <p class="cmds"><span>Claude Code<code>/optimax:context-stack</code></span><span>Codex<code>$context-stack</code></span></p>
           <p class="note">Shell commands run in the plain host shell with no compressor.</p>
           <p class="note" data-stack-note="retired">RTK and Context Mode were retired in 0.7.0. An evidence review found that shell-output compression gives no net saving on the bill (pooled +2.7% cost across eight studies with usable intervals), and Context Mode is source-available (ELv2), not OSI open source.</p>
-          <p class="note">Why these three and nothing more? A comparison of 120 candidates found no other tool with enough measured value to earn a place. The three stay because each covers a job Optimax needs, not because any tool was shown to cut the bill. <a class="link" href="{{asset}}docs/research/three-tool-stack/">Read the research report</a>.</p>
+          <p class="note">Why these two and nothing more? A comparison of 120 candidates found no other tool with enough measured value to earn a place. The two stay because each covers a job Optimax needs for agents, not because any tool was shown to cut the bill. <a class="link" href="{{asset}}docs/research/three-tool-stack/">Read the research report</a>.</p>
         </div>
         <div class="b facts">
           <div><h3>Nothing changes without your yes</h3><p><code>stack.py plan</code> shows every file diff and command before anything runs. Consent is recorded per user and never read from a&nbsp;repository.</p></div>

@@ -1,12 +1,12 @@
 ---
 title: Upgrading from 0.6
-summary: Retire RTK and Context Mode, re-wire LeanCTX, and verify the three-tool stack after upgrading from Optimax 0.5 or 0.6.
+summary: Retire RTK and Context Mode, re-wire LeanCTX, remove Graphify's agent wiring, and verify the stack after upgrading from Optimax 0.5 or 0.6.
 order: 31
 group: Context and memory
-keywords: [upgrade, migrate, manifest, optimax-context-stack, upgrade from 0.6, retire, rtk, context mode, five-tool, three-tool, version 0.7.3]
+keywords: [upgrade, migrate, manifest, optimax-context-stack, upgrade from 0.6, retire, rtk, context mode, five-tool, graphify, version 0.7.3]
 ---
 
-Optimax 0.5.x and 0.6.x wired a five-tool stack that included RTK (shell-output compression) and Context Mode (sandbox, search and fetch). In 0.7.0 both are retired and the stack is Graphify, agentmemory and LeanCTX. Upgrading the plugin does not unwire anything by itself. This page takes you through it step by step.
+Optimax 0.5.x and 0.6.x wired a five-tool stack that included RTK (shell-output compression) and Context Mode (sandbox, search and fetch). In 0.7.0 both are retired and the stack became Graphify, agentmemory and LeanCTX. Since 0.7.7 Graphify is no longer an agent tool, so the stack is agentmemory and LeanCTX. Upgrading the plugin does not unwire anything by itself. This page takes you through it step by step.
 
 ## Why they were retired
 
@@ -47,7 +47,7 @@ S="<plugin dir>/skills/context-stack/scripts/stack.py"
 
    Add `--opt-in disable_cm_plugin` if a Context Mode Claude plugin is enabled. Without it, an enabled plugin stays enabled and is only reported.
 
-4. **Re-wire the three tools.** This lets LeanCTX serve execution, search and fetch again, by removing the tool names the old policy had hidden only to avoid overlapping with Context Mode. Names you hid yourself for other reasons are kept.
+4. **Re-wire the two active tools.** This lets LeanCTX serve execution, search and fetch again, by removing the tool names the old policy had hidden only to avoid overlapping with Context Mode. Names you hid yourself for other reasons are kept.
 
    ```sh
    python3 -I "$S" wire --tools all --yes --opt-in remove_conflicting_hooks,repair_tool_config
@@ -67,11 +67,32 @@ S="<plugin dir>/skills/context-stack/scripts/stack.py"
 
 7. **Optional: remove the leftovers.** `retire` prints how. Typically: `npm uninstall -g context-mode`, and `brew uninstall rtk` or `cargo uninstall rtk` (or delete the binary), plus the `~/.context-mode` data folder and RTK's data folder if you no longer want them. `~/.claude/RTK.md` and an `@RTK.md` line in `CLAUDE.md`, written by `rtk init`, are reported and left alone, so remove them yourself if you wish.
 
+## Graphify from 0.7.7
+
+Graphify is no longer an agent tool. If 0.7.6 or earlier wired it for agents, remove that wiring once. Read the plan first:
+
+```sh
+python3 -I "$S" retire --tools graphify --dry-run
+python3 -I "$S" retire --tools graphify --yes
+python3 -I "$S" verify
+```
+
+This removes Graphify's MCP entries, skill copies and routing, and revokes its consent. It keeps the Graphify CLI, because the team map below still uses it.
+
+For your team, `knowledge` writes a CI workflow that builds a code-only Graphify map on each push to the default branch. Run it as a dry run first, then with `--yes`:
+
+```sh
+python3 -I "$S" knowledge --dry-run
+python3 -I "$S" knowledge --yes
+```
+
+Commit `.github/workflows/optimax-knowledge.yml` yourself: `knowledge` never commits it. Agents never load the map. The Graphify section of [context stack](context-stack.md) has the details.
+
 ## Good to know
 
 - From 0.7.0, naming `rtk` or `context_mode` to any stack command other than `retire` and `status` is refused with exit 2 and a pointer to `retire`. Stored consent for them is ignored, so `wire`, `repair` and `update` never bring them back.
 - Registrations in project scope (`.mcp.json`, or project entries in `~/.claude.json`) are reported, never edited. Remove them yourself.
-- Since 0.7.3 Optimax keeps its own manifest, `optimax-context-stack/v1` at `~/.optimax/stack/manifest.json`, with entries for the three active tools only. The older five-tool manifest is read once as a migration input and is never changed or deleted. See [the manifest](#the-optimax-manifest).
+- Since 0.7.3 Optimax keeps its own manifest, `optimax-context-stack/v1` at `~/.optimax/stack/manifest.json`, with entries for the two active tools only. The older five-tool manifest is read once as a migration input and is never changed or deleted. See [the manifest](#the-optimax-manifest).
 - There is no documented restore command. The backups are copies you can restore from by hand if you must.
 
 ## The Optimax manifest
