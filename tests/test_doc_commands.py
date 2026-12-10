@@ -78,6 +78,12 @@ def code_seconds(relative, name):
     return f"{float(match.group(1)):.1f}"
 
 
+class PinSelectionDocTests(unittest.TestCase):
+    def test_project_pin_selects_off_holder_exclusively(self):
+        text = normal(read("skills/optimax/references/calculator.md"))
+        self.assertIn("a project pin naming a ledger that holds the session selects that ledger alone, even when it is off", text)
+
+
 class ExecutionBoundaryDocTests(unittest.TestCase):
     def test_matcher_families_and_review_visibility_are_documented(self):
         matcher = json.loads(read("hooks/hooks.json"))["hooks"]["PreToolUse"][0]["matcher"]
