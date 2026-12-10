@@ -1002,14 +1002,16 @@ def _file_holds(path, needles, chunk=1 << 20, dir_fd=None):
 
 
 def _file_has_session(path, user, session, deadline, dir_fd=None, clock=time.monotonic):
-    """Look only at actual session rows, without replaying or decoding imported records."""
+    """Return (found, truncated), inspecting session rows without replaying imported records."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     if not getattr(os, "O_NOFOLLOW", 0) and stat.S_ISLNK(os.lstat(path, dir_fd=dir_fd).st_mode):
-        return False
+        return False, False
     descriptor = os.open(path, flags) if dir_fd is None else os.open(path, flags, dir_fd=dir_fd)
     with os.fdopen(descriptor, "rb") as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            return False
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            return False, False
+        truncated = info.st_size > _HOLDER_BYTES
 
         def lines():
             remaining = _HOLDER_BYTES
@@ -1025,26 +1027,26 @@ def _file_has_session(path, user, session, deadline, dir_fd=None, clock=time.mon
             reader = csv.reader(lines(), strict=True)
             header = tuple(next(reader, ()))
             if header not in (_SESSION_HEADER, _LEGACY_SESSION_HEADER):
-                return False
+                return False, truncated
             schema = "2" if header == _SESSION_HEADER else "1"
             for sequence, row in enumerate((row for row in reader if row), 1):
                 if clock() >= deadline:
                     break
                 if (len(row) != len(header) or row[:2] != [schema, str(sequence)] or row[4] != user
                         or (sequence == 1) != (row[3] == "metadata")):
-                    return False
+                    return False, truncated
                 if row[3] != "session" or any(row[5:-1]):
                     continue
                 event = json.loads(row[-1])
                 if (isinstance(event, dict) and event.get("session") == session
                         and type(event.get("enabled")) is bool and isinstance(event.get("generation"), str)
                         and event["generation"].strip() and isinstance(event.get("source", ""), str)):
-                    return True
+                    return True, False
         except (csv.Error, ValueError, RecursionError):
             pass
         finally:
             csv.field_size_limit(previous)
-    return False
+    return False, truncated
 
 
 def session_holders(root, session, with_incomplete=False):
@@ -1052,7 +1054,7 @@ def session_holders(root, session, with_incomplete=False):
 
     Uses the same read-only session event check as the controller, within the file, byte and time limits.
     Never follows symlinks and never raises. With `with_incomplete` it returns `(holders, incomplete)`, where
-    `incomplete` is true when more than _HOLDER_FILES ledgers exist or the time budget ran out (a partial list).
+    `incomplete` is true when a file, byte or time limit cuts the scan short (a partial list).
     """
     if not (isinstance(session, str) and _SESSION_ID.fullmatch(session)):
         return ([], False) if with_incomplete else []
@@ -1070,7 +1072,9 @@ def session_holders(root, session, with_incomplete=False):
                     break
                 try:
                     path = os.path.join(directory, name) if dir_fd is None else name
-                    if _file_has_session(path, name[:-len(_LEDGER_SUFFIX)], session, deadline, dir_fd):
+                    found, truncated = _file_has_session(path, name[:-len(_LEDGER_SUFFIX)], session, deadline, dir_fd)
+                    incomplete |= truncated
+                    if found:
                         holders.append(name[:-len(_LEDGER_SUFFIX)])
                 except (OSError, ValueError):
                     continue
@@ -1459,6 +1463,8 @@ def _hook_user(root, env, home, session=None):
         holders, incomplete = session_holders(root, session, with_incomplete=True)
         if len(holders) > 1:  # several holders are proven even by a partial scan
             return dict(user_id=None, session_holders=holders)
+        if incomplete:
+            return dict(user_id=None, scan_incomplete=True)
         return resolve_user(root, env=env, home=home,
                             session_user=holders[0] if holders and not incomplete else None,
                             git_timeout=_HOOK_GIT_TIMEOUT)
@@ -1620,6 +1626,10 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=Fals
                 "Ask the user to choose an existing holder, then replace <user> in `{}` with that id. "
                 "Do not apply a standing default to this session. {}If session_state is off or unset, "
                 "do nothing and do not activate.").format(shown, status, _CONTRACT_LINE)
+        return text + ("\n" + stack if stack else "")
+    if resolved and resolved.get("scan_incomplete"):
+        text = ("Optimax: The session-ledger scan was incomplete, so the session holder is unknown. "
+                "Do not apply a standing default or activate until the holder is established. " + _CONTRACT_LINE)
         return text + ("\n" + stack if stack else "")
     user = resolved["user_id"] if resolved else None
     # The id the standing default itself belongs to: `on --source` is refused for any other id.

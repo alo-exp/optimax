@@ -238,10 +238,11 @@ Hooks and activation:
 - A saved project default still applies when the same checkout is reached by a path that differs only in letter case on a case-insensitive filesystem. A copied or different checkout is still refused.
 - Every project-path comparison now uses one rule (`same_path` in `activation.py`: file identity when both paths exist, else the platform's case rule), so a pin, the ledger binding, the git toplevel and team.json checks, the guard's project lookup and the instruction audit treat a path that differs only in letter case on a case-insensitive volume as the same project, and still treat `Proj` and `proj` on a case-sensitive volume as two.
 - The text shown when a saved project default does not apply gives the `clear-default` command with its `python3 -I -B` interpreter prefix and script path, so it runs as written. The homepage upgrade note and the context-stack routing guide now show `retire` and `wire` with the `--yes` and `--tools` they need.
-- The `SessionStart` hook no longer takes a user id from a session-ledger scan that was cut short (more than 256 ledgers, or the 2.5 s budget ran out), as the controller already did; a partial holder list proves nothing, so the hook falls through to the next id source instead of naming a possibly wrong user.
+- The `SessionStart` hook no longer takes a user id from a session-ledger scan that was cut short (more than 256 ledgers, or the 2.5 s budget ran out), as the controller already did; a partial holder list proves nothing.
 - Command-output tests now account for Windows quoting and parse printed commands using host-aware argument rules.
 - The startup stop hint now names the winning default's scope, so a user-scope off is not presented as stopping a project default.
 - The stale project-default notice now includes the host skill invocation on both replacement commands.
+- SessionStart reports an incomplete holder scan instead of choosing a fallback identity when a ledger exceeds the scan's byte limit; the controller also reports that limit.
 
 Other scripts:
 
@@ -374,6 +375,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - Migration guidance now explains that only receipted overlap names are removed and unreceipted names need manual review.
 - Existing agentmemory `.gitignore` blocks and LeanCTX instruction markers are recognized with a UTF-8 byte order mark, which is retained when rewriting.
 - The `telemetry_off` opt-in now runs the off command when telemetry status is unknown, and reports failures without retaining a new failed opt-in.
+- Repair guidance now explains that approval records wire consent and, for missing tools, install consent before re-converging.
 
 Release and packaging:
 
@@ -383,6 +385,8 @@ Release and packaging:
 - `on` and `off` now refuse, naming `--allow-second-user`, when the second-user check cannot finish (more than 256 ledgers in `model-perf/`, or the 2.5 s scan budget ran out) and the session is not already in your ledger; before, an unfinished scan read as "no other holder". `--user auto` skips the session-ledger step and says so in `user_note` when that scan is incomplete.
 - Archive version checks follow the source manifests, so the documented release bump does not require editing a version literal in the packaging tests.
 - Receipt and command tests accommodate Windows filenames and long temporary paths while retaining session argument coverage.
+- Activation tests skip symbolic-link scenarios when links are unavailable while retaining independent write-failure coverage.
+- Stack and portability tests guard symbolic-link scenarios on hosts without link privileges.
 
 Docs.
 

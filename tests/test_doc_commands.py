@@ -1603,6 +1603,7 @@ class StaleClaimDocTests(DocTestCase):
 class SessionPolicySnippetTests(DocTestCase):
     """0.7.6 P5-07: the example that imports session_policy must run under `python3 -I -B` and write no bytecode."""
 
+    @_hostcase.needs_symlinks
     @_hostcase.posix_only('the example is a bash block')
     def test_the_session_policy_example_is_a_shell_block_that_runs_isolated_without_bytecode(self):
         text = read("skills/optimax/references/calculator.md")

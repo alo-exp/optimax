@@ -2423,7 +2423,7 @@ class Engine:
         holders, incomplete = _ledger_scan(self.directory, session, exclude=self.path.name)
         if not holders and incomplete:
             raise ValueError("session %s is not in this user's ledger and the second-user check could not finish "
-                             "(more than %d ledgers here, or the %s s scan budget ran out); rerun with "
+                             "(more than %d ledgers here, a byte limit, or the %s s scan budget ran out); rerun with "
                              "--allow-second-user to record it anyway" % (session, _HOLDER_FILES, _HOLDER_BUDGET))
         if holders:
             raise ValueError("session %s is recorded under %s %s here; rerun with --user %s "
@@ -3656,7 +3656,7 @@ def _ledger_holders(directory, session, exclude=None, needle=None):
 
 
 def _ledger_scan(directory, session, exclude=None, needle=None):
-    """(holders, incomplete): `incomplete` is true when more than _HOLDER_FILES ledgers exist or the time budget ran out.
+    """(holders, incomplete): true when a file, byte or time limit cuts the scan short.
 
     Users whose `*-model-perf.csv` in `directory` already records `session` (best effort, read-only).
 
@@ -3678,8 +3678,11 @@ def _ledger_scan(directory, session, exclude=None, needle=None):
                 try:
                     path = Path(directory) / name if dir_fd is None else name
                     user = name[:-len(suffix)]
-                    matches = (activation._file_has_session(path, user, session, deadline, dir_fd, _monotonic)
-                               if needles is None else _file_contains(path, needles, dir_fd=dir_fd))
+                    if needles is None:
+                        matches, truncated = activation._file_has_session(path, user, session, deadline, dir_fd, _monotonic)
+                        incomplete |= truncated
+                    else:
+                        matches = _file_contains(path, needles, dir_fd=dir_fd)
                     if matches:
                         holders.append(user)
                 except (OSError, ValueError):
@@ -3784,7 +3787,7 @@ def _resolve_user(value, root, session=None, platform=None, command=None):
                                     team_check=team_committed)
     if incomplete:
         found = dict(found, note=" ".join(filter(None, (found.get("note"),
-                     "the session-ledger scan was incomplete (more than %d ledgers, or the %s s budget ran out), "
+                     "the session-ledger scan was incomplete (more than %d ledgers, a byte limit, or the %s s budget ran out), "
                      "so no id was taken from a ledger; pass --user to be sure." % (_HOLDER_FILES, _HOLDER_BUDGET)))))
     if found["ask"]:
         prefix = "--user auto " + ("needs a choice: " if found["ask"] == "continuity" else "found no user id: ")

@@ -136,7 +136,7 @@ Hidden values show as `<redacted>`, with their names or options kept, in plan, w
 | --- | --- |
 | `verify` | Checks everything and exits nonzero on any failure |
 | `doctor` | Runs `verify` and prints the repair plan without changing anything |
-| `repair --tools all --yes` | Re-converges under the consent already recorded, then re-verifies |
+| `repair --tools all --yes` | Re-proposes and records wire consent and install consent for a missing tool, then re-converges and re-verifies; without `--yes`, it refuses when there is no interactive approval |
 | `update --tools all --yes` | Upgrades the tools and re-wires them |
 
 `verify` checks the manifest, tool versions, that each tool answers over MCP, that no tool name is exposed by two servers, that no LeanCTX shell tool is exposed, that nothing from a retired tool is still wired, that LeanCTX's rules injection is off, and that agentmemory is healthy. It warns while LeanCTX telemetry is on, when host settings still hide LeanCTX's execute, search or fetch tools, and while `ctx_execute` is not allowed to run Python and JavaScript. `repair`, `update` and `wire` never re-wire a retired tool.

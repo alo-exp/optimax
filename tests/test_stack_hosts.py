@@ -715,6 +715,7 @@ class ApplyTests(HostCase):
                 self.assertEqual(json.loads(target.read_text()), {'hooks': {}})
                 target.unlink()
 
+    @_hostcase.needs_symlinks
     def test_symlink_outside_home_is_refused_and_inside_is_preserved(self):
         original = '{"a": 1}\n'
         outside = self.put(self.root / 'outside.json', original)
@@ -753,7 +754,6 @@ class ApplyTests(HostCase):
                             sites.append(root.parent.name + '/' + path.name + ':' + name)
         self.assertEqual(hashlib.sha256('\n'.join(sorted(sites)).encode()).hexdigest(),
                          'a26b3667ff5cbfdd56d94392673e1d073d3cae75b28d8875d86b1af5246d93ba', sites)
-        self.test_symlink_outside_home_is_refused_and_inside_is_preserved()
         self.test_bom_backup_and_rollback_are_byte_exact()
 
     def test_bom_backup_and_rollback_are_byte_exact(self):

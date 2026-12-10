@@ -1961,6 +1961,7 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
                 if swapped:
                     retained.rename(self.root)
 
+    @_hostcase.needs_symlinks
     @unittest.skipUnless(__import__('os').name == 'posix', 'requires POSIX directory symlinks')
     def test_project_root_swapped_after_pending_sync_preserves_ledgers_and_cleans_temp(self):
         import os
@@ -1999,6 +2000,7 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
                     self.root.unlink()
                     retained.rename(self.root)
 
+    @_hostcase.needs_symlinks
     @unittest.skipUnless(__import__('os').name == 'posix', 'requires POSIX directory symlinks')
     def test_project_root_swapped_after_lock_validation_cannot_write_outside_project(self):
         self.enable()
@@ -2046,6 +2048,7 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
                     self.root.unlink()
                     retained.rename(self.root)
 
+    @_hostcase.needs_symlinks
     @unittest.skipUnless(__import__('os').name == 'posix', 'requires POSIX directory symlinks')
     def test_directory_swapped_after_commit_validation_cannot_write_outside_project(self):
         self.enable()
@@ -2083,6 +2086,7 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
             self.assertEqual((retained / self.engine.path.name).read_bytes(), original_ledger)
             self.assertIsNotNone(error, 'directory substitution must reject the mutation')
 
+    @_hostcase.needs_symlinks
     @unittest.skipUnless(__import__('os').name == 'posix', 'requires POSIX directory symlinks')
     def test_directory_swapped_after_pending_write_aborts_and_cleans_anchored_temp(self):
         import os
@@ -2113,6 +2117,7 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
                              'failed publication left a pending file in the pinned directory')
             self.assertIsNotNone(error, 'directory substitution must reject the mutation')
 
+    @_hostcase.needs_symlinks
     @unittest.skipUnless(__import__('os').name == 'posix', 'requires POSIX directory symlinks')
     def test_status_rejects_parent_directory_swapped_after_validation(self):
         self.enable()

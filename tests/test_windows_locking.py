@@ -3,6 +3,7 @@
 The real-lock adapter qualifies the controller's file selection and exclusion
 on POSIX. Native msvcrt behavior and Windows filesystem semantics need Windows.
 """
+import _hostcase
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import errno
 import hashlib
@@ -385,6 +386,7 @@ class WindowsLockingTests(unittest.TestCase):
         self.assertEqual(list(self.temp_a.iterdir()), [])
         adapter.locking.assert_not_called()
 
+    @_hostcase.needs_symlinks
     @unittest.skipUnless(REAL_FCNTL is not None, "portable real-lock adapter requires POSIX flock")
     def test_body_errors_and_symlink_rejection_release_the_lock(self):
         adapter = FlockAdapter()
@@ -404,6 +406,7 @@ class WindowsLockingTests(unittest.TestCase):
         self.assertEqual(adapter.operations, [1, 2, 1, 2, 1, 2])
         self.assertEqual(list(outside.iterdir()), [])
 
+    @_hostcase.needs_symlinks
     @unittest.skipUnless(REAL_FCNTL is not None, "portable real-lock adapter requires POSIX flock")
     def test_different_temp_environments_share_real_lock_for_canonical_project(self):
         alias = self.base / "project-alias"

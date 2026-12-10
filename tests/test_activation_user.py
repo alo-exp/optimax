@@ -1060,6 +1060,23 @@ class SessionHolderUserTests(HookSandbox):
         self.assertNotEqual(found.get("source"), "session_ledger")
         self.assertNotEqual(found.get("user_id"), "carol")
 
+    def test_byte_limited_holder_scan_is_incomplete_for_hook_and_controller(self):
+        import performance
+        from _legacy_holder import write_legacy_holder
+
+        write_legacy_holder(self.root, "carol", "sess-123")
+        activation.write_pin(self.root, "alice", now=NOW)
+        with patch.object(activation, "_HOLDER_BYTES", 100):
+            self.assertEqual(activation.session_holders(self.root, "sess-123", with_incomplete=True), ([], True))
+            self.assertEqual(performance._ledger_scan(self.root / "model-perf", "sess-123"), ([], True))
+            with self.assertRaisesRegex(ValueError, "byte limit"):
+                performance.Engine(self.root, "bob")._refuse_second_user("sess-123")
+            for source in ("startup", "resume"):
+                text = self.text(source)
+                self.assertNotIn("no ledger holds this session yet", text)
+                self.assertNotIn("--user bob", text)
+                self.assertIn("incomplete", text)
+
     def test_the_holder_scan_reports_whether_it_was_cut_short(self):
         self.two_holders()
         self.assertEqual(activation.session_holders(self.root, "sess-123", with_incomplete=True),

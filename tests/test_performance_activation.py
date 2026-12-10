@@ -332,10 +332,11 @@ class ActivationControllerTests(unittest.TestCase):
         with self.subTest(target="ledger or parent alias"):
             self._user_scope_refuses_ledger_target_and_parent_alias_before_mutation()
 
+    @_hostcase.needs_symlinks
+    def test_preference_target_redirected_before_publication(self):
+        self._user_scope_rechecks_target_at_preference_publication()
+
     def test_default_write_failure_after_commit_is_reported_not_fatal(self):
-        with self.subTest(failure="preference target redirected before publication"):
-            self._user_scope_rechecks_target_at_preference_publication()
-        self.ledger().unlink()
         engine = Engine(self.root, "alice")
         with patch.object(activation, "write_default", side_effect=OSError("disk gone\nsecond line")):
             result = engine.set_enabled("s1", True, scope="project")

@@ -654,6 +654,20 @@ print(result.stderr)
 
 
 class WindowsLikeHostTests(unittest.TestCase):
+    def test_activation_write_failure_runs_without_symlinks(self):
+        result = run_isolated('test_performance_activation', 'ActivationControllerTests',
+                              'test_default_write_failure_after_commit_is_reported_not_fatal', windows=True)
+        self.assertEqual(outcome(result), 'passed')
+
+    def test_stack_apply_entry_points_without_symlinks(self):
+        for method, expected in (
+            ('test_symlink_outside_home_is_refused_and_inside_is_preserved', 'skipped'),
+            ('test_repo_wide_class_guard', 'passed'),
+        ):
+            with self.subTest(method=method):
+                result = run_isolated('test_stack_hosts', 'ApplyTests', method, windows=True)
+                self.assertEqual(outcome(result), expected)
+
     """Each affected test, alone, on a host that looks like Windows."""
 
     def check(self, targets, allowed):
@@ -1076,6 +1090,60 @@ def platform_patch_violations(source, filename):
 
 
 class StaticPlatformChecks(unittest.TestCase):
+    def test_symlink_sweep_catches_public_helper(self):
+        source = 'class Example:\n def helper(self):\n  os.symlink("a", "b")\n def test_example(self):\n  self.helper()\n'
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'test_example.py'
+            path.write_text(source, encoding='utf-8')
+            with mock.patch.object(sys.modules[__name__], 'HERE', Path(directory)):
+                with self.assertRaises(AssertionError):
+                    self.test_symlink_call_graph_is_guarded()
+
+    def test_symlink_call_graph_is_guarded(self):
+        violations = []
+        allowlist = {
+            ('test_activation_user.py', 'test_the_hook_scan_finds_the_same_ledgers_as_the_controller'): 'Optional link is caught; remaining inventory is still checked.',
+        }
+        for path in sorted(HERE.glob('*.py')):
+            tree = ast.parse(path.read_text(encoding='utf-8'))
+            functions_by_name = {}
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    functions_by_name.setdefault(node.name, []).append(node)
+            def guarded_node(node):
+                return any(isinstance(d, ast.Attribute) and d.attr == 'needs_symlinks'
+                           for d in node.decorator_list)
+            def walk(node, seen):
+                if id(node) in seen or guarded_node(node):
+                    return False
+                seen.add(id(node))
+                protected = set()
+                for block in (n for n in ast.walk(node) if isinstance(n, ast.Try)):
+                    for handler in block.handlers:
+                        types = {n.id for n in ast.walk(handler.type) if isinstance(n, ast.Name)} if handler.type else set()
+                        if 'OSError' in types and any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == 'skipTest' for n in ast.walk(handler)):
+                            for statement in block.body:
+                                protected.update(id(n) for n in ast.walk(statement))
+                calls = [n for n in ast.walk(node) if isinstance(n, ast.Call)]
+                if any(isinstance(c.func, ast.Attribute) and c.func.attr == 'require_symlinks' for c in calls):
+                    return False
+                for call in calls:
+                    if id(call) in protected:
+                        continue
+                    name = call.func.attr if isinstance(call.func, ast.Attribute) else getattr(call.func, 'id', '')
+                    if name in ('symlink_to', 'hardlink_to') or (name == 'symlink' and isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name) and call.func.value.id == 'os'):
+                        return True
+                    if name in ('require_symlinks', '_symlink_or_skip'):
+                        return False
+                    if name != '_symlink_or_skip' and any(walk(target, seen) for target in functions_by_name.get(name, ())):
+                        return True
+                return False
+            for node in ast.walk(tree):
+                if isinstance(node, ast.FunctionDef) and node.name.startswith('test_') and (path.name, node.name) not in allowlist and walk(node, set()):
+                    violations.append('%s:%s' % (path.name, node.name))
+        self.assertEqual(violations, [])
+
+
     def test_optional_platform_patches_are_portable(self):
         sample = '''\ndef test_example():\n    patch.object(os, "getuid", None)\n    patch("signal.SIGKILL", 1)\n    patch.object(os, "O_NOFOLLOW", 0, create=True)\n'''
         self.assertEqual(len(platform_patch_violations(sample, "sample.py")), 2)
