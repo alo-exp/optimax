@@ -98,12 +98,13 @@ when `stop_hook_active` is set, for a nested sender, or while `background_tasks`
 running; a damaged ledger allows. Every ledger problem allows.
 
 Review stack line (0.7.6): a Claude brief with the escape `optimax-run: unscored (review)` must also carry one distinct line
-`optimax-stack: graphify=<absolute path to graph.json>; leanctx=exact; agentmemory=off` (same line rules as the marker; an identical repeat counts once).
+`optimax-stack: leanctx=exact; agentmemory=off` (same line rules as the marker; an identical repeat counts once).
 The context-stack manifest ($OPTIMAX_STACK_HOME or ~/.optimax/stack, read as activation.py reads it) decides what is
-required: a listed Graphify needs a path to an existing regular file named graph.json that is not a link, a listed
-LeanCTX needs `exact`, and `agentmemory=off` is required whenever the line is present. A missing or unusable manifest
-requires nothing but `agentmemory=off` when a line is given, and `unavailable` is allowed. A bad line is denied with the
-line to add and `graphify update <copy> --no-cluster`; the guard builds and writes nothing. Codex hides the brief, so
+required: a listed LeanCTX needs `exact`, and `agentmemory=off` is required whenever the line is present. A missing or
+unusable manifest requires nothing but `agentmemory=off` when a line is given, and `unavailable` is allowed. Since 0.7.7
+Graphify is never listed (it left the agent stack), so no graph is required; a `graphify=` field is still accepted, and a
+path it names must be a regular graph.json that is not a link. A bad line is denied with the line to add; the guard
+builds and writes nothing. Codex hides the brief, so
 nothing is checked at a Codex spawn. The guard checks the brief, not each tool call.
 
 Review sessions: a `UserPromptSubmit` event (block shape `{"decision":"block","reason":...}`) whose prompt carries the
@@ -489,7 +490,7 @@ def _mentions_marker(tool_input):
 # ---------------------------------------------------------------- review stack line (S7)
 
 def _stack_listed(env, activation):
-    """The review tools (`graphify`, `leanctx`) the context-stack manifest lists, read as activation.py reads it.
+    """The review tools (only `leanctx` since 0.7.7) the context-stack manifest lists, read as activation.py reads it.
 
     The manifest is $OPTIMAX_STACK_HOME/manifest.json (default ~/.optimax/stack), schema optimax-context-stack/v1; the
     0.5 to 0.7.2 manifest is the read-only fallback while the current file is absent. A manifest is checked tool by
@@ -506,7 +507,7 @@ def _stack_listed(env, activation):
             status, payload = activation._read_json(str(activation._legacy_stack_manifest_path(env, base)),
                                                     activation._STACK_MANIFEST_LIMIT)
             if status == "ok" and activation._legacy_stack_manifest_ok(payload):
-                return frozenset(("graphify", "leanctx"))
+                return frozenset(("leanctx",))
             return frozenset()
         if (status != "ok" or not isinstance(payload, dict) or payload.get("schema") != activation._STACK_SCHEMA
                 or payload.get("scope") != "user-global" or not activation._stack_hosts_ok(payload)
@@ -515,7 +516,7 @@ def _stack_listed(env, activation):
                 or not isinstance(payload.get("tools"), dict)):
             return frozenset()
         listed = set()
-        for tool in ("graphify", "leanctx"):
+        for tool in ("leanctx",):  # Graphify is not an agent tool since 0.7.7, even where a manifest still lists it
             if tool in payload["tools"] and activation._stack_tools_ok(
                     {tool: payload["tools"][tool]}, {tool: activation._STACK_TOOLS[tool]}, activation._STACK_ALIASES):
                 listed.add(tool)
@@ -2146,8 +2147,7 @@ def _stack_tool(payload):
 
 _STACK_TOOL_TEXT = {
     "agentmemory": "agentmemory is off in a review, so every pass stays independent of remembered state. Do not call it: "
-                   "use Graphify (the graph in your optimax-stack line) for callers and seams, and LeanCTX exact reads "
-                   "for source.",
+                   "use LeanCTX exact reads or the host's Read and Grep for source.",
     "leanctx": "A compressed LeanCTX view (mode map or signatures) is not source for a review. Read the exact lines "
                "instead: mode full, or an anchored line range.",
 }
