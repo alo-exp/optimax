@@ -401,10 +401,10 @@ for (const target of TARGETS) {
         .filter((href) => /INSTALL\.md#context-and-memory/.test(href));
       assert.ok(anchors.length >= 1, 'no link to the stack section of INSTALL.md');
       for (const href of anchors) {
-        assert.equal(href, 'https://github.com/alo-exp/optimax/blob/main/INSTALL.md#context-and-memory-the-three-tool-stack');
+        assert.equal(href, 'https://github.com/alo-exp/optimax/blob/main/INSTALL.md#context-and-memory-the-two-tool-stack');
       }
       const install = await readFile(path.join(repoDir, 'INSTALL.md'), 'utf8');
-      assert.match(install, /^## Context and memory: the three-tool stack$/m, 'INSTALL.md no longer has the heading the site links to');
+      assert.match(install, /^## Context and memory: the two-tool stack$/m, 'INSTALL.md no longer has the heading the site links to');
     });
 
     test('the site describes the 0.7.3 Optimax-owned manifest, its migration and the ctx_execute opt-in', async () => {
