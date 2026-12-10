@@ -15,7 +15,7 @@ codex plugin add optimax@alo-labs-codex
 codex plugin list --json
 ```
 
-Then invoke `$optimax on`, `$optimax status` or `$optimax off` in the Codex conversation. The plugin also bundles Review Ladder at `skills/review-ladder/`; after host discovery, invoke `$review-ladder` with a bounded review scope.
+Then invoke `$optimax on`, `$optimax status` or `$optimax off` in the Codex conversation. The plugin also bundles Review Ladder at `skills/review-ladder/`; after host discovery, invoke `$review-ladder` with a bounded review scope (default mode `--fix-after-ladder`; add `--fix-per-rung` for the per-rung mode).
 
 ### Trust the hooks
 
@@ -52,7 +52,7 @@ The same steps work from a shell as `claude plugin marketplace add alo-labs/agen
 
 Check the installed version with `claude plugin list`. It prints `optimax@alo-labs` with its version, which should match the newest `## x.y.z` heading in [CHANGELOG.md](CHANGELOG.md).
 
-After the host discovers the bundled review skill, invoke `/optimax:review-ladder` with a bounded review scope. Any shorter alias depends on the host. The plugin archive contains both Optimax and Review Ladder; adding source files or rebuilding an archive does not register a new skill in an existing session.
+After the host discovers the bundled review skill, invoke `/optimax:review-ladder` with a bounded review scope (default mode `--fix-after-ladder`; add `--fix-per-rung` for the per-rung mode). Any shorter alias depends on the host. The plugin archive contains both Optimax and Review Ladder; adding source files or rebuilding an archive does not register a new skill in an existing session.
 
 ### Headless runs and auto mode
 

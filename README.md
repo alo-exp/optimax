@@ -105,7 +105,7 @@ To assess a helper, the Orchestrator needs the model and effort that actually ra
 
 ### Review Ladder
 
-The bundled [Review Ladder](skills/review-ladder/SKILL.md) skill runs staged independent review, repair and verification of a bounded scope. Once the host discovers the bundled skill, invoke `$review-ladder` in Codex or `/optimax:review-ladder` in Claude Code and supply the review scope. Short aliases depend on the host; use the discovered command name.
+The bundled [Review Ladder](skills/review-ladder/SKILL.md) skill runs staged independent review, repair and verification of a bounded scope. Once the host discovers the bundled skill, invoke `$review-ladder` in Codex or `/optimax:review-ladder` in Claude Code and supply the review scope. Short aliases depend on the host; use the discovered command name. Add `--fix-per-rung` to fix at each rung with two clean passes per rung; the default, `--fix-after-ladder`, lets every rung review first, passes each rung's findings up as known issues, fixes them in one batch and reruns the ladder until a full run finds no Critical, High or Medium issue.
 
 Review Ladder follows its explicit, user-authorized model and effort sequence through the contracted rungs independently of whether Optimax's adaptive policy is on or off, subject to the host's model, effort, and delegation capabilities. Invoking it does not enable the adaptive policy or change the selected Orchestrator. The adaptive controller cannot represent every fixed review rung and has no fixed-rung override.
 
