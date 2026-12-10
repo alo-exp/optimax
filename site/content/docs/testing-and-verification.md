@@ -10,7 +10,7 @@ Optimax separates four kinds of evidence, and so should every claim about it: a 
 
 ## The Python suite
 
-Run it from the repository root with `python3 -B -m unittest discover -s tests`. On 10 December 2026, a run of the full suite on Linux with Python 3.13.18 ran 3,450 tests with none failing, skipped tests included, against the 0.7.7 source tree. The suite uses temporary directories, fake binaries, fake MCP servers and real temporary git repositories, and its stack tests run against temporary homes.
+Run it from the repository root with `python3 -B -m unittest discover -s tests`. On 10 December 2026, a run of the full suite on Linux with Python 3.13.18 ran 3,451 tests with none failing, skipped tests included, against the 0.7.7 source tree. The suite uses temporary directories, fake binaries, fake MCP servers and real temporary git repositories, and its stack tests run against temporary homes.
 
 | File | Tests | What it covers |
 | --- | --- | --- |
@@ -38,7 +38,7 @@ Run it from the repository root with `python3 -B -m unittest discover -s tests`.
 | `test_native_dispatch.py` | 42 | Dispatch argument preparation, fail-closed capability checks and receipt validation |
 | `test_receipt.py` | 88 | The receipt finder, tested against sanitised copies of real Claude Code and Codex host records, plus the Pi `pi-preflight` check and the gateway-attested `pi` report against synthetic Pi sessions, `models.json` files and gateway logs |
 | `test_receipt_docs.py` | 14 | Packaged instruction contracts for receipts, the Pi gateway section and trusted ids; the module says these do not prove host compliance |
-| `test_review_contracts.py` | 45 | Packaged instruction-contract regressions; the module says these do not prove host compliance |
+| `test_review_contracts.py` | 46 | Packaged instruction-contract regressions; the module says these do not prove host compliance |
 | `test_review_run.py` | 33 | The review-run tools: captured `<review-result>` blocks, stable finding IDs and refused dismissal reasons, the known-issues brief, progress derived at one candidate fingerprint for both modes, the cycle cap, skipped rungs, signals with no shell, quota pauses, recurring-class guards, the matrix and the `PostToolUse` capture hook |
 | `test_role_agents.py` | 17 | The role subagent definitions in `agents/`: frontmatter, models, effort, turn limits and the Haiku variants |
 | `test_usage_cost.py` | 48 | `usage_cost.py`: list-price token cost from Claude transcripts and the observation sidecar, on small synthetic fixtures |

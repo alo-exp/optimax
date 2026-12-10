@@ -1,9 +1,9 @@
 ---
 title: Review Ladder
-summary: The fixed review and repair sweep bundled with Optimax, covering its contract, the two-clean-pass state machine, the final candidate review and how it relates to adaptive routing.
+summary: The fixed review and repair sweep bundled with Optimax, covering its contract, its two review modes, the run tools, the final candidate review and how it relates to adaptive routing.
 order: 25
 group: Concepts
-keywords: [review ladder, code review, repair, fix-after-ladder, fix-per-rung, review modes, two clean passes, clean streak, final candidate review, fixed rung, report-only, rung coverage]
+keywords: [review ladder, code review, repair, fix-after-ladder, fix-per-rung, review modes, two clean passes, clean streak, final candidate review, fixed rung, report-only, review_run.py]
 ---
 
 Review Ladder is a bundled skill that runs a staged, independent review, repair and verification of a bounded scope. It is invoked explicitly: `$review-ladder` in Codex or `/optimax:review-ladder` in Claude Code, subject to host registration. A bare slash alias is host-dependent, so use the command name the host discovered. The normative text is [`skills/review-ladder/SKILL.md`](https://github.com/alo-exp/optimax/blob/main/skills/review-ladder/SKILL.md).
@@ -102,9 +102,27 @@ After the sweep, identify the exact release candidate after the S4 batch and run
 
 The sweep is complete only when all contracted rungs have valid two-pass evidence, every confirmed finding, S4 included, is closed or explicitly deferred by the user, no finding is left unresolved, checks pass, the final review is clean and delivery is verified. The Orchestrator cannot defer on its own. Otherwise the report says partial or blocked and names the exact remaining requirement.
 
+## Run tools
+
+`skills/review-ladder/scripts/review_run.py` keeps a review's evidence in one run directory, outside the candidate tree, and derives progress from it. It is stdlib Python and works on Claude Code, Codex and Pi. The full command table is in [`references/sweep/run-tools.md`](https://github.com/alo-exp/optimax/blob/main/skills/review-ladder/references/sweep/run-tools.md).
+
+| Step | Command | What it records |
+| --- | --- | --- |
+| Launch | `review_run.py start` | Mode, rungs lowest first, candidate root and start fingerprint, required checks and the cycle cap (default 5) |
+| Brief | `review_run.py brief` | The `optimax-review-run:` line, the known-issues list inside an `<untrusted-data>` block, the reporting rules and the result contract |
+| Capture | the `PostToolUse` hook, or `review_run.py capture` | The reviewer's `<review-result>` with the candidate fingerprint at capture time |
+| Triage | `review_run.py triage` | A stable `RL-n` ID per finding. A dismissal for being advisory, doc-only, a nit, non-blocking or clean for ladder purposes is refused |
+| Fix and verify | `review_run.py fix`, `review_run.py guard` | Which IDs one fix batch closed, and the source fix and check for a recurring class |
+| Checks | `review_run.py signals` | Each required check's exit code and output hash, run as an argv list with no shell |
+| Launch trouble | `review_run.py launch-failed`, `review_run.py pause` | Failed launches toward the skip rule, and a usage-limit pause with its resume time |
+| Progress | `review_run.py status` | Cycles or clean streaks, blocking IDs, open S4s, verify results, skipped rungs and the cycle cap |
+| Report | `review_run.py matrix` | Per-rung S1 to S4 counts and confirmed IDs, with a TOTAL row of unique IDs |
+
+Every reviewer reply ends with one `<review-result>` JSON block: a verdict, the findings with severity, file, line and trigger, and any checks it could not finish. A reply without a valid block is not a result. On Claude Code the `PostToolUse` hook captures it when the brief carries the review marker and the `optimax-review-run:` line for a started run; the hook never blocks and fails open. A manual capture on Codex, Pi or a host without the hook is recorded as not hook-attested, and the report says so. Progress comes from `status`, derived from captured results at one unchanged candidate fingerprint, never from the Orchestrator's own claim. The tool records evidence; it does not replace triage judgment.
+
 ## Reporting
 
-There is no new state store. Review evidence goes in the ordinary task report, using two compact matrices from [`references/report-template.md`](https://github.com/alo-exp/optimax/blob/main/skills/review-ladder/references/report-template.md): rung coverage (requested and verified effective model and effort, reviewed candidate, coverage basis, clean streak, finding counts and blocker) and goal-to-evidence (criterion, source, evidence and status). Counts separate observations from unique finding IDs, and carried-forward evidence is marked as such. The skill says neither high scores nor two clean passes guarantee the absence of defects.
+The human-readable report goes in the ordinary task report, using two compact matrices from [`references/report-template.md`](https://github.com/alo-exp/optimax/blob/main/skills/review-ladder/references/report-template.md): rung coverage (requested and verified effective model and effort, reviewed candidate, coverage basis, clean streak or cycle, finding counts and blocker) and goal-to-evidence (criterion, source, evidence and status). `review_run.py matrix` supplies the finding counts. Counts separate observations from unique finding IDs, and carried-forward evidence is marked as such. The skill says neither high scores nor two clean passes guarantee the absence of defects.
 
 ## Limits
 
