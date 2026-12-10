@@ -72,9 +72,9 @@ def atomic_write(path, text, *, root, mode=0o600, private_dir=False,
             pass
 
 
-def backup_file(source, destination, *, root):
-    """Back up bytes without following an existing link at the backup name."""
-    source = contained_path(source, root)
+def backup_file(source, destination, *, root, source_root=None):
+    """Back up bytes between authorized roots, without following the backup leaf."""
+    source = contained_path(source, root if source_root is None else source_root)
     atomic_write(destination, source.read_bytes(), root=root, follow_leaf=False)
 
 

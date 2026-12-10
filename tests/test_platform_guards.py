@@ -257,6 +257,7 @@ class BomRewriteScanTests(unittest.TestCase):
         ("stack.py", "save_post_install", "atomic_write"): "generated state",
         ("stack.py", "run_leanctx_config", "atomic_write"): "generated receipt",
         ("stack.py", "run_leanctx_config", "backup_file"): "byte-exact backup",
+        ("stack.py", "rollback", "atomic_write"): "byte-exact LeanCTX config restore under its authorized root",
         ("stack.py", "save_tool_snapshot", "atomic_write"): "byte-exact snapshot",
         ("stack.py", "restore_instruction_files", "atomic_write"): "byte-exact restore",
         ("stack_runtime.py", "write_manifest", "atomic_write"): "generated manifest",
