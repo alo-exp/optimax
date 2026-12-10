@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills/optimax/scripts"
@@ -63,6 +64,9 @@ class GuardCase(unittest.TestCase):
         self.home = base / "home"
         self.root.mkdir()
         self.home.mkdir()
+        home_env = patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home))
+        home_env.start()
+        self.addCleanup(home_env.stop)
         self.env = {key: value for key, value in os.environ.items()
                     if not key.startswith(("OPTIMAX_", "CLAUDE_", "CODEX_"))}
         self.env.update(HOME=str(self.home), OPTIMAX_USER="alice", OPTIMAX_PREFS_PATH=str(base / "prefs.json"))
@@ -239,6 +243,10 @@ class GuardCase(unittest.TestCase):
 
 
 class AllowTests(GuardCase):
+    def test_in_process_engine_uses_sandbox_home(self):
+        self.assertEqual(Path.home(), self.home)
+        self.enable()
+
     def test_no_model_perf_directory(self):
         self.assertAllowed(self.payload())
 
