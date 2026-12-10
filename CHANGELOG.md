@@ -396,6 +396,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - Claude MCP adoption replaces conflicting HTTP transport fields with the intended stdio registration, and verification flags unconverted entries.
 - Codex MCP adoption removes a conflicting `url` when switching the entry to stdio.
 - An agentmemory `.gitignore` block with only an opening marker still reports the missing end marker.
+- Installation instructions now preview wiring after installation with the intended opt-ins before approval.
 
 Release and packaging:
 

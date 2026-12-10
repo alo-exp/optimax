@@ -2583,3 +2583,14 @@ class SearchThresholdDocTests(unittest.TestCase):
         text = normal(read('docs/GITHUB-PAGES.md'))
         self.assertIn('fuzzy matching starts at four query characters', text)
         self.assertIn('two edits are allowed at eight query characters', text)
+
+
+class InstallPlanPreviewDocTests(unittest.TestCase):
+    def test_install_previews_wiring_after_install_with_matching_opt_ins(self):
+        text = read('INSTALL.md').split('## Context and memory: the three-tool stack', 1)[1].split('```sh', 1)[1].split('```', 1)[0]
+        install = 'python3 -I "$S" install --tools all --yes'
+        plan = 'python3 -I "$S" plan --tools all --opt-in remove_conflicting_hooks,repair_tool_config'
+        wire = 'python3 -I "$S" wire --tools all --yes --opt-in remove_conflicting_hooks,repair_tool_config'
+        self.assertIn(plan, text)
+        self.assertLess(text.index(install), text.index(plan))
+        self.assertLess(text.index(plan), text.index(wire))
