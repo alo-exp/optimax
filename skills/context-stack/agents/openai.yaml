@@ -1,4 +1,4 @@
 interface:
   display_name: "Context Stack"
-  short_description: "Install, verify and operate the three-tool context and memory stack (Graphify, agentmemory, LeanCTX)"
+  short_description: "Install, verify and operate the two-tool context and memory stack (agentmemory, LeanCTX)"
   default_prompt: "Use $context-stack to check the three-tool stack, show me the plan, and wire it only after I say yes."

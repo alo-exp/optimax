@@ -26,8 +26,27 @@ SECRET_PROXY = "http://user:s3cretpw@proxy.internal:3128"
 BIN_FOR_PACKAGE = {"@agentmemory/agentmemory": "agentmemory", "lean-ctx-bin": "lean-ctx"}
 
 
+# A tool installed through the venv channels (uv, pipx). Graphify was the only shipped one until 0.7.7, when it left
+# the agent stack; the installer still supports venv channels, so these tests keep its last pin as a fixture.
+VENV_PIN = {
+    "version": "0.9.126",
+    "binaries": ("graphify", "graphify-mcp"),
+    "verify": ["graphify", "--help"],
+    "channels": [
+        {"channel": "uv", "program": "uv", "argv": ["uv", "tool", "install", "graphifyy==0.9.126"]},
+        {"channel": "pipx", "program": "pipx", "argv": ["pipx", "install", "graphifyy==0.9.126"]},
+    ],
+}
+
+
 class Base(unittest.TestCase):
     def setUp(self):
+        pins = {"graphify": VENV_PIN}
+        pins.update(sp.PINS)
+        for name, value in (("PINS", pins), ("ALLOWED_TOOLS", ("graphify",) + tuple(sp.ALLOWED_TOOLS))):
+            patcher = mock.patch.object(sp, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name) / "home"

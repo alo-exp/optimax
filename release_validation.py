@@ -34,7 +34,11 @@ def _supported_header_character(ch):
             and code not in (0x2028, 0x2029))
 
 
-def _validate_skill_frontmatter(skill, expected_name='optimax'):
+# The one extra frontmatter line a skill may carry: the literal explicit-only switch, once, with exactly this value.
+EXPLICIT_ONLY_LINE = 'disable-model-invocation: true'
+
+
+def _validate_skill_frontmatter(skill, expected_name='optimax', require_explicit_only=False):
     raw_lines = skill.split('\n')
     lines = [line[:-1] if line.endswith('\r') and i < len(raw_lines) - 1 else line
              for i, line in enumerate(raw_lines)]
@@ -45,13 +49,21 @@ def _validate_skill_frontmatter(skill, expected_name='optimax'):
     except ValueError:
         raise ValueError('SKILL.md frontmatter must be closed') from None
     fields = {}
+    explicit_only = 0
     for line in lines[1:end]:
         if not all(_supported_header_character(ch) for ch in line):
             raise ValueError('SKILL.md frontmatter contains unsupported characters')
+        if line == EXPLICIT_ONLY_LINE:
+            explicit_only += 1
+            if explicit_only > 1:
+                raise ValueError('SKILL.md frontmatter must use unique plain name and description fields')
+            continue
         match = re.fullmatch(r'(name|description): +(.*)', line)
         if not match or match.group(1) in fields:
             raise ValueError('SKILL.md frontmatter must use unique plain name and description fields')
         fields[match.group(1)] = match.group(2).strip(' ')
+    if require_explicit_only and not explicit_only:
+        raise ValueError('SKILL.md for %s must carry %s' % (expected_name, EXPLICIT_ONLY_LINE))
     description = fields.get('description', '')
     if (fields.get('name') != expected_name or not _supported_plain_scalar(description)
             or description.casefold() in ('null', 'true', 'false', 'yes', 'no', 'on', 'off', '~')

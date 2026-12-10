@@ -11,7 +11,7 @@ The tradeoff is real and belongs in the user's yes: with the language allowed, c
 
 ## Operating rules
 
-1. **Orient with Graphify first.** Before reading many files or guessing where code lives, query the graph. When the graph may be stale, refresh it with `graphify update . --no-cluster` first. Fall back to LeanCTX `ctx_search` only when the graph is missing.
+1. **Search before reading many files.** Before reading many files or guessing where code lives, search with LeanCTX `ctx_search` (or the host Grep tool). Graphify is not an agent tool in 0.7.7.
 2. **Compressed views are never source for edits.** Anything LeanCTX returned in summarized, signature-only or truncated form is a map, not the file. Before editing, re-read the exact bytes of the region you will change with a plain read, and base the edit on that text.
 3. **Never write compression markers.** Lines such as `[lean-ctx: ...]` or a `<name>.plan.md [NNL]` header are tool artifacts. If one appears in text you are about to write, you copied from a compressed view: stop, re-read the real file, redo the edit.
 4. **Long jobs get one PID, one log, one exit marker.** Start a long-running command once, detached, with a single PID file, a single log file and an exit-status marker, then poll those files. Do not start duplicates, do not re-run to "check", and do not stream the whole log into context.
@@ -25,13 +25,13 @@ The tradeoff is real and belongs in the user's yes: with the language allowed, c
 
 - On Codex, hooks live in `~/.codex/hooks.json`; after `stack.py` changes that file, start a new Codex session and trust the changed user hooks at the startup "Hooks need review" prompt (`/hooks` lists them). The Optimax hooks need trusting again only after a plugin upgrade. Never run `rtk init --codex`, and never edit `AGENTS.md` except to remove lean-ctx's marked rules block under `repair_tool_config`.
 - `lean-ctx update` may rewrite instruction files and hooks. After `stack.py update`, the instruction files are byte-identical to before and the hooks are re-converged.
-- One canonical MCP key per tool (`graphify`, `agentmemory`, `leanctx`); aliases are folded, never left as a second registration.
+- One canonical MCP key per tool (`agentmemory`, `leanctx`); aliases are folded, never left as a second registration. A `graphify` MCP key left by 0.7.6 is removed by `stack.py retire --tools graphify`.
 - LeanCTX telemetry is on by default (pseudonymous, no code or prompts). `verify` warns while it is on; `--opt-in telemetry_off` runs `lean-ctx telemetry off`.
 
 ## Consent rule (agents)
 
-An agent must show the plan and get the user's explicit yes before install, wire, retire, or any opt-in. Say that Graphify documentation indexing may call an LLM API and that LeanCTX telemetry is on by default. Consent lives in `~/.optimax/stack/consent.json`, never in a repository file, and a repository cannot grant it. `--yes` records consent for exactly the `--tools` and `--opt-in` values on that command line.
+An agent must show the plan and get the user's explicit yes before install, wire, retire, or any opt-in. Say that LeanCTX telemetry is on by default. Consent lives in `~/.optimax/stack/consent.json`, never in a repository file, and a repository cannot grant it. `--yes` records consent for exactly the `--tools` and `--opt-in` values on that command line.
 
 ## Invocation
 
-Claude Code: `/optimax:context-stack`. Codex: `$context-stack`. Under the cli surface the SessionStart hook adds the `cli_routing` line instead. The SessionStart hook adds a one-line reminder of this table only when a valid Optimax manifest (or, before migration, the 0.5 to 0.7.2 one) exists and the user has recorded wire consent for Graphify, agentmemory or LeanCTX.
+Claude Code: `/optimax:context-stack`. Codex: `$context-stack`. Under the cli surface the SessionStart hook adds the `cli_routing` line instead. The SessionStart hook adds a one-line reminder of this table only when a valid Optimax manifest (or, before migration, the 0.5 to 0.7.2 one) exists and the user has recorded wire consent for agentmemory or LeanCTX.

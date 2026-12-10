@@ -1,0 +1,6 @@
+interface:
+  display_name: "Impact Brief"
+  short_description: "Print a short static impact brief of the current change"
+  default_prompt: "Use $impact-brief to show what the current change touches, who depends on it and which tests to run."
+policy:
+  allow_implicit_invocation: false

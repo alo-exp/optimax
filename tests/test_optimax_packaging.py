@@ -44,6 +44,9 @@ class OptimaxPackagingTests(unittest.TestCase):
                 self.assertIn('skills/review-ladder/SKILL.md', plugin.namelist())
                 self.assertIn('skills/context-stack/SKILL.md', plugin.namelist())
                 self.assertIn('skills/context-stack/scripts/stack.py', plugin.namelist())
+                self.assertIn('skills/context-stack/scripts/stack_knowledge.py', plugin.namelist())
+                self.assertIn('skills/impact-brief/SKILL.md', plugin.namelist())
+                self.assertIn('skills/impact-brief/scripts/impact_brief.py', plugin.namelist())
                 self.assertFalse(any('install_local' in name for name in plugin.namelist()))
 
     def test_release_outputs_only_plugin_zip(self):
@@ -80,7 +83,8 @@ class OptimaxPackagingTests(unittest.TestCase):
         for relative in ('LICENSE', *builder.MANIFESTS, *builder.ROOT_FILES, *builder.AGENT_FILES,
                          *('skills/optimax/' + name for name in builder.FILES),
                          *('skills/review-ladder/' + name for name in review_files),
-                         *('skills/context-stack/' + name for name in builder.CONTEXT_STACK_FILES)):
+                         *('skills/context-stack/' + name for name in builder.CONTEXT_STACK_FILES),
+                         *('skills/impact-brief/' + name for name in builder.IMPACT_BRIEF_FILES)):
             destination = root / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / relative, destination)
@@ -187,7 +191,11 @@ class OptimaxPackagingTests(unittest.TestCase):
                          'skills/context-stack/tests/test_private.py',
                          'skills/context-stack/__pycache__/secret.pyc',
                          'skills/context-stack/references/unlisted.md',
-                         'skills/context-stack/scripts/unlisted.py')
+                         'skills/context-stack/scripts/unlisted.py',
+                         'skills/impact-brief/tests/test_private.py',
+                         'skills/impact-brief/__pycache__/secret.pyc',
+                         'skills/impact-brief/references/unlisted.md',
+                         'skills/impact-brief/scripts/unlisted.py')
             for relative in sentinels:
                 path = root / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -204,11 +212,14 @@ class OptimaxPackagingTests(unittest.TestCase):
                 expected_context = {'skills/context-stack/' + name for name in builder.CONTEXT_STACK_FILES}
                 self.assertEqual({name for name in plugin.namelist() if name.startswith('skills/context-stack/')},
                                  expected_context)
+                expected_impact = {'skills/impact-brief/' + name for name in builder.IMPACT_BRIEF_FILES}
+                self.assertEqual({name for name in plugin.namelist() if name.startswith('skills/impact-brief/')},
+                                 expected_impact)
                 expected_plugin = {'LICENSE', *builder.MANIFESTS, *builder.ROOT_FILES, *builder.AGENT_FILES,
                                    *('skills/optimax/' + name for name in builder.FILES), *expected_review,
-                                   *expected_context}
+                                   *expected_context, *expected_impact}
                 self.assertEqual(set(plugin.namelist()), expected_plugin)
-                for relative in (*expected_review, *expected_context):
+                for relative in (*expected_review, *expected_context, *expected_impact):
                     self.assertEqual(plugin.read(relative), (root / relative).read_bytes())
                 self.assertEqual(json.loads(plugin.read('.codex-plugin/plugin.json'))['skills'], './skills/')
                 self.assertIn(b'name: review-ladder', plugin.read('skills/review-ladder/SKILL.md'))
@@ -331,7 +342,7 @@ class OptimaxPackagingTests(unittest.TestCase):
             'SKILL.md', 'agents/openai.yaml', 'references/routing.md', 'scripts/__init__.py', 'scripts/stack.py',
             'scripts/stack_runtime.py', 'scripts/stack_toml.py', 'scripts/stack_hosts.py', 'scripts/stack_probe.py',
             'scripts/stack_install.py', 'scripts/stack_redact.py', 'scripts/stack_pins.py',
-            'scripts/stack_cli_surface.py', 'scripts/stack_ensure.py',
+            'scripts/stack_cli_surface.py', 'scripts/stack_ensure.py', 'scripts/stack_knowledge.py',
             # The topic files the SKILL.md core and the routing index point at, read on demand.
             'references/stack/cli-surface.md', 'references/stack/commands.md', 'references/stack/consent.md',
             'references/stack/ensure.md', 'references/stack/first-run.md', 'references/stack/host-facts.md',
@@ -354,6 +365,99 @@ class OptimaxPackagingTests(unittest.TestCase):
                                     env={'PATH': os.environ.get('PATH', ''), 'HOME': str(home)})
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout)['command'], 'status')
+
+    def test_impact_brief_file_list_is_exact_and_the_packaged_script_runs(self):
+        builder = ReleaseDocAndListTests.load_builder(self)
+        self.assertEqual(set(builder.IMPACT_BRIEF_FILES),
+                         {'SKILL.md', 'agents/openai.yaml', 'scripts/impact_brief.py'})
+        on_disk = {p.relative_to(ROOT / 'skills/impact-brief').as_posix()
+                   for p in (ROOT / 'skills/impact-brief').rglob('*') if p.is_file() and '__pycache__' not in p.parts}
+        self.assertEqual(on_disk, set(builder.IMPACT_BRIEF_FILES))
+        with tempfile.TemporaryDirectory() as tmp:
+            build = subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'build_release.py'), '--output', tmp],
+                                   capture_output=True, text=True)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            extracted = Path(tmp) / 'extracted'
+            with zipfile.ZipFile(Path(tmp) / 'optimax-plugin.zip') as plugin:
+                plugin.extractall(extracted)
+            repo = Path(tmp) / 'repo'
+            repo.mkdir()
+            env = {'PATH': os.environ.get('PATH', ''), 'HOME': tmp, 'GIT_CONFIG_GLOBAL': os.devnull}
+            subprocess.run(['git', 'init', '-q', str(repo)], env=env, check=True)
+            (repo / 'a.py').write_text('def packaged_function():\n    return 1\n', encoding='utf-8')
+            done = subprocess.run([sys.executable, '-I', '-B', str(extracted / 'skills/impact-brief/scripts/impact_brief.py'),
+                                   '--mode', 'grep'], cwd=repo, capture_output=True, text=True, env=env)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn('a.py:1 packaged_function', done.stdout)
+
+    def test_invalid_impact_brief_frontmatter_preserves_published_archives(self):
+        headers = (
+            'broken frontmatter\n',
+            '---\nname: optimax\ndescription: valid\ndisable-model-invocation: true\n---\n',
+            '---\nname: impact-brief\ndescription: valid\n---\n',  # an explicit-only skill must say so
+            '---\nname: impact-brief\ndescription: valid\ndisable-model-invocation: false\n---\n',
+            '---\nname: impact-brief\ndescription: valid\ndisable-model-invocation: True\n---\n',
+            '---\nname: impact-brief\ndescription: valid\ndisable-model-invocation: true\n'
+            'disable-model-invocation: true\n---\n',
+            '---\nname: impact-brief\ndescription: valid\ndisable-model-invocation: true\nallowed-tools: Bash\n---\n',
+            '---\nname: impact-brief\ndescription: valid\ndisable-model-invocation: true \n---\n',
+            '---\nname: impact-brief\ndisable-model-invocation: true\n---\n',
+        )
+        for header in headers:
+            with self.subTest(header=header), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve() / 'source'
+                builder, _ = self.release_fixture(root)
+                output = Path(tmp) / 'output'
+                with patch.object(builder, 'ROOT', root), patch.object(builder, 'RUNTIME', root / 'skills/optimax'):
+                    builder.build(output)
+                    previous = (output / 'optimax-plugin.zip').read_bytes()
+                    (root / 'skills/impact-brief/SKILL.md').write_text(header)
+                    with self.assertRaises(ValueError):
+                        builder.build(output)
+                self.assertEqual((output / 'optimax-plugin.zip').read_bytes(), previous)
+
+    def test_frontmatter_allows_only_the_literal_disable_model_invocation_line(self):
+        validation = ReleaseDocAndListTests.load_release_validation(self)
+        check = validation._validate_skill_frontmatter
+        check('---\nname: impact-brief\ndescription: valid\ndisable-model-invocation: true\n---\n', 'impact-brief')
+        check('---\nname: impact-brief\ndisable-model-invocation: true\ndescription: valid\n---\n', 'impact-brief')
+        check('---\nname: review-ladder\ndescription: valid\n---\n', 'review-ladder')  # the line stays optional
+        for extra in ('disable-model-invocation: false', 'disable-model-invocation: yes', 'disable-model-invocation:true',
+                      'disable-model-invocation: "true"', 'disable-model-invocation: true # note',
+                      'user-invocable: false', 'Disable-Model-Invocation: true'):
+            with self.subTest(extra=extra):
+                with self.assertRaises(ValueError):
+                    check('---\nname: impact-brief\ndescription: valid\n%s\n---\n' % extra, 'impact-brief')
+        with self.assertRaises(ValueError):  # at most once
+            check('---\nname: impact-brief\ndescription: valid\ndisable-model-invocation: true\n'
+                  'disable-model-invocation: true\n---\n', 'impact-brief')
+        with self.assertRaises(ValueError):  # a missing required field still fails
+            check('---\nname: impact-brief\ndisable-model-invocation: true\n---\n', 'impact-brief')
+
+    def test_impact_brief_unsafe_or_missing_sources_fail_before_publication(self):
+        for relative in ('skills/impact-brief/SKILL.md', 'skills/impact-brief/scripts/impact_brief.py',
+                         'skills/impact-brief/scripts', 'skills/impact-brief'):
+            with self.subTest(relative=relative), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve() / 'source'
+                builder, _ = self.release_fixture(root)
+                path = root / relative
+                target = Path(tmp) / 'foreign'
+                path.rename(target)
+                path.symlink_to(target, target_is_directory=target.is_dir())
+                output = Path(tmp) / 'output'
+                output.mkdir()
+                (output / 'optimax-plugin.zip').write_bytes(b'previous')
+                with patch.object(builder, 'ROOT', root), patch.object(builder, 'RUNTIME', root / 'skills/optimax'):
+                    with self.assertRaisesRegex(ValueError, 'symlink'):
+                        builder.build(output)
+                self.assertEqual((output / 'optimax-plugin.zip').read_bytes(), b'previous')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / 'source'
+            builder, _ = self.release_fixture(root)
+            (root / 'skills/impact-brief/agents/openai.yaml').unlink()
+            with patch.object(builder, 'ROOT', root), patch.object(builder, 'RUNTIME', root / 'skills/optimax'):
+                with self.assertRaisesRegex(ValueError, 'missing release file'):
+                    builder.build(Path(tmp) / 'output')
 
     def test_manifests_credit_alo_labs(self):
         for name in ('.codex-plugin/plugin.json', '.claude-plugin/plugin.json'):
@@ -604,6 +708,12 @@ class ReleaseDocAndListTests(unittest.TestCase):
         builder = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(builder)
         return builder
+
+    def load_release_validation(self):
+        spec = importlib.util.spec_from_file_location('packaging_release_validation', ROOT / 'release_validation.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
 
     def test_the_releasing_page_states_the_archive_member_count_the_builder_writes(self):
         page = (ROOT / 'site/content/docs/releasing.md').read_text(encoding='utf-8')

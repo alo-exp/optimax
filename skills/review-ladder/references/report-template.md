@@ -6,7 +6,7 @@ Record the mode (`--fix-after-ladder` or `--fix-per-rung`) and any recorded mode
 
 ## Rung coverage
 
-Record per pass the stack line used (`optimax-stack: graphify=<absolute path to graph.json>; leanctx=exact; agentmemory=off`, or the `unavailable` form), the graph build command on the frozen copy and the candidate revision it indexed. The guard checks the brief, not each tool call, so a reviewer's actual tool use is reported only as far as the report can show it.
+Record per pass the stack line used (`optimax-stack: leanctx=exact; agentmemory=off`, or the `leanctx=unavailable` form) and the candidate revision it reviewed. The guard checks the brief, not each tool call, so a reviewer's actual tool use is reported only as far as the report can show it.
 
 | Rung: requested / verified effective model and effort | Reviewed candidate | Covered scope and coverage basis | Clean streak | Observations / unique confirmed IDs (blocking / S4) / closed / deferred | Blocker |
 | --- | --- | --- | --- | --- | --- |

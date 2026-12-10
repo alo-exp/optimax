@@ -297,7 +297,7 @@ class ChangelogDocTests(DocTestCase):
             # context stack
             "`wire --surface cli`", "`--remove-mcp`", "`ensure`", "`recall`", "`on --auto-install`",
             "per-host back-off", "24-hour per-tool failure back-off", "a new pin table resets", "256 kib",
-            "registry, mirror and ca variables", "`xdg_config_home`", "graphify-mcp", "~/.optimax/stack/bin",
+            "registry, mirror and ca variables", "`xdg_config_home`", "~/.optimax/stack/bin",
             "`node_modules/.bin`", "stale", "`stack.py repair`", "inside the project or the working directory",
             "`ensure --tools \"\"` is a usage error", "a relative `optimax_stack_home`",
             "the role agents' tools now include the stack's mcp servers", "no line is printed on windows",
@@ -312,7 +312,8 @@ class ChangelogDocTests(DocTestCase):
         self.assertDocHasAll(text, (
             "upgrading from 0.7.6", "claude plugin update optimax@alo-labs", "codex plugin add optimax@alo-labs-codex",
             "hooks need review", "all six optimax hooks", "optimax guard active (0.7.7)",
-            "auto-install consent must be given again", "pins hash changed", "graphify-mcp",
+            "auto-install consent must be given again", "pins hash changed", "a 0.7.6 reader rejects",
+            "stack.py knowledge", "retire --tools graphify", "impact-brief", "$impact-brief",
             "a role agent must match the run's role",
         ), "the 0.7.7 upgrade steps")
         steps = text.split("upgrading from 0.7.6", 1)[1].split("changes.", 1)[0]
@@ -1365,7 +1366,7 @@ class Release076RepairDocTests(DocTestCase):
 
     def test_the_readme_states_the_review_stack_line_and_the_review_session_checks(self):
         self.assertDocHasAll(normal(read("README.md")), (
-            "optimax-stack: graphify=", "a separate reviewer session", "agentmemory calls",
+            "optimax-stack: leanctx=exact", "a separate reviewer session", "agentmemory calls",
             "`signatures` views", "not checked at a codex spawn",
         ), "README.md")
 
@@ -1734,7 +1735,7 @@ class FinalReviewDocTodoTests(DocTestCase):
         both = skill + " " + routing
         self.assertDocHasAll(both, (
             "~/.optimax/stack/bin", "`$optimax_stack_home/bin`", "node_modules/.bin", "even off path",
-            "links graphify-mcp", "only the mcp entries of tools the recorded routing line names", "keeps its entry",
+            "only the mcp entries of tools the recorded routing line names", "keeps its entry",
             "stale", "`stack.py wire --yes`", "`stack.py repair`", "inside the project or the working directory",
             "even as a symlink",
         ), "context-stack SKILL.md and routing.md")
@@ -1756,8 +1757,10 @@ class ReviewLadderBriefDocTests(DocTestCase):
 
     def test_fix_verification_is_diff_scoped_while_every_clean_pass_stays_full_scope(self):
         text = normal(read("skills/review-ladder/SKILL.md"))
-        self.assertDocHas(text, "verifying a fix batch is scoped to the diff and its blast radius (`graphify affected`); "
-                                "every clean pass still covers the full scope.", "review-ladder SKILL.md")
+        self.assertDocHas(text, "verifying a fix batch is scoped to the diff and its blast radius (callers and tests "
+                                "found by search); every clean pass still covers the full scope.", "review-ladder SKILL.md")
+        self.assertDocLacks(text, "graphify", "review-ladder SKILL.md")
+        self.assertDocLacks(text, "impact-brief", "review-ladder SKILL.md")  # not part of the review ladder
         self.assertDocLacks(text, "require a fresh full-scope inspection and verification of claimed fixes", "review-ladder SKILL.md")
         # The two-clean-pass rule itself is unchanged.
         self.assertDocHas(text, "after two consecutive complete clean passes, advance to the next rung.", "review-ladder SKILL.md")
@@ -1766,6 +1769,60 @@ class ReviewLadderBriefDocTests(DocTestCase):
         text = normal(read("skills/review-ladder/SKILL.md"))
         self.assertDocHas(text, "`turn budget: n turns`", "review-ladder SKILL.md")
         self.assertDocHas(text, "as well as the work limit", "review-ladder SKILL.md")
+
+
+class GraphifyLeftAgentsDocTests(DocTestCase):
+    """0.7.7: Graphify is opt-in team knowledge (`stack.py knowledge`); no agent-facing text routes to it."""
+
+    AGENT_FILES = ("agents/optimax-executor.md", "agents/optimax-executor-haiku.md", "agents/optimax-reviewer.md",
+                   "agents/optimax-reviewer-haiku.md", "agents/optimax-advisor.md")
+    AGENT_DOCS = ("skills/context-stack/SKILL.md", "skills/context-stack/references/routing.md",
+                  "skills/context-stack/references/routing/table.md", "skills/context-stack/references/routing/rules.md",
+                  "skills/context-stack/references/stack/consent.md", "skills/context-stack/references/stack/manifest.md",
+                  "skills/context-stack/references/stack/cli-surface.md", "skills/review-ladder/SKILL.md",
+                  "skills/review-ladder/references/sweep/launch-rules.md",
+                  "skills/review-ladder/references/sweep/reviewer-briefs.md",
+                  "skills/review-ladder/references/report-template.md")
+
+    def test_no_agent_file_lists_a_graphify_mcp_tool(self):
+        for path in self.AGENT_FILES:
+            with self.subTest(path=path):
+                self.assertNotIn("mcp__graphify__", read(path))
+
+    def test_the_routing_table_has_no_graphify_owner_or_cli_route(self):
+        for path in ("skills/context-stack/references/routing/table.md", "skills/context-stack/SKILL.md"):
+            with self.subTest(path=path):
+                text = normal(read(path))
+                self.assertDocLacks(text, "graphify query", path)
+                self.assertDocLacks(text, "orient with graphify", path)
+                self.assertDocLacks(text, "| graphify |", path)
+
+    def test_context_stack_docs_name_the_knowledge_command_and_the_retire_step(self):
+        cmds = normal(read("skills/context-stack/references/stack/commands.md"))
+        self.assertDocHasAll(cmds, ("`knowledge`", "`stack.py knowledge`", "`retire --tools graphify`"),
+                             "context-stack commands.md")
+        skill = normal(read("skills/context-stack/SKILL.md"))
+        self.assertDocHasAll(skill, ("stack.py knowledge", "retire --tools graphify"), "context-stack SKILL.md")
+
+    def test_consent_no_longer_discloses_a_graphify_llm_step(self):
+        text = normal(read("skills/context-stack/references/stack/consent.md"))
+        self.assertDocLacks(text, "graphify indexing", "consent.md")
+        self.assertDocLacks(text, "may call an llm api", "consent.md")
+
+    def test_agent_docs_do_not_orient_with_graphify(self):
+        for path in self.AGENT_DOCS:
+            with self.subTest(path=path):
+                text = normal(read(path))
+                self.assertDocLacks(text, "orient with graphify", path)
+                self.assertDocLacks(text, "graphify affected", path)
+                self.assertDocLacks(text, "mcp__graphify__", path)
+
+    def test_impact_brief_is_not_part_of_the_review_ladder(self):
+        for path in ("skills/review-ladder/SKILL.md", "skills/review-ladder/references/sweep/launch-rules.md",
+                     "skills/review-ladder/references/sweep/reviewer-briefs.md",
+                     "skills/review-ladder/references/report-template.md"):
+            with self.subTest(path=path):
+                self.assertDocLacks(normal(read(path)), "impact-brief", path)
 
 
 class Release077DocsBatchTests(DocTestCase):
@@ -1816,6 +1873,7 @@ class Release077DocsBatchTests(DocTestCase):
             "per-host back-off", "24-hour per-tool failure back-off", "a new pin table resets",
             "256 kib", "registry, mirror and ca variables", "`--remove-mcp` keeps",
             "the role agents' tools now include the stack's mcp servers", "user settings only",
+            "stack.py knowledge", "retire --tools graphify", "impact-brief", "code-only", "no llm step",
             "a role agent must match the run's role", "capped at 200", "computed at assess",
         ), "the 0.7.7 CHANGELOG section")
         self.assertDocLacks(text, "about 50 ms", "the 0.7.7 CHANGELOG section")

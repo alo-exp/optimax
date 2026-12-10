@@ -4099,12 +4099,11 @@ class ReviewStackDispatchTests(StackCase):
         super().setUp()
         self.enable()
 
-    def test_missing_line_is_denied_and_the_text_prints_the_line_and_the_graph_command(self):
+    def test_missing_line_is_denied_and_the_text_prints_the_line(self):
         self.manifest()
         reason = self.denial(self.review())
-        self.assertIn("optimax-stack: graphify=<absolute path to graph.json>; leanctx=exact; agentmemory=off", reason)
-        self.assertIn("graphify update <copy> --no-cluster", reason)
-        self.assertIn("frozen copy", reason)
+        self.assertIn("optimax-stack: leanctx=exact; agentmemory=off", reason)
+        self.assertNotIn("graphify update", reason)  # 0.7.7: no graph to build
         self.assertNotIn("prepare", reason)
 
     def test_a_bad_graph_path_of_200_characters_is_printed_in_full(self):
@@ -4138,13 +4137,13 @@ class ReviewStackDispatchTests(StackCase):
             with self.subTest(line=line):
                 self.assertAllowed(self.review(line))
 
-    def test_a_manifest_that_lists_only_graphify_needs_the_graph_and_not_leanctx(self):
+    def test_a_manifest_that_lists_only_graphify_needs_nothing(self):
+        # 0.7.7: Graphify is not an agent tool, so a manifest that lists only Graphify lists no review tool.
         self.manifest(("graphify",))
         graph = self.graph()
         self.assertAllowed(self.review("optimax-stack: graphify=%s; agentmemory=off" % graph))
-        reason = self.denial(self.review("optimax-stack: leanctx=exact; agentmemory=off"))
-        self.assertIn("graphify=<absolute path to graph.json>", reason)
-        self.assertNotIn("leanctx=exact;", reason.split("optimax-stack:")[-1].split("\n")[0])
+        self.assertAllowed(self.review("optimax-stack: leanctx=exact; agentmemory=off"))
+        self.assertAllowed(self.review())
 
     def test_a_manifest_that_lists_only_leanctx_needs_exact_and_not_a_graph(self):
         self.manifest(("leanctx",))
@@ -4192,9 +4191,10 @@ class ReviewStackDispatchTests(StackCase):
         folder = self.copy / "folder" / "graph.json"
         folder.mkdir(parents=True)
         for graph in (str(self.copy / "nowhere" / "graph.json"), str(link), str(other), str(folder),
-                      "graphify-out/graph.json", "unavailable", "", good + ";x"):
+                      "graphify-out/graph.json", "", good + ";x"):
             with self.subTest(graph=graph):
                 self.denial(self.review(self.line(graph)))
+        self.assertAllowed(self.review(self.line("unavailable")))  # 0.7.7: a graph is never required
 
     def test_a_given_graph_path_is_checked_even_when_the_manifest_is_missing(self):
         self.denial(self.review(self.line(str(self.copy / "nowhere" / "graph.json"))))
@@ -4382,6 +4382,32 @@ class ReviewStackDispatchTests(StackCase):
         self.assertLessEqual(len(reason.splitlines()), 10, reason)
 
 
+class GraphifyLeftReviewsTests(StackCase):
+    """0.7.7: Graphify is no longer an agent tool, so a review never has to build or name a graph, even when a
+    0.7.6 manifest still lists Graphify."""
+
+    def setUp(self):
+        super().setUp()
+        self.enable()
+
+    def test_a_manifest_that_still_lists_graphify_needs_no_graph(self):
+        self.manifest()  # graphify, agentmemory, leanctx: what 0.7.6 wrote
+        self.assertAllowed(self.review(self.line()))
+        self.assertAllowed(self.review(self.line(graphify="unavailable")))
+
+    def test_the_denial_prints_the_line_without_graphify_and_no_graph_command(self):
+        self.manifest()
+        reason = self.denial(self.review())
+        self.assertIn("optimax-stack: leanctx=exact; agentmemory=off", reason)
+        self.assertNotIn("graphify update", reason)
+        self.assertNotIn("graph.json", reason)
+
+    def test_without_a_manifest_the_denial_line_names_no_graphify_field(self):
+        reason = self.denial(self.review(self.line(leanctx="unavailable", agentmemory="on")))
+        self.assertIn("optimax-stack: leanctx=unavailable; agentmemory=off", reason)
+        self.assertNotIn("graphify", reason)
+
+
 class ReviewPromptTests(StackCase):
     """S7 (a), session path: a UserPromptSubmit that carries the review marker needs the same stack line."""
 
@@ -4415,8 +4441,8 @@ class ReviewPromptTests(StackCase):
     def test_a_review_prompt_without_the_stack_line_is_blocked_with_the_fix_text(self):
         self.manifest()
         reason = self.blocked(self.prompt_payload("You are a reviewer.\n" + REVIEW + "\nReview src/."))
-        self.assertIn("optimax-stack: graphify=<absolute path to graph.json>; leanctx=exact; agentmemory=off", reason)
-        self.assertIn("graphify update <copy> --no-cluster", reason)
+        self.assertIn("optimax-stack: leanctx=exact; agentmemory=off", reason)  # 0.7.7: no Graphify
+        self.assertNotIn("graphify update", reason)
 
     def test_a_review_prompt_with_a_valid_line_goes_through(self):
         self.manifest()
@@ -5113,7 +5139,7 @@ class CodexLiveLogTests(StackCase):
         output = json.loads(result.stdout)
         self.assertEqual((output["decision"], output["reason"].splitlines()[0]),
                          ("block", "Optimax review guard: expected policy stop, not a crash. Do this, then resend the prompt:"))
-        self.assertIn("optimax-stack: graphify=<absolute path to graph.json>", output["reason"])
+        self.assertIn("optimax-stack: leanctx=exact; agentmemory=off", output["reason"])  # 0.7.7: no Graphify
         self.assertAllowed(self.child_prompt(log, "Review src/.\n" + self.line(self.graph())))
         self.assertAllowed(self.child_prompt(log), env=dict(self.env, OPTIMAX_GUARD="0"))
         self.assertAllowed(self.child_prompt(log, "Review src/."), env=dict(self.env, OPTIMAX_STACK_HOME=str(self.base / "none")))

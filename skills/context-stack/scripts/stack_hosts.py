@@ -881,6 +881,94 @@ def _is_cm_server(name: Any, entry: Any) -> bool:
     return False
 
 
+GRAPHIFY_REGISTRATION_HEADING = "# graphify"
+GRAPHIFY_REGISTRATION_BULLET = "- **graphify** (`"  # the bullet `graphify install` writes under the heading
+GRAPHIFY_VERSION_STAMP = ".graphify_version"  # `graphify install` stamps every skill copy it writes
+
+
+def _is_graphify_server(name: Any, entry: Any) -> bool:
+    """A server registration that launches Graphify's MCP server: the key ``graphify`` or a ``graphify-mcp`` program."""
+    if str(name).strip().lower() == "graphify":
+        return True
+    return isinstance(entry, Mapping) and _program_name(entry.get("command")) in ("graphify-mcp", "graphify")
+
+
+def _retired_server(name: Any, entry: Any, tools: Iterable[str] = rt.RETIRED_TOOLS) -> Optional[str]:
+    """The retired tool an MCP registration launches (``context_mode`` or ``graphify``), else None."""
+    tools = tuple(tools)
+    if "context_mode" in tools and _is_cm_server(name, entry):
+        return "context_mode"
+    if "graphify" in tools and _is_graphify_server(name, entry):
+        return "graphify"
+    return None
+
+
+def _graphify_sections(text: str) -> List[Tuple[int, int]]:
+    """Line spans ``[start, end)`` of each exact ``# graphify`` H1 section (it runs to the next H1)."""
+    lines = text.split("\n")
+    spans = []  # type: List[Tuple[int, int]]
+    for start, line in enumerate(lines):
+        if line.strip() == GRAPHIFY_REGISTRATION_HEADING:
+            end = next((j for j in range(start + 1, len(lines)) if lines[j].startswith("# ")), len(lines))
+            spans.append((start, end))
+    return spans
+
+
+def strip_graphify_registration(text: Optional[str]) -> Optional[str]:
+    """``text`` without the skill registration `graphify install` wrote into a CLAUDE.md, or None when there is none
+    to remove.  Only a ``# graphify`` section that carries graphify's own bullet goes; a file that also holds a
+    hand-written ``# graphify`` section is left as it is (None), as `graphify uninstall` does."""
+    if not text or GRAPHIFY_REGISTRATION_HEADING not in text:
+        return None
+    lines = text.split("\n")
+    spans = _graphify_sections(text)
+    written = [any(l.startswith(GRAPHIFY_REGISTRATION_BULLET) for l in lines[a + 1:b]) for a, b in spans]
+    if not spans or not all(written):
+        return None
+    for start, end in reversed(spans):
+        del lines[start:end]
+    out = "\n".join(lines)
+    while "\n\n\n" in out:
+        out = out.replace("\n\n\n", "\n\n")
+    return out.strip("\n") + "\n" if out.strip() else ""
+
+
+def graphify_skill_files(host_dir: Path) -> List[Path]:
+    """The files of the Graphify skill copy `graphify install` wrote under ``<host_dir>/skills/graphify`` (it stamps
+    each copy with ``.graphify_version``); empty when there is none or the folder is not graphify's own."""
+    root = Path(host_dir) / "skills" / "graphify"
+    try:
+        if root.is_symlink() or not root.is_dir() or not (root / GRAPHIFY_VERSION_STAMP).is_file():
+            return []
+        return sorted(p for p in root.rglob("*") if p.is_file() or p.is_symlink())
+    except OSError:
+        return []
+
+
+def _plan_graphify_files(host: str, host_dir: Path, pending: Optional[Mapping[str, str]]) -> List[Change]:
+    """Delete the Graphify skill copy in ``host_dir`` and (Claude) its CLAUDE.md registration."""
+    changes = []  # type: List[Change]
+    for path in graphify_skill_files(host_dir):
+        try:
+            before = _read_text(path, pending)
+        except ValueError as exc:
+            changes.append(_blocked(path, host, str(exc), None))
+            continue
+        changes.append(Change(path, "delete the Graphify skill file {}".format(path), before, None, kind="delete",
+                              host=host))
+    if host == "claude":
+        md = Path(host_dir) / "CLAUDE.md"
+        try:
+            text = _read_text(md, pending)
+        except ValueError as exc:
+            return changes + [_blocked(md, host, str(exc), None)]
+        cleaned = strip_graphify_registration(text)
+        if cleaned is not None:
+            changes.append(Change(md, "remove the Graphify skill registration (`# graphify` section) from {}".format(md),
+                                  text, cleaned, host=host))
+    return changes
+
+
 def _retire_hook_specs(table: Mapping[str, Any], tools: Iterable[str]) -> List[Tuple[str, Sequence[str]]]:
     specs = []  # type: List[Tuple[str, Sequence[str]]]
     for tool in tools:
@@ -896,21 +984,26 @@ def plan_retire_claude(home: Optional[Any] = None, env: Optional[Mapping[str, st
     changes = []  # type: List[Change]
     tools = tuple(tools)
     cj_path = claude_json_path(home, env)
-    if "context_mode" in tools:
+    if "context_mode" in tools or "graphify" in tools:
         data, text, blocked = _json_object(cj_path, "claude", pending)
         if blocked is not None:
             if text is not None or cj_path.exists():
                 changes.append(blocked)
         else:
             servers = data.get("mcpServers")
-            doomed = [n for n, e in servers.items() if _is_cm_server(n, e)] if isinstance(servers, dict) else []
+            found = [(n, _retired_server(n, e, tools)) for n, e in servers.items()] if isinstance(servers, dict) else []
+            doomed = [(n, t) for n, t in found if t]
             if doomed:
                 new = copy.deepcopy(data)
-                for name in doomed:
+                for name, _ in doomed:
                     del new["mcpServers"][name]
-                changes.append(Change(cj_path, "remove Context Mode MCP server{} {} from ~/.claude.json".format(
-                    "s" if len(doomed) > 1 else "", ", ".join(doomed)), text, _dump_json(new, text), host="claude",
-                    receipts=[("claude", "context-mode", None)]))
+                labels = sorted({"Context Mode" if t == "context_mode" else "Graphify" for _, t in doomed})
+                receipts = [("claude", rt.MCP_NAMES[t], None) for t in sorted({t for _, t in doomed})]
+                changes.append(Change(cj_path, "remove {} MCP server{} {} from ~/.claude.json".format(
+                    " and ".join(labels), "s" if len(doomed) > 1 else "", ", ".join(n for n, _ in doomed)), text,
+                    _dump_json(new, text), host="claude", receipts=receipts))
+    if "graphify" in tools:
+        changes.extend(_plan_graphify_files("claude", claude_dir(home, env), pending))
     path = claude_settings_path(home, env)
     data, text, blocked = _json_object(path, "claude", pending)
     if blocked is not None:
@@ -926,12 +1019,14 @@ def plan_retire_claude(home: Optional[Any] = None, env: Optional[Mapping[str, st
         for command in _strip_hooks(new["hooks"], _retire_hook_specs(RETIRE_CLAUDE_HOOKS, tools)):
             notes.append("remove retired hook '{}'".format(command))
     infos = []  # type: List[Change]
-    if "context_mode" in tools:
-        servers = new.get("mcpServers")
-        doomed = [n for n, e in servers.items() if _is_cm_server(n, e)] if isinstance(servers, dict) else []
-        for name in doomed:
+    servers = new.get("mcpServers")
+    doomed = [(n, _retired_server(n, e, tools)) for n, e in servers.items()] if isinstance(servers, dict) else []
+    for name, tool in doomed:
+        if tool:
             del servers[name]
-            notes.append("remove Context Mode MCP server '{}' from settings.json".format(name))
+            notes.append("remove {} MCP server '{}' from settings.json".format(
+                "Context Mode" if tool == "context_mode" else "Graphify", name))
+    if "context_mode" in tools:
         plugins = new.get("enabledPlugins")
         if isinstance(plugins, dict) and plugins.get(CM_PLUGIN) is True:
             if disable_cm_plugin:
@@ -967,7 +1062,9 @@ def plan_retire_codex(home: Optional[Any] = None, env: Optional[Mapping[str, str
             changes.append(Change(path, "; ".join("remove retired hook '{}'".format(c) for c in removed), text,
                                   _dump_json(new, text), host="codex"))
             changes.append(Change(path, "info: " + RETRUST_NOTE, text, text, kind="info", host="codex"))
-    if "context_mode" in tools:
+    if "graphify" in tools:
+        changes.extend(_plan_graphify_files("codex", codex_dir(home, env), pending))
+    if "context_mode" in tools or "graphify" in tools:
         cfg = codex_config_path(home, env)
         try:
             original = _read_text(cfg, pending)
@@ -976,16 +1073,20 @@ def plan_retire_codex(home: Optional[Any] = None, env: Optional[Mapping[str, str
         if original:
             try:
                 tables = stack_toml.loads(original).get(stack_toml.ROOT)
-                names = [n for n, e in tables.items() if _is_cm_server(n, e)] if isinstance(tables, dict) else []
+                found = [(n, _retired_server(n, e, tools)) for n, e in tables.items()] if isinstance(tables, dict) else []
+                doomed = [(n, t) for n, t in found if t]
                 text2 = original
-                for name in names:
+                for name, _ in doomed:
                     text2 = stack_toml.remove_server(text2, name)
             except stack_toml.TomlEditError as exc:
                 return changes + [_blocked(cfg, "codex", "{}: {}".format(cfg, exc), original)]
-            if names:
-                changes.append(Change(cfg, "remove Context Mode MCP table{} {} from config.toml".format(
-                    "s" if len(names) > 1 else "", ", ".join("[mcp_servers.%s]" % n for n in names)), original, text2,
-                    host="codex", receipts=[("codex", "context-mode", None)]))
+            if doomed:
+                labels = sorted({"Context Mode" if t == "context_mode" else "Graphify" for _, t in doomed})
+                receipts = [("codex", rt.MCP_NAMES[t], None) for t in sorted({t for _, t in doomed})]
+                changes.append(Change(cfg, "remove {} MCP table{} {} from config.toml".format(
+                    " and ".join(labels), "s" if len(doomed) > 1 else "",
+                    ", ".join("[mcp_servers.%s]" % n for n, _ in doomed)), original, text2, host="codex",
+                    receipts=receipts))
     return changes
 
 
@@ -1028,7 +1129,7 @@ def _hook_findings(events: Mapping[str, Any], table: Mapping[str, Any], host: st
 def retired_wiring(home: Optional[Any] = None, hosts: Sequence[str] = ("claude", "codex"),
                    project: Optional[Any] = None, unreadable: Optional[List[Dict[str, str]]] = None,
                    env: Optional[Mapping[str, str]] = None) -> List[Dict[str, Any]]:
-    """Everything that still wires RTK or Context Mode on the selected hosts (read only).
+    """Everything that still wires RTK, Context Mode or (since 0.7.7) Graphify on the selected hosts (read only).
 
     ``scope`` is ``user`` for what Optimax's wiring writes and ``retire`` removes, and ``project`` for registrations
     inside a project (``~/.claude.json`` projects, ``.mcp.json``) that are reported but never edited.  A config
@@ -1058,21 +1159,25 @@ def retired_wiring(home: Optional[Any] = None, hosts: Sequence[str] = ("claude",
         for source, label in ((cj, cj_path), (settings, settings_path)):
             servers = source.get("mcpServers")
             for name, entry in (servers.items() if isinstance(servers, dict) else []):
-                if _is_cm_server(name, entry):
-                    found.append(_finding("context_mode", "claude", "mcp", label, "mcpServers.{}".format(name)))
+                tool = _retired_server(name, entry)
+                if tool:
+                    found.append(_finding(tool, "claude", "mcp", label, "mcpServers.{}".format(name)))
         projects = cj.get("projects")
         for root, body in sorted(projects.items()) if isinstance(projects, dict) else []:
             servers = body.get("mcpServers") if isinstance(body, dict) else None
             for name, entry in (servers.items() if isinstance(servers, dict) else []):
-                if _is_cm_server(name, entry):
-                    found.append(_finding("context_mode", "claude", "mcp", cj_path,
+                tool = _retired_server(name, entry)
+                if tool:
+                    found.append(_finding(tool, "claude", "mcp", cj_path,
                                           "projects[{}].mcpServers.{}".format(root, name), "project"))
         if project is not None:
             mcp = load(Path(project) / ".mcp.json", report=False)  # project scope: never decides the user-level state
             for name, entry in (mcp.get("mcpServers") or {}).items() if isinstance(mcp.get("mcpServers"), dict) else []:
-                if _is_cm_server(name, entry):
-                    found.append(_finding("context_mode", "claude", "mcp", Path(project) / ".mcp.json",
+                tool = _retired_server(name, entry)
+                if tool:
+                    found.append(_finding(tool, "claude", "mcp", Path(project) / ".mcp.json",
                                           "mcpServers.{}".format(name), "project"))
+        found += _graphify_file_findings("claude", claude_dir(home, env))
         plugins = settings.get("enabledPlugins")
         if isinstance(plugins, dict) and plugins.get(CM_PLUGIN) is True:
             found.append(_finding("context_mode", "claude", "plugin", settings_path, "enabledPlugins.{}".format(CM_PLUGIN)))
@@ -1080,6 +1185,7 @@ def retired_wiring(home: Optional[Any] = None, hosts: Sequence[str] = ("claude",
     if "codex" in hosts:
         hooks_path, cfg_path = codex_hooks_path(home, env), codex_config_path(home, env)
         found += _hook_findings(_hooks_of(load(hooks_path)), RETIRE_CODEX_HOOKS, "codex", hooks_path)
+        found += _graphify_file_findings("codex", codex_dir(home, env))
         try:
             text = cfg_path.read_bytes().decode("utf-8")
         except FileNotFoundError:
@@ -1096,9 +1202,26 @@ def retired_wiring(home: Optional[Any] = None, hosts: Sequence[str] = ("claude",
                 if unreadable is not None:
                     unreadable.append({"path": str(cfg_path), "reason": str(exc)})
             for name, entry in (tables.items() if isinstance(tables, dict) else []):
-                if _is_cm_server(name, entry):
-                    found.append(_finding("context_mode", "codex", "mcp", cfg_path, "mcp_servers.{}".format(name)))
+                tool = _retired_server(name, entry)
+                if tool:
+                    found.append(_finding(tool, "codex", "mcp", cfg_path, "mcp_servers.{}".format(name)))
     return found
+
+
+def _graphify_file_findings(host: str, host_dir: Path) -> List[Dict[str, Any]]:
+    """The Graphify skill copy and (Claude) CLAUDE.md registration that `graphify install` left in ``host_dir``."""
+    out = []  # type: List[Dict[str, Any]]
+    if graphify_skill_files(host_dir):
+        out.append(_finding("graphify", host, "skill", Path(host_dir) / "skills" / "graphify", "skill copy"))
+    if host == "claude":
+        md = Path(host_dir) / "CLAUDE.md"
+        try:
+            text = md.read_bytes().decode("utf-8") if md.is_file() else None
+        except (OSError, UnicodeDecodeError):
+            text = None
+        if strip_graphify_registration(text) is not None:
+            out.append(_finding("graphify", host, "instructions", md, "`# graphify` skill registration"))
+    return out
 
 
 def _hooks_of(data: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -1176,7 +1299,7 @@ def plan_leanctx_config(home: Optional[Any] = None, env: Optional[Mapping[str, s
         target = sorted((set(current) - set(removable)) | set(disabled_tools or ()))
         reasons = []
         if missing:
-            reasons.append("hide tools that overlap agentmemory, Graphify or the host shell: " + ", ".join(missing))
+            reasons.append("hide tools Optimax does not route to (they overlap agentmemory or the host shell): " + ", ".join(missing))
         if removable:
             reasons.append("stop hiding tools LeanCTX now serves itself because Context Mode is retired: "
                            + ", ".join(removable))
@@ -1440,6 +1563,19 @@ def _backup_name(path: Path) -> str:
     return re.sub(r"[:\\/]+", "__", str(path)).strip("_")
 
 
+def _prune_empty_skill_dirs(path: Path) -> None:
+    """After deleting a skill file, remove the folders it leaves empty, up to and including ``skills/graphify``."""
+    parent = path.parent
+    while parent.name and parent.parent.name:
+        try:
+            parent.rmdir()
+        except OSError:
+            return
+        if parent.name == "graphify" and parent.parent.name == "skills":
+            return
+        parent = parent.parent
+
+
 def apply(changes: Iterable[Change], env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None,
           dry_run: bool = False) -> ApplyResult:
     """Write every ``write`` change atomically, with backup and post-write validation."""
@@ -1519,6 +1655,41 @@ def apply(changes: Iterable[Change], env: Optional[Mapping[str, str]] = None, ho
             result.applied.append(key)
         for change in chain:
             pending_receipts.extend(change.receipts)
+    for change in changes:
+        if change.kind != "delete":
+            continue
+        path = Path(str(change.path))
+        try:
+            current = _read_text(path)
+        except ValueError as exc:
+            result.errors.append(str(exc))
+            continue
+        if current is None:  # already gone
+            continue
+        if current != change.before:
+            result.errors.append("{} changed since it was planned; refusing to delete it (re-run plan)".format(path))
+            continue
+        if dry_run:
+            result.applied.append(str(path))
+            continue
+        if backup_root is None:
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+            backup_root = rt.backups_dir(env, home) / stamp
+        backup = backup_root / _backup_name(path)
+        try:
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                os.chmod(str(backup.parent), 0o700)
+            except OSError:
+                pass
+            _atomic_write(backup, current, default_mode=0o600)
+            result.backups.append(str(backup))
+            path.unlink()
+        except OSError as exc:
+            result.errors.append("could not delete {}: {}".format(path, exc))
+            continue
+        result.applied.append(str(path))
+        _prune_empty_skill_dirs(path)
     if backup_root is not None:
         rt.prune_backups(env, home)  # the backups just written must not pile up past the bound
     if pending_receipts and not dry_run:

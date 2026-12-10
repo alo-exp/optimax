@@ -1,4 +1,4 @@
-"""Idempotent, consent-gated installer for the three context-stack CLIs (Graphify, agentmemory, LeanCTX).
+"""Idempotent, consent-gated installer for the context-stack CLIs (agentmemory, LeanCTX).
 
 It runs only when a person or a script runs it: `stack.py ensure` or `stack_ensure.py ensure` in the
 foreground; `stack.py ensure --background`, which starts one detached `stack_ensure.py ensure --background`
@@ -216,8 +216,8 @@ def consent(env, home=None):
     return {"ok": True, "source": str(record.get("source") or "record"), "notice": None, "tools": list(tools)}
 
 
-def record_consent(source, tools=stack_pins.ALLOWED_TOOLS, home=None, env=None, now=None):
-    tools = list(tools)
+def record_consent(source, tools=None, home=None, env=None, now=None):
+    tools = list(stack_pins.ALLOWED_TOOLS if tools is None else tools)
     if not tools or not set(tools) <= set(stack_pins.ALLOWED_TOOLS):
         raise ValueError("tools must be a non-empty subset of %r" % (stack_pins.ALLOWED_TOOLS,))
     if not isinstance(source, str) or not source:

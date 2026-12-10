@@ -1,7 +1,7 @@
 ---
 name: optimax-advisor
 description: Read-only Optimax planning and design advisor; consult before implementation.
-tools: Read, Grep, Glob, WebFetch, WebSearch, mcp__graphify__*, mcp__leanctx__*
+tools: Read, Grep, Glob, WebFetch, WebSearch, mcp__leanctx__*
 maxTurns: 200
 autoCompactWindow: 150000
 ---

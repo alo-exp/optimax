@@ -1,7 +1,7 @@
 ---
 name: optimax-reviewer-haiku
 description: Read-only Optimax reviewer for review-ladder passes and research; reports findings (Haiku).
-tools: Read, Grep, Glob, Bash, WebFetch, WebSearch, mcp__graphify__*, mcp__leanctx__*
+tools: Read, Grep, Glob, Bash, WebFetch, WebSearch, mcp__leanctx__*
 maxTurns: 200
 autoCompactWindow: 100000
 ---

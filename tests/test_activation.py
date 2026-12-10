@@ -1029,7 +1029,7 @@ class StackReminderTests(Sandbox):
         return self.home / ".optimax" / "stack" / "consent.json"
 
     def put_consent(self, tools=None, path=None):
-        tools = {"graphify": {"install": "granted", "wire": "granted"}} if tools is None else tools
+        tools = {"leanctx": {"install": "granted", "wire": "granted"}} if tools is None else tools
         body = {"schema": 1, "tools": {t: {c: {"decision": d, "at": "2026-11-30T00:00:00Z", "source": "t"}
                                            for c, d in caps.items()} for t, caps in tools.items()},
                 "opt_ins": {}, "licenses": {}, "log": []}
@@ -1043,6 +1043,23 @@ class StackReminderTests(Sandbox):
             return None
         text = out["hookSpecificOutput"]["additionalContext"]
         return text if "context stack" in text else None
+
+    def test_0_7_7_the_reminder_never_routes_to_graphify(self):
+        self.put_manifest()
+        self.put_consent({"graphify": {"wire": "granted"}, "leanctx": {"wire": "granted"}})
+        text = self.line()
+        self.assertIsNotNone(text)
+        self.assertNotIn("graphify", text.lower())
+
+    def test_0_7_7_graphify_wire_consent_alone_adds_no_reminder(self):
+        self.put_manifest()
+        self.put_consent({"graphify": {"install": "granted", "wire": "granted"}})
+        self.assertIsNone(self.line())
+
+    def test_0_7_7_a_manifest_without_graphify_is_wired(self):
+        self.put_manifest(mutate=lambda p: p["tools"].pop("graphify"))
+        self.put_consent({"leanctx": {"wire": "granted"}})
+        self.assertIsNotNone(self.line())
 
     def test_nothing_without_manifest_or_consent(self):
         self.assertIsNone(self.hook({"source": "startup", "cwd": str(self.root)}, env=self.env))
@@ -1059,10 +1076,10 @@ class StackReminderTests(Sandbox):
             with self.subTest(source=source):
                 text = self.line(source)
                 self.assertIsNotNone(text)
-                for needle in ("Graphify", "agentmemory", "LeanCTX", "plain host shell", "no compressor",
+                for needle in ("agentmemory", "LeanCTX", "plain host shell", "no compressor",
                                "re-read", "ctx_url_read", "context-stack"):
                     self.assertIn(needle, text)
-                for retired in ("RTK", "Context Mode", "ctx_fetch_and_index", "ctx_batch_execute"):
+                for retired in ("RTK", "Context Mode", "Graphify", "ctx_fetch_and_index", "ctx_batch_execute"):
                     self.assertNotIn(retired, text)
                 self.assertLess(len(text), 2000)
 
@@ -1070,7 +1087,7 @@ class StackReminderTests(Sandbox):
         self.put_manifest()
         self.put_consent()
         text = self.line()
-        for phrase in ("graph", "memory", "reads", "AST", "sandbox", "search", "web fetch"):
+        for phrase in ("memory", "reads", "AST", "sandbox", "search", "web fetch"):
             self.assertIn(phrase, text)
 
     def test_reminder_without_a_project_directory(self):
@@ -1098,14 +1115,14 @@ class StackReminderTests(Sandbox):
 
     def test_any_single_active_tool_with_wire_consent_is_enough(self):
         self.put_manifest()
-        for tool in ("graphify", "agentmemory", "leanctx"):
+        for tool in ("agentmemory", "leanctx"):
             with self.subTest(tool=tool):
                 self.put_consent({tool: {"wire": "granted"}})
                 self.assertIsNotNone(self.line())
 
     def test_wire_consent_for_a_retired_tool_alone_is_not_enough(self):
         self.put_manifest()
-        for tool in ("rtk", "context_mode"):
+        for tool in ("rtk", "context_mode", "graphify"):
             with self.subTest(tool=tool):
                 self.put_consent({tool: {"wire": "granted", "install": "granted"}})
                 self.assertIsNone(self.line())
@@ -1176,7 +1193,7 @@ class StackReminderTests(Sandbox):
             p["scope"] = "project"
 
         def host_scoped(p):
-            p["tools"]["graphify"]["command"] = str(self.home / ".claude" / "plugins" / "graphify-mcp")
+            p["tools"]["leanctx"]["command"] = str(self.home / ".claude" / "plugins" / "lean-ctx")
 
         def wrong_transport(p):
             p["tools"]["leanctx"]["transport"] = "http"
@@ -1233,8 +1250,17 @@ class StackReminderTests(Sandbox):
 
     # --- CLI surface (0.7.7 W2): the manifest may carry `surface` and `cli_routing`
 
-    CLI_LINE = ("Optimax context CLIs: graphify: `/u/graphify query \"<q>\"`; leanctx: `/u/lean-ctx read <f> -m map`, "
-                "exact host Read before any edit.")
+    CLI_LINE = "Optimax context CLIs: leanctx: `/u/lean-ctx read <f> -m map`, exact host Read before any edit."
+    # What 0.7.6 recorded: the reminder drops its Graphify part (0.7.7 agents never use Graphify).
+    OLD_CLI_LINE = ("Optimax context CLIs: graphify: `/u/graphify query \"<q>\"`; leanctx: `/u/lean-ctx read <f> -m map`, "
+                    "exact host Read before any edit.")
+
+    def test_0_7_7_a_recorded_cli_line_loses_its_graphify_part(self):
+        self.put_manifest(lambda p: p.update(surface="cli", cli_routing=self.OLD_CLI_LINE))
+        self.put_consent()
+        text = self.context()
+        self.assertIn(self.CLI_LINE, text)
+        self.assertNotIn("graphify", text)
 
     def context(self, source="startup", env=None):
         out = self.hook({"hook_event_name": "SessionStart", "source": source, "session_id": "s1",
@@ -2061,7 +2087,7 @@ class StackManifestCrossCheckTests(unittest.TestCase):
             del p["tools"]["leanctx"]
 
         def host_command(p):
-            p["tools"]["graphify"]["command"] = "/home/u/.claude/plugins/bin/graphify-mcp"
+            p["tools"]["leanctx"]["command"] = "/home/u/.claude/plugins/bin/lean-ctx"
 
         def wrong_command(p):
             p["tools"]["agentmemory"]["command"] = "/usr/local/bin/something-else"
@@ -2073,7 +2099,7 @@ class StackManifestCrossCheckTests(unittest.TestCase):
             p["coordination"]["one_global_instance_per_tool"] = False
 
         def transport(p):
-            p["tools"]["graphify"]["transport"] = "http"
+            p["tools"]["leanctx"]["transport"] = "http"
 
         for mutate in (schema, scope, missing_tool, host_command, wrong_command, hosts, rule, transport):
             with self.subTest(mutation=mutate.__name__):

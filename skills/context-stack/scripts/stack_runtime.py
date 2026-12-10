@@ -2,10 +2,12 @@
 
 Pure standard library (Python >= 3.9).  The manifest is a user-global JSON file,
 ``$OPTIMAX_STACK_HOME/manifest.json`` (default ``~/.optimax/stack/manifest.json`` on every OS), that records
-one resolved executable per active tool (``ACTIVE_TOOLS``: Graphify, agentmemory, LeanCTX).  Its schema is
+one resolved executable per active tool (``ACTIVE_TOOLS``: agentmemory, LeanCTX).  Its schema is
 ``optimax-context-stack/v1``.  Consent, receipts and backups live beside it in the same directory.
 
-Context Mode and RTK (``RETIRED_TOOLS``) are no longer managed.  When a manifest from Optimax 0.5 to 0.7.2
+Context Mode and RTK (since 0.7.0) and Graphify (since 0.7.7, now opt-in team knowledge built by CI) are
+``RETIRED_TOOLS``: no longer managed for agents.  A current manifest's Graphify entry moves under ``retired`` on the
+next write.  When a manifest from Optimax 0.5 to 0.7.2
 (``five-tool-stack/v1``) is found, it is read, never modified, and its active entries are carried into the
 new manifest; its Context Mode and RTK entries are kept under the informational ``retired`` key.
 """
@@ -32,11 +34,11 @@ LEGACY_MANIFEST_SCHEMA = "five-tool-stack/v1"
 MANIFEST_FILENAME = "manifest.json"
 
 # The tools Optimax installs, wires, updates, verifies and records in the manifest.
-ACTIVE_TOOLS = ("graphify", "agentmemory", "leanctx")
+ACTIVE_TOOLS = ("agentmemory", "leanctx")
 MANIFEST_TOOLS = ACTIVE_TOOLS
 TOOLS = ACTIVE_TOOLS  # historical name: the manifest's tools
 # No longer managed: `stack.py retire` unwires them; a legacy manifest's entries survive under `retired`.
-RETIRED_TOOLS = ("context_mode", "rtk")
+RETIRED_TOOLS = ("context_mode", "rtk", "graphify")
 SURFACES = ("cli", "mcp")          # optional manifest key ``surface``; absent means "mcp"
 ROUTING_PREFIX = "Optimax context CLIs:"
 ROUTING_CAP = 400                  # optional manifest key ``cli_routing`` (only with surface "cli")
@@ -505,6 +507,10 @@ def plan_manifest(env: Optional[Mapping[str, str]] = None, home: Optional[Any] =
             retired = dict(existing["retired"])
         if isinstance(existing.get("migration"), dict):
             migration = dict(existing["migration"])
+        current = existing.get("tools") if isinstance(existing.get("tools"), dict) else {}
+        for tool in RETIRED_TOOLS:  # a tool retired after this manifest was written (Graphify in 0.7.7)
+            if isinstance(current.get(tool), dict) and tool not in retired:
+                retired[tool] = json.loads(json.dumps(current[tool]))
     else:
         existing, migration = _migration_source(env, home, platform_name)
         old_tools = existing.get("tools") if isinstance(existing.get("tools"), dict) else {}

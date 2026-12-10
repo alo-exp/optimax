@@ -83,24 +83,24 @@ _STDIN_DEADLINE = 3.5  # seconds for one hook payload in total; partial JSON at 
 _WINDOWS = os.name == "nt"
 
 # Context stack (Optimax context-stack skill). The manifest is $OPTIMAX_STACK_HOME/manifest.json (default
-# ~/.optimax/stack) and activates three tools: Graphify, agentmemory and LeanCTX. The hook only reads a few small
+# ~/.optimax/stack) and activates two tools: agentmemory and LeanCTX (Graphify left the agent stack in 0.7.7: it is
+# team knowledge built by CI, see the context-stack `knowledge` command). The hook only reads a few small
 # files to decide whether to add one routing-reminder line; it never imports the skill's scripts, spawns, or touches
 # the network.
 _STACK_SCHEMA = "optimax-context-stack/v1"
 _STACK_MANIFEST_LIMIT = 262144
 _STACK_CONSENT_LIMIT = 131072
-_STACK_TOOLS = {"graphify": ("graphify-mcp", "stdio"), "agentmemory": ("agentmemory", "stdio"),
-                "leanctx": ("lean-ctx", "stdio")}
+_STACK_TOOLS = {"agentmemory": ("agentmemory", "stdio"), "leanctx": ("lean-ctx", "stdio")}
 _STACK_ALIASES = {"agentmemory": ("cli",)}
 _STACK_SUFFIXES = (".exe", ".cmd", ".ps1", ".bat", ".mjs")
 _STACK_HOST_PARTS = (".claude", ".codex", ".pi")
 _STACK_HOSTS = ("claude", "codex", "opencode", "pi")
-_STACK_ACTIVE = ("graphify", "agentmemory", "leanctx")  # wire consent for a retired tool (rtk, context_mode) is ignored
+_STACK_ACTIVE = ("agentmemory", "leanctx")  # wire consent for a retired tool (rtk, context_mode, graphify) is ignored
 _STACK_SURFACES = ("cli", "mcp")  # optional manifest key `surface`; absent means mcp
 _STACK_CLI_PREFIX = "Optimax context CLIs:"
 _STACK_CLI_LIMIT = 400
 _STACK_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
-_STACK_BINARIES = ("graphify", "agentmemory", "lean-ctx")  # the binaries of _STACK_ACTIVE, as the pin table names them
+_STACK_BINARIES = ("agentmemory", "lean-ctx")  # the binaries of _STACK_ACTIVE, as the pin table names them
 _STACK_BIN_SUBDIRS = ("bin", os.path.join("node_modules", ".bin"))
 _AUTO_INSTALL_ON = ("1", "true", "yes", "on")
 _AUTO_INSTALL_OFF = ("0", "false", "no", "off")
@@ -108,9 +108,8 @@ AUTO_INSTALL_PROJECT = "activation-stack.local.json"  # matches GITIGNORE_LINE; 
 AUTO_INSTALL_USER = "activation-stack.json"  # beside the user preference file
 _AUTO_INSTALL_KEYS = frozenset(("schema", "stack_auto_install", "set_at"))
 _STACK_LINE = (
-    "Optimax context stack is wired here; route by job: orient with Graphify first (graph), agentmemory for "
-    "memory, LeanCTX for reads, AST, sandbox execution, search and web fetch (ctx_url_read, never curl or wget a "
-    "large page), and the plain host shell for shell commands (no compressor). A compressed view is never source "
+    "Optimax context stack is wired here; route by job: agentmemory for memory, LeanCTX for reads, AST, sandbox "
+    "execution, search and web fetch (ctx_url_read, never curl or wget a large page), and the plain host shell for shell commands (no compressor). A compressed view is never source "
     "for an edit: re-read the exact bytes first and never write compression markers. Details: the "
     "context-stack skill (`/optimax:context-stack`, Codex `$context-stack`).")
 
@@ -1255,7 +1254,10 @@ def _stack_cli_routing(value):
     `Optimax context CLIs:` and holds no control character, else None (the caller then prints nothing)."""
     if (type(value) is str and value.startswith(_STACK_CLI_PREFIX) and len(value) <= _STACK_CLI_LIMIT
             and not _STACK_CONTROL.search(value)):
-        return value
+        # A line recorded before 0.7.7 may still route to Graphify, which agents no longer use: drop that part.
+        parts = [p for p in value[len(_STACK_CLI_PREFIX):].split(";") if not p.strip().startswith("graphify")]
+        kept = [p.strip() for p in parts if p.strip()]
+        return (_STACK_CLI_PREFIX + " " + "; ".join(kept)) if kept else None
     return None
 
 

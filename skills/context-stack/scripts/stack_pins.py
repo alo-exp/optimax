@@ -12,24 +12,13 @@ import json
 import os
 import re
 
-ALLOWED_TOOLS = ("graphify", "agentmemory", "leanctx")
+ALLOWED_TOOLS = ("agentmemory", "leanctx")  # Graphify left the agent stack in 0.7.7
 PREFIX_PLACEHOLDER = "{prefix}"
 DENIED_PROGRAMS = frozenset({"sh", "bash", "zsh", "dash", "fish", "curl", "wget"})
 CHANNEL_PROGRAMS = frozenset({"uv", "pipx", "npm", "cargo"})  # the only installers a channel may run
 _VERSION_RE = re.compile(r"[0-9]+(\.[0-9]+)*")  # used with fullmatch: no trailing newline
 
 PINS = {
-    "graphify": {
-        "version": "0.9.126",
-        "binaries": ("graphify", "graphify-mcp"),  # graphify-mcp: the MCP launcher the mcp surface records
-        "verify": ["graphify", "--help"],
-        "channels": [
-            {"channel": "uv", "program": "uv",
-             "argv": ["uv", "tool", "install", "graphifyy==0.9.126"]},
-            {"channel": "pipx", "program": "pipx",
-             "argv": ["pipx", "install", "graphifyy==0.9.126"]},
-        ],
-    },
     "agentmemory": {
         "version": "0.9.34",
         "binaries": ("agentmemory",),

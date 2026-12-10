@@ -14,17 +14,12 @@ import stack_pins as sp
 
 
 class PinsTests(unittest.TestCase):
-    def test_allowlist_is_exactly_three_tools(self):
-        self.assertEqual(sp.ALLOWED_TOOLS, ("graphify", "agentmemory", "leanctx"))
+    def test_allowlist_is_exactly_the_two_agent_tools(self):
+        # 0.7.7: Graphify left the agent stack, so `ensure` never installs it.
+        self.assertEqual(sp.ALLOWED_TOOLS, ("agentmemory", "leanctx"))
         self.assertEqual(set(sp.PINS), set(sp.ALLOWED_TOOLS))
 
     def test_shipped_pins_match_the_reviewed_versions(self):
-        self.assertEqual(sp.PINS["graphify"]["version"], "0.9.126")
-        self.assertEqual(
-            [(c["channel"], c["argv"]) for c in sp.PINS["graphify"]["channels"]],
-            [("uv", ["uv", "tool", "install", "graphifyy==0.9.126"]),
-             ("pipx", ["pipx", "install", "graphifyy==0.9.126"])],
-        )
         self.assertEqual(sp.PINS["agentmemory"]["version"], "0.9.34")
         self.assertEqual(
             [(c["channel"], c["argv"]) for c in sp.PINS["agentmemory"]["channels"]],
@@ -39,10 +34,8 @@ class PinsTests(unittest.TestCase):
         )
 
     def test_verify_and_binaries_per_tool(self):
-        self.assertEqual(sp.PINS["graphify"]["verify"], ["graphify", "--help"])
         self.assertEqual(sp.PINS["agentmemory"]["verify"], ["agentmemory", "--help"])
         self.assertEqual(sp.PINS["leanctx"]["verify"], ["lean-ctx", "--version"])
-        self.assertEqual(tuple(sp.PINS["graphify"]["binaries"]), ("graphify", "graphify-mcp"))
         self.assertEqual(tuple(sp.PINS["agentmemory"]["binaries"]), ("agentmemory",))
         self.assertEqual(tuple(sp.PINS["leanctx"]["binaries"]), ("lean-ctx",))
 
@@ -60,7 +53,7 @@ class PinsTests(unittest.TestCase):
     def test_pins_hash_golden_digest(self):
         # Pinned literal: a change to the table or to the canonical JSON form must update this on purpose,
         # because recorded consent binds to it.
-        self.assertEqual(sp.pins_hash(), "e2401e45585ba5b4832b8bc3a5bda9beb56fb7dc776ee8e3b7205a57a3a158e8")
+        self.assertEqual(sp.pins_hash(), "2b188c01f4c951fc6ac73d16721112c2e97ba11a7bcf6996f28e526b87bd8f3e")
 
     def test_pins_hash_changes_when_a_version_changes(self):
         before = sp.pins_hash()
@@ -102,24 +95,27 @@ class PinsTests(unittest.TestCase):
         cases = {
             "latest tag": lambda t: t["agentmemory"]["channels"][0]["argv"].__setitem__(
                 -1, "@agentmemory/agentmemory@latest"),
-            "shell program": lambda t: t["graphify"]["channels"][0].update(
-                {"argv": ["bash", "-c", "uv tool install graphifyy==0.9.126"], "program": "bash"}),
-            "unknown tool": lambda t: t.update({"evil": copy.deepcopy(t["graphify"])}),
+            "shell program": lambda t: t["agentmemory"]["channels"][0].update(
+                {"argv": ["bash", "-c", "npm install @agentmemory/agentmemory@0.9.34"], "program": "bash"}),
+            "unknown tool": lambda t: t.update({"evil": copy.deepcopy(t["agentmemory"])}),
+            "retired graphify pin": lambda t: t.update({"graphify": {
+                "version": "0.9.126", "binaries": ("graphify",), "verify": ["graphify", "--help"],
+                "channels": [{"channel": "uv", "program": "uv", "argv": ["uv", "tool", "install", "graphifyy==0.9.126"]}]}}),
             "range version": lambda t: t["leanctx"].update({"version": "^3.12.0"}),
             "version with trailing newline": lambda t: t["leanctx"].update({"version": "3.12.12\n"}),
             "channel argv without the pinned version": lambda t: t["leanctx"]["channels"][0]["argv"].__setitem__(
                 -1, "lean-ctx-bin@3.12.13"),
-            "channel argv with a longer version": lambda t: t["graphify"]["channels"][0]["argv"].__setitem__(
-                -1, "graphifyy==0.9.1260"),
+            "channel argv with a longer version": lambda t: t["agentmemory"]["channels"][0]["argv"].__setitem__(
+                -1, "@agentmemory/agentmemory@0.9.340"),
             "unpinned package": lambda t: t["agentmemory"]["channels"][0]["argv"].__setitem__(
                 -1, "@agentmemory/agentmemory"),
-            "channel program outside allowlist": lambda t: t["graphify"]["channels"][0].update(
-                {"argv": ["python3", "-m", "pip", "install", "graphifyy==0.9.126"], "program": "python3"}),
-            "dash program": lambda t: t["graphify"]["channels"][0].update(
-                {"argv": ["dash", "graphifyy==0.9.126"], "program": "dash"}),
-            "program differs from argv[0]": lambda t: t["graphify"]["channels"][0].update({"program": "npm"}),
-            "verify runs another program": lambda t: t["graphify"].update({"verify": ["python3", "--help"]}),
-            "verify runs another tool's binary": lambda t: t["graphify"].update({"verify": ["lean-ctx", "--help"]}),
+            "channel program outside allowlist": lambda t: t["agentmemory"]["channels"][0].update(
+                {"argv": ["python3", "-m", "pip", "install", "@agentmemory/agentmemory@0.9.34"], "program": "python3"}),
+            "dash program": lambda t: t["agentmemory"]["channels"][0].update(
+                {"argv": ["dash", "@agentmemory/agentmemory@0.9.34"], "program": "dash"}),
+            "program differs from argv[0]": lambda t: t["agentmemory"]["channels"][0].update({"program": "cargo"}),
+            "verify runs another program": lambda t: t["agentmemory"].update({"verify": ["python3", "--help"]}),
+            "verify runs another tool's binary": lambda t: t["agentmemory"].update({"verify": ["lean-ctx", "--help"]}),
         }
         for name, mutate in cases.items():
             with self.subTest(case=name):

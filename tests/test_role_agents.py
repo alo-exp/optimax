@@ -16,8 +16,8 @@ AGENTS_DIR = ROOT / "agents"
 # An explicit tools allowlist drops every MCP tool it does not list (Claude Code sub-agents docs), so each role agent
 # lists the context stack's own MCP servers (stack_runtime.MCP_NAMES, context-mode retired) and nothing wider: the
 # user's other MCP servers stay out by design. Reviews run with agentmemory off, so reviewers do not list it.
-STACK_MCP = {"mcp__graphify__*", "mcp__leanctx__*", "mcp__agentmemory__*"}
-READ_MCP = {"mcp__graphify__*", "mcp__leanctx__*"}
+STACK_MCP = {"mcp__leanctx__*", "mcp__agentmemory__*"}  # 0.7.7: Graphify left the agent stack
+READ_MCP = {"mcp__leanctx__*"}
 # 0.7.7 F1-6: executors run document-generation skills, research and start nested helpers (Skill, WebFetch, WebSearch,
 # Agent); reviewers and the advisor research (WebFetch, WebSearch). The MCP exclusion above stays.
 EXECUTOR_EXTRA = {"Skill", "WebFetch", "WebSearch", "Agent"}
@@ -104,7 +104,9 @@ class RoleAgentFilesTest(unittest.TestCase):
     def test_mcp_entries_name_only_the_stack_servers(self):
         sys.path.insert(0, str(ROOT / "skills/context-stack/scripts"))
         import stack_runtime
-        servers = {"mcp__%s__*" % server for server in stack_runtime.MCP_NAMES.values() if server != "context-mode"}
+        # 0.7.7: Graphify is team knowledge, never an agent MCP server, so it is left out of the stack set by rule.
+        servers = {"mcp__%s__*" % server for server in stack_runtime.MCP_NAMES.values()
+                   if server not in ("context-mode", "graphify")}
         self.assertEqual(servers, STACK_MCP)
         for name in EXPECTED_TOOLS:
             with self.subTest(agent=name):

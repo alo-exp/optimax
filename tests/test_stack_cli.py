@@ -54,13 +54,7 @@ if args[:1] == ["--version"]:
     print("graphify 0.9.123")
 elif args[:1] == ["install"]:
     open(os.path.join(os.environ["HOME"], ".graphify-installed-" + (args[2] if len(args) > 2 else "claude")), "w").write("x")
-    if os.environ.get("FAKE_GRAPHIFY_TRUNCATE"):  # what a buggy `graphify install` did to CLAUDE.md
-        open(os.path.join(os.environ["HOME"], ".claude", "CLAUDE.md"), "w").write("## graphify\\n")
-    if os.environ.get("FAKE_GRAPHIFY_FAIL"):
-        sys.exit(3)
 elif args[:1] == ["update"]:
-    if os.environ.get("FAKE_GRAPHIFY_UPDATE_FAIL"):
-        sys.exit(4)
     open("graphify-index-built", "w").write(" ".join(args))
 else:
     serve("graphify", ["query", "path", "explain"])
@@ -73,6 +67,10 @@ if args[:1] == ["--version"]:
     print("agentmemory 0.9.34")
 elif args[:1] == ["connect"]:
     open(os.path.join(os.environ["HOME"], ".agentmemory-connected-" + args[1]), "w").write("x")
+    if os.environ.get("FAKE_AGENTMEMORY_TRUNCATE") and args[1] == "claude-code":  # what a buggy `connect` did to CLAUDE.md
+        open(os.path.join(os.environ["HOME"], ".claude", "CLAUDE.md"), "w").write("## agentmemory\\n")
+    if os.environ.get("FAKE_AGENTMEMORY_FAIL"):
+        sys.exit(3)
     if os.environ.get("FAKE_AGENTMEMORY_EDITS_CODEX_TOML") and args[1] == "codex":  # what the real connect may do
         cfg = os.path.join(os.environ["HOME"], ".codex", "config.toml")
         os.makedirs(os.path.dirname(cfg), exist_ok=True)
@@ -536,14 +534,13 @@ class PlanTests(StackCase):
         claude_mcp = [i for i in wire["items"] if i["path"] == str(self.claude_json)]
         self.assertTrue(claude_mcp and "+" in claude_mcp[0]["diff"] and "leanctx" in claude_mcp[0]["diff"])
         self.assertEqual([i for i in wire["items"] if i["path"] == str(self.settings)], [])  # no RTK hook any more
-        self.assertEqual(result["tools"], ["graphify", "agentmemory", "leanctx"])
+        self.assertEqual(result["tools"], ["agentmemory", "leanctx"])
         argvs = [item["argv"] for item in wire["items"] if item.get("argv")]
-        self.assertTrue(any(a[1:2] == ["install"] for a in argvs))
+        self.assertFalse(any("graphify" in " ".join(a) for a in argvs))  # Graphify left the agent stack in 0.7.7
         self.assertTrue(any(a[1:3] == ["connect", "claude-code"] for a in argvs))
-        self.assertFalse(any("Elastic" in d or "RTK" in d for d in result["disclosures"]))
-        self.assertTrue(any("LLM" in d for d in result["disclosures"]))
-        self.assertIn("consent: graphify wire", result["consent_needed"])
-        self.assertTrue(any(entry["tool"] == "graphify" for entry in result["install"]))
+        self.assertFalse(any("Elastic" in d or "RTK" in d or "Graphify" in d for d in result["disclosures"]))
+        self.assertIn("consent: leanctx wire", result["consent_needed"])
+        self.assertTrue(any(entry["tool"] == "leanctx" for entry in result["install"]))
 
     def test_plan_marks_opt_in_gated_changes(self):
         self.full_stack()
@@ -589,7 +586,7 @@ class InstallTests(StackCase):
         self.fake_installers()
 
     def test_refuses_without_yes_when_not_a_tty(self):
-        code, result = self.js("install", "--tools", "graphify")
+        code, result = self.js("install", "--tools", "leanctx")
         self.assertEqual(code, 2)
         self.assertFalse(result["ok"])
         self.assertIn("--yes", result["error"])
@@ -603,22 +600,22 @@ class InstallTests(StackCase):
         self.assertEqual(self.calls(), [])
 
     def test_install_records_consent_and_runs(self):
-        code, result = self.js("install", "--tools", "graphify", "--yes")
+        code, result = self.js("install", "--tools", "leanctx", "--yes")
         self.assertEqual(code, 0, result)
         self.assertEqual(result["results"][0]["status"], "installed")
-        self.assertTrue((self.home / ".local" / "bin" / "graphify").exists())
-        self.assertTrue(any(c.startswith("uv tool install --upgrade graphifyy[mcp]") for c in self.calls()))
+        self.assertTrue((self.home / ".cargo" / "bin" / "lean-ctx").exists())
+        self.assertTrue(any(c.startswith("cargo install --locked lean-ctx") for c in self.calls()))
         consent = self.jread(self.consent)
-        self.assertEqual(consent["tools"]["graphify"]["install"]["decision"], "granted")
-        self.assertNotIn("wire", consent["tools"]["graphify"])
-        self.assertEqual(self.jread(self.home / ".optimax" / "stack" / "installs.json")["tools"]["graphify"]["version"], "0.9.123")
+        self.assertEqual(consent["tools"]["leanctx"]["install"]["decision"], "granted")
+        self.assertNotIn("wire", consent["tools"]["leanctx"])
+        self.assertEqual(self.jread(self.home / ".optimax" / "stack" / "installs.json")["tools"]["leanctx"]["version"], "3.12.9")
         # install does not wire
         self.assertFalse(self.claude_json.exists())
         # installed tools are skipped by `install`, upgraded by `update`
-        code, result = self.js("install", "--tools", "graphify", "--yes")
+        code, result = self.js("install", "--tools", "leanctx", "--yes")
         self.assertEqual((code, result["results"][0]["status"]), (0, "skipped"))
         before = len(self.calls())
-        code, result = self.js("update", "--tools", "graphify", "--yes")
+        code, result = self.js("update", "--tools", "leanctx", "--yes")
         self.assertEqual((code, result["results"][0]["status"]), (0, "installed"))
         self.assertGreater(len(self.calls()), before)
 
@@ -633,31 +630,32 @@ class InstallTests(StackCase):
         self.assertFalse(self.consent.exists())
 
     def test_bad_licence_and_opt_in_are_rejected(self):
-        self.assertEqual(self.js("install", "--tools", "graphify", "--yes", "--accept-license", "context-mode=MIT")[0], 2)
-        self.assertEqual(self.js("install", "--tools", "graphify", "--yes", "--opt-in", "everything")[0], 2)
+        self.assertEqual(self.js("install", "--tools", "leanctx", "--yes", "--accept-license", "context-mode=MIT")[0], 2)
+        self.assertEqual(self.js("install", "--tools", "leanctx", "--yes", "--opt-in", "everything")[0], 2)
         self.assertEqual(self.js("install", "--tools", "bogus", "--yes")[0], 2)
         self.assertEqual(self.calls(), [])
 
     def test_dry_run_records_nothing_and_runs_nothing(self):
-        code, result = self.js("install", "--tools", "graphify,leanctx", "--yes", "--dry-run")
+        code, result = self.js("install", "--tools", "agentmemory,leanctx", "--yes", "--dry-run")
         self.assertEqual(code, 0)
         self.assertEqual(self.calls(), [])
         self.assertFalse(self.consent.exists())
-        self.assertEqual({r["tool"] for r in result["results"]}, {"graphify", "leanctx"})
+        self.assertEqual({r["tool"] for r in result["results"]}, {"agentmemory", "leanctx"})
 
     def test_interactive_confirmation(self):
-        code, out, _ = self.cli("install", "--tools", "graphify", tty=True, answers=["n"])
+        code, out, _ = self.cli("install", "--tools", "leanctx", tty=True, answers=["n"])
         self.assertEqual(code, 2)
-        self.assertIn("uv tool install", out)
+        self.assertIn("cargo install", out)
         self.assertEqual(self.calls(), [])
         self.assertFalse(self.consent.exists())
-        code, out, _ = self.cli("install", "--tools", "graphify", tty=True, answers=["y"])
+        code, out, _ = self.cli("install", "--tools", "leanctx", tty=True, answers=["y"])
         self.assertEqual(code, 0, out)
         self.assertTrue(self.calls())
 
     def test_blocked_plan_reports_failure(self):
-        (self.bin / "uv").unlink()
-        code, result = self.js("install", "--tools", "graphify", "--yes")
+        (self.bin / "cargo").unlink()
+        (self.bin / "npm").unlink()
+        code, result = self.js("install", "--tools", "leanctx", "--yes")
         self.assertEqual(code, 1)
         self.assertEqual(result["results"][0]["status"], "blocked")
 
@@ -684,14 +682,14 @@ class WireTests(StackCase):
         self.assertNotIn("rtk_rewrite", manifest["coordination"])
         self.assertNotIn("context_mode", manifest["coordination"])
         servers = self.jread(self.claude_json)["mcpServers"]
-        self.assertEqual(set(servers), {"graphify", "agentmemory", "leanctx"})
+        self.assertEqual(set(servers), {"agentmemory", "leanctx"})
         self.assertEqual(servers["leanctx"], {"command": str(self.bin / "lean-ctx"), "args": ["mcp"]})
         settings = self.jread(self.settings)
         self.assertNotIn("rtk", json.dumps(settings))
         self.assertNotIn("rtk hook codex", self.codex_hooks.read_text())
         if tomllib:
             tables = tomllib.loads(self.codex_toml.read_text())["mcp_servers"]
-            self.assertEqual(set(tables), {"graphify", "agentmemory", "leanctx"})
+            self.assertEqual(set(tables), {"agentmemory", "leanctx"})
         consent = self.jread(self.consent)
         self.assertEqual(set(consent["tools"]), set(rt.ACTIVE_TOOLS))
         for tool in rt.ACTIVE_TOOLS:
@@ -703,8 +701,7 @@ class WireTests(StackCase):
         self.assertEqual(sorted(result["pending_opt_ins"]),
                          ["remove_conflicting_hooks", "repair_tool_config", "telemetry_off"])
         # post-install host commands ran under wire consent
-        self.assertTrue((self.home / ".graphify-installed-claude").exists())
-        self.assertTrue((self.home / ".graphify-installed-codex").exists())
+        self.assertFalse(list(self.home.glob(".graphify-installed-*")))  # Graphify is not wired for agents
         self.assertTrue((self.home / ".agentmemory-connected-claude-code").exists())
         # agentmemory env block
         self.assertIn("optimax context-stack managed block", (self.home / ".agentmemory" / ".env").read_text())
@@ -750,7 +747,7 @@ class WireTests(StackCase):
         self.put(self.settings, settings)
         code, result = self.wire_all(extra=("--force",))
         self.assertEqual(code, 0, result)
-        self.assertEqual(set(self.jread(self.claude_json)["mcpServers"]), {"graphify", "agentmemory", "leanctx"})
+        self.assertEqual(set(self.jread(self.claude_json)["mcpServers"]), {"agentmemory", "leanctx"})
 
     def test_force_is_accepted_but_hidden_from_help(self):
         parser = stack.build_parser()
@@ -780,24 +777,23 @@ class WireTests(StackCase):
     def test_reports_drift_and_adopts_on_request(self):
         self.full_stack()
         claude = self.jread(self.claude_json)
-        claude["mcpServers"] = {"graphify": {"command": "/custom/graphify-mcp", "args": []}}
+        claude["mcpServers"] = {"agentmemory": {"command": "/custom/agentmemory", "args": []}}
         self.put(self.claude_json, claude)
         code, result = self.wire_all(opt_ins=False)
         self.assertEqual(code, 1)
-        self.assertTrue(any("graphify" in d for d in result["drift"]))
-        self.assertEqual(self.jread(self.claude_json)["mcpServers"]["graphify"]["command"], "/custom/graphify-mcp")
+        self.assertTrue(any("agentmemory" in d for d in result["drift"]))
+        self.assertEqual(self.jread(self.claude_json)["mcpServers"]["agentmemory"]["command"], "/custom/agentmemory")
         code, result = self.wire_all(opt_ins=False, extra=("--adopt",))
         self.assertEqual(code, 0, result)
-        self.assertEqual(self.jread(self.claude_json)["mcpServers"]["graphify"]["command"], str(self.bin / "graphify-mcp"))
+        self.assertEqual(self.jread(self.claude_json)["mcpServers"]["agentmemory"]["command"], str(self.bin / "agentmemory"))
 
     @needs_toml
     def test_uninstalled_tool_is_not_projected(self):
         self.full_stack()
-        (self.bin / "graphify-mcp").unlink()
-        (self.bin / "graphify").unlink()
+        (self.bin / "agentmemory").unlink()
         code, result = self.wire_all(opt_ins=False)
-        self.assertNotIn("graphify", self.jread(self.claude_json)["mcpServers"])
-        self.assertIn("graphify", result["skipped_tools"])
+        self.assertNotIn("agentmemory", self.jread(self.claude_json)["mcpServers"])
+        self.assertIn("agentmemory", result["skipped_tools"])
         self.assertEqual(code, 0, result)
 
     @needs_toml
@@ -855,13 +851,12 @@ class WireTests(StackCase):
         overrides = {"platform": "linux", "sleep": lambda s: None,
                      "spawn": lambda argv, env, log: spawned.append(argv) or 4242,
                      "opener": lambda url, timeout: (200, "{}"), "pid_alive": lambda pid: False}
-        code, result = self.js("wire", "--tools", "agentmemory,graphify", "--yes", "--project", str(self.proj),
+        code, result = self.js("wire", "--tools", "agentmemory,leanctx", "--yes", "--project", str(self.proj),
                                "--opt-in", "project_files,service", overrides=overrides)
         self.assertEqual(code, 0, result)
         self.assertIn("agentmemory managed block", (self.proj / ".gitignore").read_text())
-        self.assertTrue((self.proj / "graphify-index-built").exists())
+        self.assertFalse((self.proj / "graphify-index-built").exists())  # no agent graph index any more
         self.assertEqual(len(spawned), 1)
-        self.assertTrue(any("LLM" in n for n in result["notes"]))
 
     def test_project_files_not_touched_without_opt_in(self):
         self.full_stack()
@@ -881,7 +876,7 @@ class WireTests(StackCase):
 
     def test_no_host_found_is_an_error(self):
         self.fake_tools()
-        code, result = self.js("wire", "--tools", "graphify", "--yes")
+        code, result = self.js("wire", "--tools", "leanctx", "--yes")
         self.assertEqual(code, 2)
         self.assertIn("--platform", result["error"])
 
@@ -926,7 +921,7 @@ class VerifyTests(StackCase):
         self.assertEqual(self.check(result, "mcp-overlap")["status"], "pass")
         self.assertTrue(any("/hooks" in n for n in result["notes"]))
         self.assertEqual(self.check(result, "agentmemory-health")["status"], "pass")
-        self.assertEqual(result["tools"], ["graphify", "agentmemory", "leanctx"])
+        self.assertEqual(result["tools"], ["agentmemory", "leanctx"])
         ids = {c["id"] for c in result["checks"]}
         self.assertFalse({"rtk-identity", "claude-rtk-first", "codex-rtk-hook", "mcp:context-mode",
                           "tool:rtk", "tool:context_mode"} & ids, ids)
@@ -1120,11 +1115,11 @@ class VerifyTests(StackCase):
     def test_missing_host_mcp_entry_fails(self):
         self.wired()
         claude = self.jread(self.claude_json)
-        del claude["mcpServers"]["graphify"]
+        del claude["mcpServers"]["leanctx"]
         self.put(self.claude_json, claude)
         result = self.js("verify")[1]
         self.assertEqual(self.check(result, "claude-mcp")["status"], "fail")
-        self.assertIn("graphify", self.check(result, "claude-mcp")["message"])
+        self.assertIn("leanctx", self.check(result, "claude-mcp")["message"])
 
     @needs_toml
     def test_tools_scope(self):
@@ -1574,7 +1569,7 @@ class RetiredWiringVerifyTests(StackCase):
         for needle in ("rtk hook claude", "rtk hook codex", "context-mode", "hook.mjs", "retire --tools rtk,context_mode"):
             self.assertIn(needle, check["message"])
         tools = {f["tool"] for f in check["detail"]["findings"]}
-        self.assertEqual(tools, {"rtk", "context_mode"})
+        self.assertEqual(tools, {"rtk", "context_mode", "graphify"})
 
     @needs_toml
     def test_it_passes_again_after_retire(self):
@@ -1726,7 +1721,7 @@ class LeanctxInstructionBlockCliTests(StackCase):
     @needs_toml
     def test_wiring_other_tools_leaves_the_lean_ctx_block_alone(self):
         self.seed()
-        code, result = self.js("wire", "--tools", "graphify", "--yes", "--opt-in", self.OPT_INS)
+        code, result = self.js("wire", "--tools", "agentmemory", "--yes", "--opt-in", self.OPT_INS)
         self.assertEqual(code, 0, result)
         self.assertEqual(self.claude_md.read_text(), self.CLAUDE_MD)
         self.assertEqual(self.agents_md.read_text(), self.AGENTS_MD)
@@ -1763,10 +1758,10 @@ class ActiveToolScopeTests(StackCase):
     @needs_toml
     def test_all_means_the_three_active_tools_everywhere(self):
         self.full_stack()
-        self.assertEqual(self.js("plan", "--tools", "all")[1]["tools"], ["graphify", "agentmemory", "leanctx"])
-        self.assertEqual(self.wire_all()[1]["tools"], ["graphify", "agentmemory", "leanctx"])
-        self.assertEqual(self.js("verify", "--tools", "all")[1]["tools"], ["graphify", "agentmemory", "leanctx"])
-        self.assertEqual(self.js("repair", "--yes")[1]["tools"], ["graphify", "agentmemory", "leanctx"])
+        self.assertEqual(self.js("plan", "--tools", "all")[1]["tools"], ["agentmemory", "leanctx"])
+        self.assertEqual(self.wire_all()[1]["tools"], ["agentmemory", "leanctx"])
+        self.assertEqual(self.js("verify", "--tools", "all")[1]["tools"], ["agentmemory", "leanctx"])
+        self.assertEqual(self.js("repair", "--yes")[1]["tools"], ["agentmemory", "leanctx"])
 
     def test_naming_a_retired_tool_is_refused_by_every_command_but_retire_and_status(self):
         self.full_stack()
@@ -1788,16 +1783,16 @@ class ActiveToolScopeTests(StackCase):
         self.grant_legacy_consent()
         self.assertTrue(stack.si.granted("rtk", "wire", self.home, self.env))
         code, result = self.js("wire", "--yes", "--platform", "both")  # no --tools: act on consented tools
-        self.assertEqual((code, result["tools"]), (0, ["graphify", "agentmemory", "leanctx"]), result)
+        self.assertEqual((code, result["tools"]), (0, ["agentmemory", "leanctx"]), result)
         self.assertNotIn("rtk hook", self.settings.read_text() + self.codex_hooks.read_text())
         self.assertNotIn("context-mode", self.jread(self.claude_json)["mcpServers"])
         code, result = self.js("repair", "--yes", "--platform", "both")
-        self.assertEqual((code, result["tools"]), (0, ["graphify", "agentmemory", "leanctx"]), result)
-        self.assertEqual(set(self.jread(self.claude_json)["mcpServers"]), {"graphify", "agentmemory", "leanctx"})
+        self.assertEqual((code, result["tools"]), (0, ["agentmemory", "leanctx"]), result)
+        self.assertEqual(set(self.jread(self.claude_json)["mcpServers"]), {"agentmemory", "leanctx"})
         self.assertNotIn("rtk hook", self.settings.read_text() + self.codex_hooks.read_text())
         code, result = self.js("update", "--yes")
         self.assertEqual(code, 0, result)
-        self.assertEqual({r["tool"] for r in result["results"]}, {"graphify", "agentmemory", "leanctx"})
+        self.assertEqual({r["tool"] for r in result["results"]}, {"agentmemory", "leanctx"})
         self.assertFalse(any("rtk" in c or "context-mode" in c for c in self.calls()))
         self.assertFalse((self.home / ".rtk-init-called").exists())
         self.assertFalse((self.home / ".cm-setup-args").exists())
@@ -1831,8 +1826,8 @@ class ActiveToolScopeTests(StackCase):
         self.fake_tools()
         self.hosts()
         result = self.js("status")[1]
-        self.assertEqual(result["active_tools"], ["graphify", "agentmemory", "leanctx"])
-        self.assertEqual(result["retired_tools"], ["context_mode", "rtk"])
+        self.assertEqual(result["active_tools"], ["agentmemory", "leanctx"])
+        self.assertEqual(result["retired_tools"], ["context_mode", "rtk", "graphify"])
         self.assertEqual(set(result["versions"]), set(rt.ACTIVE_TOOLS) | set(rt.RETIRED_TOOLS))
         self.assertEqual(result["consent"]["tools"]["rtk"], {"install": False, "wire": False})
 
@@ -1948,7 +1943,7 @@ class MigrationTests(StackCase):
     def test_install_with_everything_installed_carries_a_legacy_manifest_over(self):
         digest = self.put_legacy()
         self.hosts()
-        code, result = self.js("install", "--tools", "graphify", "--yes", "--platform", "claude")
+        code, result = self.js("install", "--tools", "leanctx", "--yes", "--platform", "claude")
         self.assertEqual(code, 0, result)
         self.assertEqual(self.js("status")[1]["manifest"]["source"], "current")
         self.assertFalse(self.js("status")[1]["migration_pending"])
@@ -1959,7 +1954,7 @@ class MigrationTests(StackCase):
         self.hosts()
         before = self.snapshot()
         self.assertEqual(self.js("retire", "--tools", "rtk,context_mode", "--yes", "--dry-run", "--platform", "both")[0], 0)
-        self.assertEqual(self.js("install", "--tools", "graphify", "--yes", "--dry-run", "--platform", "claude")[0], 0)
+        self.assertEqual(self.js("install", "--tools", "leanctx", "--yes", "--dry-run", "--platform", "claude")[0], 0)
         self.assertEqual(self.snapshot(), before)
         self.assertTrue(self.js("status")[1]["migration_pending"])
 
@@ -1997,7 +1992,7 @@ class RetireCliTests(StackCase):
     def test_needs_explicit_retired_tools(self):
         self.legacy_stack()
         before = self.snapshot()
-        for argv in (("retire", "--yes"), ("retire", "--tools", "graphify", "--yes"),
+        for argv in (("retire", "--yes"), ("retire", "--tools", "leanctx", "--yes"),
                      ("retire", "--tools", "rtk,leanctx", "--yes")):
             code, result = self.js(*argv)
             self.assertEqual(code, 2, argv)
@@ -2008,9 +2003,9 @@ class RetireCliTests(StackCase):
     def test_plan_lists_leftover_retired_wiring_and_the_command_to_remove_it(self):
         self.legacy_stack()
         result = self.js("plan", "--tools", "all", "--platform", "both")[1]
-        self.assertEqual({f["tool"] for f in result["retired"]["findings"]}, {"rtk", "context_mode"})
+        self.assertEqual({f["tool"] for f in result["retired"]["findings"]}, {"rtk", "context_mode", "graphify"})
         self.assertIn("retire --tools rtk,context_mode", result["retired"]["next"])
-        self.assertEqual(self.retire()[0], 0)
+        self.assertEqual(self.retire(tools="all")[0], 0)
         result = self.js("plan", "--tools", "all", "--platform", "both")[1]
         self.assertEqual(result["retired"], {"findings": [], "next": None})
         code, out, _ = self.cli("plan", "--tools", "all", "--platform", "both")
@@ -2022,10 +2017,10 @@ class RetireCliTests(StackCase):
         self.assertIn("stack.py retire --tools rtk,context_mode --yes", error)
 
     @needs_toml
-    def test_all_means_both_retired_tools(self):
+    def test_all_means_all_three_retired_tools(self):
         self.legacy_stack()
         code, result = self.retire(tools="all")
-        self.assertEqual((code, result["tools"]), (0, ["context_mode", "rtk"]), result)
+        self.assertEqual((code, result["tools"]), (0, ["context_mode", "rtk", "graphify"]), result)
 
     @needs_toml
     def test_without_yes_it_prints_the_plan_with_diffs_and_changes_nothing(self):
@@ -2297,7 +2292,7 @@ class AliasFoldingAndPluginTests(StackCase):
         code, result = self.wire_all(env={"FAKE_CM_SETUP_FAIL": "1"})
         self.assertEqual(code, 0, result)
         servers = self.jread(self.claude_json)["mcpServers"]
-        self.assertEqual(set(servers), {"graphify", "agentmemory", "user-context-mode", "leanctx"})
+        self.assertEqual(set(servers), {"agentmemory", "user-context-mode", "leanctx"})
         self.assertEqual(servers["leanctx"]["env"], {"LEAN_CTX_X": "1"})
         plugins = self.jread(self.settings)["enabledPlugins"]
         self.assertIs(plugins["lean-ctx@lean-ctx"], False)
@@ -2348,7 +2343,7 @@ class UpdaterGuardTests(StackCase):
         self.full_stack()
         claude_md = self.put(self.home / ".claude" / "CLAUDE.md", "# my rules\n\n## routing\nkeep me\n")
         before = claude_md.read_bytes()
-        code, result = self.wire_all(opt_ins=False, env={"FAKE_GRAPHIFY_TRUNCATE": "1"})
+        code, result = self.wire_all(opt_ins=False, env={"FAKE_AGENTMEMORY_TRUNCATE": "1"})
         self.assertEqual(code, 0, result)
         self.assertEqual(claude_md.read_bytes(), before)
         self.assertEqual(result["instruction_files_restored"], [str(claude_md)])
@@ -2358,7 +2353,7 @@ class UpdaterGuardTests(StackCase):
         self.full_stack()
         claude_md = self.put(self.home / ".claude" / "CLAUDE.md", "# my rules\n")
         before = claude_md.read_bytes()
-        code, result = self.wire_all(opt_ins=False, env={"FAKE_GRAPHIFY_TRUNCATE": "1", "FAKE_GRAPHIFY_FAIL": "1"})
+        code, result = self.wire_all(opt_ins=False, env={"FAKE_AGENTMEMORY_TRUNCATE": "1", "FAKE_AGENTMEMORY_FAIL": "1"})
         self.assertNotEqual(code, 0)
         self.assertEqual(claude_md.read_bytes(), before)
         self.assertIn(str(claude_md), result["instruction_files_restored"])
@@ -2370,7 +2365,7 @@ class UpdaterGuardTests(StackCase):
         real = stack.si.run_plan
 
         def exploding(plan, dry_run=False, ctx=None):
-            if plan.tool == "graphify":
+            if plan.tool == "agentmemory":
                 claude_md.write_text("")
                 raise RuntimeError("boom")
             return real(plan, dry_run=dry_run, ctx=ctx)
@@ -2386,7 +2381,7 @@ class UpdaterGuardTests(StackCase):
 
     def test_no_rewire_without_wire_consent(self):
         self.fake_installers()
-        code, result = self.js("install", "--tools", "graphify", "--yes")
+        code, result = self.js("install", "--tools", "leanctx", "--yes")
         self.assertEqual(code, 0)
         self.assertNotIn("rewire", result)
 
@@ -2586,7 +2581,7 @@ class TomlRefusalBeforeSideEffectsTests(NoTomlCase):
         (spaced / ".codex").mkdir()
         self.env["HOME"] = str(spaced)
         with mock.patch.object(stack, "_is_windows", return_value=True):
-            code, out, err = self.cli("--home", str(spaced), "wire", "--tools", "graphify", "--yes", "--platform",
+            code, out, err = self.cli("--home", str(spaced), "wire", "--tools", "leanctx", "--yes", "--platform",
                                       "codex", "--json", home=False)
         rerun = json.loads(out)["rerun"]
         self.assertEqual(code, 2)
@@ -2599,7 +2594,7 @@ class TomlRefusalBeforeSideEffectsTests(NoTomlCase):
         spaced.mkdir()
         (spaced / ".codex").mkdir()
         self.env["HOME"] = str(spaced)
-        code, out, err = self.cli("--home", str(spaced), "wire", "--tools", "graphify", "--yes", "--platform", "codex",
+        code, out, err = self.cli("--home", str(spaced), "wire", "--tools", "leanctx", "--yes", "--platform", "codex",
                                   home=False)
         self.assertEqual(code, 2)
         self.assertIn(shlex.quote(str(spaced)), out + err)
@@ -2632,9 +2627,9 @@ class TomlRefusalBeforeSideEffectsTests(NoTomlCase):
     def test_claude_only_wiring_keeps_working(self):
         self.fake_tools()
         self.hosts(codex=False)
-        code, result = self.js("wire", "--tools", "graphify,agentmemory", "--yes", "--platform", "claude")
+        code, result = self.js("wire", "--tools", "leanctx,agentmemory", "--yes", "--platform", "claude")
         self.assertEqual(code, 0, result)
-        self.assertIn("graphify", self.jread(self.claude_json)["mcpServers"])
+        self.assertIn("leanctx", self.jread(self.claude_json)["mcpServers"])
         self.assertTrue(self.manifest.exists())
 
     def test_leanctx_config_opt_in_refuses_before_recording_consent(self):
@@ -2687,9 +2682,9 @@ class TomlRefusalBeforeSideEffectsTests(NoTomlCase):
         self.fake_tools()
         self.fake_installers()
         self.hosts()
-        stack.si.grant(["graphify"], ["install", "wire"], "test", self.home, self.env)
+        stack.si.grant(["agentmemory"], ["install", "wire"], "test", self.home, self.env)
         before = self.snapshot()
-        code, out, err = self.cli("update", "--tools", "graphify", "--yes", "--platform", "both")
+        code, out, err = self.cli("update", "--tools", "leanctx", "--yes", "--platform", "both")
         self.assertEqual(code, 2, out + err)
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.calls(), [])
@@ -2709,7 +2704,7 @@ class UnreadableConfigIsUnknownNotPassTests(NoTomlCase):
         self.fake_tools()
         self.hosts(claude=False)
         self.put(self.codex_toml, self.CM_TOML)
-        code, result = self.js("verify", "--tools", "graphify", "--platform", "codex")
+        code, result = self.js("verify", "--tools", "leanctx", "--platform", "codex")
         check = self.check(result, "retired-wiring")
         self.assertEqual(check["status"], "warn", check)
         self.assertIn("config.toml", check["message"])
@@ -2904,7 +2899,7 @@ class EmptyToolsListTests(StackCase):
 
     def test_all_and_named_tools_still_work(self):
         self.assertEqual(self.js("status", "--tools", "all")[0], 0)
-        self.assertEqual(self.js("status", "--tools", "graphify")[0], 0)
+        self.assertEqual(self.js("status", "--tools", "leanctx")[0], 0)
 
 
 class ToolNameValidationTests(StackCase):
@@ -3008,12 +3003,12 @@ if not ok:
         guard = ("import os\nif not os.environ.get('PYTHONDONTWRITEBYTECODE'):\n"
                  "    leak = os.path.join(os.environ['HOME'], 'Library', 'Caches', 'tool.pyc')\n"
                  "    os.makedirs(os.path.dirname(leak), exist_ok=True)\n    open(leak, 'w').write('pyc')\n")
-        for name in ("graphify", "graphify-mcp", "lean-ctx"):
+        for name in ("lean-ctx", "agentmemory"):
             write_exe(self.bin / name, guard + STASH_SOURCES[name])
         before = self.snapshot()
         code, result = self.js("verify", "--platform", "claude")
         self.assertEqual(self.snapshot(), before)
-        self.assertEqual(self.check(result, "mcp:graphify")["status"], "pass")
+        self.assertEqual(self.check(result, "mcp:leanctx")["status"], "pass")
 
     def test_the_bridge_probe_still_reports_watchdog(self):
         self.prepare()
@@ -3036,7 +3031,7 @@ class ReadOnlyCommandsDoNotLetToolsWriteIntoHomeTests(StackCase):
     def prepare(self):
         self.fake_tools()
         self.hosts()
-        for name in ("lean-ctx", "agentmemory", "graphify-mcp"):
+        for name in ("lean-ctx", "agentmemory"):
             write_exe(self.bin / name, self.WRITER + STASH_SOURCES[name])
 
     def test_plan_verify_and_doctor_leave_home_unchanged_and_still_handshake(self):
@@ -3046,7 +3041,7 @@ class ReadOnlyCommandsDoNotLetToolsWriteIntoHomeTests(StackCase):
             code, result = self.js(*command, "--platform", "both")
             self.assertEqual(self.snapshot(), before, command)
             if command[0] != "plan":
-                for tool in ("leanctx", "agentmemory", "graphify"):
+                for tool in ("leanctx", "agentmemory"):
                     name = rt.MCP_NAMES[tool]
                     found = [c for c in result["checks"] if c["id"] == "mcp:%s" % name]
                     self.assertEqual([c["status"] for c in found], ["pass"], (command, name, found))
@@ -3075,7 +3070,7 @@ class DiffsShowNoNeighbouringSecretsTests(StackCase):
         self.put(self.claude_json, claude)
 
     def outputs(self):
-        argv = ("--tools", "agentmemory,graphify", "--platform", "claude")
+        argv = ("--tools", "agentmemory,leanctx", "--platform", "claude")
         text = []
         for command in (("plan",), ("plan", "--json"), ("wire", "--dry-run", "--yes")):
             code, out, err = self.cli(command[0], *argv, *command[1:])
@@ -3212,7 +3207,7 @@ class MalformedStateShapeTests(StackCase):
         for kind, value in self.SHAPES:
             self.hosts(codex=False)
             self.place(kind, value)
-            for command in (("wire", "--tools", "graphify", "--yes"), ("retire", "--tools", "rtk,context_mode", "--yes")):
+            for command in (("wire", "--tools", "leanctx", "--yes"), ("retire", "--tools", "rtk,context_mode", "--yes")):
                 code, out, err = self.cli(*command, "--platform", "claude", "--json")
                 self.assertNotIn("Traceback", out + err)
                 self.assertIn(code, (0, 1, 2), (kind, command, (out + err)[-300:]))
@@ -3229,7 +3224,7 @@ class ProjectFilesScopeTests(StackCase):
         return path
 
     def wire(self, project, *opts, **kwargs):
-        argv = ["wire", "--tools", "agentmemory,graphify", "--yes", "--platform", "claude", "--project", str(project)]
+        argv = ["wire", "--tools", "agentmemory,leanctx", "--yes", "--platform", "claude", "--project", str(project)]
         if opts:
             argv += ["--opt-in", ",".join(opts)]
         return self.js(*argv, **kwargs)
@@ -3278,7 +3273,7 @@ class ProjectFilesScopeTests(StackCase):
         one, two = self.repo("one"), self.repo("two")
         self.assertEqual(self.wire(one, "project_files")[0], 0)
         with mock.patch.object(stack.os, "getcwd", return_value=str(two)):
-            code, result = self.js("wire", "--tools", "agentmemory,graphify", "--yes", "--platform", "claude")
+            code, result = self.js("wire", "--tools", "agentmemory,leanctx", "--yes", "--platform", "claude")
         self.assertEqual(code, 0, result)
         self.assertFalse((two / ".gitignore").exists())
 
@@ -3312,10 +3307,10 @@ class HostDirectoryOverrideTests(StackCase):
         self.claude_dir.mkdir(parents=True)
         (self.home / ".claude").mkdir()
         (self.home / ".codex").mkdir()
-        code, result = self.js("wire", "--tools", "graphify,agentmemory", "--yes", "--platform", "both", env=self.alt)
+        code, result = self.js("wire", "--tools", "leanctx,agentmemory", "--yes", "--platform", "both", env=self.alt)
         self.assertEqual(code, 0, result)
-        self.assertIn("graphify", self.jread(self.claude_dir / ".claude.json")["mcpServers"])
-        self.assertIn("graphify", tomllib.loads((self.codex_dir / "config.toml").read_text())["mcp_servers"])
+        self.assertIn("leanctx", self.jread(self.claude_dir / ".claude.json")["mcpServers"])
+        self.assertIn("leanctx", tomllib.loads((self.codex_dir / "config.toml").read_text())["mcp_servers"])
         self.assertFalse(self.claude_json.exists())
         self.assertFalse(self.codex_toml.exists())
         self.assertFalse((self.home / ".claude" / "settings.json").exists())
@@ -3326,7 +3321,7 @@ class HostDirectoryOverrideTests(StackCase):
         self.put(self.codex_dir / "config.toml", LEGACY_CODEX_TOML)
         self.put(self.codex_dir / "hooks.json", {"hooks": {"PreToolUse": [
             {"matcher": "Bash", "hooks": [{"type": "command", "command": "rtk hook codex"}]}]}})
-        verdict = self.js("verify", "--tools", "graphify", "--platform", "codex", env=self.alt)[1]
+        verdict = self.js("verify", "--tools", "leanctx", "--platform", "codex", env=self.alt)[1]
         self.assertEqual(self.check(verdict, "retired-wiring")["status"], "fail")
         code, result = self.js("retire", "--tools", "rtk,context_mode", "--yes", "--platform", "codex", env=self.alt)
         self.assertEqual(code, 0, result)
@@ -3339,7 +3334,7 @@ class HostDirectoryOverrideTests(StackCase):
         self.codex_dir.mkdir(parents=True)
         self.claude_dir.mkdir(parents=True)
         self.put(self.claude_dir / "CLAUDE.md", "mine\n")
-        code, result = self.js("install", "--tools", "graphify", "--yes", "--platform", "both", env=self.alt)
+        code, result = self.js("install", "--tools", "leanctx", "--yes", "--platform", "both", env=self.alt)
         self.assertEqual(code, 0, result)
         self.assertEqual((self.claude_dir / "CLAUDE.md").read_text(), "mine\n")
         self.assertIn(str(self.claude_dir / "CLAUDE.md"), [str(p) for p in stack.instruction_files(
@@ -3353,7 +3348,7 @@ class HostDirectoryOverrideTests(StackCase):
         self.assertEqual(verdict["hosts"], ["codex"])  # found through ~/.codex under --home, not the outside dir
         self.put(self.codex_toml, "")
         self.fake_tools()
-        code, result = self.js("wire", "--tools", "graphify", "--yes", "--platform", "codex",
+        code, result = self.js("wire", "--tools", "leanctx", "--yes", "--platform", "codex",
                                env={"CODEX_HOME": str(outside / "codex")})
         self.assertEqual(code, 0, result)
         self.assertTrue(self.codex_toml.read_text().strip())
@@ -3366,7 +3361,7 @@ class CiGuardCoverageTests(StackCase):
         return self.proj
 
     def wire(self, env, *extra):
-        return self.js("wire", "--tools", "agentmemory,graphify", "--yes", "--platform", "claude", "--project",
+        return self.js("wire", "--tools", "agentmemory,leanctx", "--yes", "--platform", "claude", "--project",
                        str(self.repo()), "--opt-in", "project_files", *extra, env=env)
 
     def test_ci_writes_no_env_file_gitignore_or_graphify_index(self):
@@ -3387,7 +3382,6 @@ class CiGuardCoverageTests(StackCase):
         self.assertEqual(code, 0, result)
         self.assertTrue((self.home / ".agentmemory" / ".env").exists())
         self.assertTrue((self.proj / ".gitignore").exists())
-        self.assertTrue((self.proj / "graphify-index-built").exists())
 
     @needs_toml
     def test_ci_says_the_leanctx_config_was_not_changed_and_leaves_the_file_alone(self):
@@ -3492,7 +3486,7 @@ class SingleErrorMessageTests(StackCase):
         self.fake_tools()
         self.hosts()
         self.put(self.codex_toml, "[[[\n")
-        code, out, err = self.cli("wire", "--tools", "graphify", "--yes", "--platform", "codex")
+        code, out, err = self.cli("wire", "--tools", "leanctx", "--yes", "--platform", "codex")
         self.assertEqual(code, 1)
         self.assertEqual(out.count("ERROR: "), 1, out)
         error_line = [line for line in err.splitlines() if line.startswith("error: ")]
@@ -3504,7 +3498,7 @@ class SingleErrorMessageTests(StackCase):
         self.fake_tools()
         self.hosts()
         self.put(self.codex_toml, "[[[\n")
-        code, result = self.js("wire", "--tools", "graphify", "--yes", "--platform", "codex")
+        code, result = self.js("wire", "--tools", "leanctx", "--yes", "--platform", "codex")
         self.assertEqual(len(result["errors"]), len(set(result["errors"])))
         self.assertEqual(result["error"].count(str(self.codex_toml)), 1)
 
@@ -3642,7 +3636,7 @@ class RelativePathAndStateDirTests(StackCase):
         (self.home / ".codex").mkdir(exist_ok=True)
         self.in_dir(self.home)
         with mock.patch.dict(os.environ, {"HOME": str(real)}):
-            code, out, err = self.cli("wire", "--tools", "graphify", "--yes", "--platform", "codex", "--json",
+            code, out, err = self.cli("wire", "--tools", "leanctx", "--yes", "--platform", "codex", "--json",
                                       env={"CODEX_HOME": "~/.codex"})
         self.assertEqual(list(real.rglob("*")), [], out + err)
 
@@ -3702,7 +3696,7 @@ class ByteExactAndHomeIsolationTests(StackCase):
         real.write_bytes(before)
         link = self.home / ".claude" / "CLAUDE.md"
         link.symlink_to(real)
-        code, result = self.wire_all(opt_ins=False, env={"FAKE_GRAPHIFY_TRUNCATE": "1"})
+        code, result = self.wire_all(opt_ins=False, env={"FAKE_AGENTMEMORY_TRUNCATE": "1"})
         self.assertEqual(code, 0, result)
         self.assertTrue(link.is_symlink())
         self.assertEqual(os.path.realpath(str(link)), str(real))
@@ -3716,7 +3710,7 @@ class ByteExactAndHomeIsolationTests(StackCase):
         before = b"caf\xe9 \xff\n"
         claude_md = self.home / ".claude" / "CLAUDE.md"
         claude_md.write_bytes(before)
-        code, result = self.js("install", "--tools", "graphify", "--yes", "--platform", "claude")
+        code, result = self.js("install", "--tools", "leanctx", "--yes", "--platform", "claude")
         self.assertEqual(code, 0, result)
         copies = [p for p in (self.home / ".optimax" / "stack" / "backups").glob("*-pre-install/*CLAUDE.md")]
         self.assertEqual([p.read_bytes() for p in copies], [before])
@@ -3760,7 +3754,7 @@ class BackupBoundTests(StackCase):
         self.fake_tools()
         self.hosts(codex=False)
         backups = self.seed("")
-        code, result = self.js("wire", "--tools", "graphify", "--yes", "--platform", "claude")
+        code, result = self.js("wire", "--tools", "leanctx", "--yes", "--platform", "claude")
         self.assertEqual(code, 0, result)
         names = self.stamps(backups, "")
         self.assertEqual(len(names), rt.BACKUPS_KEEP, names)
@@ -3771,7 +3765,7 @@ class BackupBoundTests(StackCase):
         self.fake_installers()
         self.hosts(codex=False)
         backups = self.seed("-pre-install")
-        code, result = self.js("install", "--tools", "graphify", "--yes", "--platform", "claude")
+        code, result = self.js("install", "--tools", "leanctx", "--yes", "--platform", "claude")
         self.assertEqual(code, 0, result)
         names = self.stamps(backups, "-pre-install")
         self.assertEqual(len(names), rt.BACKUPS_KEEP, names)
@@ -3782,7 +3776,7 @@ class FailedGateWithdrawsOptInTests(StackCase):
     """P4a-R1-01: an opt-in recorded by this command is withdrawn again whenever the change it gates failed."""
 
     def wire(self, opt_in, *extra, env=None, overrides=None):
-        return self.js("wire", "--tools", "agentmemory,graphify", "--yes", "--platform", "claude",
+        return self.js("wire", "--tools", "agentmemory,leanctx", "--yes", "--platform", "claude",
                        "--opt-in", opt_in, *extra, env=env, overrides=overrides)
 
     def service_overrides(self, healthy):
@@ -3822,12 +3816,6 @@ class FailedGateWithdrawsOptInTests(StackCase):
         self.assertFalse(stack.si.opted_in("disable_cm_plugin", self.home, self.env))
         self.assertFalse(stack.si.opted_in("remove_conflicting_hooks", self.home, self.env))
 
-    def test_a_failed_project_index_does_not_keep_the_project_files_opt_in(self):
-        self.full_stack()
-        (self.proj / ".git").mkdir()
-        code, result = self.wire("project_files", "--project", str(self.proj), env={"FAKE_GRAPHIFY_UPDATE_FAIL": "1"})
-        self.assertEqual(code, 1, result)
-        self.assertFalse(stack.si.opted_in("project_files", self.home, self.env))
 
     def refused_gitignore(self):
         self.full_stack()
@@ -3992,9 +3980,9 @@ class McpEntryOutputRedactionTests(StackCase):
         legacy["tools"]["context_mode"]["env"] = {"CM_ORG": self.SENTINEL}
         legacy["tools"]["context_mode"]["args"] = ["server", "--token", self.ARG_SECRET, "--api-key=" + self.ARG_SECRET_2]
         self.put(self.legacy_manifest, legacy)
-        for argv in (("wire", "--tools", "graphify", "--platform", "claude", "--dry-run", "--json"),
-                     ("plan", "--tools", "graphify", "--platform", "claude", "--json"),
-                     ("wire", "--tools", "graphify", "--platform", "claude", "--dry-run", "--yes")):
+        for argv in (("wire", "--tools", "leanctx", "--platform", "claude", "--dry-run", "--json"),
+                     ("plan", "--tools", "leanctx", "--platform", "claude", "--json"),
+                     ("wire", "--tools", "leanctx", "--platform", "claude", "--dry-run", "--yes")):
             code, out, err = self.cli(*argv)
             if "--json" in argv:
                 self.assertIn("CM_ORG", out + err, argv)  # the retired entry is shown, with its key names kept
@@ -4102,35 +4090,35 @@ class BatchFiveWireTests(StackCase):
     """P4a-C3R1-02 (dry-run result matches the real run), P4a-C3R1-03 (a refused project is an error when the opt-in
     was given or granted)."""
 
-    def drift_graphify(self):
+    def drift_leanctx(self):
         self.full_stack()
         self.assertEqual(self.wire_all(opt_ins=False)[0], 0)
         claude = self.jread(self.claude_json)
-        claude["mcpServers"]["graphify"] = {"command": "/custom/graphify-mcp", "args": []}
+        claude["mcpServers"]["leanctx"] = {"command": "/custom/lean-ctx", "args": []}
         self.put(self.claude_json, claude)
 
     def test_p4a_c3r1_02_a_dry_run_with_a_drifted_entry_fails_like_the_real_run(self):
-        self.drift_graphify()
+        self.drift_leanctx()
         before = self.snapshot()
         code, dry = self.js("wire", "--tools", "all", "--platform", "claude", "--dry-run")
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(code, 1, dry)
         self.assertFalse(dry["ok"])
-        self.assertTrue(any("graphify" in d for d in dry["drift"]), dry.get("drift"))
+        self.assertTrue(any("leanctx" in d for d in dry["drift"]), dry.get("drift"))
         code, real = self.js("wire", "--tools", "all", "--platform", "claude", "--yes")
         self.assertEqual(code, 1, real)
         self.assertEqual(dry["ok"], real["ok"])
         self.assertEqual(dry["drift"], real["drift"])
 
     def test_p4a_c3r1_02_a_dry_run_repair_with_a_drifted_entry_fails_like_the_real_run(self):
-        self.drift_graphify()
+        self.drift_leanctx()
         code, dry = self.js("repair", "--tools", "all", "--platform", "claude", "--dry-run")
         self.assertEqual(code, 1, dry)
         self.assertFalse(dry["ok"])
-        self.assertTrue(any("graphify" in d for d in dry["drift"]), dry.get("drift"))
+        self.assertTrue(any("leanctx" in d for d in dry["drift"]), dry.get("drift"))
 
     def test_p4a_c3r1_02_a_dry_run_with_adopt_has_no_drift_and_succeeds(self):
-        self.drift_graphify()
+        self.drift_leanctx()
         code, dry = self.js("wire", "--tools", "all", "--platform", "claude", "--adopt", "--dry-run")
         self.assertEqual(code, 0, dry)
         self.assertTrue(dry["ok"])
@@ -4150,11 +4138,11 @@ class BatchFiveWireTests(StackCase):
             return changes
 
         with mock.patch.object(stack, "plan_hosts", doubled):
-            code, result = self.js("wire", "--tools", "graphify", "--platform", "claude", "--dry-run")
+            code, result = self.js("wire", "--tools", "leanctx", "--platform", "claude", "--dry-run")
         items = [i for i in result["items"] if i["kind"] == "file" and i["path"] == target]
         self.assertEqual(len(items), 1, items)
         self.assertIn('"numStartups": 4', items[0]["diff"])  # the later write is not dropped
-        self.assertIn("graphify", items[0]["diff"])
+        self.assertIn("leanctx", items[0]["diff"])
         self.assertIn("second edit of the same file", items[0]["description"])
 
     def repo(self, name, git=True):
@@ -4165,7 +4153,7 @@ class BatchFiveWireTests(StackCase):
         return path
 
     def wire_project(self, project, *extra):
-        return self.js("wire", "--tools", "agentmemory,graphify", "--yes", "--platform", "claude",
+        return self.js("wire", "--tools", "agentmemory,leanctx", "--yes", "--platform", "claude",
                        "--project", str(project), *extra)
 
     def test_p4a_c3r1_03_a_fresh_opt_in_for_a_directory_without_git_is_an_error(self):
@@ -4412,8 +4400,8 @@ class CliSurfaceTests(StackCase):
                        "--opt-in", self.OPT_INS, *extra, env=env)
 
     def lean_cli_binaries(self):
-        """The plain CLIs the cli surface routes to (the fake graphify-mcp is the MCP launcher, not the CLI)."""
-        for name in ("graphify", "lean-ctx", "agentmemory"):
+        """The plain CLIs the cli surface routes to."""
+        for name in ("lean-ctx", "agentmemory"):
             self.assertTrue((self.bin / name).exists(), name)
 
     def mcp_names(self):
@@ -4423,7 +4411,13 @@ class CliSurfaceTests(StackCase):
             found["codex"] = set(tomllib.loads(self.codex_toml.read_text()).get("mcp_servers", {}))
         return found
 
-    # ---- wire --surface
+    def split_launcher(self):
+        """lean-ctx's MCP launcher as a copy of its own, so the CLI on PATH can go away while the launcher stays
+        (Graphify had a separate graphify-mcp launcher; lean-ctx and agentmemory have one binary for both)."""
+        launcher = self.base / "launcher" / "lean-ctx"
+        write_exe(launcher, STASH_SOURCES["lean-ctx"])
+        return {"OPTIMAX_LEANCTX_COMMAND": str(launcher)}
+
     @needs_toml
     def test_the_default_wire_records_no_surface_keys(self):
         self.full_stack()
@@ -4445,8 +4439,8 @@ class CliSurfaceTests(StackCase):
         routing = manifest["cli_routing"]
         self.assertTrue(routing.startswith("Optimax context CLIs:"))
         self.assertLessEqual(len(routing), 400)
-        self.assertIn(str(self.bin / "graphify"), routing)
         self.assertIn(str(self.bin / "lean-ctx"), routing)
+        self.assertIn("agentmemory:", routing)
         self.assertIn(str(Path(stack.__file__).resolve()), routing)  # agentmemory recall runs through stack.py
         self.assertEqual(rt.validate(manifest, require_commands=True, env=self.env)["errors"], [])
         self.assertEqual(manifest["schema"], rt.MANIFEST_SCHEMA)
@@ -4458,19 +4452,6 @@ class CliSurfaceTests(StackCase):
         for tool in rt.ACTIVE_TOOLS:
             self.assertEqual(consent["tools"][tool]["wire"]["decision"], "granted")
 
-    def test_tl1_5_graphify_cli_wires_without_its_mcp_launcher(self):
-        self.fake_tools(("graphify",))
-        self.hosts(codex=False)
-        args = ("wire", "--tools", "graphify", "--yes", "--platform", "claude")
-        code, result = self.js(*args, "--surface", "mcp")
-        self.assertEqual(code, 0, result)
-        self.assertEqual(result["skipped_tools"], {"graphify": "not installed"})
-        self.assertEqual(self.mcp_names()["claude"], set())
-        code, result = self.js(*args, "--surface", "cli")
-        self.assertEqual(code, 0, result)
-        self.assertEqual(result["skipped_tools"], {})
-        self.assertIn(str(self.bin / "graphify"), self.jread(self.manifest)["cli_routing"])
-        self.assertEqual(self.mcp_names()["claude"], set())
 
     @needs_toml
     def test_wire_surface_cli_does_not_start_an_mcp_handshake(self):
@@ -4507,7 +4488,7 @@ class CliSurfaceTests(StackCase):
         manifest = self.jread(self.manifest)
         self.assertNotIn("surface", manifest)
         self.assertNotIn("cli_routing", manifest)
-        self.assertEqual(set(self.jread(self.claude_json)["mcpServers"]), {"graphify", "agentmemory", "leanctx"})
+        self.assertEqual(set(self.jread(self.claude_json)["mcpServers"]), {"agentmemory", "leanctx"})
 
     @needs_toml
     def test_tl1_4_subset_cannot_drop_other_cli_routes(self):
@@ -4518,54 +4499,56 @@ class CliSurfaceTests(StackCase):
         before = self.snapshot()
         for flags in (("--dry-run",), ()):
             with self.subTest(flags=flags):
-                code, result = self.js("wire", "--tools", "graphify", "--yes", "--platform", "both",
+                code, result = self.js("wire", "--tools", "leanctx", "--yes", "--platform", "both",
                                        "--surface", "mcp", *flags)
                 self.assertEqual(code, 1, result)
-                self.assertTrue(any("agentmemory" in note and "leanctx" in note for note in result["notes"]),
+                self.assertTrue(any("agentmemory" in note and "cannot switch" in note for note in result["notes"]),
                                 result["notes"])
                 self.assertEqual(self.snapshot(), before)
 
+
     def test_tl1_4_missing_launcher_cannot_drop_a_cli_route(self):
-        self.fake_tools(("graphify", "graphify-mcp", "lean-ctx"))
+        self.fake_tools(("agentmemory", "lean-ctx"))
         self.hosts(codex=False)
-        args = ("wire", "--tools", "graphify,leanctx", "--yes", "--platform", "claude")
+        args = ("wire", "--tools", "agentmemory,leanctx", "--yes", "--platform", "claude")
         self.assertEqual(self.js(*args, "--surface", "cli", "--remove-mcp")[0], 0)
-        (self.bin / "graphify-mcp").unlink()
         before = self.snapshot()
-        for env in ({}, {"OPTIMAX_GRAPHIFY_COMMAND": str(self.bin / "graphify")}):
-            with self.subTest(env=env):
-                code, result = self.js(*args, "--surface", "mcp", env=env)
-                self.assertEqual(code, 1, result)
-                self.assertTrue(any("graphify" in note for note in result["notes"]), result["notes"])
-                self.assertEqual(self.snapshot(), before)
+        code, result = self.js(*args, "--surface", "mcp",
+                               env={"OPTIMAX_LEANCTX_COMMAND": str(self.bin / "missing-lean-ctx")})
+        self.assertEqual(code, 1, result)
+        self.assertTrue(any("leanctx" in note for note in result["notes"]), result["notes"])
+        self.assertEqual(self.snapshot(), before)
+
 
     def test_tl1_4_blocked_host_cannot_drop_cli_routing(self):
-        self.fake_tools(("graphify", "graphify-mcp"))
+        self.fake_tools(("lean-ctx",))
         self.hosts(codex=False)
-        args = ("wire", "--tools", "graphify", "--yes", "--platform", "claude")
+        args = ("wire", "--tools", "leanctx", "--yes", "--platform", "claude")
         self.assertEqual(self.js(*args, "--surface", "cli")[0], 0)
         self.claude_json.write_text("not JSON")
         before = self.snapshot()
         code, result = self.js(*args, "--surface", "mcp")
         self.assertEqual(code, 1, result)
-        self.assertTrue(any("graphify" in note for note in result["notes"]), result["notes"])
+        self.assertTrue(any("leanctx" in note for note in result["notes"]), result["notes"])
         self.assertEqual(self.snapshot(), before)
 
+
     def test_tl1_4_skipped_host_writes_cannot_drop_cli_routing(self):
-        self.fake_tools(("graphify", "graphify-mcp"))
+        self.fake_tools(("lean-ctx",))
         self.hosts(codex=False)
-        args = ("wire", "--tools", "graphify", "--yes", "--platform", "claude")
+        args = ("wire", "--tools", "leanctx", "--yes", "--platform", "claude")
         self.assertEqual(self.js(*args, "--surface", "cli")[0], 0)
         before = self.snapshot()
         code, result = self.js(*args, "--surface", "mcp", env={"OPTIMAX_STACK_SKIP_HOST": "1"})
         self.assertEqual(code, 1, result)
-        self.assertTrue(any("graphify" in note for note in result["notes"]), result["notes"])
+        self.assertTrue(any("leanctx" in note for note in result["notes"]), result["notes"])
         self.assertEqual(self.snapshot(), before)
 
+
     def test_tl1_4_failed_host_write_keeps_cli_routing(self):
-        self.fake_tools(("graphify", "graphify-mcp"))
+        self.fake_tools(("lean-ctx",))
         self.hosts(codex=False)
-        args = ("wire", "--tools", "graphify", "--yes", "--platform", "claude")
+        args = ("wire", "--tools", "leanctx", "--yes", "--platform", "claude")
         self.assertEqual(self.js(*args, "--surface", "cli")[0], 0)
         before = self.manifest.read_bytes()
         applied = stack.hosts_mod.ApplyResult()
@@ -4575,17 +4558,19 @@ class CliSurfaceTests(StackCase):
         self.assertEqual(code, 1, result)
         self.assertEqual(self.manifest.read_bytes(), before)
 
+
     @needs_toml
     def test_tl1_4_unselected_host_cannot_lose_cli_routing(self):
-        self.fake_tools(("graphify", "graphify-mcp"))
+        self.fake_tools(("lean-ctx",))
         self.hosts()
-        args = ("wire", "--tools", "graphify", "--yes")
+        args = ("wire", "--tools", "leanctx", "--yes")
         self.assertEqual(self.js(*args, "--platform", "both", "--surface", "cli")[0], 0)
         before = self.snapshot()
         code, result = self.js(*args, "--platform", "claude", "--surface", "mcp")
         self.assertEqual(code, 1, result)
-        self.assertTrue(any("graphify" in note and "codex" in note for note in result["notes"]), result["notes"])
+        self.assertTrue(any("leanctx" in note and "codex" in note for note in result["notes"]), result["notes"])
         self.assertEqual(self.snapshot(), before)
+
 
     @needs_toml
     def test_bare_wire_keeps_the_recorded_cli_surface(self):
@@ -4632,12 +4617,12 @@ class CliSurfaceTests(StackCase):
         self.lean_cli_binaries()
         self.assertEqual(self.wire_all(opt_ins=False)[0], 0)
         claude = self.jread(self.claude_json)
-        claude["mcpServers"]["graphify"]["args"] = ["--mine"]
+        claude["mcpServers"]["leanctx"]["args"] = ["--mine"]
         self.put(self.claude_json, claude)
         code, result = self.wire_cli("--remove-mcp", "--platform", "claude")
         self.assertEqual(code, 0, result)
-        self.assertEqual(set(self.jread(self.claude_json)["mcpServers"]), {"graphify"})
-        self.assertTrue(any("graphify" in n and "left" in n for n in result["notes"]), result["notes"])
+        self.assertEqual(set(self.jread(self.claude_json)["mcpServers"]), {"leanctx"})
+        self.assertTrue(any("leanctx" in n and "left" in n for n in result["notes"]), result["notes"])
 
     @needs_toml
     def test_p4_3_remove_mcp_keeps_an_entry_whose_cli_does_not_resolve(self):
@@ -4659,18 +4644,17 @@ class CliSurfaceTests(StackCase):
         self.assertEqual(self.wire_all(opt_ins=False)[0], 0)
         deep = self.base.joinpath("Library", "Application Support", "Some Vendor Toolchain Manager",
                                   "installations", "x86_64-unknown-linux-gnu-toolchain-2026.11.30", "packages",
-                                  "context-stack-command-line-interfaces", "bin")
-        for name in ("graphify", "lean-ctx"):
-            write_exe(deep / name, STASH_SOURCES[name])
-        self.assertGreater(len(str(deep)), 170)
+                                  "context-stack-command-line-interfaces", "shared-toolchain-binaries-for-every-host", "versions", "current-release-channel",
+                                  "bin")
+        write_exe(deep / "lean-ctx", STASH_SOURCES["lean-ctx"])
+        self.assertGreater(len(str(deep)), 240)  # long on every OS, so the 400-character cap always drops agentmemory
         code, result = self.wire_cli("--remove-mcp", env={"PATH": "%s%s%s" % (deep, os.pathsep, self.bin)})
         self.assertEqual(code, 0, result)
         routing = self.jread(self.manifest)["cli_routing"]
-        self.assertIn("graphify:", routing)
-        self.assertNotIn("leanctx:", routing)  # the 400-character cap dropped it
-        self.assertIn("agentmemory:", routing)
-        self.assertEqual(self.mcp_names(), {"claude": {"leanctx"}, "codex": {"leanctx"}})
-        self.assertTrue(any("leanctx" in n and "routing line" in n for n in result["notes"]), result["notes"])
+        self.assertIn("leanctx:", routing)
+        self.assertNotIn("agentmemory:", routing)  # the 400-character cap dropped it
+        self.assertEqual(self.mcp_names(), {"claude": {"agentmemory"}, "codex": {"agentmemory"}})
+        self.assertTrue(any("agentmemory" in n and "routing line" in n for n in result["notes"]), result["notes"])
 
     @needs_toml
     def test_tl2_2_rewire_restores_mcp_for_a_dropped_cli_route(self):
@@ -4682,7 +4666,7 @@ class CliSurfaceTests(StackCase):
         with mock.patch.object(stack, "STACK_PY", "/opt/stack.py"):
             self.assertEqual(self.wire_cli("--remove-mcp")[0], 0)
             initial = self.jread(self.manifest)["cli_routing"]
-            for tool in ("graphify", "leanctx", "agentmemory"):
+            for tool in ("leanctx", "agentmemory"):
                 self.assertIn(tool + ":", initial)
             self.assertEqual(self.mcp_names(), {"claude": set(), "codex": set()})
             write_exe(deep / "lean-ctx", STASH_SOURCES["lean-ctx"])
@@ -4691,7 +4675,6 @@ class CliSurfaceTests(StackCase):
         self.assertEqual(code, 0, result)
         routing = self.jread(self.manifest)["cli_routing"]
         self.assertNotIn("leanctx:", routing)
-        self.assertIn("graphify:", routing)
         self.assertIn("agentmemory:", routing)
         self.assertEqual(self.mcp_names(), {"claude": {"leanctx"}, "codex": {"leanctx"}})
         receipts = stack.hosts_mod.load_receipts(self.env, self.home)["projections"]
@@ -4699,72 +4682,80 @@ class CliSurfaceTests(StackCase):
         self.assertTrue(any("leanctx" in note and "MCP" in note for note in result["notes"]), result["notes"])
 
     def test_tl2_2_restores_mcp_when_a_previously_routed_cli_no_longer_resolves(self):
-        self.fake_tools(("graphify", "graphify-mcp", "lean-ctx"))
+        self.fake_tools(("agentmemory", "lean-ctx"))
         self.hosts(codex=False)
-        args = ("wire", "--tools", "graphify,leanctx", "--yes", "--platform", "claude", "--surface", "cli")
-        self.assertEqual(self.js(*args, "--remove-mcp")[0], 0)
-        (self.bin / "graphify").unlink()
-        code, result = self.js(*args, "--remove-mcp")
+        launcher = self.split_launcher()
+        args = ("wire", "--tools", "agentmemory,leanctx", "--yes", "--platform", "claude", "--surface", "cli")
+        self.assertEqual(self.js(*args, "--remove-mcp", env=launcher)[0], 0)
+        (self.bin / "lean-ctx").unlink()
+        code, result = self.js(*args, "--remove-mcp", env=launcher)
         self.assertEqual(code, 0, result)
-        self.assertNotIn("graphify:", self.jread(self.manifest)["cli_routing"])
-        self.assertEqual(self.mcp_names(), {"claude": {"graphify"}})
+        self.assertNotIn("leanctx:", self.jread(self.manifest)["cli_routing"])
+        self.assertEqual(self.mcp_names(), {"claude": {"leanctx"}})
+
 
     @needs_toml
     def test_tl3_1_missing_mcp_launcher_refuses_cli_rewire(self):
-        self.fake_tools(("graphify", "lean-ctx"))
+        self.fake_tools(("agentmemory", "lean-ctx"))
         self.hosts()
         self.put(self.codex_toml, "# keep this config\n")
-        args = ("wire", "--tools", "graphify,leanctx", "--yes", "--platform", "both", "--surface", "cli")
+        args = ("wire", "--tools", "agentmemory,leanctx", "--yes", "--platform", "both", "--surface", "cli")
         self.assertEqual(self.js(*args, "--remove-mcp")[0], 0)
-        self.assertIn("graphify:", self.jread(self.manifest)["cli_routing"])
+        self.assertIn("leanctx:", self.jread(self.manifest)["cli_routing"])
         self.assertEqual(self.mcp_names(), {"claude": set(), "codex": set()})
-        (self.bin / "graphify").unlink()
+        (self.bin / "lean-ctx").unlink()
         before = self.snapshot()
-        code, result = self.js(*args)
+        code, result = self.js(*args, env={"OPTIMAX_LEANCTX_COMMAND": str(self.bin / "missing-lean-ctx")})
         self.assertEqual(code, 1, result)
-        self.assertTrue(any("the MCP launcher for graphify does not resolve" in note and
+        self.assertTrue(any("the MCP launcher for leanctx does not resolve" in note and
                             "install it or shorten the CLI paths" in note for note in result["notes"]), result)
         self.assertEqual(self.snapshot(), before)
 
+
     def test_tl2_2_does_not_restore_mcp_without_wire_consent(self):
-        self.fake_tools(("graphify", "graphify-mcp", "lean-ctx"))
+        self.fake_tools(("agentmemory", "lean-ctx"))
         self.hosts(codex=False)
         args = ("wire", "--yes", "--platform", "claude", "--surface", "cli")
-        self.assertEqual(self.js(*args, "--tools", "graphify,leanctx", "--remove-mcp")[0], 0)
-        stack.si.revoke(["graphify"], ["wire"], "test", self.home, self.env)
+        self.assertEqual(self.js(*args, "--tools", "agentmemory,leanctx", "--remove-mcp")[0], 0)
+        stack.si.revoke(["agentmemory"], ["wire"], "test", self.home, self.env)
         before = self.snapshot()
         code, result = self.js(*args, "--tools", "leanctx")
         self.assertEqual(code, 1, result)
-        self.assertTrue(any("graphify" in note and "consent" in note for note in result["notes"]), result)
+        self.assertTrue(any("agentmemory" in note and "consent" in note for note in result["notes"]), result)
         self.assertEqual(self.snapshot(), before)
 
+
     def test_tl2_2_mcp_write_failure_keeps_the_previous_cli_routing(self):
-        self.fake_tools(("graphify", "graphify-mcp", "lean-ctx"))
+        self.fake_tools(("agentmemory", "lean-ctx"))
         self.hosts(codex=False)
-        args = ("wire", "--tools", "graphify,leanctx", "--yes", "--platform", "claude", "--surface", "cli")
-        self.assertEqual(self.js(*args, "--remove-mcp")[0], 0)
+        launcher = self.split_launcher()
+        args = ("wire", "--tools", "agentmemory,leanctx", "--yes", "--platform", "claude", "--surface", "cli")
+        self.assertEqual(self.js(*args, "--remove-mcp", env=launcher)[0], 0)
         previous = self.manifest.read_bytes()
-        (self.bin / "graphify").unlink()
+        (self.bin / "lean-ctx").unlink()
         applied = stack.hosts_mod.ApplyResult()
         applied.errors.append("fake host write failure")
         with mock.patch.object(stack.hosts_mod, "apply", return_value=applied):
-            code, result = self.js(*args)
+            code, result = self.js(*args, env=launcher)
         self.assertEqual(self.manifest.read_bytes(), previous)
         self.assertEqual(code, 1, result)
 
+
     @needs_toml
     def test_tl2_2_codex_fallback_refuses_before_writes_without_tomllib(self):
-        self.fake_tools(("graphify", "graphify-mcp", "lean-ctx"))
+        self.fake_tools(("agentmemory", "lean-ctx"))
         self.hosts()
-        args = ("wire", "--tools", "graphify,leanctx", "--yes", "--platform", "both", "--surface", "cli")
-        self.assertEqual(self.js(*args, "--remove-mcp")[0], 0)
-        (self.bin / "graphify").unlink()
+        launcher = self.split_launcher()
+        args = ("wire", "--tools", "agentmemory,leanctx", "--yes", "--platform", "both", "--surface", "cli")
+        self.assertEqual(self.js(*args, "--remove-mcp", env=launcher)[0], 0)
+        (self.bin / "lean-ctx").unlink()
         before = self.snapshot()
         with mock.patch.object(stack_toml, "tomllib", None):
-            code, result = self.js(*args)
+            code, result = self.js(*args, env=launcher)
         self.assertEqual(code, 2, result)
         self.assertIn("Python 3.11+", result["error"])
         self.assertEqual(self.snapshot(), before)
+
 
     @needs_toml
     def test_without_remove_mcp_existing_entries_stay_and_are_reported(self):
@@ -4773,7 +4764,7 @@ class CliSurfaceTests(StackCase):
         self.assertEqual(self.wire_all(opt_ins=False)[0], 0)
         code, result = self.wire_cli()
         self.assertEqual(code, 0, result)
-        self.assertEqual(set(self.jread(self.claude_json)["mcpServers"]), {"graphify", "agentmemory", "leanctx"})
+        self.assertEqual(set(self.jread(self.claude_json)["mcpServers"]), {"agentmemory", "leanctx"})
         self.assertTrue(any("--remove-mcp" in n for n in result["notes"]), result["notes"])
 
     def test_remove_mcp_needs_the_cli_surface(self):
@@ -4833,11 +4824,12 @@ class CliSurfaceTests(StackCase):
         self.full_stack()
         self.lean_cli_binaries()
         self.assertEqual(self.wire_cli("--remove-mcp")[0], 0)
-        (self.bin / "lean-ctx").unlink()
+        (self.bin / "agentmemory").unlink()
         code, result = self.js("verify")
         self.assertEqual(code, 1)
-        self.assertEqual(self.check(result, "cli:leanctx")["status"], "fail")
-        self.assertEqual(self.check(result, "cli:graphify")["status"], "pass")
+        self.assertEqual(self.check(result, "cli:agentmemory")["status"], "fail")
+        self.assertEqual(self.check(result, "cli:leanctx")["status"], "pass")
+
 
     @needs_toml
     def test_verify_under_cli_warns_about_mcp_entries_that_remain(self):
@@ -4890,8 +4882,8 @@ class CliSurfaceTests(StackCase):
         self.full_stack()
         code, result = self.js("verify")
         ids = {c["id"] for c in result["checks"]}
-        self.assertIn("mcp:graphify", ids)
-        self.assertNotIn("cli:graphify", ids)
+        self.assertIn("mcp:agentmemory", ids)
+        self.assertNotIn("cli:agentmemory", ids)
 
 
 class EnsureLayoutWireTests(StackCase):
@@ -4901,7 +4893,7 @@ class EnsureLayoutWireTests(StackCase):
 
     def ensure_layout(self, stack_home=None):
         bin_dir = (stack_home or self.home / ".optimax" / "stack") / "bin"
-        for name in ("graphify", "graphify-mcp", "lean-ctx", "agentmemory"):
+        for name in ("lean-ctx", "agentmemory"):
             write_exe(bin_dir / name, STASH_SOURCES[name])
         self.hosts()
         return bin_dir
@@ -4917,7 +4909,6 @@ class EnsureLayoutWireTests(StackCase):
         self.assertEqual(code, 0, result)
         self.assertEqual(result["skipped_tools"], {}, result)
         routing = self.jread(self.manifest)["cli_routing"]
-        self.assertIn(str(bin_dir / "graphify"), routing)
         self.assertIn(str(bin_dir / "lean-ctx"), routing)
         self.assertIn("agentmemory:", routing)
 
@@ -4988,7 +4979,7 @@ class EnsureCommandTests(StackCase):
         code, result = self.js("ensure", overrides={"ensure_runner": run})
         self.assertEqual(code, 0)
         self.assertEqual(result["reason"], "nothing_to_do")
-        self.assertEqual(sorted(result["present"]), ["agentmemory", "graphify", "leanctx"])
+        self.assertEqual(sorted(result["present"]), ["agentmemory", "leanctx"])
         self.assertEqual(calls, [])
 
     def test_an_empty_tools_list_is_a_usage_error(self):
@@ -5024,7 +5015,7 @@ class EnsureCommandTests(StackCase):
         for present in (True, False):
             with self.subTest(present=present):
                 if not present:
-                    for binary in ("graphify", "agentmemory", "lean-ctx"):
+                    for binary in ("agentmemory", "lean-ctx"):
                         (self.bin / binary).unlink()
                 code, result = self.js("ensure", "--background", overrides={
                     "ensure_spawner": lambda *a, **k: spawned.append(a)})
@@ -5154,15 +5145,13 @@ class CliSurfaceDocsTests(unittest.TestCase):
 
     def test_routing_gives_the_cli_route_for_each_job(self):
         routing = self.text("references/routing.md")
-        for needle in ("graphify query", "affected", "explain", "lean-ctx read", "-m map", "stack.py recall",
-                       "--surface cli"):
+        for needle in ("lean-ctx read", "-m map", "stack.py recall", "--surface cli"):
             self.assertIn(needle, routing)
 
     def test_tl1_surfaces_document_launcher_and_switch_requirements(self):
         for name in ("SKILL.md", "references/routing.md"):
             with self.subTest(name=name):
                 text = self.text(name)
-                self.assertRegex(text, r"`graphify-mcp`[^.\n]*only[^.\n]*MCP")
                 self.assertRegex(text, r"`--surface mcp`[^.\n]*every tool in the recorded routing line")
                 self.assertIn("keeps CLI routing unchanged", text)
 
@@ -5197,7 +5186,7 @@ class CliSurfaceDocsTests(unittest.TestCase):
     def test_p5b_5_routing_gives_a_staleness_step_agents_can_perform(self):
         routing = self.text("references/routing.md")
         self.assertNotIn(".head", routing)  # graphify writes no HEAD sidecar
-        self.assertIn("graphify update .", routing)
+        self.assertNotIn("graphify update .", routing)  # 0.7.7: agents never build or read a graph
         self.assertFalse(hasattr(stack.stack_cli_surface, "graph_stale"))  # no check without a production caller
 
     def test_x1_skill_states_the_upgrade_order_the_auto_install_command_and_the_consent_sources(self):
