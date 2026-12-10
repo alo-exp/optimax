@@ -501,6 +501,14 @@ Known limits.
 - Context-stack service plan diffs hide secret-bearing command arguments in systemd units and launchd plists.
 - The five-tool upgrade guidance explains that only receipted overlap names are removed automatically and how to review names left disabled.
 - Make Stop hook abandon commands usable when a Claude helper is unidentified or has a matching transcript.
+- The dispatch guard reports ledger recovery instead of accepting an `off` row that reuses a session generation.
+- The review guard treats malformed context-stack consent as not granted; the legacy fallback still applies when the consent file is absent.
+- The review guard ignores relative `PATH` entries when checking whether a context-stack tool is installed.
+- Review and run markers inside Markdown list-item code fences no longer count.
+- A standalone `ox_unscored_review` task name identifies a review on Codex, not on Claude Code.
+- The Stop hook shares one deadline across receipt lookups and still prints recovery commands if it cannot identify a helper in time.
+- The guard can identify a copied Codex reservation token in another user's project ledger without accepting it for dispatch.
+- Pi receipt discovery counts each physical gateway log once, even when passed more than once or through an alias.
 
 ## 0.7.5
 
