@@ -202,6 +202,7 @@ Controller (`performance.py`):
 - Clearing a default refuses ledger targets, including aliases, while still clearing corrupt preferences.
 - Scoped defaults protect both the exact checkout's ledger and the primary checkout's ledger before changes and publication.
 - Retired sync cleanup preserves and reports ambiguous sibling files instead of deleting them by name.
+- Status and off can inspect and disable recorded legacy session IDs, while new sessions still require dispatch-compatible IDs.
 
 Receipt (`receipt.py`):
 

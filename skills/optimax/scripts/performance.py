@@ -1981,9 +1981,12 @@ class Engine:
         return {"from_root": from_root, "to_root": str(self.root)}
 
     def status(self, session, platform=None):
-        _session_id(session)
+        _string(session, "session")
         with self._locked(create=False) as root_fd:
-            return self._status(session, self._state(self._load(root_fd)), platform)
+            state = self._state(self._load(root_fd))
+            if session not in state["sessions"]:
+                _session_id(session)
+            return self._status(session, state, platform)
 
     # ------------------------------------------------------------ damaged ledgers (doctor, lenient off)
     def _read_ledger_bytes(self, access):
@@ -2480,7 +2483,10 @@ class Engine:
         reported `source` stays that of the existing session event. `sync=True` (the retired
         `--sync` flag) is refused before any write: sync is enabled per project by team.json.
         """
-        _session_id(session)
+        if enabled is False:
+            _string(session, "session")
+        else:
+            _session_id(session)
         if type(enabled) is not bool:
             raise ValueError("enabled must be a boolean")
         if source not in SESSION_SOURCES:
@@ -2525,13 +2531,16 @@ class Engine:
                     raise
                 damage = error  # off must work on a damaged ledger: a stuck guard has to be stoppable
             if damage is not None:
+                _session_id(session)
                 result = self._lenient_off(root_fd, session, damage, allow_second_user)
             else:
                 if source != "explicit" and session in state["sessions"]:
                     raise ValueError("session %s already has an explicit state; an auto:* activation is refused "
                                      "(check session_state with status)" % session)
-                if session not in state["sessions"] and not allow_second_user:
-                    self._refuse_second_user(session)
+                if session not in state["sessions"]:
+                    _session_id(session)
+                    if not allow_second_user:
+                        self._refuse_second_user(session)
                 ending = []
                 if state["sessions"].get(session, {}).get("enabled") != enabled:
                     # Off ends the generation, so its unassessed reservations become ineligible (output only).

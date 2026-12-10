@@ -3332,5 +3332,21 @@ class IncompleteHolderScanTests(unittest.TestCase):
         self.assertIn("scan was incomplete", info["note"])
 
 
+class LegacySessionAccessTests(unittest.TestCase):
+    def test_status_accepts_recorded_legacy_id(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Engine(root, "legacy-user")
+            write_policy_one_fixture(engine, "review/legacy")
+            self.assertTrue(engine.status("review/legacy")["enabled"])
+
+    def test_off_accepts_recorded_legacy_id_but_on_remains_strict(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Engine(root, "legacy-user")
+            write_policy_one_fixture(engine, "custom session")
+            self.assertFalse(engine.set_enabled("custom session", False)["enabled"])
+            with self.assertRaises(ValueError):
+                engine.set_enabled("custom session", True)
+
+
 if __name__ == "__main__":
     unittest.main()
