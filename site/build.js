@@ -6,7 +6,7 @@
 // (EXTERNAL_DOCS in scripts/content.mjs). A build of another content folder leaves them
 // out unless --external-root names the folder that stands in for the repository root.
 import { createHash } from 'node:crypto';
-import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { escapeHtml, loadContent, searchIndexScript } from './scripts/content.mjs';
@@ -106,6 +106,44 @@ function header(shared, { asset, home, brand, skip, current = '', landing = fals
   return render(headerTemplate, { version: shared.version, asset, home, brand, skip, docsCurrent: mark('docs'), helpCurrent: mark('help') }).trimEnd();
 }
 
+const OWNER_FILE = '.optimax-site-output.txt';
+const OWNER_TEXT = 'Optimax generated site output v1\n';
+
+async function resolvedPath(target) {
+  try { return await realpath(target); } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    const parent = path.dirname(target);
+    if (parent === target) throw error;
+    return path.join(await resolvedPath(parent), path.basename(target));
+  }
+}
+
+const contains = (parent, child) => {
+  const rel = path.relative(parent, child);
+  return rel === '' || (!rel.startsWith(`..${path.sep}`) && rel !== '..' && !path.isAbsolute(rel));
+};
+
+async function checkOutput(outDir, contentDir) {
+  const target = await resolvedPath(path.resolve(outDir));
+  const site = await realpath(here);
+  const protectedDirs = await Promise.all([src, defaultContent, contentDir].map((dir) => resolvedPath(path.resolve(dir))));
+  if (contains(target, site) || protectedDirs.some((dir) => contains(target, dir) || contains(dir, target))) {
+    throw new Error('Unsafe output directory overlaps site sources or content');
+  }
+  let stat;
+  try { stat = await lstat(outDir); } catch (error) { if (error.code !== 'ENOENT') throw error; return; }
+  if (!stat.isDirectory()) throw new Error('Unsafe output directory is not a directory');
+  const entries = await readdir(outDir);
+  if (entries.length) {
+    let owned = false;
+    try {
+      const marker = path.join(outDir, OWNER_FILE);
+      owned = (await lstat(marker)).isFile() && await readFile(marker, 'utf8') === OWNER_TEXT;
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (!owned) throw new Error('Unsafe output directory is nonempty and not builder-owned');
+  }
+}
+
 export async function build({ siteUrl = process.env.SITE_URL, outDir = path.join(here, 'dist'), contentDir = defaultContent,
   externalRoot = path.resolve(contentDir) === defaultContent ? repoRoot : null } = {}) {
   const { root, base } = normaliseSiteUrl(siteUrl);
@@ -137,10 +175,12 @@ export async function build({ siteUrl = process.env.SITE_URL, outDir = path.join
   }
   const urls = [root, ...pages.map(([file]) => root + file.replace(/index\.html$/, ''))];
 
+  await checkOutput(outDir, contentDir);
   await rm(outDir, { recursive: true, force: true });
   await mkdir(path.join(outDir, 'assets', 'fonts'), { recursive: true });
   await Promise.all(pages.map(([file]) => mkdir(path.join(outDir, path.dirname(file)), { recursive: true })));
   await Promise.all([
+    writeFile(path.join(outDir, OWNER_FILE), OWNER_TEXT),
     writeFile(path.join(outDir, cssPath), css),
     writeFile(path.join(outDir, jsPath), js),
     writeFile(path.join(outDir, docsJsPath), docsJs),

@@ -451,6 +451,9 @@ Docs.
 - The Pi platform guide distinguishes ordinary effort fallback from the extended-level mapping requirement and hidden levels.
 - Routing guides distinguish the independent Design Ladder from ordinary Executor tiers and show the new floors and indices.
 - Upgrade guides warn that older controllers cannot read a ledger after policy v7 adoption.
+- Site builds refuse unsafe or unowned output directories before replacing files.
+- Site heading IDs avoid sidebar group IDs, preventing duplicate anchors.
+- The Pages guides document reserved layout IDs and heading collision suffixes.
 
 Review ladder (`skills/review-ladder`):
 
