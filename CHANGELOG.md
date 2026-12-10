@@ -477,6 +477,7 @@ Review ladder (`skills/review-ladder`):
 
 - The clean-pass rule uses the skill's severity scale: S1 Critical, S2 High, S3 Medium and S4 Low. Only a confirmed blocking finding (S1, S2 or S3) resets a rung's clean streak or stops a pass from being clean. S4 findings keep their IDs and are repaired as one batch after the last rung reaches 2/2, before the final candidate review. They never reset a streak. Completion needs every confirmed finding, S4 included, closed or explicitly deferred by the user.
 - A wording-only repair after the final review needs only the full required checks, not another final review. A wording-only repair changes no executable behavior, public contract, config or instruction text that a user or agent acts on.
+- Pin Graphify output to the frozen copy and verify the fresh graph before assigning it to reviewers.
 
 Known limits.
 

@@ -2583,3 +2583,13 @@ class SearchThresholdDocTests(unittest.TestCase):
         text = normal(read('docs/GITHUB-PAGES.md'))
         self.assertIn('fuzzy matching starts at four query characters', text)
         self.assertIn('two edits are allowed at eight query characters', text)
+
+
+class ReviewGraphDestinationDocTests(unittest.TestCase):
+    def test_build_pins_destination_and_rejects_stale_graph(self):
+        text = normal(read('skills/review-ladder/SKILL.md').split('**Context stack for reviewers.**', 1)[1].split('What enforces it:', 1)[0])
+        for phrase in ('graphify_out=graphify-out graphify update <copy> --no-cluster',
+                       'fresh copy', 'verify the build succeeded',
+                       'verify the graph indexes the frozen candidate',
+                       'do not use a stale graph'):
+            self.assertIn(phrase, text)
