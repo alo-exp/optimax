@@ -89,7 +89,7 @@ The version you installed can differ from what the catalog advertises, so check 
 - Codex: run `codex plugin list --json` and look for `optimax` at 0.7.6.
 - Claude Code: run `claude plugin list`, or check the plugin manager of your client.
 
-If the version is older than 0.7.6, [update](#update) before following these pages. The `Stop` hook, the guard on follow-ups and the guard self-test arrived in 0.7.6, and the dispatch guard itself in 0.7.5. The context stack and team sync behavior described here arrived in 0.7.0, and the routing policy in [how routing works](how-routing-works.md) is policy v6, which arrived in 0.7.4.
+If the version is older than 0.7.6, [update](#update) before following these pages. The `Stop` hook, the guard on follow-ups and the guard self-test arrived in 0.7.6, and the dispatch guard itself in 0.7.5. The context stack and team sync behavior described here arrived in 0.7.0, and the routing policy in [how routing works](how-routing-works.md) is policy v7, introduced in 0.7.6.
 
 ## Update
 
@@ -100,7 +100,7 @@ If the version is older than 0.7.6, [update](#update) before following these pag
 3. Start a new session. A running session does not register skills or hooks that arrived with the upgrade.
 4. In Codex, trust the hooks again at the "Hooks need review" prompt. Trust all four, including the `UserPromptSubmit` and `Stop` hooks that 0.7.6 added, then run the guard self-test. Codex resets the trust on each upgrade even when the hook file is unchanged, and prints no warning. Until you trust them, Optimax does not auto-activate and the dispatch guard does not run.
 5. If you used Optimax 0.5 or 0.6, follow [upgrading from 0.6](upgrading-from-0-6.md).
-6. If you share a synced ledger, update every machine and thread that shares it to 0.7.4 before any of them adopts policy v6. Optimax versions before 0.7.4 cannot read a ledger that contains the v5 to v6 adoption. Upgrading from 0.7.5 to 0.7.6 needs no ledger migration, and controllers 0.7.4 and 0.7.5 read a ledger that 0.7.6 wrote.
+6. Optimax versions before 0.7.6 cannot read a ledger that contains the v6 to v7 adoption. Update every machine and thread that shares a synced ledger before any of them adopts v7.
 
 ## Headless runs and auto mode
 

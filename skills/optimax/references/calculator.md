@@ -56,7 +56,7 @@ python3 -I -B /path/to/optimax/scripts/activation.py hook   # reads SessionStart
 
 ### Controller commands added in 0.7.6
 
-0.7.6 adds no ledger key or event type. The 0.7.4 and 0.7.5 controllers replay the new abandon rows as ordinary excluded assessments.
+Abandon adds no ledger key or event type. On ledgers that have not adopted v7, the 0.7.4 and 0.7.5 controllers replay the new abandon rows as ordinary excluded assessments.
 
 - **Requests on stdin.** `prepare` and `assess` (and `import-history` and `relocate`) read their JSON from a file, from stdin with `-`, or inline with `--json`. Prefer `prepare - <<'EOF'` and `assess - <<'EOF'` with the JSON in the heredoc: it needs no temporary file and no shell variable. A request file inside `model-perf/` is refused. A request file or a request on stdin is limited to 4 MiB each. A wrong field gives a one-line error that names the field.
 - **Templates and pending runs.** `status` and `on` report `pending_runs`: each run of this session and generation that has no assessment, with its `run_id`, `role`, `tier`, `family`, `model_id`, `effort` and `age_seconds` (and, on Codex, its `task_name_marker`). While the session is on they also print three ready-to-fill commands in the stdin form: `prepare_template` (an Executor), `prepare_advisor_template` (an Advisor) and `assess_template`, and the same three as one-line `--json '<request>'` commands: `prepare_json_template`, `prepare_advisor_json_template` and `assess_json_template`. The one-line forms are for a headless or one-command-per-call shell: one command, no heredoc, no `;`. Copy a template and fill the placeholders. `prepare` also returns `pending_runs`.
@@ -170,7 +170,7 @@ The standalone read-only `scripts/instruction_audit.py --platform codex|claude` 
 
 The host must semantically review potential fixed helper model or effort, delegation or Advisor restrictions, and assessment, storage or performance-policy evidence against governing priority, scope and later conversation. Disclose conflicts and block only affected work while continuing authorized independent work; never infer permission for root fallback. Do not edit instructions, change models, add an approval gate, install or change host hooks or settings, or claim automatic interception as a consequence of the audit.
 
-`adopt-policy` takes no request file and records adoption of `optimal-ultra-ladder-v7` when needed. The first successful `prepare` also adopts atomically. Status and idempotent adoption do not fabricate a launch. Adoption proceeds in order through v2, v3, v4 and v5 to v6. V5 keeps the Codex Executor and Advisor lineage, epochs and windows. Each retired Claude track starts a fresh epoch on the next prepare for its platform, role and tier, with reason `policy_migrated`, at the mapped v5 rung. Executor v4 rung 5 (Opus High) maps to rung 6 (Opus XHigh). Advisor v4 rung 1 (Opus High) maps to rung 2 (Opus XHigh), and rung 3 (Opus Max) maps to rung 3 (Fable High). Other mapped rungs keep their index. An unavailable mapped rung moves up under the normal capability rule, still as `policy_migrated`. The migration is never a performance promotion, and its window starts empty. A v4 Claude run assessed after adoption is excluded with `policy_changed`; a v4 Codex run stays eligible. A `design` track starts with reason `initial` unless a `business_doc` track migrated into it under v6, in which case it starts with `policy_migrated`. Under v6 every track except the `business_doc` tracks is kept, and each `business_doc` track moves to `design` on the next prepare for its platform, as described in [the policy](policy.md#policy-versions-and-adoption). A `business_doc` run assessed after adoption is excluded with `policy_changed`. Optimax versions before 0.7.4 cannot read a ledger that contains the v5 to v6 adoption (`invalid policy adoption`), so upgrade every machine and thread that shares a synced ledger together before adoption. Policy adoption and CSV schema upgrade are distinct; see [the policy](policy.md).
+`adopt-policy` takes no request file and records adoption of `optimal-ultra-ladder-v7` when needed. The first successful `prepare` also adopts atomically. Status and idempotent adoption do not fabricate a launch. Adoption from older policies proceeds in order through v2, v3, v4, v5, v6 and v7. Under v7 the next preparation of a retired track starts a fresh epoch with `previous_epoch` set to the retired epoch, reason `policy_migrated` and an empty window. Optimax versions before 0.7.6 cannot read a ledger that contains the v6 to v7 adoption. Update every machine and thread that shares a synced ledger before any of them adopts v7. Policy adoption and CSV schema upgrade are distinct; see [the policy](policy.md#policy-versions-and-adoption) for the versioned mappings and eligibility rules.
 
 An example preparation request for a low-complexity Codex Executor is:
 
@@ -180,7 +180,7 @@ An example preparation request for a low-complexity Codex Executor is:
   "role": "executor",
   "tier": "low",
   "models": {"terra": "gpt-6.1-terra", "sol": "gpt-6.2-sol"},
-  "available_steps": [0, 1, 2, 3, 4, 5, 6],
+  "available_steps": [0, 1, 2, 3, 4, 5],
   "mode": "direct"
 }
 ```
@@ -309,7 +309,7 @@ This empty-history example selects the starting Codex Executor rung for a low-co
 
 ```json
 {
-  "policy_version": "optimal-ultra-ladder-v6",
+  "policy_version": "optimal-ultra-ladder-v7",
   "track": {
     "platform": "codex",
     "role": "executor",
@@ -318,16 +318,16 @@ This empty-history example selects the starting Codex Executor rung for a low-co
     "model_id": "gpt-6.1-terra",
     "epoch": "session-42-executor-low-1"
   },
-  "available_steps": [0, 1, 2, 3, 4, 5, 6],
+  "available_steps": [0, 1, 2, 3, 4, 5],
   "assessments": []
 }
 ```
 
-- `policy_version`: top-level ladder registry selector. Use `optimal-ultra-ladder-v6` for current decisions; frozen v1 through v5 remain available for historical validation. It defaults to current v6 when omitted. Never mix assessments from different role-policy lineages into one standalone request.
+- `policy_version`: top-level ladder registry selector. Use `optimal-ultra-ladder-v7` for current decisions; frozen v1 through v6 remain available for historical validation. It defaults to current v7 when omitted. Never mix assessments from different role-policy lineages into one standalone request.
 - `platform`: `claude` or `codex`.
 - `role`: `executor` or `advisor`.
-- `tier`: Executor uses its actual `low`, `medium`, `high`, or `design` tier. `business_doc` is valid only under v1 through v5, and v6 rejects it. `design` exists under v5 and v6 only. Advisor uses JSON `null`; it has one unpartitioned track per platform. The pure calculator requires the `tier` field, unlike the controller which permits omission for Advisor preparation.
-- `step`: the actual recorded zero-based rung from the applicable SKILL.md ladder, not a pre-raised selection. An Executor step must meet its tier floor. For a v3 to v6 Advisor, the actual step may be below a newly raised consultation floor: the calculator selects the lowest supported rung at or above that floor, returns `context_floor_raised`, and requires a reset. If the current rung is unavailable at or above the floor, it selects the next supported higher rung as `capability_fallback`. It raises an error if no supported rung meets the floor, or if an unavailable current rung has no supported higher rung; it does not substitute downward.
+- `tier`: Executor uses its actual `low`, `medium`, `high`, or `design` tier. `business_doc` is valid only under v1 through v5, and v6 and later reject it. `design` exists from v5 onward, with its own zero-based rung indices under v7. Advisor uses JSON `null`; it has one unpartitioned track per platform. The pure calculator requires the `tier` field, unlike the controller which permits omission for Advisor preparation.
+- `step`: the actual recorded zero-based rung from the applicable SKILL.md ladder, not a pre-raised selection. An Executor step must meet its tier floor. For a v3 to v7 Advisor, the actual step may be below a newly raised consultation floor: the calculator selects the lowest supported rung at or above that floor, returns `context_floor_raised`, and requires a reset. If the current rung is unavailable at or above the floor, it selects the next supported higher rung as `capability_fallback`. It raises an error if no supported rung meets the floor, or if an unavailable current rung has no supported higher rung; it does not substitute downward.
 - `model_id`: exact, independently established runtime model identifier.
 - `epoch`: attributable identifier for this visit to the rung with this exact version.
 - `available_steps`: nonempty list of unique, supported rung indices. Discover support before calling; this script does not discover it.
@@ -362,7 +362,7 @@ The standalone calculator orders assessments by UTC instant using all accepted f
 
 The result includes `selected_step`, `selected_family`, `selected_effort`, `reason`, `eligible_count`, `excluded_count`, `window_run_ids`, `average`, and `reset_required`. Average is `null` until five eligible results exist. Eligible count includes all matching current-epoch records, while the window contains at most the newest five.
 
-Reasons distinguish insufficient evidence, stable performance, performance-driven movement, a reached floor or ceiling, and capability fallback. The controller also records migration reasons: `policy_migrated` for the fresh epoch of a retired track, never a promotion (under v5 a Claude track, under v6 a `business_doc` track moving to `design`), `initial` for a tier with no retired track, and `policy_changed` for a v4 Claude run or a `business_doc` run assessed after adoption, which is excluded. A recommendation names a logical family/effort pair; resolve the exact available model version separately before launching. If `reset_required` is true, establish a fresh durable epoch **before** launching the selected rung; the persistent controller performs this when used normally. A later version change also requires a fresh epoch even if the numerical rung stays the same. The pure calculator never creates an epoch or changes state.
+Reasons distinguish insufficient evidence, stable performance, performance-driven movement, a reached floor or ceiling, and capability fallback. The controller also records migration reasons: `policy_migrated` for the fresh epoch of a retired track, never a promotion (under v5 a Claude track, under v6 a `business_doc` track moving to `design`, and under v7 all tracks), `initial` for a tier with no retired track, and `policy_changed` for a late run from a retired policy lineage or tier, which is excluded. A recommendation names a logical family/effort pair; resolve the exact available model version separately before launching. If `reset_required` is true, establish a fresh durable epoch **before** launching the selected rung; the persistent controller performs this when used normally. A later version change also requires a fresh epoch even if the numerical rung stays the same. The pure calculator never creates an epoch or changes state.
 
 Invalid input produces a compact error on stderr and a nonzero exit. No available rung at or above a required upward fallback is a blocker. Do not turn a calculator error into a guessed launch.
 
@@ -371,5 +371,3 @@ Run the observable-behavior tests with:
 ```sh
 python3 -B -m unittest discover -s tests -v
 ```
-
-Policy v7 retires every track on both hosts; its next preparation creates a fresh `policy_migrated` epoch and empty window. Optimax versions before 0.7.6 cannot read a ledger that contains the v6 to v7 adoption; upgrade all machines and threads sharing it together.

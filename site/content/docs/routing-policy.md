@@ -14,7 +14,7 @@ The routing policy decides which model and effort a delegated helper requests. I
 - **Executor**: does bounded, delegated work such as implementation, tests, research and documentation.
 - **Advisor**: gives planning, design and difficult-problem advice. It does not implement its own recommendation, and the Orchestrator checks the advice and owns the decision.
 
-Exact model versions are resolved at use time within the family (Haiku, Sonnet, Opus, Fable, Terra, Sol, Astra). The skill names the current targets as Claude 5.5, Claude Fable 5.2, GPT-6.1 Terra, GPT-6.2 Sol and GPT-6 Astra for the Advisor's final Codex rung, and says to use the latest verified available version of each family. Newer unrelated families do not enter a ladder automatically.
+Exact model versions are resolved at use time within the family (Haiku, Sonnet, Opus, Fable, Terra, Sol, Astra). The skill names the current targets as Claude 5.5, Claude Fable 5.2, GPT-6.1 Terra, GPT-6.2 Sol and GPT-6 Astra for the final Codex Design and Advisor rungs, and says to use the latest verified available version of each family. Newer unrelated families do not enter a ladder automatically.
 
 ## The ladders
 
@@ -37,7 +37,7 @@ Rungs run from lowest to highest, and arrows mean successive rungs upward. `xhig
 
 ## Executor tiers and floors
 
-Each bounded Executor assignment is classified, not the whole project. The tier sets the starting rung and that rung is also the floor: performance can move a task up from it and back down to it, never below. Each tier is a suffix of the host's Executor Ladder. The number is the zero-based rung index the controller uses.
+Each bounded Executor assignment is classified, not the whole project. The tier sets the starting rung and that rung is also the floor: performance can move a task up from it and back down to it, never below. Low, medium and high use suffixes of the host's Executor Ladder. Design has its own ladder, not a suffix of the Codex Executor Ladder. The number is the zero-based index on the applicable ladder.
 
 | Tier | When it applies | Claude start and floor | Codex start and floor |
 | --- | --- | --- | --- |
@@ -131,8 +131,10 @@ These are instructions to the model. The checkpoint validator checks a snapshot 
 
 ## Policy versions
 
-The current policy is `optimal-ultra-ladder-v6`. Frozen v1 through v5 registries validate historical events against the policy that produced them. Version 2 adopted the Executor ladders, version 3 the expanded Advisor ladders and consultation floors, and version 4 added Claude Opus Max as the fourth Advisor rung. Version 5 adds the Fable rungs, removes Opus High from the Claude Executor ladder, removes Opus High and Opus Max from the Claude Advisor ladder, and adds the `design` tier. Version 6 merges the `business_doc` tier into `design` and rejects `business_doc`. The `design` tier exists under v5 and v6 only.
+The current policy is `optimal-ultra-ladder-v7`. Frozen v1 through v6 registries validate historical events against the policy that produced them. Version 2 adopted the Executor ladders, version 3 the expanded Advisor ladders and consultation floors, and version 4 added Claude Opus Max as the fourth Advisor rung. Version 5 adds the Fable rungs, removes Opus High from the Claude Executor ladder, removes Opus High and Opus Max from the Claude Advisor ladder, and adds the `design` tier. Version 6 merges the `business_doc` tier into `design` and rejects `business_doc`. The `design` tier exists under v5 and v6 only.
 
-On adoption, compatible Codex Executor and Advisor lineage and windows are preserved. The Claude Executor tiers and the Claude Advisor track retire their v4 lineage and start a fresh epoch at the nearest v5 rung at or above their old rung, with reason `policy_migrated`. Executor v4 Opus High maps to Opus XHigh. Advisor v4 Opus High maps to Opus XHigh, and Advisor v4 Opus Max maps to Fable High. A v4 Claude run assessed after adoption is excluded. Optimax versions before 0.7.1 cannot read a v5 ledger, so upgrade every machine and thread that shares a synced ledger together before any of them adopts v5. Optimax versions before 0.7.4 cannot read a ledger that contains the v5 to v6 adoption, so do the same before any of them adopts v6. The historical `optimal-ultra-ladder-v1` through `v5` identifiers remain intact.
+On v4 to v5 adoption, compatible Codex Executor and Advisor lineage and windows are preserved. The Claude Executor tiers and the Claude Advisor track retire their v4 lineage and start a fresh epoch at the nearest v5 rung at or above their old rung, with reason `policy_migrated`. Executor v4 Opus High maps to Opus XHigh. Advisor v4 Opus High maps to Opus XHigh, and Advisor v4 Opus Max maps to Fable High. A v4 Claude run assessed after adoption is excluded. Optimax versions before 0.7.1 cannot read a v5 ledger, so upgrade every machine and thread that shares a synced ledger together before any of them adopts v5. Optimax versions before 0.7.4 cannot read a ledger that contains the v5 to v6 adoption, so do the same before any of them adopts v6. The historical `optimal-ultra-ladder-v1` through `v6` identifiers remain intact.
 
 On adoption of policy v6, every track except the `business_doc` tracks is kept with its epochs and windows. Each `business_doc` track moves to `design` on the next prepare for its platform unless a live `design` track already exists there. `status` reports the pending moves as `pending_migrations`. A `business_doc` run assessed after adoption is excluded with `policy_changed`, and `prepare` rejects `business_doc`.
+
+On v6 to v7 adoption, all Executor, Design and Advisor tracks retire on both hosts. Their next preparation uses the mapped pair and starts a fresh epoch with `previous_epoch`, an empty window and reason `policy_migrated`, not a performance move. Late receipts from a retired lineage are excluded with `policy_changed`. Optimax versions before 0.7.6 cannot read a ledger that contains the v6 to v7 adoption. Update every machine and thread that shares a synced ledger before any of them adopts v7.

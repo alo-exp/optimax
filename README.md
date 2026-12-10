@@ -59,7 +59,7 @@ Each bounded Executor assignment is classified by tier. The tier sets the rung i
 | `low` | Localized, explicit behavior, few dependencies | Haiku High | Terra Low |
 | `medium` | Connected decisions or investigation | Haiku Max | Terra Medium |
 | `high` | Substantial uncertainty, interacting invariants, consequential failure modes | Sonnet High | Terra High |
-| `design` | Visual design work: UI and screens, web pages and landing pages, slides and decks as visuals, images, illustrations, design systems, and final PDF, Word, PowerPoint, Google Docs or Slides files | Opus Medium | Sol High |
+| `design` | Visual design work: UI and screens, web pages and landing pages, slides and decks as visuals, images, illustrations, design systems, and final PDF, Word, PowerPoint, Google Docs or Slides files | Opus High | Sol High |
 
 Final PDF, Word, PowerPoint, Google Docs or Slides generation runs on the `design` tier and the Design Ladder. Policy v6 merged the old `business_doc` tier into `design`. Prose and code stay on the `low`, `medium` and `high` tiers. Each tier has its own track, so design results never mix with other tiers. See the skill for the rungs and the routing rules.
 
@@ -80,6 +80,10 @@ A denial starts with `Optimax dispatch guard: expected policy stop, not a crash.
 ### Controller commands (0.7.6)
 
 The controller works on the primary checkout of the project, whichever directory you give. Pass `prepare` and `assess` requests on stdin (`prepare - <<'EOF'`) or with `--json`. `on` and `status` print ready-to-fill `prepare_template` and `assess_template` commands and `pending_runs`. Two commands help when something goes wrong: `doctor` explains a damaged ledger (`doctor --repair` keeps its longest valid prefix after saving a copy), and `abandon <run_id>` closes a run that will never be assessed. `off` works on a damaged ledger whose header is intact: it cuts a torn tail after saving the longer original as `<ledger>.corrupt-<time>` (reported as `ledger_backup`) and appends one `off` row. If the header itself is mangled, run `doctor` first. If it reports a valid committed copy, use its printed `restore_command` (`git -C <root> restore --source=HEAD --worktree -- <ledger>`), which leaves the index unchanged. Otherwise run `doctor --repair` only if the report says repair is available. If no valid rows can be kept, move the file aside or restore it from git history or a backup. Run `off` again after recovery. `on` and `status` also print one-line `--json` versions of the templates (`prepare_json_template`, `assess_json_template`) and the exact `receipt_command`. A busy project lock waits up to 15 seconds (`OPTIMAX_LOCK_TIMEOUT`). Your user id is automatic: `--user` is optional, and Optimax uses `OPTIMAX_USER`, then the project's saved id, then your GitHub or GitLab login (`gh`, a global git `github.user`, or `glab`), and asks you only when none exists. It reads local files, never the network, git `user.email`, `user.name` or your OS user name. `on --pin-user` replaces the project's saved id, and every result reports `user` and `user_source`. See the [controller reference](skills/optimax/references/calculator.md) and the [changelog](CHANGELOG.md).
+
+### Policy v7 (0.7.6)
+
+Policy `optimal-ultra-ladder-v7` updates Executor, Design and Advisor routing. Both hosts retire their prior tracks; the next preparation for each retired track starts a fresh epoch and an empty scoring window. Optimax versions before 0.7.6 cannot read a ledger that contains the v6 to v7 adoption. Update every machine and thread that shares a synced ledger before any of them adopts v7.
 
 ### Policy v6 (0.7.4)
 
