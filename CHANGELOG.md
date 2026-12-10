@@ -31,6 +31,7 @@ Why.
 - Adopt revised v7 Executor, Design and Advisor ladders with fresh track epochs on both hosts.
 - The oversized-input test feeds its pipe concurrently and remains bounded on small-capacity pipes.
 - Git test fixtures ignore inherited repository selectors so they cannot mutate an unrelated checkout.
+- The install guide distinguishes the active tools selected by `all` from the retired tools selected by `retire --tools all`.
 
 Upgrading from 0.7.5 (steps, in order):
 

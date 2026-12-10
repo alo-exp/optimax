@@ -2594,3 +2594,10 @@ class InstallPlanPreviewDocTests(unittest.TestCase):
         self.assertIn(plan, text)
         self.assertLess(text.index(install), text.index(plan))
         self.assertLess(text.index(plan), text.index(wire))
+
+
+class InstallAllToolsDocTests(unittest.TestCase):
+    def test_all_is_qualified_by_command(self):
+        text = read('INSTALL.md')
+        self.assertIn('For `plan` and active-tool commands, `all` means Graphify, agentmemory and LeanCTX.', text)
+        self.assertIn('For `retire`, `all` means RTK and Context Mode.', text)
