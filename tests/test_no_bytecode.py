@@ -15,7 +15,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT_DIRS = (ROOT / "skills/optimax/scripts", ROOT / "skills/context-stack/scripts")
+SCRIPT_DIRS = (ROOT / "skills/optimax/scripts", ROOT / "skills/context-stack/scripts",
+               ROOT / "skills/impact-brief/scripts")
 MAIN_GUARD = re.compile(r'^if __name__ == "__main__":', re.M)
 FLAG = re.compile(r"^sys\.dont_write_bytecode = True\b", re.M)
 # A sibling import: `from .x import`, `from x import`, `import x` where x is a module in the same directory.
@@ -45,7 +46,7 @@ def first_sibling_import_offset(source):
 class EntryScriptBytecodeTests(unittest.TestCase):
     def test_every_entry_script_is_found(self):
         names = {path.name for path in entry_scripts()}
-        for expected in ("performance.py", "dispatch_guard.py", "activation.py", "receipt.py", "stack.py"):
+        for expected in ("performance.py", "dispatch_guard.py", "activation.py", "receipt.py", "stack.py", "impact_brief.py"):
             self.assertIn(expected, names)
 
     def test_flag_is_set_before_any_sibling_import(self):
