@@ -5332,5 +5332,23 @@ class SymlinkGuardTests(unittest.TestCase):
                 self.assertEqual(1, len(result.skipped))
 
 
+class WindowsPrepareShellTests(unittest.TestCase):
+    def test_prepare_correction_labels_powershell_and_preserves_json(self):
+        from unittest import mock
+        import dispatch_guard
+
+        request = json.dumps({"platform": "claude", "model": "model'one\\path"}, separators=(",", ":"))
+        with mock.patch.object(dispatch_guard.os, "name", "nt"):
+            lines = dispatch_guard._stdin_lines("python3 -I -B script.py", "prepare", request,
+                                                dispatch_guard.os.name == "nt")
+        self.assertIn("PowerShell", lines[0])
+        command = lines[1]
+        prefix, raw = command.split(" --% ", 1)
+        self.assertTrue(prefix.endswith(" prepare --json"))
+        with mock.patch.object(_hostcase, "is_windows", return_value=True):
+            self.assertEqual(json.loads(_hostcase.split(raw)[0]), json.loads(request))
+            self.assertEqual(len(_hostcase.split(raw)), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

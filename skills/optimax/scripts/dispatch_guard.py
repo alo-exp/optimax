@@ -1462,8 +1462,9 @@ def _stdin_lines(base, verb, request, windows):
             return ["Run {} status and fill in prepare_json_template.".format(base)]
         import subprocess
         argument = subprocess.list2cmdline([request])
-    else:
-        argument = shlex.quote(request)
+        return ["PowerShell only; in other shells run status and fill in prepare_json_template.",
+                "{} {} --json --% {}".format(base, verb, argument)]
+    argument = shlex.quote(request)
     return ["{} {} --json {}".format(base, verb, argument)]
 
 
