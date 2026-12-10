@@ -2558,7 +2558,7 @@ else:
                                     available_steps=[0, 1, 2])
         raised = self.engine.prepare(self.session, "codex", "advisor", models={"sol": "sol-v1", "astra": "astra-v1"},
                                      available_steps=[0, 1, 2], advice_level="super_high")
-        self.assertEqual((raised["step"], raised["family"], raised["effort"]), (2, "astra", "max"))
+        self.assertEqual((raised["step"], raised["family"], raised["effort"]), (2, "astra", "xhigh"))
         self.assertNotEqual(first["epoch"], raised["epoch"])
         lowered = self.engine.prepare(self.session, "codex", "advisor", models={"sol": "sol-v1", "astra": "astra-v1"},
                                       available_steps=[0, 1, 2], advice_level="medium")
