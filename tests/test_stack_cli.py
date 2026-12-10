@@ -3375,6 +3375,7 @@ class CiGuardCoverageTests(StackCase):
             self.assertTrue(result["host_writes_skipped"])
             self.assertTrue(any("CI" in n and ".env" in n for n in result["notes"]), result["notes"])
             self.assertTrue(any("CI" in n and "project" in n for n in result["notes"]), result["notes"])
+            self.assertFalse(any("graphify" in n.lower() for n in result["notes"]), result["notes"])  # 0.7.7
 
     def test_without_ci_the_same_command_writes_them(self):
         self.full_stack()
