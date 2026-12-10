@@ -113,6 +113,7 @@ Dispatch guard (`dispatch_guard.py`):
 - Codex trust guidance describes SessionStart as context, not activation, and the references clarify that the guard uses an inherited project only when `cwd` is unusable.
 - Codex unset-session dispatch and Stop denials explain why an environment-only default's activation command omits `--source`.
 - Troubleshooting and limits guidance distinguish standing-default denials for unset root sessions from explicitly off sessions and unreadable-ledger or scan-limit cases.
+- The execution boundary now describes review-tool interception and its transcript visibility limits.
 
 Controller (`performance.py`):
 
@@ -194,6 +195,7 @@ Controller (`performance.py`):
 - Sync returns `no_ledger` on protected branches when there is no ledger; the team sync guide distinguishes a linked worktree's committed copy from the primary session ledger.
 
 - Valid large ledgers can be diagnosed and synced without the damaged-ledger rewrite size cap.
+- Damaged-header recovery now explains how to proceed when repair has no valid rows to keep.
 
 Receipt (`receipt.py`):
 

@@ -2232,6 +2232,18 @@ class LenientOffRepairTests(DamagedLedgerCase):
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertEqual(json.loads(done.stdout)["session_state"], "off")
 
+    def test_mangled_header_without_valid_copy_gives_repair_fallback(self):
+        damaged = b"mangled header\n"
+        self.path.write_bytes(damaged)
+        repair = self.cli(self.root, "u1", "sA", "doctor", "--repair")
+        self.assertEqual(repair.returncode, 1)
+        self.assertIn("no valid rows to keep", repair.stderr)
+        done = self.cli(self.root, "u1", "sA", "off")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("move the file aside", done.stderr)
+        self.assertIn("backup", done.stderr)
+        self.assertEqual(self.path.read_bytes(), damaged)
+
     def test_a_damaged_header_says_to_run_doctor_repair_and_then_off(self):
         records = read_records(self.path)
         records[0][3] = "kind"

@@ -75,6 +75,51 @@ def code_seconds(relative, name):
     return f"{float(match.group(1)):.1f}"
 
 
+class ExecutionBoundaryDocTests(unittest.TestCase):
+    def test_matcher_families_and_review_visibility_are_documented(self):
+        matcher = json.loads(read("hooks/hooks.json"))["hooks"]["PreToolUse"][0]["matcher"]
+        boundary = normal(read("skills/optimax/SKILL.md").split("The pure readiness/checkpoint helper", 1)[1].split("\n\n", 1)[0])
+        for tool, label in (("Agent", "agent"), ("Task", "task"), ("SendMessage", "sendmessage"),
+                            ("spawn_agent", "spawn_agent"), ("followup_task", "followup_task"),
+                            ("send_message", "send_message"), ("mcp__agentmemory__search", "agentmemory"),
+                            ("mcp__leanctx__read", "leanctx")):
+            with self.subTest(tool=tool):
+                self.assertRegex(tool, matcher)
+                self.assertIn(label, boundary)
+        for phrase in ("recognized review", "transcript", "unreadable", "allows", "compressed"):
+            self.assertIn(phrase, boundary)
+        self.assertNotIn("does not intercept other tools", boundary)
+
+class RecoveryGuidanceDocTests(unittest.TestCase):
+    def test_repair_recovery_instructions_include_fallback(self):
+        # These are descriptions of the command, not instructions to recover a broken ledger.
+        allowlist = {
+            ("session-controls.md", "| `doctor` and `doctor --repair` |"): "Command reference table, not recovery advice.",
+            ("what-is-optimax.md", "| 0.7.6 |"): "Release summary, not recovery advice.",
+        }
+        entries = []
+        for path in sorted((ROOT / "site/content/help").glob("*.md")):
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if "doctor --repair" in line and not any(path.name == p and marker in line for p, marker in allowlist):
+                    entries.append((path.name, normal(line)))
+        # Scan all controller functions, so a newly added error cannot escape the sweep.
+        source = read("skills/optimax/scripts/performance.py")
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            strings = [child.value for child in ast.walk(node)
+                       if isinstance(child, ast.Constant) and isinstance(child.value, str)]
+            for value in strings:
+                if "doctor --repair" in value:
+                    entries.append(("controller " + node.name, normal(value)))
+        self.assertGreaterEqual(len(entries), 3)
+        for name, text in entries:
+            with self.subTest(name=name):
+                self.assertRegex(text, r"no (?:valid )?rows? to keep")
+                self.assertRegex(text, r"move (?:the file|it|the ledger) aside")
+                self.assertIn("backup", text)
+
 class TelemetryUnknownDocTests(unittest.TestCase):
     def test_unknown_telemetry_status_is_documented(self):
         for path in ("skills/context-stack/SKILL.md", "site/content/docs/context-stack.md"):

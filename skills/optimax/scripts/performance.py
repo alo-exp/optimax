@@ -2291,8 +2291,8 @@ class Engine:
         _, valid = self._head_copy()
         way = ("the committed copy is valid: restore it with `%s` and run `off` again"
                % self._restore_command()) if valid else (
-            "run `doctor --repair` (%s) and then `off` again; if --repair finds no row to keep, restore the file "
-            "from git history or a backup first" % self.doctor_command(repair=True))
+            "run `doctor --repair` (%s) and then `off` again if repair succeeds; if --repair finds no valid rows to keep, "
+            "move the file aside or restore it from git history or a backup first" % self.doctor_command(repair=True))
         return LedgerError(
             "unsupported or corrupt ledger header (ledger %s). `off` cannot be recorded in this ledger: %s. Or "
             "diagnose it, read-only: %s" % (self.path, way, self.doctor_command()))
