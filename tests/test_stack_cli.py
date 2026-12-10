@@ -1011,10 +1011,11 @@ class VerifyTests(StackCase):
                          "no conflicting lean-ctx hooks (rewrite/observe absent; redirect/read-dedup kept by design)")
 
     @needs_toml
-    def test_codex_trust_note_says_to_trust_all_five_hooks_at_the_startup_prompt_then_start_a_new_session(self):
+    def test_codex_trust_note_says_to_trust_all_six_hooks_at_the_startup_prompt_then_start_a_new_session(self):
         self.wired()
         notes = " ".join(self.js("verify")[1]["notes"])
-        for needle in ("Hooks need review", "all five Optimax hooks", "SessionStart", "PreToolUse", "UserPromptSubmit", "Stop",
+        for needle in ("Hooks need review", "all six Optimax hooks", "SessionStart", "PreToolUse", "UserPromptSubmit", "Stop",
+                       "PostToolUse", "optimax@alo-labs-codex:hooks/hooks.json:post_tool_use:0:0",
                        "SubagentStart", "optimax@alo-labs-codex:hooks/hooks.json:subagent_start:0:0",
                        "optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0",
                        "optimax@alo-labs-codex:hooks/hooks.json:stop:0:0",

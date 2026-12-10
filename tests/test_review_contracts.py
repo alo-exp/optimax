@@ -521,6 +521,27 @@ class ReviewContractTests(unittest.TestCase):
         self.assertIn("never dismiss a finding as advisory, doc-only, a nit, non-blocking, or clean for ladder purposes",
                       self.document("skills/review-ladder/SKILL.md"))
 
+    # ---- Review-run tools (scripts/review_run.py) and the capture hook
+    def test_the_skill_points_at_the_review_run_tools(self):
+        raw = open(ROOT / "skills/review-ladder/SKILL.md", encoding="utf-8").read()
+        self.assertIn("(references/sweep/run-tools.md)", raw)
+        text = self.document("skills/review-ladder/SKILL.md")
+        for contract in (
+            "`review_run.py start`", "`review_run.py brief`", "`review_run.py triage`", "`review_run.py fix`",
+            "`review_run.py status`", "`review_run.py signals`", "`review_run.py matrix`",
+            "`review_run.py launch-failed`", "`review_run.py pause`", "`review_run.py guard`",
+            "the end of every reviewer reply is one `<review-result>` json block",
+            "progress comes from `status`, derived from captured results at one unchanged candidate fingerprint, "
+            "never from the orchestrator's own claim",
+            "the posttooluse hook captures a claude code reviewer's result when its brief carries the review marker "
+            "and the `optimax-review-run:` line",
+            "a manual capture (codex, pi or any host without the hook) is recorded as not hook-attested",
+            "keep the run directory outside the candidate tree",
+            "signals run as argv lists with no shell",
+        ):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, text)
+
 
 if __name__ == "__main__":
     unittest.main()

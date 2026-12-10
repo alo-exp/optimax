@@ -406,8 +406,16 @@ class OptimaxPackagingTests(unittest.TestCase):
                 config = json.loads(plugin.read('hooks/hooks.json'))
                 self.assertEqual(set(config), {'description', 'hooks'})
                 self.assertIn('dispatch guard', config['description'])
-                self.assertEqual(set(config['hooks']), {'SessionStart', 'SubagentStart', 'PreToolUse', 'UserPromptSubmit',
-                                                        'Stop'})
+                self.assertEqual(set(config['hooks']), {'SessionStart', 'SubagentStart', 'PreToolUse', 'PostToolUse',
+                                                        'UserPromptSubmit', 'Stop'})
+                # 0.7.7: the review-run tool captures a Claude Code reviewer's <review-result> after the spawn returns.
+                captures = config['hooks']['PostToolUse']
+                self.assertEqual(len(captures), 1)
+                self.assertEqual(captures[0]['matcher'], '^(Agent|Task)$')
+                self.assertEqual(captures[0]['hooks'], [{
+                    'type': 'command', 'timeout': 10, 'statusMessage': 'Optimax: capturing review result',
+                    'command': 'python3 -I -B "${CLAUDE_PLUGIN_ROOT}/skills/review-ladder/scripts/review_run.py" hook'}])
+                self.assertIn('skills/review-ladder/scripts/review_run.py', names)
                 # A helper gets the context stack line from activation.py's read-only subagent-hook mode (Claude Code).
                 helpers = config['hooks']['SubagentStart']
                 self.assertEqual(len(helpers), 1)

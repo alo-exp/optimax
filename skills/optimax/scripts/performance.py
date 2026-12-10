@@ -780,9 +780,9 @@ def _normalize_effort(value):
     return {"extrahigh": "xhigh", "med": "medium"}.get(text, text)
 
 
-_CODEX_HOOK_EVENTS = ("session_start", "pre_tool_use", "stop", "user_prompt_submit", "subagent_start")
+_CODEX_HOOK_EVENTS = ("session_start", "pre_tool_use", "stop", "user_prompt_submit", "subagent_start", "post_tool_use")
 _CODEX_HOOK_KEY = re.compile(
-    r'^[ \t]*\[?[ \t]*hooks\.state\.[ \t]*"optimax@([^":\n]+):hooks/hooks\.json:(session_start|pre_tool_use|stop|user_prompt_submit|subagent_start):[^"\n]*"',
+    r'^[ \t]*\[?[ \t]*hooks\.state\.[ \t]*"optimax@([^":\n]+):hooks/hooks\.json:(session_start|pre_tool_use|stop|user_prompt_submit|subagent_start|post_tool_use):[^"\n]*"',
     re.MULTILINE)
 _CODEX_CONFIG_LIMIT = 2 << 20
 GUARD_SELF_TEST_TASK = "ox_guard_selftest"
@@ -813,11 +813,11 @@ def codex_guard_trust(env=None, script=None):
     """Output-only probe of whether Codex has entries for the Optimax hooks of this install.
 
     Reads at most 2 MiB of `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) with one regex for
-    `[hooks.state."optimax@<marketplace>:hooks/hooks.json:<event>:..."]` keys of the five hooks (session_start,
-    pre_tool_use, stop, user_prompt_submit, subagent_start). Never writes, never recomputes Codex's hash. `guard_trust` is about the dispatch guard
+    `[hooks.state."optimax@<marketplace>:hooks/hooks.json:<event>:..."]` keys of the six hooks (session_start,
+    pre_tool_use, stop, user_prompt_submit, subagent_start, post_tool_use). Never writes, never recomputes Codex's hash. `guard_trust` is about the dispatch guard
     (the pre_tool_use hook): "untrusted" (no entry for this install, also when the config file does not exist),
     "unverified" (an entry exists; only the self-test can prove the hook runs) or "unknown" (the file cannot be
-    read). `hooks_trust` gives the same for each of the five hooks and the text names the ones without an entry.
+    read). `hooks_trust` gives the same for each of the six hooks and the text names the ones without an entry.
     Never reports a hook as trusted. When the plugin path names its marketplace (`script`, default this file), only
     entries of that marketplace count; otherwise any marketplace's entry counts as unverified and the text says it
     cannot tell which install it belongs to.

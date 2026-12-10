@@ -55,8 +55,8 @@ FILES = (
 REVIEW_LADDER_FILES = (
     'SKILL.md', 'agents/openai.yaml', 'references/report-template.md',
     'references/sweep/contract.md', 'references/sweep/delivery.md', 'references/sweep/launch-rules.md',
-    'references/sweep/modes.md', 'references/sweep/partition.md', 'references/sweep/progression.md', 'references/sweep/reviewer-briefs.md',
-    'references/sweep/triage.md',
+    'references/sweep/modes.md', 'references/sweep/partition.md', 'references/sweep/run-tools.md', 'references/sweep/progression.md', 'references/sweep/reviewer-briefs.md',
+    'references/sweep/triage.md', 'scripts/review_run.py',
 )
 CONTEXT_STACK_FILES = (
     'SKILL.md', 'agents/openai.yaml', 'references/routing.md',
