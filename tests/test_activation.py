@@ -1403,7 +1403,7 @@ class ReviewFixTests(Sandbox):
     def test_owner_check_skipped_without_getuid(self):
         from unittest.mock import patch
         self.put(self.project_file(), record("on"))
-        with patch.object(os, "getuid", None):
+        with patch.object(os, "getuid", None, create=True):
             self.assertEqual(self.resolve()["default"], "on")
 
     # --- 3. blocking ----------------------------------------------------------
@@ -2155,7 +2155,7 @@ class ReleaseFixTests(Sandbox):
         self.assertEqual(session["matcher"], "startup|resume|clear|compact")
         self.assertEqual(session["hooks"][0].get("statusMessage"), "Optimax: loading activation context")
         stop = config["hooks"]["Stop"][0]
-        self.assertEqual(guard["matcher"], "^(Agent|Task|SendMessage)$|spawn_agent$|followup_task$|send_message$|^mcp__.*(agentmemory|lean[-_]?ctx)")
+        self.assertEqual(guard["matcher"], "^(Agent|Task|SendMessage)$|spawn_agent$|followup_task$|send_message$|^mcp__.*([aA][^a-zA-Z0-9]*[gG][^a-zA-Z0-9]*[eE][^a-zA-Z0-9]*[nN][^a-zA-Z0-9]*[tT][^a-zA-Z0-9]*[mM][^a-zA-Z0-9]*[eE][^a-zA-Z0-9]*[mM][^a-zA-Z0-9]*[oO][^a-zA-Z0-9]*[rR][^a-zA-Z0-9]*[yY]|[lL][^a-zA-Z0-9]*[eE][^a-zA-Z0-9]*[aA][^a-zA-Z0-9]*[nN][^a-zA-Z0-9]*[cC][^a-zA-Z0-9]*[tT][^a-zA-Z0-9]*[xX])")
         self.assertEqual(guard["hooks"][0].get("statusMessage"), "Optimax: checking helper dispatch")
         self.assertNotIn("matcher", stop)  # a Stop hook has no tool to match
         self.assertEqual(stop["hooks"][0].get("statusMessage"), "Optimax: checking pending helper runs")

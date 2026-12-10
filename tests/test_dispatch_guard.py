@@ -4686,6 +4686,42 @@ class ReviewPromptTests(StackCase):
         self.assertEqual(self.tree(), before)
 
 
+class HookMatcherTests(unittest.TestCase):
+    def test_guard_normalized_tool_families_reach_each_pretooluse_hook(self):
+        import dispatch_guard
+
+        paths = [ROOT / "hooks/hooks.json"] + list(ROOT.glob("**/*codex*hooks*.json"))
+        # No intentional gaps: all guard-recognised tool families must reach the guard.
+        allowlist = {}
+        names = ["Agent", "Task", "SendMessage", "spawn_agent", "collaborationspawn_agent",
+                 "followup_task", "host_send_message"]
+        servers = ("agentmemory", "AgentMemory", "aGeNtMeMoRy", "agent-memory",
+                   "agent_memory", "leanctx", "LeanCtx", "lEaNcTx", "Lean_CTX", "lean.ctx")
+        names += ["mcp__%s__ctx_read" % server for server in servers]
+        negatives = ["mcp__github__get_issue", "mcp__other__ctx_read"]
+        for path in paths:
+            entries = json.loads(path.read_text(encoding="utf-8"))["hooks"].get("PreToolUse", [])
+            for entry in entries:
+                pattern = entry.get("matcher", ".*")
+                regex = re.compile(pattern)
+                for name in names:
+                    with self.subTest(path=str(path), name=name):
+                        payload = {"tool_name": name, "tool_input": {"mode": "map"}}
+                        recognised = (dispatch_guard._is_dispatch(name) or dispatch_guard._is_followup(name)
+                                      or dispatch_guard._stack_tool(payload))
+                        self.assertTrue(recognised, name)
+                        if name not in allowlist:
+                            self.assertIsNotNone(regex.search(name), name)
+                for name in negatives:
+                    self.assertIsNone(regex.search(name), name)
+                node = shutil.which("node")
+                if node:
+                    script = "const [p,yes,no]=JSON.parse(process.argv[1]); const r=new RegExp(p); process.exit(yes.every(x=>r.test(x)) && no.every(x=>!r.test(x)) ? 0 : 1)"
+                    result = subprocess.run([node, "-e", script, json.dumps([pattern, names, negatives])],
+                                            capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class ReviewToolTests(StackCase):
     """S7 (b): inside a review session or review subagent (the marker is in its first prompt), agentmemory tool calls and
     LeanCTX compressed views are denied. The transcript named in the payload is read, bounded; any doubt allows."""
@@ -4737,6 +4773,13 @@ class ReviewToolTests(StackCase):
             data.update(agent_id=agent_id, agent_type="reviewer")
         data.update(extra)
         return data
+
+    def test_capitalized_stack_calls_are_denied_in_review(self):
+        path = self.claude_main("You review.\n" + REVIEW)
+        for tool, fields, expected in (("mcp__AgentMemory__memory_save", {}, "agentmemory"),
+                                       ("mcp__LeanCtx__ctx_read", {"mode": "map"}, "LeanCTX")):
+            with self.subTest(tool=tool):
+                self.assertIn(expected, self.denial(self.tool_payload(tool, path, tool_input=fields)))
 
     # -------------------------------------------------------------------- agentmemory
     def test_agentmemory_is_denied_in_a_review_session(self):

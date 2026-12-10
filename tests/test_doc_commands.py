@@ -75,6 +75,13 @@ def code_seconds(relative, name):
     return f"{float(match.group(1)):.1f}"
 
 
+class TelemetryUnknownDocTests(unittest.TestCase):
+    def test_unknown_telemetry_status_is_documented(self):
+        for path in ("skills/context-stack/SKILL.md", "site/content/docs/context-stack.md"):
+            with self.subTest(path=path):
+                self.assertIn("unknown status still runs", read(path))
+
+
 class StopAbandonDocTests(unittest.TestCase):
     def test_stop_abandon_commands_describe_helper_identification(self):
         for path in ("skills/optimax/references/calculator.md", "site/content/docs/ledger-and-controller.md",

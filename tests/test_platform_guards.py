@@ -1017,7 +1017,73 @@ def config_command_sites(source, filename):
                 break
 
 
+# Reviewed patches whose tests explicitly skip when the attribute is absent.
+PLATFORM_PATCH_ALLOWLIST = {
+    ("test_activation.py", "test_foreign_owner_rejected_for_project_pref_only", "os", "getuid"):
+        "The test skips when os.getuid is absent.",
+    ("test_activation_user.py", "test_a_file_owned_by_another_user_is_ignored", "os", "getuid"):
+        "The test skips on Windows, where POSIX uids are unavailable.",
+}
+
+
+def platform_patch_violations(source, filename):
+    optional = {
+        "os": {"getuid", "geteuid", "getgid", "O_NOFOLLOW", "O_CLOEXEC",
+               "fchmod", "getpgid", "killpg", "setsid"},
+        "signal": {"SIGKILL", "SIGHUP"},
+        "fcntl": {"flock", "fcntl", "lockf"},
+    }
+    tree = ast.parse(source, filename=filename)
+    violations = []
+    # Scan module-level calls too; assign each call its innermost function.
+    scopes = [(tree, "<module>")]
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            scopes.append((node, node.name))
+    owners = {}
+    for scope, scope_name in scopes:
+        for call in ast.walk(scope):
+            if isinstance(call, ast.Call):
+                owners[call] = scope_name
+    for scope, scope_name in scopes:
+        for call in ast.walk(scope):
+            if owners.get(call) != scope_name:
+                continue
+            if not isinstance(call, ast.Call) or not call.args:
+                continue
+            func = call.func
+            module = name = None
+            if (isinstance(func, ast.Attribute) and func.attr == "object"
+                    and ((isinstance(func.value, ast.Name) and func.value.id == "patch")
+                         or (isinstance(func.value, ast.Attribute) and func.value.attr == "patch"))
+                    and len(call.args) >= 2 and isinstance(call.args[1], ast.Constant)):
+                target = call.args[0]
+                module = target.id if isinstance(target, ast.Name) else (target.attr if isinstance(target, ast.Attribute) else None)
+                name = call.args[1].value
+            elif ((isinstance(func, ast.Name) and func.id == "patch")
+                  or (isinstance(func, ast.Attribute) and func.attr == "patch")) and isinstance(call.args[0], ast.Constant):
+                target = call.args[0].value
+                if isinstance(target, str) and "." in target:
+                    module, name = target.rsplit(".", 1)
+            if name not in optional.get(module, set()):
+                continue
+            if any(k.arg == "create" and isinstance(k.value, ast.Constant) and k.value.value is True for k in call.keywords):
+                continue
+            key = (filename, scope_name, module, name)
+            if key not in PLATFORM_PATCH_ALLOWLIST:
+                violations.append((filename, call.lineno, module, name))
+    return violations
+
+
 class StaticPlatformChecks(unittest.TestCase):
+    def test_optional_platform_patches_are_portable(self):
+        sample = '''\ndef test_example():\n    patch.object(os, "getuid", None)\n    patch("signal.SIGKILL", 1)\n    patch.object(os, "O_NOFOLLOW", 0, create=True)\n'''
+        self.assertEqual(len(platform_patch_violations(sample, "sample.py")), 2)
+        violations = []
+        for path in HERE.glob("*.py"):
+            violations.extend(platform_patch_violations(path.read_text(encoding="utf-8-sig"), path.name))
+        self.assertEqual(violations, [])
+
     def test_config_command_sweep_inventory(self):
         sites = []
         for directory in (STACK, OPTIMAX):

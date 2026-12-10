@@ -1827,6 +1827,59 @@ class LeanctxTelemetryCliTests(StackCase):
         self.assertEqual(code, 0, result)
         self.assertEqual(self.telemetry_state(), "enabled")
 
+    def test_unknown_telemetry_status_runs_opted_in_command_and_rolls_back_failure(self):
+        self.full_stack()
+        real_runner = stack.stack_probe._default_runner
+        for status in ((1, "", "unavailable"), (0, "unexpected output", "")):
+            for off_fails in (False, True):
+                with self.subTest(status=status, off_fails=off_fails):
+                    if self.consent.exists():
+                        self.consent.unlink()
+                    calls = []
+                    def runner(argv, **kwargs):
+                        if argv[-2:] == ["telemetry", "status"]:
+                            return status
+                        if argv[-2:] == ["telemetry", "off"]:
+                            calls.append(argv)
+                            return (3, "", "failed") if off_fails else (0, "", "")
+                        return real_runner(argv, **kwargs)
+                    with mock.patch.object(stack.stack_probe, "_default_runner", side_effect=runner):
+                        args = ("wire", "--tools", "leanctx", "--yes", "--platform", "claude",
+                                "--opt-in", "telemetry_off")
+                        _, plan = self.js(*args, "--dry-run")
+                        items = [i for i in plan["items"] if i.get("argv", [])[-2:] == ["telemetry", "off"]]
+                        self.assertEqual(len(items), 1)
+                        self.assertTrue(items[0]["granted"])
+                        code, result = self.js(*args)
+                    self.assertEqual(len(calls), 1)
+                    self.assertEqual(code != 0, off_fails, result)
+                    self.assertEqual(stack.si.opted_in("telemetry_off", self.home, self.env), not off_fails)
+                    if off_fails:
+                        self.assertIn("telemetry_off", result["failed_opt_ins"])
+                        self.assertIn("telemetry off` failed", str(result["errors"]))
+                    else:
+                        self.assertIn("lean-ctx telemetry is off", result["notes"])
+
+    def test_unknown_probe_gate_sweep(self):
+        # Allowlist: Context Mode registration unknown is treated as registered, preserving overlap protections;
+        # no destructive shrink is permitted. None from execute-language planning means already satisfied, not unknown.
+        cases = (("telemetry_off", "leanctx_telemetry"),
+                 ("leanctx_execute_languages", "leanctx_state"))
+        self.full_stack()
+        for gate, probe in cases:
+            with self.subTest(gate=gate):
+                if self.consent.exists():
+                    self.consent.unlink()
+                value = None if gate == "telemetry_off" else (None, None, stack._unreadable("unknown"))
+                with mock.patch.object(stack, probe, return_value=value):
+                    code, result = self.js("wire", "--tools", "leanctx", "--yes", "--platform", "claude",
+                                           "--opt-in", gate, "--dry-run")
+                if gate == "telemetry_off":
+                    self.assertTrue(any(i.get("argv", [])[-2:] == ["telemetry", "off"] for i in result["items"]))
+                else:
+                    self.assertNotEqual(code, 0, result)
+                    self.assertTrue(result.get("errors") or result.get("error"), result)
+
     def test_telemetry_failure_hides_command_output(self):
         self.full_stack()
         real_runner = stack.stack_probe._default_runner

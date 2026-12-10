@@ -25,6 +25,9 @@ Why.
 - Diff-header and CRLF test fixtures now preserve native path spelling and exact line endings across platforms.
 - Process teardown tests no longer use a signal-zero probe on Windows or risk terminating the test runner.
 - Context-stack host rewrites preserve existing UTF-8 byte order marks in instruction and configuration files.
+- Review-session hooks recognise mixed-case agentmemory and LeanCTX server names.
+- Activation owner-check tests run on hosts without `os.getuid`.
+- Instruction audit fallback tests run on hosts without `os.O_NOFOLLOW`.
 
 Upgrading from 0.7.5 (steps, in order):
 
@@ -40,7 +43,7 @@ Changes.
 Dispatch guard (`dispatch_guard.py`):
 
 - A marker is a line that is exactly `optimax-run: <run_id>`. After at most three leading spaces, trailing space and one pair of wrapping backticks, nothing else may be on the line: no list mark, quote, bold, number, heading or trailing text. Only top-level string fields of the tool input are read, `description` excluded, plus `items[].text`. Lines inside a code fence are ignored. More than one distinct marker line denies with `keep exactly one optimax-run line`. A near miss gets a hint that names the exact form.
-- Follow-up messages are guarded. The matcher is now `^(Agent|Task|SendMessage)$|spawn_agent$|followup_task$|send_message$|^mcp__.*(agentmemory|lean[-_]?ctx)`. The last part is for review sessions: inside one, the guard denies an agentmemory call and a LeanCTX compressed view (`mode` map or signatures). In an on session, a message from the root to a helper whose run is already assessed is denied: Claude `SendMessage` by the helper's agent id, Codex `followup_task` and `send_message` by the `ox_<12hex>` task name. New or fix work is a new prepared dispatch. A running helper, an unknown target, a teammate, `/root` and a message from a helper to its parent are allowed.
+- Follow-up messages are guarded. The matcher is now `^(Agent|Task|SendMessage)$|spawn_agent$|followup_task$|send_message$|^mcp__.*([aA][^a-zA-Z0-9]*[gG][^a-zA-Z0-9]*[eE][^a-zA-Z0-9]*[nN][^a-zA-Z0-9]*[tT][^a-zA-Z0-9]*[mM][^a-zA-Z0-9]*[eE][^a-zA-Z0-9]*[mM][^a-zA-Z0-9]*[oO][^a-zA-Z0-9]*[rR][^a-zA-Z0-9]*[yY]|[lL][^a-zA-Z0-9]*[eE][^a-zA-Z0-9]*[aA][^a-zA-Z0-9]*[nN][^a-zA-Z0-9]*[cC][^a-zA-Z0-9]*[tT][^a-zA-Z0-9]*[xX])`. The last part is for review sessions: inside one, the guard denies an agentmemory call and a LeanCTX compressed view (`mode` map or signatures). In an on session, a message from the root to a helper whose run is already assessed is denied: Claude `SendMessage` by the helper's agent id, Codex `followup_task` and `send_message` by the `ox_<12hex>` task name. New or fix work is a new prepared dispatch. A running helper, an unknown target, a teammate, `/root` and a message from a helper to its parent are allowed.
 - Nested helpers are guarded like the root. A helper that starts helpers needs a marker for each. A Codex lead that ran `on` and `prepare` under its own thread id has its reservations accepted. The deny text speaks to a helper and never offers `off`.
 - Codex escapes are anchored. The last `/`-segment of the task name must fully match `ox_unscored_review` or `ox_unscored_research`, each with an optional `_label`, or the run's `ox_<12hex>` with an optional `_label`. `myox_unscored_review` no longer passes. `ox_unscored_research` is refused when `agent_type` is `worker`. The plaintext `unscored (...)` line is ignored on Codex.
 - There is no Rule 2. A Codex spawn no longer passes on a matching model and effort. The deny text lists the pending runs and the exact name to use, for example `Name this task ox_f88eea374ffd (pending: executor low, gpt-6.1-terra low)`.
@@ -370,6 +373,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - MCP drift guidance now names the `--adopt` CLI option for overwriting an entry.
 - Migration guidance now explains that only receipted overlap names are removed and unreceipted names need manual review.
 - Existing agentmemory `.gitignore` blocks and LeanCTX instruction markers are recognized with a UTF-8 byte order mark, which is retained when rewriting.
+- The `telemetry_off` opt-in now runs the off command when telemetry status is unknown, and reports failures without retaining a new failed opt-in.
 
 Release and packaging:
 
@@ -462,7 +466,9 @@ Known limits.
 - Not done for gateways: reading OmniRoute's `storage.sqlite` `call_logs`; any ledger, `assess`, `status` or policy change for gateway lanes; guard or hook coverage of `pi -p` commands (the guard matches the Agent and Task tools only); other gateways (LiteLLM and similar), Pi built-in providers and `modelOverrides`, and fuzzy Pi model patterns; a level field on the existing `claude` and `codex` outputs.
 - The Pi session and OmniRoute log formats and the model-over-provider `compat` precedence were observed on Pi 1.7.0 and OmniRoute on 2026-12-04, not taken from Pi's source. The 5 s window slack is a judgement, not measured.
 - The README's five-tool upgrade steps and its `retire` example now show `--dry-run` and `--yes`, so they run without a TTY; without `--yes` the commands print the plan and exit 2.
-- The context-stack scripts accept a UTF-8 byte order mark in a Claude or Codex config, the lean-ctx config and a hand-edited manifest. A file saved by a Windows tool is read as if the mark were absent, instead of being reported as invalid JSON or TOML. A rewrite of such a file drops the mark and keeps everything else.
+- The context-stack scripts accept a UTF-8 byte order mark in a Claude or Codex config, the lean-ctx config and a hand-edited manifest. A file saved by a Windows tool is read as if the mark were absent, instead of being reported as invalid JSON or TOML.
+- Host configuration and instruction rewrites preserve the byte order mark, as do managed .gitignore block rewrites.
+- A manifest rewrite drops the byte order mark. Lean-ctx configuration changes are delegated to the lean-ctx command, so their byte order mark handling depends on that command.
 - Help now distinguishes the released 0.4.0 Codex sync smoke test from the unrecorded Codex test of the 0.6.0 team gate and the untested Windows sync path.
 - Context-stack repair preserves both instruction files byte for byte when an installer rewrites them, including on failure.
 - Context-stack test helpers now detect surviving processes without Linux `/proc` and run fake tools with long or space-containing Python paths.

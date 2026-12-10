@@ -263,7 +263,7 @@ class InstructionAuditTests(unittest.TestCase):
                 source.unlink()
                 source.symlink_to(outside)
             return real_open(path, flags, *args, **kwargs)
-        with patch("os.getcwd", return_value=str(project)), patch.object(os, "O_NOFOLLOW", 0), \
+        with patch("os.getcwd", return_value=str(project)), patch.object(os, "O_NOFOLLOW", 0, create=True), \
              patch("instruction_audit.os.open", side_effect=replace_before_open):
             audit = audit_instructions("codex")
         self.assertNotIn("SECRET_PAYLOAD", json.dumps(audit))

@@ -396,7 +396,7 @@ class OptimaxPackagingTests(unittest.TestCase):
                                         'statusMessage': 'Optimax: loading activation context'})
                 guards = config['hooks']['PreToolUse']
                 self.assertEqual(len(guards), 1)
-                self.assertEqual(guards[0]['matcher'], '^(Agent|Task|SendMessage)$|spawn_agent$|followup_task$|send_message$|^mcp__.*(agentmemory|lean[-_]?ctx)')
+                self.assertEqual(guards[0]['matcher'], '^(Agent|Task|SendMessage)$|spawn_agent$|followup_task$|send_message$|^mcp__.*([aA][^a-zA-Z0-9]*[gG][^a-zA-Z0-9]*[eE][^a-zA-Z0-9]*[nN][^a-zA-Z0-9]*[tT][^a-zA-Z0-9]*[mM][^a-zA-Z0-9]*[eE][^a-zA-Z0-9]*[mM][^a-zA-Z0-9]*[oO][^a-zA-Z0-9]*[rR][^a-zA-Z0-9]*[yY]|[lL][^a-zA-Z0-9]*[eE][^a-zA-Z0-9]*[aA][^a-zA-Z0-9]*[nN][^a-zA-Z0-9]*[cC][^a-zA-Z0-9]*[tT][^a-zA-Z0-9]*[xX])')
                 self.assertEqual(guards[0]['hooks'], [{'type': 'command', 'command': guard_command, 'timeout': 5,
                                                        'statusMessage': 'Optimax: checking helper dispatch'}])
                 prompts = config['hooks']['UserPromptSubmit']

@@ -1526,7 +1526,7 @@ def build_wire(c, view, post_install=True):
     # lean-ctx telemetry (opt-in telemetry_off)
     if "leanctx" in w.wire_tools:
         w.telemetry = leanctx_telemetry(c, c.cli_path("leanctx", manifest0))
-        if w.telemetry == "on":
+        if w.telemetry != "off":
             granted = view.opt("telemetry_off")
             w.items.append(_command_item([w.leanctx_cmd, "telemetry", "off"],
                                          "turn LeanCTX's pseudonymous product telemetry off", "telemetry_off", granted))
@@ -1843,7 +1843,7 @@ def execute_wire(c, view, w, post_install=True):
     if not ci and view.opt("repair_tool_config") and (w.leanctx_cfg or writes) and "repair_tool_config" not in failed:
         w.completed_gates.add("repair_tool_config")
     # 5c. lean-ctx telemetry off (opt-in)
-    if view.opt("telemetry_off") and w.telemetry == "on":
+    if view.opt("telemetry_off") and "leanctx" in w.wire_tools and w.telemetry != "off":
         if ci:
             result["notes"].append("lean-ctx telemetry not changed (CI)")
         else:
