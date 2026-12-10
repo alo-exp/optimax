@@ -2593,3 +2593,12 @@ class ReviewGraphDestinationDocTests(unittest.TestCase):
                        'verify the graph indexes the frozen candidate',
                        'do not use a stale graph'):
             self.assertIn(phrase, text)
+
+
+class ReviewGraphWriteBoundaryDocTests(unittest.TestCase):
+    def test_graphify_review_discloses_and_limits_writes(self):
+        text = normal(read("skills/review-ladder/SKILL.md").split("**Context stack for reviewers.**", 1)[1].split("What enforces it:", 1)[0])
+        for phrase in ("graphify_no_auto_refresh=1", "update, query, path and explain",
+                       "user-scope skills", "cache/last_query_stamp",
+                       "writable graph directory", "authorized copy"):
+            self.assertIn(phrase, text)
