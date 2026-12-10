@@ -98,6 +98,7 @@ Dispatch guard (`dispatch_guard.py`):
 - A Codex review child has no stack-line check. Codex does not fire `UserPromptSubmit` for a child's task (confirmed live on Codex CLI 0.173.0, December 2026), so a child fires only `PreToolUse`, and only the agentmemory call and the LeanCTX compressed-view denials apply to it.
 - The review stack line is one distinct line (an identical repeat counts once).
 - The Codex task-name label is optional: a task name is `ox_<12hex>[_<label>]`, and the label, when present, is 1 to 64 characters of letters, digits, `_` or `-`. An empty label (`ox_<12hex>_`) is refused.
+- A project pin selects its session-holding ledger exclusively, even when that ledger is off and another holder is on.
 - The stack-line denial prints the bad graph path in full, up to the 2 MiB text limit. It used to cut the path to 80 characters, which hid its end (the file name), and to print `<path>` for a path over 300 characters. A path with a control character still prints as `<path>`. When a graph path contains `;`, which separates the fields of the stack line, the denial says so.
 - Codex Stop uses the direct parent's thread ID when a bounded rollout lookup uniquely identifies the helper. Otherwise it marks the session ID as a direct-child assumption and explains how to look up a nested helper.
 - Fresh-context Codex children inherit review tool restrictions from the parent when its local rollout can be found within the guard's lookup limits.
