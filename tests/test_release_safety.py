@@ -17,6 +17,19 @@ SPEC.loader.exec_module(builder)
 NAMES = ('optimax-plugin.zip',)
 
 
+class BoundedMemberReadTests(unittest.TestCase):
+    def test_oversized_member_is_rejected_without_unbounded_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            member = root / 'member'
+            member.write_bytes(b'x' * (1024 * 1024 + 1))
+            with patch.object(Path, 'read_bytes', side_effect=AssertionError('unbounded read')):
+                with self.assertRaisesRegex(ValueError, 'byte limit'):
+                    builder.read_safe(root, 'member')
+            member.write_bytes(b'normal')
+            self.assertEqual(builder.read_safe(root, 'member'), b'normal')
+
+
 class ReleaseSafetyTests(unittest.TestCase):
     def snapshot(self, output):
         return {name: (output / name).read_bytes() for name in NAMES}

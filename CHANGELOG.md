@@ -394,6 +394,8 @@ Release and packaging:
 
 - Command tests accept safe root placeholders on long Windows paths.
 - Controller command tests execute the printed commands and detect corrupted arguments.
+- Work breakdown rejects drive-prefixed write paths even when normalization exposes the prefix.
+- Release builds bound source member reads before rejecting oversized inputs.
 
 Docs.
 

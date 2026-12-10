@@ -15,7 +15,7 @@ import zipfile
 # bytecode for release_validation next to the source, so set both before the sibling import (as the other entry scripts do).
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from release_validation import READ_CHUNK_BYTES, _validate_skill_frontmatter, validate_entries  # noqa: E402
+from release_validation import MAX_MEMBER_BYTES, READ_CHUNK_BYTES, _validate_skill_frontmatter, validate_entries  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent
 RUNTIME = ROOT / 'skills' / 'optimax'
@@ -49,7 +49,11 @@ def read_safe(root, relative):
         raise ValueError(f'symlink in release path: {relative}')
     if not path.is_file():
         raise ValueError(f'missing release file: {relative}')
-    return path.read_bytes()
+    with path.open('rb') as stream:
+        data = stream.read(MAX_MEMBER_BYTES + 1)
+    if len(data) > MAX_MEMBER_BYTES:
+        raise ValueError('archive byte limit exceeded')
+    return data
 
 
 def validate_staged_archive(path, expected):
