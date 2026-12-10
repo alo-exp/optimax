@@ -2,9 +2,10 @@
 
 Agents never load Graphify: no MCP server, skill, hook or routing line (measured: about 12k tokens per request and
 no saving). Instead `stack.py knowledge` writes `.github/workflows/optimax-knowledge.yml`. On every push to the
-default branch it installs the pinned Graphify CLI, builds the map (`graphify update .`, local AST, no API cost; or
-`graphify extract .`, which adds documents, PDFs and images through an LLM, when a key secret is set) and keeps
-GRAPH_REPORT.md, graph.html and graph.json where the team can open them:
+default branch it installs the pinned Graphify CLI and builds the map from code only, deterministically and without
+an LLM: `graphify extract . --code-only` (local AST), then `graphify cluster-only . --no-label`, which writes
+GRAPH_REPORT.md, graph.html and graph.json. A floor check fails the job when graph.json has fewer than NODE_FLOOR
+nodes. The files are kept where the team can open them:
 
 - ``branch`` (default): one commit, replaced each run, on the ``optimax-knowledge`` branch. Main's history never
   grows and no working tree holds the files unless someone checks the branch out.
@@ -24,16 +25,12 @@ WORKFLOW_NAME = "optimax-knowledge.yml"
 BRANCH = "optimax-knowledge"
 LOCAL_DIR = ".optimax/knowledge"  # where `git worktree add` puts the branch locally (ignored by git and agents)
 MAIN_DIR = "docs/knowledge"
-GRAPHIFY_OUT = "graphify-out"  # what a local `graphify update .` writes
+GRAPHIFY_OUT = "graphify-out"  # where graphify writes the map (graph.json, GRAPH_REPORT.md, graph.html)
 GRAPHIFY_VERSION = "0.9.126"
-LLM_KEYS = ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY")
+NODE_FLOOR = 50  # the job fails below this many nodes in graph.json: an empty or broken build is not published
 STORES = ("branch", "main")
 INSTRUCTION_FILES = ("CLAUDE.md", "AGENTS.md")
 HEADER = "# Written by Optimax (`stack.py knowledge`)."
-LLM_DISCLOSURE = ("With a repository secret ANTHROPIC_API_KEY, GEMINI_API_KEY or OPENAI_API_KEY set, the workflow runs "
-                  "`graphify extract .`, which sends documents, PDFs and images (not just code) to that LLM provider, "
-                  "billed to that key; only files changed since the last run are sent again. Without a key the map is "
-                  "code only (local AST, no API cost).")
 
 
 def pointer_line(store: str = "branch") -> str:
@@ -47,9 +44,7 @@ POINTER_LINE = pointer_line("branch")
 
 _TEMPLATE = """{header} It builds the Graphify knowledge map of this
 # repository for people (GRAPH_REPORT.md, graph.html, and graph.json for `graphify query`); agents never load it.
-# Set one of the repository secrets ANTHROPIC_API_KEY, GEMINI_API_KEY or OPENAI_API_KEY to add documents, PDFs and
-# images through Graphify's LLM extraction (billed to that key; only changed files are sent again). Without a key
-# the map is code only: local AST, no API cost.
+# The map is code only and deterministic (local AST, no API cost). The workflow reads no API key or secret.
 name: Optimax knowledge map
 
 on:
@@ -89,14 +84,28 @@ jobs:
         run: python -m pip install --disable-pip-version-check "graphifyy=={version}"
       - name: Build the map
         env:
-{key_env}          GRAPHIFY_NO_TIPS: "1"
+          GRAPHIFY_NO_CTA: "1"
+          GRAPHIFY_NO_TIPS: "1"
+          GRAPHIFY_BACKEND: "none"
         run: |
-          if [ -n "{key_test}" ]; then
-            graphify extract .
-          else
-            graphify update .
-          fi
-          graphify export html
+          graphify extract . --code-only --exclude 'tests/**' --exclude 'site/tests/**'
+          graphify cluster-only . --no-label
+      - name: Check the node-count floor
+        run: |
+          python3 -c '
+          import json, sys
+          path, floor = "{out}/graph.json", {floor}
+          try:
+              with open(path, encoding="utf-8") as handle:
+                  nodes = len(json.load(handle)["nodes"])
+          except OSError as exc:
+              sys.exit("%s is missing or unreadable (%s): graphify wrote no map" % (path, exc))
+          except (ValueError, KeyError, TypeError) as exc:
+              sys.exit("%s is not a graphify graph with a nodes list (%s)" % (path, exc))
+          if nodes < floor:
+              sys.exit("%s has %d nodes, below the floor of %d" % (path, nodes, floor))
+          print("%s: %d nodes (floor %d)" % (path, nodes, floor))
+          '
       - name: {publish_name}
         env:
           TOKEN: ${{{{ github.token }}}}
@@ -135,8 +144,6 @@ def render_workflow(branch: str = "main", store: str = "branch") -> str:
     """The workflow text for the default ``branch`` and the chosen ``store`` (``branch`` or ``main``)."""
     if store not in STORES:
         raise ValueError("store must be one of %s" % ", ".join(STORES))
-    key_env = "".join("          %s: ${{ secrets.%s }}\n" % (k, k) for k in LLM_KEYS)
-    key_test = "".join("$%s" % k for k in LLM_KEYS)
     if store == "branch":
         publish = _PUBLISH_BRANCH.format(out=GRAPHIFY_OUT, target=BRANCH)
         publish_name = "Publish to the %s branch (one commit, replaced each run)" % BRANCH
@@ -146,8 +153,7 @@ def render_workflow(branch: str = "main", store: str = "branch") -> str:
         publish_name = "Commit the map to %s/" % MAIN_DIR
         paths_ignore = "    paths-ignore:\n      - '%s/**'\n" % MAIN_DIR
     return _TEMPLATE.format(header=HEADER, branch=branch, paths_ignore=paths_ignore, out=GRAPHIFY_OUT,
-                            version=GRAPHIFY_VERSION, key_env=key_env, key_test=key_test, publish_name=publish_name,
-                            publish=publish)
+                            version=GRAPHIFY_VERSION, floor=NODE_FLOOR, publish_name=publish_name, publish=publish)
 
 
 def ignore_entries(store: str) -> Dict[str, List[str]]:
@@ -196,7 +202,7 @@ def plan(root: Path, branch: str, store: str, pointer: bool) -> Dict[str, object
     root = Path(root)
     changes = []  # type: List[Dict[str, Optional[str]]]
     conflicts = []  # type: List[str]
-    notes = [LLM_DISCLOSURE]
+    notes = []  # type: List[str]
     workflow = root / ".github" / "workflows" / WORKFLOW_NAME
     wanted = render_workflow(branch, store)
     current = _read(workflow)

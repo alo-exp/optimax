@@ -7,7 +7,10 @@ per request and no saving). `retire --tools graphify` removes what earlier Optim
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import sys
+import textwrap
 import unittest
 
 from test_stack_cli import StackCase, needs_toml, tomllib  # noqa: F401  (StackCase holds no tests of its own)
@@ -24,6 +27,47 @@ REGISTRATION = ("# graphify\n- **graphify** (`~/.claude/skills/graphify/SKILL.md
                 "instructions before doing anything else.\n")
 USER_RULES = "# My rules\n- keep this\n\n"
 LATER_RULES = "\n# Later\n- keep this too\n"
+BUILD_COMMANDS = ["graphify extract . --code-only --exclude 'tests/**' --exclude 'site/tests/**'",
+                  "graphify cluster-only . --no-label"]
+GRAPHIFY_SWITCHES = ('GRAPHIFY_NO_CTA: "1"', 'GRAPHIFY_NO_TIPS: "1"', 'GRAPHIFY_BACKEND: "none"')
+OLD_LLM_KEYS = ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY")
+FLOOR_STEP = "Check the node-count floor"
+STEP_LINE = "      - name: "
+RUN_LINE = "        run: |"
+
+
+def steps(text):
+    """The workflow's steps in order, as (name, lines) pairs; ``lines`` are the lines under each step's name."""
+    found = []
+    for line in text.splitlines():
+        if line.startswith(STEP_LINE):
+            found.append((line[len(STEP_LINE):], []))
+        elif found:
+            found[-1][1].append(line)
+    return found
+
+
+def step(text, name):
+    """The lines of the one step called ``name``; [] when there is no such step."""
+    found = [lines for step_name, lines in steps(text) if step_name == name]
+    return found[0] if len(found) == 1 else []
+
+
+def run_block(lines):
+    """A step's ``run: |`` block, dedented; [] when the step has none."""
+    if RUN_LINE not in lines:
+        return []
+    return textwrap.dedent("\n".join(lines[lines.index(RUN_LINE) + 1:])).splitlines()
+
+
+def run_commands(lines):
+    """The non-blank lines of a step's run block, stripped: what the step runs, in order."""
+    return [line.strip() for line in run_block(lines) if line.strip()]
+
+
+def floor_script():
+    """The rendered floor-check step as a shell script."""
+    return "\n".join(run_block(step(kn.render_workflow("main", "branch"), FLOOR_STEP)))
 
 
 class GraphifyIsNotAnAgentToolTests(StackCase):
@@ -166,9 +210,9 @@ class KnowledgeWorkflowTests(StackCase):
         self.assertEqual(code, 0, result)
         text = self.workflow.read_text()
         self.assertIn("graphifyy==%s" % kn.GRAPHIFY_VERSION, text)
-        self.assertIn("graphify update .", text)
-        self.assertIn("graphify extract .", text)  # the encouraged LLM path, used when a key secret is set
-        self.assertIn("graphify export html", text)
+        self.assertEqual(run_commands(step(text, "Build the map")), BUILD_COMMANDS)  # code only, nothing else
+        self.assertNotIn("graphify update", text)
+        self.assertNotIn("graphify export html", text)
         self.assertIn(kn.BRANCH, text)
         for forbidden in ("graphify install", "claude install", "codex install", "hook install", "mcp"):
             self.assertNotIn(forbidden, text)
@@ -233,12 +277,86 @@ class KnowledgeWorkflowTests(StackCase):
         self.assertEqual(self.workflow.read_text(), "name: mine\n")
         self.assertIn(str(self.workflow), result["error"])
 
-    def test_the_rendered_workflow_holds_no_secret_values_and_reads_keys_from_secrets_only(self):
+    def test_the_rendered_workflow_references_no_secrets_and_no_llm_key(self):
         text = kn.render_workflow("main", "branch")
-        for key in kn.LLM_KEYS:
-            self.assertIn("${{ secrets.%s }}" % key, text)
+        self.assertNotIn("secrets.", text)
+        for key in OLD_LLM_KEYS:
+            self.assertNotIn(key, text)
         self.assertIn("persist-credentials", text)
         self.assertTrue(text.startswith("# Written by Optimax"))
+
+    def test_the_rendered_workflow_runs_no_llm_and_no_export(self):
+        for store in kn.STORES:
+            text = kn.render_workflow("main", store)
+            self.assertNotIn("LLM", text)
+            self.assertNotIn("graphify export html", text)
+            self.assertNotIn("graphify update", text)
+
+    def test_the_build_step_runs_exactly_the_two_code_only_commands_in_order(self):
+        build = step(kn.render_workflow("main", "branch"), "Build the map")
+        self.assertEqual(run_commands(build), BUILD_COMMANDS)
+
+    def test_the_build_step_sets_the_three_graphify_switches(self):
+        build = [line.strip() for line in step(kn.render_workflow("main", "branch"), "Build the map")]
+        for switch in GRAPHIFY_SWITCHES:
+            self.assertIn(switch, build)
+
+    def test_the_floor_check_runs_right_after_the_build_and_before_the_publish_step(self):
+        for store in kn.STORES:
+            names = [name for name, _ in steps(kn.render_workflow("main", store))]
+            self.assertIn(FLOOR_STEP, names)
+            i = names.index(FLOOR_STEP)
+            self.assertEqual(names[i - 1], "Build the map", names)
+            self.assertEqual(i, len(names) - 2, names)  # the publish step is still the last one
+
+    def test_the_floor_check_reads_graph_json_and_names_the_floor(self):
+        self.assertIsInstance(getattr(kn, "NODE_FLOOR", None), int, "stack_knowledge.NODE_FLOOR is missing")
+        script = floor_script()
+        self.assertIn("graphify-out/graph.json", script)
+        self.assertIn('"nodes"', script)
+        self.assertIn(str(kn.NODE_FLOOR), script)
+
+    @unittest.skipUnless(shutil.which("bash"), "the floor check runs under bash")
+    def test_the_floor_check_fails_below_the_floor_and_passes_at_it(self):
+        self.assertIsInstance(getattr(kn, "NODE_FLOOR", None), int, "stack_knowledge.NODE_FLOOR is missing")
+        script = floor_script()
+        at_floor = self.run_floor_check(script, kn.NODE_FLOOR)
+        self.assertEqual(at_floor.returncode, 0, at_floor.stderr)
+        self.assertIn("%d nodes" % kn.NODE_FLOOR, at_floor.stdout)
+        below = self.run_floor_check(script, kn.NODE_FLOOR - 1)
+        self.assertNotEqual(below.returncode, 0, below.stdout)
+        self.assertIn("%d nodes" % (kn.NODE_FLOOR - 1), below.stderr)
+        self.assertIn("below the floor of %d" % kn.NODE_FLOOR, below.stderr)
+        missing = self.run_floor_check(script, None)
+        self.assertNotEqual(missing.returncode, 0, missing.stdout)
+        self.assertIn("missing", missing.stderr)
+
+    def run_floor_check(self, script, nodes):
+        """Run the floor check in the project with a graph.json of ``nodes`` nodes (no graph.json when None)."""
+        graph = self.proj / kn.GRAPHIFY_OUT / "graph.json"
+        if nodes is None:
+            if graph.exists():
+                graph.unlink()
+        else:
+            self.put(graph, {"nodes": [{"id": "n%d" % i} for i in range(nodes)], "links": []})
+        # GitHub's default shell for `run:` on Linux: bash --noprofile --norc -eo pipefail. PATH holds only a
+        # `python3` link to the interpreter running the tests; bash is started by its absolute path.
+        bin_dir = self.base / "floor-bin"
+        bin_dir.mkdir(exist_ok=True)
+        if not (bin_dir / "python3").exists():
+            (bin_dir / "python3").symlink_to(sys.executable)
+        return subprocess.run([shutil.which("bash"), "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+                              cwd=str(self.proj), capture_output=True, text=True,
+                              env={"PATH": str(bin_dir), "LANG": "C.UTF-8"})
+
+    def test_the_plan_notes_no_longer_mention_an_llm(self):
+        for store in kn.STORES:
+            notes = kn.plan(self.proj, "main", store, True)["notes"]
+            self.assertTrue(notes)
+            for note in notes:
+                self.assertNotIn("LLM", note)
+                self.assertNotIn("API key", note)
+                self.assertNotIn("graphify extract", note)
 
 
 if __name__ == "__main__":
