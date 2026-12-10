@@ -134,10 +134,10 @@ class RetireGraphifyTests(StackCase):
         result = self.js("verify", "--platform", "both")[1]
         check = self.check(result, "retired-wiring")
         self.assertEqual(check["status"], "fail", check)
-        self.assertIn("graphify", check["detail"])
-        self.assertIn("retire --tools", check["detail"])
+        self.assertIn("graphify on claude", check["message"])
+        self.assertIn("retire --tools rtk,context_mode,graphify", check["message"])
         self.assertEqual(self.retire()[0], 0)
-        self.retire_others = self.js("retire", "--tools", "rtk,context_mode", "--yes", "--platform", "both")
+        self.assertEqual(self.js("retire", "--tools", "rtk,context_mode", "--yes", "--platform", "both")[0], 0)
         result = self.js("verify", "--platform", "both")[1]
         self.assertEqual(self.check(result, "retired-wiring")["status"], "pass")
 

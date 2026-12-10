@@ -115,11 +115,11 @@ class PlanManifestTests(SandboxCase):
         self.assertEqual(payload["schema"], "optimax-context-stack/v1")
         self.assertEqual(payload["scope"], "user-global")
         self.assertEqual(payload["profile"], "context_stack")
-        self.assertEqual(list(payload["tools"]), ["graphify", "agentmemory", "leanctx"])
+        self.assertEqual(list(payload["tools"]), ["agentmemory", "leanctx"])
         for tool in rt.ACTIVE_TOOLS:
             self.assertEqual(payload["tools"][tool]["command"], str(self.sb.bin / EXECUTABLES[tool]))
         self.assertEqual(payload["tools"]["agentmemory"]["env"], {"AGENTMEMORY_URL": "http://localhost:3111"})
-        self.assertEqual(payload["tools"]["graphify"]["args"], ["--transport", "stdio"])
+        self.assertNotIn("graphify", payload["tools"])  # 0.7.7: not an agent tool
         self.assertEqual(payload["tools"]["leanctx"]["identity"], {"name": "leanctx", "package": "lean-ctx",
                                                                     "executable": "lean-ctx"})
         self.assertEqual(payload["coordination"], {"one_global_instance_per_tool": True,
@@ -194,7 +194,7 @@ class PlanManifestTests(SandboxCase):
     def test_missing_tool_keeps_bare_executable_name(self):
         env = dict(self.env, PATH=str(self.sb.root / "empty"))
         payload, _ = rt.plan_manifest(env, self.home)
-        self.assertEqual(payload["tools"]["graphify"]["command"], "graphify-mcp")
+        self.assertEqual(payload["tools"]["leanctx"]["command"], "lean-ctx")
 
     def test_symlinked_entrypoint_alias_is_accepted(self):
         pkg = self.sb.root / "node" / "agentmemory"
@@ -247,13 +247,14 @@ class LegacyMigrationTests(SandboxCase):
         self.assertTrue(changed)
         self.assertEqual(payload["schema"], "optimax-context-stack/v1")
         self.assertEqual(payload["profile"], "context_stack")
-        self.assertEqual(list(payload["tools"]), ["graphify", "agentmemory", "leanctx"])
+        self.assertEqual(list(payload["tools"]), ["agentmemory", "leanctx"])
         legacy_tools = json.loads(self.before[0])["tools"]
         for tool in rt.ACTIVE_TOOLS:  # recorded commands and versions are carried over
             self.assertEqual(payload["tools"][tool]["command"], legacy_tools[tool]["command"])
             self.assertEqual(payload["tools"][tool]["version"], legacy_tools[tool]["version"])
-        self.assertEqual(sorted(payload["retired"]), ["context_mode", "rtk"])
+        self.assertEqual(sorted(payload["retired"]), ["context_mode", "graphify", "rtk"])
         self.assertEqual(payload["retired"]["rtk"], legacy_tools["rtk"])
+        self.assertEqual(payload["retired"]["graphify"], legacy_tools["graphify"])
         self.assertEqual(payload["retired"]["context_mode"], legacy_tools["context_mode"])
         self.assertEqual(payload["migration"], {"from_schema": "five-tool-stack/v1",
                                                 "from_path": str(self.legacy), "completed": True})
@@ -300,7 +301,7 @@ class LegacyMigrationTests(SandboxCase):
             self.legacy.write_text(text)
             payload, changed = rt.plan_manifest(self.env, self.home)
             self.assertTrue(changed)
-            self.assertEqual(payload["tools"]["graphify"]["command"], str(self.sb.bin / "graphify-mcp"))
+            self.assertEqual(payload["tools"]["leanctx"]["command"], str(self.sb.bin / "lean-ctx"))
             self.assertNotIn("migration", payload)
             self.assertNotIn("retired", payload)
 
@@ -359,9 +360,7 @@ class ProjectionTests(SandboxCase):
         with self.assertRaises(KeyError):
             rt.launch_spec(payload, "nonesuch")
         entries = rt.mcp_entries(payload)
-        self.assertEqual(sorted(entries), ["agentmemory", "graphify", "leanctx"])
-        self.assertEqual(entries["graphify"], {"command": str(self.sb.bin / "graphify-mcp"),
-                                                "args": ["--transport", "stdio"]})
+        self.assertEqual(sorted(entries), ["agentmemory", "leanctx"])  # 0.7.7: no Graphify MCP entry
         self.assertEqual(entries["agentmemory"]["env"], {"AGENTMEMORY_URL": "http://localhost:3111"})
         self.assertNotIn("env", entries["leanctx"])
 
@@ -373,7 +372,7 @@ class ProjectionTests(SandboxCase):
         entries = rt.mcp_entries(payload)
         self.assertEqual(entries["leanctx"], {"command": "lean-ctx", "args": ["mcp"]})
         del payload["tools"]
-        self.assertEqual(sorted(rt.mcp_entries(payload, host="claude")), ["agentmemory", "graphify", "leanctx"])
+        self.assertEqual(sorted(rt.mcp_entries(payload, host="claude")), ["agentmemory", "leanctx"])
         self.assertEqual(rt.launch_spec({}, "graphify")["command"], "graphify-mcp")
 
     def test_retired_entries_are_used_before_the_definitions(self):
@@ -395,7 +394,7 @@ class ProjectionTests(SandboxCase):
         self.assertEqual(rt.mcp_entries(payload, host="claude", cm_major=1)["context-mode"]["args"], [])
         self.assertEqual(rt.mcp_entries(payload, host="claude")["context-mode"]["args"],
                          ["server", "--agent", "claude-code"])
-        for name in ("graphify", "agentmemory", "leanctx"):
+        for name in ("agentmemory", "leanctx"):
             self.assertEqual(rt.mcp_entries(payload, host="codex")[name], rt.mcp_entries(payload)[name])
 
 
@@ -469,12 +468,12 @@ class ValidateTests(SandboxCase):
     def test_errors_for_broken_payload(self):
         payload, _ = rt.plan_manifest(self.env, self.home)
         payload["tools"]["agentmemory"]["command"] = str(self.home / ".codex" / "bin" / "agentmemory")
-        payload["tools"]["graphify"]["transport"] = "http"
+        payload["tools"]["agentmemory"]["transport"] = "http"
         del payload["tools"]["leanctx"]
         payload["schema"] = "other"
         del payload["coordination"]["one_global_instance_per_tool"]
         errors = " | ".join(rt.validate(payload)["errors"])
-        for needle in ("schema", "agentmemory command is not a global entrypoint", "graphify transport", "missing tool: leanctx",
+        for needle in ("schema", "agentmemory command is not a global entrypoint", "agentmemory transport", "missing tool: leanctx",
                        "one-global-instance rule"):
             self.assertIn(needle, errors)
 
@@ -483,7 +482,7 @@ class ValidateTests(SandboxCase):
         self.assertEqual(rt.validate(payload)["errors"], [])
         payload["retired"] = {"rtk": {"command": "/gone/rtk"}, "context_mode": "garbage"}
         self.assertEqual(rt.validate(payload)["errors"], [])
-        self.assertEqual(rt.validate(payload)["tools"], 3)
+        self.assertEqual(rt.validate(payload)["tools"], 2)
 
     def test_the_legacy_schema_is_not_a_valid_current_manifest(self):
         legacy = json.loads((Path(__file__).resolve().parent / "fixtures" / "legacy-manifest-v0.6.1.json")
@@ -497,16 +496,16 @@ class ValidateTests(SandboxCase):
         self.assertTrue(rt.validate(payload, env=env)["warnings"])
         strict = rt.validate(payload, require_commands=True, env=env)
         self.assertFalse(strict["valid"])
-        self.assertIn("graphify command is unavailable", " ".join(strict["errors"]))
+        self.assertIn("agentmemory command is unavailable", " ".join(strict["errors"]))
 
 
 class ToolSplitTests(unittest.TestCase):
     def test_manifest_tools_are_the_active_tools(self):
-        self.assertEqual(rt.ACTIVE_TOOLS, ("graphify", "agentmemory", "leanctx"))
+        self.assertEqual(rt.ACTIVE_TOOLS, ("agentmemory", "leanctx"))
         self.assertEqual(rt.MANIFEST_TOOLS, rt.ACTIVE_TOOLS)
 
     def test_active_and_retired_tools_are_disjoint_and_defined(self):
-        self.assertEqual(rt.RETIRED_TOOLS, ("context_mode", "rtk"))
+        self.assertEqual(rt.RETIRED_TOOLS, ("context_mode", "rtk", "graphify"))
         self.assertFalse(set(rt.ACTIVE_TOOLS) & set(rt.RETIRED_TOOLS))
         self.assertEqual(set(rt.TOOL_DEFINITIONS), set(rt.ACTIVE_TOOLS) | set(rt.RETIRED_TOOLS))
         self.assertEqual(rt.MCP_TOOLS, ("graphify", "agentmemory", "context_mode", "leanctx"))
@@ -518,7 +517,6 @@ class RequiredToolsValidationTests(SandboxCase):
         env = dict(self.env, PATH=str(self.sb.root / "empty"))
         payload, _ = rt.plan_manifest(self.env, self.home)
         payload["tools"]["agentmemory"]["command"] = "agentmemory"
-        payload["tools"]["graphify"]["command"] = str(self.sb.bin / "graphify-mcp")
         payload["tools"]["leanctx"]["command"] = str(self.sb.bin / "lean-ctx")
         strict = rt.validate(payload, require_commands=True, env=env)
         self.assertFalse(strict["valid"])
@@ -652,14 +650,14 @@ class ShapeGuardTests(SandboxCase):
 
     def test_validate_reports_wrongly_typed_tool_parts(self):
         payload, _ = rt.plan_manifest(self.env, self.home)
-        payload["tools"]["graphify"]["identity"] = []
+        payload["tools"]["agentmemory"]["identity"] = []
         payload["tools"]["agentmemory"]["capabilities"] = 5
         payload["tools"]["leanctx"] = []
         payload["hosts"] = []
         payload["coordination"] = 5
         report = rt.validate(payload)
         self.assertFalse(report["valid"])
-        self.assertIn("graphify identity is missing", report["errors"])
+        self.assertIn("agentmemory identity is missing", report["errors"])
         self.assertIn("missing tool: leanctx", report["errors"])
 
     def test_plan_manifest_tolerates_wrongly_typed_existing_entries(self):
@@ -920,12 +918,18 @@ class SurfaceKeysTests(SandboxCase):
         with self.assertRaises(ValueError):
             rt.plan_manifest(self.env, self.home, surface="http")
 
-    def test_a_0_7_6_reader_still_accepts_a_manifest_that_carries_the_keys(self):
+    def test_a_0_7_6_reader_rejects_a_0_7_7_manifest_instead_of_routing_to_graphify(self):
+        # 0.7.6 requires a Graphify entry and its reminder routes agents to Graphify. A 0.7.7 manifest has none, so a
+        # 0.7.6 reader adds no reminder until it is upgraded (better than sending agents to a tool that is gone).
         payload = self.base()
-        self.assertTrue(structural_check_0_7_6(payload))
+        self.assertFalse(structural_check_0_7_6(payload))
+        payload["tools"]["graphify"] = {"command": "/usr/local/bin/graphify-mcp", "args": [], "env": {},
+                                        "transport": "stdio", "capabilities": [],
+                                        "identity": {"name": "graphify", "package": "graphify"}}
+        self.assertTrue(structural_check_0_7_6(payload))  # the frozen copy still accepts what 0.7.6 wrote
+        payload = self.base()
         payload["surface"] = "cli"
         payload["cli_routing"] = ROUTING
-        self.assertTrue(structural_check_0_7_6(payload))
         self.assertTrue(rt.validate(payload)["valid"])
         self.assertEqual(payload["schema"], "optimax-context-stack/v1")
         self.assertFalse(structural_check_0_7_6({}))  # the frozen copy is not vacuous

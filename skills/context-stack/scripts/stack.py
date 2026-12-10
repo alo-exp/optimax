@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Optimax context stack CLI: status, plan, install, update, wire, verify, doctor, repair, retire, migrate, ensure, recall.
 
-Three tools are active (Graphify, agentmemory, LeanCTX). RTK and Context Mode are retired since 0.7.0: a legacy
+Two tools are active (agentmemory, LeanCTX). Graphify left the agent stack in 0.7.7: agents get no Graphify MCP server,
+skill or routing, `retire --tools graphify` removes what earlier versions wired, and `knowledge` writes a CI workflow
+that builds the Graphify report and HTML for people instead. RTK and Context Mode are retired since 0.7.0: a legacy
 manifest's entries for them are kept under ``retired``, ``retire`` unwires them and no other command installs, wires
 or verifies them. ``migrate`` writes the Optimax-owned context-stack manifest from a manifest left by Optimax 0.5 to
 0.7.2 (never modifying the old file); read-only commands report ``manifest.source`` and ``migration_pending``.
@@ -39,6 +41,7 @@ import stack_cli_surface  # noqa: E402
 import stack_ensure  # noqa: E402
 import stack_hosts as hosts_mod  # noqa: E402
 import stack_install as si  # noqa: E402
+import stack_knowledge as kn  # noqa: E402
 import stack_probe  # noqa: E402
 import stack_redact  # noqa: E402
 import stack_runtime as rt  # noqa: E402
@@ -48,12 +51,12 @@ from stack_redact import REDACTED, mask_args  # noqa: E402,F401
 VERSION = "0.7.7"
 EXIT_OK, EXIT_FAIL, EXIT_REFUSED = 0, 1, 2
 COMMANDS = ("status", "plan", "install", "update", "wire", "verify", "doctor", "repair", "retire", "migrate",
-            "ensure", "recall")
+            "ensure", "recall", "knowledge")
 RETIRE_TOOLS_ARG = "rtk,context_mode"
 ALL_TOOLS = tuple(rt.ACTIVE_TOOLS) + tuple(rt.RETIRED_TOOLS)  # every tool a command may name (retired ones are refused)
 COMMANDS_ON_ACTIVE_TOOLS = ("plan", "install", "update", "wire", "verify", "doctor", "repair", "migrate")
 MCP_TOOLS = rt.MCP_TOOLS
-CLI_BINARIES = {"graphify": "graphify", "leanctx": "lean-ctx", "agentmemory": "agentmemory"}  # the CLIs the cli surface routes to
+CLI_BINARIES = {"leanctx": "lean-ctx", "agentmemory": "agentmemory"}  # the CLIs the cli surface routes to
 STACK_PY = os.path.abspath(__file__)
 RECALL_LIMIT_MAX = 50
 GATES = ("disable_cm_plugin", "remove_conflicting_hooks", "repair_tool_config", "service", "project_files")
@@ -66,8 +69,6 @@ LEANCTX_EXECUTE_GATE = "leanctx_execute_languages"
 LEANCTX_TELEMETRY_NOTE = ("LeanCTX sends pseudonymous product telemetry by default (an install id, version, OS and "
                           "per-tool call counts; no code, prompts or file names); `--opt-in telemetry_off` runs "
                           "`lean-ctx telemetry off`")
-GRAPHIFY_NOTE = ("Graphify may call an LLM API when it indexes documentation or other non-code files; "
-                 "`graphify update . --no-cluster` builds a code-only AST index without clustering")
 
 
 class UsageError(Exception):
@@ -370,6 +371,22 @@ def split_csv(values):
     return out
 
 
+def retired_refusal(named):
+    """Why a retired tool cannot be installed, wired, updated or verified, and the `retire` command that unwires it."""
+    old = [t for t in named if t in ("rtk", "context_mode")]
+    parts, args = [], []
+    if old:
+        parts.append("%s %s retired in Optimax 0.7.0" % (", ".join(old), "is" if len(old) == 1 else "are"))
+        args.append(RETIRE_TOOLS_ARG)
+    if "graphify" in named:
+        parts.append("graphify left the agent stack in Optimax 0.7.7 (it is opt-in team knowledge now: "
+                     "`stack.py knowledge` writes a CI workflow that builds the Graphify report and HTML)")
+        args.append("graphify")
+    plural = len(named) > 1
+    return ("%s; %s no longer installed, wired, updated or verified; use `stack.py retire --tools %s --yes` to unwire %s"
+            % ("; ".join(parts), "they are" if plural else "it is", ",".join(args), "them" if plural else "it"))
+
+
 def parse_tools(value, command=None):
     """``all`` is the three active tools (the two retired ones for ``retire``); any known tool may be named."""
     if value is None:
@@ -561,13 +578,10 @@ class Controller:
         return rt.load_with_source(self.env, self.home)[1]
 
     def refuse_retired(self):
-        """RTK and Context Mode are retired: only `retire` (and read-only `status`) may name them."""
+        """Retired tools (RTK, Context Mode, Graphify): only `retire` (and read-only `status`) may name them."""
         named = [t for t in self.tools if t in rt.RETIRED_TOOLS]
         if named:
-            raise UsageError("%s %s retired in Optimax 0.7.0 and %s no longer installed, wired, updated or verified; "
-                             "use `stack.py retire --tools %s --yes` to unwire %s"
-                             % (", ".join(named), "is" if len(named) == 1 else "are", "is" if len(named) == 1 else "are",
-                                RETIRE_TOOLS_ARG, "it" if len(named) == 1 else "them"))
+            raise UsageError(retired_refusal(named))
 
     def versions(self, tools, manifest=None):
         commands = {t: self.cli_path(t, manifest) for t in tools}
@@ -1088,8 +1102,6 @@ def public_entry(entry):
 def disclosures_for(c, tools=None):
     tools = tools or c.tools
     out = []
-    if "graphify" in tools:
-        out.append(GRAPHIFY_NOTE)
     if "leanctx" in tools:
         out.append(LEANCTX_TELEMETRY_NOTE)
     return out
@@ -1618,11 +1630,11 @@ def build_wire(c, view, post_install=True):
         elif change is not None:
             w.items.append(_file_item(change, gate=LEANCTX_EXECUTE_GATE, granted=True))
     # post-install host commands (wire only)
-    cmds = {t: c.cli_path(t, manifest0) for t in ("graphify", "agentmemory")}
+    cmds = {t: c.cli_path(t, manifest0) for t in ("agentmemory",)}
     c.ctx.commands = {t: p for t, p in cmds.items() if p}
     if post_install:
         done = load_post_install(c)
-        for tool in ("graphify", "agentmemory"):
+        for tool in ("agentmemory",):
             if tool == "agentmemory" and w.surface == "cli":
                 continue  # `agentmemory connect` registers an MCP server; the cli surface reaches it by recall instead
             if tool in w.wire_tools:
@@ -1694,15 +1706,6 @@ def build_wire(c, view, post_install=True):
                 w.items.append({"id": "file:%s" % plan["path"], "kind": "file", "gate": "project_files", "granted": granted,
                                 "path": plan["path"], "description": "add the agentmemory managed block to .gitignore",
                                 "diff": unified(before, plan["text"], plan["path"])})
-                if not granted and "project_files" not in w.pending_gates:
-                    w.pending_gates.append("project_files")
-        if "graphify" in w.wire_tools and not refusal:
-            plan = si.plan_graphify_index(project, c.ctx)
-            w.index_plan = plan
-            if not plan.blocked:
-                for step in plan.steps:
-                    w.items.append(_command_item(step.argv, step.describe(), "project_files", granted))
-                w.notes.extend(plan.disclosures)
                 if not granted and "project_files" not in w.pending_gates:
                     w.pending_gates.append("project_files")
     return w
@@ -2320,7 +2323,7 @@ def run_verify(c):
                      "session, because /hooks can show a hook as Trusted while a running session still refuses it. "
                      "Re-trust them after every Optimax upgrade; until then Optimax does not auto-activate, helper "
                      "dispatches are not checked, and codex exec gives no warning")
-    # retired tools (RTK, Context Mode) must not stay wired
+    # retired tools (RTK, Context Mode, Graphify) must not stay wired
     unreadable = []
     findings = hosts_mod.retired_wiring(c.home, c.hosts, c.project_dir(), unreadable=unreadable, env=c.env) if c.hosts else []
     user_scope = [f for f in findings if f["scope"] == "user"]
@@ -2328,7 +2331,7 @@ def run_verify(c):
     cannot_tell = ("; cannot tell whether Context Mode is also wired where Optimax could not read: " + "; ".join(
         "%s: %s" % (u["path"], u["reason"]) for u in unreadable)) if unreadable else ""
     if user_scope:
-        left = [t for t in ("rtk", "context_mode") if any(f["tool"] == t for f in user_scope)]
+        left = [t for t in ("rtk", "context_mode", "graphify") if any(f["tool"] == t for f in user_scope)]
         by_file = {}
         for f in user_scope:
             by_file.setdefault((f["path"], f["tool"], f["host"]), []).append("%s %s" % (f["kind"], f["detail"]))
@@ -2344,7 +2347,7 @@ def run_verify(c):
         add("retired-wiring", "warn", "cannot tell whether Context Mode is still wired: " + "; ".join(
             "%s: %s" % (u["path"], u["reason"]) for u in unreadable), findings=findings, unreadable=unreadable)
     else:
-        add("retired-wiring", "pass", "no RTK or Context Mode wiring left on %s" % (", ".join(c.hosts) or "any host"),
+        add("retired-wiring", "pass", "no RTK, Context Mode or Graphify agent wiring left on %s" % (", ".join(c.hosts) or "any host"),
             findings=[])
     # agentmemory
     if "agentmemory" in tools:
@@ -2492,6 +2495,8 @@ def cmd_repair(c):
 # =========================================================================== retire
 
 RETIRE_DATA_DIRS = {"context_mode": (".context-mode",), "rtk": (".local/share/rtk", ".config/rtk", ".cache/rtk")}
+GRAPHIFY_KEEP_NOTE = ("the Graphify CLI is kept: it is still what `stack.py knowledge` CI runs, and `graphify update .` "
+                      "works locally; agents just no longer load it")
 
 
 def retire_uninstall_hints(c, tool, manifest):
@@ -2501,7 +2506,10 @@ def retire_uninstall_hints(c, tool, manifest):
         return []
     hints = ["%s binary kept at %s" % (tool, path)]
     low = path.replace("\\", "/").lower()
-    if tool == "rtk":
+    if tool == "graphify":
+        hints.append(GRAPHIFY_KEEP_NOTE)
+        hints.append("remove it only if you want to: uv tool uninstall graphifyy (or pipx uninstall graphifyy)")
+    elif tool == "rtk":
         if "/cellar/" in low or "/homebrew/" in low or "/linuxbrew/" in low:
             hints.append("remove it with: brew uninstall rtk")
         elif "/.cargo/bin/" in low:
@@ -2544,11 +2552,11 @@ def retire_notes(c, tools, infos):
 
 def cmd_retire(c):
     if not c.tools_explicit:
-        raise UsageError("pass --tools rtk,context_mode (or all): name the retired tools to unwire")
+        raise UsageError("pass --tools rtk,context_mode, --tools graphify (or all): name the retired tools to unwire")
     not_retired = [t for t in c.tools if t not in rt.RETIRED_TOOLS]
     if not_retired:
         raise UsageError("%s %s not retired; `retire` takes only %s" % (
-            ", ".join(not_retired), "is" if len(not_retired) == 1 else "are", " and ".join(rt.RETIRED_TOOLS[::-1])))
+            ", ".join(not_retired), "is" if len(not_retired) == 1 else "are", ", ".join(("rtk", "context_mode", "graphify"))))
     tools = list(c.tools)
     require_toml(c, toml_reasons(c, c.view((), tools=[]), "retire"))
     manifest = c.manifest()
@@ -2567,6 +2575,10 @@ def cmd_retire(c):
     for change in base:
         if change.kind == "write" and change.changes_file:
             described.setdefault(str(change.path), []).append(change.description)
+        elif change.kind == "delete":
+            result["items"].append({"id": "delete:%s" % change.path, "kind": "file", "gate": None, "granted": True,
+                                    "path": str(change.path), "description": change.description,
+                                    "diff": unified(change.before, "", str(change.path))})
         elif change.kind == "blocked":
             result["errors"].append(change.description)
             result["items"].append({"id": "blocked:%s" % change.path, "kind": "blocked", "gate": None, "granted": True,
@@ -2632,6 +2644,62 @@ def cmd_retire(c):
     elif result["applied"]:
         result["next"] = "start a new Claude Code or Codex session for this to take effect; run `stack.py verify`"
     return result, EXIT_OK if result["ok"] else EXIT_FAIL
+
+
+# =========================================================================== knowledge
+
+def cmd_knowledge(c):
+    """Write the CI workflow that builds the Graphify knowledge map for the team (agents never load it)."""
+    root = c.project_dir()
+    if not root.is_dir():
+        raise UsageError("--project %s is not a directory" % root)
+    store = c.args.store
+    branch = c.args.branch or kn.default_branch(root)
+    if not all(ch.isalnum() or ch in "-_./" for ch in branch):
+        raise UsageError("--branch %r is not a plain branch name" % branch)
+    planned = kn.plan(root, branch, store, c.args.pointer)
+    result = {"command": "knowledge", "ok": True, "project": str(root), "store": store, "branch": branch,
+              "items": [{"id": "file:%s" % ch["path"], "kind": "file", "gate": None, "granted": True,
+                         "path": ch["path"], "description": ch["description"],
+                         "diff": unified(ch["before"], ch["after"], ch["path"])} for ch in planned["changes"]],
+              "notes": list(planned["notes"]), "applied": [], "errors": list(planned["conflicts"])}
+    if planned["conflicts"]:
+        result["ok"] = False
+        result["error"] = "; ".join(planned["conflicts"])
+        return result, EXIT_FAIL
+    if not planned["changes"]:
+        result["message"] = "the knowledge workflow is already set up in %s; nothing to change" % root
+        return result, EXIT_OK
+    if c.args.dry_run:
+        result["dry_run"] = True
+        return result, EXIT_OK
+    if not c.args.yes:
+        if not c.tty or c.input("Write these %d file(s) in %s? [y/N] " % (len(planned["changes"]), root)).strip().lower() \
+                not in ("y", "yes"):
+            result["ok"] = False
+            result["message"] = "nothing written; re-run with --yes to write the files shown"
+            return result, EXIT_REFUSED
+    if hosts_mod.ci_active(c.env):
+        result["notes"].append("CI/OPTIMAX_STACK_SKIP_HOST set: project files are planned but never written")
+        return result, EXIT_OK
+    for ch in planned["changes"]:
+        path = Path(ch["path"])
+        try:
+            if read_text(path) != ch["before"]:
+                raise OSError("it changed since it was planned; re-run knowledge")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            hosts_mod._atomic_write(path, ch["after"], default_mode=0o644)
+        except OSError as exc:
+            result["errors"].append("could not write %s: %s" % (path, exc))
+            continue
+        result["applied"].append(str(path))
+    result["ok"] = not result["errors"]
+    if not result["ok"]:
+        result["error"] = "; ".join(result["errors"])
+        return result, EXIT_FAIL
+    result["next"] = ("commit and push %s; the map is built on the next push to %s"
+                      % (", ".join(os.path.relpath(p, root) for p in result["applied"]), branch))
+    return result, EXIT_OK
 
 
 # =========================================================================== migrate / status / plan
@@ -2873,6 +2941,17 @@ def render(c, result, code):
             c.say("migration pending: run `stack.py migrate` to write the context-stack manifest")
     elif name == "migrate":
         c.say(result["message"])
+    elif name == "knowledge":
+        for item in result.get("items", []):
+            c.say("%s %s: %s" % ("wrote" if item["path"] in result.get("applied", []) else "would write",
+                                 item["path"], item["description"]))
+            if item["path"] not in result.get("applied", []) and item.get("diff"):
+                c.say(item["diff"].rstrip("\n"))
+        for note in result.get("notes", []):
+            c.say("note: " + note)
+        for key in ("message", "next"):
+            if result.get(key):
+                c.say(result[key])
     elif name == "ensure":
         c.say(stack_ensure.format_summary(result) if "spawned" not in result else
               "optimax stack ensure: %s" % result["reason"])
@@ -3005,8 +3084,8 @@ def build_parser():
         p.add_argument("--home", default=d(None), help="treat this directory as HOME (tests, containers)")
         p.add_argument("--platform", choices=("claude", "codex", "both"), default=d(None),
                        help="host(s) to act on (default: every host whose config dir exists)")
-        p.add_argument("--tools", default=d(None), help="comma list of graphify,agentmemory,leanctx, or all "
-                       "(retire takes rtk,context_mode)")
+        p.add_argument("--tools", default=d(None), help="comma list of agentmemory,leanctx, or all "
+                       "(retire takes rtk,context_mode,graphify)")
         p.add_argument("--yes", action="store_true", default=d(False), help="consent to the shown plan and record it")
         p.add_argument("--dry-run", action="store_true", default=d(False), help="show the plan only")
         p.add_argument("--accept-license", action="append", default=d([]), metavar="NAME=ID",
@@ -3026,8 +3105,9 @@ def build_parser():
              "install": "install missing tools", "update": "upgrade tools to latest",
              "wire": "write manifest, host configs and hooks", "verify": "check the stack end to end",
              "doctor": "verify plus the repair plan", "repair": "re-converge under existing consent",
-             "retire": "unwire the retired tools (rtk, context_mode) and revoke their consent",
-             "migrate": "write the context-stack manifest from a legacy manifest (--dry-run to preview)"}
+             "retire": "unwire the retired tools (rtk, context_mode, graphify) and revoke their consent",
+             "migrate": "write the context-stack manifest from a legacy manifest (--dry-run to preview)",
+             "knowledge": "write the CI workflow that builds the Graphify knowledge map for the team (not for agents)"}
     helps.update(ensure="install the missing context tools (consent or OPTIMAX_STACK_AUTO_INSTALL=1; every runtime "
                         "outcome exits 0)",
                  recall="search agentmemory over loopback and print the hits (every runtime outcome exits 0)")
@@ -3043,6 +3123,14 @@ def build_parser():
         elif name == "ensure":
             sp.add_argument("--background", action="store_true", default=False,
                             help="start the install detached (it covers every consented tool; --tools is not used)")
+        elif name == "knowledge":
+            sp.add_argument("--store", choices=kn.STORES, default="branch",
+                            help="branch: one commit on the %s branch, replaced each run (default); main: commit to "
+                                 "%s/ on the default branch" % (kn.BRANCH, kn.MAIN_DIR))
+            sp.add_argument("--branch", default=None, help="the default branch that triggers a build (default: "
+                            "origin's HEAD, else main)")
+            sp.add_argument("--pointer", action="store_true", default=False,
+                            help="add one pointer line to an existing CLAUDE.md or AGENTS.md")
         elif name == "recall":
             sp.add_argument("query", nargs="*", help="what to search the memory for")
             sp.add_argument("--limit", type=int, default=5, help="at most this many hits (1 to %d)" % RECALL_LIMIT_MAX)
@@ -3063,7 +3151,7 @@ def main(argv=None, env=None, stdout=None, stderr=None, stdin_isatty=None, input
         c.argv = list(sys.argv[1:] if argv is None else argv)
         handlers = {"status": cmd_status, "plan": cmd_plan, "verify": cmd_verify, "doctor": cmd_doctor,
                     "repair": cmd_repair, "wire": cmd_wire, "retire": cmd_retire, "migrate": cmd_migrate,
-                    "ensure": cmd_ensure, "recall": cmd_recall,
+                    "ensure": cmd_ensure, "recall": cmd_recall, "knowledge": cmd_knowledge,
                     "install": lambda ctl: cmd_install(ctl, "install"), "update": lambda ctl: cmd_install(ctl, "update")}
         if args.command in COMMANDS_ON_ACTIVE_TOOLS:
             c.refuse_retired()
