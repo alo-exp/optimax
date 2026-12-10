@@ -48,8 +48,8 @@ class SessionPolicyTests(unittest.TestCase):
                 policy.orchestrator_recommendation("codex", "high", context)
 
     def test_advisor_mapping_and_consultation(self):
-        ladders = {"claude": [("opus", "medium"), ("fable", "medium"), ("opus", "xhigh")],
-                   "codex": [("sol", "xhigh"), ("sol", "max"), ("astra", "max")]}
+        ladders = {"claude": [("opus", "high"), ("fable", "medium"), ("opus", "xhigh")],
+                   "codex": [("sol", "high"), ("sol", "max"), ("astra", "xhigh")]}
         for platform, ladder in ladders.items():
             for complexity, step in (("low", 0), ("medium", 0), ("high", 1), ("super_high", 2), (None, 0)):
                 for purpose in ("planning", "design", "execution"):
@@ -95,7 +95,7 @@ class SessionPolicyTests(unittest.TestCase):
         self.assertEqual(policy.advisor_context("claude", None, "planning")["family"], "opus")
 
     def test_advisor_context_equals_the_ladder_slice_for_every_contextual_version_and_platform(self):
-        for version in (ladder.THIRD_POLICY_VERSION, ladder.FOURTH_POLICY_VERSION, ladder.POLICY_VERSION, None):
+        for version in (*sorted(ladder.CONTEXTUAL_ADVISOR_POLICIES), None):
             ladders, _ = ladder.policy(version or ladder.POLICY_VERSION)
             for platform in ("claude", "codex"):
                 rungs = ladders[(platform, "advisor")][:3]
@@ -105,13 +105,18 @@ class SessionPolicyTests(unittest.TestCase):
                         self.assertEqual((result["family"], result["effort"]), rungs[step])
                         self.assertEqual(result["starting_step"], step)
 
-    def test_advisor_context_v5_claude_starts_at_fable_medium_for_high_complexity(self):
-        expected = [("opus", "medium"), ("fable", "medium"), ("opus", "xhigh")]
+    def test_advisor_context_defaults_to_v7_and_frozen_v6_floors_remain_resolvable(self):
+        expected = [("opus", "high"), ("fable", "medium"), ("opus", "xhigh")]
+        v6 = {"claude": [("opus", "medium"), *expected[1:]],
+              "codex": [("sol", "xhigh"), ("sol", "max"), ("astra", "max")]}
         for step, complexity in enumerate(("medium", "high", "super_high")):
             result = policy.advisor_context("claude", complexity, "planning")
             self.assertEqual((result["family"], result["effort"]), expected[step])
             self.assertEqual(result, policy.advisor_context("claude", complexity, "planning",
                                                             policy_version=ladder.POLICY_VERSION))
+            for host, pairs in v6.items():
+                old = policy.advisor_context(host, complexity, "planning", policy_version=ladder.SIXTH_POLICY_VERSION)
+                self.assertEqual((old["family"], old["effort"]), pairs[step])
         old = policy.advisor_context("claude", "high", "planning", policy_version=ladder.FOURTH_POLICY_VERSION)
         self.assertEqual((old["family"], old["effort"]), ("opus", "high"))
         self.assertEqual(policy.advisor_context("codex", "high", "planning")["family"], "sol")

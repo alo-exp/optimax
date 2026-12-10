@@ -13,7 +13,7 @@ import ladder
 import session_policy
 from performance import Engine
 from test_policy_v5 import (CLAUDE, CODEX, OLD_CLAUDE, SESSION, V1, V2, V3, V4, V4_CONSULTATION, V5,
-                            V4Ledger, V5Base)
+                            V4Ledger, V5Base, V7)
 
 V6 = "optimal-ultra-ladder-v6"
 SCRIPT = Path(__file__).resolve().parents[1] / "skills/optimax/scripts/performance.py"
@@ -36,7 +36,7 @@ class V6Base(V5Base):
 
 class RegistryTests(unittest.TestCase):
     def test_constants_registry_and_floors(self):
-        self.assertEqual(ladder.POLICY_VERSION, V6)
+        self.assertEqual(ladder.SIXTH_POLICY_VERSION, V6)
         self.assertEqual(ladder.FIFTH_POLICY_VERSION, V5)
         self.assertEqual(ladder.NEXT_POLICY[V5], V6)
         self.assertIn(V6, ladder.CONTEXTUAL_ADVISOR_POLICIES)
@@ -47,7 +47,7 @@ class RegistryTests(unittest.TestCase):
                                      "codex": {"low": 0, "medium": 1, "high": 2, "design": 4}})
         self.assertEqual(v5_floors["claude"]["business_doc"], 4)
         self.assertEqual(v5_floors["codex"]["business_doc"], 5)
-        self.assertIs(v6_floors, ladder._FLOORS)
+        self.assertIsNot(v6_floors, ladder.policy()[1])
         self.assertIs(v5_floors, ladder._V5_FLOORS)
 
     def test_lineages_equal_v5(self):
@@ -111,13 +111,14 @@ class PrepareTests(V6Base):
         self.assertEqual(self.engine.path.read_bytes(), before)
 
     def test_fresh_ledger_prepares_design_at_the_new_floor(self):
+        self.historical = False
         self.engine.set_enabled(SESSION, True)
         with self.assertRaisesRegex(ValueError, MERGE_MESSAGE):
             self.prepare(tier="business_doc")
-        for platform, family, effort in (("claude", "opus", "medium"), ("codex", "sol", "high")):
+        for platform, family, effort in (("claude", "opus", "high"), ("codex", "sol", "high")):
             run = self.design(platform)
             self.assertEqual((run["tier"], run["step"], run["family"], run["effort"], run["reason"]),
-                             ("design", 4, family, effort, "initial"))
+                             ("design", 0, family, effort, "initial"))
         self.assertEqual(self.engine.status(SESSION)["pending_migrations"], [])
         for tier in ("low", "medium", "high"):
             self.assertEqual(self.prepare(tier=tier)["tier"], tier)
@@ -129,7 +130,7 @@ class PrepareTests(V6Base):
         with self.assertRaises(ValueError):
             self.engine.status(SESSION)
 
-    def test_v1_to_v6_adoption_chain(self):
+    def test_v1_to_v7_adoption_chain(self):
         ledger = V4Ledger(self.engine, V1)
         before = ledger.write()
         self.assertEqual(self.engine.status(SESSION)["policy_version"], V1)
@@ -138,12 +139,12 @@ class PrepareTests(V6Base):
         rows = self.events()
         self.assertEqual([(r["data"]["from_policy_version"], r["data"]["to_policy_version"])
                           for r in rows if r["event_type"] == "policy_adoption"],
-                         [(V1, V2), (V2, V3), (V3, V4), (V4, V5), (V5, V6)])
+                         [(V1, V2), (V2, V3), (V3, V4), (V4, V5), (V5, V6), (V6, V7)])
         self.assertTrue(self.engine.path.read_bytes().startswith(before))
         after = self.engine.path.read_bytes()
         self.assertFalse(self.engine.adopt_policy()["changed"])
         self.assertEqual(self.engine.path.read_bytes(), after)
-        self.assertEqual(self.engine.status(SESSION)["policy_version"], V6)
+        self.assertEqual(self.engine.status(SESSION)["policy_version"], V7)
 
     def test_skipping_v5_in_an_adoption_row_is_rejected(self):
         ledger = V4Ledger(self.engine, V4)
@@ -152,14 +153,14 @@ class PrepareTests(V6Base):
         with self.assertRaisesRegex(ValueError, "policy adoption"):
             self.engine.status(SESSION)
 
-    def test_cli_adopts_a_v5_ledger_to_v6(self):
+    def test_cli_adopts_a_v5_ledger_to_v7(self):
         self.v5_ledger().write()
         command = [sys.executable, str(SCRIPT), "--root", str(self.root), "--user", "actual-user",
                    "--session", SESSION, "adopt-policy"]
         result = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout),
-                         {"changed": True, "policy_version": V6, "root": str(self.engine.root),
+                         {"changed": True, "policy_version": V7, "root": str(self.engine.root),
                           "user": "actual-user", "user_source": "flag"})  # 0.7.6: every result echoes root and user
 
 
@@ -189,7 +190,7 @@ class AdoptionAndMigrationTests(V6Base):
                 self.business_doc_ledger(platform, old_step, launch=True)
                 before = self.engine.path.read_bytes()
                 self.assertEqual(self.engine.status(SESSION)["tracks"][0]["step"], old_step)
-                self.assertTrue(self.engine.adopt_policy()["changed"])
+                self.assertTrue(self.adopt()["changed"])
                 self.assertTrue(self.engine.path.read_bytes().startswith(before))
                 status = self.engine.status(SESSION)
                 self.assertEqual((status["policy_version"], status["tracks"]), (V6, []))
@@ -229,7 +230,7 @@ class AdoptionAndMigrationTests(V6Base):
             ledger.track(platform, "executor", "design", 4, models, steps, epoch=f"{platform}-design")
             ledger.track(platform, "executor", "business_doc", 6, models, [6], epoch=f"{platform}-business")
         ledger.write()
-        self.assertTrue(self.engine.adopt_policy()["changed"])
+        self.assertTrue(self.adopt()["changed"])
         status = self.engine.status(SESSION)
         self.assertEqual(status["pending_migrations"], [])
         self.assertEqual({(t["platform"], t["tier"]): (t["epoch"], t["step"]) for t in status["tracks"]},
@@ -284,7 +285,7 @@ class AdoptionAndMigrationTests(V6Base):
         ledger = V4Ledger(self.engine, V4)
         ledger.track("claude", "executor", "high", 5, OLD_CLAUDE, [5], epoch="v4-claude-high")
         ledger.write()
-        self.engine.adopt_policy()
+        self.adopt()
         self.assertEqual(self.engine.status(SESSION)["pending_migrations"][0]["from_epoch"], "v4-claude-high")
         high = self.prepare("claude", "executor", "high")
         self.assertEqual((high["step"], high["reason"]), (6, "policy_migrated"))
@@ -376,7 +377,7 @@ class AssessmentTests(V6Base):
         survivor = ledger.launch(high, "high-pending")
         before = ledger.write()
         self.assertEqual(self.engine.status(SESSION)["tracks"][0]["eligible_count"], 1)
-        self.assertTrue(self.engine.adopt_policy()["changed"])
+        self.assertTrue(self.adopt()["changed"])
         self.assertTrue(self.engine.path.read_bytes().startswith(before))
         late = self.assess(pending)
         self.assertEqual((late["eligible"], late["exclusions"], late["transition"]), (False, ["policy_changed"], None))
@@ -394,7 +395,7 @@ class AssessmentTests(V6Base):
         track = ledger.track("claude", "executor", "business_doc", 4, OLD_CLAUDE, [0, 1, 2, 3, 4, 5], epoch="v4-business")
         run = ledger.launch(track, "v4-business-run")
         ledger.write()
-        self.engine.adopt_policy()
+        self.adopt()
         self.assertEqual(self.assess(run)["exclusions"], ["policy_changed"])
 
     def test_exclusion_order_is_stable(self):
@@ -402,7 +403,7 @@ class AssessmentTests(V6Base):
         track = ledger.track("claude", "executor", "business_doc", 4, CLAUDE, CLAUDE_STEPS)
         run = ledger.launch(track, "business-run")
         ledger.write()
-        self.engine.adopt_policy()
+        self.adopt()
         result = self.engine.assess(run["run_id"], 4, "other-model", run["effort"], "exec-1", False)
         self.assertEqual(result["exclusions"], ["unverified", "policy_changed", "receipt_mismatch"])
         self.assertEqual(Engine(self.root, "actual-user").status(SESSION)["policy_version"], V6)
@@ -412,7 +413,7 @@ class AssessmentTests(V6Base):
         track = ledger.track("codex", "executor", "business_doc", 5, CODEX, CODEX_STEPS)
         run = ledger.launch(track, "codex-business-run")
         ledger.write()
-        self.engine.adopt_policy()
+        self.adopt()
         self.assertEqual(self.assess(run)["exclusions"], ["policy_changed"])
 
 
@@ -424,7 +425,7 @@ class StatusTests(V6Base):
         ledger.track("claude", "advisor", None, 0, OLD_CLAUDE, [0, 1, 2, 3], epoch="a-epoch")
         ledger.write()
         self.assertEqual(self.engine.status(SESSION)["pending_migrations"], [])
-        self.engine.adopt_policy()
+        self.adopt()
         self.assertEqual(self.engine.status(SESSION)["pending_migrations"], [
             dict(platform="claude", role="advisor", tier=None, from_epoch="a-epoch", from_step=0),
             dict(platform="claude", role="executor", tier="design", from_epoch="b-epoch", from_step=4),

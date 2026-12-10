@@ -626,7 +626,7 @@ class PrepareCarriesTheReceiptCommandTests(cc.ControllerCase):
 
     def test_codex_prepare_names_the_run_marker_in_the_receipt_command(self):
         run = self.ok(self.root, "u1", "s1", "prepare", request=dict(
-            platform="codex", role="executor", tier="low", models=cc.CODEX_MODELS, available_steps=list(range(7))))
+            platform="codex", role="executor", tier="low", models=cc.CODEX_MODELS, available_steps=list(range(6))))
         self.assertIn(" codex --parent-thread %s --task-name /root/ox_%s --since " % (_hostcase.quote("s1"), run["run_id"][:12]),
                       run["receipt_command"])
         self.assertNotIn("[_<label>]", run["receipt_command"])
@@ -649,7 +649,7 @@ class UnverifiedAssessmentsAreFlaggedTests(cc.ControllerCase):
 
     def prepared(self):
         return self.ok(self.root, "u1", "s1", "prepare", request=dict(
-            platform="codex", role="executor", tier="low", models=cc.CODEX_MODELS, available_steps=list(range(7))))
+            platform="codex", role="executor", tier="low", models=cc.CODEX_MODELS, available_steps=list(range(6))))
 
     def assess(self, run, verified, execution="e-%s"):
         return self.ok(self.root, "u1", "s1", "assess", request=dict(
@@ -733,7 +733,7 @@ class OneLineJsonTemplatesTests(cc.ControllerCase):
         template = self.ok(self.root, "u1", "s1", "status", "--platform", "codex")["prepare_json_template"]
         filled = template.replace("<low|medium|high|design>", "medium").replace(
             '{"<family>":"<model id>"}', json.dumps(cc.CODEX_MODELS)).replace(
-            "[<supported rung indices>]", "[0,1,2,3,4,5,6]")
+            "[<supported rung indices>]", "[0,1,2,3,4,5]")
         done = subprocess.run(["bash", "-c", filled], capture_output=True, text=True, env=self.env, timeout=60,
                               cwd=str(self.base))
         self.assertEqual(done.returncode, 0, done.stderr)

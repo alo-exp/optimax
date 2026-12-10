@@ -1,7 +1,6 @@
 """Policy v5 ledger behaviour: v4-to-v5 adoption, Claude track migration, design tier, frozen v4 and v5 replay.
 
-The current policy is v6 (tests/test_policy_v6.py), so a v5 ledger is hand-built and read back with
-status (which never adopts); prepare always adopts to the current policy."""
+Historical ledgers end at the policy under test; public prepare and adopt-policy target v7."""
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import csv
 import json
@@ -9,9 +8,13 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from contextlib import contextmanager
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/optimax/scripts"))
+import performance
 from performance import Engine
+import ladder
 
 V1 = "optimal-ultra-ladder-v1"
 V2 = "optimal-ultra-ladder-v2"
@@ -19,6 +22,7 @@ V3 = "optimal-ultra-ladder-v3"
 V4 = "optimal-ultra-ladder-v4"
 V5 = "optimal-ultra-ladder-v5"
 V6 = "optimal-ultra-ladder-v6"
+V7 = "optimal-ultra-ladder-v7"
 SESSION = "session-a"
 OLD_CLAUDE = {"haiku": "haiku-v1", "sonnet": "sonnet-v1", "opus": "opus-v1"}
 CLAUDE = dict(OLD_CLAUDE, fable="fable-v1")
@@ -65,11 +69,35 @@ class V4Ledger:
         return self.engine.path.read_bytes()
 
 
+@contextmanager
+def historical_v6_writer():
+    """Construct v6-ending ledgers with historical write defaults; replay normally outside this scope."""
+    recommend = performance.recommend
+    transition = Engine._transition
+
+    def historical_recommend(request, **kwargs):
+        return recommend(dict({"policy_version": V6}, **request), **kwargs)
+
+    def historical_transition(engine, *args, **kwargs):
+        if len(args) < 10:
+            kwargs.setdefault("policy_version", V6)
+        return transition(engine, *args, **kwargs)
+
+    with patch.multiple(performance, POLICY_VERSION=V6, _FLOORS=ladder.policy(V6)[1],
+                        recommend=historical_recommend), patch.object(Engine, "_transition", historical_transition):
+        yield
+
+
 V4_CONSULTATION = dict(required=True, allowed=True, consult=True, advice_level="high", starting_step=1,
                        family="opus", effort="high", purpose="planning", complexity="high", needed=False)
 
 
 class V5Base(unittest.TestCase):
+    historical = True
+
+    def adopt(self):
+        with historical_v6_writer():
+            return self.engine.adopt_policy()
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -95,6 +123,11 @@ class V5Base(unittest.TestCase):
         else:
             arguments.update(models=CODEX, available_steps=list(range(7 if role == "executor" else 3)))
         arguments.update(overrides)
+        if self.historical:
+            with historical_v6_writer():
+                return self.engine.prepare(**arguments)
+        if "available_steps" not in overrides:
+            arguments["available_steps"] = list(range(len(ladder.track_ladder(V7, platform, role, tier))))
         return self.engine.prepare(**arguments)
 
     def assess(self, run, score=4):
@@ -105,19 +138,24 @@ class V5Base(unittest.TestCase):
         return [row["data"] for row in self.events() if row["event_type"] == "transition"]
 
     def v5_ledger(self):
-        self.engine.set_enabled(SESSION, True)
+        if self.historical:
+            V4Ledger(self.engine, V6).write()
+        else:
+            self.engine.set_enabled(SESSION, True)
 
 
 class FreshV5Tests(V5Base):
-    def test_fresh_ledger_and_prepare_use_the_current_policy_with_v5_ladders(self):
-        self.v5_ledger()
-        self.assertEqual(self.events()[0]["data"]["policy_version"], V6)
-        run = self.prepare()
-        self.assertEqual(run["policy_version"], V6)
-        self.assertEqual((run["step"], run["family"], run["effort"]), (3, "sonnet", "high"))
-        self.assertEqual(self.engine.adopt_policy(), dict(changed=False, policy_version=V6))
+    historical = False
 
-    def test_v5_claude_prepare_needs_a_fable_model_only_while_fable_steps_are_available(self):
+    def test_fresh_ledger_and_prepare_use_v7(self):
+        self.v5_ledger()
+        self.assertEqual(self.events()[0]["data"]["policy_version"], V7)
+        run = self.prepare()
+        self.assertEqual(run["policy_version"], V7)
+        self.assertEqual((run["step"], run["family"], run["effort"]), (3, "sonnet", "high"))
+        self.assertEqual(self.engine.adopt_policy(), dict(changed=False, policy_version=V7))
+
+    def test_v7_claude_prepare_needs_a_fable_model_only_while_fable_steps_are_available(self):
         self.v5_ledger()
         before = self.engine.path.read_bytes()
         with self.assertRaisesRegex(ValueError, "resolve every available family"):
@@ -125,18 +163,18 @@ class FreshV5Tests(V5Base):
         with self.assertRaisesRegex(ValueError, "resolve every available family"):
             self.prepare(role="advisor", models=OLD_CLAUDE, available_steps=[0, 1, 2, 3])
         self.assertEqual(self.engine.path.read_bytes(), before)
-        run = self.prepare(models=OLD_CLAUDE, available_steps=[0, 1, 2, 3, 4, 6])
+        run = self.prepare(models=OLD_CLAUDE, available_steps=[0, 1, 2, 3, 4, 5, 7])
         self.assertEqual(run["step"], 3)
 
-    def test_v5_transition_storing_opus_high_at_claude_executor_step_5_is_rejected(self):
+    def test_v7_transition_storing_fable_medium_at_claude_executor_step_5_is_rejected(self):
         self.v5_ledger()
         run = self.prepare(available_steps=[5])
-        self.assertEqual((run["step"], run["family"], run["effort"]), (5, "fable", "medium"))
-        self.assertEqual(self.engine.status(SESSION)["tracks"][0]["family"], "fable")
+        self.assertEqual((run["step"], run["family"], run["effort"]), (5, "opus", "high"))
+        self.assertEqual(self.engine.status(SESSION)["tracks"][0]["family"], "opus")
         rows = self.events()
         for row in rows:
             if row["event_type"] in ("transition", "launch"):
-                row["data"].update(family="opus", effort="high", model_id=CLAUDE["opus"])
+                row["data"].update(family="fable", effort="medium", model_id=CLAUDE["fable"])
         self.write_events(rows)
         before = self.engine.path.read_bytes()
         with self.assertRaisesRegex(ValueError, "rung"):
@@ -218,24 +256,24 @@ class AdoptionTests(V5Base):
         with self.assertRaisesRegex(ValueError, "policy adoption"):
             self.engine.status(SESSION)
 
-    def test_v3_ledger_adopts_through_v6_with_three_ordered_rows_and_is_idempotent(self):
+    def test_v3_ledger_adopts_through_v7_with_four_ordered_rows_and_is_idempotent(self):
         ledger = V4Ledger(self.engine, V3)
         before = ledger.write()
         self.assertTrue(self.engine.adopt_policy()["changed"])
         rows = self.events()
         self.assertEqual([(r["data"]["from_policy_version"], r["data"]["to_policy_version"])
-                          for r in rows if r["event_type"] == "policy_adoption"], [(V3, V4), (V4, V5), (V5, V6)])
+                          for r in rows if r["event_type"] == "policy_adoption"], [(V3, V4), (V4, V5), (V5, V6), (V6, V7)])
         self.assertTrue(self.engine.path.read_bytes().startswith(before))
         after = self.engine.path.read_bytes()
         self.assertFalse(self.engine.adopt_policy()["changed"])
         self.assertEqual(self.engine.path.read_bytes(), after)
-        self.assertEqual(self.engine.status(SESSION)["policy_version"], V6)
+        self.assertEqual(self.engine.status(SESSION)["policy_version"], V7)
 
     def test_claude_advisor_retired_before_v4_starts_initial_not_migrated(self):
         ledger = V4Ledger(self.engine, V3)
         ledger.track("claude", "advisor", None, 0, OLD_CLAUDE, [0, 1, 2], epoch="v3-advisor")
         ledger.write()
-        self.engine.adopt_policy()
+        self.adopt()
         run = self.prepare("claude", "advisor")
         self.assertEqual((run["reason"], run["previous_epoch"], run["step"]), ("initial", None, 0))
 
@@ -270,7 +308,7 @@ class AdoptionTests(V5Base):
         claude = ledger.launch(ledger.track("claude", "executor", "high", 3, OLD_CLAUDE, [3, 4, 5]), "claude-run")
         codex = ledger.launch(ledger.track("codex", "executor", "low", 0, CODEX, list(range(7))), "codex-run")
         ledger.write()
-        self.engine.adopt_policy()
+        self.adopt()
         late = self.assess(claude)
         self.assertEqual((late["eligible"], late["exclusions"], late["transition"]), (False, ["policy_changed"], None))
         self.assertEqual(self.assess(codex)["exclusions"], [])
@@ -285,7 +323,7 @@ class AdoptionTests(V5Base):
         self.assertEqual((status["policy_version"], status["tracks"][0]["family"], status["tracks"][0]["effort"]),
                          (V4, "opus", "high"))
         self.assertEqual(self.engine.path.read_bytes(), before)
-        self.engine.adopt_policy()
+        self.adopt()
         self.assertTrue(self.engine.path.read_bytes().startswith(before))
         self.assertEqual(self.engine.status(SESSION)["policy_version"], V6)
         self.assertEqual(self.assess(run)["exclusions"], ["policy_changed"])
@@ -319,7 +357,7 @@ class MigrationTests(V5Base):
             with self.subTest(role=role, tier=tier, old_step=old_step), tempfile.TemporaryDirectory() as root:
                 self.engine = Engine(root, "actual-user")
                 self.retire("claude", role, tier, old_step, old_available, level or "medium")
-                self.assertTrue(self.engine.adopt_policy()["changed"])
+                self.assertTrue(self.adopt()["changed"])
                 self.assertEqual(self.engine.status(SESSION)["tracks"], [])
                 extra = dict(advice_level=level) if level else {}
                 run = self.prepare("claude", role, tier, **extra)
@@ -337,14 +375,14 @@ class MigrationTests(V5Base):
 
     def test_migration_respects_the_context_floor_and_tier_floor(self):
         self.retire("claude", "advisor", None, 0, [0, 1, 2, 3])
-        self.engine.adopt_policy()
+        self.adopt()
         run = self.prepare("claude", "advisor", advice_level="super_high")
         self.assertEqual((run["step"], run["reason"], run["context_floor"]), (2, "policy_migrated", 2))
 
     def test_unavailable_mapped_rung_moves_up_and_never_down(self):
         self.retire("claude", "executor", "high", 5, [5])
         before = self.engine.path.read_bytes()
-        self.engine.adopt_policy()
+        self.adopt()
         run = self.prepare("claude", "executor", "high", available_steps=[0, 1, 2, 3, 4, 5, 7])
         self.assertEqual((run["step"], run["family"], run["effort"], run["reason"]),
                          (7, "fable", "high", "policy_migrated"))
@@ -363,7 +401,7 @@ class MigrationTests(V5Base):
 
     def test_tier_without_a_retired_track_starts_initial_at_its_floor(self):
         self.retire("claude", "executor", "high", 5, [5])
-        self.engine.adopt_policy()
+        self.adopt()
         for tier, step in (("design", 4), ("low", 0)):
             run = self.prepare("claude", "executor", tier)
             self.assertEqual((run["step"], run["reason"], run["previous_epoch"]), (step, "initial", None), tier)
@@ -372,7 +410,7 @@ class MigrationTests(V5Base):
 
     def test_only_the_first_track_after_retirement_is_policy_migrated(self):
         self.retire("claude", "executor", "high", 5, [5])
-        self.engine.adopt_policy()
+        self.adopt()
         first = self.prepare("claude", "executor", "high")
         for _ in range(5):
             self.assess(self.prepare("claude", "executor", "high"), score=4)
@@ -383,7 +421,7 @@ class MigrationTests(V5Base):
 
     def test_forged_policy_migrated_transitions_are_rejected_on_replay(self):
         self.retire("claude", "executor", "high", 5, [5])
-        self.engine.adopt_policy()
+        self.adopt()
         self.prepare("claude", "executor", "high")
         pristine = self.engine.path.read_bytes()
         self.assertEqual(self.engine.status(SESSION)["tracks"][0]["step"], 6)
@@ -426,7 +464,7 @@ class MigrationTests(V5Base):
 
     def test_second_policy_migrated_transition_for_the_same_key_is_rejected(self):
         self.retire("claude", "executor", "high", 5, [5])
-        self.engine.adopt_policy()
+        self.adopt()
         run = self.prepare("claude", "executor", "high")
         rows = self.events()
         track = dict(next(r["data"] for r in rows if r["event_type"] == "transition"))

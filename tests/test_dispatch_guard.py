@@ -85,7 +85,7 @@ class GuardCase(unittest.TestCase):
 
     def prepare_codex(self, engine=None, session=SESSION, tier="low"):
         engine = engine or self.engine()
-        return engine.prepare(session, "codex", "executor", tier, CODEX_MODELS, list(range(7)))
+        return engine.prepare(session, "codex", "executor", tier, CODEX_MODELS, list(range(6)))
 
     def assess(self, run, engine=None, execution="exec-1"):
         engine = engine or self.engine()
@@ -932,7 +932,7 @@ class CodexAllowDenyTests(GuardCase):
     def test_cli_prepare_output_has_task_name_marker(self):
         request = self.root.parent / "request.json"
         request.write_text(json.dumps(dict(platform="codex", role="executor", tier="low", models=CODEX_MODELS,
-                                           available_steps=list(range(7)))), encoding="utf-8")
+                                           available_steps=list(range(6)))), encoding="utf-8")
         result = subprocess.run([sys.executable, "-I", "-B", str(PERFORMANCE), "--root", str(self.root), "--user", "alice",
                                  "--session", SESSION, "prepare", str(request)], text=True, capture_output=True, env=self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1181,7 +1181,7 @@ class CodexAllowDenyTests(GuardCase):
         self.assess(run, self.engine_)
         filled = request_from_reason(self.denial(self.codex_payload()))
         self.assertEqual((filled["platform"], filled["models"], filled["available_steps"]),
-                         ("codex", CODEX_MODELS, list(range(7))))
+                         ("codex", CODEX_MODELS, list(range(6))))
 
     def test_codex_zero_writes(self):
         run = self.prepare_codex(self.engine_)
@@ -1270,7 +1270,7 @@ class CodexEscapeTests(GuardCase):
         data = self.fixture("codex-root-token-worker")
         engine = self.enable_codex(data["session_id"])
         models = dict(CODEX_MODELS, terra=data["tool_input"]["model"])
-        run = engine.prepare(data["session_id"], "codex", "executor", "low", models, list(range(7)))
+        run = engine.prepare(data["session_id"], "codex", "executor", "low", models, list(range(6)))
         data["tool_input"]["task_name"] = "ox_" + run["run_id"][:12]
         self.assertAllowed(data)
         data["tool_input"]["task_name"] = "ox_" + run["run_id"][:12] + "_extra"
@@ -2408,11 +2408,11 @@ class NestedHelperTests(GuardCase):
         # The lead ran `on` and `prepare` under its own thread id: that reservation counts.
         engine.set_enabled(lead, True, platform="codex")
         models = dict(CODEX_MODELS, terra=fixture["tool_input"]["model"])
-        run = engine.prepare(lead, "codex", "executor", "low", models, list(range(7)))
+        run = engine.prepare(lead, "codex", "executor", "low", models, list(range(6)))
         fixture["tool_input"]["task_name"] = run["task_name_marker"]
         self.assertAllowed(fixture)
         # A run reserved under the root's session counts as well.
-        root_run = engine.prepare(fixture["session_id"], "codex", "executor", "low", models, list(range(7)))
+        root_run = engine.prepare(fixture["session_id"], "codex", "executor", "low", models, list(range(6)))
         fixture["tool_input"]["task_name"] = "/root/" + root_run["task_name_marker"] + "_tests"
         self.assertAllowed(fixture)
         # ...but an assessed one does not.
@@ -2425,7 +2425,7 @@ class NestedHelperTests(GuardCase):
         engine = self.enable_codex(lead)  # only the lead's thread is on
         self.assertIn(self.helper, self.denial(fixture))
         models = dict(CODEX_MODELS, terra=fixture["tool_input"]["model"])
-        run = engine.prepare(lead, "codex", "executor", "low", models, list(range(7)))
+        run = engine.prepare(lead, "codex", "executor", "low", models, list(range(6)))
         fixture["tool_input"]["task_name"] = run["task_name_marker"]
         self.assertAllowed(fixture)
 

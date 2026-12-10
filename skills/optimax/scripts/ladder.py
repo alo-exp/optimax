@@ -273,11 +273,11 @@ def _timestamp(value):
     return parse_timestamp(value).astimezone(timezone.utc)
 
 
-def _validate_fields(record, ladders, floors=None):
+def _validate_fields(record, version):
     """Validate present fields; absent assessment attribution remains excludable.
 
-    When floors (the policy's tier floors) are supplied, an executor tier that policy
-    does not define, such as design before v5 or business_doc from v6, is rejected."""
+    Reject executor tiers that the policy does not define."""
+    _, floors = policy(version)
     for key in ("platform", "role", "model_id", "epoch", "run_id"):
         if key in record:
             _nonempty_string(record[key], key)
@@ -292,7 +292,7 @@ def _validate_fields(record, ladders, floors=None):
         elif (record["tier"] not in ("low", "medium", "high", "business_doc", "design")
               and not ("role" not in record and record["tier"] is None)):
             raise ValueError("invalid executor tier")
-        elif (floors is not None and record["tier"] is not None
+        elif (record["tier"] is not None
               and any(record["tier"] not in tiers for tiers in floors.values())):
             raise ValueError("tier is not defined by this policy version")
     if "step" in record:
@@ -300,7 +300,7 @@ def _validate_fields(record, ladders, floors=None):
         if type(step) is not int or step < 0:
             raise ValueError("step must be a nonnegative integer index")
         if "platform" in record and "role" in record:
-            if step >= len(_DESIGN_LADDERS[record["platform"]] if ladders is _LADDERS and record["role"] == "executor" and record.get("tier") == "design" else ladders[(record["platform"], record["role"])]):
+            if step >= len(track_ladder(version, record["platform"], record["role"], record.get("tier"))):
                 raise ValueError("step is outside its ladder")
     if "score" in record and (type(record["score"]) is not int or not 0 <= record["score"] <= 5):
         raise ValueError("score must be an integer from 0 to 5")
@@ -317,14 +317,15 @@ def recommend(request, *, ledger_replay=False):
     """
     if not isinstance(request, dict):
         raise ValueError("request must be an object")
-    ladders, floors = policy(request.get("policy_version", POLICY_VERSION))
+    version = request.get("policy_version", POLICY_VERSION)
+    _, floors = policy(version)
     track = request.get("track")
     if not isinstance(track, dict) or any(key not in track for key in _TRACK_FIELDS):
         raise ValueError("track must include platform, role, tier, step, model_id, and epoch")
-    _validate_fields(track, ladders, floors)
-    ladder = track_ladder(request.get("policy_version", POLICY_VERSION), track["platform"], track["role"], track["tier"])
+    _validate_fields(track, version)
+    ladder = track_ladder(version, track["platform"], track["role"], track["tier"])
     floor = 0 if track["role"] == "advisor" else floors[track["platform"]][track["tier"]]
-    contextual = track["role"] == "advisor" and request.get("policy_version", POLICY_VERSION) in CONTEXTUAL_ADVISOR_POLICIES
+    contextual = track["role"] == "advisor" and version in CONTEXTUAL_ADVISOR_POLICIES
     if contextual:
         level = request.get("advice_level", "medium")
         if not isinstance(level, str) or level not in ADVICE_FLOORS:
@@ -352,7 +353,7 @@ def recommend(request, *, ledger_replay=False):
     for record in records:
         if not isinstance(record, dict):
             raise ValueError("each assessment must be an object")
-        timestamp = _validate_fields(record, ladders, floors)
+        timestamp = _validate_fields(record, version)
         if "run_id" in record:
             run_id = record["run_id"]
             if run_id in seen:

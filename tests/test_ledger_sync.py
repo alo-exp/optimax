@@ -88,7 +88,7 @@ class LedgerSyncTests(unittest.TestCase):
     def work(self, engine, session, platform="codex", tier="low", pairs=1, verified=True, label="x"):
         engine.set_enabled(session, True)
         models = MODELS if platform == "codex" else CLAUDE_MODELS
-        steps = list(range(7)) if platform == "codex" else list(range(6))
+        steps = list(range(6)) if platform == "codex" else list(range(6))
         runs = []
         for index in range(pairs):
             run = engine.prepare(session, platform, "executor", tier, models, steps)
@@ -929,7 +929,7 @@ class LedgerSyncTests(unittest.TestCase):
         self.merge_to_main(thread_a, "thread-a")
         engine_b = Engine(thread_b, USER)
         engine_b.set_enabled("session-b", True)
-        run = engine_b.prepare("session-b", "codex", "executor", "low", dict(MODELS, terra="terra-v2"), list(range(7)))
+        run = engine_b.prepare("session-b", "codex", "executor", "low", dict(MODELS, terra="terra-v2"), list(range(6)))
         engine_b.assess(run["run_id"], 5, run["model_id"], run["effort"], "exec-v2", verified=True)
         report = self.sync(engine_b, "session-b", push=True)["reconcile"]
         self.assertEqual((report["replayed"], report["reanchored"], report["dropped"]), (0, 0, 1))
@@ -1182,7 +1182,7 @@ class LedgerSyncTests(unittest.TestCase):
         self.work(engine_m, "session-m", pairs=4, label="m1")  # promotes: E2 one rung up
         engine_m.set_enabled("session-m", True)
         for index in range(5):  # five perfect scores demote back to the first rung: E3
-            run = engine_m.prepare("session-m", "codex", "executor", "low", MODELS, list(range(7)))
+            run = engine_m.prepare("session-m", "codex", "executor", "low", MODELS, list(range(6)))
             engine_m.assess(run["run_id"], 5, run["model_id"], run["effort"], "m2-%d" % index, verified=True)
         track = engine_m.status("session-m")["tracks"][0]
         self.assertEqual(track["step"], first["step"])

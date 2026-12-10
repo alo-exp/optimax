@@ -485,40 +485,26 @@ def _validate_consultation(platform, consultation, advice_level, policy_version=
 
 
 def _migrated_step(source, tier, floor, available, version, advice_level):
-    """Step for the first track of `tier` after the retired `source` track.
-
-    The source step maps through V4_TO_V5_STEPS when it is a Claude track recorded under v4;
-    every other source (Codex at any version, Claude at v5) keeps its index because the ladders
-    did not change. A source of another tier (business_doc merging into design) that sits at
-    its own policy version's tier floor starts at the target floor instead. The result is
-    never below the target floor and moves up to the next supported rung when unavailable
-    (ValueError if none)."""
+    """Compose retired-track mappings before applying the current capability filter."""
     platform, role = source["platform"], source["role"]
-    if platform == "claude" and source["policy_version"] == FOURTH_POLICY_VERSION:
-        mapped = V4_TO_V5_STEPS[(platform, role)][source["step"]]
-    else:
-        mapped = source["step"]
-    if role == "executor" and source["tier"] != tier:
-        if source["step"] <= policy(source["policy_version"])[1][platform][source["tier"]]:
-            mapped = floor
-    if version == POLICY_VERSION:
-        old_version = source["policy_version"]
-        old_ladder = track_ladder(old_version, platform, role, source["tier"])
-        pair = old_ladder[source["step"]]
-        new_ladder = track_ladder(version, platform, role, tier)
-        if pair in new_ladder:
-            mapped = new_ladder.index(pair)
-        elif pair == ("opus", "medium"):
-            mapped = new_ladder.index(("opus", "high"))
-        elif pair == ("sol", "xhigh"):
-            mapped = new_ladder.index(("sol", "max"))
-        elif pair == ("astra", "max") and role == "advisor":
-            mapped = new_ladder.index(("astra", "xhigh"))
-        elif old_version == FOURTH_POLICY_VERSION and platform == "claude":
-            pair = policy(FIFTH_POLICY_VERSION)[0][(platform, role)][mapped]
-            mapped = new_ladder.index(pair)
-        else:
-            mapped = floor
+    current, current_tier, mapped = source["policy_version"], source["tier"], source["step"]
+    while current != version:
+        target = NEXT_POLICY[current]
+        if current == FOURTH_POLICY_VERSION and platform == "claude":
+            mapped = V4_TO_V5_STEPS[(platform, role)][mapped]
+        elif target == SIXTH_POLICY_VERSION and current_tier == "business_doc":
+            if mapped <= policy(current)[1][platform][current_tier]:
+                mapped = policy(target)[1][platform]["design"]
+            current_tier = "design"
+        elif current == SIXTH_POLICY_VERSION:
+            pair = track_ladder(current, platform, role, current_tier)[mapped]
+            new_ladder = track_ladder(target, platform, role, current_tier)
+            # These are all the removed v6 pairs; the rest retain their exact quality.
+            replacements = {("opus", "medium"): ("opus", "high"),
+                            ("sol", "xhigh"): ("sol", "max"),
+                            ("astra", "max"): ("astra", "xhigh")}
+            mapped = new_ladder.index(pair if pair in new_ladder else replacements[pair])
+        current = target
     provisional = dict(platform=platform, role=role, tier=tier,
                        step=max(mapped, floor), model_id="validation", epoch="validation")
     return recommend(dict(track=provisional, available_steps=available, assessments=[],
@@ -1620,7 +1606,7 @@ class Engine:
                     if run_id not in state["runs"] or run_id in state["assessments"]:
                         raise ValueError("invalid stored assessment run")
                     run = state["runs"][run_id]
-                    _validate_fields(data["attribution"], *policy(run["policy_version"]))
+                    _validate_fields(data["attribution"], run["policy_version"])
                     if type(data["result"]["eligible"]) is not bool:
                         raise ValueError("invalid stored assessment eligibility")
                     expected = {field: run[field] for field in
@@ -1694,7 +1680,8 @@ class Engine:
         epoch = data["epoch"]
         _string(epoch, "stored transition epoch")
         epochs = state["epochs"].setdefault(key, set())
-        if epoch in epochs:
+        retired = state["retired"].get(key)
+        if epoch in epochs or (version == POLICY_VERSION and retired is not None and epoch == retired["epoch"]):
             raise ValueError("transition epoch is not fresh")
         epochs.add(epoch)
 
@@ -1775,7 +1762,7 @@ class Engine:
     def _ingest_assessment(self, state, data):
         record = data["attribution"]
         version = record["policy_version"]
-        timestamp = _validate_fields(record, *policy(version))
+        timestamp = _validate_fields(record, version)
         lineage = policy_lineage(version, record["role"], record["platform"])
         sequence = len(state["assessments"])
         state["assessments"][record["run_id"]] = data
@@ -1863,11 +1850,20 @@ class Engine:
         def quote(text, placeholder):
             return activation._shell_path(text, placeholder, windows=windows)
 
+        unknown_steps = "[<supported rung indices>]"
+
         def known(role):
+            models = '{"<family>":"<model id>"}'
             for run in reversed(runs):
-                if run["platform"] == platform and run["role"] == role:
+                if run["platform"] != platform or run["role"] != role:
+                    continue
+                if models == '{"<family>":"<model id>"}':
+                    models = _json(run["models"])
+                # prepare always adopts to current; its ordinary Executor template
+                # cannot use indices from a Design run or an older policy.
+                if run["policy_version"] == POLICY_VERSION and run["tier"] != "design":
                     return _json(run["models"]), _json(run["available_steps"])
-            return '{"<family>":"<model id>"}', "[<supported rung indices>]"
+            return models, unknown_steps
 
         def prefix(name):
             return "python3 -I -B %s --root %s --user %s %s %s" % (
@@ -1894,7 +1890,8 @@ class Engine:
 
         label = json.dumps(platform) if platform else '"<claude|codex>"'
         models, steps = known("executor")
-        executor_fields = [("platform", label), ("role", '"executor"'), ("tier", '"<low|medium|high|design>"'),
+        tiers = '"<low|medium|high|design>"' if steps == unknown_steps else '"<low|medium|high>"'
+        executor_fields = [("platform", label), ("role", '"executor"'), ("tier", tiers),
                            ("models", models), ("available_steps", steps)]
         models, steps = known("advisor")
         advisor_fields = [("platform", label), ("role", '"advisor"'), ("advice_level", '"<medium|high|super_high>"'),

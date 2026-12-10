@@ -82,7 +82,7 @@ class ControllerCase(unittest.TestCase):
 
     def prepare_request(self, tier="low", **extra):
         return dict(platform="codex", role="executor", tier=tier, models=CODEX_MODELS,
-                    available_steps=list(range(7)), **extra)
+                    available_steps=list(range(6)), **extra)
 
     def ledger(self, root, user):
         return Path(root) / "model-perf" / (user + "-model-perf.csv")
@@ -173,7 +173,7 @@ class RootNormalisationTests(ControllerCase):
         """A ledger an older version left at a subdirectory root, with one prepared run."""
         engine = Engine(directory, "u1")
         engine.set_enabled("s1", True)
-        return engine.prepare("s1", "codex", "executor", "low", CODEX_MODELS, list(range(7)))
+        return engine.prepare("s1", "codex", "executor", "low", CODEX_MODELS, list(range(6)))
 
     def test_existing_stray_ledger_is_reported_with_pending_runs_not_migrated(self):
         repo = self.repo()
@@ -479,7 +479,7 @@ class DamagedLedgerCase(ControllerCase):
         engine = Engine(self.root, "u1")
         engine.set_enabled("sA", True)
         engine.set_enabled("sB", True)
-        engine.prepare("sA", "codex", "executor", "low", CODEX_MODELS, list(range(7)))
+        engine.prepare("sA", "codex", "executor", "low", CODEX_MODELS, list(range(6)))
         self.path = self.ledger(self.root, "u1")
         self.good = self.path.read_bytes()
         self.script = _hostcase.quote(str(SCRIPT.resolve()))
@@ -564,7 +564,7 @@ class DoctorTests(DamagedLedgerCase):
         old_epoch = engine.status("sA")["tracks"][0]["epoch"]
         models = dict(CODEX_MODELS, terra="terra-v2")
         for index in range(5):
-            run = engine.prepare("sA", "codex", "executor", "low", models, list(range(7)))
+            run = engine.prepare("sA", "codex", "executor", "low", models, list(range(6)))
             result = engine.assess(run["run_id"], 4, run["model_id"], run["effort"], "e%d" % index, True)
         self.assertIsNotNone(result["transition"])
         rows = engine._load()
@@ -947,7 +947,7 @@ class ModelIdCanonicalisationTests(ControllerCase):
 
     def prepare(self, terra="terra-v1", sol="sol-v1", **extra):
         return self.engine.prepare("s1", "codex", "executor", "low", {"terra": terra, "sol": sol},
-                                   list(range(7)), **extra)
+                                   list(range(6)), **extra)
 
     def assess(self, run, model=None, effort=None, execution="e1", **extra):
         return self.engine.assess(run["run_id"], 4, run["model_id"] if model is None else model,
@@ -1016,10 +1016,9 @@ class ModelIdCanonicalisationTests(ControllerCase):
             self.assertIsNone(outcome["transition"])
 
     def test_extra_high_is_xhigh(self):
-        self.engine.prepare("s1", "codex", "advisor", None, {"sol": "sol-v1", "astra": "astra-v1"}, [0, 1, 2])
-        run = self.engine.prepare("s1", "codex", "advisor", None, {"sol": "sol-v1", "astra": "astra-v1"}, [0, 1, 2])
+        run = self.engine.prepare("s1", "codex", "advisor", None, {"sol": "sol-v1", "astra": "astra-v1"}, [0, 1, 2], advice_level="super_high")
         self.assertEqual(run["effort"], "xhigh")
-        result = self.assess(run, model="SOL-V1", effort="Extra High")
+        result = self.assess(run, model="ASTRA-V1", effort="Extra High")
         self.assertTrue(result["eligible"], result["exclusions"])
 
 
@@ -1986,14 +1985,14 @@ class TemplateTests(ControllerCase):
         template = self.ok(self.root, "u1", "s1", "status", "--platform", "codex")["prepare_template"]
         _, text = self.body(template)
         self.assertIn(json.dumps(CODEX_MODELS, sort_keys=True, separators=(",", ":")), text)
-        self.assertIn('"available_steps":[0,1,2,3,4,5,6]', text)
+        self.assertIn('"available_steps":[0,1,2,3,4,5]', text)
 
     @_hostcase.needs_posix_shell
     def test_a_filled_template_runs_as_written_in_a_shell(self):
         self.ok(self.root, "u1", "s1", "on")
         self.ok(self.root, "u1", "s1", "prepare", request=self.prepare_request())
         template = self.ok(self.root, "u1", "s1", "status", "--platform", "codex")["prepare_template"]
-        filled = template.replace("<low|medium|high|design>", "medium")
+        filled = template.replace("<low|medium|high>", "medium")
         done = subprocess.run(["bash", "-c", filled], capture_output=True, text=True, env=self.env, timeout=60,
                               cwd=str(self.base))
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -2370,7 +2369,7 @@ class CaseVariantUserTests(ControllerCase):
         self.root.mkdir()
         owner = Engine(self.root, "u1")
         owner.set_enabled("s1", True)
-        owner.prepare("s1", "codex", "executor", "low", CODEX_MODELS, list(range(7)))
+        owner.prepare("s1", "codex", "executor", "low", CODEX_MODELS, list(range(6)))
         self.path = owner.path
         records = read_records(self.path)
         records[2][-1] = records[2][-1].replace('"enabled":true', '"enabled":"yes"')  # damage s1's own row
@@ -2538,7 +2537,7 @@ class AbandonNamesTheRightUser(ControllerCase):
         self.root.mkdir()
         alice = Engine(self.root, "alice")
         alice.set_enabled("s1", True)
-        self.run = alice.prepare("s1", "codex", "executor", "low", CODEX_MODELS, list(range(7)))
+        self.run = alice.prepare("s1", "codex", "executor", "low", CODEX_MODELS, list(range(6)))
         bob = Engine(self.root, "bob")
         bob.set_enabled("s2", True)
 
@@ -2985,7 +2984,7 @@ class MissingFamilyNamed(ControllerCase):
 
     def test_a_missing_codex_family_is_named(self):
         with self.assertRaisesRegex(ValueError, r"models must resolve every available family; missing: sol\b"):
-            self.engine.prepare("s1", "codex", "executor", "low", {"terra": "terra-v1"}, [0, 1, 2, 3, 4, 5, 6])
+            self.engine.prepare("s1", "codex", "executor", "low", {"terra": "terra-v1"}, [0, 1, 2, 3, 4, 5])
 
     def test_every_missing_family_is_named_once_in_ladder_order(self):
         with self.assertRaisesRegex(ValueError, r"missing: haiku, sonnet, opus\b") as caught:
@@ -3470,7 +3469,7 @@ class ReceiptCommandCarriesSince(ControllerCase):
     def prepare(self, platform="codex"):
         models = CODEX_MODELS if platform == "codex" else CLAUDE_MODELS
         with patch.object(performance, "_now", return_value=self.LAUNCHED):
-            return self.engine.prepare("s1", platform, "executor", "low", models, list(range(7)))
+            return self.engine.prepare("s1", platform, "executor", "low", models, list(range(6)))
 
     def test_prepare_prints_the_since_one_day_before_the_launch_row(self):
         run = self.prepare()
