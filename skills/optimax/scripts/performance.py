@@ -134,7 +134,7 @@ print(json.dumps([header, rows, lines, first], ensure_ascii=True, separators=(",
 
 try:
     from .ladder import (_FLOORS, _LADDERS, _TRACK_FIELDS, _validate_fields, ADVICE_FLOORS, CONTEXTUAL_ADVISOR_POLICIES,
-                         FIFTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS,
+                         FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS, track_ladder,
                          parse_timestamp, policy, policy_lineage, recommend)
     from .session_policy import advisor_context, execution_contract, orchestrator_recommendation
     from .instruction_audit import audit_instructions
@@ -143,7 +143,7 @@ try:
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from ladder import (_FLOORS, _LADDERS, _TRACK_FIELDS, _validate_fields, ADVICE_FLOORS, CONTEXTUAL_ADVISOR_POLICIES,
-                        FIFTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS,
+                        FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS, track_ladder,
                         parse_timestamp, policy, policy_lineage, recommend)
     from session_policy import advisor_context, execution_contract, orchestrator_recommendation
     from instruction_audit import audit_instructions
@@ -208,7 +208,7 @@ def _validate_capabilities(validation, models):
         raise ValueError("models must map logical family to resolved exact model ID")
     track = validation["track"]
     ladders, _ = policy(validation.get("policy_version", POLICY_VERSION))
-    ladder = ladders[(track["platform"], track["role"])]
+    ladder = track_ladder(validation.get("policy_version", POLICY_VERSION), track["platform"], track["role"], track["tier"])
     families = list(dict.fromkeys(ladder[step][0] for step in validation["available_steps"]))
     missing = [family for family in families if family not in models]
     if missing:
@@ -500,6 +500,24 @@ def _migrated_step(source, tier, floor, available, version, advice_level):
         mapped = source["step"]
     if role == "executor" and source["tier"] != tier:
         if source["step"] <= policy(source["policy_version"])[1][platform][source["tier"]]:
+            mapped = floor
+    if version == POLICY_VERSION:
+        old_version = source["policy_version"]
+        old_ladder = track_ladder(old_version, platform, role, source["tier"])
+        pair = old_ladder[source["step"]]
+        new_ladder = track_ladder(version, platform, role, tier)
+        if pair in new_ladder:
+            mapped = new_ladder.index(pair)
+        elif pair == ("opus", "medium"):
+            mapped = new_ladder.index(("opus", "high"))
+        elif pair == ("sol", "xhigh"):
+            mapped = new_ladder.index(("sol", "max"))
+        elif pair == ("astra", "max") and role == "advisor":
+            mapped = new_ladder.index(("astra", "xhigh"))
+        elif old_version == FOURTH_POLICY_VERSION and platform == "claude":
+            pair = policy(FIFTH_POLICY_VERSION)[0][(platform, role)][mapped]
+            mapped = new_ladder.index(pair)
+        else:
             mapped = floor
     provisional = dict(platform=platform, role=role, tier=tier,
                        step=max(mapped, floor), model_id="validation", epoch="validation")
@@ -1540,13 +1558,13 @@ class Engine:
                                policy_lineage(target, track["role"], track["platform"])}
                     # Only v4-to-v5 retirements (and what v5-to-v6 carries forward) are migrated;
                     # earlier retirements start fresh.
-                    if previous == FOURTH_POLICY_VERSION:
-                        state["retired"] = {key: track for key, track in state["tracks"].items()
-                                            if key not in kept}
+                    if previous in (FOURTH_POLICY_VERSION, SIXTH_POLICY_VERSION):
+                        state["retired"].update({key: track for key, track in state["tracks"].items()
+                                             if key not in kept})
                     elif previous != FIFTH_POLICY_VERSION:
                         state["retired"] = {}
                     state["tracks"] = kept
-                    if target == POLICY_VERSION:
+                    if target == SIXTH_POLICY_VERSION:
                         self._merge_business_doc(state)
                 elif event == "transition":
                     version = data.get("policy_version", state["policy_version"])
@@ -1559,7 +1577,7 @@ class Engine:
                     if data["role"] == "advisor" and version in CONTEXTUAL_ADVISOR_POLICIES:
                         if type(data["context_floor"]) is not int or data["context_floor"] != ADVICE_FLOORS[data["advice_level"]] or data["step"] < data["context_floor"]:
                             raise ValueError("invalid stored Advisor context floor")
-                    if ladders[(data["platform"], data["role"])][data["step"]] != (data["family"], data["effort"]):
+                    if track_ladder(version, data["platform"], data["role"], data["tier"])[data["step"]] != (data["family"], data["effort"]):
                         raise ValueError("invalid stored transition rung")
                     self._validate_transition(rows, index, data, state, version, ladders)
                     state["tracks"][_key(data)] = dict(data, policy_version=version)
@@ -1684,7 +1702,7 @@ class Engine:
         if not isinstance(models, dict):
             raise ValueError("invalid stored models")
         for step in available:
-            family = ladders[(data["platform"], data["role"])][step][0]
+            family = track_ladder(version, data["platform"], data["role"], data["tier"])[step][0]
             _string(models[family], "stored exact model ID")
         if data["model_id"] != models[data["family"]]:
             raise ValueError("stored model does not match resolved family")
@@ -2563,7 +2581,7 @@ class Engine:
     def _transition_payload(self, platform, role, tier, step, models, available, reason, previous,
                             policy_version, advice_level, epoch):
         ladders, _ = policy(policy_version)
-        family, effort = ladders[(platform, role)][step]
+        family, effort = track_ladder(policy_version, platform, role, tier)[step]
         track = dict(platform=platform, role=role, tier=tier, step=step, family=family,
                      effort=effort, model_id=models[family], epoch=epoch,
                      models=models, available_steps=available, reason=reason,
@@ -2657,7 +2675,7 @@ class Engine:
             if advice_level is not None or purpose is not None or complexity is not None:
                 raise ValueError("consultation context is Advisor-only")
         _validate_mode(platform, mode)
-        ladder = _LADDERS[(platform, role)]
+        ladder = track_ladder(POLICY_VERSION, platform, role, tier)
         floor = ADVICE_FLOORS[advice_level] if role == "advisor" else _FLOORS[platform][tier]
         provisional = dict(platform=platform, role=role, tier=tier, step=floor,
                            model_id="validation", epoch="validation")

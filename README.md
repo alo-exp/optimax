@@ -39,18 +39,18 @@ Optimax delegates bounded work to an **Executor** and asks an **Advisor** for pl
 
 | Host | Executor Ladder |
 |---|---|
-| Claude | Haiku High → Haiku XHigh → Haiku Max → Sonnet High → Opus Medium → Fable Medium → Opus XHigh → Fable High |
-| Codex | Terra Low → Terra Medium → Terra High → Sol Medium → Sol High → Sol XHigh → Sol Max |
+| Claude | Haiku High → Haiku XHigh → Haiku Max → Sonnet High → Opus Medium → Opus High → Fable Medium → Opus XHigh → Fable High |
+| Codex | Terra Low → Terra Medium → Terra High → Sol Medium → Sol High → Sol Max |
 
 | Host | Advisor Ladder |
 |---|---|
-| Claude | Opus Medium → Fable Medium → Opus XHigh → Fable High |
-| Codex | Sol XHigh → Sol Max → Astra Max |
+| Claude | Opus High → Fable Medium → Opus XHigh → Fable High |
+| Codex | Sol High → Sol Max → Astra XHigh |
 
 | Host | Design Ladder, for visual design work and final business documents |
 |---|---|
-| Claude | Opus Medium → Fable Medium → Opus XHigh → Fable High |
-| Codex | Sol High → Sol XHigh → Sol Max |
+| Claude | Opus High → Fable Medium → Opus XHigh → Fable High |
+| Codex | Sol High → Sol Max → Astra Max |
 
 Each bounded Executor assignment is classified by tier. The tier sets the rung it starts on, and that rung is also its floor: results can move a task up from it, but never below it.
 

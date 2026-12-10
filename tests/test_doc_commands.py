@@ -2266,3 +2266,13 @@ class ReviewStackLineDocTests(unittest.TestCase):
         self.assertIn("missing or unusable stack manifest permits omission without denial", help_text)
         self.assertGreater(seen, 0)
         self.assertEqual(failures, [])
+
+class V7LadderDocContracts(unittest.TestCase):
+    # Historical migrations are not current ladder claims.
+    ALLOWLIST = {'skills/optimax/references/policy.md': 'historical migration tables', 'CHANGELOG.md': 'historical releases'}
+
+    def test_skill_current_ladder_chains(self):
+        text = read('skills/optimax/SKILL.md')
+        self.assertIn('Haiku High → Haiku XHigh → Haiku Max → Sonnet High → Opus Medium → Opus High → Fable Medium → Opus XHigh → Fable High', text)
+        self.assertIn('Sol High → Sol Max → Astra Max', text)
+        self.assertIn('Sol High → Sol Max → Astra XHigh', text)

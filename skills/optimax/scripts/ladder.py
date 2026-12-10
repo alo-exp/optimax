@@ -81,16 +81,18 @@ SECOND_POLICY_VERSION = "optimal-ultra-ladder-v2"
 THIRD_POLICY_VERSION = "optimal-ultra-ladder-v3"
 FOURTH_POLICY_VERSION = "optimal-ultra-ladder-v4"
 FIFTH_POLICY_VERSION = "optimal-ultra-ladder-v5"
-POLICY_VERSION = "optimal-ultra-ladder-v6"
+SIXTH_POLICY_VERSION = "optimal-ultra-ladder-v6"
+POLICY_VERSION = "optimal-ultra-ladder-v7"
 NEXT_POLICY = {
     LEGACY_POLICY_VERSION: SECOND_POLICY_VERSION,
     SECOND_POLICY_VERSION: THIRD_POLICY_VERSION,
     THIRD_POLICY_VERSION: FOURTH_POLICY_VERSION,
     FOURTH_POLICY_VERSION: FIFTH_POLICY_VERSION,
-    FIFTH_POLICY_VERSION: POLICY_VERSION,
+    FIFTH_POLICY_VERSION: SIXTH_POLICY_VERSION,
+    SIXTH_POLICY_VERSION: POLICY_VERSION,
 }
 CONTEXTUAL_ADVISOR_POLICIES = frozenset({THIRD_POLICY_VERSION, FOURTH_POLICY_VERSION,
-                                         FIFTH_POLICY_VERSION, POLICY_VERSION})
+                                         FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION, POLICY_VERSION})
 ADVICE_FLOORS = {"medium": 0, "high": 1, "super_high": 2}
 _LEGACY_LADDERS = {
     ("claude", "executor"): (
@@ -152,6 +154,25 @@ _V5_FLOORS = {platform: dict(tiers, design=4) for platform, tiers in _V2_FLOORS.
 # v6 merges business_doc into design: its floor table has no business_doc tier.
 _FLOORS = {platform: {tier: floor for tier, floor in tiers.items() if tier != "business_doc"}
            for platform, tiers in _V5_FLOORS.items()}
+_V6_LADDERS, _V6_FLOORS = _LADDERS, _FLOORS
+_LADDERS = {
+    ("claude", "executor"): _V6_LADDERS[("claude", "executor")][:5] + (("opus", "high"),) + _V6_LADDERS[("claude", "executor")][5:],
+    ("codex", "executor"): _V6_LADDERS[("codex", "executor")][:5] + (("sol", "max"),),
+    ("claude", "advisor"): (("opus", "high"), ("fable", "medium"), ("opus", "xhigh"), ("fable", "high")),
+    ("codex", "advisor"): (("sol", "high"), ("sol", "max"), ("astra", "xhigh")),
+}
+_DESIGN_LADDERS = {"claude": _LADDERS[("claude", "advisor")],
+                   "codex": (("sol", "high"), ("sol", "max"), ("astra", "max"))}
+_FLOORS = {host: dict(tiers, design=0) for host, tiers in _V6_FLOORS.items()}
+
+
+def track_ladder(version, platform, role, tier=None):
+    ladders, _ = policy(version)
+    if version == POLICY_VERSION and role == "executor" and tier == "design":
+        return _DESIGN_LADDERS[platform]
+    return ladders[(platform, role)]
+
+
 # Retired v4 Claude step -> v5 step: the rung nearest at or above its quality.
 V4_TO_V5_STEPS = {
     ("claude", "executor"): {0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 6},
@@ -166,7 +187,9 @@ def policy_lineage(version, role, platform=None):
         raise ValueError("invalid role")
     if platform is not None and platform not in ("claude", "codex"):
         raise ValueError("invalid platform")
-    if version in (FIFTH_POLICY_VERSION, POLICY_VERSION):
+    if version == POLICY_VERSION:
+        return role + "-v7"
+    if version in (FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION):
         if platform is None:
             raise ValueError("platform required for current lineage")
         if role == "executor":
@@ -192,7 +215,9 @@ def policy(version=POLICY_VERSION):
     if version == FOURTH_POLICY_VERSION:
         return _V4_LADDERS, _V2_FLOORS
     if version == FIFTH_POLICY_VERSION:
-        return _LADDERS, _V5_FLOORS
+        return _V6_LADDERS, _V5_FLOORS
+    if version == SIXTH_POLICY_VERSION:
+        return _V6_LADDERS, _V6_FLOORS
     if version == POLICY_VERSION:
         return _LADDERS, _FLOORS
     raise ValueError("unsupported policy version")
@@ -275,7 +300,7 @@ def _validate_fields(record, ladders, floors=None):
         if type(step) is not int or step < 0:
             raise ValueError("step must be a nonnegative integer index")
         if "platform" in record and "role" in record:
-            if step >= len(ladders[(record["platform"], record["role"])]):
+            if step >= len(_DESIGN_LADDERS[record["platform"]] if ladders is _LADDERS and record["role"] == "executor" and record.get("tier") == "design" else ladders[(record["platform"], record["role"])]):
                 raise ValueError("step is outside its ladder")
     if "score" in record and (type(record["score"]) is not int or not 0 <= record["score"] <= 5):
         raise ValueError("score must be an integer from 0 to 5")
@@ -297,7 +322,7 @@ def recommend(request, *, ledger_replay=False):
     if not isinstance(track, dict) or any(key not in track for key in _TRACK_FIELDS):
         raise ValueError("track must include platform, role, tier, step, model_id, and epoch")
     _validate_fields(track, ladders, floors)
-    ladder = ladders[(track["platform"], track["role"])]
+    ladder = track_ladder(request.get("policy_version", POLICY_VERSION), track["platform"], track["role"], track["tier"])
     floor = 0 if track["role"] == "advisor" else floors[track["platform"]][track["tier"]]
     contextual = track["role"] == "advisor" and request.get("policy_version", POLICY_VERSION) in CONTEXTUAL_ADVISOR_POLICIES
     if contextual:

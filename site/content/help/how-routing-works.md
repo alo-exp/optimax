@@ -22,22 +22,22 @@ A ladder is an ordered list of model and effort pairs, from the lowest rung to t
 
 | Host | Rungs, lowest to highest |
 | --- | --- |
-| Claude | Haiku High, Haiku XHigh, Haiku Max, Sonnet High, Opus Medium, Fable Medium, Opus XHigh, Fable High |
-| Codex | Terra Low, Terra Medium, Terra High, Sol Medium, Sol High, Sol XHigh, Sol Max |
+| Claude | Haiku High, Haiku XHigh, Haiku Max, Sonnet High, Opus Medium, Opus High, Fable Medium, Opus XHigh, Fable High |
+| Codex | Terra Low, Terra Medium, Terra High, Sol Medium, Sol High, Sol Max |
 
 **Advisor ladder**
 
 | Host | Rungs, lowest to highest |
 | --- | --- |
-| Claude | Opus Medium, Fable Medium, Opus XHigh, Fable High |
-| Codex | Sol XHigh, Sol Max, Astra Max |
+| Claude | Opus High, Fable Medium, Opus XHigh, Fable High |
+| Codex | Sol High, Sol Max, Astra XHigh |
 
 **Design Ladder**, for visual design work and final business documents
 
 | Host | Rungs, lowest to highest |
 | --- | --- |
-| Claude | Opus Medium, Fable Medium, Opus XHigh, Fable High |
-| Codex | Sol High, Sol XHigh, Sol Max |
+| Claude | Opus High, Fable Medium, Opus XHigh, Fable High |
+| Codex | Sol High, Sol Max, Astra Max |
 
 ## Task tiers and starting rungs
 
@@ -48,7 +48,7 @@ The Orchestrator classifies each bounded Executor assignment, not the whole proj
 | `low` | Localized, explicit behavior, few dependencies | Haiku High | Terra Low |
 | `medium` | Connected decisions or investigation | Haiku Max | Terra Medium |
 | `high` | Substantial uncertainty, interacting invariants, consequential failure modes | Sonnet High | Terra High |
-| `design` | Visual design work: UI and screens, web pages and landing pages, slides and decks as visuals, images, illustrations, design systems. Also the final generation of PDF, Word, PowerPoint, Google Docs or Slides files | Opus Medium | Sol High |
+| `design` | Visual design work: UI and screens, web pages and landing pages, slides and decks as visuals, images, illustrations, design systems. Also the final generation of PDF, Word, PowerPoint, Google Docs or Slides files | Opus High | Sol High |
 
 Spreadsheets and research that feed a business file use the ordinary tiers, and prose and code stay on the `low`, `medium` and `high` tiers. Optimax does not allow relabeling work to get a preferred model. Visual design work, and the final generation of a business file, uses the `design` tier, with its own track, and the Design Ladder. Mixed tasks are split, so only the visual or final-document part is `design`. Policy v6 merged the old `business_doc` tier into `design`.
 
@@ -58,9 +58,9 @@ The Advisor has one track per host and no tier. Its starting rung depends on how
 
 | Consultation level | Claude minimum | Codex minimum |
 | --- | --- | --- |
-| Medium | Opus Medium | Sol XHigh |
+| Medium | Opus High | Sol High |
 | High | Fable Medium | Sol Max |
-| Super High | Opus XHigh | Astra Max |
+| Super High | Opus XHigh | Astra XHigh |
 
 Claude Fable High is the fourth rung, reached through ordinary performance or capability rules, not by a consultation level. Fable 5.2 costs about twice Opus 5.5 per token. High-context Claude consultations now start at Fable Medium. A harder question raises a too-low selection. An easier question alone never lowers an Advisor that has already earned a higher rung.
 

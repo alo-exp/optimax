@@ -22,18 +22,18 @@ Rungs run from lowest to highest, and arrows mean successive rungs upward. `xhig
 
 | Host | Executor Ladder |
 | --- | --- |
-| Claude | Haiku High → Haiku XHigh → Haiku Max → Sonnet High → Opus Medium → Fable Medium → Opus XHigh → Fable High |
-| Codex | Terra Low → Terra Medium → Terra High → Sol Medium → Sol High → Sol XHigh → Sol Max |
+| Claude | Haiku High → Haiku XHigh → Haiku Max → Sonnet High → Opus Medium → Opus High → Fable Medium → Opus XHigh → Fable High |
+| Codex | Terra Low → Terra Medium → Terra High → Sol Medium → Sol High → Sol Max |
 
 | Host | Advisor Ladder |
 | --- | --- |
-| Claude | Opus Medium → Fable Medium → Opus XHigh → Fable High |
-| Codex | Sol XHigh → Sol Max → Astra Max |
+| Claude | Opus High → Fable Medium → Opus XHigh → Fable High |
+| Codex | Sol High → Sol Max → Astra XHigh |
 
 | Host | Design Ladder, for visual design work and final business documents |
 | --- | --- |
-| Claude | Opus Medium → Fable Medium → Opus XHigh → Fable High |
-| Codex | Sol High → Sol XHigh → Sol Max |
+| Claude | Opus High → Fable Medium → Opus XHigh → Fable High |
+| Codex | Sol High → Sol Max → Astra Max |
 
 ## Executor tiers and floors
 
@@ -44,11 +44,11 @@ Each bounded Executor assignment is classified, not the whole project. The tier 
 | `low` | Localized, explicit behavior, few dependencies | Haiku High (0) | Terra Low (0) |
 | `medium` | Connected decisions or investigation | Haiku Max (2) | Terra Medium (1) |
 | `high` | Substantial uncertainty, interacting invariants, consequential failure modes | Sonnet High (3) | Terra High (2) |
-| `design` | Visual design work: UI and screens, web pages and landing pages, slides and decks as visuals, images, illustrations, design systems, and final PDF, Word, PowerPoint, Google Docs or Slides generation | Opus Medium (4) | Sol High (4) |
+| `design` | Visual design work: UI and screens, web pages and landing pages, slides and decks as visuals, images, illustrations, design systems, and final PDF, Word, PowerPoint, Google Docs or Slides generation | Opus High (0) | Sol High (0) |
 
 Policy v6 merged the former `business_doc` tier into `design`, so final PDF, Word, PowerPoint, Google Docs and Slides generation runs on the Design Ladder. Spreadsheets and research or content drafting that feed a business artifact use ordinary complexity tiers, and prose and code stay on the `low`, `medium` and `high` tiers. Do not relabel work to obtain a preferred model.
 
-`design` is a separate tier for visual design work and for final business-document generation, not a complexity level. Its track is separate from every other tier, and its rungs are the suffix of the host ladder from its floor: Claude Opus Medium, Fable Medium, Opus XHigh and Fable High, or Codex Sol High, Sol XHigh and Sol Max. Mixed tasks are split, so only the visual or final-document part is `design`. The routing helper `session_policy.executor_tier` takes a `work_kind` of `general`, `visual_design` or `business_doc`, and the last two both return `design`.
+`design` is a separate tier for visual design work and for final business-document generation, not a complexity level. Its track is separate from every other tier, and its independent rungs are Claude Opus High, Fable Medium, Opus XHigh and Fable High, or Codex Sol High, Sol Max and Astra Max. Mixed tasks are split, so only the visual or final-document part is `design`. The routing helper `session_policy.executor_tier` takes a `work_kind` of `general`, `visual_design` or `business_doc`, and the last two both return `design`.
 
 ## Advisor track and consultation
 
@@ -60,9 +60,9 @@ The consultation context (`advice_level`) sets a minimum starting rung:
 
 | Advice level | Floor rung | Claude Advisor | Codex Advisor |
 | --- | --- | --- | --- |
-| `medium` | 0 | Opus Medium | Sol XHigh |
+| `medium` | 0 | Opus High | Sol High |
 | `high` | 1 | Fable Medium | Sol Max |
-| `super_high` | 2 | Opus XHigh | Astra Max |
+| `super_high` | 2 | Opus XHigh | Astra XHigh |
 
 Claude Fable High is the fourth escalation rung. It is reached through normal performance or capability rules and is not a fourth context level. Fable 5.2 costs about twice Opus 5.5 per token, and high-context Claude consultations now start at Fable Medium. The advice level is provenance recorded on each prepared run. It is not a separate score track and not an Executor tier. Raising the level enforces its floor; lowering it alone never demotes an already selected Advisor. Low-task planning uses the Medium baseline.
 

@@ -4,7 +4,7 @@
 
 Fixes what a live test of 0.7.5 on Claude Code and Codex found, and closes two gaps that 0.7.5 listed as known limits: messages sent to a finished helper, and helpers started by other helpers. The dispatch guard has a strict marker grammar, guards nested helpers and follow-up messages, and has a new `Stop` hook. The controller works on the primary checkout, finds your user id by itself, explains a damaged ledger, and takes requests on stdin. A live re-test of the 0.7.6 candidate on Claude Code and Codex in December 2026, and two full review sweeps after it, drove a second round of repairs to the guard, the controller, the receipt finder, the hooks and the context stack, all listed below. Both plugin manifests and the context-stack version string are 0.7.6.
 
-0.7.6 adds no stored ledger key and changes no stored meaning. Controllers 0.7.4 and 0.7.5 replay a ledger that 0.7.6 wrote and reach the same state, and the reverse holds too. Python 3.9 is now enough for the kernel scripts.
+0.7.6 introduces policy v7. Earlier Optimax versions cannot read a ledger after v6 to v7 adoption; update all machines and threads sharing it together. Python 3.9 is now enough for the kernel scripts.
 
 Why.
 
@@ -28,10 +28,11 @@ Why.
 - Review-session hooks recognise mixed-case agentmemory and LeanCTX server names.
 - Activation owner-check tests run on hosts without `os.getuid`.
 - Instruction audit fallback tests run on hosts without `os.O_NOFOLLOW`.
+- Adopt revised v7 Executor, Design and Advisor ladders with fresh track epochs on both hosts.
 
 Upgrading from 0.7.5 (steps, in order):
 
-1. Update to 0.7.6. On Claude Code run `claude plugin marketplace update alo-labs`, then `claude plugin update optimax@alo-labs`, and check `claude plugin list`. On Codex run `codex plugin add optimax@alo-labs-codex`: a marketplace upgrade can say up to date while the installed plugin is old. No ledger migration is needed, and the policy stays `optimal-ultra-ladder-v6`.
+1. Update to 0.7.6. On Claude Code run `claude plugin marketplace update alo-labs`, then `claude plugin update optimax@alo-labs`, and check `claude plugin list`. On Codex run `codex plugin add optimax@alo-labs-codex`: a marketplace upgrade can say up to date while the installed plugin is old. The controller adopts `optimal-ultra-ladder-v7` and retires old track lineages.
 2. On Codex, start a new session. Codex shows a "Hooks need review" prompt at startup. Trust all four Optimax hooks: `optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0`, `optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0`, `optimax@alo-labs-codex:hooks/hooks.json:user_prompt_submit:0:0` (new in this release; its key and payload shapes are confirmed live on Codex CLI 0.173.0) and `optimax@alo-labs-codex:hooks/hooks.json:stop:0:0` (also new in this release). In-session `/hooks` can show a hook as Trusted while the running session still refuses it, so a new session is the check. An untrusted guard does nothing, and Codex prints no warning.
 3. On Codex, run the guard self-test after `on`: spawn one helper named `ox_guard_selftest`. The guard must deny it with a message that starts `Optimax guard active (0.7.6)`. If the helper starts, check the guard switches, enabled session, project root and hook delivery before diagnosing trust.
 4. In each session that is on, run `prepare` for a helper before you dispatch it, as in 0.7.5. Pass the request on stdin (`prepare - <<'EOF'`) or with `--json`, not as a file in `/tmp`. On Claude Code the brief needs one line that is exactly `optimax-run: <run_id>`. On Codex name the task `ox_<12hex>[_<label>]`. Do not send new or fix work to a finished helper: prepare a new dispatch.
@@ -502,7 +503,7 @@ Why.
 
 Upgrading from 0.7.4 (steps, in order):
 
-1. Update to 0.7.5. No ledger migration is needed, and the policy stays `optimal-ultra-ladder-v6`.
+1. Update to 0.7.5. The controller adopts `optimal-ultra-ladder-v7` and retires old track lineages.
 2. On Codex, open `/hooks` and trust both Optimax hooks: `optimax@alo-labs-codex:hooks/hooks.json:session_start:0:0` (the `SessionStart` hook) and `optimax@alo-labs-codex:hooks/hooks.json:pre_tool_use:0:0` (the dispatch guard). Codex resets trust on every upgrade, and editing any plugin file marks both hooks modified. An untrusted guard does nothing, and Codex prints no warning.
 3. Start a new session.
 4. In each session that is on, run `prepare` for a helper before you dispatch it. On Claude Code, put the `brief_marker` line from its output in the brief. On Codex, name the task with the `task_name_marker` from its output. A helper outside adaptive scoring uses an escape instead: `optimax-run: unscored (<category>)` on Claude Code, or the task name `ox_unscored_review`, `ox_unscored_research` or `ox_unscored_controller_error` on Codex. Do not continue a finished helper with `SendMessage`; rework is a new prepared dispatch.

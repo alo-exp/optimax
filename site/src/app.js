@@ -83,8 +83,8 @@
   const sim = document.getElementById('sim');
   if (!sim) return;
   const LADDERS = {
-    claude: ['Haiku High', 'Haiku XHigh', 'Haiku Max', 'Sonnet High', 'Opus Medium', 'Fable Medium', 'Opus XHigh', 'Fable High'],
-    codex: ['Terra Low', 'Terra Medium', 'Terra High', 'Sol Medium', 'Sol High', 'Sol XHigh', 'Sol Max'],
+    claude: ['Haiku High', 'Haiku XHigh', 'Haiku Max', 'Sonnet High', 'Opus Medium', 'Opus High', 'Fable Medium', 'Opus XHigh', 'Fable High'],
+    codex: ['Terra Low', 'Terra Medium', 'Terra High', 'Sol Medium', 'Sol High', 'Sol Max'],
   };
   const FLOORS = { claude: { low: 0, medium: 2, high: 3 }, codex: { low: 0, medium: 1, high: 2 } };
   const START = 'Score five runs to see the next rung.';
