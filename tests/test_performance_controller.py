@@ -486,7 +486,7 @@ class DamagedLedgerCase(ControllerCase):
 
     def doctor_command(self, extra=""):
         return "python3 -I -B %s --root %s%s --user u1 %sdoctor" % (
-            self.script, _hostcase.quote(str(self.root)), "", extra)
+            self.script, _hostcase.quote(_hostcase.expected_root(self.root)), "", extra)
 
     def break_session_row(self, sequence=3, value='"yes"'):
         """Row `sequence` (1 = metadata) gets enabled: <value>, a replay-level corruption."""
@@ -1911,7 +1911,7 @@ class UserAutoTests(ControllerCase):
                 remedy = ("on --user <your-id> --platform " + platform if command == "on"
                           else "status --user <your-id>")
                 self.assertIn("%s --root %s --session %s %s"
-                              % (_hostcase.quote(SCRIPT), _hostcase.quote(str(self.root)), _hostcase.quote("s9"), remedy), lines[0])
+                              % (_hostcase.quote(SCRIPT), _hostcase.quote(_hostcase.expected_root(self.root)), _hostcase.quote("s9"), remedy), lines[0])
                 self.assertIn("it names their ledger file, model-perf/<id>-model-perf.csv", lines[0])
                 self.assertIn("Ask the user once", lines[0])
                 self.assertFalse((self.root / "model-perf").exists())
@@ -2231,6 +2231,18 @@ class LenientOffRepairTests(DamagedLedgerCase):
                 done = self.cli(self.root, "u1", "sA", "off")
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertEqual(json.loads(done.stdout)["session_state"], "off")
+
+    def test_mangled_header_without_valid_copy_gives_repair_fallback(self):
+        damaged = b"mangled header\n"
+        self.path.write_bytes(damaged)
+        repair = self.cli(self.root, "u1", "sA", "doctor", "--repair")
+        self.assertEqual(repair.returncode, 1)
+        self.assertIn("no valid rows to keep", repair.stderr)
+        done = self.cli(self.root, "u1", "sA", "off")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("move the file aside", done.stderr)
+        self.assertIn("backup", done.stderr)
+        self.assertEqual(self.path.read_bytes(), damaged)
 
     def test_a_damaged_header_says_to_run_doctor_repair_and_then_off(self):
         records = read_records(self.path)
@@ -2948,7 +2960,7 @@ class DefaultOwnerMismatch(ControllerCase):
         self.assertIn("standing default belongs to a different user than --user", message)
         self.assertIn("belongs to alice", message)
         self.assertIn("resolved user is bob", message)
-        script = " ".join(("python3", "-I", "-B", _hostcase.quote(str(SCRIPT.resolve())), "--root", _hostcase.quote(str(root)),
+        script = " ".join(("python3", "-I", "-B", _hostcase.quote(str(SCRIPT.resolve())), "--root", _hostcase.quote(_hostcase.expected_root(root)),
                            "--session", _hostcase.quote("s1")))
         self.assertIn("%s on --user alice --source auto:user" % script, message)
         self.assertIn("%s on --user bob" % script, message)

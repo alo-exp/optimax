@@ -818,6 +818,16 @@ def probe_mcp(c, payload, tools, cm_major=None):
     if jobs:
         scratch = tempfile.mkdtemp(prefix="optimax-probe-")
         try:
+            lean_config_copied = False
+            if "leanctx" in jobs:
+                source = hosts_mod.leanctx_config_path(c.home, c.env)
+                try:
+                    if source.exists():
+                        stack_probe.ask(lambda *args, **kwargs: None, {}, [], scratch=scratch,
+                                        seed={".config/lean-ctx/config.toml": source}, strict_seed=True)
+                    lean_config_copied = True
+                except OSError:
+                    pass  # A scratch probe without the config cannot verify effective exposure.
             with concurrent.futures.ThreadPoolExecutor(max_workers=len(jobs)) as pool:
                 futures = {tool: pool.submit(stack_probe.mcp_handshake, argv, c.child_env(extra, scratch),
                                              c.handshake_timeout)
@@ -825,7 +835,8 @@ def probe_mcp(c, payload, tools, cm_major=None):
                 for tool, future in futures.items():
                     got = future.result()
                     results[tool] = {"ok": got["ok"], "tools": list(got["tools"]), "error": got["error"],
-                                     "server": got["server_info"]}
+                                     "server": got["server_info"],
+                                     "effective_config": tool != "leanctx" or lean_config_copied}
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
     return results
@@ -2173,8 +2184,6 @@ def run_verify(c):
     # MCP handshakes
     mcp_tools = [t for t in MCP_TOOLS if t in tools]
     lean_cfg_text, lean_cfg, lean_cfg_err = leanctx_state(c) if "leanctx" in tools else (None, {}, None)
-    disabled_cfg = set(as_list((lean_cfg or {}).get("disabled_tools"))) | set(
-        as_list(c.env.get("LEAN_CTX_DISABLED_TOOLS")))
     cm_version = (versions.get("context_mode") or {}).get("version") if "context_mode" in versions else None
     cm_major = major_of(cm_version or recorded_entry(payload, "context_mode").get("version"))
     probes = probe_mcp(c, payload, mcp_tools, cm_major)
@@ -2186,8 +2195,6 @@ def run_verify(c):
             add("mcp:%s" % name, "fail", "%s MCP handshake failed: %s" % (name, got["error"]))
             continue
         names = list(got["tools"])
-        if tool == "leanctx":
-            names = [t for t in names if t not in disabled_cfg]
         exposed[tool] = names
         server = got["server"]
         add("mcp:%s" % name, "pass", "%s: %d tools%s" % (
@@ -2203,7 +2210,10 @@ def run_verify(c):
             add("mcp-overlap", "fail", "tool names exposed by more than one server: " + ", ".join(
                 "%s (%s)" % (n, "/".join(sorted(set(o)))) for n, o in sorted(overlap.items())))
         else:
-            add("mcp-overlap", "pass", "no overlapping tool names across %s" % ", ".join(rt.MCP_NAMES[t] for t in guarded))
+            uncertain = "leanctx" in guarded and not probes["leanctx"].get("effective_config", False)
+            add("mcp-overlap", "warn" if uncertain else "pass",
+                "LeanCTX effective config was unavailable to the probe; overlap is unverified" if uncertain else
+                "no overlapping tool names across %s" % ", ".join(rt.MCP_NAMES[t] for t in guarded))
     cfg_path = hosts_mod.codex_config_path(c.home, c.env)
     codex_config = hosts_mod.read_codex_servers(cfg_path)
     codex_servers, codex_problem = codex_config
@@ -2212,10 +2222,12 @@ def run_verify(c):
     cm_registered = cm_state != "absent"  # unknown keeps the overlap tools hidden, as when it is registered
     if "leanctx" in exposed:
         shell = [t for t in exposed["leanctx"] if "shell" in str(t).lower()]
-        add("leanctx-no-shell", "fail" if shell else "pass",
+        effective = probes["leanctx"].get("effective_config", False)
+        add("leanctx-no-shell", "fail" if shell else ("pass" if effective else "warn"),
             ("lean-ctx still exposes shell tools (%s): the shell is the plain host shell, so LeanCTX's compressing shell "
              "must stay disabled (run wire/repair with --opt-in repair_tool_config)" % ", ".join(shell)) if shell else
-            "lean-ctx exposes no shell tool", tools=shell)
+            ("lean-ctx exposes no shell tool" if effective else
+             "LeanCTX effective config was unavailable to the probe; shell exposure is unverified"), tools=shell)
         still = stack_probe.leanctx_disabled_tools(exposed["leanctx"], [], exposed.get("agentmemory", []),
                                                    cm_active=cm_registered)
         rest = [t for t in still if t not in shell]
@@ -2224,7 +2236,9 @@ def run_verify(c):
                 "sessions) or that collide with agentmemory (disabled_tools incomplete): " + ", ".join(rest),
                 tools=rest)
         else:
-            add("leanctx-disabled-tools", "pass", "lean-ctx exposes only the tools it owns")
+            add("leanctx-disabled-tools", "pass" if effective else "warn",
+                "lean-ctx exposes only the tools it owns" if effective else
+                "LeanCTX effective config was unavailable to the probe; tool ownership is unverified")
         if still.unknown:
             notes.append("lean-ctx tools not known to be safe (review): " + ", ".join(still.unknown))
         if cm_state == "absent":
@@ -2242,8 +2256,8 @@ def run_verify(c):
             add("leanctx-hidden-tools", "warn", "cannot tell whether Context Mode is still registered (a host config.toml "
                 "cannot be read, needs Python 3.11+), so its overlap tools stay hidden until it can be read", findings=[])
         else:
-            add("leanctx-hidden-tools", "pass", "Context Mode is still registered, so its overlap tools stay hidden "
-                "on purpose (retire it to hand them to LeanCTX)", findings=[])
+            add("leanctx-hidden-tools", "warn", "Context Mode is still registered; its overlap tools should stay hidden "
+                "(retire it to hand them to LeanCTX)", findings=[])
     # duplicate registrations
     claude_json = read_json(hosts_mod.claude_json_path(c.home, c.env)) if "claude" in c.hosts else None
     settings = read_json(hosts_mod.claude_settings_path(c.home, c.env)) if "claude" in c.hosts else None

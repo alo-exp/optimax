@@ -296,22 +296,26 @@ def _base_env(env):
     return os.environ if env is None else env
 
 
-def ask(runner, base_env, argv, timeout=None, cwd=None, seed=None):
+def ask(runner, base_env, argv, timeout=None, cwd=None, seed=None, scratch=None, strict_seed=False):
     """Run ``argv`` through ``runner`` in a throw-away HOME (see scratch_env); the directory is removed afterwards.
 
     ``seed`` maps a path relative to the scratch HOME to a file copied there first (read-only use of the user's
     own settings, so the tool answers from them without being able to write back)."""
-    scratch = tempfile.mkdtemp(prefix="optimax-ask-")
+    owned_scratch = scratch is None
+    scratch = scratch or tempfile.mkdtemp(prefix="optimax-ask-")
     try:
         for rel, source in (seed or {}).items():
             try:
                 data = Path(source).read_bytes()
             except OSError:
+                if strict_seed:
+                    raise
                 continue
             stack_runtime.atomic_write(Path(scratch) / rel, data, root=scratch)
         return runner(list(argv), env=scratch_env(base_env, scratch), timeout=timeout, cwd=cwd)
     finally:
-        shutil.rmtree(scratch, ignore_errors=True)
+        if owned_scratch:
+            shutil.rmtree(scratch, ignore_errors=True)
 
 
 def _complete_env(env):

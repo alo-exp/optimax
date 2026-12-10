@@ -1142,6 +1142,30 @@ class CodexTomlBelow311Tests(StackCase):
 
 
 class VerifyTests(StackCase):
+    @needs_toml
+    def test_verify_never_filters_observed_tools_using_config(self):
+        self.wired()
+        # These are all checks consuming the adjusted LeanCTX tool list. The MCP
+        # check itself must also report the raw observation. No exceptions allowed:
+        # a configured disable is not evidence that the server enforced it.
+        allowlist = {}  # check id -> reason for accepting an unobserved adjustment
+        cases = (("mcp:leanctx", "ctx_shell"), ("leanctx-no-shell", "ctx_shell"),
+                 ("leanctx-disabled-tools", "ctx_graph"), ("mcp-overlap", "memory_save"))
+        self.put(self.leanctx_toml, 'disabled_tools = ["ctx_shell", "ctx_graph", "memory_save"]\n')
+        probes = {"leanctx": {"ok": True, "tools": ["ctx_shell", "ctx_graph", "memory_save"],
+                              "server": None, "error": None},
+                  "agentmemory": {"ok": True, "tools": ["memory_save"], "server": None, "error": None},
+                  "graphify": {"ok": True, "tools": [], "server": None, "error": None}}
+        with mock.patch.object(stack, "probe_mcp", return_value=probes):
+            result = self.js("verify")[1]
+        for check_id, name in cases:
+            with self.subTest(check=check_id):
+                check = self.check(result, check_id)
+                if check_id == "mcp:leanctx":
+                    self.assertIn(name, check["detail"]["tools"])
+                elif check_id not in allowlist:
+                    self.assertNotEqual(check["status"], "pass", check)
+
     def test_mcp_server_info_is_not_echoed_as_a_diagnostic(self):
         self.fake_tools(("graphify",))
         write_exe(self.bin / "graphify-mcp", STASH_SOURCES["graphify-mcp"].replace(
@@ -1734,11 +1758,17 @@ class LeanctxPolicyCliTests(StackCase):
         self.assertIn("disabled_tools", check["message"])
         self.assertIn("codex", check["message"])
 
+    def test_registered_context_mode_does_not_prove_tools_hidden(self):
+        self.legacy_stack()
+        self.put(self.leanctx_toml, self.OLD_POLICY)
+        check = self.check(self.js("verify", "--platform", "both")[1], "leanctx-hidden-tools")
+        self.assertNotEqual(check["status"], "pass", check)
+
     def test_hidden_tools_are_expected_and_not_reported_while_context_mode_is_still_registered(self):
         self.legacy_stack()
         self.put(self.leanctx_toml, self.OLD_POLICY)
         check = self.check(self.js("verify", "--platform", "both")[1], "leanctx-hidden-tools")
-        self.assertEqual(check["status"], "pass")
+        self.assertEqual(check["status"], "warn")
 
 
 class RepairHintSweepTests(unittest.TestCase):

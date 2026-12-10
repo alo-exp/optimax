@@ -249,7 +249,7 @@ class AskTests(UserCase):
                 self.assertIn("Ask the user once", lines[0])
                 self.assertIn("python3 -I -B ", lines[0])
                 self.assertIn("%s --root %s --session %s on --user <your-id> --platform %s"
-                              % (_hostcase.quote(SCRIPT), _hostcase.quote(str(self.root)), _hostcase.quote("s9"), platform), lines[0])
+                              % (_hostcase.quote(SCRIPT), _hostcase.quote(_hostcase.expected_root(self.root)), _hostcase.quote("s9"), platform), lines[0])
                 self.assertIn("export OPTIMAX_USER", lines[0])
                 self.assertFalse((self.root / "model-perf").exists())
                 self.assertIsNone(self.pinned())
@@ -437,8 +437,8 @@ class DashSessionCommandTests(unittest.TestCase):
             self.assertIn(" --session=-abc on --user bob", text)
             if len(str(root)) > 300:
                 self.assertIn("<project-root>", text)
-            command = [sys.executable, "-I", "-B", str(SCRIPT), "--root", str(root),
-                       "--session=-abc", "on", "--user", "bob"]
+            command = _hostcase.split(text)
+            command = [str(root) if arg == '<project-root>' else arg for arg in command]
             done = subprocess.run(command, capture_output=True, text=True, timeout=60,
                                   env=dict(os.environ, HOME=directory))
             self.assertEqual(done.returncode, 0, done.stderr)
@@ -448,12 +448,29 @@ class DashSessionCommandTests(unittest.TestCase):
             self.assertIn(" --session=-abc assess --json ", template)
             if len(str(root)) > 300:
                 self.assertIn("<project-root>", template)
-            request = shlex.split(template)[-1].replace("<run_id>", "r")
-            command = [sys.executable, "-I", "-B", str(SCRIPT), "--root", str(root), "--user", "bob",
-                       "--session=-abc", "assess", "--json", request]
+            command = _hostcase.split(template)
+            replacements = {'<project-root>': str(root), '<run_id>': 'r', '<integer 0-5>': '5',
+                            '<model id from the receipt>': 'm', '<effort from the receipt>': 'high',
+                            '<agent or thread id>': 'a', '<true|false>': 'true'}
+            for index, arg in enumerate(command):
+                for placeholder, value in replacements.items():
+                    arg = arg.replace(placeholder, value)
+                command[index] = arg
             done = subprocess.run(command, capture_output=True, text=True, timeout=60,
                                   env=dict(os.environ, HOME=directory))
-            self.assertNotIn("expected one argument", done.stderr)  # it reached the request: parsed as --session=-abc
+            self.assertEqual(done.returncode, 1)
+            self.assertIn('unknown run_id', done.stderr)  # parsed and reached the controller
+
+    def test_mutated_printed_command_is_rejected(self):
+        original = performance._ready_command
+
+        def broken(*args, **kwargs):
+            ready = original(*args, **kwargs)
+            return lambda user: ready(user).replace('--root', '--broken-root')
+
+        with patch.object(performance, '_ready_command', side_effect=broken):
+            with self.assertRaises(AssertionError):
+                self.check_printed_commands_parse_with_performance_py()
 
     def test_the_printed_commands_parse_with_performance_py(self):
         self.check_printed_commands_parse_with_performance_py()
