@@ -511,6 +511,7 @@ Known limits.
 - Context-stack service plan diffs hide secret-bearing command arguments in systemd units and launchd plists.
 - The five-tool upgrade guidance explains that only receipted overlap names are removed automatically and how to review names left disabled.
 - Make Stop hook abandon commands usable when a Claude helper is unidentified or has a matching transcript.
+- Clarified search typo thresholds in the website deployment guide.
 
 ## 0.7.5
 

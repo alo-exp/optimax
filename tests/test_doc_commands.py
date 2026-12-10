@@ -2576,3 +2576,10 @@ class V7LadderDocContracts(unittest.TestCase):
         entry = read('CHANGELOG.md').split('## 0.7.5\n', 1)[1].split('\n## 0.7.4', 1)[0]
         self.assertIn('1. Update to 0.7.5. No ledger migration is needed, and the policy stays '
                       '`optimal-ultra-ladder-v6`.', entry)
+
+
+class SearchThresholdDocTests(unittest.TestCase):
+    def test_pages_guide_states_query_length_thresholds(self):
+        text = normal(read('docs/GITHUB-PAGES.md'))
+        self.assertIn('fuzzy matching starts at four query characters', text)
+        self.assertIn('two edits are allowed at eight query characters', text)
