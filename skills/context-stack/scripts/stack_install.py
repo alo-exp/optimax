@@ -1529,6 +1529,10 @@ def plan_gitignore_block(project_root):
     block_text = GITIGNORE_BLOCK.replace("\n", eol)
     bom = "\ufeff" if original.startswith("\ufeff") else ""
     lines = original.removeprefix("\ufeff").splitlines(keepends=True)
+    markers = [ln.strip() for ln in lines if ln.strip() in (GITIGNORE_LINES[0], GITIGNORE_LINES[-1])]
+    if markers not in ([], [GITIGNORE_LINES[0]], [GITIGNORE_LINES[0], GITIGNORE_LINES[-1]]):
+        result.update(action="refused", reason="ambiguous agentmemory block markers")
+        return result
     begin = next((i for i, ln in enumerate(lines) if ln.strip() == GITIGNORE_LINES[0]), None)
     if begin is not None:
         end = next((i for i in range(begin, len(lines)) if lines[i].strip() == GITIGNORE_LINES[-1]), None)

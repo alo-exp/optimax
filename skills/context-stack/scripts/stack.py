@@ -388,7 +388,7 @@ def service_file_diff(path, content):
                           lambda m: m[1] + "***", text, flags=re.I)
         else:
             # A continued command cannot be safely redacted one line at a time.
-            if re.search(r'(?im)^\s*Exec(?:Start(?:Pre|Post)?|Reload)\s*=.*\\\s*$', text):
+            if re.search(r'(?im)^\s*Exec[A-Za-z]*\s*=.*\\\s*$', text):
                 return "(service diff withheld: continued command)\n"
             def command(match):
                 try:
@@ -396,7 +396,7 @@ def service_file_diff(path, content):
                     return match[1] + " ".join(shlex.quote(arg) for arg in stack_redact.mask_args(args))
                 except ValueError:
                     return match[1] + REDACTED
-            text = re.sub(r'(?im)^(\s*Exec(?:Start(?:Pre|Post)?|Reload)\s*=)([^\r\n]*)', command, text)
+            text = re.sub(r'(?im)^(\s*Exec[A-Za-z]*\s*=)([^\r\n]*)', command, text)
             text = re.sub(r'(?im)^(\s*Environment\s*=.*?\b[\w.-]*%s[\w.-]*=).*$' % _SECRET_NAME,
                           lambda m: m[1] + "***", text)
         # launchd plists may encode query separators as XML entities.
@@ -1684,41 +1684,68 @@ def run_leanctx_config(c, w, result):
         plan.steps.append(si.Step(kind="command", argv=list(change.argv), desc=" ".join(change.argv), timeout=60))
     path = hosts_mod.leanctx_config_path(c.home, c.env)
     try:
+        config_root = (hosts_mod._override_dir(c.env, "XDG_CONFIG_HOME") or c.home).resolve()
+        target = rt.contained_path(path, config_root)
         try:
-            path.stat()
-            exists = True
+            original_mode = target.stat().st_mode & 0o7777
         except FileNotFoundError:
-            exists = False
-        if exists:
+            original_mode = None
+        original = None
+        if original_mode is not None:
             stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
             backup = rt.backups_dir(c.env, c.home) / stamp / hosts_mod._backup_name(path)
-            rt.contained_path(backup, rt.state_write_root(c.env, c.home), follow_leaf=False)
-            root = os.path.commonpath((str(path.resolve()), str(backup.resolve())))
-            rt.backup_file(path, backup, root=root)
+            rt.backup_file(target, backup, root=rt.state_write_root(c.env, c.home), source_root=config_root)
+            original = backup.read_bytes()
             result["backups"].append(str(backup))
-    except (OSError, ValueError) as exc:
+        if rt.contained_path(path, config_root) != target:
+            raise OSError("lean-ctx config destination changed before update")
+    except (OSError, RuntimeError, ValueError) as exc:
         result["errors"].append("could not back up lean-ctx config before update (%s); left it unchanged" % exc)
         return
-    res = run_plan_preserving_instructions(c, plan)
+    def check_destination():
+        if rt.contained_path(path, config_root) != target:
+            raise OSError("lean-ctx config destination changed during update")
+
+    def rollback():
+        try:
+            check_destination()
+            if original is None:
+                rt.contained_path(target, config_root, follow_leaf=False).unlink(missing_ok=True)
+            else:
+                si.atomic_write(target, original, root=config_root, mode=original_mode, follow_leaf=False)
+        except OSError as exc:
+            result["errors"].append("lean-ctx config rollback failed: %s" % exc)
+
+    try:
+        res = run_plan_preserving_instructions(c, plan)
+        check_destination()
+    except (OSError, RuntimeError, ValueError) as exc:
+        result["errors"].append("lean-ctx config update failed: %s" % exc)
+        rollback()
+        return
     if not res["ok"]:
         result["notes"].append("`lean-ctx config set` did not succeed (%s); editing config.toml structurally" %
                                (res.get("error") or "unknown error"))
     remaining = [ch for ch in hosts_mod.plan_leanctx_config(c.home, c.env, w.disabled, command=w.leanctx_cmd,
                                                             shrink_cm_overlap=not w.cm_registered)
                  if ch.kind == "command"]
+    pending_applied = []
     if remaining:
-        path = hosts_mod.leanctx_config_path(c.home, c.env)
-        before = read_text(path)
         try:
+            before = read_text(path)
             after = edit_leanctx_text(before, leanctx_settings(remaining))
-        except ValueError as exc:
+        except (ValueError, OSError) as exc:
             result["errors"].append("lean-ctx config: %s" % exc)
+            rollback()
             return
         change = hosts_mod.Change(path, "update lean-ctx config.toml structurally", before, after, host="leanctx")
         applied = hosts_mod.apply([change], c.env, c.home)
-        result["errors"].extend(applied.errors)
-        result["applied"].extend(applied.applied)
         result["backups"].extend(applied.backups)
+        if applied.errors:
+            result["errors"].extend(applied.errors)
+            rollback()
+            return
+        pending_applied = applied.applied
     recheck = hosts_mod.plan_leanctx_config(c.home, c.env, w.disabled, command=w.leanctx_cmd,
                                             shrink_cm_overlap=not w.cm_registered)
     left = [ch for ch in recheck if ch.kind == "command"]
@@ -1728,19 +1755,23 @@ def run_leanctx_config(c, w, result):
                                 "reported as done: %s" % unverified[0].description)
     if left:
         result["errors"].append("lean-ctx config still lacks: " + "; ".join(" ".join(ch.argv[3:]) for ch in left))
-    if not left and not unverified:
-        _, after_config, error = leanctx_state(c)
-        if error:
-            result["errors"].append("lean-ctx config could not be read for receipt: %s" % error)
-            return
-        after_disabled = set(as_list((after_config or {}).get("disabled_tools")))
-        owned = (owned_before | ((after_disabled - before_disabled) & set(w.disabled or ()))) & after_disabled
-        receipt = hosts_mod.leanctx_config_path(c.home, c.env).parent / "optimax-disabled-tools.json"
-        try:
-            si.atomic_write(receipt, json.dumps({"schema": 1, "disabled_tools": sorted(owned)}, indent=2) + "\n",
-                            root=hosts_mod._override_dir(c.env, "XDG_CONFIG_HOME") or c.home, private_dir=True)
-        except OSError as exc:
-            result["errors"].append("lean-ctx disabled-tools receipt not written: %s" % exc)
+    if left or unverified:
+        rollback()
+        return
+    _, after_config, error = leanctx_state(c)
+    if error:
+        result["errors"].append("lean-ctx config could not be read for receipt: %s" % error)
+        rollback()
+        return
+    result["applied"].extend(pending_applied)
+    after_disabled = set(as_list((after_config or {}).get("disabled_tools")))
+    owned = (owned_before | ((after_disabled - before_disabled) & set(w.disabled or ()))) & after_disabled
+    receipt = path.parent / "optimax-disabled-tools.json"
+    try:
+        si.atomic_write(receipt, json.dumps({"schema": 1, "disabled_tools": sorted(owned)}, indent=2) + "\n",
+                        root=config_root, private_dir=True)
+    except OSError as exc:
+        result["errors"].append("lean-ctx disabled-tools receipt not written: %s" % exc)
 
 
 def execute_wire(c, view, w, post_install=True):
@@ -1866,6 +1897,8 @@ def execute_wire(c, view, w, post_install=True):
                 result["notes"].append("lean-ctx telemetry is off")
                 w.completed_gates.add("telemetry_off")
     # 5d. lean-ctx ctx_execute languages (opt-in; planned fresh because step 5 may have rewritten the config)
+    if view.opt(LEANCTX_EXECUTE_GATE) and w.skipped.get("leanctx") == "not installed":
+        failed.add(LEANCTX_EXECUTE_GATE)
     if view.opt(LEANCTX_EXECUTE_GATE) and "leanctx" in w.wire_tools:
         change = plan_leanctx_execute_languages(c)
         if change is not None and change.kind == "blocked":
@@ -2280,9 +2313,10 @@ def run_verify(c):
         want = rt.mcp_entries(payload, host="claude", cm_major=cm_major)
         missing = [rt.MCP_NAMES[t] for t in mcp_tools if rt.MCP_NAMES[t] not in servers]
         differ = [rt.MCP_NAMES[t] for t in mcp_tools if rt.MCP_NAMES[t] in servers and
-                  not hosts_mod.native_connect_entry(rt.MCP_NAMES[t], servers[rt.MCP_NAMES[t]]) and
-                  hosts_mod._view(servers[rt.MCP_NAMES[t]], ("command", "args", "env")) !=
-                  hosts_mod._view(want[rt.MCP_NAMES[t]], ("command", "args", "env"))]
+                  (hosts_mod.claude_stdio_conflict(servers[rt.MCP_NAMES[t]]) or
+                   (not hosts_mod.native_connect_entry(rt.MCP_NAMES[t], servers[rt.MCP_NAMES[t]]) and
+                    hosts_mod._view(servers[rt.MCP_NAMES[t]], ("command", "args", "env")) !=
+                    hosts_mod._view(want[rt.MCP_NAMES[t]], ("command", "args", "env"))))]
         if missing:
             add("claude-mcp", "fail", "~/.claude.json mcpServers is missing: " + ", ".join(missing))
         elif differ:

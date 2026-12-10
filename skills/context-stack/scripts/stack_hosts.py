@@ -343,13 +343,14 @@ def _view(entry: Optional[Mapping[str, Any]], keys: Iterable[str]) -> Dict[str, 
     return out
 
 
-def _decide(current: Any, desired: Mapping[str, Any], recorded: Optional[Mapping[str, Any]], adopt: bool) -> str:
+def _decide(current: Any, desired: Mapping[str, Any], recorded: Optional[Mapping[str, Any]], adopt: bool,
+            extra_keys: Iterable[str] = ()) -> str:
     """add | same | record | update | adopt | drift  (``same`` = identical and already recorded)."""
     if current is None:
         return "add"
     if not isinstance(current, Mapping):
         return "adopt" if adopt else "drift"
-    keys = _managed_keys(desired, recorded)
+    keys = _managed_keys(desired, recorded) | set(extra_keys)
     cur, want = _view(current, keys), _view(desired, keys)
     # extra env variables on an entry (user-added, or carried over from a folded alias) are not drift
     if isinstance(cur.get("env"), dict):
@@ -366,9 +367,10 @@ def _decide(current: Any, desired: Mapping[str, Any], recorded: Optional[Mapping
     return "adopt" if adopt else "drift"
 
 
-def _merged_entry(current: Mapping[str, Any], desired: Mapping[str, Any], recorded: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+def _merged_entry(current: Mapping[str, Any], desired: Mapping[str, Any], recorded: Optional[Mapping[str, Any]],
+                  extra_keys: Iterable[str] = ()) -> Dict[str, Any]:
     out = dict(current)
-    for key in _managed_keys(desired, recorded):
+    for key in _managed_keys(desired, recorded) | set(extra_keys):
         if key == "env" and isinstance(current.get("env"), dict):
             merged = dict(current["env"])
             merged.update(desired.get("env") or {})
@@ -441,6 +443,9 @@ def native_connect_entry(name: str, current: Any) -> bool:
     command, args = current.get("command"), current.get("args")
     if not isinstance(command, str) or command.replace("\\", "/").rsplit("/", 1)[-1] != "npx":
         return False
+    # A native bare command is host-resolved; an explicit path must be a real executable.
+    if command != "npx" and (not rt.is_launchable(command) or not rt.resolve_executable(command, None)):
+        return False
     if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
         return False
     return (args[1:] if args[:1] == ["-y"] else args) == ["@agentmemory/mcp"]
@@ -489,6 +494,10 @@ def _fold_entry(canonical: Mapping[str, Any], alias: Mapping[str, Any]) -> Dict[
     return out
 
 
+def claude_stdio_conflict(entry: Any) -> bool:
+    return isinstance(entry, Mapping) and ("url" in entry or entry.get("type", "stdio") != "stdio")
+
+
 def plan_claude_mcp(entries: Mapping[str, Mapping[str, Any]], home: Optional[Any] = None,
                     env: Optional[Mapping[str, str]] = None, adopt: bool = False,
                     pending: Optional[Mapping[str, str]] = None) -> List[Change]:
@@ -506,9 +515,11 @@ def plan_claude_mcp(entries: Mapping[str, Mapping[str, Any]], home: Optional[Any
     notes, receipts, drifts = [], [], []  # type: List[str], list, List[Change]
     drifting = set()  # canonical entries that are left unchanged: nothing may be folded into them
     for name, desired in entries.items():
-        if native_connect_entry(name, servers.get(name)):
+        current = servers.get(name)
+        extra_keys = ("type", "url") if claude_stdio_conflict(current) else ()
+        if not extra_keys and native_connect_entry(name, current):
             continue  # agentmemory's own `connect` entry: accepted as is (no drift, no overwrite, no receipt)
-        action = _decide(servers.get(name), desired, recorded.get(name), adopt)
+        action = _decide(current, desired, recorded.get(name), adopt, extra_keys)
         if action == "drift":
             drifting.add(name)
             drifts.append(_drift(path, "claude", name, servers.get(name), desired, text))
@@ -516,7 +527,7 @@ def plan_claude_mcp(entries: Mapping[str, Mapping[str, Any]], home: Optional[Any
             new_servers[name] = copy.deepcopy(dict(desired))
             notes.append("add mcpServers.{}".format(name))
         elif action in ("update", "adopt"):
-            new_servers[name] = _merged_entry(servers[name], desired, recorded.get(name)) \
+            new_servers[name] = _merged_entry(current, desired, recorded.get(name), extra_keys) \
                 if isinstance(servers.get(name), dict) else copy.deepcopy(dict(desired))
             notes.append("{} mcpServers.{}".format("adopt" if action == "adopt" else "update", name))
         if action in ("add", "update", "adopt", "record"):
@@ -768,14 +779,14 @@ def plan_codex_mcp(entries: Mapping[str, Mapping[str, Any]], home: Optional[Any]
             current = stack_toml.get_server(text, name)
             if name == "context-mode" and _cm_native_codex_entry(current, desired):
                 continue
-            if native_connect_entry(name, current):
+            if "url" not in (current or {}) and native_connect_entry(name, current):
                 continue  # agentmemory's own `connect` entry: accepted as is, as on Claude
-            action = _decide(current, desired, recorded.get(name), adopt)
+            action = _decide(current, desired, recorded.get(name), adopt, ("url",))
             if action == "drift":
                 drifting.add(name)
                 drifts.append(_drift(path, "codex", name, current, desired, original))
             elif action in ("add", "update", "adopt"):
-                keys = _managed_keys(desired, recorded.get(name))
+                keys = _managed_keys(desired, recorded.get(name)) | {"url"}
                 cur = current or {}
                 stale = [k for k in keys if k in cur and k not in desired and k != "env"]
                 text = stack_toml.set_server(text, name, dict(desired), remove_keys=stale)
@@ -789,7 +800,7 @@ def plan_codex_mcp(entries: Mapping[str, Mapping[str, Any]], home: Optional[Any]
             canon_cfg = stack_toml.get_server(text, canon)
             if alias_cfg is not None and canon_cfg is not None and _alias_is_tool(canon, alias, alias_cfg):
                 carry = {k: v for k, v in alias_cfg.items()
-                         if k not in ("command", "args", "env") and k not in canon_cfg and not isinstance(v, dict)}
+                         if k not in ("command", "args", "env", "url") and k not in canon_cfg and not isinstance(v, dict)}
                 alias_env = alias_cfg.get("env") if isinstance(alias_cfg.get("env"), dict) else {}
                 canon_env = canon_cfg.get("env") if isinstance(canon_cfg.get("env"), dict) else {}
                 extra_env = {k: v for k, v in alias_env.items() if k not in canon_env}
@@ -1011,7 +1022,7 @@ def plan_retire_codex(home: Optional[Any] = None, env: Optional[Mapping[str, str
             original = _read_text(cfg, pending)
         except ValueError as exc:
             return changes + [_blocked(cfg, "codex", str(exc), None)]
-        if original:
+        if (original or "").strip():
             try:
                 tables = stack_toml.loads(original).get(stack_toml.ROOT)
                 names = [n for n, e in tables.items() if _is_cm_server(n, e)] if isinstance(tables, dict) else []

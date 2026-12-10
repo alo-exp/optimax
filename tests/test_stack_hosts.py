@@ -752,8 +752,9 @@ class ApplyTests(HostCase):
                         name = func.attr if isinstance(func, ast.Attribute) else getattr(func, 'id', '')
                         if name in operations:
                             sites.append(root.parent.name + '/' + path.name + ':' + name)
+        # LeanCTX vendor repair adds one backup read and one contained rollback write.
         self.assertEqual(hashlib.sha256('\n'.join(sorted(sites)).encode()).hexdigest(),
-                         'a26b3667ff5cbfdd56d94392673e1d073d3cae75b28d8875d86b1af5246d93ba', sites)
+                         '4d2c14a5ec5024bad92892cfd0576aaaeec2c631b216be0aa14c41e966c3286e', sites)
         self.test_bom_backup_and_rollback_are_byte_exact()
 
     def test_bom_backup_and_rollback_are_byte_exact(self):
@@ -1611,7 +1612,9 @@ class AgentmemoryConnectEntryTests(HostCase):
         self.assertEqual(sh.plan_claude_mcp({"agentmemory": ENTRIES["agentmemory"]}, self.home, self.env), [])
 
     def test_npx_by_path_and_without_dash_y_are_accepted(self):
-        for command, args in (("/usr/local/bin/npx", ["-y", "@agentmemory/mcp"]), ("npx", ["@agentmemory/mcp"])):
+        npx = self.put(self.root / "npx", "#!/bin/sh\nexit 0\n")
+        npx.chmod(0o700)
+        for command, args in ((str(npx), ["-y", "@agentmemory/mcp"]), ("npx", ["@agentmemory/mcp"])):
             with self.subTest(command=command, args=args):
                 self.put(self.claude_json, {"mcpServers": {"agentmemory": {"command": command, "args": args}}})
                 self.assertEqual(sh.plan_claude_mcp({"agentmemory": ENTRIES["agentmemory"]}, self.home, self.env), [])
@@ -1951,10 +1954,14 @@ class BatchFiveReceiptAndHookShapeTests(HostCase):
     def test_p4b_c3r1_03_a_non_object_receipt_entry_is_backed_up_and_a_null_entry_is_not(self):
         for entry in self.BAD_ENTRIES:
             path = self.put_receipt(entry)
-            self.assertIsNotNone(sh.backup_corrupt_receipts(self.env, self.home), entry)
+            original = path.read_bytes()
+            moved = sh.backup_corrupt_receipts(self.env, self.home)
+            self.assertIsNotNone(moved, entry)
             self.assertFalse(path.exists())
-            for backup in path.parent.glob("receipts.json.corrupt-*"):
-                backup.unlink()
+            backups = list(path.parent.glob("receipts.json.corrupt-*"))
+            self.assertEqual(backups, [Path(moved)])
+            self.assertEqual(backups[0].read_bytes(), original)
+            backups[0].unlink()
         path = self.put_receipt(None)
         self.assertIsNone(sh.backup_corrupt_receipts(self.env, self.home))
         self.assertTrue(path.exists())

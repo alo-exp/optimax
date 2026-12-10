@@ -722,6 +722,37 @@ class InstallTests(StackCase):
 
 # ===================================================================== wire
 class WireTests(StackCase):
+    @needs_toml
+    def test_adopting_codex_url_only_table_converges_to_stdio(self):
+        self.hosts(claude=False)
+        self.fake_tools(("graphify", "graphify-mcp"))
+        self.put(self.codex_toml, '[mcp_servers.graphify]\nurl = "https://example.invalid/mcp"\nstartup_timeout_sec = 42\n')
+        args = ("--tools", "graphify", "--platform", "codex")
+        code, result = self.js("wire", *args, "--yes", "--adopt")
+        self.assertEqual(code, 0, result)
+        entry = stack_toml.get_server(self.codex_toml.read_text(), "graphify")
+        self.assertNotIn("url", entry)
+        self.assertEqual(entry["startup_timeout_sec"], 42)
+        self.assertEqual(self.check(self.js("verify", *args)[1], "codex-mcp")["status"], "pass")
+
+    def test_adopting_claude_http_entry_converges_to_stdio(self):
+        self.hosts(codex=False)
+        self.fake_tools(("graphify", "graphify-mcp"))
+        self.put(self.claude_json, {"mcpServers": {"graphify": {
+            "type": "http", "url": "https://example.invalid/mcp", "keep": "user option"}}})
+        args = ("--tools", "graphify", "--platform", "claude")
+        code, result = self.js("wire", *args, "--yes", "--adopt")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.check(self.js("verify", *args)[1], "claude-mcp")["status"], "pass")
+        data = self.jread(self.claude_json)
+        entry = data["mcpServers"]["graphify"]
+        self.assertIn(entry.get("type", "stdio"), ("stdio",))
+        self.assertNotIn("url", entry)
+        self.assertEqual(entry["keep"], "user option")
+        entry.update(type="http", url="https://example.invalid/mcp")
+        self.put(self.claude_json, data)
+        self.assertEqual(self.check(self.js("verify", *args)[1], "claude-mcp")["status"], "warn")
+
     def test_failed_leanctx_handshake_still_repairs_config_and_preserves_receipt(self):
         self.hosts(codex=False)
         self.fake_tools(("lean-ctx",))
@@ -1546,6 +1577,47 @@ class CodexRegistrationVerifyTests(StackCase):
 
 @needs_toml
 class LeanctxBackupCliTests(StackCase):
+    @_hostcase.needs_symlinks
+    def test_approved_config_repair_refuses_out_of_home_leaf(self):
+        self.full_stack()
+        outside = self.put(self.base / "outside.toml", 'disabled_tools = ["mine"]\n')
+        original = outside.read_bytes()
+        self.leanctx_toml.parent.mkdir(parents=True)
+        self.leanctx_toml.symlink_to(outside)
+        with mock.patch.object(stack, "run_plan_preserving_instructions", return_value={"ok": False}) as vendor:
+            code, result = self.js("wire", "--tools", "leanctx", "--platform", "claude", "--yes",
+                                   "--opt-in", "repair_tool_config")
+        self.assertNotEqual(code, 0, result)
+        vendor.assert_not_called()
+        self.assertEqual(outside.read_bytes(), original)
+        self.assertFalse(any(Path(backup).read_bytes() == original for backup in result["backups"]))
+
+    @needs_toml
+    def test_failed_vendor_config_repair_restores_prior_state(self):
+        self.full_stack()
+        original = b'# exact original\r\ndisabled_tools = ["mine"]\r\n'
+        receipt = self.leanctx_toml.parent / "optimax-disabled-tools.json"
+        self.leanctx_toml.parent.mkdir(parents=True)
+
+        def damage_config(*args):
+            self.leanctx_toml.write_bytes(b"[")
+            return {"ok": False, "error": "vendor failed"}
+
+        for before in (original, None):
+            with self.subTest(before=before):
+                if before is not None:
+                    self.leanctx_toml.write_bytes(before)
+                else:
+                    self.leanctx_toml.unlink(missing_ok=True)
+                with mock.patch.object(stack, "run_plan_preserving_instructions", side_effect=damage_config) as vendor:
+                    code, result = self.js("wire", "--tools", "leanctx", "--platform", "claude", "--yes",
+                                           "--opt-in", "repair_tool_config")
+                vendor.assert_called_once()
+                self.assertNotEqual(code, 0, result)
+                self.assertIn("could not be checked after the update", "\n".join(result["errors"]))
+                self.assertFalse(receipt.exists())
+                self.assertEqual(self.leanctx_toml.read_bytes() if self.leanctx_toml.exists() else None, before)
+
     def test_successful_config_command_backs_up_original_bytes(self):
         self.full_stack()
         original = b'# distinctive original\r\ndisabled_tools = ["mine"]\r\n'
@@ -1934,6 +2006,18 @@ class LeanctxTelemetryCliTests(StackCase):
 
 
 class LeanctxExecuteLanguagesCliTests(StackCase):
+    def test_missing_leanctx_does_not_keep_fresh_language_opt_in(self):
+        self.hosts(codex=False)
+        code, result = self.js("wire", "--tools", "leanctx", "--platform", "claude", "--yes",
+                               "--opt-in", "leanctx_execute_languages")
+        if stack_toml.tomllib is None:
+            self.assertEqual(code, 2, result)
+            self.assertEqual(result["requires"], "python>=3.11")
+        else:
+            self.assertEqual(code, 1, result)
+            self.assertEqual(result["skipped_tools"], {"leanctx": "not installed"})
+        self.assertFalse(stack.si.opted_in("leanctx_execute_languages", self.home, self.env))
+
     """`ctx_execute` runs python/javascript only after an approval neither host can show, unless the global lean-ctx
     config lists the language in `execute_allowed_languages`: an opt-in gate sets it, verify reports it."""
 
@@ -3014,7 +3098,8 @@ class PluginReplacementSafetyTests(StackCase):
                                                               "type": "http", "url": "http://127.0.0.1:1"}}})
         code, preview = self.js("wire", "--tools", "leanctx", "--yes", "--platform", "claude",
                                 "--opt-in", "disable_cm_plugin", "--dry-run")
-        self.assertEqual(code, 0, preview)
+        self.assertEqual(code, 1, preview)
+        self.assertTrue(any("--adopt" in drift for drift in preview["drift"]))
         self.assertNotIn("disable_cm_plugin", [i.get("gate") for i in preview["items"]])
 
     def test_wire_keeps_plugin_enabled_if_shared_registration_write_fails(self):
@@ -3319,6 +3404,24 @@ class AgentmemoryConnectEntryCliTests(StackCase):
     CLAUDE_CONNECT = {"command": "npx", "args": ["-y", "@agentmemory/mcp"],
                       "env": {"AGENTMEMORY_SECRET": "${AGENTMEMORY_SECRET:-}", "AGENTMEMORY_TOOLS": "${AGENTMEMORY_TOOLS:-all}",
                               "AGENTMEMORY_URL": "${AGENTMEMORY_URL:-http://localhost:3111}"}}
+    @needs_toml
+    def test_verify_rejects_missing_absolute_native_npx_on_both_hosts(self):
+        self.full_stack()
+        self.assertEqual(self.wire_all()[0], 0)
+        npx = str(self.bin / "npx")
+        entry = dict(self.CLAUDE_CONNECT, command=npx)
+        claude = self.jread(self.claude_json)
+        claude["mcpServers"]["agentmemory"] = entry
+        self.put(self.claude_json, claude)
+        self.codex_toml.write_text(stack_toml.set_server(self.codex_toml.read_text(), "agentmemory", entry))
+        verdict = self.js("verify")[1]
+        self.assertEqual(self.check(verdict, "codex-mcp")["status"], "fail")
+        self.assertEqual(self.check(verdict, "claude-mcp")["status"], "warn")
+        write_exe(self.bin / "npx", "pass\n")
+        verdict = self.js("verify")[1]
+        self.assertEqual(self.check(verdict, "codex-mcp")["status"], "pass")
+        self.assertEqual(self.check(verdict, "claude-mcp")["status"], "pass")
+
     CODEX_CONNECT = ('[mcp_servers.agentmemory]\ncommand = "npx"\nargs = ["-y", "@agentmemory/mcp"]\n\n'
                      '[mcp_servers.agentmemory.env]\nAGENTMEMORY_URL = "http://localhost:3111"\n')
 
@@ -3563,6 +3666,16 @@ class TomlRefusalBeforeSideEffectsTests(NoTomlCase):
         self.assertEqual(out.count("needs Python 3.11+") + err.count("needs Python 3.11+"), 1)
         self.assertEqual(self.snapshot(), before)  # hooks.json not stripped, consent not revoked
         self.assertTrue(stack.si.granted("context_mode", "wire", self.home, self.env))
+
+    def test_retiring_with_whitespace_only_codex_config_needs_no_toml(self):
+        self.legacy_stack()
+        self.put(self.codex_toml, " \t\n\n")
+        original = self.codex_toml.read_bytes()
+        hooks = self.codex_hooks.read_bytes()
+        code, result = self.js("retire", "--tools", "rtk,context_mode", "--yes", "--platform", "codex")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.codex_toml.read_bytes(), original)
+        self.assertNotEqual(self.codex_hooks.read_bytes(), hooks)
 
     def test_retiring_rtk_alone_needs_no_toml(self):
         self.legacy_stack()
@@ -5434,6 +5547,19 @@ class BatchFiveWireTests(StackCase):
 
 class DiffRedactionUnitTests(unittest.TestCase):
     SENTINEL = "SENTINEL-UNIT-3d7a"
+
+    def test_systemd_stop_commands_hide_tokens_on_both_sides_and_continuations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.service"
+            for directive in ("ExecStop", "ExecStopPost"):
+                for continuation in (False, True):
+                    old = "%s=/bin/old --token %s\n" % (directive, self.SENTINEL)
+                    new = "%s=/bin/new --token %s-new\n" % (directive, self.SENTINEL)
+                    if continuation:
+                        old = old.replace("--token ", "--token \\\n  ")
+                    path.write_text(old, encoding="utf-8")
+                    diff = stack.service_file_diff(str(path), new)
+                    self.assertNotIn(self.SENTINEL, diff)
 
     def test_json_env_values_are_hidden_and_key_names_kept(self):
         before = json.dumps({"mcpServers": {"a": {"command": "x", "env": {"ORG": self.SENTINEL}}}}, indent=2) + "\n"
