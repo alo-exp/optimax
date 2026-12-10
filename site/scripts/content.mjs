@@ -41,14 +41,15 @@ const LAYOUT_IDS = ['content', 'site-nav', 'theme-toggle', 'menu-toggle', 'doc-s
 export const escapeHtml = (text) => String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const escapeAttr = (text) => escapeHtml(text).replace(/\n/g, '&#10;');
 
-// The ids GitHub gives headings, so an anchor that works in the repository works on the site:
-// lowercase, punctuation dropped, each space a hyphen, repeats numbered -1, -2.
+// Lowercase, drop punctuation, replace each space with a hyphen, and suffix
+// collisions with the first available number. Site layout ids are reserved;
+// the empty reserved list is used separately for GitHub repository links.
 function slugger(reserved = LAYOUT_IDS) {
   const seen = new Map(reserved.map((id) => [id, 0]));
   return (text) => {
     const slug = text.trim().toLowerCase().replace(/[^\p{L}\p{N}\p{M}\s_-]/gu, '').replace(/\s/g, '-') || 'section';
     let id = slug;
-    while (seen.has(id)) {
+    while (seen.has(id) || (reserved === LAYOUT_IDS && /^doc-group-\d+$/.test(id))) {
       seen.set(slug, (seen.get(slug) ?? 0) + 1);
       id = `${slug}-${seen.get(slug)}`;
     }
