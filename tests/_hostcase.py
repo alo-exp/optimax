@@ -19,6 +19,12 @@ def quote(text):
     return '"' + text + '"' if is_windows() else shlex.quote(text)
 
 
+def expected_root(root):
+    """The guard's platform-aware root word, before shell quoting."""
+    import dispatch_guard
+    return split(dispatch_guard._quote(str(root), "<project-root>", windows=is_windows()))[0]
+
+
 def split(line):
     """The words of a printed command line, undoing `quote` (Windows keeps backslashes, drops the double quotes)."""
     if not is_windows():

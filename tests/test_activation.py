@@ -634,7 +634,7 @@ class HookOutputTests(Sandbox):
                 self.assertIn("sess-123", text)
                 self.assertIn("python3 -I -B", text)
                 self.assertIn(str(SCRIPTS / "performance.py"), text)
-                self.assertIn("--root " + _hostcase.quote(str(self.root)), text)
+                self.assertIn("--root " + _hostcase.quote(_hostcase.expected_root(self.root)), text)
                 self.assertIn("--user alice", text)
                 self.assertIn("--session sess-123", text)
                 self.assertIn(" status", text)
@@ -755,7 +755,7 @@ class HookOutputTests(Sandbox):
                     text = self.context(self.payload(source), env)
                     self.assertIsNotNone(text, "an existing ledger should trigger a status hint")
                     self.assertIn("Do not assume Optimax is on", text)
-                    expected = ["python3", "-I", "-B", str(SCRIPTS / "performance.py"), "--root", str(self.root),
+                    expected = ["python3", "-I", "-B", str(SCRIPTS / "performance.py"), "--root", _hostcase.expected_root(self.root),
                                 "--session", self.payload(source)["session_id"], "status"]
                     self.assertEqual([_hostcase.split(x) for x in re.findall(r"`([^`]+)`", text)], [expected])
                     self.assertNotIn("Ask the user", text)
@@ -948,7 +948,7 @@ class HookOutputTests(Sandbox):
         self.put(self.project_file(), record("on", user="alice"))
         payload = self.payload(cwd=str(other), transcript_path=self.claude_transcript())
         text = self.context(payload, {"CLAUDE_PROJECT_DIR": str(self.root)})
-        self.assertIn("--root " + _hostcase.quote(str(self.root)), text)
+        self.assertIn("--root " + _hostcase.quote(_hostcase.expected_root(self.root)), text)
 
     def test_unknown_host_keeps_project_dir_first_and_falls_back_to_cwd(self):
         # Adapted: the cloud branch preferred cwd for an unknown host whenever CLAUDE_PROJECT_DIR was not an ancestor
@@ -961,10 +961,10 @@ class HookOutputTests(Sandbox):
         activation.write_default(other, "project", "bob", True, env={}, home=self.home, now=NOW)
         self.put(self.project_file(), record("on", user="alice"))
         text = self.context(self.payload(cwd=str(other)), {"CLAUDE_PROJECT_DIR": str(self.root)})
-        self.assertIn("--root " + _hostcase.quote(str(self.root)), text)
+        self.assertIn("--root " + _hostcase.quote(_hostcase.expected_root(self.root)), text)
         self.assertNotIn(str(other), text)
         text = self.context(self.payload(cwd=str(sub)), {"CLAUDE_PROJECT_DIR": str(self.root)})
-        self.assertIn("--root " + _hostcase.quote(str(self.root)), text)
+        self.assertIn("--root " + _hostcase.quote(_hostcase.expected_root(self.root)), text)
         empty = self.base / "empty"
         empty.mkdir()
         text = self.context(self.payload(cwd=str(other)), {"CLAUDE_PROJECT_DIR": str(empty)})
@@ -1968,7 +1968,7 @@ class ReleaseFixTests(Sandbox):
         activation.write_default(root, "project", "alice", True, env={}, home=self.home, now=NOW)
         text = self.text(self.payload(cwd=str(root)))
         self.assertIn(_hostcase.quote(str(SCRIPTS / "performance.py")), text)
-        self.assertIn("--root " + _hostcase.quote(str(root)), text)
+        self.assertIn("--root " + _hostcase.quote(_hostcase.expected_root(root)), text)
         words = text[text.index("--root "):text.index(" --session ")]
         shell = subprocess.run(["/bin/sh", "-c", "printf '%s\\n' " + words], cwd=str(self.base),
                                capture_output=True, timeout=10)
@@ -1999,7 +1999,7 @@ class ReleaseFixTests(Sandbox):
         other.mkdir()
         activation.write_default(self.root, "project", "alice", True, env={}, home=self.home, now=NOW)
         text = self.text(self.payload(), env={"CLAUDE_PROJECT_DIR": str(other)})
-        self.assertIn("--root " + _hostcase.quote(str(self.root)), text)
+        self.assertIn("--root " + _hostcase.quote(_hostcase.expected_root(self.root)), text)
         self.assertNotIn(str(other), text)
 
     def test_cwd_ledger_is_used_when_the_env_project_has_no_default_or_ledger(self):
@@ -2009,7 +2009,7 @@ class ReleaseFixTests(Sandbox):
         (self.root / "model-perf" / "alice-model-perf.csv").write_text("x")
         text = self.text(self.payload("resume"), env={"CLAUDE_PROJECT_DIR": str(other)})
         self.assertIn("bounded Executors", text)
-        self.assertIn("--root " + _hostcase.quote(str(self.root)), text)
+        self.assertIn("--root " + _hostcase.quote(_hostcase.expected_root(self.root)), text)
 
     def test_env_project_with_a_default_wins_over_the_cwd_project(self):
         other = self.base / "other"
@@ -2017,7 +2017,7 @@ class ReleaseFixTests(Sandbox):
         activation.write_default(self.root, "project", "alice", True, env={}, home=self.home, now=NOW)
         activation.write_default(other, "project", "bob", True, env={}, home=self.home, now=NOW)
         text = self.text(self.payload(cwd=str(other)), env={"CLAUDE_PROJECT_DIR": str(self.root)})
-        self.assertIn("--root " + _hostcase.quote(str(self.root)), text)
+        self.assertIn("--root " + _hostcase.quote(_hostcase.expected_root(self.root)), text)
         self.assertNotIn(str(other), text)
 
     def test_env_and_cwd_naming_one_project_report_it_once(self):

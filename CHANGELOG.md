@@ -388,6 +388,9 @@ Release and packaging:
 - Activation tests skip symbolic-link scenarios when links are unavailable while retaining independent write-failure coverage.
 - Stack and portability tests guard symbolic-link scenarios on hosts without link privileges.
 
+- Command tests accept safe root placeholders on long Windows paths.
+- Controller command tests execute the printed commands and detect corrupted arguments.
+
 Docs.
 
 - `INSTALL.md` drops the 0.2.0, 0.4.0 and Claude Code 2.1.283 notes. It gives the Python floor (3.9, and 3.11 only for context-stack TOML edits), the Claude and Codex upgrade commands, the Codex trust steps for four hooks, the guard self-test, `OPTIMAX_USER` and the `claude -p` permission rule.

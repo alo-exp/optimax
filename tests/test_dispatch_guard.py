@@ -321,6 +321,23 @@ class AllowTests(GuardCase):
 
 
 class DenyTests(GuardCase):
+    def test_headless_prepare_accepts_windows_placeholder(self):
+        from unittest.mock import patch
+        import dispatch_guard
+        original_quote = dispatch_guard._quote
+        original_denial = self.denial
+
+        def quote(text, placeholder, windows=None):
+            if str(text) == str(self.root):
+                return original_quote('x' * 301, placeholder, windows=True)
+            return original_quote(text, placeholder, windows=windows)
+
+        def denial(*args, **kwargs):
+            return original_denial(*args, **kwargs).replace(str(self.root), '<project-root>')
+
+        with patch.object(dispatch_guard, '_quote', side_effect=quote), patch.object(self, 'denial', side_effect=denial):
+            self.test_headless_prepare_corrections_are_single_json_commands()
+
     def setUp(self):
         super().setUp()
         self.engine_ = self.enable()
@@ -329,7 +346,7 @@ class DenyTests(GuardCase):
         reason = self.denial(self.payload())
         self.assertIn("prepare", reason)
         argv = _hostcase.split(next(line for line in reason.splitlines() if JSON_PREPARE in line))
-        self.assertEqual(argv[:-1], ["python3", "-I", "-B", str(PERFORMANCE), "--root", str(self.root), "--user", "alice",
+        self.assertEqual(argv[:-1], ["python3", "-I", "-B", str(PERFORMANCE), "--root", _hostcase.expected_root(self.root), "--user", "alice",
                                     "--session", SESSION, "prepare", "--json"])
         self.assertNotIn("/tmp/optimax-request.json", reason)
         self.assertNotIn("cat >", reason)
@@ -1120,7 +1137,7 @@ class CodexAllowDenyTests(GuardCase):
         lines = reason.splitlines()
         self.assertEqual(len(lines), 6, reason)
         argv = _hostcase.split(lines[1])
-        self.assertEqual(argv[4:-1], ["--root", str(self.root), "--user", "alice", "--session", SESSION, "prepare", "--json"])
+        self.assertEqual(argv[4:-1], ["--root", _hostcase.expected_root(self.root), "--user", "alice", "--session", SESSION, "prepare", "--json"])
         self.assertEqual(json.loads(argv[-1])["platform"], "codex")
         self.assertEqual(lines[2], "Then name the task `ox_<first 12 of run_id>[_<label>]` (task_name_marker in the prepare "
                                    "output); Codex hides the brief from hooks.")
@@ -1677,7 +1694,7 @@ class DamagedLedgerTests(GuardCase):
         self.assertEqual([item[-1] for item in argv], ["doctor", "off"], reason)
         for item in argv:
             self.assertEqual(item[:4], ["python3", "-I", "-B", str(PERFORMANCE)])
-            self.assertEqual(item[4:10], ["--root", str(self.root), "--user", "alice", "--session", session])
+            self.assertEqual(item[4:10], ["--root", _hostcase.expected_root(self.root), "--user", "alice", "--session", session])
         self.assertIn("alice-model-perf.csv", reason)
         return reason
 
@@ -1797,8 +1814,9 @@ class BoundRootTests(GuardCase):
         with self.ledger().open("w", newline="", encoding="utf-8") as stream:
             csv.writer(stream).writerows(rows)
         reason = self.denial(self.payload())
-        self.assertIn("--root %s " % _hostcase.quote(str(link)), reason)
-        self.assertNotIn(_hostcase.quote(str(self.root)), reason)
+        self.assertIn("--root %s " % _hostcase.quote(_hostcase.expected_root(link)), reason)
+        if _hostcase.expected_root(link) != _hostcase.expected_root(self.root):
+            self.assertNotIn(_hostcase.quote(_hostcase.expected_root(self.root)), reason)
 
     def test_a_bound_root_that_is_another_directory_is_not_printed(self):
         self.enable()
@@ -1810,7 +1828,7 @@ class BoundRootTests(GuardCase):
         with self.ledger().open("w", newline="", encoding="utf-8") as stream:
             csv.writer(stream).writerows(rows)
         reason = self.denial(self.payload())
-        self.assertIn("--root %s " % _hostcase.quote(str(self.root)), reason)
+        self.assertIn("--root %s " % _hostcase.quote(_hostcase.expected_root(self.root)), reason)
 
 
 class RealCorruptLedgerTests(GuardCase):
@@ -2457,13 +2475,13 @@ class StopHookTests(GuardCase):
         self.assertEqual(lines[1], "1 helper run of this session is prepared but not assessed:")
         self.assertIn("run %s (executor low, haiku-test" % run["run_id"], reason)
         base = "python3 -I -B {} --root {} --user alice --session {}".format(
-            _hostcase.quote(str(PERFORMANCE)), _hostcase.quote(str(self.root)), SESSION)
+            _hostcase.quote(str(PERFORMANCE)), _hostcase.quote(_hostcase.expected_root(self.root)), SESSION)
         self.assertIn(base + " --no-helper-id abandon " + run["run_id"], lines)
         self.assertIn("python3 -I -B {} claude --session-id {} --run-id {}".format(
             _hostcase.quote(str(SCRIPTS / "receipt.py")), SESSION, run["run_id"]), lines)
         self.assertIn("assess --json", reason)
         self.assertNotIn("<<", reason)
-        self.assertNotRegex(reason, r"<[^>]+>")
+        self.assertNotRegex(reason.replace("<project-root>", ""), r"<[^>]+>")
         self.assertNotIn("hookSpecificOutput", reason)
 
     def test_pasted_stop_commands_work_for_multiple_runs_on_both_hosts(self):
@@ -2519,7 +2537,7 @@ class StopHookTests(GuardCase):
                 reason = json.loads(result.stdout)["reason"]
                 commands = [_hostcase.split(line) for line in reason.splitlines() if line.startswith("python3 ")]
                 self.assertNotIn("<<", reason)
-                self.assertNotRegex(reason, r"<[^>]+>")
+                self.assertNotRegex(reason.replace("<project-root>", ""), r"<[^>]+>")
                 self.assertEqual(sum(Path(words[3]).name == "receipt.py" for words in commands), len(runs))
                 found = []
                 for words in commands:
@@ -2755,9 +2773,9 @@ class StandingDefaultTests(GuardCase):
                 lines = reason.splitlines()
                 self.assertEqual(lines[1], self.unset_line)
                 on, off = self.commands(reason)
-                self.assertEqual(_hostcase.split(on)[4:], ["--root", str(self.root), "--user", "alice", "--session", SESSION,
+                self.assertEqual(_hostcase.split(on)[4:], ["--root", _hostcase.expected_root(self.root), "--user", "alice", "--session", SESSION,
                                                        "on", "--source", "auto:project", "--platform", host])
-                self.assertEqual(_hostcase.split(off)[4:], ["--root", str(self.root), "--user", "alice", "--session", SESSION,
+                self.assertEqual(_hostcase.split(off)[4:], ["--root", _hostcase.expected_root(self.root), "--user", "alice", "--session", SESSION,
                                                         "off"])
                 self.assertEqual(len(lines), 4, reason)
                 self.assertNotIn("optimax-run", reason)
@@ -2805,7 +2823,7 @@ class StandingDefaultTests(GuardCase):
         self.denial(self.payload())
         stop = {"session_id": SESSION, "cwd": str(self.root), "hook_event_name": "Stop", "stop_hook_active": False}
         reason = json.loads(self.run_guard(stop).stdout)["reason"]
-        self.assertNotRegex(reason, r"<[^>]+>")
+        self.assertNotRegex(reason.replace("<project-root>", ""), r"<[^>]+>")
         choices = [_hostcase.split(line)[-2:] for line in self.commands(reason) if "--platform" in line]
         self.assertEqual(choices, [["--platform", "claude"], ["--platform", "codex"]])
         self.assertEqual(self.tree(), before)
@@ -2833,7 +2851,7 @@ class StandingDefaultTests(GuardCase):
         self.assertEqual(claude_on[-5:], ["on", "--source", "auto:env", "--platform", "claude"])
         self.assertEqual(codex_on[-3:], ["on", "--platform", "codex"])
         self.assertEqual(off[-1], "off")
-        self.assertNotRegex(reason, r"<[^>]+>")
+        self.assertNotRegex(reason.replace("<project-root>", ""), r"<[^>]+>")
 
     def test_a_null_transcript_stop_under_codex_home_prints_the_codex_form(self):
         # PX-C3R1-04: {"transcript_path": null} is Codex for activation; the guard printed `<claude|codex>` and kept the
@@ -2949,7 +2967,7 @@ class CloudBranchGuardTests(GuardCase):
         env_run = self.prepare_codex(other_engine)
         env = dict(self.env, CLAUDE_PROJECT_DIR=str(other))
         reason = self.denial(self.codex_payload(task_name="ox_%s_x" % env_run["run_id"][:12]), env=env)
-        self.assertIn(_hostcase.quote(str(self.root)), reason)  # the command names the cwd project
+        self.assertIn(_hostcase.quote(_hostcase.expected_root(self.root)), reason)  # the command names the cwd project
         cwd_run = self.prepare_codex(Engine(self.root, "alice"))
         self.assertAllowed(self.codex_payload(task_name="ox_%s_x" % cwd_run["run_id"][:12]), env=env)
 

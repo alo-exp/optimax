@@ -212,6 +212,29 @@ def fixture_hazards(source):
     return hazards
 
 
+class PrintedRootScanTests(unittest.TestCase):
+    def test_printed_command_assertions_use_expected_root(self):
+        # Reviewed exceptions are keyed by file and line, with a reason.
+        allowlist = {('test_performance_controller.py', '"git", "-C", str(self.root)'):
+                     'Git restore prints a literal working directory, not a guard/controller root.'}
+        violations = []
+        for path in HERE.glob('test_*.py'):
+            source = path.read_text(encoding='utf-8')
+            tree = ast.parse(source)
+            for node in ast.walk(tree):
+                if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                        and node.func.attr.startswith('assert')):
+                    continue
+                text = ast.get_source_segment(source, node)
+                if not any(x in text for x in ('str(self.root)', 'str(root)')):
+                    continue
+                if not any(x in text for x in ('argv', 'command', 'reason', '_hostcase.split', '_hostcase.quote')):
+                    continue
+                if not any(name == path.name and fragment in text for name, fragment in allowlist):
+                    violations.append('%s:%s' % (path.name, node.lineno))
+        self.assertEqual(violations, [])
+
+
 class BomRewriteScanTests(unittest.TestCase):
     # Reviewed publication sites: generated state, byte-exact copies/restores,
     # or transformations that retain the BOM as part of their lossless text.

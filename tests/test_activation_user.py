@@ -1244,7 +1244,7 @@ class HostDetectionTests(HookSandbox):
         custom = self.base / "stores" / "cfg"
         env = dict(self.env, CLAUDE_CONFIG_DIR=str(custom))
         text = self.context(self.codex_payload(transcript_path=str(custom / "projects" / "p" / "s.jsonl")), env)
-        self.assertIn("--root " + _hostcase.quote(str(self.root)), text)
+        self.assertIn("--root " + _hostcase.quote(_hostcase.expected_root(self.root)), text)
         self.assertIn("--platform claude", text)
 
     def test_a_null_transcript_on_a_codex_payload_does_not_let_the_claude_project_dir_win(self):
@@ -1259,11 +1259,11 @@ class HostDetectionTests(HookSandbox):
 
     def test_a_null_transcript_with_an_unusable_cwd_may_still_use_the_project_dir(self):
         text = self.context(self.codex_payload(transcript_path=None, cwd="relative"), self.env)
-        self.assertIn("--root " + _hostcase.quote(str(self.root)), text)
+        self.assertIn("--root " + _hostcase.quote(_hostcase.expected_root(self.root)), text)
 
     def test_a_payload_without_a_transcript_key_keeps_the_claude_project_dir_first(self):
         text = self.context(self.codex_payload(), self.env)
-        self.assertIn("--root " + _hostcase.quote(str(self.root)), text)
+        self.assertIn("--root " + _hostcase.quote(_hostcase.expected_root(self.root)), text)
 
     def test_the_literal_dot_dirs_still_name_the_host(self):
         for host, directory in (("codex", ".codex"), ("claude", ".claude")):
@@ -1739,7 +1739,7 @@ class UnusableCodexCwdTests(HookSandbox):
             with self.subTest(cwd=cwd):
                 text = self.text("startup", env=env, host="codex", cwd=cwd)
                 self.assertIsNotNone(text)
-                self.assertIn("--root " + _hostcase.quote(str(self.root)), text)
+                self.assertIn("--root " + _hostcase.quote(_hostcase.expected_root(self.root)), text)
                 self.assertIn("--platform codex", text)
 
     def test_px02_unusable_codex_cwd_never_falls_through_to_another_base(self):
