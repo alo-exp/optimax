@@ -3,10 +3,10 @@ title: Review Ladder
 summary: Run a staged, independent review, repair and verification of a scope you define, climbing every rung of the Executor ladder.
 order: 22
 group: Using Optimax
-keywords: [review ladder, fix-after-ladder, fix-per-rung, review modes, code review, review and repair, clean pass, audit, verification, review-ladder, staged review, independent review]
+keywords: [review ladder, review_run.py, fix-after-ladder, fix-per-rung, review modes, code review, review and repair, clean pass, audit, review-ladder, staged review, independent review]
 ---
 
-Review Ladder is a bundled skill for an explicitly requested review. It repeatedly finds, independently checks and repairs defects in a scope you agree, using fresh reviewers at each rung of your host's Executor ladder, until two complete clean passes at every rung and a clean final review of the finished candidate. It keeps your chosen Orchestrator and is independent of whether the adaptive Optimax policy is on.
+Review Ladder is a bundled skill for an explicitly requested review. It repeatedly finds, independently checks and repairs defects in a scope you agree, using fresh reviewers at each rung of your host's Executor ladder, until a full run of the ladder finds no Critical, High or Medium issue (or, with `--fix-per-rung`, two clean passes at every rung) and a final review of the finished candidate is clean. It keeps your chosen Orchestrator and is independent of whether the adaptive Optimax policy is on.
 
 It is thorough, which also means it takes time and model usage. Set a budget or stop condition when you start (see the limits below).
 
@@ -51,6 +51,10 @@ Add a mode flag after the command, or leave it out for the default:
 6. **Ends with a final independent review.** After the sweep, the project's required checks run on the exact release candidate, and a fresh reviewer at the highest contracted rung reviews that candidate over the full scope. New findings send the review back through repair.
 
 A later fix can invalidate earlier clean passes. Optimax reassesses the affected scope and restores its coverage on the changed code, rather than restarting everything, unless the change is broad enough to make most prior evidence unreliable.
+
+## How progress is tracked
+
+A helper script, `review_run.py`, keeps the review's evidence in a run directory outside your code: the candidate fingerprint, every reviewer's result, each finding's ID and decision, the fix batches and the required checks. Each reviewer ends its reply with one `<review-result>` block that lists its findings. On Claude Code a `PostToolUse` hook saves that block to the run automatically; on Codex or Pi the Orchestrator saves it by hand, and the report says the result was not hook-attested. Progress, such as whether a cycle or a rung is clean, is worked out from these saved results, not from the Orchestrator's own say-so. The script also refuses to dismiss a finding just because it is "only a nit" or "doc-only".
 
 ## What you get at the end
 

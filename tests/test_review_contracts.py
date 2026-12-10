@@ -542,6 +542,22 @@ class ReviewContractTests(unittest.TestCase):
             with self.subTest(contract=contract):
                 self.assertIn(contract, text)
 
+    def test_site_pages_and_readme_describe_the_review_run_tools(self):
+        # The site must not still say the ladder has no state store once review_run.py keeps a run directory.
+        for path in ("site/content/docs/review-ladder.md", "site/content/help/review-ladder.md", "README.md"):
+            text = self.document(path)
+            for contract in ("review_run.py", "<review-result>", "posttooluse"):
+                with self.subTest(path=path, contract=contract):
+                    self.assertIn(contract, text)
+        docs = self.document("site/content/docs/review-ladder.md")
+        self.assertNotIn("there is no new state store", docs)
+        for contract in ("never from the orchestrator's own claim", "not hook-attested",
+                         "`review_run.py matrix`", "`review_run.py status`"):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, docs)
+        help_text = self.document("site/content/help/review-ladder.md")
+        self.assertNotIn("until two complete clean passes at every rung", help_text)
+
 
 if __name__ == "__main__":
     unittest.main()
