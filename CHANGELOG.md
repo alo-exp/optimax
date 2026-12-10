@@ -374,6 +374,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - Migration guidance now explains that only receipted overlap names are removed and unreceipted names need manual review.
 - Existing agentmemory `.gitignore` blocks and LeanCTX instruction markers are recognized with a UTF-8 byte order mark, which is retained when rewriting.
 - The `telemetry_off` opt-in now runs the off command when telemetry status is unknown, and reports failures without retaining a new failed opt-in.
+- Repair guidance now explains that approval records wire consent and, for missing tools, install consent before re-converging.
 
 Release and packaging:
 

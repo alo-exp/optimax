@@ -60,7 +60,7 @@ python3 -I "$S" verify
 | `wire` | Writes the manifest, MCP entries and tool setup commands. Records wire consent. Opt-ins gate the rest. |
 | `verify` | Checks the stack end to end; exits nonzero on any failure. |
 | `doctor` | `verify` plus the repair plan. Writes nothing. |
-| `repair` | Re-converges under consent already recorded, then re-verifies. |
+| `repair` | With `--yes`, re-proposes and records wire consent and install consent for a missing tool, then re-converges and re-verifies. Without `--yes`, it refuses when there is no interactive approval. |
 | `retire` | Unwires RTK and Context Mode and revokes their consent. |
 | `migrate` | Writes the Optimax manifest from an Optimax 0.5 to 0.7.2 manifest. `--dry-run` shows the result first. Idempotent; reports `changed`. |
 
