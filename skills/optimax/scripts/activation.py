@@ -718,12 +718,12 @@ def _check_not_ledger(path, root):
     """Preferences may not be published inside the project's own ledger directory, even through an alias."""
     try:
         targets = (path, path.resolve(), path.parent.resolve() / path.name)
-        base = primary_root(root).resolve().parts
+        bases = (Path(root).absolute().parts, Path(root).resolve().parts, primary_root(root).resolve().parts)
     except (OSError, RuntimeError) as error:
         raise ValueError("cannot resolve preference path: %s" % error) from None
-    folded = tuple(part.casefold() for part in base)
-    if any(len(target.parts) > len(base) and tuple(part.casefold() for part in target.parts[:len(base)]) == folded
-           and target.parts[len(base)].casefold() == "model-perf" for target in targets):
+    if any(len(target.parts) > len(base)
+           and tuple(part.casefold() for part in target.parts[:len(base)]) == tuple(part.casefold() for part in base)
+           and target.parts[len(base)].casefold() == "model-perf" for target in targets for base in bases):
         raise ValueError("preference path must not be in the ledger directory (model-perf)")
 
 
@@ -815,9 +815,26 @@ def clear_sync(root, scope, env=None, home=None):
     if target is None:
         return False
     try:
-        os.unlink(target)
+        info = os.lstat(target)
     except FileNotFoundError:
         return False
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("ambiguous sync consent file preserved")
+    status, payload = _read_small(target, _PREF_LIMIT, owned=True, nofollow=True)
+    try:
+        data = json.loads(payload.decode("utf-8-sig")) if status == "ok" else None
+    except (ValueError, RecursionError):
+        data = None
+    required = {"schema", "user_id", "sync", "scope", "set_at", "set_by"}
+    if not (isinstance(data, dict) and required <= set(data) <= required | {"root", "root_id"}
+            and type(data["schema"]) is int and data["schema"] == 1
+            and _safe_id(data["user_id"]) and data["sync"] is True and data["scope"] == scope
+            and data["set_by"] == "explicit" and _valid_set_at(data["set_at"])):
+        raise ValueError("ambiguous sync consent file preserved")
+    current = os.lstat(target)
+    if (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino) or not stat.S_ISREG(current.st_mode):
+        raise ValueError("ambiguous sync consent file preserved")
+    os.unlink(target)
     return True
 
 
@@ -825,8 +842,10 @@ def clear_default(root, scope, env=None, home=None):
     """Remove the preference file for `scope`. Returns whether a file was removed."""
     env = os.environ if env is None else env
     _check_scope(scope)
+    path = _target(root, scope, env, home)
+    _check_not_ledger(path, root)
     try:
-        os.unlink(_target(root, scope, env, home))
+        os.unlink(path)
     except FileNotFoundError:
         return False
     return True
@@ -1954,8 +1973,11 @@ def main(argv=None):
             result = resolve_user(parsed.root, allow_git=False)
         else:
             result = {"scope": parsed.scope, "cleared": clear_default(parsed.root, parsed.scope)}
-            if clear_sync(parsed.root, parsed.scope):
-                result["sync_cleared"] = True
+            try:
+                if clear_sync(parsed.root, parsed.scope):
+                    result["sync_cleared"] = True
+            except (OSError, ValueError) as error:
+                result["sync_error"] = " ".join(str(error).splitlines())[:300]
     except (OSError, ValueError) as error:
         print("error: " + " ".join(str(error).splitlines()), file=sys.stderr)
         return 1

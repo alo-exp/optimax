@@ -1784,7 +1784,8 @@ class PrefsFileNamedSyncTests(base.Sandbox):
         env = {"OPTIMAX_PREFS_PATH": str(prefs)}
         activation.write_default(self.root, "user", "alice", False, env=env, home=self.home, now=base.NOW)
         consent = prefs.parent / "sync.json"
-        consent.write_text("{}", encoding="utf-8")
+        consent.write_text(json.dumps({"schema": 1, "user_id": "alice", "sync": True, "scope": "user",
+                                       "set_at": "2026-11-29T00:00:00Z", "set_by": "explicit"}), encoding="utf-8")
         self.assertTrue(activation.clear_sync(self.root, "user", env=env, home=self.home))
         self.assertFalse(consent.exists())
         self.assertTrue(prefs.is_file())
@@ -1940,6 +1941,64 @@ class HookTextBoundTests(HookSandbox):
         self.assertIn("skip the bookkeeping", activation._CASUAL_LINE)
         self.assertRegex(activation._CASUAL_LINE, r"never waive[s]? activation")
         self.assertIn("asking to turn Optimax off", activation._CASUAL_LINE)
+
+
+class LedgerSafetyTests(base.Sandbox):
+    def test_ambiguous_sync_is_preserved_and_reported(self):
+        prefs = self.base / "custom" / "prefs.json"
+        env = dict(os.environ, HOME=str(self.home), OPTIMAX_PREFS_PATH=str(prefs))
+        activation.write_default(self.root, "user", "alice", True, env=env, home=self.home)
+        sibling = prefs.parent / "sync.json"
+        raw = b'{"unrelated": true}\n'
+        sibling.write_bytes(raw)
+        commands = ([sys.executable, "-B", str(base.SCRIPTS / "performance.py"), "--root", str(self.root),
+                     "--session", "s1", "--user", "alice", "off", "--scope", "user"],
+                    [sys.executable, "-B", str(base.SCRIPT), "clear-default", "--root", str(self.root), "--scope", "user"])
+        for command in commands:
+            done = subprocess.run(command, env=env, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(sibling.read_bytes(), raw)
+            self.assertNotIn('"sync_consent_cleared"', done.stdout)
+            self.assertNotIn('"sync_cleared"', done.stdout)
+            self.assertIn('sync', done.stdout.lower())
+
+    def test_exact_root_off_refuses_its_ledger_before_mutation(self):
+        sub = self.root / "old"
+        sub.mkdir()
+        script = base.SCRIPTS / "performance.py"
+        env = dict(os.environ, HOME=str(self.home))
+        env.pop("OPTIMAX_PREFS_PATH", None)
+        cmd = [sys.executable, "-B", str(script), "--root", str(sub), "--session", "s1", "--user", "alice"]
+        initial = subprocess.run(cmd + ["on"], env=env, capture_output=True, text=True)
+        self.assertEqual(initial.returncode, 0, initial.stderr)
+        ledger = sub / "model-perf" / "alice-model-perf.csv"
+        before = base.snapshot(sub / "model-perf")
+        git_env = {key: value for key, value in env.items() if not key.startswith("GIT_")}
+        git = subprocess.run(["git", "init", "-q", str(self.root)], env=git_env, capture_output=True, text=True)
+        self.assertEqual(git.returncode, 0, git.stderr)
+        env["OPTIMAX_PREFS_PATH"] = str(ledger)
+        done = subprocess.run(cmd + ["--exact-root", "off", "--scope", "user"], env=env, capture_output=True, text=True)
+        self.assertNotEqual(done.returncode, 0, done.stdout)
+        self.assertEqual(base.snapshot(sub / "model-perf"), before)
+
+    @_hostcase.needs_symlinks
+    def test_clear_refuses_ledger_and_alias_but_clears_preferences(self):
+        ledger = self.root / "model-perf" / "alice-model-perf.csv"
+        self.put(ledger, "ledger sentinel\n")
+        alias = self.base / "alias"
+        alias.symlink_to(ledger.parent, target_is_directory=True)
+        for target in (ledger, alias / ledger.name):
+            env = dict(os.environ, HOME=str(self.home), OPTIMAX_PREFS_PATH=str(target))
+            done = subprocess.run([sys.executable, "-B", str(base.SCRIPT), "clear-default", "--root", str(self.root), "--scope", "user"], env=env, capture_output=True, text=True)
+            self.assertNotEqual(done.returncode, 0, done.stdout)
+            self.assertEqual(ledger.read_bytes(), b"ledger sentinel\n")
+        prefs = self.base / "prefs.json"
+        for content in ('{"schema": 1}', 'not json'):
+            prefs.write_text(content, encoding="utf-8")
+            env = dict(os.environ, HOME=str(self.home), OPTIMAX_PREFS_PATH=str(prefs))
+            done = subprocess.run([sys.executable, "-B", str(base.SCRIPT), "clear-default", "--root", str(self.root), "--scope", "user"], env=env, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertFalse(prefs.exists())
 
 
 if __name__ == "__main__":
