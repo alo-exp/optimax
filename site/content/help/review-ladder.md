@@ -1,12 +1,14 @@
 ---
 title: Review Ladder
-summary: Run a staged, independent review, repair and verification of a scope you define, climbing every rung of the Executor ladder.
+summary: Run a staged, independent review, repair and verification of a scope you define, in rounds that climb every rung of the Executor ladder.
 order: 22
 group: Using Optimax
-keywords: [review ladder, code review, review and repair, clean pass, audit, verification, review-ladder, staged review, independent review]
+keywords: [review ladder, code review, review and repair, round mode, per-rung mode, clean pass, audit, verification, review-ladder, staged review, independent review]
 ---
 
-Review Ladder is a bundled skill for an explicitly requested review. It repeatedly finds, independently checks and repairs defects in a scope you agree, using fresh reviewers at each rung of your host's Executor ladder, until two complete clean passes at every rung and a clean final review of the finished candidate. It keeps your chosen Orchestrator and is independent of whether the adaptive Optimax policy is on.
+Review Ladder is a bundled skill for an explicitly requested review. It works in round mode by default. Each round sends fresh reviewers up every rung from lowest to highest, with no fixes between rungs. After the top rung, the accepted findings are fixed in one fix round, and the whole ladder runs again. The review stops when a full round leaves no accepted S1, S2 or S3 finding. It keeps your chosen Orchestrator and is independent of whether the adaptive Optimax policy is on.
+
+An older flow, per-rung mode, is opt-in: it runs only when you name it (see below).
 
 It is thorough, which also means it takes time and model usage. Set a budget or stop condition when you start (see the limits below).
 
@@ -32,18 +34,21 @@ A good scope names the paths or behaviors, what is out of scope, the checks that
 
 ## What it does
 
-1. **Establishes a contract.** It records the scope, requirement sources, the exact candidate being reviewed (commit plus working-tree changes), the full Executor ladder for your host, required checks, delivery obligations, capacity and any time or cost limit.
-2. **Launches fresh read-only reviewers at each rung.** Reviewers work in parallel on partitions of the scope, report every actionable finding with its location and proof, and say what they did not check. They never edit files and never approve their own work.
-3. **Triages independently.** The Orchestrator checks each finding against the source and evidence. It marks each as confirmed, dismissed with a reason, or unresolved, and gives it a stable ID. Each finding gets a severity on the S1 to S4 scale: S1 Critical for data loss, a security or safety breach, or a scope unusable with no workaround; S2 High for a contracted behavior that fails on a likely path, or a required safeguard that can be bypassed; S3 Medium for wrong behavior on a limited path, or text that could lead a user or agent to a wrong action; and S4 Low for wording, cosmetic or redundancy only.
-4. **Repairs through Executors.** Confirmed defects go to bounded Executor assignments with explicit file ownership. Code changes follow test-first rules: a failing test, then the smallest fix, then a passing run. The Orchestrator inspects every patch.
-5. **Needs two clean passes per rung.** A pass is clean only if every partition finished, the whole scope was covered, and nothing blocks it. A blocking finding (a confirmed S1, S2 or S3) stops a pass from being clean until it is repaired. A pass whose only confirmed findings are S4 is clean. A pass containing an accepted fix for a blocking finding is not clean. An unresolved finding blocks at any severity. Confirmed S4 findings (wording, cosmetic or redundancy only) are fixed together in one batch after the last rung reaches two clean passes, or folded into a repair that already resets the same rung. After a blocking fix, the current rung repeats until it has two clean passes in a row, then the review moves up to the next rung.
-6. **Ends with a final independent review.** After the sweep, the project's required checks run on the exact release candidate, and a fresh reviewer at the highest contracted rung reviews that candidate over the full scope. New findings send the review back through repair.
+1. **Establishes a contract.** It records the scope, requirement sources, the exact candidate being reviewed (commit plus working-tree changes), the ladder for your host (the one you or your project define, otherwise the Optimax Executor ladder), required checks, delivery obligations, capacity and any time or cost limit.
+2. **Runs every rung from lowest to highest.** Each round, fresh read-only reviewers work in parallel on partitions of the scope at every rung, with no fixes between rungs. Every rung looks at all lenses: security, correctness, tests and docs/UX. Nothing is skipped and the round does not stop early. Reviewers never edit files and never approve their own work.
+3. **Triages after each rung.** The Orchestrator checks each finding against the source and evidence, and decides to accept it, revise its severity or reject with a one-line reason. The severity scale is S1 to S4: S1 Critical for data loss, a security or safety breach, or a scope unusable with no workaround; S2 High for a contracted behavior that fails on a likely path, or a required safeguard that can be bypassed; S3 Medium for wrong behavior on a limited path, or text that could lead a user or agent to a wrong action; and S4 Low for wording, cosmetic or redundancy only. Medium and above need evidence: a repro, a failing test or an exact code path. A finding without it is marked unproven and passed to the next rung to prove or reject. An unproven finding that is still open at the top rung is unresolved and blocks completion.
+4. **Keeps scope tight.** A real issue outside the change under review is deferred and never fixed in this review. Something rejected that is still worth doing goes on a "could do later" list. Both are logged with a reason in your project's backlog when it has one. Each next rung gets the triaged list, including rejections and deferrals, and hunts only for what is not already reported or rejected.
+5. **Repairs in one fix round after the top rung.** All accepted in-scope findings go to bounded Executor assignments with explicit file ownership. Code changes follow test-first rules: a failing test, then the smallest fix, then a passing run. The Orchestrator inspects every patch. The result is a new candidate with green required checks.
+6. **Reruns.** Rerun the whole ladder on the new candidate. Lower rungs review the changed files plus a regression check. The top rungs (three by default, or all rungs when the ladder has three or fewer) review the full scope again. Rejections and deferrals carry forward unless there is new evidence.
+7. **Stops when a full round finds nothing serious.** The review ends when a full round leaves no accepted S1, S2 or S3. Accepted S4 findings are fixed in the fix round, or in a short closing batch after the last round. The last round's top rung reviews the final candidate, so there is no separate extra final review.
 
-A later fix can invalidate earlier clean passes. Optimax reassesses the affected scope and restores its coverage on the changed code, rather than restarting everything, unless the change is broad enough to make most prior evidence unreliable.
+## Per-rung mode
+
+If you name per-rung mode (or ask for two clean passes per rung), Review Ladder uses the older flow instead: each rung repeats until it has two clean passes in a row before the review moves up, repairs happen between passes, and a separate final review follows the sweep. It is slower and costs more. Ask for it only when you want that stricter, rung-by-rung evidence. Its full rules are in the [docs page](../docs/review-ladder.md#per-rung-mode).
 
 ## What you get at the end
 
-A report with a rung-by-rung coverage matrix, each finding and how it was resolved, the commands and results of the checks that ran, the candidate each pass reviewed, the clean-pass streak per rung, final review result and any limits. A review is reported complete only when all contracted rungs have two valid clean passes, every confirmed finding, S4 included, is closed or explicitly deferred by you, required checks pass, the final review is clean and any delivery you authorized is verified. Otherwise it is reported as partial or blocked, with the exact remaining requirement.
+A report with a table of each round and rung (the model and effort requested and, where known, the effective ones), counts by severity for what was reported, accepted, rejected, deferred, unproven and fixed, each finding and how it was resolved, the commands and results of the checks that ran, the candidate each round reviewed, and any limits. A review is reported complete only when a full round leaves no accepted S1, S2 or S3, every accepted in-scope finding is fixed or explicitly deferred by you, anything out of scope is logged, required checks pass and any delivery you authorized is verified. Otherwise it is reported as partial or blocked, with the exact remaining requirement.
 
 ## How it relates to routing
 
@@ -58,11 +63,11 @@ A report with a rung-by-rung coverage matrix, each finding and how it was resolv
 - If a rung is unavailable or blocked, that rung is reported as incomplete. Review Ladder does not substitute a higher model or claim coverage it did not get, though other authorized work can continue.
 - If your host does not report the effective model and effort, the review can still run with requested settings, and the report says the effective settings are unknown. A contract that explicitly demands verified effective coverage stays pending in that case.
 - Hitting a time or cost limit gives a partial result, never a clean completion.
-- Neither a high score nor two clean passes guarantees the code has no defects.
+- Neither a high score nor a clean final round guarantees the code has no defects.
 - It works only within your host's model, effort and delegation capabilities. Full review-ladder execution is a separate acceptance case that live testing has not completed. See [what has been tested](what-is-optimax.md#what-has-been-tested).
 
 ## If something goes wrong
 
 - The command is not found: start a new session so the host registers the bundled skill, and check [install](install.md).
 - A rung is blocked: read the report for the blocker, then see [troubleshooting](troubleshooting.md#optimax-says-it-is-blocked).
-- Terms such as rung, candidate and clean pass: [glossary](glossary.md).
+- Terms such as rung, candidate, round and unproven: [glossary](glossary.md).
