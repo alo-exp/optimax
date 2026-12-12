@@ -1523,7 +1523,9 @@ def _stdin_lines(base, verb, request, windows):
     """A one-line JSON template, usable under the headless script permission rule."""
     if windows:
         # Unsafe Windows shell expansions in saved model names require the status template instead.
-        if any(char in request for char in "%$`"):
+        # Same set as _quote (_WINDOWS_UNSAFE) except '"': list2cmdline escapes it for the --% line,
+        # and every JSON request holds one. '!' (cmd.exe delayed expansion) included (AV6).
+        if _WINDOWS_UNSAFE.search("".join(char for char in request if char != '"')):
             return ["Run {} status and fill in prepare_json_template.".format(base)]
         import subprocess
         argument = subprocess.list2cmdline([request])

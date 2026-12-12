@@ -5529,6 +5529,28 @@ class WindowsPrepareShellTests(unittest.TestCase):
             self.assertEqual(json.loads(_hostcase.split(raw)[0]), json.loads(request))
             self.assertEqual(len(_hostcase.split(raw)), 1)
 
+    def test_prepare_correction_diverts_on_delayed_expansion_but_prints_quotes(self):
+        # AV6: the divert set follows _quote's _WINDOWS_UNSAFE (delayed-expansion '!' included), except
+        # '"' -- list2cmdline escapes it for the --% line and every JSON request holds one.
+        from unittest import mock
+        import dispatch_guard
+
+        for char in ("!", "%", "$", "`"):
+            with self.subTest(char=char):
+                request = json.dumps({"platform": "claude", "model": "model%sone" % char},
+                                     separators=(",", ":"))
+                with mock.patch.object(dispatch_guard.os, "name", "nt"):
+                    lines = dispatch_guard._stdin_lines("python3 -I -B script.py", "prepare", request,
+                                                        dispatch_guard.os.name == "nt")
+                self.assertEqual(lines, ["Run python3 -I -B script.py status and fill in "
+                                         "prepare_json_template."])
+        request = json.dumps({"platform": "claude", "model": 'mo"del'}, separators=(",", ":"))
+        with mock.patch.object(dispatch_guard.os, "name", "nt"):
+            lines = dispatch_guard._stdin_lines("python3 -I -B script.py", "prepare", request,
+                                                dispatch_guard.os.name == "nt")
+        self.assertEqual(len(lines), 2)
+        self.assertIn(" --% ", lines[1])
+
 
 class WindowsDelayedExpansionTests(unittest.TestCase):
     def test_recovery_paths_with_exclamation_use_placeholders(self):

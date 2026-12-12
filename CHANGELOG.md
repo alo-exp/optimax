@@ -57,6 +57,7 @@ Why.
 - The site ledger page now states the 64 MiB damaged-ledger cap, runs `doctor --repair` only when the report says repair is available, and distinguishes a first row that parses but is damaged from an unreadable first CSV record, matching the controller reference.
 - The site kill-switch summaries now state that a payload over the 25 MiB input cap is still denied or blocked, that `OPTIMAX_AUTOACTIVATE=0` does not lift that refusal, but `OPTIMAX_GUARD=0` does, matching the controller reference.
 - The Stop reason is now bounded at 3,000 characters: with long paths and model ids, whole lines are left out from the middle and the text says how many, keeping the first and last lines and every command it still prints whole.
+- A Windows guard correction now also points to the `status` template when the saved model id holds an exclamation mark, as it already did for `%`, `$` and a backtick, so cmd.exe delayed expansion cannot change the printed `prepare --json` command.
 
 Upgrading from 0.7.5 (steps, in order):
 
