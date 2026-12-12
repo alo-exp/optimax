@@ -1682,6 +1682,31 @@ class SecondRoundTests(Sandbox):
                 call()
         self.assertEqual(list(elsewhere.iterdir()), [])
 
+    @_hostcase.needs_symlinks
+    def test_pin_symlink_refused_without_nofollow_flag(self):
+        activation.write_pin(self.root, "alice", now=NOW)
+        pin = self.root / ".optimax" / "identity.json"
+        target = self.base / "real-pin.json"
+        target.write_bytes(pin.read_bytes())
+        pin.unlink()
+        os.symlink(target, pin)
+        with patch.object(os, "O_NOFOLLOW", 0, create=True):
+            self.assertIsNone(activation.read_pin(self.root))
+
+    def test_read_small_refuses_swap_without_nofollow_flag(self):
+        path = self.base / "original"
+        replacement = self.base / "replacement"
+        path.write_bytes(b"original")
+        replacement.write_bytes(b"replacement")
+        real_open = os.open
+
+        def swap_then_open(name, flags):
+            os.replace(replacement, path)
+            return real_open(name, flags)
+
+        with patch.object(os, "O_NOFOLLOW", 0, create=True), patch.object(os, "open", side_effect=swap_then_open):
+            self.assertEqual(activation._read_small(path, 100, nofollow=True), ("bad", b""))
+
     def test_linked_worktree_resolves_primary_git_pref(self):
         primary, worktree = make_worktree(self.base)
         activation.write_default(primary, "project", "alice", True, env={}, home=self.home, now=NOW)
