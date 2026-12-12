@@ -526,6 +526,7 @@ Known limits.
 - The review first-prompt limit is clarified as the first 2 MiB of serialized transcript bytes, with a record cut by that cap discarded.
 - A ledger left at a subdirectory or linked worktree by an older controller is not migrated and does not govern the primary checkout: neither `on` nor `off` is carried over, so a session turned on or off only there is treated as never activated at the primary checkout until it is turned on or off again there. Close its leftover runs with `--exact-root --root <that path>` (`assess` or `abandon`); `--exact-root` cannot record a new `on` or `prepare` away from the primary checkout.
 - The references describe the guard denial's `prepare` command as it is printed: a one-line `prepare --json` command, or a pointer to `status` and its `prepare_json_template` when a Windows request cannot be quoted safely. Manual stdin input (`prepare -`) still works and is not what the denial prints.
+- The replay compatibility claim is qualified for cross-OS root histories: a 0.7.5 controller on POSIX rejects a ledger recorded at a Windows root (and the reverse) with a binding mismatch before the git-binding check, even when a committed copy vouches for it, while 0.7.6 accepts either syntax as text. The calculator's abandon note now limits the 0.7.4 and 0.7.5 replay of abandon rows to ledgers whose recorded roots are in the reading host's own syntax.
 
 ## 0.7.5
 

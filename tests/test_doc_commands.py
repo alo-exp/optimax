@@ -2807,3 +2807,49 @@ class GuardDenialPrepareFormDocTests(unittest.TestCase):
                      if line.startswith('- The references describe the guard'))
         self.assertIn('one-line `prepare --json`', entry)
         self.assertIn('prepare_json_template', entry)
+
+class CrossOsReplayClaimDocTests(unittest.TestCase):
+    def test_replay_compatibility_claim_excludes_cross_os_root_histories(self):
+        # P1-2: 0.7.6 accepts a recorded root in either system's syntax as text and can
+        # use a committed copy as binding evidence, but 0.7.4/0.7.5 validate the root
+        # before that check with the host's own path rules, so they reject a ledger
+        # whose recorded root (metadata or a relocation target) is in the other
+        # system's syntax even when git vouches for the committed copy. An unqualified
+        # bidirectional replay claim must therefore be qualified wherever it appears.
+        calculator = read('skills/optimax/references/calculator.md')
+        abandon = next(line for line in calculator.splitlines()
+                       if line.startswith('Abandon adds no ledger key'))
+        joined = ' '.join(abandon.split())
+        # The replay sentence is now conditioned on the recorded roots being in the
+        # reading host's own syntax; the bare legacy sentence must be gone. Check that
+        # the qualifier text precedes the replay clause rather than banning the clause
+        # itself, which a correct qualified form still contains.
+        self.assertIn('in this host', joined)
+        self.assertLess(joined.index('in this host'),
+                        joined.index('controllers replay the new abandon rows'))
+        for phrase in ('ordinary excluded assessments',
+                       'cross-OS', "other system's", 'binding mismatch'):
+            with self.subTest(phrase=phrase):
+                self.assertTrue(phrase in abandon or phrase in calculator,
+                                phrase + ' names the cross-OS limit near the abandon replay claim')
+        self.assertIn('Windows', abandon)
+        self.assertIn('POSIX', abandon)
+        self.assertIn('relocation target', abandon)
+        self.assertIn('0.7.4', abandon)
+        self.assertIn('0.7.5', abandon)
+        # Unqualified legacy form: no qualifier anywhere before the replay clause.
+        legacy = ('the 0.7.4 and 0.7.5 controllers replay the new abandon rows as ordinary '
+                  'excluded assessments. On ledgers that have not adopted v7,')
+        self.assertNotIn(legacy, joined)
+        self.assertNotIn('that have not adopted v7, the 0.7.4 and 0.7.5 controllers replay',
+                         joined)
+        changelog = read('CHANGELOG.md')
+        section = changelog.split('\n## 0.7.5', 1)[0]
+        self.assertNotIn('Controllers 0.7.4 and 0.7.5 replay a ledger that 0.7.6 wrote', section)
+        self.assertNotIn('replay its ledgers identically', section)
+        entry = next(line for line in section.splitlines()
+                     if line.startswith('- The replay compatibility'))
+        self.assertIn('0.7.5', entry)
+        self.assertIn('Windows', entry)
+        self.assertTrue('POSIX' in entry or 'other system' in entry or 'other OS' in entry)
+        self.assertIn('binding mismatch', entry)
