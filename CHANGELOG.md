@@ -96,7 +96,7 @@ Dispatch guard (`dispatch_guard.py`):
 - One host rule for the guard and the activation hook: a null `transcript_path` or a `turn_id` is Codex, and a transcript under `$CODEX_HOME` or `$CLAUDE_CONFIG_DIR` names its host, as activation does. A Codex Stop under a custom Codex home no longer prints `--platform <claude|codex>`, a Codex Stop with a null transcript no longer prints `<claude|codex>` or uses an inherited `CLAUDE_PROJECT_DIR`, and a Codex tool call there is judged on its own transcript.
 - The `Stop` hook's Codex receipt commands carry `--since` one day before the run's launch, so a helper launched more than a day ago is found. On Python 3.9 that `--since` reads a launch time ending in `Z`.
 - The `Stop` text prints the Codex receipt command as `--task-name /root/ox_<12hex> --since ...`, with no bracketed label part, which a shell does not run as written. For Claude it prints a concrete session and run ID, so the receipt finder can use the exact initial marker.
-- A review brief or first prompt longer than 256 KiB, up to 2 MiB, is now recognized as a review. The 1 MiB cap on the first line applies only to a Codex child's `session_meta` line; a Claude first prompt is read up to 2 MiB.
+- A review brief or first prompt longer than 256 KiB, up to 2 MiB, is now recognized as a review. The 1 MiB cap on the first line applies only to a Codex child's `session_meta` line; a Claude first prompt is read from the first 2 MiB of serialized transcript bytes (a record cut by that cap is discarded before its prompt is read, so a decoded prompt under 2 MiB whose serialized record crosses the cap is not recognised from the transcript, unlike a dispatched brief, whose 2 MiB limit counts decoded text).
 - A Claude brief over 2 MiB is no longer allowed unchecked. The guard reads its first 2 MiB for the optimax-run line (and, in a review, the stack line). In an on session with no marker there, the dispatch is denied and the text says to put the optimax-run line near the top; a valid marker there is judged as usual. Outside an on session the dispatch is still allowed. Codex is unchanged.
 - A Codex review name counts only on its own line with at most three leading spaces, so an indented code line never counts. The Codex review task name also counts when it is a `- ` or `* ` list item on its own line. A name inside a sentence still does not count.
 - `OPTIMAX_AUTOACTIVATE=0` no longer turns off the review checks. The review stack-line check, the review-prompt check and the agentmemory and LeanCTX denials honour only `OPTIMAX_GUARD=0`. The dispatch rules, the follow-up checks and the Stop hook keep both switches for parsed events. A payload over the 25 MiB input cap is still denied or blocked; `OPTIMAX_AUTOACTIVATE=0` does not lift that refusal, but `OPTIMAX_GUARD=0` does.
@@ -523,6 +523,7 @@ Known limits.
 - Clarified search typo thresholds in the website deployment guide.
 - Clarified that follow-up enforcement applies to root senders only and requires a matching assessed helper target.
 - User-id summaries clarify that a unique session-holding ledger can win over the project's saved id and that a valid activation record can win over login detection.
+- The review first-prompt limit is clarified as the first 2 MiB of serialized transcript bytes, with a record cut by that cap discarded.
 
 ## 0.7.5
 

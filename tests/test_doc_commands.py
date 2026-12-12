@@ -2715,3 +2715,19 @@ class UserIdResolutionOrderDocTests(unittest.TestCase):
                 self.assertLess(summary.index('valid project or user activation record'),
                                 summary.index('GitHub or GitLab login'))
         self.assertIn('verified only when one ledger holds the session', summaries[1])
+
+class TranscriptFirstPromptLimitDocTests(unittest.TestCase):
+    def test_transcript_first_prompt_limit_is_serialized_bytes_and_clipped_record_is_dropped(self):
+        # P2a-4 fix sketch, doc lane: clarify the release-note promise. The transcript read is capped
+        # in serialized bytes, the brief path in decoded text, and a clipped final record is discarded.
+        calculator = read('skills/optimax/references/calculator.md')
+        self.assertIn('the first 2 MiB of serialized transcript bytes', calculator)
+        self.assertIn('a record cut by that cap is discarded before its prompt is read', calculator)
+        self.assertIn('a decoded prompt under 2 MiB whose serialized record crosses the cap is not recognised', calculator)
+        self.assertIn('the 2 MiB limit for a dispatched brief counts decoded text', calculator)
+        self.assertNotIn('a Claude first prompt is read up to 2 MiB', calculator)
+        entry = next(line for line in read('CHANGELOG.md').splitlines()
+                     if line.startswith('- A review brief or first prompt longer than 256 KiB'))
+        self.assertIn('the first 2 MiB of serialized transcript bytes', entry)
+        self.assertIn('a record cut by that cap is discarded', entry)
+        self.assertNotIn('a Claude first prompt is read up to 2 MiB', entry)
