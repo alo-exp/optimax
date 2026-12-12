@@ -540,6 +540,27 @@ class OptimaxPackagingTests(unittest.TestCase):
                 self.assertIn('skills/context-stack/SKILL.md', names)
                 self.assertFalse(any('model-perf' in n or '__pycache__' in n for n in names))
 
+    @_hostcase.needs_symlinks
+    def test_per_rung_mode_reference_symlink_or_missing_source_fails_before_publication(self):
+        relative = 'skills/review-ladder/references/per-rung-mode.md'
+        self.assertTrue((ROOT / relative).is_file(), f'Missing file: {relative}')
+        for kind in ('symlink', 'missing'):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve() / 'source'
+                builder, _ = self.release_fixture(root)
+                path = root / relative
+                if kind == 'symlink':
+                    target = Path(tmp) / 'foreign'
+                    path.rename(target)
+                    path.symlink_to(target)
+                    expected = 'symlink'
+                else:
+                    path.unlink()
+                    expected = 'missing release file'
+                with patch.object(builder, 'ROOT', root), patch.object(builder, 'RUNTIME', root / 'skills/optimax'):
+                    with self.assertRaisesRegex(ValueError, expected):
+                        builder.build(Path(tmp) / 'output')
+
 
 class ReleaseDocAndListTests(unittest.TestCase):
     def load_builder(self):
@@ -613,27 +634,6 @@ class ReleaseDocAndListTests(unittest.TestCase):
             with zipfile.ZipFile(Path(tmp) / 'optimax-plugin.zip') as plugin:
                 self.assertIn(relative, plugin.namelist())
                 self.assertEqual(plugin.read(relative), (ROOT / relative).read_bytes())
-
-    @_hostcase.needs_symlinks
-    def test_per_rung_mode_reference_symlink_or_missing_source_fails_before_publication(self):
-        relative = 'skills/review-ladder/references/per-rung-mode.md'
-        self.assertTrue((ROOT / relative).is_file(), f'Missing file: {relative}')
-        for kind in ('symlink', 'missing'):
-            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp).resolve() / 'source'
-                builder, _ = self.release_fixture(root)
-                path = root / relative
-                if kind == 'symlink':
-                    target = Path(tmp) / 'foreign'
-                    path.rename(target)
-                    path.symlink_to(target)
-                    expected = 'symlink'
-                else:
-                    path.unlink()
-                    expected = 'missing release file'
-                with patch.object(builder, 'ROOT', root), patch.object(builder, 'RUNTIME', root / 'skills/optimax'):
-                    with self.assertRaisesRegex(ValueError, expected):
-                        builder.build(Path(tmp) / 'output')
 
     def test_runtime_and_review_ladder_file_lists_match_the_disk_exactly(self):
         builder = self.load_builder()
