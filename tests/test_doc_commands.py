@@ -2612,3 +2612,15 @@ class HookActivationPrecedenceDocTests(unittest.TestCase):
                        "without `--source`", "disclose the environment source",
                        "on resume and compaction"):
             self.assertIn(phrase, text)
+
+
+class LinkedWorktreeStatusGateDocTests(unittest.TestCase):
+    def test_status_and_target_sync_gate_are_distinguished(self):
+        text = normal(read('skills/optimax/SKILL.md').split('Ledger git sync is enabled', 1)[1].split('Use [scripts/performance.py]', 1)[0])
+        for phrase in ('ordinary `status` normalizes a linked worktree to the primary checkout',
+                       '`sync` and `reconcile` check the target checkout',
+                       'inspect the target checkout read-only',
+                       'git ls-tree head', 'git show head:.optimax/team.json',
+                       'byte for byte', 'not symlinked', '`optimax_sync=0`',
+                       '`optimax_autoactivate=0`', '`team_unverified`'):
+            self.assertIn(phrase, text)

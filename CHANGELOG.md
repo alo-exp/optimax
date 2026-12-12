@@ -33,6 +33,7 @@ Why.
 - Git test fixtures ignore inherited repository selectors so they cannot mutate an unrelated checkout.
 - Review graph instructions prevent automatic skill refresh and disclose query-cache writes on the authorized copy.
 - Activation guidance prioritizes the hook's printed command for a Codex environment default.
+- Sync guidance distinguishes primary-checkout status from a linked worktree's gate and explains read-only inspection.
 
 Upgrading from 0.7.5 (steps, in order):
 
