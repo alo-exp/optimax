@@ -54,6 +54,7 @@ Why.
 - Dispatch denial guidance distinguishes self-tests, review stack corrections and reusable reservations from new preparation.
 - Install and upgrade steps now turn Optimax on before the Codex guard self-test, which only an enabled session can run.
 - A retired v6 track that cannot map into the v7 ladder (a step below its tier floor, or outside the ladder) is now refused with a one-line `cannot migrate retired v6 track ...` error instead of an uncaught `KeyError`/`IndexError` traceback, and a negative step no longer wraps to the top rung. Valid tracks migrate exactly as before.
+- The site ledger page now states the 64 MiB damaged-ledger cap, runs `doctor --repair` only when the report says repair is available, and distinguishes a first row that parses but is damaged from an unreadable first CSV record, matching the controller reference.
 
 Upgrading from 0.7.5 (steps, in order):
 
