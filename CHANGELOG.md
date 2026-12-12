@@ -522,6 +522,7 @@ Known limits.
 - Make Stop hook abandon commands usable when a Claude helper is unidentified or has a matching transcript.
 - Clarified search typo thresholds in the website deployment guide.
 - Clarified that follow-up enforcement applies to root senders only and requires a matching assessed helper target.
+- User-id summaries clarify that a unique session-holding ledger can win over the project's saved id and that a valid activation record can win over login detection.
 
 ## 0.7.5
 

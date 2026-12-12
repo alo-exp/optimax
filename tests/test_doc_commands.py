@@ -2689,3 +2689,29 @@ class InputCapSwitchDocTests(unittest.TestCase):
                 self.assertIn('over the 25 MiB input cap', summary)
                 self.assertIn('`OPTIMAX_AUTOACTIVATE=0` does not lift', summary)
                 self.assertIn('`OPTIMAX_GUARD=0`', summary)
+
+
+class UserIdResolutionOrderDocTests(unittest.TestCase):
+    def test_user_facing_summaries_put_the_unique_session_holder_before_the_saved_id(self):
+        readme = read('README.md')
+        summaries = [
+            next(line for line in readme.splitlines() if line.startswith('Controller commands normally use')),
+            next(line for line in readme.splitlines() if 'A session also never invents its ids' in line),
+            next(line for line in read('skills/optimax/SKILL.md').splitlines()
+                 if 'the `user ID` is `$OPTIMAX_USER`' not in line and 'Optimax finds it itself' in line),
+            next(line for line in read('INSTALL.md').splitlines() if line.startswith('Optimax names your ledger after')),
+            next(line for line in read('site/content/docs/architecture.md').splitlines()
+                 if line.startswith('- **Identity and session.**')),
+            next(line for line in read('site/content/help/install.md').splitlines()
+                 if line.startswith('Optimax names your ledger after')),
+        ]
+        for summary in summaries:
+            with self.subTest(summary=summary[:80]):
+                self.assertIn('already holds this session', summary)
+                self.assertIn("project's saved id", summary)
+                self.assertLess(summary.index('already holds this session'),
+                                summary.index("project's saved id"))
+                self.assertIn('valid project or user activation record', summary)
+                self.assertLess(summary.index('valid project or user activation record'),
+                                summary.index('GitHub or GitLab login'))
+        self.assertIn('verified only when one ledger holds the session', summaries[1])
