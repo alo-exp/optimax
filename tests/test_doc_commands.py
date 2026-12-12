@@ -2782,3 +2782,30 @@ class NativeReceiptBridgeDocTests(unittest.TestCase):
         self.assertIn("return dict(effective_model_id=model, effective_effort=effort, execution_id=execution_id,", source)
         platforms = normal(read("skills/optimax/references/platforms.md"))
         self.assertIn("{effective_model_id, effective_effort, execution_id, source_path, host, record_count}", platforms)
+
+
+class ClaudeCompletionFallbackDocTests(unittest.TestCase):
+    def test_platforms_states_explicit_finished_false_does_not_block_transcript_fallback(self):
+        paragraph = next(p for p in read("skills/optimax/references/platforms.md").split("\n\n")
+                         if p.startswith("Claude Code. Each subagent writes"))
+        text = normal(paragraph)
+        for phrase in ("treats the run as complete when the meta file has `finished: true`",
+                       "otherwise, when the transcript ends with a final reply or a completed report handback",
+                       "an explicit `finished: false` does not block that transcript-ending fallback",
+                       "the fallback also applies when the field is absent or the meta file is missing"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        self.assertNotIn("or, without that field, when the transcript ends", text)
+
+    def test_receipt_py_fallback_ignores_present_false_finished(self):
+        # The doc wording above matches _claude_completion: only finished is True,
+        # stoppedByUser is True, or truncation short-circuits the transcript fallback;
+        # a present-and-false finished falls through to _claude_transcript_finished.
+        source = read("skills/optimax/scripts/receipt.py")
+        completion = source.split("def _claude_completion(", 1)[1].split("\ndef _claude_projects(", 1)[0]
+        self.assertIn('meta.get("finished") is True', completion)
+        self.assertIn('meta.get("stoppedByUser") is True', completion)
+        self.assertIn("if _claude_transcript_finished(records):", completion)
+        self.assertNotIn('meta.get("finished") is False', completion)
+        self.assertNotIn('"finished" not in meta', completion)
+        self.assertNotIn("'finished' not in meta", completion)
