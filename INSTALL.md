@@ -4,7 +4,7 @@ Use the unified Ālo Labs marketplace for a plugin installation. The commands be
 
 Requirements:
 
-- Python 3.9 or newer, available as `python3`. The controller scripts and the hooks run with it. Python 3.11 or newer is needed only when the context-stack tool edits Codex or lean-ctx TOML files.
+- Python 3.9 or newer, available as `python3`. The controller scripts and the hooks run with it. Python 3.11 or newer is needed when context-stack commands must read or edit Codex or lean-ctx TOML files, including a Context Mode retirement dry run with a nonempty Codex config.
 - Load one copy of Optimax. Do not keep a second standalone copy next to the plugin.
 
 ## Codex plugin

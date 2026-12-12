@@ -33,6 +33,7 @@ Why.
 - Git test fixtures ignore inherited repository selectors so they cannot mutate an unrelated checkout.
 - The install guide distinguishes the active tools selected by `all` from the retired tools selected by `retire --tools all`.
 - The install guide clarifies default host selection and configuration path overrides.
+- The install requirements clarify that TOML-reading previews can require Python 3.11 or newer.
 
 Upgrading from 0.7.5 (steps, in order):
 

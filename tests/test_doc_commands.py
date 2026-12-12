@@ -2622,3 +2622,10 @@ class ReadmeRetirementDocTests(unittest.TestCase):
         self.assertIn('project-scoped registrations are not removed', upgrade)
         self.assertIn('`verify` reports them as a warning', upgrade)
         self.assertIn('review and remove them manually', upgrade)
+
+
+class InstallTomlRequirementsDocTests(unittest.TestCase):
+    def test_requirements_cover_reading_and_retirement_preview(self):
+        requirements = next(line for line in read("INSTALL.md").splitlines() if line.startswith("- Python 3.9"))
+        self.assertIn("read or edit Codex or lean-ctx TOML files", requirements)
+        self.assertIn("including a Context Mode retirement dry run with a nonempty Codex config", requirements)
