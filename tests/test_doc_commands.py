@@ -2640,3 +2640,15 @@ class HookIdentityGuidanceDocTests(unittest.TestCase):
         for phrase in ("wrong session id", "phantom session", "wrong user",
                        "refuses", "`--allow-second-user`"):
             self.assertIn(phrase, platforms)
+
+
+class DispatchDenialRecoveryDocTests(unittest.TestCase):
+    def test_recovery_depends_on_denial_and_prepare_uses_json(self):
+        skill = normal(read("skills/optimax/SKILL.md"))
+        platforms = normal(read("skills/optimax/references/platforms.md"))
+        for phrase in ("optimax guard active (0.7.6)", "self-test",
+                       "correct the review stack line", "reuse the existing reservation",
+                       "only when a new reservation is needed", "`--json`"):
+            self.assertTrue(phrase in skill, "missing skill guidance: " + phrase)
+        self.assertIn("inline `--json`", platforms)
+        self.assertNotIn("the deny text is shell-safe and passes the request on stdin", platforms)

@@ -35,6 +35,7 @@ Why.
 - Activation guidance prioritizes the hook's printed command for a Codex environment default.
 - Sync guidance distinguishes primary-checkout status from a linked worktree's gate and explains read-only inspection.
 - Identity guidance clarifies hook status user arguments, automatic resolution and second-user refusal.
+- Dispatch denial guidance distinguishes self-tests, review stack corrections and reusable reservations from new preparation.
 
 Upgrading from 0.7.5 (steps, in order):
 
