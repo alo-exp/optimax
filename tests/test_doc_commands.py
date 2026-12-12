@@ -2570,3 +2570,16 @@ class V7LadderDocContracts(unittest.TestCase):
         entry = read('CHANGELOG.md').split('## 0.7.5\n', 1)[1].split('\n## 0.7.4', 1)[0]
         self.assertIn('1. Update to 0.7.5. No ledger migration is needed, and the policy stays '
                       '`optimal-ultra-ladder-v6`.', entry)
+
+
+class CalculatorActivationFollowupDocTests(DocTestCase):
+    def test_standing_defaults_describe_root_scan_and_legacy_consent(self):
+        text = normal(read('skills/optimax/references/calculator.md').split('### Standing defaults', 1)[1]
+                      .split('### Controller commands', 1)[0])
+        for phrase in (
+            'checks other roots for an active session before considering standing defaults',
+            'a recorded off session is not treated as unset',
+            'a legacy `auto` default requires fresh consent with an explicit user id',
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertDocHas(text, phrase, 'calculator standing defaults')
