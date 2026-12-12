@@ -2670,3 +2670,52 @@ class FollowupEnforcementScopeDocTests(unittest.TestCase):
                 self.assertIn("nested sender", text)
         self.assertIn("a finished helper whose run is assessed gets no follow-up work", normal(paragraphs[1]))
         self.assertIn("new or fix work is a new prepared dispatch", normal(paragraphs[1]))
+
+
+class NoHelperIdFollowupDocTests(unittest.TestCase):
+    def test_no_helper_id_distinguishes_claude_id_from_codex_token(self):
+        skill = next(line for line in read("skills/optimax/SKILL.md").splitlines()
+                     if line.startswith("- Always assess with the actual receipt"))
+        text = normal(skill)
+        for phrase in ("use `--no-helper-id` only if no helper can be identified",
+                       "on claude code it records no agent id to match",
+                       "cannot block a follow-up by helper id",
+                       "on codex a root message whose target carries the run's reservation token",
+                       "can still be denied",
+                       "does not cancel a running helper"):
+            self.assertIn(phrase, text)
+        self.assertNotIn("it cannot block follow-ups by helper id and does not cancel", text)
+
+    def test_calculator_abandon_and_followups_distinguish_hosts(self):
+        calculator = read("skills/optimax/references/calculator.md")
+        abandon = normal(next(line for line in calculator.splitlines() if line.startswith("- **abandon.**")))
+        for phrase in ("on claude, that records no agent id to match",
+                       "a follow-up by helper id cannot be blocked",
+                       "on codex a root message whose target carries the run's reservation token is still denied",
+                       "does not cancel a helper"):
+            self.assertIn(phrase, abandon)
+        self.assertNotIn("this cannot block follow-ups by helper id and does not cancel a helper", abandon)
+        followups = normal(next(p for p in calculator.split("\n\n") if p.startswith("Follow-ups. From the root only")))
+        for phrase in ("a legacy or `--no-helper-id` claude abandon row has no id to match",
+                       "even when `abandon --no-helper-id` stored no target"):
+            self.assertIn(phrase, followups)
+
+    def test_platforms_and_troubleshooting_warn_codex_token_still_denies(self):
+        platforms = normal(next(p for p in read("skills/optimax/references/platforms.md").split("\n\n")
+                                if p.startswith("Codex follow-ups.")))
+        for phrase in ("matching an assessed run of this session is denied when the sender is the root",
+                       "even when the run was closed with `abandon --no-helper-id`",
+                       "no target is stored",
+                       "reservation token",
+                       "still denied"):
+            self.assertIn(phrase, platforms)
+        troubleshooting = next(line for line in read("site/content/help/troubleshooting.md").splitlines()
+                               if line.startswith("- For any run that will not be scored"))
+        text = normal(troubleshooting)
+        for phrase in ("only if the helper cannot be identified",
+                       "records no agent id",
+                       "cannot block follow-ups by helper id",
+                       "on codex a root message whose target carries the run's reservation token can still be denied",
+                       "does not cancel a live helper"):
+            self.assertIn(phrase, text)
+        self.assertNotIn("only if the helper cannot be identified; it cannot block follow-ups by helper id. abandon closes", text)

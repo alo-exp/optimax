@@ -519,6 +519,7 @@ Known limits.
 - Make Stop hook abandon commands usable when a Claude helper is unidentified or has a matching transcript.
 - Clarified search typo thresholds in the website deployment guide.
 - Documentation now qualifies follow-up rejection of an assessed helper as root-sender enforcement; a nested sender remains bound by the rule without a hook check.
+- Documentation clarifies that `abandon --no-helper-id` records no Claude agent ID to match, so it cannot block a follow-up by helper ID there, while a Codex root message carrying the run's reservation token can still be denied.
 
 ## 0.7.5
 
