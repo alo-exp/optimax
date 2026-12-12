@@ -2887,3 +2887,19 @@ class PiGatewayScopeDocTests(unittest.TestCase):
         scan = source.split("def _gateway_scan(", 1)[1].split("def _pi_window(", 1)[0]
         self.assertIn("GATEWAY_REQUEST.match(msg)", scan)
         self.assertIn('tag not in ("ROUTING", "HTTP")', scan)
+
+
+class S4InvalidatedEvidencePrecedenceDocTests(unittest.TestCase):
+    def test_skill_and_site_state_invalidation_precedence_over_scoped_revisit(self):
+        for path in ("skills/review-ladder/SKILL.md", "site/content/docs/review-ladder.md"):
+            text = normal(read(path))
+            for phrase in ("gets a scoped revisit of the affected partitions at the highest completed rung",
+                           "that scoped revisit suffices only when the repair does not invalidate earlier evidence",
+                           "when it does invalidate earlier evidence, the invalidation rule below takes precedence: "
+                           "revisit the affected earlier scopes and rungs and restore their two clean passes "
+                           "on the changed candidate before accepting that coverage",
+                           "say lower rungs were not re-run only for unaffected scopes",
+                           "this restoration takes precedence over a highest-rung scoped revisit for a behavioral "
+                           "s4 repair; the scoped revisit suffices only for evidence the repair does not invalidate"):
+                with self.subTest(path=path, phrase=phrase):
+                    self.assertIn(phrase, text)
