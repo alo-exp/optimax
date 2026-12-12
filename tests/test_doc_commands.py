@@ -2903,3 +2903,75 @@ class S4InvalidatedEvidencePrecedenceDocTests(unittest.TestCase):
                            "s4 repair; the scoped revisit suffices only for evidence the repair does not invalidate"):
                 with self.subTest(path=path, phrase=phrase):
                     self.assertIn(phrase, text)
+
+
+class StatusReceiptTemplateScopeDocTests(unittest.TestCase):
+    def test_skill_scopes_status_receipt_template_to_an_on_session_and_points_to_per_run_recovery(self):
+        text = normal(read("skills/optimax/SKILL.md"))
+        self.assertNotIn("`status` and `prepare` print the exact `receipt_command` for the host", text)
+        for phrase in ("`prepare` prints the exact `receipt_command` for the run it just reserved",
+                       "while the session is on, `status` also prints a `receipt_command` template",
+                       "an off or unset `status` prints no templates",
+                       "do not turn the session back on just to fetch one",
+                       "recover a lost one by submitting `assess` without the receipt fields",
+                       "whose refusal names the receipt command built from the run's own session, run token and launch time",
+                       "while the session is on, `on` and `status` print `prepare_template`",
+                       "an off or unset `status` prints neither"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_calculator_scopes_templates_and_receipt_command_and_gives_cross_session_recovery(self):
+        text = normal(read("skills/optimax/references/calculator.md"))
+        for phrase in ("while off or unset, `status` prints none of these templates and `pending_runs` is empty",
+                       "the run token is a placeholder and the launch cutoff is also a placeholder",
+                       "`prepare` returns `receipt_command` for the run it just reserved",
+                       "if it is lost after turning off or moving to a new session, do not turn the session back on "
+                       "just to fetch a template",
+                       "the refusal names the receipt command built from the run's own session, run token and "
+                       "launch time"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_readme_and_site_scopes_status_templates_to_an_on_session(self):
+        expectations = {
+            "README.md": ("while the session is on, `on` and `status` print ready-to-fill `prepare_template` and "
+                           "`assess_template` commands and `pending_runs`",
+                          "an off or unset `status` prints none of them",
+                          "`prepare` prints the exact `receipt_command` for the run it just reserved"),
+            "site/content/docs/ledger-and-controller.md": (
+                "while the session is on, `status` and `on` print `prepare_template`",
+                "an off or unset `status` prints none of them",
+                "`prepare` returns the exact `receipt_command` for its run"),
+            "site/content/help/session-controls.md": (
+                "while the session is on, the `status` and `on` output prints",
+                "an off or unset `status` prints none of them",
+                "`prepare` prints the exact `receipt_command` for the run it reserved"),
+        }
+        for path, phrases in expectations.items():
+            text = normal(read(path))
+            for phrase in phrases:
+                with self.subTest(path=path, phrase=phrase):
+                    self.assertIn(phrase, text)
+        troubleshooting = normal(read("site/content/help/troubleshooting.md"))
+        self.assertNotIn("use the `receipt_command` from `status` or `prepare` to find the receipt", troubleshooting)
+        for phrase in ("do not turn the session back on just to fetch a template",
+                       "the refusal names the receipt command built from the run's own session, run token and "
+                       "launch time"):
+            with self.subTest(path="site/content/help/troubleshooting.md", phrase=phrase):
+                self.assertIn(phrase, troubleshooting)
+        install = normal(read("INSTALL.md"))
+        self.assertNotIn("templates that `on` and `status` print", install)
+        self.assertIn("`on` and an on-session `status` print", install)
+
+    def test_receipt_template_code_anchors_match_the_wording(self):
+        # _status adds templates only when enabled; _templates builds a generic (run-less) command for one
+        # platform or both; prepare builds the per-run command with the run's launch; an assess refusal for a
+        # known run builds it from the run's own session and launch.
+        source = read("skills/optimax/scripts/performance.py")
+        self.assertIn("if enabled:\n            notices.update(self._templates(session, state, platform))", source)
+        self.assertIn("_receipt_commands(platforms, session, None, windows)", source)
+        self.assertIn('platforms = [platform] if platform in ("claude", "codex") else ["claude", "codex"]', source)
+        self.assertIn('_receipt_commands([platform], session, run["run_id"],', source)
+        self.assertIn('launched=written["launched"][run["run_id"]]', source)
+        self.assertIn('parent = run["session"] if run else session', source)
+        self.assertIn("_receipt_commands(platforms, parent, run_id if run else None, launched=launched)", source)
