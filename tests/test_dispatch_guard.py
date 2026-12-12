@@ -5546,8 +5546,7 @@ class NoHelperIdStopTextTests(GuardCase):
 
     def test_stop_reason_distinguishes_claude_id_from_codex_token(self):
         self.prepare(self.enable())
-        result = self.run_guard(StopHookTests.stop(self) if False else
-                                {"session_id": SESSION, "cwd": str(self.root), "hook_event_name": "Stop",
+        result = self.run_guard({"session_id": SESSION, "cwd": str(self.root), "hook_event_name": "Stop",
                                  "stop_hook_active": False,
                                  "transcript_path": "/home/x/.claude/projects/p/%s.jsonl" % SESSION})
         self.assertEqual((result.returncode, result.stderr), (0, ""))
