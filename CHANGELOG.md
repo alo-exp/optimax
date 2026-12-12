@@ -202,6 +202,7 @@ Controller (`performance.py`):
 - Clearing a default refuses ledger targets, including aliases, while still clearing corrupt preferences.
 - Scoped defaults protect both the exact checkout's ledger and the primary checkout's ledger before changes and publication.
 - Retired sync cleanup preserves and reports ambiguous sibling files instead of deleting them by name.
+- Status and off can inspect and disable recorded legacy session IDs, while new sessions still require dispatch-compatible IDs.
 
 Receipt (`receipt.py`):
 
@@ -412,6 +413,12 @@ Release and packaging:
 - Controller command tests execute the printed commands and detect corrupted arguments.
 - Work breakdown rejects drive-prefixed write paths even when normalization exposes the prefix.
 - Release builds bound source member reads before rejecting oversized inputs.
+- `relocate` accepts an equivalent old path spelling on Windows and saves the ledger's original spelling so it can reload.
+- `doctor` and ledger recovery parse wide CSV fields without changing the calling process's CSV limit.
+- Ledger errors after a wide CSV field name the damaged row, its line, and the reason.
+- Standing defaults saved under the old `Auto` identity require fresh consent with an explicit user id.
+- SessionStart checks competing project roots for an existing session before suggesting activation from a standing default.
+- SessionStart bounds ledger directory enumeration, including entries that are not ledgers, and warns when a holder scan is incomplete.
 
 Docs.
 
