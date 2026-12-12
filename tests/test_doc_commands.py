@@ -2748,3 +2748,37 @@ class CodexReceiptAmbiguityRemedyDocTests(unittest.TestCase):
                        "its receipt cannot be selected by `--task-name` alone"):
             self.assertIn(phrase, platforms)
         self.assertNotIn("so pass the full `agent_path`", platforms)
+
+
+class NativeReceiptBridgeDocTests(unittest.TestCase):
+    def test_native_modes_explains_reservation_fields_added_to_finder_output(self):
+        paragraph = next(p for p in read("skills/optimax/references/native-modes.md").split("\n\n")
+                         if "validate_receipt(reservation, receipt)" in p)
+        text = normal(paragraph)
+        for phrase in ("the successful finder output by itself is not that receipt object",
+                       "only `effective_model_id`, `effective_effort`, `execution_id`, `source_path`, `host` and `record_count`",
+                       "contains none of `run_id`, `epoch`, `requested_model_id` or `requested_effort`",
+                       "build the validator input by adding those four fields from the original reservation",
+                       "take only the finder's `effective_model_id`, `effective_effort` and `execution_id` from its output",
+                       "do not invent any of them",
+                       "the validator then checks those added fields and the finder's effective pair against the reservation"):
+            self.assertIn(phrase, text)
+
+    def test_site_native_modes_explains_reservation_fields_added_to_finder_output(self):
+        text = normal(read("site/content/docs/hosts-and-native-modes.md"))
+        for phrase in ("the successful finder output by itself is not that receipt object",
+                       "contains none of `run_id`, `epoch`, `requested_model_id` or `requested_effort`",
+                       "adding those four fields from the original reservation",
+                       "take only the finder's `effective_model_id`, `effective_effort` and `execution_id` from its output",
+                       "do not invent any of them"):
+            self.assertIn(phrase, text)
+
+    def test_finder_schema_named_in_bridge_docs_matches_receipt_py(self):
+        # The six finder fields the bridge docs name are the six both host finders return.
+        source = read("skills/optimax/scripts/receipt.py")
+        for host in ("claude", "codex"):
+            self.assertIn(f'host="{host}"', source)
+        self.assertIn("return dict(effective_model_id=model, effective_effort=effort, execution_id=agent_id,", source)
+        self.assertIn("return dict(effective_model_id=model, effective_effort=effort, execution_id=execution_id,", source)
+        platforms = normal(read("skills/optimax/references/platforms.md"))
+        self.assertIn("{effective_model_id, effective_effort, execution_id, source_path, host, record_count}", platforms)

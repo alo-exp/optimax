@@ -224,6 +224,7 @@ Receipt (`receipt.py`):
 - Codex receipts also refuse forked rollouts and copied history marked in record metadata before counting child evidence.
 - Receipt guidance now explains that copied parent history prevents assessment and recommends fresh context where supported.
 - Receipt guidance now says a labelled task's full `agent_path` resolves a shared-12-hex ambiguity while the unlabelled task's full path does not, because a bare `/root/ox_<12hex>` still matches any labelled twin, so that receipt cannot be selected by `--task-name` alone.
+- Native-mode guidance explains that the receipt finder's output is not itself the `validate_receipt` input: add `run_id`, `epoch`, `requested_model_id` and `requested_effort` from the original reservation and take only the finder's effective pair and execution ID, inventing none of them.
 
 Hooks and activation:
 
