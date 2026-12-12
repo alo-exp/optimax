@@ -1883,10 +1883,10 @@ class Engine:
             """The headless form: one command, the request inline, no heredoc and no `;`."""
             body = body_of(fields)
             if windows:
-                argument = _windows_argument(body) if "%" not in body else "<request.json>"
-            else:
-                argument = shlex.quote(body)
-            return "%s --json %s" % (prefix(name), argument)
+                if "%" in body:
+                    return "%s <request.json>" % prefix(name)
+                return "%s --json --%% %s" % (prefix(name), _windows_argument(body))
+            return "%s --json %s" % (prefix(name), shlex.quote(body))
 
         label = json.dumps(platform) if platform else '"<claude|codex>"'
         models, steps = known("executor")
@@ -1920,7 +1920,8 @@ class Engine:
                 "Use abandon; do not invent assess fields. Pass the known helper ID (--agent-id on Claude or "
                 "--task-name on Codex). Use --no-helper-id only if no helper can be identified; it cannot block "
                 "follow-ups by helper ID. In a headless or one-command-per-call shell use the *_json_template commands: one "
-                "command, no heredoc, no `;`."))
+                "command, no heredoc, no `;`." + (" Windows one-line templates are for PowerShell only; "
+                "if the filled JSON contains %, or in another shell, use a request file instead." if windows else "")))
 
     def _status(self, session, state, platform=None):
         tracks = []

@@ -203,6 +203,7 @@ Controller (`performance.py`):
 - Clearing a default refuses ledger targets, including aliases, while still clearing corrupt preferences.
 - Scoped defaults protect both the exact checkout's ledger and the primary checkout's ledger before changes and publication.
 - Retired sync cleanup preserves and reports ambiguous sibling files instead of deleting them by name.
+- Windows one-line JSON templates use PowerShell stop-parsing and explain when to use a request file instead.
 
 Receipt (`receipt.py`):
 

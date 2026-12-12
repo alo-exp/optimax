@@ -503,6 +503,36 @@ class DashSessionCommandTests(unittest.TestCase):
                         self.assertNotIn(" --session %s" % word, templates[key])
 
 
+class WindowsJsonTemplateTests(unittest.TestCase):
+    def test_templates_use_powershell_stop_parsing_and_preserve_json(self):
+        with tempfile.TemporaryDirectory() as directory:
+            engine = Engine(Path(directory), "u1")
+            state = {"runs": {}}
+            with patch.object(performance.sys, "platform", "win32"):
+                templates = engine._templates("s1", state, "claude")
+            for key in ("prepare_json_template", "prepare_advisor_json_template", "assess_json_template"):
+                with self.subTest(key=key):
+                    command = templates[key]
+                    self.assertIn(" --json --% ", command)
+                    argument = command.split(" --json --% ", 1)[1]
+                    with patch.object(_hostcase, "is_windows", return_value=True):
+                        parsed = _hostcase.split(argument)
+                    self.assertEqual(len(parsed), 1)
+                    self.assertTrue(parsed[0].startswith('{"'))
+                    self.assertIn('"', parsed[0])
+            filled = templates["assess_json_template"]
+            for old, new in (("<run_id>", "abc"), ("<integer 0-5>", "5"),
+                             ("<model id from the receipt>", "model"), ("<effort from the receipt>", "high"),
+                             ("<agent or thread id>", "agent"), ("<true|false>", "true")):
+                filled = filled.replace(old, new)
+            with patch.object(_hostcase, "is_windows", return_value=True):
+                payload = _hostcase.split(filled.split(" --json --% ", 1)[1])
+            self.assertEqual(len(payload), 1)
+            self.assertEqual(json.loads(payload[0])["execution_id"], "agent")
+            self.assertIn("PowerShell", templates["assess_instruction"])
+            self.assertIn("request file", templates["assess_instruction"])
+
+
 class TimestampGrammarTests(unittest.TestCase):
     """performance._parse_timestamp and ladder._timestamp read exactly the same forms, on every Python."""
 
@@ -745,7 +775,7 @@ class OneLineJsonTemplatesTests(cc.ControllerCase):
         templates = engine._templates("s1", engine._state(engine._load()), "claude", windows=True)
         text = templates["assess_json_template"]
         self.assertNotIn("\n", text)
-        self.assertIn(' assess --json "{\\"run_id\\":\\"<run_id>\\"', text)
+        self.assertIn(' assess --json --% "{\\"run_id\\":\\"<run_id>\\"', text)
         self.assertIn('--root "%s"' % self.root, text)
 
 
