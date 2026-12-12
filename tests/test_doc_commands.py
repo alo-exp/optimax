@@ -2809,3 +2809,37 @@ class ClaudeCompletionFallbackDocTests(unittest.TestCase):
         self.assertNotIn('meta.get("finished") is False', completion)
         self.assertNotIn('"finished" not in meta', completion)
         self.assertNotIn("'finished' not in meta", completion)
+
+
+class ResumedSettingsPrecedenceDocTests(unittest.TestCase):
+    def test_platforms_states_settings_error_precedes_resumed(self):
+        text = normal(read("skills/optimax/references/platforms.md"))
+        for phrase in ("when a run is both resumed and has mixed or unknown model/effort settings, the finder reports the settings problem first: exit 4, not exit 3",
+                       "a resumed run whose settings are consistent still exits 3"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        claude = normal(next(p for p in read("skills/optimax/references/platforms.md").split("\n\n")
+                             if p.startswith("Claude Code. Each subagent writes")))
+        for phrase in ("a helper continued with `sendmessage` is a resumed transcript, which the finder refuses, so that run cannot be scored; prepare a new run for rework",
+                       "the settings check comes first: if the resumed segments ran with mixed or unknown settings, the finder exits 4 rather than 3; exit 3 (`resumed`) is reported only when the segments share one consistent pair"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, claude)
+        self.assertNotIn("which the finder refuses with exit 3,", claude)
+        codex = normal(next(p for p in read("skills/optimax/references/platforms.md").split("\n\n")
+                            if p.startswith("Codex. Each child thread")))
+        self.assertIn("a second turn (more than one `task_started`) is a resumed run and exits 3, unless its turn settings are mixed or unknown, in which case the settings error (exit 4) comes first", codex)
+
+    def test_site_hosts_states_settings_error_precedes_resumed(self):
+        text = normal(read("site/content/docs/hosts-and-native-modes.md"))
+        self.assertIn("when a run is both resumed and has mixed or unknown settings, the finder reports the settings error (exit 4) first, not the resumed error (exit 3)", text)
+
+    def test_receipt_py_checks_settings_before_resumed_on_both_hosts(self):
+        # The wording above matches the check order: _single_pair (exit 4) runs before either
+        # resumed check (exit 3) on Claude, and before the multiple task_started check on Codex.
+        source = read("skills/optimax/scripts/receipt.py")
+        claude = source.split("def _claude_receipt(", 1)[1].split("# --- Codex", 1)[0]
+        self.assertLess(claude.index("_single_pair(pairs"), claude.index('_fail("resumed"'))
+        codex = source.split("def find_codex(", 1)[1].split("# --- Pi", 1)[0]
+        self.assertLess(codex.index("_single_pair(pairs"), codex.index('_fail("resumed"'))
+        pi = source.split("def _pi_session(", 1)[1].split("def _gateway_scan", 1)[0]
+        self.assertLess(pi.index("mixed_or_unknown_settings"), pi.index('_fail("resumed"'))
