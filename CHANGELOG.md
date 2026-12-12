@@ -37,6 +37,7 @@ Why.
 - Activation context-bound tests cover unsafe Windows paths and accommodate hosts without long-path support.
 - Receipt command tests use the running Python interpreter, avoiding dependence on a `python3` launcher alias.
 - A damaged-ledger test now requires valid history to be backed up and recovered rather than accepting append-only output.
+- Instruction audit tests gate their read-dependent checks on safe traversal and assert the unreviewed fallback where it is unavailable.
 
 Upgrading from 0.7.5 (steps, in order):
 

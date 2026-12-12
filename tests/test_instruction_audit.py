@@ -25,7 +25,19 @@ class InstructionAuditTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.engine = Engine(self.root, "user")
 
+    def _require_safe_traversal(self):
+        """Skip a check that needs the audit to read candidates where safe traversal is unavailable.
+
+        Without `_SAFE_DIRFD` (the Windows fallback) the audit never opens a candidate: it reports
+        `unreviewed` and no findings, so a `read`/`size_limit`/`not_regular` expectation cannot hold.
+        """
+        import instruction_audit
+        if not instruction_audit._SAFE_DIRFD:
+            self.skipTest("safe directory-relative traversal unavailable; candidates are unreviewed")
+        return instruction_audit
+
     def test_on_fresh_idempotent_and_no_audit_on_status_or_off(self):
+        self._require_safe_traversal()
         source = self.root / "AGENTS.md"
         source.write_text("No delegation to advisors.\n", encoding="utf-8")
         with patch("os.getcwd", return_value=str(self.root)):
@@ -66,9 +78,15 @@ class InstructionAuditTests(unittest.TestCase):
         config.write_text("Use Opus for all subagents.\n", encoding="utf-8")
         with patch.object(Path, "home", return_value=home), patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(config.parent)):
             audit = self.engine.set_enabled("s", True, platform="claude")["instruction_audit"]
-        self.assertIn({"path": str(config.resolve()), "scope": "claude_global", "read_status": "read"}, audit["candidates"])
+        import instruction_audit
+        status = "read" if instruction_audit._SAFE_DIRFD else "unreviewed"
+        self.assertIn({"path": str(config.resolve()), "scope": "claude_global", "read_status": status}, audit["candidates"])
         self.assertNotIn(str(fallback.resolve()), [item["path"] for item in audit["candidates"]])
-        self.assertTrue(any(item["path"] == str(config.resolve()) for item in audit["findings"]))
+        if status == "read":
+            self.assertTrue(any(item["path"] == str(config.resolve()) for item in audit["findings"]))
+        else:
+            self.assertFalse(audit["findings"], audit)
+            self.assertTrue(any("traversal unavailable" in gap for gap in audit["coverage"]["gaps"]))
         self.assertEqual(audit["host_confirmed_loaded"], [])
 
     @_hostcase.needs_symlinks
@@ -136,6 +154,7 @@ class InstructionAuditTests(unittest.TestCase):
         self.assertFalse(any("Could not read" in gap and str(source) in gap for gap in audit["coverage"]["gaps"]))
 
     def test_oversize_reads_consume_total_budget(self):
+        self._require_safe_traversal()
         from instruction_audit import audit_instructions
         global_dir = self.root / "codex"
         global_dir.mkdir()
@@ -150,6 +169,7 @@ class InstructionAuditTests(unittest.TestCase):
     def test_p3_c2r1_03_a_codex_file_within_the_host_limit_is_read_past_the_file_cap(self):
         # codex_max_bytes is the host's own limit for its instruction files (up to the total budget): a 108 KB AGENTS.md
         # under codex_max_bytes 200000 is read in full, not stopped at the 65536-byte cap of the other candidates.
+        self._require_safe_traversal()
         from instruction_audit import audit_instructions
         source = self.root.resolve() / "AGENTS.md"
         source.write_bytes(("All subagents must use Sol model.\n" + "filler line\n" * 9000).encode("utf-8"))
@@ -161,6 +181,7 @@ class InstructionAuditTests(unittest.TestCase):
         self.assertFalse(any("exceeded" in gap for gap in audit["coverage"]["gaps"]))
 
     def test_p3_c2r1_03_a_codex_file_over_the_host_limit_names_codex_max_bytes_in_its_gap(self):
+        self._require_safe_traversal()
         from instruction_audit import audit_instructions
         source = self.root.resolve() / "AGENTS.md"
         source.write_bytes(("All subagents must use Sol model.\n" + "filler line\n" * 9000).encode("utf-8"))
@@ -478,6 +499,7 @@ class InstructionAuditTests(unittest.TestCase):
                 self.assertTrue(any("home directory" in gap.lower() for gap in audit["coverage"]["gaps"]))
 
     def test_directory_candidate_is_not_regular_and_leaks_no_descriptor(self):
+        self._require_safe_traversal()
         from instruction_audit import audit_instructions
         (self.root / "AGENTS.md").mkdir()
         opened = []
@@ -548,3 +570,20 @@ class InstructionAuditTests(unittest.TestCase):
         self.assertEqual(len(completed.stderr.strip().splitlines()), 1)
         self.assertTrue(completed.stderr.startswith("error: "), completed.stderr)
         self.assertNotIn("Traceback", completed.stderr)
+
+    def test_read_dependent_checks_follow_the_no_traversal_fallback(self):
+        # Where safe directory-relative traversal is unavailable (the Windows fallback) the audit
+        # returns "unreviewed" with no findings, so read-dependent checks must skip rather than
+        # require "read"/"size_limit"/"not_regular"; the standalone scan instead asserts that fallback.
+        import instruction_audit
+        with patch.object(instruction_audit, "_SAFE_DIRFD", False):
+            for method_name in (
+                "test_on_fresh_idempotent_and_no_audit_on_status_or_off",
+                "test_oversize_reads_consume_total_budget",
+                "test_p3_c2r1_03_a_codex_file_within_the_host_limit_is_read_past_the_file_cap",
+                "test_p3_c2r1_03_a_codex_file_over_the_host_limit_names_codex_max_bytes_in_its_gap",
+                "test_directory_candidate_is_not_regular_and_leaks_no_descriptor",
+            ):
+                with self.subTest(method=method_name), self.assertRaises(unittest.SkipTest):
+                    getattr(self, method_name)()
+            self.test_standalone_claude_marks_discovery_as_unconfirmed_and_gaps()
