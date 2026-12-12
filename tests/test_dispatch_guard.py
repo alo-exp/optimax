@@ -5364,5 +5364,21 @@ class WindowsDelayedExpansionTests(unittest.TestCase):
                          "'/work/!NAME!/project'")
 
 
+class TildeCodexHomeGuardTests(GuardCase):
+    """PXa-5: a literal CODEX_HOME=~/.codex-alt root names the expanded sessions directory."""
+
+    def test_the_codex_sessions_root_expands_a_tilde_override(self):
+        from unittest import mock
+        import dispatch_guard
+        home = Path(self.temp.name) / "home"
+        (home / ".codex-alt" / "sessions").mkdir(parents=True)
+        with mock.patch.dict(dispatch_guard.os.environ, {"HOME": str(home)}):
+            tilde = dispatch_guard._codex_sessions_root({"CODEX_HOME": "~/.codex-alt"})
+            absolute = dispatch_guard._codex_sessions_root({"CODEX_HOME": str(home / ".codex-alt")})
+        self.assertEqual(tilde, absolute)
+        self.assertTrue(tilde.endswith(os.path.join("sessions")))
+        self.assertNotIn("~", tilde)
+
+
 if __name__ == "__main__":
     unittest.main()

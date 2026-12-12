@@ -112,6 +112,7 @@ Dispatch guard (`dispatch_guard.py`):
 - A hook payload over the guard's 25 MiB cap is now blocked in the shape of its event: `UserPromptSubmit` and `Stop` get `decision: block` instead of a `PreToolUse` deny that those events ignored, so an over-cap prompt or stop no longer passes.
 - Dispatch and follow-up denials now suggest a one-line `prepare --json` template usable with the documented headless script permission rule.
 - Codex follow-ups no longer mistake an assessed Claude reservation for a finished Codex helper.
+- A `CODEX_HOME` or `CLAUDE_CONFIG_DIR` spelled with a leading `~` is expanded everywhere it is read — the trust probe, both receipt finders and the guard’s Codex rollout lookup — so it names the same files as its absolute spelling.
 
 - Codex trust guidance describes SessionStart as context, not activation, and the references clarify that the guard uses an inherited project only when `cwd` is unusable.
 - Codex unset-session dispatch and Stop denials explain why an environment-only default's activation command omits `--source`.

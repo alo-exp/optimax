@@ -2034,5 +2034,31 @@ class LedgerSafetyTests(base.Sandbox):
             self.assertFalse(prefs.exists())
 
 
+class HookHostTildeOverrideTests(base.Sandbox):
+    """PXa-5: a literal ~/... override names the same home the stack and host expand."""
+
+    def test_a_tilde_codex_home_names_a_transcript_under_the_expanded_home(self):
+        # A transcript under ~/.codex-alt through a literal CODEX_HOME=~/.codex-alt is Codex, exactly as absolute.
+        with patch.dict(os.environ, {"HOME": str(self.home)}):
+            path = str(self.home / ".codex-alt" / "sessions" / "r.jsonl")
+            self.assertEqual(activation._hook_host({"transcript_path": path}, {"CODEX_HOME": "~/.codex-alt"}), "codex")
+            self.assertEqual(activation._hook_host({"transcript_path": path}, {"CODEX_HOME": str(self.home / ".codex-alt")}), "codex")
+            claude_path = str(self.home / ".claude-alt" / "projects" / "s.jsonl")
+            self.assertEqual(activation._hook_host({"transcript_path": claude_path}, {"CLAUDE_CONFIG_DIR": "~/.claude-alt"}), "claude")
+
+    def test_the_deeper_tilde_override_wins_as_its_expanded_spelling_does(self):
+        # When one override holds the other, depth is measured after expansion, not on the raw ~ spelling.
+        shallow = self.home / ".codex-alt"
+        deep = shallow / "cfg"
+        path = str(deep / "projects" / "p" / "s.jsonl")
+        tilde = {"CODEX_HOME": "~/.codex-alt", "CLAUDE_CONFIG_DIR": "~/.codex-alt/cfg"}
+        # The expanded absolute spellings name the same files; both must pick claude (the deeper directory).
+        absolute = {"CODEX_HOME": str(shallow), "CLAUDE_CONFIG_DIR": str(deep)}
+        with patch.dict(os.environ, {"HOME": str(self.home)}):
+            self.assertEqual(activation._hook_host({"transcript_path": path}, absolute), "claude")
+            self.assertEqual(activation._hook_host({"transcript_path": path}, tilde), "claude")
+
+
+
 if __name__ == "__main__":
     unittest.main()

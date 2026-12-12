@@ -585,7 +585,7 @@ def codex_guard_trust(env=None, script=None):
     others, entries = [], {}
     path = None
     try:
-        base = Path(env["CODEX_HOME"]) if env.get("CODEX_HOME") else Path.home() / ".codex"
+        base = Path(env["CODEX_HOME"]).expanduser() if env.get("CODEX_HOME") else Path.home() / ".codex"
         path = base / "config.toml"
         if not stat.S_ISREG(path.stat().st_mode):
             raise ValueError("config is not a regular file")

@@ -1709,7 +1709,7 @@ def _read_rollout_meta(path):
 
 
 def _codex_sessions_root(env):
-    base = env.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+    base = os.path.expanduser(env.get("CODEX_HOME") or "~/.codex")
     return os.path.realpath(os.path.join(base, "sessions"))
 
 

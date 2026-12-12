@@ -1554,8 +1554,9 @@ def _hook_host(data, env=None):
         best, host = -1, None
         for name, found in (("CODEX_HOME", "codex"), ("CLAUDE_CONFIG_DIR", "claude")):
             directory = _env_text(env, name)
-            if directory and _under(path, directory) and len(directory) > best:
-                best, host = len(directory), found
+            expanded = os.path.expanduser(directory) if directory else directory
+            if directory and _under(path, directory) and len(expanded) > best:
+                best, host = len(expanded), found
         if host:
             return host
         hosts = {_HOST_DIRS[part.lower()] for part in Path(path).parts if part.lower() in _HOST_DIRS}
