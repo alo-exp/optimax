@@ -154,13 +154,18 @@ def _read_small(path, limit, owned=False, nofollow=False):
 
     Never blocks on a FIFO. With `owned`, a file owned by another POSIX user is "foreign";
     the check is skipped where `os.getuid` does not exist. With `nofollow`, a symbolic link
-    is "bad" where `O_NOFOLLOW` exists.
+    is "bad"; without `O_NOFOLLOW`, file identity must also be verifiable.
     """
     flags = (os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0) | getattr(os, "O_CLOEXEC", 0)
              | getattr(os, "O_BINARY", 0))  # Windows: never translate line ends or stop at a Ctrl-Z byte
-    if nofollow:
-        flags |= getattr(os, "O_NOFOLLOW", 0)
+    nofollow_flag = getattr(os, "O_NOFOLLOW", 0) if nofollow else 0
+    fallback = nofollow and not nofollow_flag
+    flags |= nofollow_flag
     try:
+        if fallback:
+            before = os.lstat(path)
+            if not stat.S_ISREG(before.st_mode) or not before.st_ino:
+                return "bad", b""
         descriptor = os.open(path, flags)
     except (FileNotFoundError, NotADirectoryError):
         return "missing", b""
@@ -170,6 +175,13 @@ def _read_small(path, limit, owned=False, nofollow=False):
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode):
             return "bad", b""
+        if fallback:
+            after = os.lstat(path)
+            identity = (before.st_dev, before.st_ino)
+            if (not stat.S_ISREG(after.st_mode) or not info.st_ino or not after.st_ino
+                    or identity != (info.st_dev, info.st_ino)
+                    or identity != (after.st_dev, after.st_ino)):
+                return "bad", b""
         getuid = getattr(os, "getuid", None)
         if owned and callable(getuid) and info.st_uid != getuid():
             return "foreign", b""
