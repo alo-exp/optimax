@@ -1,0 +1,102 @@
+# Optimax backlog: review findings for later releases
+
+These come from the 0.7.6 release review. Each finding was triaged before it could be fixed. The ones listed here are real, but 0.7.6 does not fix them, for one of two reasons:
+
+- **Deferred:** a genuine defect, but outside 0.7.6 scope. Either the code and docs are unchanged since 0.7.5, or the fix needs a feature or design change. These should be fixed in a later release, starting with 0.7.7.
+- **Could do later:** triage rejected it as a 0.7.6 defect. No supported path reaches it, or it is a test or coverage extension and not a broken guarantee. It is still worth doing as hardening.
+
+Findings rejected as plain false positives or duplicates are not listed.
+
+Severity is the triaged severity: S1 Critical, S2 High, S3 Medium, S4 Low. Line numbers refer to the 0.7.6 integration tree (`claude/c34-int` at `f5478e2`) and may drift.
+
+## Summary by severity
+
+| Severity | Deferred | Could do later | Total |
+|---|---|---|---|
+| S1 Critical | 0 | 0 | 0 |
+| S2 High | 0 | 0 | 0 |
+| S3 Medium | 4 | 0 | 4 |
+| S4 Low | 1 | 5 | 6 |
+
+The review reported four of the five "could do later" items as Medium. They are listed as Low here because they are hardening, not live defects.
+
+## Deferred (fix in a later release)
+
+### D1. Codex alias fold silently drops dict sub-tables (S3)
+
+- **Where:** `skills/context-stack/scripts/stack_hosts.py:802-803`, `:811-812`; `skills/context-stack/scripts/stack_toml.py:548`
+- **Trigger:** A Codex alias table such as `[mcp_servers.lean-ctx]` has a dict-valued sub-table (for example `[mcp_servers.lean-ctx.tools.ctx_shell] approval_mode = "approve"`), and `wire` folds the alias into `leanctx`.
+- **Problem:** `carry` leaves out dict values, and then `remove_server` deletes every sub-table of the alias. The user's settings are lost, while the note still says "env and options carried over". The Claude-side `_fold_entry` (`stack_hosts.py:492-493`) does carry dict values. Confirmed by replay.
+- **Why deferred:** The code and note are the same in 0.7.5 (`stack_hosts.py:606,615`).
+- **Fix:** Carry dict-valued sub-tables as `_fold_entry` does, or warn and reword the note when sub-tables would be dropped. Add a Codex fold test with an alias sub-table.
+
+### D2. Plan shows a false all-additions diff for a non-UTF-8 `.env` (S3)
+
+- **Where:** `skills/context-stack/scripts/stack.py:1579` (`before = read_text(...)`), `:165-169`, `:350`
+- **Trigger:** `~/.agentmemory/.env` contains a non-UTF-8 byte (for example `BAD=\xff`), then `stack.py --platform claude plan --tools agentmemory` (or `wire`).
+- **Problem:** `read_text` returns `None` on a decode error, so the plan shows `@@ -0,0 +1,N @@`, as if the file were new. The apply step does keep the original bytes (`_read_lossless`), so the user approves a change based on a misleading diff. Reproduced.
+- **Why deferred:** 0.7.5 has the same strict read and the same `before` path (`stack.py:76-80,981`).
+- **Fix:** Build the diff's `before` text losslessly (surrogateescape, displayed safely), or hide the diff when the file exists but is not UTF-8. Add a test with an invalid byte in `.env`.
+
+### D3. Multi-line `execute_allowed_languages` blocks the lean-ctx opt-in (S3)
+
+- **Where:** `skills/context-stack/scripts/stack.py:960-961` (`_set_toml_key`), `:1051-1055`; docs at `skills/context-stack/SKILL.md:87`, `site/content/docs/context-stack.md:88`
+- **Trigger:** `config.toml` has a valid multi-line array (`execute_allowed_languages = [\n  "python",\n]`), then `wire --tools leanctx --yes --opt-in leanctx_execute_languages`.
+- **Problem:** `_set_toml_key` refuses multi-line values, so the opt-in is blocked. The docs promise a union that keeps the existing entries and every other byte, and do not mention this limit.
+- **Why deferred:** The code and docs are the same in 0.7.5 (`stack.py:434-435`, `SKILL.md:79`).
+- **Fix:** Replace the multi-line array span with the single-line union literal (scan the value with `stack_toml._scan_value`, keep any trailing comment). Otherwise, document the limit and the workaround of collapsing the array to one line. Add a test with a multi-line array.
+
+### D4. `native_context` with `active=false` and an empty pair raises instead of returning the baseline (S3)
+
+- **Where:** `skills/optimax/scripts/session_policy.py:52-57`; docs at `skills/optimax/references/calculator.md:165`
+- **Trigger:** `orchestrator_recommendation("codex", "high", {"mode": "codex-ultra", "active": False, "model_id": "", "effort": ""})`. This is also reachable through `on --native-context`.
+- **Problem:** The emptiness check runs whatever `active` is, so it raises `ValueError` before the `active is False` return. The docs say `False` returns the ordinary baseline. Reproduced.
+- **Why deferred:** The code and docs are the same in 0.7.5 (`calculator.md:113`). Leaving out the pair is a workaround.
+- **Fix:** Run the emptiness check only when `active is not False`. Add a test that `active=False` with an empty pair returns the baseline.
+
+### D5. `sync --push` commits without reconciling when fetch fails, and reports `push_failed` (S4)
+
+- **Where:** `skills/optimax/scripts/performance.py:3583-3590`, `:3601-3628`, `:3638-3641`; docs at `skills/optimax/references/calculator.md:136`, `:140`
+- **Trigger:** `sync --push` on a permitted branch with a changed ledger while `git fetch origin` fails, for example on a DNS or connection error.
+- **Problem:** The reconcile block is skipped, but the local commit still goes ahead, and the status is `push_failed`, which the docs define only for a failed push after a commit. Reasons carry `fetch_failed`, and the next sync reconciles, so no data is lost.
+- **Why deferred:** The code is the same in 0.7.5 (`performance.py:1986-2021`), and it misleads no one in practice.
+- **Fix:** Refuse before the commit when `push` is set and the fetch failed (`status="refused"` with `fetch_failed`). Otherwise, keep the commit, report `fetch_failed` without `push_failed`, and document the skipped reconcile.
+
+## Could do later (hardening and test coverage)
+
+### H1. Dispatch guard accepts a whitespace-only session generation (S4, reported S3)
+
+- **Where:** `skills/optimax/scripts/dispatch_guard.py:830-831`, `:891-892`; compare `skills/optimax/scripts/performance.py:181-183`, `:1574`
+- **Problem:** The guard checks only `isinstance(generation, str)`. The controller also requires a non-blank value. With a hand-damaged ledger row, the guard shows the ordinary stale text naming `prepare` instead of the recovery text naming `doctor`/`off`.
+- **Why not now:** No supported controller writes a blank generation. Only hand edits can.
+- **Fix:** Also require `generation.strip()` at both sites, matching `_string`. Add a blank-generation regression test next to the no-generation test.
+
+### H2. Codex `thread_settings_applied` with a single key is compared as a full pair (S4)
+
+- **Where:** `skills/optimax/scripts/receipt.py:639-647`
+- **Problem:** A settings event that carries only `model` or only `reasoning_effort` fills the missing key with `None`, so a valid child is refused with exit 4.
+- **Why not now:** No supported Codex version is known to emit a one-key event. `platforms.md:146` says both keys are repeated, and all fixtures carry both. The code is unchanged from 0.7.5.
+- **Fix:** Compare only the keys the event carries, or require both keys before comparing. Add a partial-record test.
+
+### H3. A pidfile holding 0 or a negative number counts as "already running" (S4)
+
+- **Where:** `skills/context-stack/scripts/stack_install.py:545-555` (`_pid_alive`), `:1197-1202` (`spawn_background`)
+- **Problem:** `os.kill(0, 0)` and `os.kill(-N, 0)` address a process group and succeed, so agentmemory is never started, and the health check fails later with no clear cause.
+- **Why not now:** Every writer stores a positive `proc.pid`, so only a hand-edited or truncated file triggers it.
+- **Fix:** Treat `pid <= 0` as not running. Add a test that writes `0` and checks that the spawn happens.
+
+### H4. The exact-session-match test asserts nothing (S4)
+
+- **Where:** `tests/test_performance_controller.py:381-385`
+- **Problem:** `test_session_id_is_matched_exactly_not_as_a_substring` makes two `set_enabled` calls with no assertion. A silent no-op `set_enabled` would still pass. The main regression it targets does fail today, because a substring match raises through `_refuse_second_user`.
+- **Fix:** Assert that alice `session-10` and bob `session-1` are both `on` via `status`, and that each ledger holds only its own session.
+
+### H5. The Python 3.9 smoke tests never find a Windows `py -3.9` (S4)
+
+- **Where:** `tests/test_python_floor.py:127-139`, `:204`
+- **Problem:** `find_python39()` probes only `/usr/bin/python3`, `python3.9` and `python3`. On Windows with only the `py` launcher, the whole `Python39SmokeTests` class is skipped. It skips with an accurate reason; it does not pass falsely.
+- **Fix:** Also probe `py -3.9` (and check the version of `python`) on Windows.
+
+## How this list is kept
+
+The 0.7.6 review is still running. After each review rung is triaged, new deferred findings and worthwhile rejected ones are added here. When one of these is fixed, remove it and name the release in its commit.
