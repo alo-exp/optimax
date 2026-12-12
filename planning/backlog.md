@@ -15,8 +15,8 @@ Severity is the triaged severity: S1 Critical, S2 High, S3 Medium, S4 Low. Line 
 |---|---|---|---|
 | S1 Critical | 0 | 0 | 0 |
 | S2 High | 0 | 0 | 0 |
-| S3 Medium | 4 | 0 | 4 |
-| S4 Low | 1 | 5 | 6 |
+| S3 Medium | 5 | 0 | 5 |
+| S4 Low | 3 | 5 | 8 |
 
 The review reported four of the five "could do later" items as Medium. They are listed as Low here because they are hardening, not live defects.
 
@@ -61,6 +61,28 @@ The review reported four of the five "could do later" items as Medium. They are 
 - **Problem:** The reconcile block is skipped, but the local commit still goes ahead, and the status is `push_failed`, which the docs define only for a failed push after a commit. Reasons carry `fetch_failed`, and the next sync reconciles, so no data is lost.
 - **Why deferred:** The code is the same in 0.7.5 (`performance.py:1986-2021`), and it misleads no one in practice.
 - **Fix:** Refuse before the commit when `push` is set and the fetch failed (`status="refused"` with `fetch_failed`). Otherwise, keep the commit, report `fetch_failed` without `push_failed`, and document the skipped reconcile.
+
+### D6. A malformed context-stack manifest is silently replaced, losing hand-set entries (S3)
+
+- **Where:** `skills/context-stack/scripts/stack_runtime.py:290-295` (`_read_json`), `:546-555`, `:572` (`plan_manifest`), `:693`, `:710-715` (`ensure_manifest`)
+- **Trigger:** The manifest file exists but is not valid JSON (for example after a hand edit with a trailing comma), and any command that plans or ensures the manifest runs.
+- **Problem:** `_read_json` returns `{}` for a malformed file, so the planner treats it as empty and the writer replaces it. No backup copy is kept and nothing warns the user, so hand-set entries are lost.
+- **Why deferred:** 0.7.5 behaves the same (`stack_runtime.py:185-191`, `:363-372`, `:513-520`), and 0.7.6 makes no claim about it.
+- **Fix:** Tell "missing" apart from "malformed". On a malformed file, refuse with a clear message, or keep a timestamped copy before rewriting. Add a test with an invalid manifest.
+
+### D7. README lists six context-stack commands; the CLI has ten (S4)
+
+- **Where:** `README.md:131` (docs); `skills/context-stack/scripts/stack.py:51` (`COMMANDS`)
+- **Problem:** The README sentence names six commands while `COMMANDS` defines ten, so readers miss the others. Nothing listed leads to a wrong action.
+- **Why deferred:** The sentence and `COMMANDS` are unchanged from 0.7.5 (`README.md:120`, `stack.py:41`).
+- **Fix:** List all ten, or point to `stack.py --help` instead of listing them. A doc test that compares the README list with `COMMANDS` would keep them in step.
+
+### D8. Context-stack atomic writes do not retry `os.replace` on Windows (S4)
+
+- **Where:** `skills/context-stack/scripts/stack_write.py:57` (`atomic_write`, reached from `stack_runtime.py:693`)
+- **Problem:** A single `os.replace` with no retry can fail when another process briefly holds the target open on Windows (a virus scanner, an indexer). The failure is loud and recoverable: a failed default save is reported as `activation_default_error`.
+- **Why deferred:** It matches 0.7.5's prefs writer (`activation.py:569`), and the 0.7.6 replace retry is documented only for the ledger (`CHANGELOG.md:197`).
+- **Fix:** Reuse the ledger's bounded replace retry in `atomic_write`. Add a test that makes the first replace raise `PermissionError` and checks that the second succeeds.
 
 ## Could do later (hardening and test coverage)
 
