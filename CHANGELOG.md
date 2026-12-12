@@ -36,6 +36,7 @@ Why.
 - Receipt date-scan tests verify their timezone fixture and avoid unsupported Windows timezone handling.
 - Activation context-bound tests cover unsafe Windows paths and accommodate hosts without long-path support.
 - Receipt command tests use the running Python interpreter, avoiding dependence on a `python3` launcher alias.
+- A damaged-ledger test now requires valid history to be backed up and recovered rather than accepting append-only output.
 
 Upgrading from 0.7.5 (steps, in order):
 
