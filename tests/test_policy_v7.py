@@ -260,3 +260,53 @@ print(state['policy_version'], track['family'], track['effort'])
         after = subprocess.run(command, capture_output=True, text=True, timeout=30)
         self.assertNotEqual(after.returncode, 0)
         self.assertIn('invalid policy adoption', after.stderr)
+
+
+class MigratedStepBoundsTests(unittest.TestCase):
+    """A retired v6 track that cannot map into the v7 ladder is a ValueError, never a
+    KeyError/IndexError traceback and never a silently wrapped negative index."""
+
+    def source(self, platform, role, tier, step):
+        return dict(platform=platform, role=role, tier=tier, step=step, policy_version=V6)
+
+    def test_valid_retired_track_still_migrates(self):
+        from performance import _migrated_step
+        self.assertEqual(_migrated_step(self.source('claude', 'executor', 'high', 4), 'high', 3,
+                                        list(range(9)), V7, 'medium'), 4)
+        self.assertEqual(_migrated_step(self.source('codex', 'executor', 'design', 5), 'design', 0,
+                                        list(range(3)), V7, 'medium'), 1)
+
+    def test_below_floor_retired_design_step_is_a_value_error(self):
+        from performance import _migrated_step
+        for platform, size in (('claude', 4), ('codex', 3)):
+            for step in range(4):
+                with self.subTest(platform=platform, step=step):
+                    with self.assertRaisesRegex(ValueError, 'cannot migrate'):
+                        _migrated_step(self.source(platform, 'executor', 'design', step), 'design', 0,
+                                       list(range(size)), V7, 'medium')
+
+    def test_out_of_range_retired_step_is_a_value_error(self):
+        from performance import _migrated_step
+        for platform, role, tier, size in (('codex', 'advisor', None, 3), ('claude', 'executor', 'high', 9)):
+            for step in (-1, size, size + 5):
+                with self.subTest(platform=platform, role=role, step=step):
+                    with self.assertRaisesRegex(ValueError, 'cannot migrate'):
+                        _migrated_step(self.source(platform, role, tier, step), tier,
+                                       0 if tier == 'design' else 3, list(range(size)), V7, 'medium')
+
+    def test_every_v6_pair_maps_or_is_refused_cleanly(self):
+        from performance import _migrated_step
+        for platform in ('claude', 'codex'):
+            for role in ('executor', 'advisor'):
+                tiers = (('low', 'medium', 'high', 'design') if role == 'executor' else (None,))
+                for tier in tiers:
+                    old = ladder.track_ladder(V6, platform, role, tier)
+                    new_size = len(ladder.track_ladder(V7, platform, role, tier))
+                    for step in range(len(old)):
+                        with self.subTest(platform=platform, role=role, tier=tier, step=step):
+                            try:
+                                mapped = _migrated_step(self.source(platform, role, tier, step), tier,
+                                                        0, list(range(new_size)), V7, 'medium')
+                            except ValueError:
+                                continue
+                            self.assertTrue(0 <= mapped < new_size)

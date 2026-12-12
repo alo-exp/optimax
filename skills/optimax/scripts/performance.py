@@ -538,13 +538,24 @@ def _migrated_step(source, tier, floor, available, version, advice_level):
                 mapped = policy(target)[1][platform]["design"]
             current_tier = "design"
         elif current == SIXTH_POLICY_VERSION:
+            # A retired step outside the v6 ladder, or below its floor so that no v7 rung
+            # carries the pair, cannot be migrated: refuse it, never a traceback or a wrap.
+            if type(mapped) is not int or not 0 <= mapped < len(track_ladder(current, platform, role, current_tier)):
+                raise ValueError("cannot migrate retired v6 track %s %s %s at step %r to %s"
+                                 % (platform, role, current_tier, mapped, target))
             pair = track_ladder(current, platform, role, current_tier)[mapped]
             new_ladder = track_ladder(target, platform, role, current_tier)
             # These are all the removed v6 pairs; the rest retain their exact quality.
             replacements = {("opus", "medium"): ("opus", "high"),
                             ("sol", "xhigh"): ("sol", "max"),
                             ("astra", "max"): ("astra", "xhigh")}
-            mapped = new_ladder.index(pair if pair in new_ladder else replacements[pair])
+            pair = pair if pair in new_ladder else replacements.get(pair)
+            if pair is None or pair not in new_ladder:
+                raise ValueError("cannot migrate retired v6 track %s %s %s at step %r to %s: "
+                                 "no rung in the %s ladder carries %r"
+                                 % (platform, role, current_tier, mapped, target, target,
+                                    track_ladder(current, platform, role, current_tier)[mapped]))
+            mapped = new_ladder.index(pair)
         current = target
     provisional = dict(platform=platform, role=role, tier=tier,
                        step=max(mapped, floor), model_id="validation", epoch="validation")

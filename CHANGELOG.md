@@ -53,6 +53,7 @@ Why.
 - Identity guidance clarifies hook status user arguments, automatic resolution and second-user refusal.
 - Dispatch denial guidance distinguishes self-tests, review stack corrections and reusable reservations from new preparation.
 - Install and upgrade steps now turn Optimax on before the Codex guard self-test, which only an enabled session can run.
+- A retired v6 track that cannot map into the v7 ladder (a step below its tier floor, or outside the ladder) is now refused with a one-line `cannot migrate retired v6 track ...` error instead of an uncaught `KeyError`/`IndexError` traceback, and a negative step no longer wraps to the top rung. Valid tracks migrate exactly as before.
 
 Upgrading from 0.7.5 (steps, in order):
 
