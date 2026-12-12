@@ -503,6 +503,36 @@ class DashSessionCommandTests(unittest.TestCase):
                         self.assertNotIn(" --session %s" % word, templates[key])
 
 
+class WindowsJsonTemplateTests(unittest.TestCase):
+    def test_templates_use_powershell_stop_parsing_and_preserve_json(self):
+        with tempfile.TemporaryDirectory() as directory:
+            engine = Engine(Path(directory), "u1")
+            state = {"runs": {}}
+            with patch.object(performance.sys, "platform", "win32"):
+                templates = engine._templates("s1", state, "claude")
+            for key in ("prepare_json_template", "prepare_advisor_json_template", "assess_json_template"):
+                with self.subTest(key=key):
+                    command = templates[key]
+                    self.assertIn(" --json --% ", command)
+                    argument = command.split(" --json --% ", 1)[1]
+                    with patch.object(_hostcase, "is_windows", return_value=True):
+                        parsed = _hostcase.split(argument)
+                    self.assertEqual(len(parsed), 1)
+                    self.assertTrue(parsed[0].startswith('{"'))
+                    self.assertIn('"', parsed[0])
+            filled = templates["assess_json_template"]
+            for old, new in (("<run_id>", "abc"), ("<integer 0-5>", "5"),
+                             ("<model id from the receipt>", "model"), ("<effort from the receipt>", "high"),
+                             ("<agent or thread id>", "agent"), ("<true|false>", "true")):
+                filled = filled.replace(old, new)
+            with patch.object(_hostcase, "is_windows", return_value=True):
+                payload = _hostcase.split(filled.split(" --json --% ", 1)[1])
+            self.assertEqual(len(payload), 1)
+            self.assertEqual(json.loads(payload[0])["execution_id"], "agent")
+            self.assertIn("PowerShell", templates["assess_instruction"])
+            self.assertIn("request file", templates["assess_instruction"])
+
+
 class TimestampGrammarTests(unittest.TestCase):
     """performance._parse_timestamp and ladder._timestamp read exactly the same forms, on every Python."""
 
@@ -740,10 +770,21 @@ class OneLineJsonTemplatesTests(cc.ControllerCase):
                 self.assertNotIn("\n", text)
                 self.assertNotIn("<<", text)
                 self.assertNotIn(";", text)
-                self.assertIn(" %s --json '{" % command, text)
+                opening = ' --json --% "{\\"' if sys.platform == "win32" else " --json '{"
+                self.assertIn(" %s%s" % (command, opening), text)
                 self.assertTrue(text.startswith("python3 -I -B "))
-        self.assertIn('"role":"executor"', on["prepare_json_template"])
-        self.assertIn('"role":"advisor"', on["prepare_advisor_json_template"])
+        for role, key in (("executor", "prepare_json_template"), ("advisor", "prepare_advisor_json_template")):
+            fragment = '"role":"%s"' % role
+            if sys.platform == "win32":
+                fragment = fragment.replace('"', '\\"')
+            self.assertIn(fragment, on[key])
+
+    def test_on_and_status_assertions_accept_windows_templates(self):
+        engine = Engine(self.root, "u1")
+        engine.set_enabled("s1", True)
+        templates = engine._templates("s1", engine._state(engine._load()), "codex", windows=True)
+        with patch.object(self, "ok", return_value=templates), patch.object(performance.sys, "platform", "win32"):
+            self.test_on_and_status_carry_one_line_json_templates()
 
     @_hostcase.needs_posix_shell
     def test_a_filled_json_template_runs_as_written(self):
@@ -763,7 +804,7 @@ class OneLineJsonTemplatesTests(cc.ControllerCase):
         templates = engine._templates("s1", engine._state(engine._load()), "claude", windows=True)
         text = templates["assess_json_template"]
         self.assertNotIn("\n", text)
-        self.assertIn(' assess --json "{\\"run_id\\":\\"<run_id>\\"', text)
+        self.assertIn(' assess --json --% "{\\"run_id\\":\\"<run_id>\\"', text)
         self.assertIn('--root "%s"' % self.root, text)
 
 

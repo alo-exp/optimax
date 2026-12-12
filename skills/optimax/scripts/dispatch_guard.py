@@ -167,7 +167,7 @@ _SESSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _DEVICES = frozenset(("con", "prn", "aux", "nul") + tuple("com%d" % n for n in range(10))
                      + tuple("lpt%d" % n for n in range(10)))  # Windows device names (com0 and lpt0 count)
-_WINDOWS_UNSAFE = re.compile(r'["%$`]')  # still expanded inside double quotes by cmd.exe, Git Bash or PowerShell
+_WINDOWS_UNSAFE = re.compile(r'["%$`!]')  # still expanded inside double quotes by cmd.exe, Git Bash or PowerShell
 _PATH_TEXT = re.compile(r"[^\x00-\x1f\x7f]{1,300}")  # control characters and very long paths get a placeholder
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")  # a printed graph path with one of these gets the placeholder instead
 _MARKER_LINE = re.compile(r"optimax-run:[ \t]*(.*)")
@@ -1526,8 +1526,9 @@ def _stdin_lines(base, verb, request, windows):
             return ["Run {} status and fill in prepare_json_template.".format(base)]
         import subprocess
         argument = subprocess.list2cmdline([request])
-    else:
-        argument = shlex.quote(request)
+        return ["PowerShell only; in other shells run status and fill in prepare_json_template.",
+                "{} {} --json --% {}".format(base, verb, argument)]
+    argument = shlex.quote(request)
     return ["{} {} --json {}".format(base, verb, argument)]
 
 
@@ -1772,7 +1773,7 @@ def _read_rollout_meta(path):
 
 
 def _codex_sessions_root(env):
-    base = env.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+    base = os.path.expanduser(env.get("CODEX_HOME") or "~/.codex")
     return os.path.realpath(os.path.join(base, "sessions"))
 
 

@@ -3895,3 +3895,29 @@ class MultiLineRowDamageLine(DamagedLedgerCase):
         write_records(self.path, records)
         self.assertEqual(self.ok(self.root, "u1", "sA", "doctor")["first_bad"]["line"], 2)
         self.assertRegex(self.cli(self.root, "u1", "sA", "status").stderr, r"sequence 1, line 2\)")
+
+
+class TildeCodexHomeTrustTests(ControllerCase):
+    """PXa-5: a literal CODEX_HOME=~/.codex-alt names the same config stack and activation expand."""
+
+    def setUp(self):
+        super().setUp()
+        self.alt = self.home / ".codex-alt"
+        self.alt.mkdir()
+        (self.alt / "config.toml").write_text(
+            '[hooks.state."optimax@optimax-local:hooks/hooks.json:pre_tool_use:0:0"]\ntrusted_hash = "sha256:1"\n',
+            encoding="utf-8")
+        self.script = self.base / "elsewhere" / "performance.py"
+
+    def test_a_tilde_codex_home_reads_the_same_config_as_its_absolute_spelling(self):
+        with patch.dict(os.environ, {"HOME": str(self.home)}):
+            tilde = performance.codex_guard_trust({"CODEX_HOME": "~/.codex-alt"}, script=self.script)
+            absolute = performance.codex_guard_trust({"CODEX_HOME": str(self.alt)}, script=self.script)
+        self.assertEqual(tilde["guard_trust"], "unverified")
+        self.assertEqual(tilde["guard_trust"], absolute["guard_trust"])
+        self.assertEqual(tilde["hooks_trust"], absolute["hooks_trust"])
+
+    def test_a_missing_tilde_codex_home_is_untrusted_not_unknown(self):
+        with patch.dict(os.environ, {"HOME": str(self.home)}):
+            result = performance.codex_guard_trust({"CODEX_HOME": "~/.codex-missing"}, script=self.script)
+        self.assertEqual(result["guard_trust"], "untrusted")

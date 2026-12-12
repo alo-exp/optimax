@@ -1866,8 +1866,12 @@ class RealCorruptLedgerTests(GuardCase):
                 with self.subTest(name=name, session=session):
                     reason = self.denial(self.payload(session=session), env=env)
                     self.assertIn("model-perf/shafqat-rt076a-model-perf.csv has a damaged row", reason)
-                    self.assertIn("--user shafqat-rt076a --session %s doctor" % session, reason)
-                    self.assertIn("--user shafqat-rt076a --session %s off" % session, reason)
+                    argv = [_hostcase.split(line) for line in reason.splitlines() if line.rstrip().endswith((" doctor", " off"))]
+                    self.assertEqual([item[-1] for item in argv], ["doctor", "off"], reason)
+                    for item in argv:
+                        self.assertEqual(item[:4], ["python3", "-I", "-B", str(PERFORMANCE)])
+                        self.assertEqual(item[4:8], ["--root", _hostcase.expected_root(self.root), "--user", "shafqat-rt076a"])
+                        self.assertEqual(item[8:10], ["--session", session])
                     self.assertNotIn("prepare", reason)
 
 
@@ -5450,6 +5454,84 @@ class CrossLedgerTokenTests(GuardCase):
         reason = self.denial(self.codex_payload(task_name=other["task_name_marker"]))
         self.assertIn("Marker run %s belongs to another session." % other["run_id"][:12], reason)
         self.assertNotIn(other["run_id"], reason)
+class WindowsPrepareShellTests(unittest.TestCase):
+    def test_prepare_correction_labels_powershell_and_preserves_json(self):
+        from unittest import mock
+        import dispatch_guard
+
+        request = json.dumps({"platform": "claude", "model": "model'one\\path"}, separators=(",", ":"))
+        with mock.patch.object(dispatch_guard.os, "name", "nt"):
+            lines = dispatch_guard._stdin_lines("python3 -I -B script.py", "prepare", request,
+                                                dispatch_guard.os.name == "nt")
+        self.assertIn("PowerShell", lines[0])
+        command = lines[1]
+        prefix, raw = command.split(" --% ", 1)
+        self.assertTrue(prefix.endswith(" prepare --json"))
+        with mock.patch.object(_hostcase, "is_windows", return_value=True):
+            self.assertEqual(json.loads(_hostcase.split(raw)[0]), json.loads(request))
+            self.assertEqual(len(_hostcase.split(raw)), 1)
+
+
+class WindowsDelayedExpansionTests(unittest.TestCase):
+    def test_recovery_paths_with_exclamation_use_placeholders(self):
+        from unittest import mock
+        import dispatch_guard
+
+        with mock.patch.object(dispatch_guard.os, "name", "nt"):
+            command = dispatch_guard._base_command(r"C:\work\!NAME!\project", "session", r"C:\!NAME!\scripts", "alice", dispatch_guard.os.name == "nt")
+        self.assertNotIn("!NAME!", command)
+        self.assertIn("<project-root>", command)
+        self.assertIn("<skill scripts dir>/performance.py", command)
+        self.assertEqual(dispatch_guard._quote("/work/!NAME!/project", "<p>", False),
+                         "'/work/!NAME!/project'")
+
+
+class TildeCodexHomeGuardTests(GuardCase):
+    """PXa-5: a literal CODEX_HOME=~/.codex-alt root names the expanded sessions directory."""
+
+    def test_the_codex_sessions_root_expands_a_tilde_override(self):
+        from unittest import mock
+        import dispatch_guard
+        home = Path(self.temp.name) / "home"
+        (home / ".codex-alt" / "sessions").mkdir(parents=True)
+        with mock.patch.dict(dispatch_guard.os.environ, {"HOME": str(home)}):
+            tilde = dispatch_guard._codex_sessions_root({"CODEX_HOME": "~/.codex-alt"})
+            absolute = dispatch_guard._codex_sessions_root({"CODEX_HOME": str(home / ".codex-alt")})
+        self.assertEqual(tilde, absolute)
+        self.assertTrue(tilde.endswith(os.path.join("sessions")))
+        self.assertNotIn("~", tilde)
+
+
+class WindowsCorruptLedgerRecoveryTests(GuardCase):
+    """PXb-6: on Windows the damaged-ledger recovery commands quote --user/--session; parse them host-aware."""
+
+    def _windows_reason(self, name, session):
+        import dispatch_guard
+        directory = self.root / "model-perf"
+        directory.mkdir(exist_ok=True)
+        target = directory / "shafqat-rt076a-model-perf.csv"
+        target.write_bytes((FIXTURES / ("ledger-c12-%s.csv" % name)).read_bytes())
+        scan = dispatch_guard._scan(target.read_text(encoding="utf-8"), session, ())
+        holder = dispatch_guard._Holder(str(target), scan, session)
+        return dispatch_guard._deny_reason(str(self.root), session, str(SCRIPTS), "claude",
+                                            [holder], [(None, {}, [])], windows=True)
+
+    def test_windows_recovery_commands_carry_the_exact_user_and_session(self):
+        from unittest import mock
+        for letter in ("a", "b"):
+            session = "sess-C12%s-other-session-bad-enabled" % letter
+            with self.subTest(session=session):
+                reason = self._windows_reason("other-session-bad-enabled", session)
+                self.assertIn("model-perf/shafqat-rt076a-model-perf.csv has a damaged row", reason)
+                lines = [line for line in reason.splitlines() if line.rstrip().endswith((" doctor", " off"))]
+                self.assertEqual([line.rsplit(" ", 1)[-1] for line in lines], ["doctor", "off"], reason)
+                with mock.patch.object(_hostcase, "is_windows", return_value=True):
+                    argv = [_hostcase.split(line) for line in lines]
+                for item in argv:
+                    self.assertEqual(item[:4], ["python3", "-I", "-B", str(PERFORMANCE)])
+                    self.assertEqual(item[4:8], ["--root", str(self.root), "--user", "shafqat-rt076a"])
+                    self.assertEqual(item[8:10], ["--session", session])
+                self.assertNotIn("prepare", reason)
 
 
 if __name__ == "__main__":

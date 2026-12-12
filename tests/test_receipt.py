@@ -1532,6 +1532,41 @@ class ReadOnlyTests(ReceiptTestCase):
             self.assertNotIn(forbidden, source)
 
 
+class TildeOverrideReceiptTests(ReceiptTestCase):
+    """PXa-5: a literal ~/... CODEX_HOME / CLAUDE_CONFIG_DIR names the same records as its absolute spelling."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        shutil.copytree(self.projects, self.home / ".claude-alt" / "projects")
+        shutil.copytree(self.sessions, self.home / ".codex-alt" / "sessions")
+        self.env = {"HOME": str(self.home)}
+
+    def test_find_claude_finds_the_transcript_through_a_tilde_claude_config_dir(self):
+        absolute = self.run_script("claude", "--agent-id", LIVE_AGENT, "--session-id", LIVE_SESSION,
+                                   extra_env=dict(self.env, CLAUDE_CONFIG_DIR=str(self.home / ".claude-alt")))
+        tilde = self.run_script("claude", "--agent-id", LIVE_AGENT, "--session-id", LIVE_SESSION,
+                                extra_env=dict(self.env, CLAUDE_CONFIG_DIR="~/.claude-alt"))
+        self.assertEqual(absolute[0], 0, absolute)
+        self.assertEqual(tilde[0], 0, tilde)
+        self.assertEqual(tilde[1]["effective_model_id"], absolute[1]["effective_model_id"])
+        self.assertEqual(tilde[1]["effective_effort"], absolute[1]["effective_effort"])
+        self.assertEqual(Path(tilde[1]["source_path"]), Path(absolute[1]["source_path"]))
+
+    def test_find_codex_finds_the_child_through_a_tilde_codex_home(self):
+        absolute = self.run_script("codex", "--parent-thread", PARENT_A, "--now", FIXTURE_NOW,
+                                   extra_env=dict(self.env, CODEX_HOME=str(self.home / ".codex-alt")))
+        tilde = self.run_script("codex", "--parent-thread", PARENT_A, "--now", FIXTURE_NOW,
+                                extra_env=dict(self.env, CODEX_HOME="~/.codex-alt"))
+        self.assertEqual(absolute[0], 0, absolute)
+        self.assertEqual(tilde[0], 0, tilde)
+        self.assertEqual(tilde[1]["effective_model_id"], absolute[1]["effective_model_id"])
+        self.assertEqual(tilde[1]["effective_effort"], absolute[1]["effective_effort"])
+        self.assertEqual(Path(tilde[1]["source_path"]), Path(absolute[1]["source_path"]))
+
+
+
 
 class PiGatewayLogIdentityTests(ReceiptTestCase):
     @_hostcase.needs_symlinks

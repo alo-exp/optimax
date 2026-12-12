@@ -45,6 +45,7 @@ Why.
 - Receipt command tests use the running Python interpreter, avoiding dependence on a `python3` launcher alias.
 - A damaged-ledger test now requires valid history to be backed up and recovered rather than accepting append-only output.
 - Instruction audit tests gate their read-dependent checks on safe traversal and assert the unreviewed fallback where it is unavailable.
+- The corrupt-ledger recovery test parses the printed `doctor` and `off` commands host-aware, so it accepts the Windows-quoted remedy.
 
 Upgrading from 0.7.5 (steps, in order):
 
@@ -127,11 +128,14 @@ Dispatch guard (`dispatch_guard.py`):
 - A hook payload over the guard's 25 MiB cap is now blocked in the shape of its event: `UserPromptSubmit` and `Stop` get `decision: block` instead of a `PreToolUse` deny that those events ignored, so an over-cap prompt or stop no longer passes.
 - Dispatch and follow-up denials now suggest a one-line `prepare --json` template usable with the documented headless script permission rule.
 - Codex follow-ups no longer mistake an assessed Claude reservation for a finished Codex helper.
+- A `CODEX_HOME` or `CLAUDE_CONFIG_DIR` spelled with a leading `~` is expanded everywhere it is read — the trust probe, both receipt finders and the guard’s Codex rollout lookup — so it names the same files as its absolute spelling.
 
 - Codex trust guidance describes SessionStart as context, not activation, and the references clarify that the guard uses an inherited project only when `cwd` is unusable.
 - Codex unset-session dispatch and Stop denials explain why an environment-only default's activation command omits `--source`.
 - Troubleshooting and limits guidance distinguish standing-default denials for unset root sessions from explicitly off sessions and unreadable-ledger or scan-limit cases.
 - The execution boundary now describes review-tool interception and its transcript visibility limits.
+- Windows guard prepare corrections identify PowerShell and protect the JSON argument from shell parsing; other shells are directed to the status template.
+- Windows guard recovery commands use placeholders for paths containing exclamation marks, avoiding delayed expansion in cmd.exe.
 
 Controller (`performance.py`):
 
@@ -219,6 +223,7 @@ Controller (`performance.py`):
 - Retired sync cleanup preserves and reports ambiguous sibling files instead of deleting them by name.
 - Status and off can inspect and disable recorded legacy session IDs, while new sessions still require dispatch-compatible IDs.
 - Clarified the size limit and backup exceptions for damaged-ledger `off` recovery.
+- Windows one-line JSON templates use PowerShell stop-parsing and explain when to use a request file instead.
 
 Receipt (`receipt.py`):
 

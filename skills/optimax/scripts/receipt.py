@@ -267,7 +267,7 @@ def _claude_projects(projects_dir):
     if projects_dir is not None:
         return Path(projects_dir)
     base = os.environ.get("CLAUDE_CONFIG_DIR")
-    return (Path(base) if base else Path.home() / ".claude") / "projects"
+    return (Path(base).expanduser() if base else Path.home() / ".claude") / "projects"
 
 
 def _claude_subagents(project, session):
@@ -567,7 +567,7 @@ def find_codex(parent_thread, task_name=None, since=None, sessions_dir=None, now
     now_time = _parse_time(now, "--now") if now is not None else datetime.datetime.now(datetime.timezone.utc)
     if sessions_dir is None:
         base = os.environ.get("CODEX_HOME")
-        sessions_dir = Path(base) / "sessions" if base else Path.home() / ".codex" / "sessions"
+        sessions_dir = Path(base).expanduser() / "sessions" if base else Path.home() / ".codex" / "sessions"
     root = Path(sessions_dir)
     if not root.is_dir():
         _fail("not_found", f"sessions directory does not exist: {root}")

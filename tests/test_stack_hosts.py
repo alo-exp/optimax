@@ -1276,6 +1276,18 @@ class HostDirectoryEnvTests(HostCase):
     def test_an_empty_override_means_the_default(self):
         self.assertEqual(sh.codex_dir(self.home, {"CODEX_HOME": "  "}), self.home / ".codex")
 
+    def test_tilde_overrides_expand_like_the_absolute_spelling(self):
+        # PXa-5 reference behaviour: stack already expands a leading ~; the other consumers must agree with it.
+        with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
+            self.assertEqual(sh.codex_dir(self.home, {"CODEX_HOME": "~/.codex-alt"}), self.home / ".codex-alt")
+            self.assertEqual(sh.codex_config_path(self.home, {"CODEX_HOME": "~/.codex-alt"}),
+                             self.home / ".codex-alt" / "config.toml")
+            self.assertEqual(sh.claude_dir(self.home, {"CLAUDE_CONFIG_DIR": "~/.claude-alt"}), self.home / ".claude-alt")
+            self.assertEqual(sh.claude_json_path(self.home, {"CLAUDE_CONFIG_DIR": "~/.claude-alt"}),
+                             self.home / ".claude-alt" / ".claude.json")
+            self.assertEqual(sh.codex_dir(self.home, {"CODEX_HOME": "~/.codex-alt"}),
+                             sh.codex_dir(self.home, {"CODEX_HOME": str(self.home / ".codex-alt")}))
+
     def test_planners_read_and_write_the_overridden_files(self):
         env = dict(self.env, CLAUDE_CONFIG_DIR=str(self.root / "cc"))
         changes = sh.plan_claude_mcp({"graphify": ENTRIES["graphify"]}, self.home, env)
