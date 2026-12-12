@@ -3094,3 +3094,52 @@ class StatusTemplatesOnlyWhenOnDocTests(unittest.TestCase):
         self.assertIn('notices["pending_runs"] = self._pending_runs(session, state, latest)', source)
         self.assertIn('if latest is None or not latest["enabled"]:\n            return []', source)
         self.assertIn("receipt_command=receipt,", source)
+
+
+class DamagedLedgerOffAppendDocTests(unittest.TestCase):
+    def test_damaged_ledger_off_appends_a_row_only_when_needed(self):
+        # _lenient_off backs up and repairs, and appends a session event only when `changed`
+        # (latest is not False): a prefix already holding this session off repairs with
+        # changed false and no new row, while ledger_repaired reports the repair.
+        expectations = {
+            "README.md": (
+                "cuts a torn tail",
+                "records a new off event only when the retained state needs one",
+                "already has the session off appends no",
+                "`changed` is false and `ledger_repaired`",
+            ),
+            "site/content/help/session-controls.md": (
+                "cuts the file before the first row that does not validate",
+                "records a new off event only when the retained state needs one",
+                "already has the session off appends no",
+                "`changed` is false and `ledger_repaired`",
+            ),
+            "site/content/help/troubleshooting.md": (
+                "cuts the file before the first row that does not validate",
+                "records a new off event only when the retained state needs one",
+                "already has the session off appends no",
+                "`changed` is false and `ledger_repaired`",
+            ),
+            "site/content/docs/ledger-and-controller.md": (
+                "cuts the file before the first row that does not validate",
+                "records a new off event only when the retained state needs one",
+                "already has the session off appends no",
+                "`changed` is false and `ledger_repaired`",
+            ),
+        }
+        for path, phrases in expectations.items():
+            text = normal(read(path))
+            for phrase in phrases:
+                with self.subTest(path=path, phrase=phrase):
+                    self.assertIn(phrase, text)
+            for stale in ("appends one row", "appends one `off` row"):
+                with self.subTest(path=path, phrase=stale):
+                    self.assertNotIn(stale, text)
+
+    def test_off_code_records_only_when_retained_state_needs_it(self):
+        source = read("skills/optimax/scripts/performance.py")
+        self.assertIn("changed = latest is not False", source)
+        self.assertIn("ledger_repaired=healthy", source)
+        self.assertIn("record `off` only if the retained state needs it", source)
+        calculator = normal(read("skills/optimax/references/calculator.md"))
+        self.assertIn("records an off row only if the retained state needs one", calculator)

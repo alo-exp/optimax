@@ -208,6 +208,7 @@ Controller (`performance.py`):
 - Clearing a default refuses ledger targets, including aliases, while still clearing corrupt preferences.
 - Scoped defaults protect both the exact checkout's ledger and the primary checkout's ledger before changes and publication.
 - Retired sync cleanup preserves and reports ambiguous sibling files instead of deleting them by name.
+- Damaged-ledger `off` guidance now separates repair from recording: it backs up and cuts the damaged tail, and records a new off event only when the retained state needs one, so a prefix that already has the session off repairs with `changed` false and no new row while `ledger_repaired` reports the repair.
 
 Receipt (`receipt.py`):
 
