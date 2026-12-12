@@ -23,12 +23,13 @@ A bare `/optimax:optimax` or `$optimax` means `on`. These are instructions your 
 
 ## What turns a session on
 
-A session is on only in two cases:
+A session is on only in three cases:
 
 1. You ran `on` in that session.
 2. A standing default that you set yourself with `on --scope project` or `on --scope user` applies at session start.
+3. An environment default `OPTIMAX_DEFAULT=on` (for example in a cloud container) is set for this environment.
 
-Installing the plugin, loading the skill, a teammate's settings or a committed `.optimax/team.json` never turn a session on. An explicit `off` in a session always wins for that session. Casual wording such as "quick", "no setup" or "skip the bookkeeping" does not turn Optimax off: such words never waive activation, at startup, on resume or after compaction. Only you asking for `off` does.
+In cases 2 and 3 the plugin's `SessionStart` hook only tells the model to run the explicit `on` flow at session start: the hook does not itself record an `on` event, and if the model skips that check the session stays off. Installing the plugin, loading the skill, a teammate's settings or a committed `.optimax/team.json` never turn a session on. An explicit `off` in a session always wins for that session. Casual wording such as "quick", "no setup" or "skip the bookkeeping" does not turn Optimax off: such words never waive activation, at startup, on resume or after compaction. Only you asking for `off` does.
 
 ## Standing defaults
 
@@ -100,7 +101,7 @@ A project default that exists but is invalid (corrupt, copied from another check
 
 ## Commands for helper runs
 
-The controller commands below are normally run by the model. They are listed so you can read what it does. The `status` and `on` output prints ready-to-fill `prepare_template`, `prepare_advisor_template` and `assess_template` commands, one-line `--json` versions of them for a headless shell, the exact `receipt_command` for your host, and a `pending_runs` list. Runs assessed without a receipt are listed as `unverified_runs`: they do not count toward model choice.
+The controller commands below are normally run by the model. They are listed so you can read what it does. While the session is on, the `status` and `on` output prints ready-to-fill `prepare_template`, `prepare_advisor_template` and `assess_template` commands, one-line `--json` versions of them for a headless shell, the `receipt_command` template for your host, and a `pending_runs` list; an off or unset `status` still reports `pending_runs` (empty) and prints none of those templates. `prepare` prints the exact `receipt_command` for the run it reserved. Runs assessed without a receipt are listed as `unverified_runs`: they do not count toward model choice.
 
 | Command | Effect |
 | --- | --- |
@@ -109,7 +110,7 @@ The controller commands below are normally run by the model. They are listed so 
 | `abandon <run_id> --reason "..."` | Close a run that will not be scored, including a finished helper with no recoverable receipt. Pass the known helper ID with `--agent-id` (Claude Code) or `--task-name` (Codex). It scores 0, never enters a window and does not cancel a running helper |
 | `doctor` and `doctor --repair` | Check a ledger without changing it, or keep its longest valid prefix after saving a copy |
 
-`off` works on a damaged ledger whose header is intact. It saves the original as `ledger_backup` (`<ledger>.corrupt-<time>`), cuts the file before the first row that does not validate (or after the last row that parses, when the end of the file cannot be read), and appends one row. A damaged first row is only appended to. It reports `ledger_damaged: false` when that leaves a ledger that loads, and `ledger_damaged: true` otherwise. If the header is not intact, `off` refuses: run `doctor --repair` and then `off` again if repair succeeds. If there are no valid rows to keep, repair refuses: move the ledger aside or restore it from git history or a backup. Alternatively, when `doctor` says the committed git copy is valid, `git -C <root> restore --source=HEAD --worktree -- <ledger>` and run `off` again. Assess or abandon pending runs before you turn a session off: runs prepared before `off` are recorded as ineligible.
+`off` works on a damaged ledger whose header is intact. It saves the original as `ledger_backup` (`<ledger>.corrupt-<time>`), cuts the file before the first row that does not validate (or after the last row that parses, when the end of the file cannot be read). It records a new off event only when the retained state needs one: a torn tail after a prefix that already has the session off appends no new event, so `changed` is false and `ledger_repaired` reports the repair on its own. A damaged first row is only appended to. It reports `ledger_damaged: false` when that leaves a ledger that loads, and `ledger_damaged: true` otherwise. If the header is not intact, `off` refuses: run `doctor --repair` and then `off` again if repair succeeds. If there are no valid rows to keep, repair refuses: move the ledger aside or restore it from git history or a backup. Alternatively, when `doctor` says the committed git copy is valid, `git -C <root> restore --source=HEAD --worktree -- <ledger>` and run `off` again. Assess or abandon pending runs before you turn a session off: runs prepared before `off` are recorded as ineligible.
 
 ## What the hooks do
 

@@ -138,7 +138,7 @@ The trusted host supplies a stable session ID and translates an explicit bare sk
 
 ### Standing defaults and activation preferences
 
-A session is enabled only by (a) an explicit invocation or `on` in that session, or (b) a standing default the user explicitly set with `on --scope project|user`. Such a default is applied at session start through the same `on` path, including the fresh instruction audit and Orchestrator recommendation, and its source is disclosed. Skill availability, implicit loading, a teammate's or committed setting, or an inferred preference never enables a session. An explicit session `off` always wins for that session.
+A session is enabled only by (a) an explicit invocation or `on` in that session, (b) a standing default the user explicitly set with `on --scope project|user`, or (c) a standing default the user set with `OPTIMAX_DEFAULT=on`. Such a default is applied at session start through the same `on` path, including the fresh instruction audit and Orchestrator recommendation, and its source is disclosed; the hook does not itself record an `on` event. Skill availability, implicit loading, a teammate's or committed setting, or an inferred preference never enables a session. An explicit session `off` always wins for that session.
 
 Each layer is tri-state (on, off, unset) and the first set layer wins:
 

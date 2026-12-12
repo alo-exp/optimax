@@ -6,7 +6,7 @@ group: Getting started
 keywords: [install, installation, plugin, marketplace, claude code, codex, update, upgrade, version, hooks, trust, alo-labs]
 ---
 
-Optimax installs as a plugin from the Ālo Labs marketplace, the [agent-plugins catalog](https://github.com/alo-labs/agent-plugins). One plugin carries both the Optimax skill and the bundled Review Ladder and Context Stack skills. Installing it enables nothing: Optimax applies only after you [turn it on](quick-start.md) or set a [standing default](session-controls.md#standing-defaults).
+Optimax installs as a plugin from the Ālo Labs marketplace, the [agent-plugins catalog](https://github.com/alo-labs/agent-plugins). One plugin carries both the Optimax skill and the bundled Review Ladder and Context Stack skills. Installing it enables nothing: Optimax applies only after you [turn it on](quick-start.md), set a [standing default](session-controls.md#standing-defaults), or set `OPTIMAX_DEFAULT=on` for this environment.
 
 ## Before you start
 
@@ -98,13 +98,13 @@ If the version is older than 0.7.6, [update](#update) before following these pag
    - Codex: run `codex plugin add optimax@alo-labs-codex`. Do not rely on `codex plugin marketplace upgrade`: it can say up to date while the installed plugin is old.
 2. Check the version as described above.
 3. Start a new session. A running session does not register skills or hooks that arrived with the upgrade.
-4. In Codex, trust the hooks again at the "Hooks need review" prompt. Trust all four, including the `UserPromptSubmit` and `Stop` hooks that 0.7.6 added, then run the guard self-test. Codex resets the trust on each upgrade even when the hook file is unchanged, and prints no warning. Until you trust them, Optimax does not auto-activate and the dispatch guard does not run.
+4. In Codex, trust the hooks again at the "Hooks need review" prompt. Trust all four, including the `UserPromptSubmit` and `Stop` hooks that 0.7.6 added. Turn Optimax on (`$optimax on`) or confirm `session_state: on` (a standing default may already have applied it), then run the guard self-test. Codex resets the trust on each upgrade even when the hook file is unchanged, and prints no warning. Until you trust them, Optimax does not auto-activate and the dispatch guard does not run.
 5. If you used Optimax 0.5 or 0.6, follow [upgrading from 0.6](upgrading-from-0-6.md).
 6. Optimax versions before 0.7.6 cannot read a ledger that contains the v6 to v7 adoption. Update every machine and thread that shares a synced ledger before any of them adopts v7.
 
 ## Headless runs and auto mode
 
-In `claude -p` and in auto mode, the host can deny the controller command, and Optimax then stays off without a prompt. Allow the controller scripts with a permission rule such as `Bash(python3 -I -B <plugin>/skills/optimax/scripts/*)`. Replace `<plugin>` with the installed plugin directory. Optimax prints each command on its own, never joined with `;` or `&&`, so one rule matches them. The rule was run live in December 2026 in `claude -p`: it let a single `python3 -I -B <plugin>/skills/optimax/scripts/...` command through. It does not cover a call that joins commands with `;` or `&&`, a call with a heredoc, or any other command; the host still denies those. In a headless run use one command per call, with no heredoc and no `;`, and fill in the one-line `--json` templates that `on` and `status` print (`prepare_json_template`, `prepare_advisor_json_template` and `assess_json_template`) instead of the heredoc forms. In auto mode the host can also block the reads that the activation instruction audit makes; that is a host limit, and the agent should say which reads were blocked.
+In `claude -p` and in auto mode, the host can deny the controller command, and Optimax then stays off without a prompt. Allow the controller scripts with a permission rule such as `Bash(python3 -I -B <plugin>/skills/optimax/scripts/*)`. Replace `<plugin>` with the installed plugin directory. Optimax prints each command on its own, never joined with `;` or `&&`, so one rule matches them. The rule was run live in December 2026 in `claude -p`: it let a single `python3 -I -B <plugin>/skills/optimax/scripts/...` command through. It does not cover a call that joins commands with `;` or `&&`, a call with a heredoc, or any other command; the host still denies those. In a headless run use one command per call, with no heredoc and no `;`, and fill in the one-line `--json` templates that `on` and an on-session `status` print (`prepare_json_template`, `prepare_advisor_json_template` and `assess_json_template`) instead of the heredoc forms. In auto mode the host can also block the reads that the activation instruction audit makes; that is a host limit, and the agent should say which reads were blocked.
 
 ## If something goes wrong
 

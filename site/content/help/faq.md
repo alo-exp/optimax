@@ -10,7 +10,7 @@ keywords: [faq, questions, cost, privacy, windows, uninstall, instruction audit,
 
 ### Does installing Optimax turn it on?
 
-No. It applies only after you run `on` in a session or set a standing default yourself. See [session controls](session-controls.md).
+No. It applies only after you run `on` in a session, set a standing default yourself, or set `OPTIMAX_DEFAULT=on` for this environment. See [session controls](session-controls.md).
 
 ### Does Optimax change my model?
 

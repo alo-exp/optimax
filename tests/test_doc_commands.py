@@ -2864,3 +2864,711 @@ class CrossOsReplayClaimDocTests(unittest.TestCase):
         self.assertIn('Windows', entry)
         self.assertTrue('POSIX' in entry or 'other system' in entry or 'other OS' in entry)
         self.assertIn('binding mismatch', entry)
+
+
+class ReviewGraphDestinationDocTests(unittest.TestCase):
+    def test_build_pins_destination_and_rejects_stale_graph(self):
+        text = normal(read('skills/review-ladder/SKILL.md').split('**Context stack for reviewers.**', 1)[1].split('What enforces it:', 1)[0])
+        for phrase in ('graphify_out=graphify-out graphify update <copy> --no-cluster',
+                       'fresh copy', 'verify the build succeeded',
+                       'verify the graph indexes the frozen candidate',
+                       'do not use a stale graph'):
+            self.assertIn(phrase, text)
+
+
+class ReviewGraphWriteBoundaryDocTests(unittest.TestCase):
+    def test_graphify_review_discloses_and_limits_writes(self):
+        text = normal(read("skills/review-ladder/SKILL.md").split("**Context stack for reviewers.**", 1)[1].split("What enforces it:", 1)[0])
+        for phrase in ("graphify_no_auto_refresh=1", "update, query, path and explain",
+                       "user-scope skills", "cache/last_query_stamp",
+                       "writable graph directory", "authorized copy"):
+            self.assertIn(phrase, text)
+
+
+class HookActivationPrecedenceDocTests(unittest.TestCase):
+    def test_hook_command_takes_precedence_for_codex_environment_default(self):
+        text = normal(read("skills/optimax/SKILL.md").split("At session start", 1)[1].split("Every explicit bare invocation", 1)[0])
+        for phrase in ("run the hook’s printed `on` command exactly as printed",
+                       "codex", "hook environment", "agent shell",
+                       "without `--source`", "disclose the environment source",
+                       "on resume and compaction"):
+            self.assertIn(phrase, text)
+
+
+class LinkedWorktreeStatusGateDocTests(unittest.TestCase):
+    def test_status_and_target_sync_gate_are_distinguished(self):
+        text = normal(read('skills/optimax/SKILL.md').split('Ledger git sync is enabled', 1)[1].split('Use [scripts/performance.py]', 1)[0])
+        for phrase in ('ordinary `status` normalizes a linked worktree to the primary checkout',
+                       '`sync` and `reconcile` check the target checkout',
+                       'inspect the target checkout read-only',
+                       'git ls-tree head', 'git show head:.optimax/team.json',
+                       'byte for byte', 'not symlinked', '`optimax_sync=0`',
+                       '`optimax_autoactivate=0`', '`team_unverified`'):
+            self.assertIn(phrase, text)
+
+
+class HookIdentityGuidanceDocTests(unittest.TestCase):
+    def test_identity_guidance_describes_hook_exceptions_and_refusal(self):
+        skill = normal(read("skills/optimax/SKILL.md").split("1. Identify the host", 1)[1].split("2. Resolve", 1)[0])
+        platforms = normal(read("skills/optimax/references/platforms.md").split("## Trusted ids", 1)[1].split("## Claude", 1)[0])
+        calculator = normal(read("skills/optimax/references/calculator.md").split("**User id.**", 1)[1].split("**", 1)[0])
+        self.assertIn("`auto` in any letter case means resolve, not an id", skill)
+        for text in (platforms, calculator):
+            for phrase in ("codex", "hook environment", "standing default", "project",
+                           "no ledger holds the session", "`--user`"):
+                self.assertIn(phrase, text)
+            self.assertNotIn("once an id is known, the `status` command", text)
+        for phrase in ("wrong session id", "phantom session", "wrong user",
+                       "refuses", "`--allow-second-user`"):
+            self.assertIn(phrase, platforms)
+
+
+class DispatchDenialRecoveryDocTests(unittest.TestCase):
+    def test_recovery_depends_on_denial_and_prepare_uses_json(self):
+        skill = normal(read("skills/optimax/SKILL.md"))
+        platforms = normal(read("skills/optimax/references/platforms.md"))
+        for phrase in ("optimax guard active (0.7.6)", "self-test",
+                       "correct the review stack line", "reuse the existing reservation",
+                       "only when a new reservation is needed", "`--json`"):
+            self.assertTrue(phrase in skill, "missing skill guidance: " + phrase)
+        self.assertIn("inline `--json`", platforms)
+        self.assertNotIn("the deny text is shell-safe and passes the request on stdin", platforms)
+
+
+class FollowupEnforcementScopeDocTests(unittest.TestCase):
+    def test_followup_policy_and_root_sender_only_enforcement(self):
+        skill = read("skills/optimax/SKILL.md")
+        paragraphs = [
+            next(p for p in skill.split("\n\n") if p.startswith("The pure readiness/checkpoint helper")),
+            next(line for line in skill.splitlines() if line.startswith("- A finished helper whose run is assessed")),
+            next(p for p in read("skills/optimax/references/native-modes.md").split("\n\n") if p.startswith("The optional checkpoint")),
+            next(p for p in read("skills/optimax/references/parallel-execution.md").split("\n\n") if p.startswith("The host must render a visible checkpoint")),
+        ]
+        for paragraph in paragraphs:
+            with self.subTest(paragraph=paragraph[:65]):
+                text = normal(paragraph)
+                self.assertIn("root sender", text)
+                self.assertIn("nested sender", text)
+        self.assertIn("a finished helper whose run is assessed gets no follow-up work", normal(paragraphs[1]))
+        self.assertIn("new or fix work is a new prepared dispatch", normal(paragraphs[1]))
+
+
+class NoHelperIdFollowupDocTests(unittest.TestCase):
+    def test_no_helper_id_distinguishes_claude_id_from_codex_token(self):
+        skill = next(line for line in read("skills/optimax/SKILL.md").splitlines()
+                     if line.startswith("- Always assess with the actual receipt"))
+        text = normal(skill)
+        for phrase in ("use `--no-helper-id` only if no helper can be identified",
+                       "on claude code it records no agent id to match",
+                       "cannot block a follow-up by helper id",
+                       "on codex a root message whose target carries the run's reservation token",
+                       "can still be denied",
+                       "does not cancel a running helper"):
+            self.assertIn(phrase, text)
+        self.assertNotIn("it cannot block follow-ups by helper id and does not cancel", text)
+
+    def test_calculator_abandon_and_followups_distinguish_hosts(self):
+        calculator = read("skills/optimax/references/calculator.md")
+        abandon = normal(next(line for line in calculator.splitlines() if line.startswith("- **abandon.**")))
+        for phrase in ("on claude, that records no agent id to match",
+                       "a follow-up by helper id cannot be blocked",
+                       "on codex a root message whose target carries the run's reservation token is still denied",
+                       "does not cancel a helper"):
+            self.assertIn(phrase, abandon)
+        self.assertNotIn("this cannot block follow-ups by helper id and does not cancel a helper", abandon)
+        followups = normal(next(p for p in calculator.split("\n\n") if p.startswith("Follow-ups. From the root only")))
+        for phrase in ("a legacy or `--no-helper-id` claude abandon row has no id to match",
+                       "even when `abandon --no-helper-id` stored no target"):
+            self.assertIn(phrase, followups)
+
+    def test_platforms_and_troubleshooting_warn_codex_token_still_denies(self):
+        platforms = normal(next(p for p in read("skills/optimax/references/platforms.md").split("\n\n")
+                                if p.startswith("Codex follow-ups.")))
+        for phrase in ("matching an assessed run of this session is denied when the sender is the root",
+                       "even when the run was closed with `abandon --no-helper-id`",
+                       "no target is stored",
+                       "reservation token",
+                       "still denied"):
+            self.assertIn(phrase, platforms)
+        troubleshooting = next(line for line in read("site/content/help/troubleshooting.md").splitlines()
+                               if line.startswith("- For any run that will not be scored"))
+        text = normal(troubleshooting)
+        for phrase in ("only if the helper cannot be identified",
+                       "records no agent id",
+                       "cannot block follow-ups by helper id",
+                       "on codex a root message whose target carries the run's reservation token can still be denied",
+                       "does not cancel a live helper"):
+            self.assertIn(phrase, text)
+        self.assertNotIn("only if the helper cannot be identified; it cannot block follow-ups by helper id. abandon closes", text)
+
+
+class CodexReceiptAmbiguityRemedyDocTests(unittest.TestCase):
+    def test_agent_path_remedy_distinguishes_labelled_and_unlabelled_tasks(self):
+        for path in ("skills/optimax/references/platforms.md",
+                     "skills/optimax/references/calculator.md",
+                     "site/content/docs/hosts-and-native-modes.md"):
+            text = normal(read(path))
+            with self.subTest(path=path):
+                for phrase in ("if two tasks share the 12 hex the lookup is ambiguous (exit 3",
+                               "a labelled task's full",
+                               "resolves it",
+                               "the unlabelled task's full",
+                               "does not: a bare",
+                               "matches that task and any labelled twin",
+                               "stays ambiguous",
+                               "report requested-only attribution and use `abandon`"):
+                    self.assertIn(phrase, text)
+                self.assertNotIn("pass the `agent_path`)", text)
+        platforms = normal(next(p for p in read("skills/optimax/references/platforms.md").split("\n\n")
+                                if p.startswith("Codex. Each child thread")))
+        for phrase in ("exactly one match is accepted",
+                       "more than one is ambiguous (exit 3) and lists the candidates",
+                       "a labelled task's full `agent_path` resolves it",
+                       "the unlabelled task's full `agent_path` does not",
+                       "a bare `/root/ox_<12hex>` still matches",
+                       "its receipt cannot be selected by `--task-name` alone"):
+            self.assertIn(phrase, platforms)
+        self.assertNotIn("so pass the full `agent_path`", platforms)
+
+
+class NativeReceiptBridgeDocTests(unittest.TestCase):
+    def test_native_modes_explains_reservation_fields_added_to_finder_output(self):
+        paragraph = next(p for p in read("skills/optimax/references/native-modes.md").split("\n\n")
+                         if "validate_receipt(reservation, receipt)" in p)
+        text = normal(paragraph)
+        for phrase in ("the successful finder output by itself is not that receipt object",
+                       "only `effective_model_id`, `effective_effort`, `execution_id`, `source_path`, `host` and `record_count`",
+                       "contains none of `run_id`, `epoch`, `requested_model_id` or `requested_effort`",
+                       "build the validator input by adding those four fields from the original reservation",
+                       "take only the finder's `effective_model_id`, `effective_effort` and `execution_id` from its output",
+                       "do not invent any of them",
+                       "the validator then checks those added fields and the finder's effective pair against the reservation"):
+            self.assertIn(phrase, text)
+
+    def test_site_native_modes_explains_reservation_fields_added_to_finder_output(self):
+        text = normal(read("site/content/docs/hosts-and-native-modes.md"))
+        for phrase in ("the successful finder output by itself is not that receipt object",
+                       "contains none of `run_id`, `epoch`, `requested_model_id` or `requested_effort`",
+                       "adding those four fields from the original reservation",
+                       "take only the finder's `effective_model_id`, `effective_effort` and `execution_id` from its output",
+                       "do not invent any of them"):
+            self.assertIn(phrase, text)
+
+    def test_finder_schema_named_in_bridge_docs_matches_receipt_py(self):
+        # The six finder fields the bridge docs name are the six both host finders return.
+        source = read("skills/optimax/scripts/receipt.py")
+        for host in ("claude", "codex"):
+            self.assertIn(f'host="{host}"', source)
+        self.assertIn("return dict(effective_model_id=model, effective_effort=effort, execution_id=agent_id,", source)
+        self.assertIn("return dict(effective_model_id=model, effective_effort=effort, execution_id=execution_id,", source)
+        platforms = normal(read("skills/optimax/references/platforms.md"))
+        self.assertIn("{effective_model_id, effective_effort, execution_id, source_path, host, record_count}", platforms)
+
+
+class ClaudeCompletionFallbackDocTests(unittest.TestCase):
+    def test_platforms_states_explicit_finished_false_does_not_block_transcript_fallback(self):
+        paragraph = next(p for p in read("skills/optimax/references/platforms.md").split("\n\n")
+                         if p.startswith("Claude Code. Each subagent writes"))
+        text = normal(paragraph)
+        for phrase in ("treats the run as complete when the meta file has `finished: true`",
+                       "otherwise, when the transcript ends with a final reply or a completed report handback",
+                       "an explicit `finished: false` does not block that transcript-ending fallback",
+                       "the fallback also applies when the field is absent or the meta file is missing"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        self.assertNotIn("or, without that field, when the transcript ends", text)
+
+    def test_receipt_py_fallback_ignores_present_false_finished(self):
+        # The doc wording above matches _claude_completion: only finished is True,
+        # stoppedByUser is True, or truncation short-circuits the transcript fallback;
+        # a present-and-false finished falls through to _claude_transcript_finished.
+        source = read("skills/optimax/scripts/receipt.py")
+        completion = source.split("def _claude_completion(", 1)[1].split("\ndef _claude_projects(", 1)[0]
+        self.assertIn('meta.get("finished") is True', completion)
+        self.assertIn('meta.get("stoppedByUser") is True', completion)
+        self.assertIn("if _claude_transcript_finished(records):", completion)
+        self.assertNotIn('meta.get("finished") is False', completion)
+        self.assertNotIn('"finished" not in meta', completion)
+        self.assertNotIn("'finished' not in meta", completion)
+
+
+class ResumedSettingsPrecedenceDocTests(unittest.TestCase):
+    def test_platforms_states_settings_error_precedes_resumed(self):
+        text = normal(read("skills/optimax/references/platforms.md"))
+        for phrase in ("when a run is both resumed and has mixed or unknown model/effort settings, the finder reports the settings problem first: exit 4, not exit 3",
+                       "a resumed run whose settings are consistent still exits 3"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        claude = normal(next(p for p in read("skills/optimax/references/platforms.md").split("\n\n")
+                             if p.startswith("Claude Code. Each subagent writes")))
+        for phrase in ("a helper continued with `sendmessage` is a resumed transcript, which the finder refuses, so that run cannot be scored; prepare a new run for rework",
+                       "the settings check comes first: if the resumed segments ran with mixed or unknown settings, the finder exits 4 rather than 3; exit 3 (`resumed`) is reported only when the segments share one consistent pair"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, claude)
+        self.assertNotIn("which the finder refuses with exit 3,", claude)
+        codex = normal(next(p for p in read("skills/optimax/references/platforms.md").split("\n\n")
+                            if p.startswith("Codex. Each child thread")))
+        self.assertIn("a second turn (more than one `task_started`) is a resumed run and exits 3, unless its turn settings are mixed or unknown, in which case the settings error (exit 4) comes first", codex)
+
+    def test_site_hosts_states_settings_error_precedes_resumed(self):
+        text = normal(read("site/content/docs/hosts-and-native-modes.md"))
+        self.assertIn("when a run is both resumed and has mixed or unknown settings, the finder reports the settings error (exit 4) first, not the resumed error (exit 3)", text)
+
+    def test_receipt_py_checks_settings_before_resumed_on_both_hosts(self):
+        # The wording above matches the check order: _single_pair (exit 4) runs before either
+        # resumed check (exit 3) on Claude, and before the multiple task_started check on Codex.
+        source = read("skills/optimax/scripts/receipt.py")
+        claude = source.split("def _claude_receipt(", 1)[1].split("# --- Codex", 1)[0]
+        self.assertLess(claude.index("_single_pair(pairs"), claude.index('_fail("resumed"'))
+        codex = source.split("def find_codex(", 1)[1].split("# --- Pi", 1)[0]
+        self.assertLess(codex.index("_single_pair(pairs"), codex.index('_fail("resumed"'))
+        pi = source.split("def _pi_session(", 1)[1].split("def _gateway_scan", 1)[0]
+        self.assertLess(pi.index("mixed_or_unknown_settings"), pi.index('_fail("resumed"'))
+
+
+class PiGatewayScopeDocTests(unittest.TestCase):
+    def test_skill_scopes_pi_preflight_to_pi_and_leaves_other_routes_requested_only(self):
+        text = normal(read("skills/optimax/SKILL.md"))
+        self.assertNotIn("before dispatching a helper through pi or another openai-compatible gateway", text)
+        for phrase in ("before dispatching a helper through pi, run `receipt.py pi-preflight` and do not dispatch on exit 7",
+                       "that preflight checks pi's `models.json` configuration only; it does not validate another client or gateway",
+                       "a non-7 result is not a clearance for a lane dispatched through another client or gateway",
+                       "such a lane is requested-only unless its actual route is separately verified",
+                       "never assessed with `verified: true`"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_platforms_scopes_preflight_and_pi_to_supported_evidence(self):
+        text = normal(read("skills/optimax/references/platforms.md"))
+        self.assertNotIn("before every pi or gateway dispatch", text)
+        for phrase in ("before every pi dispatch, run the read-only preflight",
+                       "it checks pi's `models.json` configuration for the dispatching pi client only and has no generic client or gateway probe",
+                       "a `pi-preflight` result does not validate another client's configuration or the actual gateway route",
+                       "a non-pi client, or pi through a gateway whose logs are not in omniroute's format, cannot be attested by `receipt.py pi`",
+                       "such a lane remains requested-only unless its actual route is separately verified",
+                       "the gateway log it reads by default is omniroute's application log",
+                       "its output identifies the gateway as `omniroute`"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_receipt_py_reads_pi_config_and_omniroute_log_shape_only(self):
+        # Anchors for the wording above: preflight resolves only Pi models.json, and
+        # the pi report attests only a Pi session against OmniRoute-format gateway records.
+        source = read("skills/optimax/scripts/receipt.py")
+        models_path = source.split("def _models_json_path(", 1)[1].split("def _load_models(", 1)[0]
+        self.assertIn("PI_CODING_AGENT_DIR", models_path)
+        self.assertIn('".pi" / "agent"', models_path)
+        self.assertIn('"models.json"', models_path)
+        preflight = source.split("def preflight_pi(", 1)[1].split("INSTANT_PATTERN", 1)[0]
+        self.assertIn("_load_models(path)", preflight)
+        self.assertIn("_resolve_pi_model(providers, model, provider)", preflight)
+        find_pi = source.split("def find_pi(", 1)[1].split("# --- CLI", 1)[0]
+        self.assertIn('".omniroute" / "logs" / "application" / "app.log"', find_pi)
+        self.assertIn('gateway="omniroute"', find_pi)
+        scan = source.split("def _gateway_scan(", 1)[1].split("def _pi_window(", 1)[0]
+        self.assertIn("GATEWAY_REQUEST.match(msg)", scan)
+        self.assertIn('tag not in ("ROUTING", "HTTP")', scan)
+
+
+class S4InvalidatedEvidencePrecedenceDocTests(unittest.TestCase):
+    def test_skill_and_site_state_invalidation_precedence_over_scoped_revisit(self):
+        for path in ("skills/review-ladder/SKILL.md", "site/content/docs/review-ladder.md"):
+            text = normal(read(path))
+            for phrase in ("gets a scoped revisit of the affected partitions at the highest completed rung",
+                           "that scoped revisit suffices only when the repair does not invalidate earlier evidence",
+                           "when it does invalidate earlier evidence, the invalidation rule below takes precedence: "
+                           "revisit the affected earlier scopes and rungs and restore their two clean passes "
+                           "on the changed candidate before accepting that coverage",
+                           "say lower rungs were not re-run only for unaffected scopes",
+                           "this restoration takes precedence over a highest-rung scoped revisit for a behavioral "
+                           "s4 repair; the scoped revisit suffices only for evidence the repair does not invalidate"):
+                with self.subTest(path=path, phrase=phrase):
+                    self.assertIn(phrase, text)
+
+
+class StatusReceiptTemplateScopeDocTests(unittest.TestCase):
+    def test_skill_scopes_status_receipt_template_to_an_on_session_and_points_to_per_run_recovery(self):
+        text = normal(read("skills/optimax/SKILL.md"))
+        self.assertNotIn("`status` and `prepare` print the exact `receipt_command` for the host", text)
+        for phrase in ("`prepare` prints the exact `receipt_command` for the run it just reserved",
+                       "while the session is on, `status` also prints a `receipt_command` template",
+                       "an off or unset `status` prints no templates",
+                       "do not turn the session back on just to fetch one",
+                       "recover a lost one by submitting `assess` without the receipt fields",
+                       "whose refusal names the receipt command built from the run's own session, run token and launch time",
+                       "while the session is on, `on` and `status` print `prepare_template`",
+                       "an off or unset `status` still reports `pending_runs` (empty)",
+                       "prints neither set of templates"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_calculator_scopes_templates_and_receipt_command_and_gives_cross_session_recovery(self):
+        text = normal(read("skills/optimax/references/calculator.md"))
+        for phrase in ("while off or unset, `status` prints none of these templates and `pending_runs` is empty",
+                       "the run token is a placeholder and the launch cutoff is also a placeholder",
+                       "`prepare` returns `receipt_command` for the run it just reserved",
+                       "if it is lost after turning off or moving to a new session, do not turn the session back on "
+                       "just to fetch a template",
+                       "the refusal names the receipt command built from the run's own session, run token and "
+                       "launch time"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_readme_and_site_scopes_status_templates_to_an_on_session(self):
+        expectations = {
+            "README.md": ("while the session is on, `on` and `status` print ready-to-fill `prepare_template` and "
+                           "`assess_template` commands",
+                          "an off or unset `status` still reports `pending_runs` (empty)",
+                          "prints none of those templates",
+                          "`prepare` prints the exact `receipt_command` for the run it just reserved"),
+            "site/content/docs/ledger-and-controller.md": (
+                "while the session is on, `status` and `on` print `prepare_template`",
+                "an off or unset `status` prints none of them",
+                "`prepare` returns the exact `receipt_command` for its run"),
+            "site/content/help/session-controls.md": (
+                "while the session is on, the `status` and `on` output prints",
+                "an off or unset `status` still reports `pending_runs` (empty)",
+                "prints none of those templates",
+                "`prepare` prints the exact `receipt_command` for the run it reserved"),
+        }
+        for path, phrases in expectations.items():
+            text = normal(read(path))
+            for phrase in phrases:
+                with self.subTest(path=path, phrase=phrase):
+                    self.assertIn(phrase, text)
+        troubleshooting = normal(read("site/content/help/troubleshooting.md"))
+        self.assertNotIn("use the `receipt_command` from `status` or `prepare` to find the receipt", troubleshooting)
+        for phrase in ("do not turn the session back on just to fetch a template",
+                       "the refusal names the receipt command built from the run's own session, run token and "
+                       "launch time"):
+            with self.subTest(path="site/content/help/troubleshooting.md", phrase=phrase):
+                self.assertIn(phrase, troubleshooting)
+        install = normal(read("INSTALL.md"))
+        self.assertNotIn("templates that `on` and `status` print", install)
+        self.assertIn("`on` and an on-session `status` print", install)
+
+    def test_receipt_template_code_anchors_match_the_wording(self):
+        # _status adds templates only when enabled; _templates builds a generic (run-less) command for one
+        # platform or both; prepare builds the per-run command with the run's launch; an assess refusal for a
+        # known run builds it from the run's own session and launch.
+        source = read("skills/optimax/scripts/performance.py")
+        self.assertIn("if enabled:\n            notices.update(self._templates(session, state, platform))", source)
+        self.assertIn("_receipt_commands(platforms, session, None, windows)", source)
+        self.assertIn('platforms = [platform] if platform in ("claude", "codex") else ["claude", "codex"]', source)
+        self.assertIn('_receipt_commands([platform], session, run["run_id"],', source)
+        self.assertIn('launched=written["launched"][run["run_id"]]', source)
+        self.assertIn('parent = run["session"] if run else session', source)
+        self.assertIn("_receipt_commands(platforms, parent, run_id if run else None, launched=launched)", source)
+
+
+class KillSwitchScopeDocTests(unittest.TestCase):
+    def test_entry_point_distinguishes_ledger_state_from_hook_enforcement(self):
+        text = normal(read("skills/optimax/SKILL.md"))
+        self.assertNotIn("`optimax_autoactivate=0` is a kill switch.", text)
+        for phrase in ("ledger state and hook enforcement are different things",
+                       "an explicit `on` can coexist with `optimax_autoactivate=0` in the hook environment",
+                       "`status` still reports the session as enabled from the recorded ledger state",
+                       "that does not show the ordinary guard checks are enforcing policy",
+                       "do not infer a verified host guard from `session_state: \"on\"`"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_guard_enforcement_paragraph_carries_the_switch_exception(self):
+        skill = read("skills/optimax/SKILL.md")
+        paragraph = next(p for p in skill.split("\n\n") if p.startswith("The pure readiness/checkpoint helper"))
+        text = normal(paragraph)
+        for phrase in ("does not run when `optimax_autoactivate=0` is set in the hook environment",
+                       "even in a session the ledger reports as on",
+                       "the `stop` hook is off under it too",
+                       "but the review checks keep running",
+                       "only `optimax_guard=0` turns them off"):
+            with self.subTest(paragraph="guard", phrase=phrase):
+                self.assertIn(phrase, text)
+        line = next(line for line in skill.splitlines() if line.startswith("- Codex: name the task"))
+        text = normal(line)
+        for phrase in ("under `optimax_autoactivate=0` the self-test helper starts",
+                       "that start does not by itself show the hooks are untrusted"):
+            with self.subTest(paragraph="self-test", phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_code_anchors_for_the_switch_split_match_the_wording(self):
+        guard = read(GUARD_SCRIPT)
+        prompt_region = guard.split("def _decide_prompt", 1)[1].split("def _decide_stop", 1)[0]
+        self.assertIn("_guard_off(env)", prompt_region)
+        self.assertNotIn("_switched_off", prompt_region)
+        stack_region = guard.split("def _decide_stack_tool", 1)[1].split("def _decide_prompt", 1)[0]
+        self.assertNotIn("_switched_off", stack_region)
+        stop_region = guard.split("def _decide_stop", 1)[1].split("def _output", 1)[0]
+        self.assertIn("_switched_off(env)", stop_region)
+        decide_region = guard.split("def _decide(payload, env):", 1)[1].split("def _review_dispatch_check", 1)[0]
+        switched = [index for index in range(len(decide_region))
+                      if decide_region.startswith("_switched_off(env)", index)]
+        self.assertEqual(len(switched), 2)
+        review_call = decide_region.index("_review_dispatch_check(")
+        self.assertLess(switched[0], review_call)
+        self.assertLess(review_call, switched[1])
+        self.assertIn('if str(env.get("OPTIMAX_AUTOACTIVATE", "")).strip().lower() in _OFF_VALUES:', guard)
+        calculator = normal(read("skills/optimax/references/calculator.md"))
+        for phrase in ("except that the review checks below honour only `optimax_guard=0`",
+                       "only `optimax_guard=0` switches them off "
+                       "(`optimax_autoactivate=0` does not turn the review checks off)"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, calculator)
+        policy = normal(read("skills/optimax/references/policy.md"))
+        for phrase in ("it turns off the scored dispatch rules, the follow-up checks and the `stop` hook",
+                       "it does not turn off the review checks: only `optimax_guard=0` does"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, policy)
+        performance = read("skills/optimax/scripts/performance.py")
+        self.assertIn('enabled = state["sessions"].get(session, {}).get("enabled", False)', performance)
+        self.assertIn("return dict(notices, enabled=enabled,", performance)
+
+
+class StatusTemplatesOnlyWhenOnDocTests(unittest.TestCase):
+    def test_status_templates_and_receipt_command_are_on_only_but_pending_runs_always_reported(self):
+        # _status adds _templates (incl. receipt_command/assess_instruction) only when enabled;
+        # pending_runs is set unconditionally and _pending_runs returns [] off/unset.
+        expectations = {
+            "README.md": (
+                "while the session is on, `on` and `status` print ready-to-fill `prepare_template` and "
+                "`assess_template` commands",
+                "an off or unset `status` still reports `pending_runs` (empty)",
+                "prints none of those templates",
+            ),
+            "site/content/help/session-controls.md": (
+                "while the session is on, the `status` and `on` output prints",
+                "the `receipt_command` template for your host",
+                "an off or unset `status` still reports `pending_runs` (empty)",
+                "prints none of those templates",
+            ),
+            "site/content/docs/ledger-and-controller.md": (
+                "while the session is on, `status` and `on` print `prepare_template`",
+                "`receipt_command` and `assess_instruction`",
+                "an off or unset `status` prints none of them",
+                "`status` always reports `pending_runs` (empty while off or unset)",
+                "`prepare` returns the exact `receipt_command` for its run",
+            ),
+            "skills/optimax/SKILL.md": (
+                "while the session is on, `on` and `status` print `prepare_template`",
+                "an off or unset `status` still reports `pending_runs` (empty)",
+                "prints neither set of templates",
+            ),
+            "skills/optimax/references/calculator.md": (
+                "while off or unset, `status` prints none of these templates and `pending_runs` is empty",
+                "while the session is on they also print",
+            ),
+        }
+        for path, phrases in expectations.items():
+            text = normal(read(path))
+            for phrase in phrases:
+                with self.subTest(path=path, phrase=phrase):
+                    self.assertIn(phrase, text)
+        for path in ("README.md", "site/content/help/session-controls.md"):
+            with self.subTest(path=path, phrase="stale none-of-them including pending_runs"):
+                self.assertNotIn("and `pending_runs`; an off or unset `status` prints none of them", normal(read(path)))
+        with self.subTest(path="skills/optimax/SKILL.md", phrase="stale neither including pending_runs"):
+            self.assertNotIn("an off or unset `status` prints neither.", normal(read("skills/optimax/SKILL.md")))
+
+    def test_status_code_anchors_keep_templates_on_only_and_pending_runs_always(self):
+        source = read("skills/optimax/scripts/performance.py")
+        self.assertIn("if enabled:\n            notices.update(self._templates(session, state, platform))", source)
+        self.assertIn('notices["pending_runs"] = self._pending_runs(session, state, latest)', source)
+        self.assertIn('if latest is None or not latest["enabled"]:\n            return []', source)
+        self.assertIn("receipt_command=receipt,", source)
+
+
+class DamagedLedgerOffAppendDocTests(unittest.TestCase):
+    def test_damaged_ledger_off_appends_a_row_only_when_needed(self):
+        # _lenient_off backs up and repairs, and appends a session event only when `changed`
+        # (latest is not False): a prefix already holding this session off repairs with
+        # changed false and no new row, while ledger_repaired reports the repair.
+        expectations = {
+            "README.md": (
+                "cuts a torn tail",
+                "records a new off event only when the retained state needs one",
+                "already has the session off appends no",
+                "`changed` is false and `ledger_repaired`",
+            ),
+            "site/content/help/session-controls.md": (
+                "cuts the file before the first row that does not validate",
+                "records a new off event only when the retained state needs one",
+                "already has the session off appends no",
+                "`changed` is false and `ledger_repaired`",
+            ),
+            "site/content/help/troubleshooting.md": (
+                "cuts the file before the first row that does not validate",
+                "records a new off event only when the retained state needs one",
+                "already has the session off appends no",
+                "`changed` is false and `ledger_repaired`",
+            ),
+            "site/content/docs/ledger-and-controller.md": (
+                "cuts the file before the first row that does not validate",
+                "records a new off event only when the retained state needs one",
+                "already has the session off appends no",
+                "`changed` is false and `ledger_repaired`",
+            ),
+        }
+        for path, phrases in expectations.items():
+            text = normal(read(path))
+            for phrase in phrases:
+                with self.subTest(path=path, phrase=phrase):
+                    self.assertIn(phrase, text)
+            for stale in ("appends one row", "appends one `off` row"):
+                with self.subTest(path=path, phrase=stale):
+                    self.assertNotIn(stale, text)
+
+    def test_off_code_records_only_when_retained_state_needs_it(self):
+        source = read("skills/optimax/scripts/performance.py")
+        self.assertIn("changed = latest is not False", source)
+        self.assertIn("ledger_repaired=healthy", source)
+        self.assertIn("record `off` only if the retained state needs it", source)
+        calculator = normal(read("skills/optimax/references/calculator.md"))
+        self.assertIn("records an off row only if the retained state needs one", calculator)
+
+
+class EnvDefaultTurnsSessionOnDocTests(unittest.TestCase):
+    def test_exhaustive_on_lists_include_the_environment_default(self):
+        # activation.resolve treats OPTIMAX_DEFAULT=on as the env standing default
+        # (source auto:env, below a project preference and above a user one); the
+        # SessionStart hook then tells the model to run the explicit `on` flow and
+        # never records an on event itself ("saved user consent, not an active session").
+        # Every exhaustive "what turns a session on" list must name that path, and
+        # must not keep a two-case list whose only cases are a typed `on` and a saved
+        # `on --scope project|user` preference.
+        expectations = {
+            "README.md": (
+                "environment default `optimax_default=on`",
+                "by a standing default you set yourself with `on --scope`",
+                "the hook does not itself record an `on` event",
+            ),
+            "site/content/help/session-controls.md": (
+                "a session is on only in three cases",
+                "`optimax_default=on`",
+                "the hook does not itself record an `on` event",
+            ),
+            "site/content/docs/ledger-and-controller.md": (
+                "or when a standing default the user set with `on --scope project|user` or `optimax_default=on`",
+                "the hook does not itself record an `on` event",
+            ),
+            "site/content/docs/architecture.md": (
+                "by a standing default the user set with `on --scope` or `optimax_default=on`",
+                "the hook does not itself record an `on` event",
+            ),
+            "site/content/help/what-is-optimax.md": (
+                "or an environment default `optimax_default=on` you set yourself",
+                "the hook does not itself record an `on` event",
+            ),
+            "site/content/help/faq.md": (
+                "or set `optimax_default=on` for this environment",
+            ),
+            "site/content/help/index.md": (
+                "or set `optimax_default=on` for this environment",
+            ),
+            "site/content/help/install.md": (
+                "or set `optimax_default=on` for this environment",
+            ),
+            "skills/optimax/SKILL.md": (
+                "or (c) an environment default the user set with `optimax_default=on`",
+                "the hook does not itself record an `on` event",
+            ),
+            "skills/optimax/references/policy.md": (
+                "or (c) a standing default the user set with `optimax_default=on`",
+                "the hook does not itself record an `on` event",
+            ),
+        }
+        stale = {
+            "README.md": (
+                "enabled only by an explicit `on` or by a standing default you set yourself with `on --scope`.",
+            ),
+            "site/content/help/session-controls.md": (
+                "a session is on only in two cases",
+            ),
+            "site/content/docs/ledger-and-controller.md": (
+                "a session is on only after an explicit `on`, or when a standing default the user set with `on --scope project|user` applies at session start.",
+            ),
+            "site/content/docs/architecture.md": (
+                "a session is enabled only by an explicit `on` or by a standing default the user set with `on --scope`.",
+            ),
+            "site/content/help/what-is-optimax.md": (
+                "only an explicit `on`, or a standing default you set yourself, does.",
+            ),
+            "site/content/help/faq.md": (
+                "it applies only after you run `on` in a session or set a standing default yourself.",
+            ),
+            "site/content/help/index.md": (
+                "it applies only after you turn it on for a session, or after you set a standing default yourself.",
+            ),
+            "site/content/help/install.md": (
+                "optimax applies only after you [turn it on](quick-start.md) or set a [standing default]",
+            ),
+            "skills/optimax/SKILL.md": (
+                "a session is enabled only by (a) an explicit invocation or `on` in that session, or (b) a standing default the user explicitly set with `on --scope project|user`.",
+            ),
+            "skills/optimax/references/policy.md": (
+                "a session is enabled only by (a) an explicit invocation or `on` in that session, or (b) a standing default the user explicitly set with `on --scope project|user`.",
+            ),
+        }
+        for path, phrases in expectations.items():
+            text = normal(read(path))
+            for phrase in phrases:
+                with self.subTest(path=path, phrase=phrase):
+                    self.assertIn(phrase, text)
+            for phrase in stale.get(path, ()):
+                with self.subTest(path=path, phrase=phrase):
+                    self.assertNotIn(phrase, text)
+
+    def test_activation_code_anchors_env_default_and_hook_as_flow_only(self):
+        source = read("skills/optimax/scripts/activation.py")
+        self.assertIn('raw = str(env.get("OPTIMAX_DEFAULT", "")).strip().lower()', source)
+        self.assertIn("default, source = env_default, _SOURCES[\"env\"]", source)
+        self.assertIn("It is saved user consent, not an active session.", source)
+        self.assertIn("if it is skipped the session stays off.", source)
+
+
+class GuardSelfTestAfterOnDocTests(unittest.TestCase):
+    def test_update_and_upgrade_sequences_turn_on_before_the_guard_self_test(self):
+        # The guard self-test presupposes an enabled session: `on` on Codex is what prints the
+        # required self-test step (performance.py, `if enabled and platform == "codex"`), and the
+        # step text itself names "the enabled session" as the thing to check. The update/upgrade
+        # sequences must therefore turn Optimax on (or confirm `session_state: on`) between trusting
+        # the hooks and running the self-test, not send a fresh no-default session straight to it.
+        expectations = {
+            "site/content/help/install.md": (
+                "turn optimax on (`$optimax on`) or confirm `session_state: on`",
+                "then run the guard self-test",
+            ),
+            "INSTALL.md": (
+                "turn optimax on (`$optimax on`) or confirm `session_state: on`",
+                "then run the guard self-test.",
+            ),
+        }
+        stale = {
+            "site/content/help/install.md": (
+                "hooks that 0.7.6 added, then run the guard self-test.",
+                "added, then run the guard self-test. codex resets"
+            ),
+            "INSTALL.md": (
+                "trusting each optimax hook (all four keys above), then run the guard self-test.",
+            ),
+        }
+        trust_marker = {
+            "site/content/help/install.md": "trust all four",
+            "INSTALL.md": "trusting each optimax hook",
+        }
+        for path, phrases in expectations.items():
+            text = normal(read(path))
+            for phrase in phrases:
+                with self.subTest(path=path, phrase=phrase):
+                    self.assertIn(phrase, text)
+            for phrase in stale[path]:
+                with self.subTest(path=path, phrase=phrase):
+                    self.assertNotIn(phrase, text)
+            with self.subTest(path=path, order="trust < on < self-test"):
+                self.assertLess(text.index(trust_marker[path]), text.index("turn optimax on"))
+                self.assertLess(text.index("turn optimax on"), text.index("then run the guard self-test"))
+
+    def test_activation_code_anchors_the_self_test_behind_on(self):
+        source = read("skills/optimax/scripts/performance.py")
+        self.assertIn('if enabled and platform == "codex":', source)
+        self.assertIn('result["required_next_step"] = "Right after `on`: " + _SELF_TEST_STEP', source)
+        self.assertIn("the enabled session and project root", source)

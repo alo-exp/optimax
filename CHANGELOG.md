@@ -47,6 +47,12 @@ Why.
 - Instruction audit tests gate their read-dependent checks on safe traversal and assert the unreviewed fallback where it is unavailable.
 - The corrupt-ledger recovery test parses the printed `doctor` and `off` commands host-aware, so it accepts the Windows-quoted remedy.
 - The controller and Stop guidance for `abandon --no-helper-id` now distinguishes the hosts: Claude Code records no agent ID to block by, while a Codex token message can still be denied.
+- Review graph instructions prevent automatic skill refresh and disclose query-cache writes on the authorized copy.
+- Activation guidance prioritizes the hook's printed command for a Codex environment default.
+- Sync guidance distinguishes primary-checkout status from a linked worktree's gate and explains read-only inspection.
+- Identity guidance clarifies hook status user arguments, automatic resolution and second-user refusal.
+- Dispatch denial guidance distinguishes self-tests, review stack corrections and reusable reservations from new preparation.
+- Install and upgrade steps now turn Optimax on before the Codex guard self-test, which only an enabled session can run.
 
 Upgrading from 0.7.5 (steps, in order):
 
@@ -225,6 +231,7 @@ Controller (`performance.py`):
 - Status and off can inspect and disable recorded legacy session IDs, while new sessions still require dispatch-compatible IDs.
 - Clarified the size limit and backup exceptions for damaged-ledger `off` recovery.
 - Windows one-line JSON templates use PowerShell stop-parsing and explain when to use a request file instead.
+- Damaged-ledger `off` guidance now separates repair from recording: it backs up and cuts the damaged tail, and records a new off event only when the retained state needs one, so a prefix that already has the session off repairs with `changed` false and no new row while `ledger_repaired` reports the repair.
 
 Receipt (`receipt.py`):
 
@@ -241,6 +248,13 @@ Receipt (`receipt.py`):
 - Codex receipts also refuse forked rollouts and copied history marked in record metadata before counting child evidence.
 - Receipt guidance now explains that copied parent history prevents assessment and recommends fresh context where supported.
 - Codex receipt discovery now accepts rollouts with a leading UTF-8 byte order mark.
+- Receipt guidance now says a labelled task's full `agent_path` resolves a shared-12-hex ambiguity while the unlabelled task's full path does not, because a bare `/root/ox_<12hex>` still matches any labelled twin, so that receipt cannot be selected by `--task-name` alone.
+- Native-mode guidance explains that the receipt finder's output is not itself the `validate_receipt` input: add `run_id`, `epoch`, `requested_model_id` and `requested_effort` from the original reservation and take only the finder's effective pair and execution ID, inventing none of them.
+- Receipt guidance now states that an explicit Claude meta `finished: false` does not block the transcript-ending fallback: a final reply or completed report handback still completes the run, as it does when the field is absent or the meta file is missing.
+- Receipt guidance now states the exit-code precedence for a resumed run with mixed or unknown settings: the settings error (exit 4) is reported first, and exit 3 (`resumed`) applies only when the segments share one consistent pair.
+- Gateway guidance now scopes `pi-preflight` to Pi's `models.json` configuration for the dispatching Pi client and `receipt.py pi` to a Pi session attested against OmniRoute-format gateway evidence; other clients and gateways remain requested-only unless separately verified, and a non-7 preflight result is not a clearance for such a lane.
+- Status template guidance now states that `status` prints its `prepare_template`, `assess_template` and `receipt_command` templates only while the session is on, that the on-session `receipt_command` still carries placeholders for the helper, run token and Codex launch cutoff, and that a lost per-run receipt command is recovered from the `assess` refusal built from the run's own session, run token and launch time rather than by turning the session back on.
+- Status guidance now also states that an off or unset `status` still reports `pending_runs` (empty) even though it prints none of the templates, `receipt_command` or `assess_instruction`.
 
 Hooks and activation:
 
@@ -275,6 +289,7 @@ Hooks and activation:
 - The startup stop hint now names the winning default's scope, so a user-scope off is not presented as stopping a project default.
 - The stale project-default notice now includes the host skill invocation on both replacement commands.
 - SessionStart reports an incomplete holder scan instead of choosing a fallback identity when a ledger exceeds the scan's byte limit; the controller also reports that limit.
+- Activation guidance now lists the `OPTIMAX_DEFAULT=on` environment default alongside an explicit `on` and a saved `on --scope` default as a way a session turns on, and states that the hook only directs the explicit `on` flow and does not itself record an `on` event.
 
 Other scripts:
 
@@ -509,6 +524,8 @@ Review ladder (`skills/review-ladder`):
 
 - The clean-pass rule uses the skill's severity scale: S1 Critical, S2 High, S3 Medium and S4 Low. Only a confirmed blocking finding (S1, S2 or S3) resets a rung's clean streak or stops a pass from being clean. S4 findings keep their IDs and are repaired as one batch after the last rung reaches 2/2, before the final candidate review. They never reset a streak. Completion needs every confirmed finding, S4 included, closed or explicitly deferred by the user.
 - A wording-only repair after the final review needs only the full required checks, not another final review. A wording-only repair changes no executable behavior, public contract, config or instruction text that a user or agent acts on.
+- Pin Graphify output to the frozen copy and verify the fresh graph before assigning it to reviewers.
+- Review guidance now states that invalidated earlier evidence takes precedence over a behavioral S4 repair's highest-rung scoped revisit: affected scopes and rungs are revisited and their two clean passes restored on the changed candidate, and lower rungs are reported as not re-run only for unaffected scopes.
 
 Known limits.
 
@@ -558,6 +575,9 @@ Known limits.
 - A ledger left at a subdirectory or linked worktree by an older controller is not migrated and does not govern the primary checkout: neither `on` nor `off` is carried over, so a session turned on or off only there is treated as never activated at the primary checkout until it is turned on or off again there. Close its leftover runs with `--exact-root --root <that path>` (`assess` or `abandon`); `--exact-root` cannot record a new `on` or `prepare` away from the primary checkout.
 - The references describe the guard denial's `prepare` command as it is printed: a one-line `prepare --json` command, or a pointer to `status` and its `prepare_json_template` when a Windows request cannot be quoted safely. Manual stdin input (`prepare -`) still works and is not what the denial prints.
 - The replay compatibility claim is qualified for cross-OS root histories: a 0.7.5 controller on POSIX rejects a ledger recorded at a Windows root (and the reverse) with a binding mismatch before the git-binding check, even when a committed copy vouches for it, while 0.7.6 accepts either syntax as text. The calculator's abandon note now limits the 0.7.4 and 0.7.5 replay of abandon rows to ledgers whose recorded roots are in the reading host's own syntax.
+- Documentation now qualifies follow-up rejection of an assessed helper as root-sender enforcement; a nested sender remains bound by the rule without a hook check.
+- Documentation clarifies that `abandon --no-helper-id` records no Claude agent ID to match, so it cannot block a follow-up by helper ID there, while a Codex root message carrying the run's reservation token can still be denied.
+- The entry point now distinguishes ledger state from hook enforcement for `OPTIMAX_AUTOACTIVATE=0`: an explicit `on` can coexist with it, so `status` still reports enabled while the ordinary dispatch, follow-up and `Stop` checks allow and the review checks keep running.
 
 ## 0.7.5
 
