@@ -2612,3 +2612,13 @@ class InstallHostSelectionDocTests(unittest.TestCase):
         self.assertIn("`CODEX_HOME`", hosts)
         self.assertIn("`.claude.json` inside `CLAUDE_CONFIG_DIR`", hosts)
         self.assertIn("explicit `--platform` to isolate", hosts)
+
+
+class ReadmeRetirementDocTests(unittest.TestCase):
+    def test_upgrade_explains_plugin_and_project_registration_exceptions(self):
+        upgrade = read('README.md').split('Upgrading from the five-tool stack:', 1)[1].split('\n', 1)[0]
+        self.assertIn('add `--opt-in disable_cm_plugin` to both retire commands', upgrade)
+        self.assertIn('Without it, an enabled plugin stays enabled', upgrade)
+        self.assertIn('project-scoped registrations are not removed', upgrade)
+        self.assertIn('`verify` reports them as a warning', upgrade)
+        self.assertIn('review and remove them manually', upgrade)

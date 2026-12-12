@@ -475,6 +475,7 @@ Docs.
 - Site builds refuse unsafe or unowned output directories before replacing files.
 - Site heading IDs avoid sidebar group IDs, preventing duplicate anchors.
 - The Pages guides document reserved layout IDs and heading collision suffixes.
+- The README upgrade walkthrough explains the Context Mode plugin opt-in and manual review of project-scoped registrations.
 
 Review ladder (`skills/review-ladder`):
 
