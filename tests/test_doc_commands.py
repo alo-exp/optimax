@@ -2650,3 +2650,14 @@ class AbandonSummaryDocTests(unittest.TestCase):
         entry = next(line for line in read('CHANGELOG.md').splitlines() if line.startswith('- New `abandon <run_id>'))
         self.assertIn('`abandoned-<run_id>:<target>` when a helper is identified', entry)
         self.assertIn('`abandoned-<run_id>` without a target', entry)
+
+
+class WorktreeSummaryDocTests(unittest.TestCase):
+    def test_checkout_and_note_conditions(self):
+        summary = read('README.md').split('### Controller commands (0.7.6)', 1)[1].split('\n\n', 2)[1]
+        self.assertIn('`sync` and `reconcile` follow the supplied checkout', summary)
+        self.assertIn('its branch and ledger', summary)
+        entry = next(line for line in read('CHANGELOG.md').splitlines() if line.startswith('  - `stray_ledger`'))
+        self.assertIn('only when their `reasons` include `session_not_on`, `no_ledger` or `nothing_to_commit`', entry)
+
+

@@ -148,7 +148,7 @@ Controller (`performance.py`):
   - `prepare` refuses an Executor request with `needed` before reserving a run; this Advisor-only field must be a boolean.
   - A stalled Advisor gets at most one controller-selected retry at the original consultation floor. If no eligible retry can complete, disclose the blocker and leave the dependent plan or design unfinalized.
   - A model revert (going back to an id the track already left) is refused before any transition, not only on a plain `prepare`: a raised Advisor floor and a capability fallback are checked too. Every model id in a request is validated, and a case-variant of the user id adopts the ledger's own spelling.
-  - `stray_ledger` is not reported for a ledger copy that is only a prefix of the primary checkout's ledger (a linked worktree that carries the committed copy). `sync` and `reconcile` from a linked worktree add `linked_worktree_note` that says to rerun with `--root` at the primary checkout. A foreign absolute root in a ledger is compared as text and never resolved on this machine.
+  - `stray_ledger` is not reported for a ledger copy that is only a prefix of the primary checkout's ledger (a linked worktree that carries the committed copy). `sync` and `reconcile` follow the supplied checkout's branch and ledger; from a linked worktree they add `linked_worktree_note` saying to rerun with `--root` at the primary checkout only when their `reasons` include `session_not_on`, `no_ledger` or `nothing_to_commit`. A foreign absolute root in a ledger is compared as text and never resolved on this machine.
   - `abandon` names the right `--user` when the run belongs to another user, and the `relocate` hint is a runnable command. A run that was closed by `abandon` is not listed as unverified. `reconcile` replays incrementally, and `status` creates no lock file on Windows. A deeply nested request or ledger row is reported as one error line, not a traceback.
   - `--user auto` and `OPTIMAX_USER=auto` mean resolve in any letter case (`AUTO`, `Auto`); they are never a user id. The commands that Optimax prints for a Windows shell quote `$`, a backtick, `"`, `%`, a doubled backslash and a trailing backslash safely or fall back to a placeholder.
   - One timestamp grammar. The calculator (`ladder.py`) and the controller's ledger parse timestamps with the same code, identical on Python 3.9 to 3.15: a date, `T` or a space, `hh:mm` with optional `:ss` and a fraction of 1 to 9 digits after a dot or comma, then `Z` or an offset `+hh`, `+hhmm` or `+hh:mm`. It is narrower than Python 3.11's `fromisoformat` on purpose: a lowercase `t`, an underscore separator, an offset with seconds and offset minutes of 60 or more are refused on every version. Every timestamp the controller wrote before 0.7.6 still parses.
@@ -479,6 +479,7 @@ Docs.
 - Site heading IDs avoid sidebar group IDs, preventing duplicate anchors.
 - The Pages guides document reserved layout IDs and heading collision suffixes.
 - The README upgrade walkthrough explains the Context Mode plugin opt-in and manual review of project-scoped registrations.
+- Controller summaries distinguish checkout-specific sync and reconcile from primary-checkout normalization and qualify the linked-worktree note.
 
 Review ladder (`skills/review-ladder`):
 
