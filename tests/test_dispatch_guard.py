@@ -1858,8 +1858,12 @@ class RealCorruptLedgerTests(GuardCase):
                 with self.subTest(name=name, session=session):
                     reason = self.denial(self.payload(session=session), env=env)
                     self.assertIn("model-perf/shafqat-rt076a-model-perf.csv has a damaged row", reason)
-                    self.assertIn("--user shafqat-rt076a --session %s doctor" % session, reason)
-                    self.assertIn("--user shafqat-rt076a --session %s off" % session, reason)
+                    argv = [_hostcase.split(line) for line in reason.splitlines() if line.rstrip().endswith((" doctor", " off"))]
+                    self.assertEqual([item[-1] for item in argv], ["doctor", "off"], reason)
+                    for item in argv:
+                        self.assertEqual(item[:4], ["python3", "-I", "-B", str(PERFORMANCE)])
+                        self.assertEqual(item[4:8], ["--root", _hostcase.expected_root(self.root), "--user", "shafqat-rt076a"])
+                        self.assertEqual(item[8:10], ["--session", session])
                     self.assertNotIn("prepare", reason)
 
 
@@ -5378,6 +5382,38 @@ class TildeCodexHomeGuardTests(GuardCase):
         self.assertEqual(tilde, absolute)
         self.assertTrue(tilde.endswith(os.path.join("sessions")))
         self.assertNotIn("~", tilde)
+
+
+class WindowsCorruptLedgerRecoveryTests(GuardCase):
+    """PXb-6: on Windows the damaged-ledger recovery commands quote --user/--session; parse them host-aware."""
+
+    def _windows_reason(self, name, session):
+        import dispatch_guard
+        directory = self.root / "model-perf"
+        directory.mkdir(exist_ok=True)
+        target = directory / "shafqat-rt076a-model-perf.csv"
+        target.write_bytes((FIXTURES / ("ledger-c12-%s.csv" % name)).read_bytes())
+        scan = dispatch_guard._scan(target.read_text(encoding="utf-8"), session, ())
+        holder = dispatch_guard._Holder(str(target), scan, session)
+        return dispatch_guard._deny_reason(str(self.root), session, str(SCRIPTS), "claude",
+                                            [holder], [(None, {}, [])], windows=True)
+
+    def test_windows_recovery_commands_carry_the_exact_user_and_session(self):
+        from unittest import mock
+        for letter in ("a", "b"):
+            session = "sess-C12%s-other-session-bad-enabled" % letter
+            with self.subTest(session=session):
+                reason = self._windows_reason("other-session-bad-enabled", session)
+                self.assertIn("model-perf/shafqat-rt076a-model-perf.csv has a damaged row", reason)
+                lines = [line for line in reason.splitlines() if line.rstrip().endswith((" doctor", " off"))]
+                self.assertEqual([line.rsplit(" ", 1)[-1] for line in lines], ["doctor", "off"], reason)
+                with mock.patch.object(_hostcase, "is_windows", return_value=True):
+                    argv = [_hostcase.split(line) for line in lines]
+                for item in argv:
+                    self.assertEqual(item[:4], ["python3", "-I", "-B", str(PERFORMANCE)])
+                    self.assertEqual(item[4:8], ["--root", str(self.root), "--user", "shafqat-rt076a"])
+                    self.assertEqual(item[8:10], ["--session", session])
+                self.assertNotIn("prepare", reason)
 
 
 if __name__ == "__main__":

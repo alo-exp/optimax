@@ -31,6 +31,7 @@ Why.
 - Adopt revised v7 Executor, Design and Advisor ladders with fresh track epochs on both hosts.
 - The oversized-input test feeds its pipe concurrently and remains bounded on small-capacity pipes.
 - Git test fixtures ignore inherited repository selectors so they cannot mutate an unrelated checkout.
+- The corrupt-ledger recovery test parses the printed `doctor` and `off` commands host-aware, so it accepts the Windows-quoted remedy.
 
 Upgrading from 0.7.5 (steps, in order):
 
