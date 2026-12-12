@@ -2624,3 +2624,19 @@ class LinkedWorktreeStatusGateDocTests(unittest.TestCase):
                        'byte for byte', 'not symlinked', '`optimax_sync=0`',
                        '`optimax_autoactivate=0`', '`team_unverified`'):
             self.assertIn(phrase, text)
+
+
+class HookIdentityGuidanceDocTests(unittest.TestCase):
+    def test_identity_guidance_describes_hook_exceptions_and_refusal(self):
+        skill = normal(read("skills/optimax/SKILL.md").split("1. Identify the host", 1)[1].split("2. Resolve", 1)[0])
+        platforms = normal(read("skills/optimax/references/platforms.md").split("## Trusted ids", 1)[1].split("## Claude", 1)[0])
+        calculator = normal(read("skills/optimax/references/calculator.md").split("**User id.**", 1)[1].split("**", 1)[0])
+        self.assertIn("`auto` in any letter case means resolve, not an id", skill)
+        for text in (platforms, calculator):
+            for phrase in ("codex", "hook environment", "standing default", "project",
+                           "no ledger holds the session", "`--user`"):
+                self.assertIn(phrase, text)
+            self.assertNotIn("once an id is known, the `status` command", text)
+        for phrase in ("wrong session id", "phantom session", "wrong user",
+                       "refuses", "`--allow-second-user`"):
+            self.assertIn(phrase, platforms)
