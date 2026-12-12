@@ -752,10 +752,21 @@ class OneLineJsonTemplatesTests(cc.ControllerCase):
                 self.assertNotIn("\n", text)
                 self.assertNotIn("<<", text)
                 self.assertNotIn(";", text)
-                self.assertIn(" %s --json '{" % command, text)
+                opening = ' --json --% "{\\"' if sys.platform == "win32" else " --json '{"
+                self.assertIn(" %s%s" % (command, opening), text)
                 self.assertTrue(text.startswith("python3 -I -B "))
-        self.assertIn('"role":"executor"', on["prepare_json_template"])
-        self.assertIn('"role":"advisor"', on["prepare_advisor_json_template"])
+        for role, key in (("executor", "prepare_json_template"), ("advisor", "prepare_advisor_json_template")):
+            fragment = '"role":"%s"' % role
+            if sys.platform == "win32":
+                fragment = fragment.replace('"', '\\"')
+            self.assertIn(fragment, on[key])
+
+    def test_on_and_status_assertions_accept_windows_templates(self):
+        engine = Engine(self.root, "u1")
+        engine.set_enabled("s1", True)
+        templates = engine._templates("s1", engine._state(engine._load()), "codex", windows=True)
+        with patch.object(self, "ok", return_value=templates), patch.object(performance.sys, "platform", "win32"):
+            self.test_on_and_status_carry_one_line_json_templates()
 
     @_hostcase.needs_posix_shell
     def test_a_filled_json_template_runs_as_written(self):
