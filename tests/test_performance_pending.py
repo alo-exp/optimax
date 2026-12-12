@@ -1,7 +1,9 @@
 """Pending reservations: status, prepare and off report this session's unassessed launches.
 
 The list is derived from existing launch and assessment rows only. No event type is added, so
-an 0.7.5 controller that replays the same ledger reads it unchanged.
+an 0.7.5 controller that replays the same ledger reads it unchanged while the ledger has not
+adopted v7 (a ledger that adopted v7 is refused by 0.7.5; the cross-version tests pin that).
+Codex Executor prepares use the six-rung v7 ladder (list(range(6))).
 """
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import csv
@@ -49,7 +51,7 @@ class PendingRunTests(unittest.TestCase):
         """Prepare one low-tier Codex Executor reservation with a fixed timestamp."""
         with patch("performance._now", return_value=at):
             return self.engine.prepare(session or self.session, "codex", "executor", "low", MODELS,
-                                       list(range(7)))
+                                       list(range(6)))
 
     def summary(self, run, age_seconds):
         return {"run_id": run["run_id"], "role": "executor", "tier": "low", "family": run["family"],
@@ -105,7 +107,7 @@ class PendingRunTests(unittest.TestCase):
         self.assertEqual(performance.EVENT_TYPES, EVENT_TYPES_0_7_5)
         request = self.root.parent / "prepare.json"
         request.write_text(json.dumps({"platform": "codex", "role": "executor", "tier": "low",
-                                       "models": MODELS, "available_steps": list(range(7))}), encoding="utf-8")
+                                       "models": MODELS, "available_steps": list(range(6))}), encoding="utf-8")
         common = [sys.executable, str(SCRIPT), "--root", str(self.root), "--user", "actual-user",
                   "--session", self.session]
 
