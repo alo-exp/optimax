@@ -33,6 +33,7 @@ Why.
 - Git test fixtures ignore inherited repository selectors so they cannot mutate an unrelated checkout.
 - Foreign-root ledger fixtures replace JSON-escaped paths correctly across platforms.
 - Guard and controller test fixtures isolate in-process lock files from the user's home directory.
+- Receipt date-scan tests verify their timezone fixture and avoid unsupported Windows timezone handling.
 
 Upgrading from 0.7.5 (steps, in order):
 
