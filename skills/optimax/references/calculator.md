@@ -217,7 +217,7 @@ python3 -I -B /path/to/optimax/scripts/receipt.py claude --agent-id AGENT_ID --s
 python3 -I -B /path/to/optimax/scripts/receipt.py codex --parent-thread "$CODEX_THREAD_ID" --task-name /root/executor_one --since <launch timestamp minus one day, ISO 8601 UTC with Z>
 ```
 
-For an Optimax run, `--task-name /root/ox_<12hex>` (the `task_name_marker`) finds the task with or without its label; if two tasks share the 12 hex the lookup is ambiguous (exit 3; pass the `agent_path`). A task name with a label must match exactly.
+For an Optimax run, `--task-name /root/ox_<12hex>` (the `task_name_marker`) finds the task with or without its label; if two tasks share the 12 hex the lookup is ambiguous (exit 3). A labelled task's full `agent_path` resolves it, because a name with a label matches that task exactly; the unlabelled task's full `agent_path` does not: a bare `/root/ox_<12hex>` still matches that task and any labelled twin, so the lookup stays ambiguous and that task's receipt cannot be selected by `--task-name` alone. For that task, report requested-only attribution and use `abandon` with the known helper ID; do not invent `assess` fields. A task name with a label must match exactly.
 
 On exit 0 it prints, for example:
 

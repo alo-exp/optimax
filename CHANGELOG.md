@@ -223,6 +223,7 @@ Receipt (`receipt.py`):
 - Codex rollouts containing inherited session history are refused even when parent and child settings match, rather than mistaken for a receipt or a resumed child.
 - Codex receipts also refuse forked rollouts and copied history marked in record metadata before counting child evidence.
 - Receipt guidance now explains that copied parent history prevents assessment and recommends fresh context where supported.
+- Receipt guidance now says a labelled task's full `agent_path` resolves a shared-12-hex ambiguity while the unlabelled task's full path does not, because a bare `/root/ox_<12hex>` still matches any labelled twin, so that receipt cannot be selected by `--task-name` alone.
 
 Hooks and activation:
 

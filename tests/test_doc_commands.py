@@ -2719,3 +2719,32 @@ class NoHelperIdFollowupDocTests(unittest.TestCase):
                        "does not cancel a live helper"):
             self.assertIn(phrase, text)
         self.assertNotIn("only if the helper cannot be identified; it cannot block follow-ups by helper id. abandon closes", text)
+
+
+class CodexReceiptAmbiguityRemedyDocTests(unittest.TestCase):
+    def test_agent_path_remedy_distinguishes_labelled_and_unlabelled_tasks(self):
+        for path in ("skills/optimax/references/platforms.md",
+                     "skills/optimax/references/calculator.md",
+                     "site/content/docs/hosts-and-native-modes.md"):
+            text = normal(read(path))
+            with self.subTest(path=path):
+                for phrase in ("if two tasks share the 12 hex the lookup is ambiguous (exit 3",
+                               "a labelled task's full",
+                               "resolves it",
+                               "the unlabelled task's full",
+                               "does not: a bare",
+                               "matches that task and any labelled twin",
+                               "stays ambiguous",
+                               "report requested-only attribution and use `abandon`"):
+                    self.assertIn(phrase, text)
+                self.assertNotIn("pass the `agent_path`)", text)
+        platforms = normal(next(p for p in read("skills/optimax/references/platforms.md").split("\n\n")
+                                if p.startswith("Codex. Each child thread")))
+        for phrase in ("exactly one match is accepted",
+                       "more than one is ambiguous (exit 3) and lists the candidates",
+                       "a labelled task's full `agent_path` resolves it",
+                       "the unlabelled task's full `agent_path` does not",
+                       "a bare `/root/ox_<12hex>` still matches",
+                       "its receipt cannot be selected by `--task-name` alone"):
+            self.assertIn(phrase, platforms)
+        self.assertNotIn("so pass the full `agent_path`", platforms)
