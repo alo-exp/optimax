@@ -2843,3 +2843,47 @@ class ResumedSettingsPrecedenceDocTests(unittest.TestCase):
         self.assertLess(codex.index("_single_pair(pairs"), codex.index('_fail("resumed"'))
         pi = source.split("def _pi_session(", 1)[1].split("def _gateway_scan", 1)[0]
         self.assertLess(pi.index("mixed_or_unknown_settings"), pi.index('_fail("resumed"'))
+
+
+class PiGatewayScopeDocTests(unittest.TestCase):
+    def test_skill_scopes_pi_preflight_to_pi_and_leaves_other_routes_requested_only(self):
+        text = normal(read("skills/optimax/SKILL.md"))
+        self.assertNotIn("before dispatching a helper through pi or another openai-compatible gateway", text)
+        for phrase in ("before dispatching a helper through pi, run `receipt.py pi-preflight` and do not dispatch on exit 7",
+                       "that preflight checks pi's `models.json` configuration only; it does not validate another client or gateway",
+                       "a non-7 result is not a clearance for a lane dispatched through another client or gateway",
+                       "such a lane is requested-only unless its actual route is separately verified",
+                       "never assessed with `verified: true`"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_platforms_scopes_preflight_and_pi_to_supported_evidence(self):
+        text = normal(read("skills/optimax/references/platforms.md"))
+        self.assertNotIn("before every pi or gateway dispatch", text)
+        for phrase in ("before every pi dispatch, run the read-only preflight",
+                       "it checks pi's `models.json` configuration for the dispatching pi client only and has no generic client or gateway probe",
+                       "a `pi-preflight` result does not validate another client's configuration or the actual gateway route",
+                       "a non-pi client, or pi through a gateway whose logs are not in omniroute's format, cannot be attested by `receipt.py pi`",
+                       "such a lane remains requested-only unless its actual route is separately verified",
+                       "the gateway log it reads by default is omniroute's application log",
+                       "its output identifies the gateway as `omniroute`"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_receipt_py_reads_pi_config_and_omniroute_log_shape_only(self):
+        # Anchors for the wording above: preflight resolves only Pi models.json, and
+        # the pi report attests only a Pi session against OmniRoute-format gateway records.
+        source = read("skills/optimax/scripts/receipt.py")
+        models_path = source.split("def _models_json_path(", 1)[1].split("def _load_models(", 1)[0]
+        self.assertIn("PI_CODING_AGENT_DIR", models_path)
+        self.assertIn('".pi" / "agent"', models_path)
+        self.assertIn('"models.json"', models_path)
+        preflight = source.split("def preflight_pi(", 1)[1].split("INSTANT_PATTERN", 1)[0]
+        self.assertIn("_load_models(path)", preflight)
+        self.assertIn("_resolve_pi_model(providers, model, provider)", preflight)
+        find_pi = source.split("def find_pi(", 1)[1].split("# --- CLI", 1)[0]
+        self.assertIn('".omniroute" / "logs" / "application" / "app.log"', find_pi)
+        self.assertIn('gateway="omniroute"', find_pi)
+        scan = source.split("def _gateway_scan(", 1)[1].split("def _pi_window(", 1)[0]
+        self.assertIn("GATEWAY_REQUEST.match(msg)", scan)
+        self.assertIn('tag not in ("ROUTING", "HTTP")', scan)

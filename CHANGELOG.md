@@ -227,6 +227,7 @@ Receipt (`receipt.py`):
 - Native-mode guidance explains that the receipt finder's output is not itself the `validate_receipt` input: add `run_id`, `epoch`, `requested_model_id` and `requested_effort` from the original reservation and take only the finder's effective pair and execution ID, inventing none of them.
 - Receipt guidance now states that an explicit Claude meta `finished: false` does not block the transcript-ending fallback: a final reply or completed report handback still completes the run, as it does when the field is absent or the meta file is missing.
 - Receipt guidance now states the exit-code precedence for a resumed run with mixed or unknown settings: the settings error (exit 4) is reported first, and exit 3 (`resumed`) applies only when the segments share one consistent pair.
+- Gateway guidance now scopes `pi-preflight` to Pi's `models.json` configuration for the dispatching Pi client and `receipt.py pi` to a Pi session attested against OmniRoute-format gateway evidence; other clients and gateways remain requested-only unless separately verified, and a non-7 preflight result is not a clearance for such a lane.
 
 Hooks and activation:
 
