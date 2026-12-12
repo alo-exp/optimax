@@ -2916,7 +2916,8 @@ class StatusReceiptTemplateScopeDocTests(unittest.TestCase):
                        "recover a lost one by submitting `assess` without the receipt fields",
                        "whose refusal names the receipt command built from the run's own session, run token and launch time",
                        "while the session is on, `on` and `status` print `prepare_template`",
-                       "an off or unset `status` prints neither"):
+                       "an off or unset `status` still reports `pending_runs` (empty)",
+                       "prints neither set of templates"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
 
@@ -2935,8 +2936,9 @@ class StatusReceiptTemplateScopeDocTests(unittest.TestCase):
     def test_readme_and_site_scopes_status_templates_to_an_on_session(self):
         expectations = {
             "README.md": ("while the session is on, `on` and `status` print ready-to-fill `prepare_template` and "
-                           "`assess_template` commands and `pending_runs`",
-                          "an off or unset `status` prints none of them",
+                           "`assess_template` commands",
+                          "an off or unset `status` still reports `pending_runs` (empty)",
+                          "prints none of those templates",
                           "`prepare` prints the exact `receipt_command` for the run it just reserved"),
             "site/content/docs/ledger-and-controller.md": (
                 "while the session is on, `status` and `on` print `prepare_template`",
@@ -2944,7 +2946,8 @@ class StatusReceiptTemplateScopeDocTests(unittest.TestCase):
                 "`prepare` returns the exact `receipt_command` for its run"),
             "site/content/help/session-controls.md": (
                 "while the session is on, the `status` and `on` output prints",
-                "an off or unset `status` prints none of them",
+                "an off or unset `status` still reports `pending_runs` (empty)",
+                "prints none of those templates",
                 "`prepare` prints the exact `receipt_command` for the run it reserved"),
         }
         for path, phrases in expectations.items():
@@ -3038,3 +3041,56 @@ class KillSwitchScopeDocTests(unittest.TestCase):
         performance = read("skills/optimax/scripts/performance.py")
         self.assertIn('enabled = state["sessions"].get(session, {}).get("enabled", False)', performance)
         self.assertIn("return dict(notices, enabled=enabled,", performance)
+
+
+class StatusTemplatesOnlyWhenOnDocTests(unittest.TestCase):
+    def test_status_templates_and_receipt_command_are_on_only_but_pending_runs_always_reported(self):
+        # _status adds _templates (incl. receipt_command/assess_instruction) only when enabled;
+        # pending_runs is set unconditionally and _pending_runs returns [] off/unset.
+        expectations = {
+            "README.md": (
+                "while the session is on, `on` and `status` print ready-to-fill `prepare_template` and "
+                "`assess_template` commands",
+                "an off or unset `status` still reports `pending_runs` (empty)",
+                "prints none of those templates",
+            ),
+            "site/content/help/session-controls.md": (
+                "while the session is on, the `status` and `on` output prints",
+                "the `receipt_command` template for your host",
+                "an off or unset `status` still reports `pending_runs` (empty)",
+                "prints none of those templates",
+            ),
+            "site/content/docs/ledger-and-controller.md": (
+                "while the session is on, `status` and `on` print `prepare_template`",
+                "`receipt_command` and `assess_instruction`",
+                "an off or unset `status` prints none of them",
+                "`status` always reports `pending_runs` (empty while off or unset)",
+                "`prepare` returns the exact `receipt_command` for its run",
+            ),
+            "skills/optimax/SKILL.md": (
+                "while the session is on, `on` and `status` print `prepare_template`",
+                "an off or unset `status` still reports `pending_runs` (empty)",
+                "prints neither set of templates",
+            ),
+            "skills/optimax/references/calculator.md": (
+                "while off or unset, `status` prints none of these templates and `pending_runs` is empty",
+                "while the session is on they also print",
+            ),
+        }
+        for path, phrases in expectations.items():
+            text = normal(read(path))
+            for phrase in phrases:
+                with self.subTest(path=path, phrase=phrase):
+                    self.assertIn(phrase, text)
+        for path in ("README.md", "site/content/help/session-controls.md"):
+            with self.subTest(path=path, phrase="stale none-of-them including pending_runs"):
+                self.assertNotIn("and `pending_runs`; an off or unset `status` prints none of them", normal(read(path)))
+        with self.subTest(path="skills/optimax/SKILL.md", phrase="stale neither including pending_runs"):
+            self.assertNotIn("an off or unset `status` prints neither.", normal(read("skills/optimax/SKILL.md")))
+
+    def test_status_code_anchors_keep_templates_on_only_and_pending_runs_always(self):
+        source = read("skills/optimax/scripts/performance.py")
+        self.assertIn("if enabled:\n            notices.update(self._templates(session, state, platform))", source)
+        self.assertIn('notices["pending_runs"] = self._pending_runs(session, state, latest)', source)
+        self.assertIn('if latest is None or not latest["enabled"]:\n            return []', source)
+        self.assertIn("receipt_command=receipt,", source)

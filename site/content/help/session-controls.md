@@ -100,7 +100,7 @@ A project default that exists but is invalid (corrupt, copied from another check
 
 ## Commands for helper runs
 
-The controller commands below are normally run by the model. They are listed so you can read what it does. While the session is on, the `status` and `on` output prints ready-to-fill `prepare_template`, `prepare_advisor_template` and `assess_template` commands, one-line `--json` versions of them for a headless shell, the `receipt_command` template for your host, and a `pending_runs` list; an off or unset `status` prints none of them. `prepare` prints the exact `receipt_command` for the run it reserved. Runs assessed without a receipt are listed as `unverified_runs`: they do not count toward model choice.
+The controller commands below are normally run by the model. They are listed so you can read what it does. While the session is on, the `status` and `on` output prints ready-to-fill `prepare_template`, `prepare_advisor_template` and `assess_template` commands, one-line `--json` versions of them for a headless shell, the `receipt_command` template for your host, and a `pending_runs` list; an off or unset `status` still reports `pending_runs` (empty) and prints none of those templates. `prepare` prints the exact `receipt_command` for the run it reserved. Runs assessed without a receipt are listed as `unverified_runs`: they do not count toward model choice.
 
 | Command | Effect |
 | --- | --- |

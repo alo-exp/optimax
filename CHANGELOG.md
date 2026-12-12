@@ -229,6 +229,7 @@ Receipt (`receipt.py`):
 - Receipt guidance now states the exit-code precedence for a resumed run with mixed or unknown settings: the settings error (exit 4) is reported first, and exit 3 (`resumed`) applies only when the segments share one consistent pair.
 - Gateway guidance now scopes `pi-preflight` to Pi's `models.json` configuration for the dispatching Pi client and `receipt.py pi` to a Pi session attested against OmniRoute-format gateway evidence; other clients and gateways remain requested-only unless separately verified, and a non-7 preflight result is not a clearance for such a lane.
 - Status template guidance now states that `status` prints its `prepare_template`, `assess_template` and `receipt_command` templates only while the session is on, that the on-session `receipt_command` still carries placeholders for the helper, run token and Codex launch cutoff, and that a lost per-run receipt command is recovered from the `assess` refusal built from the run's own session, run token and launch time rather than by turning the session back on.
+- Status guidance now also states that an off or unset `status` still reports `pending_runs` (empty) even though it prints none of the templates, `receipt_command` or `assess_instruction`.
 
 Hooks and activation:
 
