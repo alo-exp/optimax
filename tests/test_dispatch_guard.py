@@ -5592,10 +5592,6 @@ class WindowsCorruptLedgerRecoveryTests(GuardCase):
                 self.assertNotIn("prepare", reason)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class NoHelperIdStopTextTests(GuardCase):
     """CO-CARRY: the Stop reason must keep the Claude-vs-Codex distinction within the 3000-character budget."""
 
@@ -5612,3 +5608,7 @@ class NoHelperIdStopTextTests(GuardCase):
             self.assertIn(needle, reason)
         self.assertNotIn("it cannot block follow-ups by helper ID", reason)
         self.assertLessEqual(len(reason), 3000, reason)
+
+
+if __name__ == "__main__":
+    unittest.main()
