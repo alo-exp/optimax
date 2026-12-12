@@ -2731,3 +2731,43 @@ class TranscriptFirstPromptLimitDocTests(unittest.TestCase):
         self.assertIn('the first 2 MiB of serialized transcript bytes', entry)
         self.assertIn('a record cut by that cap is discarded', entry)
         self.assertNotIn('a Claude first prompt is read up to 2 MiB', entry)
+
+class OldSubdirectoryLedgerDocTests(unittest.TestCase):
+    def test_stray_ledger_rows_do_not_govern_primary_checkout(self):
+        # P2a-5: a ledger left at a subdirectory by an older controller is not migrated; its on/off
+        # rows are invisible at the primary checkout, so the standing-default guidance, the upgrade
+        # notes and the changelog must say so instead of calling such a session simply explicitly
+        # off or never activated.
+        calculator = read('skills/optimax/references/calculator.md')
+        root_line = next(line for line in calculator.splitlines()
+                         if line.startswith('- **Root normalisation.**'))
+        self.assertIn('Nothing is migrated', root_line)
+        self.assertIn('does not govern the primary checkout', root_line)
+        self.assertIn('neither `on` nor `off` is carried over', root_line)
+        self.assertIn('turned on or off again at the primary checkout', root_line)
+        standing = next(line for line in calculator.splitlines()
+                        if line.startswith('Standing default bypass.'))
+        self.assertIn('no ledger at the primary checkout holds', standing)
+        self.assertNotIn('A session that no ledger holds, in a project whose standing default is on', standing)
+        self.assertIn('does not count as seen', standing)
+        self.assertIn('treated as never activated at the primary checkout', standing)
+        self.assertIn('--exact-root', standing)
+        upgrade = read('INSTALL.md').split('## Upgrading', 1)[1].split('## Context', 1)[0]
+        self.assertIn('does not govern the primary checkout', upgrade)
+        self.assertIn('treated as never activated there', upgrade)
+        self.assertIn('--exact-root', upgrade)
+        for name in ('site/content/help/troubleshooting.md', 'site/content/help/limits.md'):
+            with self.subTest(doc=name):
+                self.assertIn('treated as unset at the primary checkout', read(name))
+        self.assertIn('looks only at the primary checkout',
+                      read('site/content/help/troubleshooting.md'))
+        section = read('CHANGELOG.md').split('\n## 0.7.5', 1)[0]
+        self.assertIn('does not govern the primary checkout', section)
+        entry = next(line for line in section.splitlines()
+                     if line.startswith('- The controller works on the primary checkout'))
+        self.assertIn('does not govern the primary checkout', entry)
+        known = next(line for line in section.splitlines()
+                     if line.startswith('- A ledger left at a subdirectory or linked worktree '
+                                         'by an older controller is not migrated'))
+        self.assertIn('does not govern the primary checkout', known)
+        self.assertIn('--exact-root', known)
