@@ -34,6 +34,7 @@ Why.
 - Foreign-root ledger fixtures replace JSON-escaped paths correctly across platforms.
 - Guard and controller test fixtures isolate in-process lock files from the user's home directory.
 - Receipt date-scan tests verify their timezone fixture and avoid unsupported Windows timezone handling.
+- Activation context-bound tests cover unsafe Windows paths and accommodate hosts without long-path support.
 
 Upgrading from 0.7.5 (steps, in order):
 

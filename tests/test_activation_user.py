@@ -1490,12 +1490,44 @@ class ContextBoundTests(HookSandbox):
         padding = 289 - len(str(root))
         root = root / ("p" * padding)
         self.assertEqual(len(str(root)), 290)
-        root.mkdir(parents=True)
+        try:
+            root.mkdir(parents=True)
+        except OSError as exc:
+            if os.name == 'nt' and getattr(exc, 'winerror', None) in (3, 206):
+                self.skipTest('host cannot create ordinary long paths: %s' % exc)
+            raise
         return root
+
+    def test_long_bound_with_windows_unsafe_temp_path(self):
+        self.base = self.base / 'qa$files'
+        self.base.mkdir()
+        with patch.object(activation, '_WINDOWS', True):
+            self.test_long_paths_never_push_the_text_past_the_bound()
+
+    def test_synthetic_long_root_bound_without_long_filesystem_path(self):
+        activation.write_default(self.root, "project", "alice", True, env={}, home=self.home, now=NOW)
+        data = {"source": "startup", "session_id": "s" * 100, "cwd": str(self.root),
+                "transcript_path": self.transcript()}
+        env = {"CLAUDE_PROJECT_DIR": str(self.root)}
+        chosen = activation._hook_project(data, env, self.home)
+        synthetic = "/" + "a" * 289
+        with patch.object(activation, '_hook_project', return_value=(synthetic, chosen[1], chosen[2])), \
+                patch.object(activation, '_hook_user', return_value={"user_id": "alice", "source": "default", "note": "", "ask": False}), \
+                patch.object(activation, '__file__', self.long_script()), \
+                patch.object(activation, '_WINDOWS', False):
+            text = activation.hook_output(data, env=env, home=self.home)["hookSpecificOutput"]["additionalContext"]
+        self.assertLessEqual(len(text), LIMIT)
+        self.assertIn('--root ' + synthetic, text)
+        self.assertNotIn('<project-root>', text)
 
     def test_long_root_fixture_with_long_base(self):
         long_base = self.base / ('a' * 150) / ('b' * 150)
-        long_base.mkdir(parents=True)
+        try:
+            long_base.mkdir(parents=True)
+        except OSError as exc:
+            if os.name == 'nt' and getattr(exc, 'winerror', None) in (3, 206):
+                self.skipTest('host cannot create ordinary long paths: %s' % exc)
+            raise
         self.base = long_base
         root = self.long_root()
         self.assertEqual(len(str(root)), 290)
@@ -1517,10 +1549,16 @@ class ContextBoundTests(HookSandbox):
                 self.assertLessEqual(len(text), LIMIT)
                 self.assertIn("--root", text)  # the command is still printed, with placeholders for the paths
                 self.assertIn("status", text)
-                # The 290-character root is under the 300-character path bound, so the hook prints it in full (resolved,
-                # as primary_root resolves it), never as the <project-root> placeholder.
-                self.assertIn("--root " + _hostcase.quote(root.resolve()), text)
-                self.assertNotIn("<project-root>", text)
+                resolved = str(root.resolve())
+                unsafe = activation._WINDOWS and (any(c in resolved for c in ('$', '%', '`', '"'))
+                                                  or '\\\\' in resolved or resolved.endswith('\\'))
+                if unsafe:
+                    self.assertIn('--root "<project-root>"', text)
+                    self.assertNotIn(resolved, text)
+                else:
+                    quote = (lambda value: '"' + str(value) + '"') if activation._WINDOWS else _hostcase.quote
+                    self.assertIn("--root " + quote(resolved), text)
+                    self.assertNotIn("<project-root>", text)
 
     def hook_with_limit(self, root, limit, source="startup"):
         with patch.object(activation, "__file__", self.long_script()), patch.object(activation, "HOOK_CONTEXT_LIMIT", limit):
@@ -1532,12 +1570,14 @@ class ContextBoundTests(HookSandbox):
     def test_a_text_over_the_bound_uses_placeholders_for_the_paths(self):
         root = self.long_root()
         activation.write_default(root, "project", "alice", True, env={}, home=self.home, now=NOW)
-        full = self.hook_with_limit(root, 100000)
+        # Exercise length-based shortening independently of Windows shell-unsafe temp names.
+        with patch.object(activation, '_WINDOWS', False):
+            full = self.hook_with_limit(root, 100000)
+            shortened = self.hook_with_limit(root, len(full) - 1)
         self.assertIn(str(root), full)
-        shortened = self.hook_with_limit(root, len(full) - 1)
         self.assertLess(len(shortened), len(full))
         self.assertNotIn(str(root), shortened)
-        self.assertIn('--root "<project-root>"' if os.name == "nt" else "--root '<project-root>'", shortened)
+        self.assertIn("--root '<project-root>'", shortened)
         self.assertIn("<path-to-optimax>/performance.py", shortened)
         self.assertIn("on --user alice --source auto:project --platform claude", shortened)
 
@@ -1589,8 +1629,13 @@ class ContextBoundTests(HookSandbox):
         root = self.long_root()
         for index in range(5):
             path = root / "model-perf" / (("%d" % index) * 128 + "-model-perf.csv")
-            path.parent.mkdir(exist_ok=True)
-            path.write_text("x")
+            try:
+                path.parent.mkdir(exist_ok=True)
+                path.write_text("x")
+            except OSError as exc:
+                if os.name == 'nt' and getattr(exc, 'winerror', None) in (3, 206):
+                    self.skipTest('host cannot create ordinary long paths: %s' % exc)
+                raise
         env = dict(self.env, CLAUDE_PROJECT_DIR=str(root))
         with patch.object(activation, "__file__", self.long_script()):
             out = activation.hook_output({"source": "resume", "session_id": "s" * 128, "cwd": str(root),
