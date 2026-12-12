@@ -1878,8 +1878,8 @@ def _stop_reason(root, session, here, holder, pending, host, windows=None, env=N
                  "abandon. It closes bookkeeping and does not cancel a live helper.")
     flags = " or ".join(flag for platform, flag in (("claude", "--agent-id"), ("codex", "--task-name"))
                         if any(" " + platform + " " in command for command in commands))
-    lines.append("Pass the known helper ID ({}). Use --no-helper-id only if no helper can be identified; "
-                 "it cannot block follow-ups by helper ID.".format(flags))
+    lines.append("Pass known ID ({}). --no-helper-id if unknown: Claude has no agent ID to block by; "
+                 "a Codex token message can still be denied.".format(flags))
     from receipt import ReceiptError, claude_agents_for_run
     for run_id, _ in shown:
         target = ""

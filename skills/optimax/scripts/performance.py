@@ -1959,8 +1959,10 @@ class Engine:
                 "Set verified only after independently checking the work. "
                 "For a finished helper without a recoverable receipt, tell the user: requested-only attribution. "
                 "Use abandon; do not invent assess fields. Pass the known helper ID (--agent-id on Claude or "
-                "--task-name on Codex). Use --no-helper-id only if no helper can be identified; it cannot block "
-                "follow-ups by helper ID. In a headless or one-command-per-call shell use the *_json_template commands: one "
+                "--task-name on Codex). Use --no-helper-id only if no helper can be identified; on Claude Code it "
+                "records no agent ID to match, so it cannot block follow-ups by helper ID, but on Codex a root "
+                "message carrying the reservation token can still be denied even when abandon stored no target. "
+                "In a headless or one-command-per-call shell use the *_json_template commands: one "
                 "command, no heredoc, no `;`." + (" Windows one-line templates are for PowerShell only; "
                 "if the filled JSON contains %, or in another shell, use a request file instead." if windows else "")))
 
@@ -3997,7 +3999,9 @@ def main(argv=None):
     helper.add_argument("--agent-id", help="with abandon: the Claude Agent result's ID")
     helper.add_argument("--task-name", help="with abandon: the Codex task name (defaults to the reservation token)")
     helper.add_argument("--no-helper-id", action="store_true",
-                        help="with abandon: close without recording a helper ID; cannot block follow-ups by ID")
+                        help="with abandon: close without a target; on Claude Code it "
+                             "records no agent ID to match and cannot block by ID, on Codex a root token "
+                             "message can still be denied")
     parser.add_argument("command", choices=("status", "on", "off", "prepare", "assess", "abandon", "import-history",
                                             "adopt-policy", "relocate", "sync", "reconcile", "doctor"))
     parser.add_argument("request", nargs="?",

@@ -2008,9 +2008,11 @@ class TemplateTests(ControllerCase):
     def test_no_receipt_closeout_uses_abandon_without_fabricated_fields(self):
         text = self.ok(self.root, "u1", "s1", "on")["assess_instruction"]
         for needle in ("requested-only attribution", "abandon", "--agent-id", "--task-name",
-                       "--no-helper-id", "cannot block follow-ups"):
+                       "--no-helper-id", "on Claude Code it records no agent ID to match",
+                       "on Codex a root message carrying the reservation token can still be denied"):
             self.assertIn(needle, text)
         self.assertNotIn("still assess", text)
+        self.assertNotIn("; it cannot block follow-ups by helper ID", text)
 
     def test_known_models_and_steps_of_this_session_are_prefilled_so_only_the_tier_is_left(self):
         self.ok(self.root, "u1", "s1", "on")
@@ -3921,3 +3923,17 @@ class TildeCodexHomeTrustTests(ControllerCase):
         with patch.dict(os.environ, {"HOME": str(self.home)}):
             result = performance.codex_guard_trust({"CODEX_HOME": "~/.codex-missing"}, script=self.script)
         self.assertEqual(result["guard_trust"], "untrusted")
+
+
+class NoHelperIdHelpTextTests(ControllerCase):
+    """CO-CARRY: --no-helper-id help must keep the Claude-vs-Codex distinction, not the blanket claim."""
+
+    def test_no_helper_id_help_distinguishes_claude_from_codex(self):
+        done = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), "--help"],
+                              capture_output=True, text=True, timeout=60, env=self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        folded = " ".join(done.stdout.split())
+        self.assertIn("on Claude Code it records no agent ID to match", folded)
+        self.assertIn("cannot block by ID", folded)
+        self.assertIn("on Codex a root token message can still be denied", folded)
+        self.assertNotIn("cannot block follow-ups by ID", folded)

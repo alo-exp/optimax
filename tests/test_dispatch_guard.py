@@ -3929,8 +3929,11 @@ class BatchThreeGuardTests(GuardCase):
                 prepare()
                 lines = self.stop_reason(host).splitlines()
                 reason = "\n".join(lines)
-                for needle in ("requested-only attribution", "abandon", "--no-helper-id", "cannot block follow-ups"):
+                for needle in ("requested-only attribution", "abandon", "--no-helper-id",
+                               "Claude has no agent ID to block by",
+                               "a Codex token message can still be denied"):
                     self.assertIn(needle, reason)
+                self.assertNotIn("it cannot block follow-ups by helper ID", reason)
                 self.assertIn("--agent-id" if host == "claude" else "--task-name", reason)
                 self.assertNotIn("still assess", reason)
 
@@ -5536,3 +5539,22 @@ class WindowsCorruptLedgerRecoveryTests(GuardCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NoHelperIdStopTextTests(GuardCase):
+    """CO-CARRY: the Stop reason must keep the Claude-vs-Codex distinction within the 3000-character budget."""
+
+    def test_stop_reason_distinguishes_claude_id_from_codex_token(self):
+        self.prepare(self.enable())
+        result = self.run_guard(StopHookTests.stop(self) if False else
+                                {"session_id": SESSION, "cwd": str(self.root), "hook_event_name": "Stop",
+                                 "stop_hook_active": False,
+                                 "transcript_path": "/home/x/.claude/projects/p/%s.jsonl" % SESSION})
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertTrue(result.stdout.strip(), "expected a Stop block")
+        reason = json.loads(result.stdout)["reason"]
+        for needle in ("Claude has no agent ID to block by",
+                       "a Codex token message can still be denied"):
+            self.assertIn(needle, reason)
+        self.assertNotIn("it cannot block follow-ups by helper ID", reason)
+        self.assertLessEqual(len(reason), 3000, reason)

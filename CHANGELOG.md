@@ -46,6 +46,7 @@ Why.
 - A damaged-ledger test now requires valid history to be backed up and recovered rather than accepting append-only output.
 - Instruction audit tests gate their read-dependent checks on safe traversal and assert the unreviewed fallback where it is unavailable.
 - The corrupt-ledger recovery test parses the printed `doctor` and `off` commands host-aware, so it accepts the Windows-quoted remedy.
+- The controller and Stop guidance for `abandon --no-helper-id` now distinguishes the hosts: Claude Code records no agent ID to block by, while a Codex token message can still be denied.
 
 Upgrading from 0.7.5 (steps, in order):
 
