@@ -2652,3 +2652,21 @@ class DispatchDenialRecoveryDocTests(unittest.TestCase):
             self.assertTrue(phrase in skill, "missing skill guidance: " + phrase)
         self.assertIn("inline `--json`", platforms)
         self.assertNotIn("the deny text is shell-safe and passes the request on stdin", platforms)
+
+
+class FollowupEnforcementScopeDocTests(unittest.TestCase):
+    def test_followup_policy_and_root_sender_only_enforcement(self):
+        skill = read("skills/optimax/SKILL.md")
+        paragraphs = [
+            next(p for p in skill.split("\n\n") if p.startswith("The pure readiness/checkpoint helper")),
+            next(line for line in skill.splitlines() if line.startswith("- A finished helper whose run is assessed")),
+            next(p for p in read("skills/optimax/references/native-modes.md").split("\n\n") if p.startswith("The optional checkpoint")),
+            next(p for p in read("skills/optimax/references/parallel-execution.md").split("\n\n") if p.startswith("The host must render a visible checkpoint")),
+        ]
+        for paragraph in paragraphs:
+            with self.subTest(paragraph=paragraph[:65]):
+                text = normal(paragraph)
+                self.assertIn("root sender", text)
+                self.assertIn("nested sender", text)
+        self.assertIn("a finished helper whose run is assessed gets no follow-up work", normal(paragraphs[1]))
+        self.assertIn("new or fix work is a new prepared dispatch", normal(paragraphs[1]))

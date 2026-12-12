@@ -518,6 +518,7 @@ Known limits.
 - The five-tool upgrade guidance explains that only receipted overlap names are removed automatically and how to review names left disabled.
 - Make Stop hook abandon commands usable when a Claude helper is unidentified or has a matching transcript.
 - Clarified search typo thresholds in the website deployment guide.
+- Documentation now qualifies follow-up rejection of an assessed helper as root-sender enforcement; a nested sender remains bound by the rule without a hook check.
 
 ## 0.7.5
 
