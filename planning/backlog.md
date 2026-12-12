@@ -17,7 +17,7 @@ Severity is the triaged severity: S1 Critical, S2 High, S3 Medium, S4 Low. Line 
 | S1 Critical | 0 | 0 | 0 | 0 |
 | S2 High | 0 | 0 | 0 | 0 |
 | S3 Medium | 5 | 0 | 0 | 5 |
-| S4 Low | 3 | 14 | 5 | 22 |
+| S4 Low | 4 | 16 | 5 | 25 |
 
 The review reported four of the five "could do later" items as Medium. They are listed as Low here because they are hardening, not live defects.
 
@@ -84,6 +84,14 @@ The review reported four of the five "could do later" items as Medium. They are 
 - **Problem:** A single `os.replace` with no retry can fail when another process briefly holds the target open on Windows (a virus scanner, an indexer). The failure is loud and recoverable: a failed default save is reported as `activation_default_error`.
 - **Why deferred:** It matches 0.7.5's prefs writer (`activation.py:569`), and the 0.7.6 replace retry is documented only for the ledger (`CHANGELOG.md:197`).
 - **Fix:** Reuse the ledger's bounded replace retry in `atomic_write`. Add a test that makes the first replace raise `PermissionError` and checks that the second succeeds.
+
+### D9. README's site-test steps omit the Playwright browser install (S4)
+
+- **Where:** `README.md:224`; the full sequence is at `docs/GITHUB-PAGES.md:32`
+- **Trigger:** A contributor follows the README to run the site's end-to-end tests on a fresh machine.
+- **Problem:** The README leaves out `npx playwright install chromium`, so the first run fails until the browser is installed.
+- **Why deferred:** The sentence is the same in 0.7.5 (`README.md:211`), and 0.7.6 does not claim to fix it.
+- **Fix:** Add the install step, or point to `docs/GITHUB-PAGES.md`.
 
 ## 0.7.6 Lows (fix in 0.7.7)
 
@@ -172,6 +180,18 @@ Each was found by the 0.7.6 review in code or docs that 0.7.6 changed, and triag
 - **Where:** `tests/test_performance_crossversion.py:335-336`
 - **Problem:** The assertion cannot fail on content. Production is correct and the mutant is caught by another test.
 - **Fix:** Compare against the expected value from the other version.
+
+### L15. calculator.md promises hook output that is now redacted (S4)
+
+- **Where:** `skills/optimax/references/calculator.md:134`; code `skills/optimax/scripts/performance.py:870-879`, `:3627`, `stack_redact.py:68-70`
+- **Problem:** The doc says the hook's output appears in `detail`. 0.7.6 changed this to return only `<redacted>` or `EADDRINUSE`. Status and exit code are still correct.
+- **Fix:** Say that `detail` holds a redacted summary.
+
+### L16. Help pages give only one reason for the Stop block (S4)
+
+- **Where:** `site/content/help/troubleshooting.md:86-88`, `site/content/help/limits.md:22`, `site/content/help/session-controls.md:121`; code `dispatch_guard.py:2223-2227`
+- **Problem:** The pages name only the prepared-runs trigger, not the standing-default "never activated" block. That block prints the on/off commands itself, so nobody is misled.
+- **Fix:** Name both triggers.
 
 ## Could do later (hardening and test coverage)
 
