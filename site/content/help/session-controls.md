@@ -23,12 +23,13 @@ A bare `/optimax:optimax` or `$optimax` means `on`. These are instructions your 
 
 ## What turns a session on
 
-A session is on only in two cases:
+A session is on only in three cases:
 
 1. You ran `on` in that session.
 2. A standing default that you set yourself with `on --scope project` or `on --scope user` applies at session start.
+3. An environment default `OPTIMAX_DEFAULT=on` (for example in a cloud container) is set for this environment.
 
-Installing the plugin, loading the skill, a teammate's settings or a committed `.optimax/team.json` never turn a session on. An explicit `off` in a session always wins for that session. Casual wording such as "quick", "no setup" or "skip the bookkeeping" does not turn Optimax off: such words never waive activation, at startup, on resume or after compaction. Only you asking for `off` does.
+In cases 2 and 3 the plugin's `SessionStart` hook only tells the model to run the explicit `on` flow at session start: the hook does not itself record an `on` event, and if the model skips that check the session stays off. Installing the plugin, loading the skill, a teammate's settings or a committed `.optimax/team.json` never turn a session on. An explicit `off` in a session always wins for that session. Casual wording such as "quick", "no setup" or "skip the bookkeeping" does not turn Optimax off: such words never waive activation, at startup, on resume or after compaction. Only you asking for `off` does.
 
 ## Standing defaults
 

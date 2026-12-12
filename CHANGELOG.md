@@ -265,6 +265,7 @@ Hooks and activation:
 - The startup stop hint now names the winning default's scope, so a user-scope off is not presented as stopping a project default.
 - The stale project-default notice now includes the host skill invocation on both replacement commands.
 - SessionStart reports an incomplete holder scan instead of choosing a fallback identity when a ledger exceeds the scan's byte limit; the controller also reports that limit.
+- Activation guidance now lists the `OPTIMAX_DEFAULT=on` environment default alongside an explicit `on` and a saved `on --scope` default as a way a session turns on, and states that the hook only directs the explicit `on` flow and does not itself record an `on` event.
 
 Other scripts:
 

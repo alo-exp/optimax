@@ -6,7 +6,7 @@ group: Getting started
 keywords: [install, installation, plugin, marketplace, claude code, codex, update, upgrade, version, hooks, trust, alo-labs]
 ---
 
-Optimax installs as a plugin from the Ālo Labs marketplace, the [agent-plugins catalog](https://github.com/alo-labs/agent-plugins). One plugin carries both the Optimax skill and the bundled Review Ladder and Context Stack skills. Installing it enables nothing: Optimax applies only after you [turn it on](quick-start.md) or set a [standing default](session-controls.md#standing-defaults).
+Optimax installs as a plugin from the Ālo Labs marketplace, the [agent-plugins catalog](https://github.com/alo-labs/agent-plugins). One plugin carries both the Optimax skill and the bundled Review Ladder and Context Stack skills. Installing it enables nothing: Optimax applies only after you [turn it on](quick-start.md), set a [standing default](session-controls.md#standing-defaults), or set `OPTIMAX_DEFAULT=on` for this environment.
 
 ## Before you start
 

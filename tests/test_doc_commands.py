@@ -3143,3 +3143,102 @@ class DamagedLedgerOffAppendDocTests(unittest.TestCase):
         self.assertIn("record `off` only if the retained state needs it", source)
         calculator = normal(read("skills/optimax/references/calculator.md"))
         self.assertIn("records an off row only if the retained state needs one", calculator)
+
+
+class EnvDefaultTurnsSessionOnDocTests(unittest.TestCase):
+    def test_exhaustive_on_lists_include_the_environment_default(self):
+        # activation.resolve treats OPTIMAX_DEFAULT=on as the env standing default
+        # (source auto:env, below a project preference and above a user one); the
+        # SessionStart hook then tells the model to run the explicit `on` flow and
+        # never records an on event itself ("saved user consent, not an active session").
+        # Every exhaustive "what turns a session on" list must name that path, and
+        # must not keep a two-case list whose only cases are a typed `on` and a saved
+        # `on --scope project|user` preference.
+        expectations = {
+            "README.md": (
+                "environment default `optimax_default=on`",
+                "by a standing default you set yourself with `on --scope`",
+                "the hook does not itself record an `on` event",
+            ),
+            "site/content/help/session-controls.md": (
+                "a session is on only in three cases",
+                "`optimax_default=on`",
+                "the hook does not itself record an `on` event",
+            ),
+            "site/content/docs/ledger-and-controller.md": (
+                "or when a standing default the user set with `on --scope project|user` or `optimax_default=on`",
+                "the hook does not itself record an `on` event",
+            ),
+            "site/content/docs/architecture.md": (
+                "by a standing default the user set with `on --scope` or `optimax_default=on`",
+                "the hook does not itself record an `on` event",
+            ),
+            "site/content/help/what-is-optimax.md": (
+                "or an environment default `optimax_default=on` you set yourself",
+                "the hook does not itself record an `on` event",
+            ),
+            "site/content/help/faq.md": (
+                "or set `optimax_default=on` for this environment",
+            ),
+            "site/content/help/index.md": (
+                "or set `optimax_default=on` for this environment",
+            ),
+            "site/content/help/install.md": (
+                "or set `optimax_default=on` for this environment",
+            ),
+            "skills/optimax/SKILL.md": (
+                "or (c) an environment default the user set with `optimax_default=on`",
+                "the hook does not itself record an `on` event",
+            ),
+            "skills/optimax/references/policy.md": (
+                "or (c) a standing default the user set with `optimax_default=on`",
+                "the hook does not itself record an `on` event",
+            ),
+        }
+        stale = {
+            "README.md": (
+                "enabled only by an explicit `on` or by a standing default you set yourself with `on --scope`.",
+            ),
+            "site/content/help/session-controls.md": (
+                "a session is on only in two cases",
+            ),
+            "site/content/docs/ledger-and-controller.md": (
+                "a session is on only after an explicit `on`, or when a standing default the user set with `on --scope project|user` applies at session start.",
+            ),
+            "site/content/docs/architecture.md": (
+                "a session is enabled only by an explicit `on` or by a standing default the user set with `on --scope`.",
+            ),
+            "site/content/help/what-is-optimax.md": (
+                "only an explicit `on`, or a standing default you set yourself, does.",
+            ),
+            "site/content/help/faq.md": (
+                "it applies only after you run `on` in a session or set a standing default yourself.",
+            ),
+            "site/content/help/index.md": (
+                "it applies only after you turn it on for a session, or after you set a standing default yourself.",
+            ),
+            "site/content/help/install.md": (
+                "optimax applies only after you [turn it on](quick-start.md) or set a [standing default]",
+            ),
+            "skills/optimax/SKILL.md": (
+                "a session is enabled only by (a) an explicit invocation or `on` in that session, or (b) a standing default the user explicitly set with `on --scope project|user`.",
+            ),
+            "skills/optimax/references/policy.md": (
+                "a session is enabled only by (a) an explicit invocation or `on` in that session, or (b) a standing default the user explicitly set with `on --scope project|user`.",
+            ),
+        }
+        for path, phrases in expectations.items():
+            text = normal(read(path))
+            for phrase in phrases:
+                with self.subTest(path=path, phrase=phrase):
+                    self.assertIn(phrase, text)
+            for phrase in stale.get(path, ()):
+                with self.subTest(path=path, phrase=phrase):
+                    self.assertNotIn(phrase, text)
+
+    def test_activation_code_anchors_env_default_and_hook_as_flow_only(self):
+        source = read("skills/optimax/scripts/activation.py")
+        self.assertIn('raw = str(env.get("OPTIMAX_DEFAULT", "")).strip().lower()', source)
+        self.assertIn("default, source = env_default, _SOURCES[\"env\"]", source)
+        self.assertIn("It is saved user consent, not an active session.", source)
+        self.assertIn("if it is skipped the session stays off.", source)

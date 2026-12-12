@@ -83,7 +83,7 @@ The ledger is event-sourced, and policy versions are separate from the CSV schem
 
 ## Activation defaults and precedence
 
-Installing the plugin enables nothing. A session is on only after an explicit `on`, or when a standing default the user set with `on --scope project|user` applies at session start. The default is applied through the same `on` path, with a fresh instruction audit and recommendation, and its source is disclosed.
+Installing the plugin enables nothing. A session is on only after an explicit `on`, or when a standing default the user set with `on --scope project|user` or `OPTIMAX_DEFAULT=on` applies at session start. The default is applied through the same `on` path, with a fresh instruction audit and recommendation, and its source is disclosed; the hook does not itself record an `on` event.
 
 Each layer is tri-state (on, off, unset) and the first set layer wins:
 
