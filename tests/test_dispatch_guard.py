@@ -5350,5 +5350,19 @@ class WindowsPrepareShellTests(unittest.TestCase):
             self.assertEqual(len(_hostcase.split(raw)), 1)
 
 
+class WindowsDelayedExpansionTests(unittest.TestCase):
+    def test_recovery_paths_with_exclamation_use_placeholders(self):
+        from unittest import mock
+        import dispatch_guard
+
+        with mock.patch.object(dispatch_guard.os, "name", "nt"):
+            command = dispatch_guard._base_command(r"C:\work\!NAME!\project", "session", r"C:\!NAME!\scripts", "alice", dispatch_guard.os.name == "nt")
+        self.assertNotIn("!NAME!", command)
+        self.assertIn("<project-root>", command)
+        self.assertIn("<skill scripts dir>/performance.py", command)
+        self.assertEqual(dispatch_guard._quote("/work/!NAME!/project", "<p>", False),
+                         "'/work/!NAME!/project'")
+
+
 if __name__ == "__main__":
     unittest.main()
