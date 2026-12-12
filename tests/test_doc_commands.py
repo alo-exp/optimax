@@ -2975,3 +2975,66 @@ class StatusReceiptTemplateScopeDocTests(unittest.TestCase):
         self.assertIn('launched=written["launched"][run["run_id"]]', source)
         self.assertIn('parent = run["session"] if run else session', source)
         self.assertIn("_receipt_commands(platforms, parent, run_id if run else None, launched=launched)", source)
+
+
+class KillSwitchScopeDocTests(unittest.TestCase):
+    def test_entry_point_distinguishes_ledger_state_from_hook_enforcement(self):
+        text = normal(read("skills/optimax/SKILL.md"))
+        self.assertNotIn("`optimax_autoactivate=0` is a kill switch.", text)
+        for phrase in ("ledger state and hook enforcement are different things",
+                       "an explicit `on` can coexist with `optimax_autoactivate=0` in the hook environment",
+                       "`status` still reports the session as enabled from the recorded ledger state",
+                       "that does not show the ordinary guard checks are enforcing policy",
+                       "do not infer a verified host guard from `session_state: \"on\"`"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_guard_enforcement_paragraph_carries_the_switch_exception(self):
+        skill = read("skills/optimax/SKILL.md")
+        paragraph = next(p for p in skill.split("\n\n") if p.startswith("The pure readiness/checkpoint helper"))
+        text = normal(paragraph)
+        for phrase in ("does not run when `optimax_autoactivate=0` is set in the hook environment",
+                       "even in a session the ledger reports as on",
+                       "the `stop` hook is off under it too",
+                       "but the review checks keep running",
+                       "only `optimax_guard=0` turns them off"):
+            with self.subTest(paragraph="guard", phrase=phrase):
+                self.assertIn(phrase, text)
+        line = next(line for line in skill.splitlines() if line.startswith("- Codex: name the task"))
+        text = normal(line)
+        for phrase in ("under `optimax_autoactivate=0` the self-test helper starts",
+                       "that start does not by itself show the hooks are untrusted"):
+            with self.subTest(paragraph="self-test", phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_code_anchors_for_the_switch_split_match_the_wording(self):
+        guard = read(GUARD_SCRIPT)
+        prompt_region = guard.split("def _decide_prompt", 1)[1].split("def _decide_stop", 1)[0]
+        self.assertIn("_guard_off(env)", prompt_region)
+        self.assertNotIn("_switched_off", prompt_region)
+        stack_region = guard.split("def _decide_stack_tool", 1)[1].split("def _decide_prompt", 1)[0]
+        self.assertNotIn("_switched_off", stack_region)
+        stop_region = guard.split("def _decide_stop", 1)[1].split("def _output", 1)[0]
+        self.assertIn("_switched_off(env)", stop_region)
+        decide_region = guard.split("def _decide(payload, env):", 1)[1].split("def _review_dispatch_check", 1)[0]
+        switched = [index for index in range(len(decide_region))
+                      if decide_region.startswith("_switched_off(env)", index)]
+        self.assertEqual(len(switched), 2)
+        review_call = decide_region.index("_review_dispatch_check(")
+        self.assertLess(switched[0], review_call)
+        self.assertLess(review_call, switched[1])
+        self.assertIn('if str(env.get("OPTIMAX_AUTOACTIVATE", "")).strip().lower() in _OFF_VALUES:', guard)
+        calculator = normal(read("skills/optimax/references/calculator.md"))
+        for phrase in ("except that the review checks below honour only `optimax_guard=0`",
+                       "only `optimax_guard=0` switches them off "
+                       "(`optimax_autoactivate=0` does not turn the review checks off)"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, calculator)
+        policy = normal(read("skills/optimax/references/policy.md"))
+        for phrase in ("it turns off the scored dispatch rules, the follow-up checks and the `stop` hook",
+                       "it does not turn off the review checks: only `optimax_guard=0` does"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, policy)
+        performance = read("skills/optimax/scripts/performance.py")
+        self.assertIn('enabled = state["sessions"].get(session, {}).get("enabled", False)', performance)
+        self.assertIn("return dict(notices, enabled=enabled,", performance)

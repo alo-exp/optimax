@@ -527,6 +527,7 @@ Known limits.
 - Clarified search typo thresholds in the website deployment guide.
 - Documentation now qualifies follow-up rejection of an assessed helper as root-sender enforcement; a nested sender remains bound by the rule without a hook check.
 - Documentation clarifies that `abandon --no-helper-id` records no Claude agent ID to match, so it cannot block a follow-up by helper ID there, while a Codex root message carrying the run's reservation token can still be denied.
+- The entry point now distinguishes ledger state from hook enforcement for `OPTIMAX_AUTOACTIVATE=0`: an explicit `on` can coexist with it, so `status` still reports enabled while the ordinary dispatch, follow-up and `Stop` checks allow and the review checks keep running.
 
 ## 0.7.5
 
