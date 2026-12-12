@@ -3599,3 +3599,37 @@ class DamagedLedgerSiteRecoveryDocTests(unittest.TestCase):
         source = read("skills/optimax/scripts/performance.py")
         self.assertIn('parsed["failure"] is not None', source)
         self.assertIn("ledger_damaged=not healthy", source)
+
+
+class SiteKillSwitchInputCapDocTests(unittest.TestCase):
+    def test_session_controls_kill_switch_row_states_over_cap_exception(self):
+        row = next(line for line in read("site/content/help/session-controls.md").splitlines()
+                   if line.startswith("| `OPTIMAX_AUTOACTIVATE=0` | Kill switch"))
+        text = normal(row)
+        for phrase in (
+            "a payload over the 25 mib input cap is still denied or blocked",
+            "`optimax_autoactivate=0` does not lift that refusal",
+            "but `optimax_guard=0` does",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_limits_kill_switch_paragraph_states_over_cap_exception(self):
+        paragraph = next(line for line in read("site/content/help/limits.md").splitlines()
+                         if line.startswith("`OPTIMAX_AUTOACTIVATE=0` stops"))
+        text = normal(paragraph)
+        for phrase in (
+            "a payload over the 25 mib input cap is still denied or blocked",
+            "`optimax_autoactivate=0` does not lift that refusal",
+            "but `optimax_guard=0` does",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_guard_code_anchors_over_cap_honours_only_guard_switch(self):
+        source = read("skills/optimax/scripts/dispatch_guard.py")
+        self.assertIn("_STDIN_LIMIT = 12 * _TEXT_LIMIT + 1024 * 1024", source)
+        self.assertIn("over the guard's 25 MiB limit", source)
+        overflow = source.split("def _overflow_output", 1)[1].split("def main", 1)[0]
+        self.assertIn("_guard_off(env)", overflow)
+        self.assertNotIn("_switched_off", overflow)

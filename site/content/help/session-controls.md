@@ -91,7 +91,7 @@ A project default that exists but is invalid (corrupt, copied from another check
 
 | Variable | Use |
 | --- | --- |
-| `OPTIMAX_AUTOACTIVATE=0` | Kill switch for all defaults, for sync, and for the dispatch rules and the `Stop` hook. The review checks stay on |
+| `OPTIMAX_AUTOACTIVATE=0` | Kill switch for all defaults, for sync, and for the dispatch rules and the `Stop` hook. The review checks stay on. A payload over the 25 MiB input cap is still denied or blocked; `OPTIMAX_AUTOACTIVATE=0` does not lift that refusal, but `OPTIMAX_GUARD=0` does |
 | `OPTIMAX_GUARD=0` | Turns off the dispatch guard, the `Stop` hook and the review checks. The session stays on |
 | `OPTIMAX_DEFAULT=on` or `off` | A default for this environment, for example a cloud container |
 | `OPTIMAX_USER` | Your user ID for the environment layer. It overrides the GitHub or GitLab login Optimax would otherwise find. A Codex agent shell may not inherit it from your terminal: pass `--user` instead |
