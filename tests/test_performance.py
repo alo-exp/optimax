@@ -117,7 +117,7 @@ def write_policy_two_fixture(engine, session):
 
 class PerformanceTests(unittest.TestCase):
 
-    def assert_damaged_ledger_handling(self, operation, corrupted):
+    def assert_damaged_ledger_handling(self, operation, corrupted, valid_prefix=None):
         """Replay rejects a damaged ledger and writes nothing; `off` is the one exception: it always works. It saves the
         damaged file, cuts it before the first row that does not validate and appends one well-formed row, so the
         ledger loads again and says off (a damaged first row has nothing to cut back to: the row is appended)."""
@@ -130,6 +130,19 @@ class PerformanceTests(unittest.TestCase):
         result = self.engine.set_enabled(self.session, False)
         after = self.engine.path.read_bytes()
         backups = sorted(set(self.engine.directory.glob("*.corrupt-*")) - earlier)
+        if valid_prefix is not None:
+            self.assertEqual([item.read_bytes() for item in backups], [corrupted], "the longer original is saved")
+            self.assertIs(result["ledger_damaged"], False)
+            self.assertTrue(after.startswith(valid_prefix), "valid history must be preserved")
+            rows = self.events()
+            self.assertEqual(len(after.splitlines()), len(valid_prefix.splitlines()) + 1)
+            self.assertEqual(rows[-1]["event_type"], "session")
+            self.assertEqual(rows[-1]["data"]["session"], self.session)
+            self.assertIs(rows[-1]["data"]["enabled"], False)
+            self.assertFalse(Engine(self.root, "actual-user").status(self.session)["enabled"])
+            self.engine.set_enabled(self.session, False)
+            self.assertEqual(self.engine.path.read_bytes(), after, "repeated off must not write")
+            return
         if backups:
             self.assertEqual([item.read_bytes() for item in backups], [corrupted], "the longer original is saved")
             self.assertIs(result["ledger_damaged"], False)
@@ -2712,22 +2725,47 @@ else:
         self.assertEqual(run["context_floor"], 1)
         self.assertEqual(Engine(self.root, "actual-user").status(self.session)["tracks"][0]["step"], 1)
 
+    def test_damaged_ledger_oracle_rejects_append_only_bad_tail(self):
+        self.enable()
+        run = self.engine.prepare(self.session, "codex", "advisor",
+                                  models={"sol": "sol-v1", "astra": "astra-v1"},
+                                  available_steps=[0, 1, 2])
+        rows = self.events()
+        self.write_events(rows)
+        valid_prefix = self.engine.path.read_bytes()
+        self.engine._append(rows, "advisor_context", dict(platform="codex", role="advisor",
+                            tier=None, epoch=run["epoch"], advice_level="medium", context_floor=0))
+        self.write_events(rows)
+        corrupted = self.engine.path.read_bytes()
+
+        def append_only(session, enabled):
+            with self.engine.path.open("ab") as stream:
+                stream.write(b"fake off\r\n")
+            return {"ledger_damaged": True}
+
+        with patch.object(self.engine, "set_enabled", side_effect=append_only):
+            with self.assertRaises(AssertionError):
+                self.assert_damaged_ledger_handling("disable", corrupted, valid_prefix)
+
     def test_replay_rejects_noop_advisor_context_event(self):
         self.enable()
         run = self.engine.prepare(self.session, "codex", "advisor",
                                   models={"sol": "sol-v1", "astra": "astra-v1"},
                                   available_steps=[0, 1, 2])
         rows = self.events()
+        self.write_events(rows)
+        valid_prefix = self.engine.path.read_bytes()
         self.engine._append(rows, "advisor_context", dict(platform="codex", role="advisor",
                             tier=None, epoch=run["epoch"], advice_level="medium", context_floor=0))
         self.write_events(rows)
         corrupted = self.engine.path.read_bytes()
         for operation in ("status", "disable"):
             with self.subTest(operation=operation):
-                self.assert_damaged_ledger_handling(operation, corrupted)
+                self.assert_damaged_ledger_handling(operation, corrupted, valid_prefix)
 
     def test_replay_rejects_advisor_context_before_v3(self):
         write_policy_two_fixture(self.engine, self.session)
+        valid_prefix = self.engine.path.read_bytes()
         rows = self.events()
         self.engine._append(rows, "advisor_context", dict(platform="codex", role="advisor",
                             tier=None, epoch="advisor-v1", advice_level="medium", context_floor=0))
@@ -2735,7 +2773,7 @@ else:
         corrupted = self.engine.path.read_bytes()
         for operation in ("status", "disable"):
             with self.subTest(operation=operation):
-                self.assert_damaged_ledger_handling(operation, corrupted)
+                self.assert_damaged_ledger_handling(operation, corrupted, valid_prefix)
 
     def test_medium_receipt_can_descend_after_high_prepare_and_stale_high_cannot_move(self):
         self.enable()

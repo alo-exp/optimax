@@ -57,6 +57,9 @@ class ControllerCase(unittest.TestCase):
         self.base = Path(temporary.name).resolve()
         self.home = self.base / "home"
         self.home.mkdir()
+        home_env = patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home))
+        home_env.start()
+        self.addCleanup(home_env.stop)
         self.env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home))
         for name in ("CODEX_HOME", "OPTIMAX_USER", "OPTIMAX_LOCK_TIMEOUT"):
             self.env.pop(name, None)
@@ -2486,9 +2489,23 @@ class ForeignAbsoluteRoots(ControllerCase):
         engine = Engine(root, "u1")
         engine.set_enabled("s1", True)
         windows = "C:\\work\\proj"
-        text = engine.path.read_text(encoding="utf-8").replace(str(root), windows.replace("\\", "\\\\"))
+        text = engine.path.read_text(encoding="utf-8").replace(json.dumps(str(root))[1:-1], json.dumps(windows)[1:-1])
         engine.path.write_bytes(text.encode("utf-8"))
         return root, engine, windows
+
+    def test_in_process_engine_uses_sandbox_home(self):
+        self.assertEqual(Path.home(), self.home)
+        self.make_windows_bound()
+
+    def test_foreign_root_fixture_replaces_json_escaped_source(self):
+        self.base = self.base / "é"
+        self.base.mkdir()
+        root, engine, windows = self.make_windows_bound()
+        with engine.path.open(encoding="utf-8", newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        recorded = json.loads(rows[0]["data"])["root"]
+        self.assertEqual(recorded, windows)
+        self.assertNotEqual(recorded, str(root))
 
     def test_a_windows_rooted_ledger_is_a_binding_mismatch_with_a_relocate_remedy_not_damage(self):
         _, engine, windows = self.make_windows_bound()
@@ -2509,7 +2526,7 @@ class ForeignAbsoluteRoots(ControllerCase):
         engine = Engine(repo, "u1")
         engine.set_enabled("s1", True)
         windows = "C:\\work\\proj"
-        text = engine.path.read_text(encoding="utf-8").replace(str(repo), windows.replace("\\", "\\\\"))
+        text = engine.path.read_text(encoding="utf-8").replace(json.dumps(str(repo))[1:-1], json.dumps(windows)[1:-1])
         engine.path.write_bytes(text.encode("utf-8"))
         git(repo, "add", "model-perf")
         git(repo, "commit", "-q", "-m", "ledger")

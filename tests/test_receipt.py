@@ -650,9 +650,21 @@ class CodexReceiptTests(ReceiptTestCase):
         self.assertIn("inherited its parent's history", err["message"])  # a fork child repeats the parent's turns too
         self.assertIn('fork_turns "none"', err["message"])
 
+    def test_local_date_fixture_is_guarded_on_windows(self):
+        with patch.object(_hostcase, "is_windows", return_value=True):
+            with self.assertRaises(unittest.SkipTest):
+                self.test_local_date_folder_is_scanned_when_utc_date_differs()
+
+    @_hostcase.posix_only("the Windows CRT does not support IANA TZ names")
     def test_local_date_folder_is_scanned_when_utc_date_differs(self):
         # The child's rollout lives in the writer's local-date folder 2026/12/03 while
         # its UTC start is 2026-12-02T16:53Z. At 17:00Z Sydney is already on 12-03.
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.tmp / "home"), "TZ": "Australia/Sydney"}
+        local_date = subprocess.check_output(
+            [sys.executable, "-I", "-B", "-c",
+             "from datetime import datetime, timezone; print(datetime(2026, 12, 2, 17, tzinfo=timezone.utc).astimezone().date())"],
+            cwd=self.work, env=env, text=True, timeout=60).strip()
+        self.assertEqual(local_date, "2026-12-03", "the child must honour the fixture timezone")
         code, out, err = self.codex(PARENT_A, "--now", "2026-12-02T17:00:00Z", tz="Australia/Sydney")
         self.assertEqual(code, 0, err)
         self.assertEqual(out["execution_id"], CHILD_A)

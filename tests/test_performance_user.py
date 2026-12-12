@@ -603,17 +603,35 @@ class ReceiptCommandInTheTemplatesTests(cc.ControllerCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
 
+    def test_receipt_parser_check_uses_test_interpreter_without_python3_alias(self):
+        real_run = subprocess.run
+        receipt_calls = []
+
+        def run_without_alias(argv, *args, **kwargs):
+            if len(argv) > 3 and Path(argv[3]).name == "receipt.py":
+                receipt_calls.append(argv)
+                self.assertEqual(argv[0], sys.executable, "receipt check must not depend on a python3 alias")
+            return real_run(argv, *args, **kwargs)
+
+        with patch("subprocess.run", side_effect=run_without_alias):
+            self.test_the_printed_receipt_forms_are_accepted_by_receipt_py_for_an_id_with_a_leading_dash()
+        self.assertEqual(len(receipt_calls), 2)
+
     def test_the_printed_receipt_forms_are_accepted_by_receipt_py_for_an_id_with_a_leading_dash(self):
         on = self.on_with_dash_session("-dash-1", "claude")
         words = _hostcase.split(on["receipt_command"].replace("<agentId>", "agent-x"))
+        self.assertEqual(words[:3], ["python3", "-I", "-B"])
         self.assertIn("--session-id=-dash-1", words)
-        done = subprocess.run(words + ["--projects-dir=" + str(self.base / "none")], capture_output=True, text=True)
-        self.assertEqual(json.loads(done.stderr)["error"], "not_found", done.stderr)  # exit 2, not a usage error
+        done = subprocess.run([sys.executable] + words[1:] + ["--projects-dir=" + str(self.base / "none")], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertEqual(json.loads(done.stderr)["error"], "not_found", done.stderr)
         codex = _hostcase.split(self.on_with_dash_session("-dash-2", "codex")["receipt_command"]
                             .replace("<run_id first 12>", "abc")
                             .replace("<launch timestamp minus one day, ISO 8601 UTC with Z>", "2026-12-03T00:00:00Z"))
+        self.assertEqual(codex[:3], ["python3", "-I", "-B"])
         self.assertIn("--parent-thread=-dash-2", codex)
-        done = subprocess.run(codex + ["--sessions-dir=" + str(self.base / "none")], capture_output=True, text=True)
+        done = subprocess.run([sys.executable] + codex[1:] + ["--sessions-dir=" + str(self.base / "none")], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 2, done.stderr)
         self.assertEqual(json.loads(done.stderr)["error"], "not_found", done.stderr)
 
 
