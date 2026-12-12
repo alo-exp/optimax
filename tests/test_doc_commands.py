@@ -3242,3 +3242,52 @@ class EnvDefaultTurnsSessionOnDocTests(unittest.TestCase):
         self.assertIn("default, source = env_default, _SOURCES[\"env\"]", source)
         self.assertIn("It is saved user consent, not an active session.", source)
         self.assertIn("if it is skipped the session stays off.", source)
+
+
+class GuardSelfTestAfterOnDocTests(unittest.TestCase):
+    def test_update_and_upgrade_sequences_turn_on_before_the_guard_self_test(self):
+        # The guard self-test presupposes an enabled session: `on` on Codex is what prints the
+        # required self-test step (performance.py, `if enabled and platform == "codex"`), and the
+        # step text itself names "the enabled session" as the thing to check. The update/upgrade
+        # sequences must therefore turn Optimax on (or confirm `session_state: on`) between trusting
+        # the hooks and running the self-test, not send a fresh no-default session straight to it.
+        expectations = {
+            "site/content/help/install.md": (
+                "turn optimax on (`$optimax on`) or confirm `session_state: on`",
+                "then run the guard self-test",
+            ),
+            "INSTALL.md": (
+                "turn optimax on (`$optimax on`) or confirm `session_state: on`",
+                "then run the guard self-test.",
+            ),
+        }
+        stale = {
+            "site/content/help/install.md": (
+                "hooks that 0.7.6 added, then run the guard self-test.",
+                "added, then run the guard self-test. codex resets"
+            ),
+            "INSTALL.md": (
+                "trusting each optimax hook (all four keys above), then run the guard self-test.",
+            ),
+        }
+        trust_marker = {
+            "site/content/help/install.md": "trust all four",
+            "INSTALL.md": "trusting each optimax hook",
+        }
+        for path, phrases in expectations.items():
+            text = normal(read(path))
+            for phrase in phrases:
+                with self.subTest(path=path, phrase=phrase):
+                    self.assertIn(phrase, text)
+            for phrase in stale[path]:
+                with self.subTest(path=path, phrase=phrase):
+                    self.assertNotIn(phrase, text)
+            with self.subTest(path=path, order="trust < on < self-test"):
+                self.assertLess(text.index(trust_marker[path]), text.index("turn optimax on"))
+                self.assertLess(text.index("turn optimax on"), text.index("then run the guard self-test"))
+
+    def test_activation_code_anchors_the_self_test_behind_on(self):
+        source = read("skills/optimax/scripts/performance.py")
+        self.assertIn('if enabled and platform == "codex":', source)
+        self.assertIn('result["required_next_step"] = "Right after `on`: " + _SELF_TEST_STEP', source)
+        self.assertIn("the enabled session and project root", source)

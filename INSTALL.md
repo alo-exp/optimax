@@ -73,7 +73,7 @@ Upgrade, check the version, then start a new session. A running session does not
 - Claude Code: run `claude plugin marketplace update alo-labs`, then `claude plugin update optimax@alo-labs`, then `claude plugin list`. Claude Code needs no re-trust.
 - Codex: run `codex plugin add optimax@alo-labs-codex`, then `codex plugin list --json`. Do not rely on `codex plugin marketplace upgrade`: it can say up to date while the installed plugin is old.
 
-On Codex, every upgrade resets hook trust, even when `hooks/hooks.json` is byte-identical, because Codex keys trust to the plugin version as well as the hook content. Editing any file in the plugin does the same. Start a new session, answer the "Hooks need review" prompt by trusting each Optimax hook (all four keys above), then run the guard self-test. Optimax 0.7.6 added the `UserPromptSubmit` and `Stop` hooks, so an upgrade from 0.7.5 has two more hooks to trust.
+On Codex, every upgrade resets hook trust, even when `hooks/hooks.json` is byte-identical, because Codex keys trust to the plugin version as well as the hook content. Editing any file in the plugin does the same. Start a new session, answer the "Hooks need review" prompt by trusting each Optimax hook (all four keys above). Turn Optimax on (`$optimax on`) or confirm `session_state: on` (a standing default may already have applied it), then run the guard self-test. Optimax 0.7.6 added the `UserPromptSubmit` and `Stop` hooks, so an upgrade from 0.7.5 has two more hooks to trust.
 
 Optimax 0.7.6 introduces policy `optimal-ultra-ladder-v7`. Optimax versions before 0.7.6 cannot read a ledger that contains the v6 to v7 adoption. Update every machine and thread that shares a synced ledger before any of them adopts v7. See [CHANGELOG.md](CHANGELOG.md).
 

@@ -36,6 +36,7 @@ Why.
 - Sync guidance distinguishes primary-checkout status from a linked worktree's gate and explains read-only inspection.
 - Identity guidance clarifies hook status user arguments, automatic resolution and second-user refusal.
 - Dispatch denial guidance distinguishes self-tests, review stack corrections and reusable reservations from new preparation.
+- Install and upgrade steps now turn Optimax on before the Codex guard self-test, which only an enabled session can run.
 
 Upgrading from 0.7.5 (steps, in order):
 

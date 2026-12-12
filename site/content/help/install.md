@@ -98,7 +98,7 @@ If the version is older than 0.7.6, [update](#update) before following these pag
    - Codex: run `codex plugin add optimax@alo-labs-codex`. Do not rely on `codex plugin marketplace upgrade`: it can say up to date while the installed plugin is old.
 2. Check the version as described above.
 3. Start a new session. A running session does not register skills or hooks that arrived with the upgrade.
-4. In Codex, trust the hooks again at the "Hooks need review" prompt. Trust all four, including the `UserPromptSubmit` and `Stop` hooks that 0.7.6 added, then run the guard self-test. Codex resets the trust on each upgrade even when the hook file is unchanged, and prints no warning. Until you trust them, Optimax does not auto-activate and the dispatch guard does not run.
+4. In Codex, trust the hooks again at the "Hooks need review" prompt. Trust all four, including the `UserPromptSubmit` and `Stop` hooks that 0.7.6 added. Turn Optimax on (`$optimax on`) or confirm `session_state: on` (a standing default may already have applied it), then run the guard self-test. Codex resets the trust on each upgrade even when the hook file is unchanged, and prints no warning. Until you trust them, Optimax does not auto-activate and the dispatch guard does not run.
 5. If you used Optimax 0.5 or 0.6, follow [upgrading from 0.6](upgrading-from-0-6.md).
 6. Optimax versions before 0.7.6 cannot read a ledger that contains the v6 to v7 adoption. Update every machine and thread that shares a synced ledger before any of them adopts v7.
 
