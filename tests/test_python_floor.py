@@ -236,7 +236,7 @@ class Python39SmokeTests(unittest.TestCase):
         self.assertEqual(self.controller("on")["session_state"], "on")
         run = self.controller("prepare", request=dict(
             platform="codex", role="executor", tier="low", models={"terra": "terra-v1", "sol": "sol-v1"},
-            available_steps=list(range(7))))
+            available_steps=list(range(6))))
         assessed = self.controller("assess", request=dict(
             run_id=run["run_id"], score=4, effective_model_id=run["model_id"], effective_effort=run["effort"],
             execution_id="e1", verified=True))

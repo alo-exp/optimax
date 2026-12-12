@@ -454,7 +454,7 @@ class ReservationThroughGuardTests(unittest.TestCase):
         engine = self.Engine(self.root, "alice")
         engine.set_enabled("claude-session", True, platform="claude")
         run = engine.prepare("claude-session", "claude", "executor", tier="low", models=CLAUDE_MODELS,
-                             available_steps=list(range(8)))
+                             available_steps=list(range(9)))
         prepared = adapter.prepare_dispatch(run, "Do the assigned work.", "claude-agent", claude_live_capabilities())
         tool_input = dict(prepared["arguments"], description="Executor work", subagent_type="general-purpose")
         allowed = self.guard("Agent", "claude-session", tool_input)
@@ -468,7 +468,7 @@ class ReservationThroughGuardTests(unittest.TestCase):
     def test_codex_prepared_spawn_is_allowed_under_its_task_name_and_another_name_is_denied(self):
         engine = self.Engine(self.root, "alice")
         engine.set_enabled("codex-session", True, platform="codex")
-        run = engine.prepare("codex-session", "codex", "executor", "low", CODEX_MODELS, list(range(7)))
+        run = engine.prepare("codex-session", "codex", "executor", "low", CODEX_MODELS, list(range(6)))
         prepared = adapter.prepare_dispatch(run, "Do the assigned work.", "codex-spawn", codex_live_capabilities())
         allowed = self.guard("spawn_agent", "codex-session", prepared["arguments"])
         self.assertEqual((allowed.returncode, allowed.stdout.strip(), allowed.stderr), (0, "", ""))
