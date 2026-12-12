@@ -2638,3 +2638,15 @@ class DamagedOffSummaryDocTests(unittest.TestCase):
                 text = read(path)
                 self.assertIn('Damaged-ledger `off` refuses files over 64 MiB', text)
                 self.assertIn('append-only recovery can leave the ledger damaged without a backup', text)
+
+
+class AbandonSummaryDocTests(unittest.TestCase):
+    def test_target_choices_and_execution_ids(self):
+        summary = read('README.md').split('A denial starts with', 1)[1].split('\n', 1)[0]
+        self.assertIn('`--agent-id`', summary)
+        self.assertIn('uniquely matching transcript', summary)
+        self.assertIn('`--no-helper-id`', summary)
+        self.assertIn('Codex defaults to the reservation token', summary)
+        entry = next(line for line in read('CHANGELOG.md').splitlines() if line.startswith('- New `abandon <run_id>'))
+        self.assertIn('`abandoned-<run_id>:<target>` when a helper is identified', entry)
+        self.assertIn('`abandoned-<run_id>` without a target', entry)

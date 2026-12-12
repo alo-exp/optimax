@@ -34,6 +34,7 @@ Why.
 - The install guide distinguishes the active tools selected by `all` from the retired tools selected by `retire --tools all`.
 - The install guide clarifies default host selection and configuration path overrides.
 - The install requirements clarify that TOML-reading previews can require Python 3.11 or newer.
+- The abandon summaries clarify helper target choices and target-bearing execution IDs.
 
 Upgrading from 0.7.5 (steps, in order):
 
@@ -132,7 +133,7 @@ Controller (`performance.py`):
 - Model ids and efforts are matched to the stored spelling before storage: case, a `vendor/` prefix and surrounding whitespace are ignored. `prepare` reuses the stored id, so a respelled id starts no epoch and trips no revert refusal. `assess` does the same for the receipt, and echoes what the host said as `reported_model_id` and `reported_effort`.
 - `assess` accepts a run from another session, for example after `/clear`, and says so in its output: `assessed_from_other_session: true`. Nothing new is stored.
 - `off` reports `pending_runs_now_ineligible`, and a later `on` reports `stale_runs`, for runs that the change made ineligible, with a hint to assess before turning a session off.
-- New `abandon <run_id> [--reason TEXT]`. It closes a run that will never be assessed with an ordinary assessment row (score 0, `verified` false, the run's own model and effort, execution id `abandoned-<run_id>`). Replay excludes it as `unverified`, so it never enters a window.
+- New `abandon <run_id> [--reason TEXT]`. It closes a run that will never be assessed with an ordinary assessment row (score 0, `verified` false, the run's own model and effort, execution id `abandoned-<run_id>:<target>` when a helper is identified, or `abandoned-<run_id>` without a target). Replay excludes it as `unverified`, so it never enters a window.
 - `prepare`, `assess`, `import-history` and `relocate` read their JSON request from stdin (`-`) or from `--json '<json>'` as well as from a file. A request file or a stdin request is limited to 4 MiB each. A request file inside `model-perf/` is refused.
 - `status`, `on` and `prepare` return `pending_runs`: this session's prepared runs of the current generation with no assessment, with their age and, on Codex, their `task_name_marker`. `status` and `on` of an on session also return `prepare_template`, `prepare_advisor_template` and `assess_template`: ready-to-fill commands in the stdin form.
 - On Codex, `on`, `status` and `prepare` report `guard_trust` (`untrusted`, `unverified` or `unknown`), with `guard_trust_instruction` and `guard_self_test`. The controller reads `$CODEX_HOME/config.toml` for the hook entry and never recomputes Codex's trust hash, so it never reports a hook as trusted. `prepare` adds the notice unless an entry exists.
