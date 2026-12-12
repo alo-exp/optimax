@@ -274,7 +274,12 @@ def _claude_subagents(project, session):
     return project / session / "subagents"
 
 
-def _claude_initial_prompt(path, agent_id, limit=2 * 1024 * 1024):
+def _claude_lookup_time(expired):
+    if expired is not None and expired():
+        _fail("incomplete", "Claude transcript lookup deadline reached")
+
+
+def _claude_initial_prompt(path, agent_id, limit=2 * 1024 * 1024, *, expired=None):
     """Read only complete records within the bounded start of an ordinary transcript."""
     flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
              | getattr(os, "O_BINARY", 0))
@@ -285,7 +290,9 @@ def _claude_initial_prompt(path, agent_id, limit=2 * 1024 * 1024):
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             return None
         while limit:
+            _claude_lookup_time(expired)
             line = stream.readline(limit + 1)
+            _claude_lookup_time(expired)
             if not line or len(line) > limit:
                 return None
             limit -= len(line)
@@ -301,7 +308,7 @@ def _claude_initial_prompt(path, agent_id, limit=2 * 1024 * 1024):
     return None
 
 
-def _claude_transcripts_for_run(run_id, session_id, projects_dir=None, *, explicit_id=None):
+def _claude_transcripts_for_run(run_id, session_id, projects_dir=None, *, explicit_id=None, expired=None):
     """Find (agent ID, path) pairs by the exact dispatch marker in their initial prompt, not by recency."""
     _check_session(session_id, "--session-id")
     try:
@@ -309,12 +316,14 @@ def _claude_transcripts_for_run(run_id, session_id, projects_dir=None, *, explic
     except ImportError:
         from dispatch_guard import _markers
 
+    _claude_lookup_time(expired)
     root = _claude_projects(projects_dir)
     if root.is_symlink() or not root.is_dir():
         return []
     remaining, matches = 4096, []
     with os.scandir(root) as projects:
         for project in projects:
+            _claude_lookup_time(expired)
             remaining -= 1
             if remaining < 0:
                 _fail("incomplete", "Claude transcript lookup limit reached")
@@ -325,6 +334,7 @@ def _claude_transcripts_for_run(run_id, session_id, projects_dir=None, *, explic
                 continue
             with os.scandir(directory) as entries:
                 for entry in entries:
+                    _claude_lookup_time(expired)
                     remaining -= 1
                     if remaining < 0:
                         _fail("incomplete", "Claude transcript lookup limit reached")
@@ -335,7 +345,7 @@ def _claude_transcripts_for_run(run_id, session_id, projects_dir=None, *, explic
                     if not valid_agent_id(agent_id):
                         continue
                     try:
-                        prompt = _claude_initial_prompt(Path(entry.path), agent_id)
+                        prompt = _claude_initial_prompt(Path(entry.path), agent_id, expired=expired)
                     except (ValueError, RecursionError):
                         continue  # malformed or partial transcript is not evidence for an ID
                     markers = set(_markers({"prompt": prompt})) if prompt else set()
@@ -343,11 +353,13 @@ def _claude_transcripts_for_run(run_id, session_id, projects_dir=None, *, explic
                         matches.append((agent_id, Path(entry.path)))
                     elif agent_id == explicit_id and markers:
                         _fail("conflict", "--agent-id conflicts with the Claude subagent transcript for this run")
+    _claude_lookup_time(expired)
     return matches
 
 
-def claude_agents_for_run(run_id, session_id, projects_dir=None, *, explicit_id=None):
-    return [agent for agent, _ in _claude_transcripts_for_run(run_id, session_id, projects_dir, explicit_id=explicit_id)]
+def claude_agents_for_run(run_id, session_id, projects_dir=None, *, explicit_id=None, expired=None):
+    return [agent for agent, _ in _claude_transcripts_for_run(run_id, session_id, projects_dir,
+                                                            explicit_id=explicit_id, expired=expired)]
 
 
 def find_claude_run(run_id, session_id, projects_dir=None):
@@ -466,7 +478,7 @@ def _first_record(path):
         return None  # not a rollout we can read: another file in the folder, so it is skipped
     # Read as bytes: a first line the host stopped writing inside a multi-byte UTF-8 character is still in progress.
     try:
-        record = json.loads(raw.decode("utf-8"))
+        record = json.loads(raw.decode("utf-8-sig"))
     except RecursionError:
         return None
     except ValueError:  # includes UnicodeDecodeError
@@ -856,10 +868,15 @@ def _pi_session(path):
 
 
 def _gateway_scan(paths, model, start, end):
-    """Requests for `model` between start and end, and the upstream ids routed for it. Streams each log."""
-    requests, upstreams = [], set()
+    """Requests for `model` between start and end, and the upstream ids routed for it. Streams each physical log once."""
+    requests, upstreams, seen = [], set(), set()
     for path in paths:
         try:
+            info = path.stat()
+            identity = (info.st_dev, info.st_ino) if info.st_ino else os.path.normcase(os.path.realpath(path))
+            if identity in seen:
+                continue
+            seen.add(identity)
             with open(path, encoding="utf-8", errors="replace") as stream:
                 for number, line in enumerate(stream, 1):
                     if model not in line:

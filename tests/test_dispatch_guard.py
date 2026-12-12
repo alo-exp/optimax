@@ -5332,5 +5332,117 @@ class SymlinkGuardTests(unittest.TestCase):
                 self.assertEqual(1, len(result.skipped))
 
 
+class GenerationParityTests(GuardCase):
+    def test_reused_generation_cannot_turn_off_guard(self):
+        on = self.session_entry()
+        self.write_ledger("alice", [on, self.session_entry(enabled=False, generation="h" * 32)])
+        self.assertAllowed(self.payload())
+        self.write_ledger("alice", [on, self.session_entry(enabled=False)])
+        self.assertIn("doctor", self.denial(self.payload()))
+
+
+class StackParityTests(unittest.TestCase):
+    def test_only_absent_consent_has_legacy_fallback(self):
+        import dispatch_guard as guard
+        from unittest import mock
+
+        activation = mock.Mock()
+        manifest = Path("manifest.json")
+        granted = {"graphify": {"wire": {"decision": "granted"}}}
+        for status, consent, expected in (
+            ("missing", None, True),
+            ("ok", {"schema": 1, "tools": []}, False),
+            ("ok", {"schema": 1, "tools": {}}, False),
+            ("ok", {"schema": 1, "tools": granted}, True),
+        ):
+            with self.subTest(status=status, consent=consent):
+                activation._read_json.return_value = status, consent
+                self.assertEqual(guard._wire_granted(guard._consent_grants(activation, manifest), "graphify"), expected)
+
+
+class StackPathParityTests(StackCase):
+    def test_only_absolute_path_entries_supply_a_review_tool(self):
+        import dispatch_guard as guard
+
+        self.manifest(("graphify",))
+        consent = {"schema": 1, "tools": {"graphify": {"wire": {"decision": "granted"}}}}
+        (self.stack_home / "consent.json").write_text(json.dumps(consent), encoding="utf-8")
+        bin_dir = self.base / "bin"
+        bin_dir.mkdir()
+        exe = bin_dir / (STACK_TOOLS["graphify"] + (".EXE" if os.name == "nt" else ""))
+        exe.write_text("", encoding="utf-8")
+        exe.chmod(0o700)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.base)
+        self.env["PATH"] = str(bin_dir)
+        self.assertEqual(guard._stack_listed(self.env, guard._activation()), {"graphify"})
+        self.env["PATH"] = "bin"
+        self.assertEqual(guard._stack_listed(self.env, guard._activation()), set())
+
+
+class NestedFenceTests(unittest.TestCase):
+    def test_list_fences_hide_markers_and_stack_lines_until_close(self):
+        import dispatch_guard as guard
+
+        for prefix, fence in (("- ", "```"), ("1. ", "~~~"), ("  - ", "```")):
+            with self.subTest(prefix=prefix, fence=fence):
+                indent = " " * len(prefix)
+                brief = {"prompt": f"{prefix}{fence}md\n  {REVIEW}\n  optimax-stack: leanctx=map\n"
+                                   f"{indent}{fence}\n{REVIEW}\noptimax-stack: leanctx=exact"}
+                self.assertEqual(guard._markers(brief), ["unscored (review)"])
+                self.assertEqual(guard._scan_lines(brief, "optimax-stack:", guard._stack_value), ["leanctx=exact"])
+
+
+class ReviewHostParityTests(StackCase):
+    def test_name_only_review_prompt_is_codex_specific(self):
+        self.manifest(("leanctx",))
+        prompt = "Task name: ox_unscored_review"
+        self.assertAllowed(ReviewPromptTests.prompt_payload(self, prompt, host="claude"))
+        for text, host in ((prompt, "codex"), (REVIEW, "claude")):
+            result = self.run_guard(ReviewPromptTests.prompt_payload(self, text, host=host))
+            self.assertEqual((result.returncode, result.stderr), (0, ""))
+            self.assertEqual(json.loads(result.stdout)["decision"], "block")
+
+
+class StopReceiptBudgetTests(GuardCase):
+    def test_expired_receipt_budget_still_blocks_without_more_transcript_reads(self):
+        import dispatch_guard as guard
+        import receipt
+        from unittest import mock
+
+        engine = self.enable()
+        runs = [self.prepare(engine)["run_id"] for _ in range(4)]
+        projects = self.home / "projects"
+        agents = projects / "p" / SESSION / "subagents"
+        agents.mkdir(parents=True)
+        (agents / "agent-one.jsonl").touch()
+        (agents / "agent-two.jsonl").touch()
+        now = [time.monotonic()]
+
+        def slow_prompt(*args, **kwargs):
+            now[0] += 1.0
+            return None
+
+        with mock.patch.object(time, "monotonic", side_effect=lambda: now[0]), \
+                mock.patch.object(receipt, "_claude_projects", return_value=projects), \
+                mock.patch.object(receipt, "_claude_initial_prompt", side_effect=slow_prompt) as read:
+            output = guard._output(StopHookTests.stop(self), self.env)
+        self.assertEqual(output["decision"], "block")
+        for run_id in runs:
+            self.assertIn("--no-helper-id abandon " + run_id, output["reason"])
+        self.assertEqual(read.call_count, 1)
+
+
+class CrossLedgerTokenTests(GuardCase):
+    def test_foreign_token_in_another_ledger_is_diagnosed_but_never_accepted(self):
+        own = self.prepare_codex(self.enable_codex())
+        other_session = "sess-other"
+        other = self.prepare_codex(self.enable_codex(other_session, user="bob"), other_session)
+        self.assertAllowed(self.codex_payload(task_name=own["task_name_marker"]))
+        reason = self.denial(self.codex_payload(task_name=other["task_name_marker"]))
+        self.assertIn("Marker run %s belongs to another session." % other["run_id"][:12], reason)
+        self.assertNotIn(other["run_id"], reason)
+
+
 if __name__ == "__main__":
     unittest.main()

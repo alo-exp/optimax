@@ -190,7 +190,8 @@ _CONTEXT_BLOCK = re.compile(r"\s*(?:<(?:environment_context|user_instructions|pe
 _COMPRESSED_MODES = frozenset(("map", "signatures"))
 _PROMPT_FIRST_LINE = "Optimax review guard: expected policy stop, not a crash. Do this, then resend the prompt:"
 _NEAR_MISS = re.compile(r"optimax[-_ ]?run", re.IGNORECASE)
-_FENCE_OPEN = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
+_FENCE_OPEN = re.compile(r"(?P<indent> {0,3})(?P<item>(?:[-+*]|[0-9]{1,9}[.)]) {1,4})?"
+                         r"(?P<fence>`{3,}|~{3,})(?P<info>.*)")
 _UNSCORED = re.compile(r"unscored[ \t]*\((review|research|native|controller-error)\)")
 _READ_ONLY_TYPES = frozenset(("explore", "plan", "claude-code-guide", "web-fetch"))
 _CLAUDE_FAMILIES = ("haiku", "sonnet", "opus", "fable")
@@ -437,13 +438,15 @@ def _scan_lines(tool_input, needle, probe):
         for line in re.split(r"\r\n|\r|\n", text):
             if fence is not None:
                 closing = line.strip(" ").rstrip()
-                if (line[:4] != "    " and closing and set(closing) == {fence[0]}
+                indent = len(line) - len(line.lstrip(" "))
+                if (indent <= close_indent and closing and set(closing) == {fence[0]}
                         and len(closing) >= len(fence)):
                     fence = None
                 continue
             opening = _FENCE_OPEN.fullmatch(line)
-            if opening and not (opening.group(1)[0] == "`" and "`" in opening.group(2)):
-                fence = opening.group(1)
+            if opening and not (opening["fence"][0] == "`" and "`" in opening["info"]):
+                fence = opening["fence"]
+                close_indent = 3 + len(opening["indent"] + opening["item"]) if opening["item"] else 3
                 continue
             value = probe(line)
             if value is not None:
@@ -469,19 +472,48 @@ def _mentions_marker(tool_input):
 # ---------------------------------------------------------------- review stack line (S7)
 
 def _consent_grants(activation, manifest_path):
-    """The `tools` map of the consent.json beside the manifest, or None when it is absent, unowned or malformed."""
+    """The adjacent consent's tools map; only an absent file permits legacy fallback (None)."""
     status, consent = activation._read_json(str(manifest_path.with_name("consent.json")), activation._STACK_CONSENT_LIMIT,
                                             owned=True)
-    return consent.get("tools") if status == "ok" and isinstance(consent, dict) and consent.get("schema") == 1 else None
+    if status == "missing":
+        return None
+    if status == "ok" and isinstance(consent, dict) and consent.get("schema") == 1:
+        tools = consent.get("tools")
+        if isinstance(tools, dict):
+            return tools
+    return {}
 
 
 def _wire_granted(grants, tool):
     """True when there is no consent map, or the map records wire.decision == "granted" for `tool`."""
-    if not isinstance(grants, dict):
+    if grants is None:
         return True
     record = grants.get(tool)
     wire = record.get("wire") if isinstance(record, dict) else None
     return isinstance(wire, dict) and wire.get("decision") == "granted"
+
+
+def _stack_command_installed(command, env):
+    if os.path.isabs(command):
+        return os.path.isfile(command) and os.access(command, os.X_OK)
+    if "/" in command or "\\" in command:
+        return False
+    for directory in env.get("PATH", "").split(os.pathsep):
+        directory = directory.strip().strip('"')
+        if not os.path.isabs(directory):
+            continue
+        if os.name != "nt":
+            if shutil.which(command, path=directory):
+                return True
+        else:
+            # Unlike shutil.which on older Windows Pythons, never search the current directory.
+            extensions = [ext for ext in env.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if ext]
+            names = [command] if any(command.lower().endswith(ext.lower()) for ext in extensions) else []
+            names += [command + ext for ext in extensions]
+            if any(os.path.isfile(os.path.join(directory, name)) and os.access(os.path.join(directory, name), os.X_OK)
+                   for name in names):
+                return True
+    return False
 
 
 def _stack_listed(env, activation):
@@ -510,7 +542,7 @@ def _stack_listed(env, activation):
                 grants = _consent_grants(activation, path)
                 return frozenset(tool for tool in ("graphify", "leanctx")
                                  if _wire_granted(grants, tool)
-                                 and shutil.which(tools[tool]["command"], path=env.get("PATH")))
+                                 and _stack_command_installed(tools[tool]["command"], env))
             return frozenset()
         if (status != "ok" or not isinstance(payload, dict) or payload.get("schema") != activation._STACK_SCHEMA
                 or payload.get("scope") != "user-global" or not activation._stack_hosts_ok(payload)
@@ -529,7 +561,7 @@ def _stack_listed(env, activation):
                 continue
             # Check the current launch command, not the historical version value. Older manifests without version
             # or consent data did not distinguish an installation from a launch definition.
-            if ("version" in entry or isinstance(grants, dict)) and not shutil.which(entry["command"], path=env.get("PATH")):
+            if ("version" in entry or isinstance(grants, dict)) and not _stack_command_installed(entry["command"], env):
                 continue
             listed.add(tool)
         return frozenset(listed)
@@ -545,11 +577,11 @@ def _review_name(line):
     return True if text and _REVIEW_NAME_LINE.fullmatch(text) else None
 
 
-def _is_review_prompt(prompt):
+def _is_review_prompt(prompt, host):
     """True when a prompt carries the review marker line, or the Codex review task name alone on a line."""
     texts = {"prompt": prompt}
     return (any(_is_review_value(value) for value in _scan_lines(texts, "optimax-run:", _marker_value))
-            or bool(_scan_lines(texts, "ox_unscored_review", _review_name)))
+            or (host == "codex" and bool(_scan_lines(texts, "ox_unscored_review", _review_name))))
 
 
 def _is_review_value(value):
@@ -761,6 +793,7 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
     sequence_at = header.index("sequence") if "sequence" in header else None
     if "�" in text:
         result.flag(None, False)
+    generations = {}
     index, errors = 0, 0
     while True:
         start = stream.tell()
@@ -797,7 +830,14 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
                     or not isinstance(data.get("generation"), str)):  # as the controller: no generation, no row
                 result.flag(reader.line_num, bool(mine.search(raw)))
                 continue
-            if data.get("session") == session:
+            row_session = data.get("session")
+            if isinstance(row_session, str):
+                seen = generations.setdefault(row_session, set())
+                if data["generation"] in seen:
+                    result.flag(reader.line_num, row_session == session)
+                    continue
+                seen.add(data["generation"])
+            if row_session == session:
                 result.current = data
         elif event == "launch":
             if row[ident] in wanted or (prefixes and row[ident].startswith(prefixes)) or mine.search(raw):
@@ -906,7 +946,8 @@ def _header_ok(text):
         return False
 
 
-def _holders(root, env, sessions, wanted, targets, activation, deadline, prefixes=(), unreadable=None):
+def _holders(root, env, sessions, wanted, targets, activation, deadline, prefixes=(), unreadable=None,
+             token_launches=None):
     """Every ledger of `root` that holds one of `sessions`; OPTIMAX_USER or the project pin naming one that does selects
     it alone.
 
@@ -939,7 +980,7 @@ def _holders(root, env, sessions, wanted, targets, activation, deadline, prefixe
                 selected = hint["user_id"]
         except Exception:
             users = []
-    found = []
+    found, exclusive = [], None
     for path, named in _ledger_paths(root, users, unreadable):
         if not named and time.monotonic() >= deadline:
             note(path)
@@ -952,22 +993,32 @@ def _holders(root, env, sessions, wanted, targets, activation, deadline, prefixe
         except (_Allow, ValueError, UnicodeError, csv.Error):
             continue  # not there
         here = []
-        for session in sessions:
-            if session not in text:
+        search_token = token_launches is not None and any(prefix in text for prefix in prefixes)
+        for session in (sessions[:1] if exclusive is not None else sessions):
+            holds_session = exclusive is None and session in text
+            if not holds_session and not search_token:
                 continue
             try:
                 scan = _scan(text, session, wanted, targets, prefixes)
             except (_Allow, ValueError, UnicodeError, csv.Error):
                 continue
-            if scan.current is None and not scan.mentioned:
-                continue
-            here.append(_Holder(path, scan, session))
+            if search_token:
+                # Diagnostic evidence only; never use another ledger's launches to authorize dispatch.
+                if not scan.damaged:
+                    for run_id, data in scan.launches.items():
+                        if run_id.startswith(prefixes):
+                            token_launches[path, run_id] = data
+                search_token = False
+            if holds_session and (scan.current is not None or scan.mentioned):
+                here.append(_Holder(path, scan, session))
         if not here and not _header_ok(text):
             note(path)  # not a ledger the controller reads: it may still be where the session lives
         found.extend(here)
         if here and named and selected and _user_of(path) == selected:
-            return here
-    return found
+            if token_launches is None or not any(holder.on for holder in here):
+                return here
+            exclusive = here
+    return found if exclusive is None else exclusive
 
 
 def _quote(text, placeholder, windows=None):
@@ -1047,7 +1098,7 @@ def _activation():
     return activation
 
 
-def _survey(request, env, wanted=frozenset(), targets=(), prefixes=()):
+def _survey(request, env, wanted=frozenset(), targets=(), prefixes=(), token_launches=None):
     """Look in each project root for the ledgers that hold the session.
 
     Returns (root, on, roots, seen): the first root with an `on` holder and its on holders, every root looked at, and
@@ -1062,8 +1113,10 @@ def _survey(request, env, wanted=frozenset(), targets=(), prefixes=()):
             continue
         roots.append(candidate)
         unreadable = []
+        if token_launches is not None:
+            token_launches.clear()
         holders = _holders(candidate, env, request.sessions, wanted, targets, request.activation, deadline, prefixes,
-                           unreadable)
+                           unreadable, token_launches)
         seen = seen or bool(holders) or bool(unreadable)
         on = [holder for holder in holders if holder.on]
         if on:
@@ -1123,7 +1176,9 @@ def _decide(payload, env):
     near_miss = host == "claude" and not markers and tool_input is not None and _mentions_marker(tool_input)
     markers = list(dict.fromkeys(markers))
     wanted = {value for value in markers if _RUN_ID.fullmatch(value) and not value.startswith("unscored")}
-    root, on, roots, seen = _survey(request, env, wanted, prefixes=_task_prefixes(host, tool_input))
+    prefixes = _task_prefixes(host, tool_input)
+    token_launches = {} if prefixes else None
+    root, on, roots, seen = _survey(request, env, wanted, prefixes=prefixes, token_launches=token_launches)
     if not on:
         if seen or request.nested or request.inherited:
             raise _Allow
@@ -1140,6 +1195,12 @@ def _decide(payload, env):
     # Each holder judges against its own session; _judge raises _Allow when any holder accepts the dispatch.
     oversize = host == "claude" and not markers and tool_input is not None and _brief_oversize(tool_input)
     judged = [_judge(holder, holder.session, markers, near_miss, host, fields, oversize) for holder in on]
+    if token_launches:
+        for i, (problem, mine, pending) in enumerate(judged):
+            if problem and problem[0] == "unknown":
+                foreign = [data for (path, _), data in token_launches.items() if path != on[i].path]
+                if len(foreign) == 1:
+                    judged[i] = (_foreign_codex_problem(problem[1], foreign[0]), mine, pending)
     return _deny_reason(root, session, request.here, host, on, judged, nested=request.nested)
 
 
@@ -1313,6 +1374,12 @@ def _asked_mismatch(run_id, launch, fields):
         run_id, prepared or "another model", asks, fix)
 
 
+def _foreign_codex_problem(prefix, data):
+    if data.get("platform") == "claude":
+        return ("platform", prefix, "claude", "codex")
+    return ("other", prefix)
+
+
 def _codex_problem(fields, mine, assessed, generation, launches=None):
     """Apply the task-name rules of a Codex spawn: raise _Allow, or return a problem (None: no usable name)."""
     name = fields.get("task_name")
@@ -1338,10 +1405,7 @@ def _codex_problem(fields, mine, assessed, generation, launches=None):
     if not matches:
         foreign = [data for run_id, data in (launches or {}).items() if run_id.startswith(prefix)]
         if len(foreign) == 1:  # a copied name of a run of another session (or platform) says why it does not count
-            prepared = foreign[0].get("platform")
-            if prepared in ("claude", "codex") and prepared != "codex":
-                return ("platform", prefix, prepared, "codex")
-            return ("other", prefix)
+            return _foreign_codex_problem(prefix, foreign[0])
         return ("unknown", prefix)
     data = dict(mine)[matches[0]]
     prepared = data.get("platform")
@@ -1712,7 +1776,7 @@ def _codex_sessions_root(env):
     return os.path.realpath(os.path.join(base, "sessions"))
 
 
-def _codex_stop_parents(session, since_by_token, env):
+def _codex_stop_parents(session, since_by_token, env, deadline):
     """The direct parent for each run token with one matching rollout of this session, within the launch window."""
     if not since_by_token:
         return {}
@@ -1729,7 +1793,7 @@ def _codex_stop_parents(session, since_by_token, env):
     root = _codex_sessions_root(env)
     matches = {}
     try:
-        for path in _codex_rollouts(root, sorted(dates), time.monotonic() + _ROLLOUT_SECONDS):
+        for path in _codex_rollouts(root, sorted(dates), deadline):
             try:
                 meta = _read_rollout_meta(path)
             except _Allow:
@@ -1757,6 +1821,8 @@ def _codex_stop_parents(session, since_by_token, env):
                 matches.setdefault(token, {})[path] = parent
     except _Allow:
         return {}
+    if time.monotonic() >= deadline:
+        return {}
     return {token: parent for token, found in matches.items() if len(found) == 1
             for parent in found.values() if parent is not None}
 
@@ -1780,8 +1846,13 @@ def _stop_reason(root, session, here, holder, pending, host, windows=None, env=N
     stamps = {run_id[:12]: holder.scan.launched.get(run_id) for run_id, platform in platforms.items()
               if platform == "codex"}
     since_by_token = {token: _receipt_since(stamp) for token, stamp in stamps.items()}
+    deadline = time.monotonic() + _ROLLOUT_SECONDS
+
+    def expired():
+        return time.monotonic() >= deadline
+
     parents = _codex_stop_parents(session_id, {token: since for token, since in since_by_token.items()
-                                             if since is not None}, os.environ if env is None else env)
+                                             if since is not None}, os.environ if env is None else env, deadline)
     for run_id, platform in platforms.items():
         if platform == "codex":
             token = run_id[:12]
@@ -1813,7 +1884,7 @@ def _stop_reason(root, session, here, holder, pending, host, windows=None, env=N
         target = ""
         if platforms[run_id] != "codex":
             try:
-                matches = claude_agents_for_run(run_id, session_id)
+                matches = claude_agents_for_run(run_id, session_id, expired=expired) if not expired() else []
             except (ReceiptError, OSError):
                 matches = []
             target = (" " + _flag("--agent-id", matches[0], windows) if len(matches) == 1
@@ -1994,7 +2065,7 @@ def _parent_rollout(path, thread, env, deadline):
     return found
 
 
-def _review_transcript(path, env):
+def _review_transcript(path, env, host):
     """Recognise a review by its prompt or task name, including inherited review status on Codex."""
     visited = set()
     deadline = time.monotonic() + _ROLLOUT_SECONDS
@@ -2005,12 +2076,12 @@ def _review_transcript(path, env):
             raise _Allow  # a Codex session_meta line is bounded at 1 MiB; a longer one is doubt
         meta = _rollout_meta(first) if len(first) <= _META_BYTES else None
         task = _subagent_task(meta)
-        if task is None:
-            return _is_review_prompt(_first_prompt(data[:_HEAD_BYTES]) or "")
+        if task is None or host == "claude":
+            return _is_review_prompt(_first_prompt(data[:_HEAD_BYTES]) or "", host)
         unscored = _TASK_UNSCORED.fullmatch(task)
         if unscored and unscored.group(1) == "review":
             return True
-        if _is_review_prompt(_first_prompt(rest[:_HEAD_BYTES], inherited=True) or ""):
+        if _is_review_prompt(_first_prompt(rest[:_HEAD_BYTES], inherited=True) or "", "codex"):
             return True
         # A fresh-context child has no copied parent prompt. Follow its direct parent only on local Codex rollouts.
         if depth == _REVIEW_ANCESTORS or time.monotonic() >= deadline:
@@ -2088,7 +2159,7 @@ def _decide_stack_tool(payload, env, kind):
 
     The review is recognised by its marker in the first prompt of the session (or of the subagent): the transcript the
     payload names is read, bounded, and any doubt allows."""
-    if not _review_transcript(_prompt_transcript(payload, env), env):
+    if not _review_transcript(_prompt_transcript(payload, env), env, _stop_host(payload, env)):
         raise _Allow
     return "\n".join((_FIRST_LINE, _STACK_TOOL_TEXT[kind]))
 
@@ -2106,7 +2177,7 @@ def _decide_prompt(payload, env):
     prompt = payload.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip():
         raise _Allow
-    if not (_is_review_prompt(prompt) or _review_child(payload, env)):
+    if not (_is_review_prompt(prompt, _stop_host(payload, env)) or _review_child(payload, env)):
         raise _Allow
     denial = _review_stack_denial({"prompt": prompt}, env, _activation(), _PROMPT_FIRST_LINE)
     if not denial:

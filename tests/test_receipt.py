@@ -14,6 +14,7 @@ on 2026-12-04, with invented ids, prompts and fixture-only key strings. The Pi v
 derived from them inside the tests.
 """
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import _hostcase
 import ast
 import contextlib
 import hashlib
@@ -145,6 +146,15 @@ class ReceiptTestCase(unittest.TestCase):
         self.assertEqual(err["error"], error, err)
         self.assertTrue(err.get("message"))
         return err
+
+
+class CodexBomDiscoveryTests(ReceiptTestCase):
+    def test_bom_rollout_matches_plain_receipt(self):
+        plain = self.codex(PARENT_A)
+        self.assertEqual(plain[0], 0, plain[2])
+        path = self.sessions / CHILD_A_REL
+        path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes())
+        self.assertEqual(self.codex(PARENT_A), plain)
 
 
 class ClaudeReceiptTests(ReceiptTestCase):
@@ -1510,6 +1520,28 @@ class ReadOnlyTests(ReceiptTestCase):
             self.assertNotIn(forbidden, source)
 
 
+
+class PiGatewayLogIdentityTests(ReceiptTestCase):
+    @_hostcase.needs_symlinks
+    def test_duplicate_gateway_files_do_not_satisfy_assistant_turn_count(self):
+        session = self.pi / PI_OPUS_REL
+        records = read_records(session)
+        records.append(next(record for record in records if record.get("type") == "message"
+                            and record["message"].get("role") == "assistant"))
+        write_records(session, records)
+        log = self.pi / "app.log"
+        alias = self.pi / "alias.log"
+        alias.symlink_to(log)
+        rotated = self.pi / "rotated.log"
+        shutil.copyfile(log, rotated)
+        args = ("--session-file", str(session), "--gateway-log", str(log))
+        for duplicate in (log, alias):
+            with self.subTest(duplicate=duplicate):
+                error = self.assertError(self.pi_receipt(*args, "--gateway-log", str(duplicate)), 2, "not_found")
+                self.assertEqual((error["reason"], error["gateway_request_count"]), ("gateway_requests_missing", 1))
+        code, out, err = self.pi_receipt(*args, "--gateway-log", str(rotated))
+        self.assertEqual((code, err), (0, None))
+        self.assertEqual(out["gateway_request_count"], 2)
 
 
 if __name__ == "__main__":
