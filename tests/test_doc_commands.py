@@ -78,6 +78,12 @@ def code_seconds(relative, name):
     return f"{float(match.group(1)):.1f}"
 
 
+class PinSelectionDocTests(unittest.TestCase):
+    def test_project_pin_selects_off_holder_exclusively(self):
+        text = normal(read("skills/optimax/references/calculator.md"))
+        self.assertIn("a project pin naming a ledger that holds the session selects that ledger alone, even when it is off", text)
+
+
 class ExecutionBoundaryDocTests(unittest.TestCase):
     def test_matcher_families_and_review_visibility_are_documented(self):
         matcher = json.loads(read("hooks/hooks.json"))["hooks"]["PreToolUse"][0]["matcher"]
@@ -2583,3 +2589,278 @@ class CalculatorActivationFollowupDocTests(DocTestCase):
         ):
             with self.subTest(phrase=phrase):
                 self.assertDocHas(text, phrase, 'calculator standing defaults')
+class SearchThresholdDocTests(unittest.TestCase):
+    def test_pages_guide_states_query_length_thresholds(self):
+        text = normal(read('docs/GITHUB-PAGES.md'))
+        self.assertIn('fuzzy matching starts at four query characters', text)
+        self.assertIn('two edits are allowed at eight query characters', text)
+
+
+class InstallPlanPreviewDocTests(unittest.TestCase):
+    def test_install_previews_wiring_after_install_with_matching_opt_ins(self):
+        text = read('INSTALL.md').split('## Context and memory: the three-tool stack', 1)[1].split('```sh', 1)[1].split('```', 1)[0]
+        install = 'python3 -I "$S" install --tools all --yes'
+        plan = 'python3 -I "$S" plan --tools all --opt-in remove_conflicting_hooks,repair_tool_config'
+        wire = 'python3 -I "$S" wire --tools all --yes --opt-in remove_conflicting_hooks,repair_tool_config'
+        self.assertIn(plan, text)
+        self.assertLess(text.index(install), text.index(plan))
+        self.assertLess(text.index(plan), text.index(wire))
+
+
+class InstallAllToolsDocTests(unittest.TestCase):
+    def test_all_is_qualified_by_command(self):
+        text = read('INSTALL.md')
+        self.assertIn('For `plan` and active-tool commands, `all` means Graphify, agentmemory and LeanCTX.', text)
+        self.assertIn('For `retire`, `all` means RTK and Context Mode.', text)
+
+
+class InstallHostSelectionDocTests(unittest.TestCase):
+    def test_default_host_selection_and_overrides(self):
+        hosts = read("INSTALL.md").split("- Hosts:", 1)[1].split("\n- ", 1)[0]
+        self.assertIn("Claude is selected when either `~/.claude` or `~/.claude.json` exists", hosts)
+        self.assertIn("Codex is selected when `~/.codex` exists", hosts)
+        self.assertIn("`CLAUDE_CONFIG_DIR`", hosts)
+        self.assertIn("`CODEX_HOME`", hosts)
+        self.assertIn("`.claude.json` inside `CLAUDE_CONFIG_DIR`", hosts)
+        self.assertIn("explicit `--platform` to isolate", hosts)
+
+
+class ReadmeRetirementDocTests(unittest.TestCase):
+    def test_upgrade_explains_plugin_and_project_registration_exceptions(self):
+        upgrade = read('README.md').split('Upgrading from the five-tool stack:', 1)[1].split('\n', 1)[0]
+        self.assertIn('add `--opt-in disable_cm_plugin` to both retire commands', upgrade)
+        self.assertIn('Without it, an enabled plugin stays enabled', upgrade)
+        self.assertIn('project-scoped registrations are not removed', upgrade)
+        self.assertIn('`verify` reports them as a warning', upgrade)
+        self.assertIn('review and remove them manually', upgrade)
+
+
+class InstallTomlRequirementsDocTests(unittest.TestCase):
+    def test_requirements_cover_reading_and_retirement_preview(self):
+        requirements = next(line for line in read("INSTALL.md").splitlines() if line.startswith("- Python 3.9"))
+        self.assertIn("read or edit Codex or lean-ctx TOML files", requirements)
+        self.assertIn("including a Context Mode retirement dry run with a nonempty Codex config", requirements)
+
+
+class DamagedOffSummaryDocTests(unittest.TestCase):
+    def test_summaries_qualify_size_and_append_only_backup(self):
+        for path in ('README.md', 'CHANGELOG.md'):
+            with self.subTest(path=path):
+                text = read(path)
+                self.assertIn('Damaged-ledger `off` refuses files over 64 MiB', text)
+                self.assertIn('append-only recovery can leave the ledger damaged without a backup', text)
+
+
+class AbandonSummaryDocTests(unittest.TestCase):
+    def test_target_choices_and_execution_ids(self):
+        summary = read('README.md').split('A denial starts with', 1)[1].split('\n', 1)[0]
+        self.assertIn('`--agent-id`', summary)
+        self.assertIn('uniquely matching transcript', summary)
+        self.assertIn('`--no-helper-id`', summary)
+        self.assertIn('Codex defaults to the reservation token', summary)
+        entry = next(line for line in read('CHANGELOG.md').splitlines() if line.startswith('- New `abandon <run_id>'))
+        self.assertIn('`abandoned-<run_id>:<target>` when a helper is identified', entry)
+        self.assertIn('`abandoned-<run_id>` without a target', entry)
+
+
+class WorktreeSummaryDocTests(unittest.TestCase):
+    def test_checkout_and_note_conditions(self):
+        summary = read('README.md').split('### Controller commands (0.7.6)', 1)[1].split('\n\n', 2)[1]
+        self.assertIn('`sync` and `reconcile` follow the supplied checkout', summary)
+        self.assertIn('its branch and ledger', summary)
+        entry = next(line for line in read('CHANGELOG.md').splitlines() if line.startswith('  - `stray_ledger`'))
+        self.assertIn('only when their `reasons` include `session_not_on`, `no_ledger` or `nothing_to_commit`', entry)
+
+
+
+
+class FollowupScopeDocTests(unittest.TestCase):
+    def test_followup_enforcement_scope_and_matching(self):
+        for path in ("README.md", "INSTALL.md"):
+            with self.subTest(path=path):
+                text = read(path)
+                self.assertIn("root senders only", text)
+                self.assertIn("nested senders are not checked", text)
+                self.assertIn("matchable Claude recipient", text)
+                self.assertIn("unambiguous assessed Codex run token", text)
+                self.assertIn("new prepared dispatch", text)
+
+
+class InputCapSwitchDocTests(unittest.TestCase):
+    def test_public_switch_summaries_include_over_cap_exception(self):
+        readme = read('README.md')
+        summaries = [
+            readme.split('A denial starts with', 1)[1].split('\n', 1)[0],
+            next(line for line in readme.splitlines() if line.startswith('| `OPTIMAX_AUTOACTIVATE=0`')),
+            next(line for line in read('INSTALL.md').splitlines() if line.startswith('The Optimax plugin ships four hooks')),
+            next(line for line in read('CHANGELOG.md').splitlines() if line.startswith('- `OPTIMAX_AUTOACTIVATE=0` no longer')),
+        ]
+        for summary in summaries:
+            with self.subTest(summary=summary[:80]):
+                self.assertIn('over the 25 MiB input cap', summary)
+                self.assertIn('`OPTIMAX_AUTOACTIVATE=0` does not lift', summary)
+                self.assertIn('`OPTIMAX_GUARD=0`', summary)
+
+
+class UserIdResolutionOrderDocTests(unittest.TestCase):
+    def test_user_facing_summaries_put_the_unique_session_holder_before_the_saved_id(self):
+        readme = read('README.md')
+        summaries = [
+            next(line for line in readme.splitlines() if line.startswith('Controller commands normally use')),
+            next(line for line in readme.splitlines() if 'A session also never invents its ids' in line),
+            next(line for line in read('skills/optimax/SKILL.md').splitlines()
+                 if 'the `user ID` is `$OPTIMAX_USER`' not in line and 'Optimax finds it itself' in line),
+            next(line for line in read('INSTALL.md').splitlines() if line.startswith('Optimax names your ledger after')),
+            next(line for line in read('site/content/docs/architecture.md').splitlines()
+                 if line.startswith('- **Identity and session.**')),
+            next(line for line in read('site/content/help/install.md').splitlines()
+                 if line.startswith('Optimax names your ledger after')),
+        ]
+        for summary in summaries:
+            with self.subTest(summary=summary[:80]):
+                self.assertIn('already holds this session', summary)
+                self.assertIn("project's saved id", summary)
+                self.assertLess(summary.index('already holds this session'),
+                                summary.index("project's saved id"))
+                self.assertIn('valid project or user activation record', summary)
+                self.assertLess(summary.index('valid project or user activation record'),
+                                summary.index('GitHub or GitLab login'))
+        self.assertIn('verified only when one ledger holds the session', summaries[1])
+
+class TranscriptFirstPromptLimitDocTests(unittest.TestCase):
+    def test_transcript_first_prompt_limit_is_serialized_bytes_and_clipped_record_is_dropped(self):
+        # P2a-4 fix sketch, doc lane: clarify the release-note promise. The transcript read is capped
+        # in serialized bytes, the brief path in decoded text, and a clipped final record is discarded.
+        calculator = read('skills/optimax/references/calculator.md')
+        self.assertIn('the first 2 MiB of serialized transcript bytes', calculator)
+        self.assertIn('a record cut by that cap is discarded before its prompt is read', calculator)
+        self.assertIn('a decoded prompt under 2 MiB whose serialized record crosses the cap is not recognised', calculator)
+        self.assertIn('the 2 MiB limit for a dispatched brief counts decoded text', calculator)
+        self.assertNotIn('a Claude first prompt is read up to 2 MiB', calculator)
+        entry = next(line for line in read('CHANGELOG.md').splitlines()
+                     if line.startswith('- A review brief or first prompt longer than 256 KiB'))
+        self.assertIn('the first 2 MiB of serialized transcript bytes', entry)
+        self.assertIn('a record cut by that cap is discarded', entry)
+        self.assertNotIn('a Claude first prompt is read up to 2 MiB', entry)
+
+class OldSubdirectoryLedgerDocTests(unittest.TestCase):
+    def test_stray_ledger_rows_do_not_govern_primary_checkout(self):
+        # P2a-5: a ledger left at a subdirectory by an older controller is not migrated; its on/off
+        # rows are invisible at the primary checkout, so the standing-default guidance, the upgrade
+        # notes and the changelog must say so instead of calling such a session simply explicitly
+        # off or never activated.
+        calculator = read('skills/optimax/references/calculator.md')
+        root_line = next(line for line in calculator.splitlines()
+                         if line.startswith('- **Root normalisation.**'))
+        self.assertIn('Nothing is migrated', root_line)
+        self.assertIn('does not govern the primary checkout', root_line)
+        self.assertIn('neither `on` nor `off` is carried over', root_line)
+        self.assertIn('turned on or off again at the primary checkout', root_line)
+        standing = next(line for line in calculator.splitlines()
+                        if line.startswith('Standing default bypass.'))
+        self.assertIn('no ledger at the primary checkout holds', standing)
+        self.assertNotIn('A session that no ledger holds, in a project whose standing default is on', standing)
+        self.assertIn('does not count as seen', standing)
+        self.assertIn('treated as never activated at the primary checkout', standing)
+        self.assertIn('--exact-root', standing)
+        upgrade = read('INSTALL.md').split('## Upgrading', 1)[1].split('## Context', 1)[0]
+        self.assertIn('does not govern the primary checkout', upgrade)
+        self.assertIn('treated as never activated there', upgrade)
+        self.assertIn('--exact-root', upgrade)
+        for name in ('site/content/help/troubleshooting.md', 'site/content/help/limits.md'):
+            with self.subTest(doc=name):
+                self.assertIn('treated as unset at the primary checkout', read(name))
+        self.assertIn('looks only at the primary checkout',
+                      read('site/content/help/troubleshooting.md'))
+        section = read('CHANGELOG.md').split('\n## 0.7.5', 1)[0]
+        self.assertIn('does not govern the primary checkout', section)
+        entry = next(line for line in section.splitlines()
+                     if line.startswith('- The controller works on the primary checkout'))
+        self.assertIn('does not govern the primary checkout', entry)
+        known = next(line for line in section.splitlines()
+                     if line.startswith('- A ledger left at a subdirectory or linked worktree '
+                                         'by an older controller is not migrated'))
+        self.assertIn('does not govern the primary checkout', known)
+        self.assertIn('--exact-root', known)
+
+class GuardDenialPrepareFormDocTests(unittest.TestCase):
+    def test_denial_prepare_is_inline_json_not_a_stdin_heredoc(self):
+        # P2a-12: _stdin_lines emits one inline `prepare --json` line (or, on Windows
+        # with unsafe expansions in the request, a pointer to `status` for
+        # prepare_json_template). Neither is a stdin heredoc, and saying so sends a
+        # headless user toward a form the script permission rule does not cover.
+        for name in ('skills/optimax/references/calculator.md',
+                     'skills/optimax/references/platforms.md',
+                     'site/content/help/troubleshooting.md'):
+            with self.subTest(doc=name):
+                text = read(name)
+                self.assertNotIn('stdin heredoc example', text)
+                self.assertNotIn('passes the request on stdin', text)
+                self.assertNotIn('using stdin on POSIX', text)
+        calculator = read('skills/optimax/references/calculator.md')
+        denial = next(line for line in calculator.splitlines()
+                      if line.startswith('A denial starts with `Optimax dispatch guard:'))
+        self.assertIn('one-line `prepare --json`', denial)
+        self.assertIn('prepare_json_template', denial)
+        self.assertIn('unsafe', denial)
+        self.assertIn('manual stdin', denial)
+        platforms = read('skills/optimax/references/platforms.md')
+        guard = next(line for line in platforms.splitlines()
+                     if line.startswith('Codex dispatch guard.'))
+        self.assertIn('one-line `prepare --json`', guard)
+        self.assertIn('prepare_json_template', guard)
+        self.assertIn('shell-safe', guard)
+        self.assertIn('manual stdin', guard)
+        site = read('site/content/help/troubleshooting.md')
+        self.assertIn('one-line `prepare --json` command', site)
+        section = read('CHANGELOG.md').split('\n## 0.7.5', 1)[0]
+        entry = next(line for line in section.splitlines()
+                     if line.startswith('- The references describe the guard'))
+        self.assertIn('one-line `prepare --json`', entry)
+        self.assertIn('prepare_json_template', entry)
+
+class CrossOsReplayClaimDocTests(unittest.TestCase):
+    def test_replay_compatibility_claim_excludes_cross_os_root_histories(self):
+        # P1-2: 0.7.6 accepts a recorded root in either system's syntax as text and can
+        # use a committed copy as binding evidence, but 0.7.4/0.7.5 validate the root
+        # before that check with the host's own path rules, so they reject a ledger
+        # whose recorded root (metadata or a relocation target) is in the other
+        # system's syntax even when git vouches for the committed copy. An unqualified
+        # bidirectional replay claim must therefore be qualified wherever it appears.
+        calculator = read('skills/optimax/references/calculator.md')
+        abandon = next(line for line in calculator.splitlines()
+                       if line.startswith('Abandon adds no ledger key'))
+        joined = ' '.join(abandon.split())
+        # The replay sentence is now conditioned on the recorded roots being in the
+        # reading host's own syntax; the bare legacy sentence must be gone. Check that
+        # the qualifier text precedes the replay clause rather than banning the clause
+        # itself, which a correct qualified form still contains.
+        self.assertIn('in this host', joined)
+        self.assertLess(joined.index('in this host'),
+                        joined.index('controllers replay the new abandon rows'))
+        for phrase in ('ordinary excluded assessments',
+                       'cross-OS', "other system's", 'binding mismatch'):
+            with self.subTest(phrase=phrase):
+                self.assertTrue(phrase in abandon or phrase in calculator,
+                                phrase + ' names the cross-OS limit near the abandon replay claim')
+        self.assertIn('Windows', abandon)
+        self.assertIn('POSIX', abandon)
+        self.assertIn('relocation target', abandon)
+        self.assertIn('0.7.4', abandon)
+        self.assertIn('0.7.5', abandon)
+        # Unqualified legacy form: no qualifier anywhere before the replay clause.
+        legacy = ('the 0.7.4 and 0.7.5 controllers replay the new abandon rows as ordinary '
+                  'excluded assessments. On ledgers that have not adopted v7,')
+        self.assertNotIn(legacy, joined)
+        self.assertNotIn('that have not adopted v7, the 0.7.4 and 0.7.5 controllers replay',
+                         joined)
+        changelog = read('CHANGELOG.md')
+        section = changelog.split('\n## 0.7.5', 1)[0]
+        self.assertNotIn('Controllers 0.7.4 and 0.7.5 replay a ledger that 0.7.6 wrote', section)
+        self.assertNotIn('replay its ledgers identically', section)
+        entry = next(line for line in section.splitlines()
+                     if line.startswith('- The replay compatibility'))
+        self.assertIn('0.7.5', entry)
+        self.assertIn('Windows', entry)
+        self.assertTrue('POSIX' in entry or 'other system' in entry or 'other OS' in entry)
+        self.assertIn('binding mismatch', entry)

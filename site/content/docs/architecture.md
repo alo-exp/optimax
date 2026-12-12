@@ -80,7 +80,7 @@ The package ships four hooks, and all are read-only. The `SessionStart` hook onl
 
 ## Trust boundaries
 
-- **Identity and session.** The host supplies the session ID. The user ID is `OPTIMAX_USER`, the project's saved id or the machine's GitHub or GitLab login, found by `identity.py` and `activation.resolve_user`, or asked of the user once. The controller validates that the user ID is a safe single filename component but does not authenticate the person.
+- **Identity and session.** The host supplies the session ID. The user ID is `OPTIMAX_USER`, the one ledger that already holds this session, the project's saved id, a valid project or user activation record, or the machine's GitHub or GitLab login, found by `identity.py` and `activation.resolve_user`, or asked of the user once. The controller validates that the user ID is a safe single filename component but does not authenticate the person.
 - **Receipts.** The effective model, effort and a distinct execution ID come from the host's actual runtime metadata. The controller checks consistency with the reservation, not provider authenticity.
 - **Opaque native workers.** Workers created inside a native orchestration mode (Codex Ultra or Claude Ultracode) cannot be selected or verified per worker, so they are not scored. See [hosts and native modes](hosts-and-native-modes.md).
 - **Repository files never grant consent.** A committed `.optimax/team.json` can suggest a default and can enable ledger sync in sessions that are already on, but it never enables Optimax. Stack consent lives in `~/.optimax/stack/consent.json`, outside any repository.

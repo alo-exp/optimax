@@ -62,7 +62,7 @@ There is no fallback on model and effort: a Codex spawn with no usable task name
 
 To fix it:
 
-1. Read the specific cause immediately after the banner. If the denial gives a correction for a usable reservation, reuse that reservation. Otherwise run `prepare` in an earlier step, not in the same batch of tool calls as the dispatch. For a fresh reservation the denial gives a `prepare` command, using stdin on POSIX.
+1. Read the specific cause immediately after the banner. If the denial gives a correction for a usable reservation, reuse that reservation. Otherwise run `prepare` in an earlier step, not in the same batch of tool calls as the dispatch. For a fresh reservation the denial gives a one-line `prepare --json` command.
 2. Copy the `brief_marker` line from its output into the brief, or name the Codex task with its `task_name_marker`.
 3. Dispatch the helper again.
 
@@ -74,7 +74,7 @@ The message can also say that the run ID is unknown in this ledger, that it belo
 
 The guard has limits:
 
-- It allows dispatch for an explicitly off session, an unreadable or very large ledger, or a scan of more than 256 ledgers or more than 1.5 seconds. But an unset root session that no ledger holds is denied when the standing default is `on` with a recorded user id: activate the session or turn it `off`. An unreadable ledger or exhausted scan is treated as seen, not as an unset session for this exception.
+- It allows dispatch for an explicitly off session, an unreadable or very large ledger, or a scan of more than 256 ledgers or more than 1.5 seconds. But an unset root session that no ledger holds is denied when the standing default is `on` with a recorded user id: activate the session or turn it `off`. An unreadable ledger or exhausted scan is treated as seen, not as an unset session for this exception. A session turned on or off only in a ledger left at a subdirectory or linked worktree by an older controller is treated as unset at the primary checkout (the guard looks only at the primary checkout) and can be denied under a standing default until it is turned on or off again there; close that ledger's runs with `--exact-root`.
 - It does nothing until the host has trusted the hook. See [the hook does not load in Codex](#the-hook-does-not-load-in-codex).
 - It cannot tell when one run ID is used for two dispatches, and it cannot stop the orchestrator from doing helper work itself.
 - On Claude Code the guard cannot bind a helper's role or tier at dispatch. It checks the call's `model` and `effort` only when the call carries them. The receipt you submit at `assess` is the backstop.
