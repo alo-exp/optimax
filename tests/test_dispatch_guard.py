@@ -2616,6 +2616,61 @@ class StopHookTests(GuardCase):
         self.assertIn("2 more", reason)
         self.assertLessEqual(len(reason.splitlines()), 22, reason)
 
+    def test_stop_reason_stays_within_3000_with_long_paths_and_model_ids(self):
+        # AV4: the Stop tests assert a 3000-character budget, but four pending runs with long
+        # paths, a 128-character session id and long model ids used to exceed it and lose
+        # abandon commands. The cap is enforced in _stop_commands: whole lines are dropped
+        # from the middle, the first and last lines survive, and the text says how many
+        # lines were left out.
+        import dispatch_guard
+        session = "s" * 128
+        user = "u" * 128
+        long_root = "/p/" + "r" * 200
+        long_model = "m" * 120
+        scan = dispatch_guard._Scan()
+        scan.current = {"enabled": True, "generation": "g" * 32}
+        scan.launched = {}
+        holder = dispatch_guard._Holder("/x/model-perf/" + user + "-model-perf.csv", scan, session)
+        pending = [("0" * 31 + str(index),
+                    {"role": "executor", "tier": "low", "model_id": long_model, "effort": "high",
+                     "platform": "claude"}) for index in range(4)]
+        text = dispatch_guard._stop_reason(long_root, session, "/x/scripts", holder, pending, "claude",
+                                           windows=False, env={})
+        self.assertLessEqual(len(text), 3000, text)
+        lines = text.splitlines()
+        self.assertEqual(lines[0], "Optimax Stop hook: expected policy stop, not a crash.")
+        self.assertEqual(lines[-1], "If a helper is still running, say so and stop again.")
+        omitted = [line for line in lines if "left out" in line]
+        self.assertEqual(len(omitted), 1, text)
+        self.assertIn("Claude has no agent ID to block by", text)
+        self.assertIn("a Codex token message can still be denied", text)
+        # Whole commands are kept or dropped, never cut: every abandon line that survives is a
+        # complete command for one of the pending runs, and the note gives the dropped count.
+        shown_abandon = [line for line in lines if " abandon " in line]
+        self.assertTrue(shown_abandon, text)
+        for line in shown_abandon:
+            self.assertIn(_hostcase.split(line)[-1], [run_id for run_id, _ in pending])
+        count = int(omitted[0].split()[0].strip("("))
+        self.assertGreaterEqual(count, 1, text)
+        for line in lines:
+            if line.startswith("python3 "):
+                _hostcase.split(line)  # a cut command would still parse, so check it ends whole
+                self.assertTrue(line.rstrip().endswith(tuple(run_id for run_id, _ in pending)) or " status" in line, line)
+
+    def test_unset_stop_reason_stays_within_3000_with_long_ids(self):
+        # The standing-default Stop text goes through the same _stop_commands cap. Even at the
+        # longest ids and a root just under the 300-character path text it fits (about 2200
+        # characters), so no line is dropped; the budget and the first line still hold.
+        import dispatch_guard
+        state = {"user_id": "u" * 128, "source": "auto:project", "default": "on"}
+        text = dispatch_guard._unset_reason("/p/" + "r" * 297, state, "s" * 128, "/x/scripts",
+                                            "<claude|codex>", windows=False, stop=True)
+        self.assertLessEqual(len(text), 3000, text)
+        lines = text.splitlines()
+        self.assertEqual(lines[0], "Optimax Stop hook: expected policy stop, not a crash.")
+        self.assertFalse(any("left out" in line for line in lines), text)
+        self.assertTrue(any(line.rstrip().endswith(" off") for line in lines), text)
+
     def test_codex_pending_run_gets_the_codex_receipt_command(self):
         self.engine_.set_enabled(SESSION, False)
         self.engine_.set_enabled(SESSION, True, platform="codex")
