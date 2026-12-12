@@ -2629,3 +2629,12 @@ class InstallTomlRequirementsDocTests(unittest.TestCase):
         requirements = next(line for line in read("INSTALL.md").splitlines() if line.startswith("- Python 3.9"))
         self.assertIn("read or edit Codex or lean-ctx TOML files", requirements)
         self.assertIn("including a Context Mode retirement dry run with a nonempty Codex config", requirements)
+
+
+class DamagedOffSummaryDocTests(unittest.TestCase):
+    def test_summaries_qualify_size_and_append_only_backup(self):
+        for path in ('README.md', 'CHANGELOG.md'):
+            with self.subTest(path=path):
+                text = read(path)
+                self.assertIn('Damaged-ledger `off` refuses files over 64 MiB', text)
+                self.assertIn('append-only recovery can leave the ledger damaged without a backup', text)
