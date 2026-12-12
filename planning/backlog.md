@@ -3,6 +3,7 @@
 These come from the 0.7.6 release review. Each finding was triaged before it could be fixed. The ones listed here are real, but 0.7.6 does not fix them, for one of two reasons:
 
 - **Deferred:** a genuine defect, but outside 0.7.6 scope. Either the code and docs are unchanged since 0.7.5, or the fix needs a feature or design change. These should be fixed in a later release, starting with 0.7.7.
+- **0.7.6 Lows:** Low findings in code or docs that 0.7.6 changed. The owner decided on 2026-12-13 that 0.7.6 fixes only Critical, High and Medium findings, so these go to 0.7.7. None leads to a wrong action or a wrong result today.
 - **Could do later:** triage rejected it as a 0.7.6 defect. No supported path reaches it, or it is a test or coverage extension and not a broken guarantee. It is still worth doing as hardening.
 
 Findings rejected as plain false positives or duplicates are not listed.
@@ -11,12 +12,12 @@ Severity is the triaged severity: S1 Critical, S2 High, S3 Medium, S4 Low. Line 
 
 ## Summary by severity
 
-| Severity | Deferred | Could do later | Total |
-|---|---|---|---|
-| S1 Critical | 0 | 0 | 0 |
-| S2 High | 0 | 0 | 0 |
-| S3 Medium | 5 | 0 | 5 |
-| S4 Low | 3 | 5 | 8 |
+| Severity | Deferred | 0.7.6 Lows | Could do later | Total |
+|---|---|---|---|---|
+| S1 Critical | 0 | 0 | 0 | 0 |
+| S2 High | 0 | 0 | 0 | 0 |
+| S3 Medium | 5 | 0 | 0 | 5 |
+| S4 Low | 3 | 14 | 5 | 22 |
 
 The review reported four of the five "could do later" items as Medium. They are listed as Low here because they are hardening, not live defects.
 
@@ -84,6 +85,94 @@ The review reported four of the five "could do later" items as Medium. They are 
 - **Why deferred:** It matches 0.7.5's prefs writer (`activation.py:569`), and the 0.7.6 replace retry is documented only for the ledger (`CHANGELOG.md:197`).
 - **Fix:** Reuse the ledger's bounded replace retry in `atomic_write`. Add a test that makes the first replace raise `PermissionError` and checks that the second succeeds.
 
+## 0.7.6 Lows (fix in 0.7.7)
+
+Each was found by the 0.7.6 review in code or docs that 0.7.6 changed, and triaged as Low.
+
+### L1. Codex dispatch docs name only `spawn_agent` (S4)
+
+- **Where:** `README.md:70`, `INSTALL.md:123`; code `skills/optimax/scripts/dispatch_guard.py:201`
+- **Problem:** The new guard also judges `collaborationspawn_agent` (CHANGELOG.md:82), but the docs name only `spawn_agent`. The unlisted spelling is still denied with guidance.
+- **Fix:** Name both spellings in both files.
+
+### L2. Pages docs omit the build's output-list file (S4)
+
+- **Where:** `docs/GITHUB-PAGES.md:36`; code `site/build.js:109,183`
+- **Problem:** Every build writes `.optimax-site-output.txt` into `site/dist`, but the documented output list leaves it out.
+- **Fix:** Add the file to the list.
+
+### L3. Pages docs say the build uploads "only site/dist" (S4)
+
+- **Where:** `docs/GITHUB-PAGES.md:54`; `.github/workflows/pages.yml:74-81`
+- **Problem:** The workflow also uploads `browser-failure-diagnostics` when a browser run fails.
+- **Fix:** Mention the diagnostics artifact.
+
+### L4. platforms.md quotes guard text the guard never prints (S4)
+
+- **Where:** `skills/optimax/references/platforms.md:36`; `dispatch_guard.py:1374-1375`
+- **Problem:** The doc adds "or prepare a new run." to the quoted message. Preparing a new run does still work.
+- **Fix:** Quote the message exactly, and give the extra advice outside the quote.
+
+### L5. SKILL.md and policy.md list three hooks; there are four (S4)
+
+- **Where:** `skills/optimax/SKILL.md:112`, `skills/optimax/references/policy.md:87`; `hooks/hooks.json:30-41`
+- **Problem:** The fourth `UserPromptSubmit` hook is missing. The trust guidance (`platforms.md:82`, `policy.md:160`) correctly names four.
+- **Fix:** List all four hooks.
+
+### L6. Help pages still say "prerelease" (S4)
+
+- **Where:** `site/content/help/faq.md:79`, `site/content/help/index.md:42`
+- **Problem:** 0.7.6 switched `limits.md:81` to early-release wording (pinned by `tests/test_doc_commands.py:1636-1639`), but these two pages were not updated.
+- **Fix:** Use the early-release wording and extend the doc test to these pages.
+
+### L7. Contributing guide omits `run_identity.py` (S4)
+
+- **Where:** `site/content/docs/contributing.md:15`; `build_release.py:29`
+- **Problem:** The guide's list of shipped scripts leaves out the new `run_identity.py`.
+- **Fix:** Add it to the list.
+
+### L8. BOM marker scan exempts whole functions by token (S4)
+
+- **Where:** `tests/test_bom_marker_scan.py:45-46`
+- **Problem:** The exemption is a coarse heuristic. No shipped comparison evades it today.
+- **Fix:** Exempt by exact expression instead of by function.
+
+### L9. Dead `guarded()` helper and token heuristic in platform guard tests (S4)
+
+- **Where:** `tests/test_platform_guards.py:765-770`, `:1417`
+- **Problem:** `guarded()` is never called, and the inline heuristic in `offenders()` has no test showing it can be evaded. Symlinks are also covered by the AST sweep at `:1126`.
+- **Fix:** Remove the dead helper, or make it the single check and test it.
+
+### L10. Python floor loop is vacuous in a single-method run (S4)
+
+- **Where:** `tests/test_python_floor.py:143-150`
+- **Problem:** Run alone, the loop checks nothing. The full run includes the non-empty check at `:143-145`.
+- **Fix:** Move the non-empty assertion into the same test as the loop.
+
+### L11. `SpacedTemporaryPathTests` has no test method (S4)
+
+- **Where:** `tests/test_platform_guards.py:719-738`
+- **Problem:** The check only runs through `:738` in the full suite, so a direct class run reports zero tests.
+- **Fix:** Give the class a `test_` method.
+
+### L12. Resume/compact loop does not require a status line (S4)
+
+- **Where:** `tests/test_activation_user.py:903-908`
+- **Problem:** Presence is pinned elsewhere (`:863-867`, `:944`, `:960-969`), so no regression goes uncaught today.
+- **Fix:** Assert the status line inside the loop.
+
+### L13. BOM docs test skips whole paragraphs on an allowlist hit (S4)
+
+- **Where:** `tests/test_bom_docs.py:42-43`
+- **Problem:** A verifier replay found no false BOM claim hidden today, so this is a latent gap.
+- **Fix:** Skip only the allowlisted sentence.
+
+### L14. Cross-version test compares an expression with itself (S4)
+
+- **Where:** `tests/test_performance_crossversion.py:335-336`
+- **Problem:** The assertion cannot fail on content. Production is correct and the mutant is caught by another test.
+- **Fix:** Compare against the expected value from the other version.
+
 ## Could do later (hardening and test coverage)
 
 ### H1. Dispatch guard accepts a whitespace-only session generation (S4, reported S3)
@@ -121,4 +210,4 @@ The review reported four of the five "could do later" items as Medium. They are 
 
 ## How this list is kept
 
-The 0.7.6 review is still running. After each review rung is triaged, new deferred findings and worthwhile rejected ones are added here. When one of these is fixed, remove it and name the release in its commit.
+The 0.7.6 review is still running. After each review rung is triaged, new deferred findings, new 0.7.6 Lows and worthwhile rejected ones are added here. When one of these is fixed, remove it and name the release in its commit.
