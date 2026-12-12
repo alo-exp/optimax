@@ -2661,3 +2661,15 @@ class WorktreeSummaryDocTests(unittest.TestCase):
         self.assertIn('only when their `reasons` include `session_not_on`, `no_ledger` or `nothing_to_commit`', entry)
 
 
+
+
+class FollowupScopeDocTests(unittest.TestCase):
+    def test_followup_enforcement_scope_and_matching(self):
+        for path in ("README.md", "INSTALL.md"):
+            with self.subTest(path=path):
+                text = read(path)
+                self.assertIn("root senders only", text)
+                self.assertIn("nested senders are not checked", text)
+                self.assertIn("matchable Claude recipient", text)
+                self.assertIn("unambiguous assessed Codex run token", text)
+                self.assertIn("new prepared dispatch", text)
