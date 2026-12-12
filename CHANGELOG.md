@@ -35,6 +35,7 @@ Why.
 - The install guide clarifies default host selection and configuration path overrides.
 - The install requirements clarify that TOML-reading previews can require Python 3.11 or newer.
 - The abandon summaries clarify helper target choices and target-bearing execution IDs.
+- The guard switch summaries clarify that over-cap inputs can still be refused when autoactivation is disabled.
 
 Upgrading from 0.7.5 (steps, in order):
 
@@ -98,7 +99,7 @@ Dispatch guard (`dispatch_guard.py`):
 - A review brief or first prompt longer than 256 KiB, up to 2 MiB, is now recognized as a review. The 1 MiB cap on the first line applies only to a Codex child's `session_meta` line; a Claude first prompt is read up to 2 MiB.
 - A Claude brief over 2 MiB is no longer allowed unchecked. The guard reads its first 2 MiB for the optimax-run line (and, in a review, the stack line). In an on session with no marker there, the dispatch is denied and the text says to put the optimax-run line near the top; a valid marker there is judged as usual. Outside an on session the dispatch is still allowed. Codex is unchanged.
 - A Codex review name counts only on its own line with at most three leading spaces, so an indented code line never counts. The Codex review task name also counts when it is a `- ` or `* ` list item on its own line. A name inside a sentence still does not count.
-- `OPTIMAX_AUTOACTIVATE=0` no longer turns off the review checks. The review stack-line check, the review-prompt check and the agentmemory and LeanCTX denials honour only `OPTIMAX_GUARD=0`. The dispatch rules, the follow-up checks and the Stop hook keep both switches.
+- `OPTIMAX_AUTOACTIVATE=0` no longer turns off the review checks. The review stack-line check, the review-prompt check and the agentmemory and LeanCTX denials honour only `OPTIMAX_GUARD=0`. The dispatch rules, the follow-up checks and the Stop hook keep both switches for parsed events. A payload over the 25 MiB input cap is still denied or blocked; `OPTIMAX_AUTOACTIVATE=0` does not lift that refusal, but `OPTIMAX_GUARD=0` does.
 - A Codex review child has no stack-line check. Codex does not fire `UserPromptSubmit` for a child's task (confirmed live on Codex CLI 0.173.0, December 2026), so a child fires only `PreToolUse`, and only the agentmemory call and the LeanCTX compressed-view denials apply to it.
 - The review stack line is one distinct line (an identical repeat counts once).
 - The Codex task-name label is optional: a task name is `ox_<12hex>[_<label>]`, and the label, when present, is 1 to 64 characters of letters, digits, `_` or `-`. An empty label (`ox_<12hex>_`) is refused.

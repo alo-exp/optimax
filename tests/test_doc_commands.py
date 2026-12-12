@@ -2673,3 +2673,19 @@ class FollowupScopeDocTests(unittest.TestCase):
                 self.assertIn("matchable Claude recipient", text)
                 self.assertIn("unambiguous assessed Codex run token", text)
                 self.assertIn("new prepared dispatch", text)
+
+
+class InputCapSwitchDocTests(unittest.TestCase):
+    def test_public_switch_summaries_include_over_cap_exception(self):
+        readme = read('README.md')
+        summaries = [
+            readme.split('A denial starts with', 1)[1].split('\n', 1)[0],
+            next(line for line in readme.splitlines() if line.startswith('| `OPTIMAX_AUTOACTIVATE=0`')),
+            next(line for line in read('INSTALL.md').splitlines() if line.startswith('The Optimax plugin ships four hooks')),
+            next(line for line in read('CHANGELOG.md').splitlines() if line.startswith('- `OPTIMAX_AUTOACTIVATE=0` no longer')),
+        ]
+        for summary in summaries:
+            with self.subTest(summary=summary[:80]):
+                self.assertIn('over the 25 MiB input cap', summary)
+                self.assertIn('`OPTIMAX_AUTOACTIVATE=0` does not lift', summary)
+                self.assertIn('`OPTIMAX_GUARD=0`', summary)
