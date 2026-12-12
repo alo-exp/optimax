@@ -35,6 +35,7 @@ Why.
 - Guard and controller test fixtures isolate in-process lock files from the user's home directory.
 - Receipt date-scan tests verify their timezone fixture and avoid unsupported Windows timezone handling.
 - Activation context-bound tests cover unsafe Windows paths and accommodate hosts without long-path support.
+- Receipt command tests use the running Python interpreter, avoiding dependence on a `python3` launcher alias.
 
 Upgrading from 0.7.5 (steps, in order):
 
