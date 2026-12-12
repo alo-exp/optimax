@@ -3572,3 +3572,64 @@ class GuardSelfTestAfterOnDocTests(unittest.TestCase):
         self.assertIn('if enabled and platform == "codex":', source)
         self.assertIn('result["required_next_step"] = "Right after `on`: " + _SELF_TEST_STEP', source)
         self.assertIn("the enabled session and project root", source)
+
+
+class DamagedLedgerSiteRecoveryDocTests(unittest.TestCase):
+    def test_site_ledger_page_states_the_64_mib_cap_and_conditional_repair(self):
+        text = normal(read("site/content/docs/ledger-and-controller.md"))
+        self.assertIn("damaged-ledger `off` and `doctor --repair` refuse files over 64 mib; larger files require manual inspection", text)
+        self.assertIn("only if the report says repair is available", text)
+        self.assertIn("if no valid rows can be kept, move the file aside or restore it from git history or a backup", text)
+        self.assertNotIn("otherwise try `doctor --repair` and then `off`", text)
+        source = read("skills/optimax/scripts/performance.py")
+        self.assertIn("_DAMAGED_LEDGER_LIMIT = 64 << 20", source)
+        self.assertIn("available = keep >= 1 and not head_valid and binding_error is None", source)
+
+    def test_site_ledger_page_distinguishes_the_first_row_cases(self):
+        text = normal(read("site/content/docs/ledger-and-controller.md"))
+        calculator = normal(read("skills/optimax/references/calculator.md"))
+        for phrase in (
+            "if the first row parses but is damaged, there is no valid prefix to keep; `off` only appends as needed and reports `ledger_damaged: true` with `ledger_error`",
+            "an unreadable first csv record is backed up before starting over from the intact header",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+                self.assertIn(phrase, calculator)
+        self.assertNotIn("a damaged first row is only appended to", text)
+        source = read("skills/optimax/scripts/performance.py")
+        self.assertIn('parsed["failure"] is not None', source)
+        self.assertIn("ledger_damaged=not healthy", source)
+
+
+class SiteKillSwitchInputCapDocTests(unittest.TestCase):
+    def test_session_controls_kill_switch_row_states_over_cap_exception(self):
+        row = next(line for line in read("site/content/help/session-controls.md").splitlines()
+                   if line.startswith("| `OPTIMAX_AUTOACTIVATE=0` | Kill switch"))
+        text = normal(row)
+        for phrase in (
+            "a payload over the 25 mib input cap is still denied or blocked",
+            "`optimax_autoactivate=0` does not lift that refusal",
+            "but `optimax_guard=0` does",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_limits_kill_switch_paragraph_states_over_cap_exception(self):
+        paragraph = next(line for line in read("site/content/help/limits.md").splitlines()
+                         if line.startswith("`OPTIMAX_AUTOACTIVATE=0` stops"))
+        text = normal(paragraph)
+        for phrase in (
+            "a payload over the 25 mib input cap is still denied or blocked",
+            "`optimax_autoactivate=0` does not lift that refusal",
+            "but `optimax_guard=0` does",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_guard_code_anchors_over_cap_honours_only_guard_switch(self):
+        source = read("skills/optimax/scripts/dispatch_guard.py")
+        self.assertIn("_STDIN_LIMIT = 12 * _TEXT_LIMIT + 1024 * 1024", source)
+        self.assertIn("over the guard's 25 MiB limit", source)
+        overflow = source.split("def _overflow_output", 1)[1].split("def main", 1)[0]
+        self.assertIn("_guard_off(env)", overflow)
+        self.assertNotIn("_switched_off", overflow)

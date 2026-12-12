@@ -212,6 +212,7 @@ _TERMINAL_STATUS = frozenset(("completed", "complete", "done", "failed", "error"
 _FIRST_LINE = "Optimax dispatch guard: expected policy stop, not a crash. Do this, then retry:"
 _PLACEHOLDER_STEPS = "<ladder step indices available>"
 _PENDING_SHOWN = 4
+_STOP_LIMIT = 3000  # characters of Stop reason; the Stop tests assert this budget (see _stop_commands)
 _STOP_FIRST_LINE = "Optimax Stop hook: expected policy stop, not a crash."
 _UNSET_LINE = ("A standing default is ON but this session was never activated. Run this (then prepare the helper), or "
                "opt this session out:")
@@ -1522,7 +1523,9 @@ def _stdin_lines(base, verb, request, windows):
     """A one-line JSON template, usable under the headless script permission rule."""
     if windows:
         # Unsafe Windows shell expansions in saved model names require the status template instead.
-        if any(char in request for char in "%$`"):
+        # Same set as _quote (_WINDOWS_UNSAFE) except '"': list2cmdline escapes it for the --% line,
+        # and every JSON request holds one. '!' (cmd.exe delayed expansion) included (AV6).
+        if _WINDOWS_UNSAFE.search("".join(char for char in request if char != '"')):
             return ["Run {} status and fill in prepare_json_template.".format(base)]
         import subprocess
         argument = subprocess.list2cmdline([request])
@@ -1900,12 +1903,33 @@ def _stop_reason(root, session, here, holder, pending, host, windows=None, env=N
 
 
 def _stop_commands(lines, windows):
-    """Leave unsafe Windows commands out of Stop text rather than printing incomplete commands."""
+    """Stop text within _STOP_LIMIT characters, whole lines only.
+
+    Leave unsafe Windows commands out rather than printing incomplete commands. Then, while the text is over
+    the limit, drop whole lines from the middle (the first and last lines always stay) and say how many lines
+    were left out, so long paths or model ids cannot quietly lose the abandon commands at the end. A text
+    still over the limit with nothing left to drop (too few lines) is left as it is: no line is ever cut."""
     if windows:
         usable = [line for line in lines if not line.startswith("python3 ") or not re.search(r"<[^>]+>", line)]
         if len(usable) < len(lines):
             lines = usable + ["A path could not be safely quoted for this shell; use the actual paths in your command."]
-    return "\n".join(lines)
+    def _note(count):
+        return "({} line{} left out to fit the Stop message; run status for the full list.)".format(
+            count, "" if count == 1 else "s")
+
+    kept = list(lines)
+    omitted = 0
+    # Drop from just past the first line, so the heading and the closing line survive; the note that
+    # replaces the dropped lines is itself a line, so it is kept in the budget as the count grows.
+    while len(kept) > 2:
+        total = len("\n".join(kept)) + (len(_note(omitted + 1)) + 1 if omitted else 0)
+        if total <= _STOP_LIMIT:
+            break
+        del kept[1]
+        omitted += 1
+    if omitted:
+        kept.insert(1, _note(omitted))
+    return "\n".join(kept)
 
 
 def _read_head(path, limit, first_line=False):
