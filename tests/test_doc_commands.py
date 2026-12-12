@@ -3171,8 +3171,11 @@ class PiGatewayScopeDocTests(unittest.TestCase):
 
 
 class S4InvalidatedEvidencePrecedenceDocTests(unittest.TestCase):
-    def test_skill_and_site_state_invalidation_precedence_over_scoped_revisit(self):
-        for path in ("skills/review-ladder/SKILL.md", "site/content/docs/review-ladder.md"):
+    def test_per_rung_reference_and_site_state_invalidation_precedence_over_scoped_revisit(self):
+        # The old two-clean-pass flow is opt-in per-rung mode: its text lives in the reference file, and in the
+        # "Per-rung mode" section of the docs page.
+        for path in ("skills/review-ladder/references/per-rung-mode.md", "site/content/docs/review-ladder.md"):
+            self.assertTrue((ROOT / path).is_file(), "Missing file: " + path)
             text = normal(read(path))
             for phrase in ("gets a scoped revisit of the affected partitions at the highest completed rung",
                            "that scoped revisit suffices only when the repair does not invalidate earlier evidence",
@@ -3633,3 +3636,25 @@ class SiteKillSwitchInputCapDocTests(unittest.TestCase):
         overflow = source.split("def _overflow_output", 1)[1].split("def main", 1)[0]
         self.assertIn("_guard_off(env)", overflow)
         self.assertNotIn("_switched_off", overflow)
+
+
+class PerRungModeReferenceDocTests(unittest.TestCase):
+    """The old per-rung flow ships as an opt-in reference file; the docs say where it lives."""
+
+    REFERENCE = "references/per-rung-mode.md"
+
+    def test_releasing_page_lists_the_per_rung_mode_reference_in_the_files_table(self):
+        text = read("site/content/docs/releasing.md")
+        row = next((line for line in text.splitlines() if line.startswith("| `skills/review-ladder/`")), "")
+        self.assertTrue(row, "releasing.md has no `skills/review-ladder/` row")
+        self.assertIn("`" + self.REFERENCE + "`", row, "releasing.md must list " + self.REFERENCE)
+        self.assertIn("`references/report-template.md`", row)
+
+    def test_skill_links_the_per_rung_mode_reference_and_the_file_exists(self):
+        self.assertTrue((ROOT / "skills/review-ladder" / self.REFERENCE).is_file(), "Missing file: " + self.REFERENCE)
+        self.assertIn("](" + self.REFERENCE + ")", read("skills/review-ladder/SKILL.md"))
+
+    def test_docs_page_per_rung_section_points_at_the_reference(self):
+        text = read("site/content/docs/review-ladder.md")
+        self.assertRegex(text, r"(?m)^## Per-rung mode[ \t]*$")
+        self.assertIn("skills/review-ladder/references/per-rung-mode.md", text)
