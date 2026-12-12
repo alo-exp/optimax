@@ -2602,3 +2602,13 @@ class ReviewGraphWriteBoundaryDocTests(unittest.TestCase):
                        "user-scope skills", "cache/last_query_stamp",
                        "writable graph directory", "authorized copy"):
             self.assertIn(phrase, text)
+
+
+class HookActivationPrecedenceDocTests(unittest.TestCase):
+    def test_hook_command_takes_precedence_for_codex_environment_default(self):
+        text = normal(read("skills/optimax/SKILL.md").split("At session start", 1)[1].split("Every explicit bare invocation", 1)[0])
+        for phrase in ("run the hook’s printed `on` command exactly as printed",
+                       "codex", "hook environment", "agent shell",
+                       "without `--source`", "disclose the environment source",
+                       "on resume and compaction"):
+            self.assertIn(phrase, text)
