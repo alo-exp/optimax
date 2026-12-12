@@ -2771,3 +2771,39 @@ class OldSubdirectoryLedgerDocTests(unittest.TestCase):
                                          'by an older controller is not migrated'))
         self.assertIn('does not govern the primary checkout', known)
         self.assertIn('--exact-root', known)
+
+class GuardDenialPrepareFormDocTests(unittest.TestCase):
+    def test_denial_prepare_is_inline_json_not_a_stdin_heredoc(self):
+        # P2a-12: _stdin_lines emits one inline `prepare --json` line (or, on Windows
+        # with unsafe expansions in the request, a pointer to `status` for
+        # prepare_json_template). Neither is a stdin heredoc, and saying so sends a
+        # headless user toward a form the script permission rule does not cover.
+        for name in ('skills/optimax/references/calculator.md',
+                     'skills/optimax/references/platforms.md',
+                     'site/content/help/troubleshooting.md'):
+            with self.subTest(doc=name):
+                text = read(name)
+                self.assertNotIn('stdin heredoc example', text)
+                self.assertNotIn('passes the request on stdin', text)
+                self.assertNotIn('using stdin on POSIX', text)
+        calculator = read('skills/optimax/references/calculator.md')
+        denial = next(line for line in calculator.splitlines()
+                      if line.startswith('A denial starts with `Optimax dispatch guard:'))
+        self.assertIn('one-line `prepare --json`', denial)
+        self.assertIn('prepare_json_template', denial)
+        self.assertIn('unsafe', denial)
+        self.assertIn('manual stdin', denial)
+        platforms = read('skills/optimax/references/platforms.md')
+        guard = next(line for line in platforms.splitlines()
+                     if line.startswith('Codex dispatch guard.'))
+        self.assertIn('one-line `prepare --json`', guard)
+        self.assertIn('prepare_json_template', guard)
+        self.assertIn('shell-safe', guard)
+        self.assertIn('manual stdin', guard)
+        site = read('site/content/help/troubleshooting.md')
+        self.assertIn('one-line `prepare --json` command', site)
+        section = read('CHANGELOG.md').split('\n## 0.7.5', 1)[0]
+        entry = next(line for line in section.splitlines()
+                     if line.startswith('- The references describe the guard'))
+        self.assertIn('one-line `prepare --json`', entry)
+        self.assertIn('prepare_json_template', entry)

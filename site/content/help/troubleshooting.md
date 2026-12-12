@@ -62,7 +62,7 @@ There is no fallback on model and effort: a Codex spawn with no usable task name
 
 To fix it:
 
-1. Read the specific cause immediately after the banner. If the denial gives a correction for a usable reservation, reuse that reservation. Otherwise run `prepare` in an earlier step, not in the same batch of tool calls as the dispatch. For a fresh reservation the denial gives a `prepare` command, using stdin on POSIX.
+1. Read the specific cause immediately after the banner. If the denial gives a correction for a usable reservation, reuse that reservation. Otherwise run `prepare` in an earlier step, not in the same batch of tool calls as the dispatch. For a fresh reservation the denial gives a one-line `prepare --json` command.
 2. Copy the `brief_marker` line from its output into the brief, or name the Codex task with its `task_name_marker`.
 3. Dispatch the helper again.
 
