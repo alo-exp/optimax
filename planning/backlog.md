@@ -15,9 +15,9 @@ Severity is the triaged severity: S1 Critical, S2 High, S3 Medium, S4 Low. Line 
 | Severity | Deferred | 0.7.6 Lows | Could do later | Total |
 |---|---|---|---|---|
 | S1 Critical | 0 | 0 | 0 | 0 |
-| S2 High | 0 | 0 | 0 | 0 |
+| S2 High | 1 | 0 | 0 | 1 |
 | S3 Medium | 6 | 0 | 0 | 6 |
-| S4 Low | 4 | 23 | 5 | 32 |
+| S4 Low | 6 | 29 | 5 | 40 |
 
 The review reported four of the five "could do later" items as Medium. They are listed as Low here because they are hardening, not live defects.
 
@@ -100,6 +100,30 @@ The review reported four of the five "could do later" items as Medium. They are 
 - **Problem:** `verify` compares the full env, so it can warn about entries that were deliberately trimmed.
 - **Why deferred:** Both sides are unchanged from 0.7.5, so this is pre-existing behaviour.
 - **Fix:** Compare against the trimmed env that `_decide` produces.
+
+### D11. Team sync reads a clean autocrlf checkout as team-modified on Windows (S2)
+
+- **Where:** `skills/optimax/scripts/performance.py:917`
+- **Trigger:** A Git for Windows checkout with `core.autocrlf=true`, team sync on.
+- **Problem:** The check compares the LF blob with the CRLF working file, so an unchanged file reads as `team_modified` and sync is silently off.
+- **Why deferred:** The same comparison is in 0.7.5 (`performance.py:468`). 0.7.6 only changed the toplevel `same_path` check.
+- **Fix:** Normalise line endings (or ask git with `git diff --quiet`) before comparing. Add a Windows autocrlf test.
+
+### D12. DESIGN-SYSTEM.md overstates slug parity (S4)
+
+- **Where:** `site/DESIGN-SYSTEM.md:135`; `site/scripts/content.mjs:47`
+- **Trigger:** Reading the design-system notes on heading anchors.
+- **Problem:** The parity claim is inaccurate: the slugger also reserves layout ids. The build still catches broken anchors.
+- **Why deferred:** The text is unchanged from 0.7.5, where the slugger already reserved layout ids.
+- **Fix:** Reword the claim to match the slugger.
+
+### D13. build_release.py shows tracebacks for its documented refusals (S4)
+
+- **Where:** `build_release.py:186-190`
+- **Trigger:** Any documented build refusal.
+- **Problem:** `main()` lets the refusal escape as a traceback. The exit code is non-zero and the last line is actionable.
+- **Why deferred:** The same unhandled `main()` and refusals exist in 0.7.5 (`build_release.py:175-179`).
+- **Fix:** Catch the refusal type in `main()` and print one line.
 
 ## 0.7.6 Lows (fix in 0.7.7)
 
@@ -244,6 +268,42 @@ Each was found by the 0.7.6 review in code or docs that 0.7.6 changed, and triag
 - **Where:** `CHANGELOG.md:552`; docs `README.md:184`, `INSTALL.md:76`
 - **Problem:** The 0.7.6 entry says the re-review is expected but not tested and blames one content hash, which contradicts README and INSTALL. The same entry already says to re-trust after each upgrade.
 - **Fix:** Align the entry with README and INSTALL.
+
+### L24. Off-impossible message prints a repair command that refuses (S4)
+
+- **Where:** `skills/optimax/scripts/performance.py:2357-2358`; doc `skills/optimax/references/calculator.md:69`
+- **Problem:** For a mangled header (keep<1) the printed `doctor --repair` always refuses. The same message names the working move-aside or restore remedy.
+- **Fix:** Drop the repair command when it cannot work.
+
+### L25. calculator.md omits the hook's continuity exception (S4)
+
+- **Where:** `skills/optimax/references/calculator.md:72`; code `skills/optimax/scripts/activation.py:1542-1544`
+- **Problem:** The doc says the hook uses the same resolution with team sync on, but the hook asks the continuity question as CHANGELOG.md:284 intends. Only the doc is wrong.
+- **Fix:** Mention the hook exception.
+
+### L26. Competing-roots scan opens ledgers on startup (S4)
+
+- **Where:** `skills/optimax/scripts/activation.py:1482-1489`; docs `calculator.md:57`, `policy.md:158`, `activation.py:8-9`
+- **Problem:** The docs say startup runs without opening a ledger. Output is unchanged and nothing is written.
+- **Fix:** Reword the docs, or scan without opening ledgers.
+
+### L27. SKILL.md says the guard denies LeanCTX compressed views (S4)
+
+- **Where:** `skills/optimax/SKILL.md:112`; `dispatch_guard.py:190`, `:2168`
+- **Problem:** The guard denies only map and signatures. Other docs and the deny text qualify it.
+- **Fix:** Name map and signatures.
+
+### L28. Site docs omit two new modules (S4)
+
+- **Where:** `site/content/docs/contributing.md:15` (`run_identity.py`), `site/content/docs/architecture.md:45` (`stack_write.py`)
+- **Problem:** Both are packaged at `build_release.py:29`, `:36`. releasing.md has the full list.
+- **Fix:** Add both modules.
+
+### L29. Tests leave empty lock files in the real profile on Windows (S4)
+
+- **Where:** `tests/test_performance.py:800-805` and other 0.7.6 fixtures; `performance.py:1086`
+- **Problem:** CHANGELOG.md:39 claims lock isolation. No test result is wrong.
+- **Fix:** Point the lock directory at the test home.
 
 ## Could do later (hardening and test coverage)
 
