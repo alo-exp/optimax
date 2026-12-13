@@ -16,8 +16,8 @@ Severity is the triaged severity: S1 Critical, S2 High, S3 Medium, S4 Low. Line 
 |---|---|---|---|---|
 | S1 Critical | 0 | 0 | 0 | 0 |
 | S2 High | 0 | 0 | 0 | 0 |
-| S3 Medium | 5 | 0 | 0 | 5 |
-| S4 Low | 4 | 16 | 5 | 25 |
+| S3 Medium | 6 | 0 | 0 | 6 |
+| S4 Low | 4 | 21 | 5 | 30 |
 
 The review reported four of the five "could do later" items as Medium. They are listed as Low here because they are hardening, not live defects.
 
@@ -93,6 +93,14 @@ The review reported four of the five "could do later" items as Medium. They are 
 - **Why deferred:** The sentence is the same in 0.7.5 (`README.md:211`), and 0.7.6 does not claim to fix it.
 - **Fix:** Add the install step, or point to `docs/GITHUB-PAGES.md`.
 
+### D10. `verify` warns about leftover env entries that `_decide` trimmed (S3)
+
+- **Where:** `skills/context-stack/scripts/stack.py:2315-2319`; trimming at `stack.py:1476-1477`, `stack_hosts.py:271-278`
+- **Trigger:** Running the context-stack `verify` after a wire step trimmed the host's env.
+- **Problem:** `verify` compares the full env, so it can warn about entries that were deliberately trimmed.
+- **Why deferred:** Both sides are unchanged from 0.7.5, so this is pre-existing behaviour.
+- **Fix:** Compare against the trimmed env that `_decide` produces.
+
 ## 0.7.6 Lows (fix in 0.7.7)
 
 Each was found by the 0.7.6 review in code or docs that 0.7.6 changed, and triaged as Low.
@@ -116,6 +124,8 @@ Each was found by the 0.7.6 review in code or docs that 0.7.6 changed, and triag
 - **Fix:** Mention the diagnostics artifact.
 
 ### L4. platforms.md quotes guard text the guard never prints (S4)
+
+- **Also found by:** rung 5 (om/F-P2a-1).
 
 - **Where:** `skills/optimax/references/platforms.md:36`; `dispatch_guard.py:1374-1375`
 - **Problem:** The doc adds "or prepare a new run." to the quoted message. Preparing a new run does still work.
@@ -192,6 +202,36 @@ Each was found by the 0.7.6 review in code or docs that 0.7.6 changed, and triag
 - **Where:** `site/content/help/troubleshooting.md:86-88`, `site/content/help/limits.md:22`, `site/content/help/session-controls.md:121`; code `dispatch_guard.py:2223-2227`
 - **Problem:** The pages name only the prepared-runs trigger, not the standing-default "never activated" block. That block prints the on/off commands itself, so nobody is misled.
 - **Fix:** Name both triggers.
+
+### L17. Context-stack install grants consent to every selected tool (S4)
+
+- **Where:** `skills/context-stack/scripts/stack.py:1990-1991`, `:689`; doc `skills/context-stack/SKILL.md:46`
+- **Problem:** SKILL.md (reworded in 0.7.6) says consent is granted only for a missing tool, but the code grants it to every selected tool. The grant is shown before approval.
+- **Fix:** Make the doc match the code, or grant only for missing tools.
+
+### L18. README still calls only policy v1 to v5 historical (S4)
+
+- **Where:** `README.md:203`; code `skills/optimax/scripts/ladder.py:85`, `:158-166`
+- **Problem:** v7 is current, so v6 is historical too. `README.md:86` states v7 correctly.
+- **Fix:** Update the sentence.
+
+### L19. Two more docs omit the standing-default Stop block (S4)
+
+- **Where:** `site/content/docs/ledger-and-controller.md:106`, `site/content/help/glossary.md:65`; code `dispatch_guard.py:2223-2227`
+- **Problem:** Same gap as L16, in two more places (`CHANGELOG.md:97` describes the block).
+- **Fix:** Fix with L16.
+
+### L20. Troubleshooting quotes a Codex Stop line the guard doesn't print (S4)
+
+- **Where:** `site/content/help/troubleshooting.md:94`; code `dispatch_guard.py:1900`
+- **Problem:** The quoted closing line differs from the real one, which says to wait for the run to finish before scoring. The action is the same.
+- **Fix:** Quote the real line.
+
+### L21. Native dispatch compares mode names exactly (S4)
+
+- **Where:** `skills/optimax/scripts/native_dispatch.py:213-217`; docs `references/native-modes.md:21`, `references/calculator.md:73`
+- **Problem:** 0.7.6 `assess` normalises spelling, but the validator compares raw finder output exactly, so a differently spelled mode is refused. The path is narrow.
+- **Fix:** Normalise before comparing.
 
 ## Could do later (hardening and test coverage)
 
