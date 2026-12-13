@@ -16,8 +16,8 @@ Severity is the triaged severity: S1 Critical, S2 High, S3 Medium, S4 Low. Line 
 |---|---|---|---|---|
 | S1 Critical | 0 | 0 | 0 | 0 |
 | S2 High | 1 | 0 | 0 | 1 |
-| S3 Medium | 6 | 0 | 0 | 6 |
-| S4 Low | 6 | 29 | 5 | 40 |
+| S3 Medium | 8 | 0 | 0 | 8 |
+| S4 Low | 8 | 34 | 5 | 47 |
 
 The review reported four of the five "could do later" items as Medium. They are listed as Low here because they are hardening, not live defects.
 
@@ -124,6 +124,38 @@ The review reported four of the five "could do later" items as Medium. They are 
 - **Problem:** `main()` lets the refusal escape as a traceback. The exit code is non-zero and the last line is actionable.
 - **Why deferred:** The same unhandled `main()` and refusals exist in 0.7.5 (`build_release.py:175-179`).
 - **Fix:** Catch the refusal type in `main()` and print one line.
+
+### D14. Conflicting-hook removal runs on the opt-in alone after the wire plan returns early (S3)
+
+- **Where:** `skills/context-stack/scripts/stack.py:1846-1848`, with the early return at `stack.py:1415-1417`; doc side `skills/context-stack/SKILL.md:18`
+- **Trigger:** `remove_conflicting_hooks` is opted in and `build_wire` returns before planning the gate diffs.
+- **Problem:** `execute_wire` step 4 still runs on the opt-in alone, so it acts without a planned diff.
+- **Why deferred:** The same code exists in 0.7.5 (`stack.py:822-824`, `:1133`) and SKILL.md:18 is unchanged.
+- **Fix:** Gate step 4 on a planned diff as well as the opt-in, and add a test for the early-return path.
+
+### D15. The registry hint scans only the last 6 lines of output (S3)
+
+- **Where:** `skills/context-stack/scripts/stack.py:2418`, window set at `stack.py:2415` and `stack.py:2488-2491`; doc side `skills/context-stack/SKILL.md:89`, `site/content/docs/context-stack.md:146`, `INSTALL.md:107`
+- **Trigger:** An installer prints the registry error more than 6 lines before the end.
+- **Problem:** REGISTRY_UNREACHABLE is missed and the generic failure shows instead.
+- **Why deferred:** Unchanged from 0.7.5 (`stack.py:1542`, `:1605`); the doc sentence is also in 0.7.5.
+- **Fix:** Scan the whole captured output, or a larger bounded window.
+
+### D16. INSTALL.md omits two steps of the runtime-file search order (S4)
+
+- **Where:** `INSTALL.md:108`; code side `skills/context-stack/scripts/stack_runtime.py:188-202`
+- **Trigger:** Reading the install docs on Windows or with XDG_DATA_HOME set.
+- **Problem:** The sentence leaves out the LOCALAPPDATA/APPDATA and XDG_DATA_HOME steps at `stack_runtime.py:195-201`. Migration still finds the file.
+- **Why deferred:** The sentence is identical to 0.7.5 `INSTALL.md:67`.
+- **Fix:** List the full search order.
+
+### D17. site/build.js exits 0 silently when called through a symlinked directory (S4)
+
+- **Where:** `site/build.js:204`
+- **Trigger:** Running the build by absolute path through a symlinked directory.
+- **Problem:** The main-module check fails, so nothing builds and the exit code is 0. `npm run build` works.
+- **Why deferred:** The check is identical to 0.7.5 `site/build.js:164`. Revised from S3 to S4 in triage.
+- **Fix:** Compare real paths in the main-module check.
 
 ## 0.7.6 Lows (fix in 0.7.7)
 
@@ -304,6 +336,36 @@ Each was found by the 0.7.6 review in code or docs that 0.7.6 changed, and triag
 - **Where:** `tests/test_performance.py:800-805` and other 0.7.6 fixtures; `performance.py:1086`
 - **Problem:** CHANGELOG.md:39 claims lock isolation. No test result is wrong.
 - **Fix:** Point the lock directory at the test home.
+
+### L30. The review-ladder skill does not say the escape is denied for an unset session under a standing default ON (S4)
+
+- **Where:** `skills/review-ladder/SKILL.md:41` (also `:10`, `:49`); code side `skills/optimax/scripts/dispatch_guard.py:1183-1187`
+- **Problem:** The behavior is documented design (`calculator.md:102`) and the deny prints the remedy, but the new skill text omits it.
+- **Fix:** Add one sentence naming the deny and the remedy.
+
+### L31. The Optimax skill says a skipped activation "stays off" (S4)
+
+- **Where:** `skills/optimax/SKILL.md:18`; code side `dispatch_guard.py:1183-1187`, `:2223-2227`
+- **Problem:** Since the 0.7.6 standing-default bypass, the guard denies spawns and Stop blocks once. The guard is stricter than the text and prints a working remedy.
+- **Fix:** Describe the standing-default case.
+
+### L32. Site docs describe the Stop hook only by open prepared runs (S4)
+
+- **Where:** `site/content/docs/architecture.md:79`, also `architecture.md:38`, `docs/index.md:18`, `docs/routing-policy.md:130`, `docs/roadmap.md:33`, `help/index.md:42`, `help/faq.md:79`, `help/what-is-optimax.md:31`, `help/limits.md:13`, `src/index.html:310`; code side `dispatch_guard.py:2223-2227`
+- **Problem:** The pages omit the one-time block for an unset standing-default session. The block message names the fix.
+- **Fix:** Add the one-time block to the Stop contract on each page.
+
+### L33. The Python floor test can pass 3.12+ syntax that breaks on 3.9 (S4)
+
+- **Where:** `tests/test_python_floor.py:147-150`, deny-list at `:62-124`
+- **Problem:** A 3.12+ parser does not enforce `feature_version` for PEP 701 and PEP 646 syntax, and the deny-list has no rule for either. CHANGELOG.md:169 claims the floor test. Nothing breaks today, and the /usr/bin/python3 checklist catches it.
+- **Fix:** Add deny rules for PEP 701 f-strings and PEP 646 star expressions, or parse on a 3.9 interpreter in CI.
+
+### L34. test_path_identity leaves lock files in the real profile on Windows (S4)
+
+- **Where:** `tests/test_path_identity.py:148-149` (also `:166`, `:173`, `:178`); `Respelled.setUp` at `:39-53`
+- **Problem:** setUp never patches HOME or USERPROFILE, so Engine writes leave a lock file under the real profile (`performance.py:1085-1086`). Results stay correct.
+- **Fix:** Patch HOME and USERPROFILE to a temp dir in setUp.
 
 ## Could do later (hardening and test coverage)
 
