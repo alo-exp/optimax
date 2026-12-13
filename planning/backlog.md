@@ -17,7 +17,7 @@ Severity is the triaged severity: S1 Critical, S2 High, S3 Medium, S4 Low. Line 
 | S1 Critical | 0 | 0 | 0 | 0 |
 | S2 High | 0 | 0 | 0 | 0 |
 | S3 Medium | 6 | 0 | 0 | 6 |
-| S4 Low | 4 | 21 | 5 | 30 |
+| S4 Low | 4 | 23 | 5 | 32 |
 
 The review reported four of the five "could do later" items as Medium. They are listed as Low here because they are hardening, not live defects.
 
@@ -232,6 +232,18 @@ Each was found by the 0.7.6 review in code or docs that 0.7.6 changed, and triag
 - **Where:** `skills/optimax/scripts/native_dispatch.py:213-217`; docs `references/native-modes.md:21`, `references/calculator.md:73`
 - **Problem:** 0.7.6 `assess` normalises spelling, but the validator compares raw finder output exactly, so a differently spelled mode is refused. The path is narrow.
 - **Fix:** Normalise before comparing.
+
+### L22. Codex denial tells the agent to copy the run_id (S4)
+
+- **Where:** `skills/optimax/scripts/dispatch_guard.py:1474` (reached on Codex through `:1410` and `:1593-1604`); doc `skills/optimax/references/calculator.md:88`
+- **Problem:** The 0.7.6 wording says to copy the run_id, which calculator.md contradicts. The same denial then gives the correct `ox_<12hex>` / task-name-marker fix (`:1602`, `:1618`), so it is wording only.
+- **Fix:** Drop the run_id instruction on the Codex path.
+
+### L23. CHANGELOG calls the Codex upgrade re-review untested (S4)
+
+- **Where:** `CHANGELOG.md:552`; docs `README.md:184`, `INSTALL.md:76`
+- **Problem:** The 0.7.6 entry says the re-review is expected but not tested and blames one content hash, which contradicts README and INSTALL. The same entry already says to re-trust after each upgrade.
+- **Fix:** Align the entry with README and INSTALL.
 
 ## Could do later (hardening and test coverage)
 
