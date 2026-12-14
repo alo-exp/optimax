@@ -10,7 +10,7 @@ Optimax separates four kinds of evidence, and so should every claim about it: a 
 
 ## The Python suite
 
-Run it from the repository root with `python3 -B -m unittest discover -s tests`. On 4 December 2026, a run of the full suite on Linux with Python 3.13.18 ran 2,774 tests with none failing, skipped tests included, against the 0.7.6 source tree. The current source tree collects 3,403 tests; the table below is a collection count, not a new full-suite run. The suite uses temporary directories, fake binaries, fake MCP servers and real temporary git repositories, and its stack tests run against temporary homes.
+Run it from the repository root with `python3 -B -m unittest discover -s tests`. On 4 December 2026, a run of the full suite on Linux with Python 3.13.18 ran 2,774 tests with none failing, skipped tests included, against the 0.7.6 source tree. The current source tree collects 3,408 tests; the table below is a collection count, not a new full-suite run. The suite uses temporary directories, fake binaries, fake MCP servers and real temporary git repositories, and its stack tests run against temporary homes.
 
 | File | Tests | What it covers |
 | --- | --- | --- |
@@ -41,7 +41,7 @@ Run it from the repository root with `python3 -B -m unittest discover -s tests`.
 | `test_receipt.py` | 98 | The receipt finder, tested against sanitised copies of real Claude Code and Codex host records, plus the Pi `pi-preflight` check and the gateway-attested `pi` report against synthetic Pi sessions, `models.json` files and gateway logs |
 | `test_receipt_docs.py` | 14 | Packaged instruction contracts for receipts, the Pi gateway section and trusted ids; the module says these do not prove host compliance |
 | `test_repair_docs.py` | 1 | Documentation contracts for stack command consent and repair descriptions |
-| `test_review_contracts.py` | 57 | Packaged instruction-contract regressions; the module says these do not prove host compliance |
+| `test_review_contracts.py` | 62 | Packaged instruction-contract regressions; the module says these do not prove host compliance |
 | `test_isolated_mode.py` | 5 | Scripts run under `-I`, `-P` and `PYTHONSAFEPATH=1` from any working directory |
 | `test_0_bootstrap.py` | 2 | The shared no-bytecode bootstrap: its flags are set, and a plain unittest run of a copy of `skills/` writes no bytecode |
 | `test_no_bytecode.py` | 3 | Entry scripts never write bytecode into the plugin directory: each sets `sys.dont_write_bytecode` before importing a sibling module |

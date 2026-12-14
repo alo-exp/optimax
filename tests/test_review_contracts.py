@@ -4,6 +4,8 @@ from pathlib import Path
 import re
 import unittest
 
+import test_doc_commands  # ChangelogDocTests().section() reads the newest CHANGELOG section
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -724,6 +726,120 @@ class RoundModeContractTests(unittest.TestCase):
             for pattern in (r"\bember\b", r"freehand", r"free-first"):
                 with self.subTest(path=path, pattern=pattern):
                     self.assertIsNone(re.search(pattern, text), f"{path} must not mention {pattern}")
+
+
+class DocEditPinTests(unittest.TestCase):
+    """Pins the doc edits of commit 6738f57 that no other test covers: round mode is the default, per-rung mode is opt-in.
+
+    PINNED PHRASES (lowercase, whitespace-normalised; backticks, hyphens, commas and slashes count):
+      README.md: "review ladder runs in round mode by default" | "each round reviews at every rung from lowest to highest"
+                 | "with no fixes between rungs" | "triages each finding after its rung" | "name per-rung mode to opt in"
+                 | "two clean passes per rung" | "](skills/review-ladder/references/per-rung-mode.md)"
+      CHANGELOG.md (newest section): "review ladder now runs in round mode by default" | "a rerun of the whole ladder"
+                 | "a stop when a full round leaves no accepted s1, s2 or s3" | "used only when you name it"
+                 | "ships as `references/per-rung-mode.md`"
+      site/content/docs/releasing.md: "it holds 38 files in this checkout:"
+      docs/next/workflow-layer-backlog.md: "round mode is the default: each round runs every rung from lowest to highest"
+                 | "rounds repeat until a full round leaves no accepted s1, s2 or s3" | "defaults to round mode"
+                 | "per-rung mode (a fixed sweep with two clean passes per rung) is opt-in"
+      site/content/help/glossary.md: the Per-rung mode, Finding and Blocking finding rows (see the tests).
+
+    ABSENT (replaced wording): "it holds 37 files in this checkout"; "- the clean-pass rule uses the skill's severity scale"
+      (old CHANGELOG bullet); "a fixed sweep through every executor rung, two clean passes per rung" and "runs a fixed
+      sweep through every executor rung with two clean passes each" (old backlog wording); the old Finding row
+      "marked confirmed, dismissed or unresolved |" and the old Blocking finding row ending "until it is repaired |".
+    """
+
+    README = "README.md"
+    CHANGELOG_SECTION = "the newest CHANGELOG section"
+    RELEASING = "site/content/docs/releasing.md"
+    BACKLOG = "docs/next/workflow-layer-backlog.md"
+    GLOSSARY = "site/content/help/glossary.md"
+
+    def raw(self, path):
+        self.assertTrue((ROOT / path).is_file(), f"Missing file: {path}")
+        return (ROOT / path).read_text(encoding="utf-8")
+
+    def document(self, path):
+        return re.sub(r"\s+", " ", self.raw(path)).lower()
+
+    def row(self, path, term):
+        """The whitespace-normalised lowercase glossary-style table row whose first cell is `term` ('' when absent)."""
+        match = re.search(r"(?m)^\| " + re.escape(term) + r" \|.*$", self.raw(path))
+        return re.sub(r"\s+", " ", match.group(0)).lower() if match else ""
+
+    def check(self, text, phrases, label):
+        for phrase in phrases:
+            with self.subTest(file=label, phrase=phrase):
+                self.assertTrue(phrase in text, f"Missing doc edit in {label}: {phrase}")
+
+    def absent(self, text, old, label):
+        with self.subTest(file=label, old=old):
+            self.assertTrue(old not in text, f"Replaced wording still present in {label}: {old}")
+
+    def test_readme_review_ladder_paragraph_makes_round_mode_the_default(self):
+        self.check(self.document(self.README), (
+            "review ladder runs in round mode by default",
+            "each round reviews at every rung from lowest to highest",
+            "with no fixes between rungs",
+            "triages each finding after its rung",
+            "makes one fix round for the accepted in-scope findings",
+            "reruns the ladder until a full round leaves no accepted s1, s2 or s3",
+            "name per-rung mode to opt in to the older flow of two clean passes per rung",
+            "](skills/review-ladder/references/per-rung-mode.md)",
+        ), self.README)
+        self.assertTrue((ROOT / "skills/review-ladder/references/per-rung-mode.md").is_file(),
+                        "the README per-rung link target is missing")
+
+    def test_changelog_0_7_6_bullet_makes_round_mode_the_default_and_names_per_rung_mode(self):
+        text = re.sub(r"\s+", " ", test_doc_commands.ChangelogDocTests().section()).lower()
+        self.check(text, (
+            "review ladder now runs in round mode by default",
+            "every rung from lowest to highest with no fixes between rungs",
+            "one fix round after the top rung",
+            "a rerun of the whole ladder",
+            "a stop when a full round leaves no accepted s1, s2 or s3",
+            "the old flow of two clean passes per rung is opt-in per-rung mode",
+            "used only when you name it",
+            "ships as `references/per-rung-mode.md`",
+        ), self.CHANGELOG_SECTION)
+        self.absent(text, "- the clean-pass rule uses the skill's severity scale", self.CHANGELOG_SECTION)
+
+    def test_releasing_page_counts_the_38_file_archive(self):
+        text = self.document(self.RELEASING)
+        self.check(text, ("it holds 38 files in this checkout:",), self.RELEASING)
+        self.absent(text, "it holds 37 files in this checkout", self.RELEASING)
+
+    def test_backlog_review_ladder_passages_make_round_mode_the_default(self):
+        text = self.document(self.BACKLOG)
+        self.check(text, (
+            "round mode is the default: each round runs every rung from lowest to highest",
+            "rounds repeat until a full round leaves no accepted s1, s2 or s3",
+            "per-rung mode (two clean passes per rung) is opt-in",
+            "the shipped `skills/review-ladder/` defaults to round mode",
+            "per-rung mode (a fixed sweep with two clean passes per rung) is opt-in",
+        ), self.BACKLOG)
+        self.absent(text, "a fixed sweep through every executor rung, two clean passes per rung", self.BACKLOG)
+        self.absent(text, "runs a fixed sweep through every executor rung with two clean passes each", self.BACKLOG)
+
+    def test_glossary_per_rung_finding_and_blocking_rows_follow_round_mode(self):
+        self.check(self.row(self.GLOSSARY, "Per-rung mode"), (
+            "the opt-in older flow, used only when you name it",
+            "two clean passes at each rung before moving to the next",
+        ), "the glossary Per-rung mode row")
+        self.check(self.row(self.GLOSSARY, "Finding"), (
+            "marked accepted, rejected, deferred, unproven or fixed",
+            "(confirmed, dismissed or unresolved in per-rung mode)",
+        ), "the glossary Finding row")
+        self.check(self.row(self.GLOSSARY, "Blocking finding"), (
+            "in per-rung mode it stops a pass from being clean until it is repaired",
+            "in round mode, an accepted s1, s2 or s3 plays that role",
+        ), "the glossary Blocking finding row")
+        glossary = self.document(self.GLOSSARY)
+        self.absent(glossary, "| finding | a reported issue, tracked with a stable id and marked confirmed, dismissed or unresolved |",
+                    self.GLOSSARY)
+        self.absent(glossary, "| blocking finding | a confirmed s1, s2 or s3 finding. it stops a pass from being clean until it is repaired |",
+                    self.GLOSSARY)
 
 
 if __name__ == "__main__":
