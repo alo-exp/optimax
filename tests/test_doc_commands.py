@@ -1284,6 +1284,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('fresh `disable_cm_plugin` opt-in when the plugin is left enabled',), "the newest CHANGELOG section")
 
+    def test_project_files_is_withdrawn_when_no_project_change(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('given to a wire that plans no project change',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
