@@ -1175,6 +1175,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('are for powershell only', 'name a request file for any other shell'), "the newest CHANGELOG section")
 
+    def test_sessionstart_skips_a_cut_short_scan_instead_of_stopping(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('or the ledgers could not be listed', 'it no longer stops there: it skips that step and the next id step applies'), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
