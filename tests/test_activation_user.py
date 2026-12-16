@@ -1042,6 +1042,50 @@ class SessionHolderUserTests(HookSandbox):
         self.assertNotIn("already recorded under carol", text)
         self.assertNotIn("--user carol", text)
 
+    def test_a_file_capped_scan_falls_through_to_optimax_user(self):
+        self.two_holders()
+        env = dict(self.env, OPTIMAX_USER="alice")
+        with patch.object(activation, "_HOLDER_FILES", 1):
+            found = activation._hook_user(self.root, env, self.home, "sess-123")
+            text = self.text("resume", env=env)
+        self.assertEqual(found["user_id"], "alice")
+        self.assertEqual(found["source"], "env")
+        self.assertIn("scan was incomplete", found.get("note") or "")
+        self.assertIn("--session sess-123 status", text)
+        self.assertNotIn("Do not apply a standing default or activate until the holder is established", text)
+        self.assertNotIn("user id: carol", text)
+        self.assertNotIn("--user carol", text)
+
+    def test_a_deadline_cut_scan_falls_through_to_optimax_user(self):
+        self.two_holders()
+        # the clock is in budget until the first ledger has been read, then past it, as in the test above
+        state = {"late": False}
+        real = activation._file_has_session
+
+        def read_then_expire(*args, **kwargs):
+            try:
+                return real(*args, clock=lambda: 0.0)  # the file read itself is in budget
+            finally:
+                state["late"] = True
+
+        env = dict(self.env, OPTIMAX_USER="alice")
+        with patch.object(activation.time, "monotonic", lambda: 1000.0 if state["late"] else 0.0), \
+                patch.object(activation, "_file_has_session", read_then_expire):
+            found = activation._hook_user(self.root, env, self.home, "sess-123")
+        self.assertEqual(found["user_id"], "alice")
+        self.assertEqual(found["source"], "env")
+        self.assertIn("scan was incomplete", found.get("note") or "")
+
+    def test_an_enumeration_cut_scan_falls_through_to_optimax_user(self):
+        self.two_holders()
+        env = dict(self.env, OPTIMAX_USER="alice")
+        with patch.object(activation, "_bounded_ledger_names",
+                          side_effect=TimeoutError("ledger enumeration incomplete")):
+            found = activation._hook_user(self.root, env, self.home, "sess-123")
+        self.assertEqual(found["user_id"], "alice")
+        self.assertEqual(found["source"], "env")
+        self.assertIn("scan was incomplete", found.get("note") or "")
+
     def test_a_scan_cut_by_the_deadline_names_no_session_holder(self):
         self.two_holders()
         # the clock is in budget until the first ledger has been read, then past it: carol is read, dana is not
