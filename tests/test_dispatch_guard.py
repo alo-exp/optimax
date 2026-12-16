@@ -813,7 +813,35 @@ class ClaudeUnscoredTests(GuardCase):
         filled = request_from_reason(self.denial(self.claude_payload()))
         self.assertEqual((filled["platform"], filled["role"], filled["models"], filled["available_steps"]),
                          ("claude", "executor", MODELS, _steps("claude")))
-        self.assertEqual(filled["tier"], "<low|medium|high|design>")
+        self.assertEqual(filled["tier"], "<low|medium|high>")
+
+    def test_example_steps_never_cross_tiers_or_policies(self):
+        # The printed prepare example must work as printed: an ordinary launch's indices
+        # cannot be reused for design, a design launch's indices cannot cap an ordinary
+        # tier, and a launch from an older policy cannot be offered under the current one.
+        self.prepare(self.engine_, tier="high")
+        example = request_from_reason(self.denial(self.claude_payload()))
+        self.assertEqual(example["tier"], "<low|medium|high>")
+        self.assertEqual(example["models"], MODELS)
+        self.assertEqual(example["available_steps"], _steps("claude"))
+
+        self.prepare(self.engine_, tier="design")
+        example = request_from_reason(self.denial(self.claude_payload()))
+        self.assertEqual(example["tier"], "<low|medium|high|design>")
+        self.assertEqual(example["models"], MODELS)
+        self.assertEqual(example["available_steps"], "<ladder step indices available>")
+
+        run_id = "cd" * 16
+        self.write_ledger("alice", [self.session_entry(),
+                                    ("launch", dict(session=SESSION, session_generation="g" * 32, platform="claude",
+                                                    role="executor", tier="low",
+                                                    policy_version="optimal-ultra-ladder-v6", models=MODELS,
+                                                    available_steps=list(range(8)), model_id="haiku-test",
+                                                    effort="high"), run_id)])
+        example = request_from_reason(self.denial(self.claude_payload()))
+        self.assertEqual(example["tier"], "<low|medium|high|design>")
+        self.assertEqual(example["models"], MODELS)
+        self.assertEqual(example["available_steps"], "<ladder step indices available>")
 
     def test_example_is_never_built_from_an_advisor_launch(self):
         advisor_steps = _steps("claude", None, role="advisor")
