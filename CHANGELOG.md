@@ -147,7 +147,7 @@ Dispatch guard (`dispatch_guard.py`):
 - Troubleshooting and limits guidance distinguish standing-default denials for unset root sessions from explicitly off sessions and unreadable-ledger or scan-limit cases.
 - The execution boundary now describes review-tool interception and its transcript visibility limits.
 - Windows guard prepare corrections identify PowerShell and protect the JSON argument from shell parsing; other shells are directed to the status template.
-- Windows guard recovery commands use placeholders for paths containing exclamation marks, avoiding delayed expansion in cmd.exe.
+- Windows guard recovery commands, and the hook, controller and status commands that `activation.py` prints, use placeholders for paths containing exclamation marks, avoiding delayed expansion in cmd.exe.
 
 Controller (`performance.py`):
 
