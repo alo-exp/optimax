@@ -1244,6 +1244,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('no longer reports a healthy ledger as repaired on the first `off`', "`ledger_damaged: false` means the result loads under the ledger owner's id"), "the newest CHANGELOG section")
 
+    def test_windows_relocate_remedy_uses_a_request_file(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('printed `relocate` remedy on windows uses the request-file form',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
