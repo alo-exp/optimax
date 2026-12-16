@@ -792,6 +792,29 @@ class WireTests(StackCase):
         self.assertIn('rules_injection = "', self.leanctx_toml.read_text())
         self.assertEqual(self.jread(receipt)["disabled_tools"], ["ctx_graph"])
 
+    @needs_toml
+    def test_disabled_tools_receipt_lives_under_stack_home(self):
+        # The disabled-tools ownership receipt is Optimax's own state: it belongs under
+        # $OPTIMAX_STACK_HOME (default ~/.optimax/stack/), not next to lean-ctx's config,
+        # so clearing the stack home resets ownership and the override is honoured.
+        self.full_stack()
+        stack_home = self.home / "stackhome"
+        env = {"OPTIMAX_STACK_HOME": str(stack_home)}
+        code, result = self.js("wire", "--tools", "leanctx", "--yes", "--opt-in", "repair_tool_config", env=env)
+        self.assertEqual(code, 0, result)
+        receipt = stack_home / "optimax-disabled-tools.json"
+        self.assertTrue(receipt.exists(), "disabled-tools receipt not written under OPTIMAX_STACK_HOME")
+        self.assertFalse((self.leanctx_toml.parent / "optimax-disabled-tools.json").exists())
+        owned = set(self.jread(receipt)["disabled_tools"])
+        self.assertTrue(owned, self.jread(receipt))
+        # clearing the stack home must reset ownership: a hand-re-added overlap name stays
+        # disabled and is reported as unreceipted by verify, never silently removed by wire
+        self.put(self.leanctx_toml, 'disabled_tools = ["ctx_search"]\n')
+        receipt.unlink()
+        code, result = self.js("wire", "--tools", "leanctx", "--yes", "--opt-in", "repair_tool_config", env=env)
+        self.assertEqual(code, 0, result)
+        self.assertIn("ctx_search", tomllib.loads(self.leanctx_toml.read_text())["disabled_tools"])
+
     @_hostcase.needs_symlinks
     def test_wire_reports_agentmemory_env_escape(self):
         self.hosts(codex=False)
