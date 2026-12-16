@@ -492,6 +492,17 @@ class PublicBehaviorDocTests(DocTestCase):
             "an exact member wins",
         ), "native-modes.md")
 
+    def test_site_native_modes_codex_model_matching_emits_the_supported_spelling(self):
+        # C36 mirror of fm/F-P5-1: the site page states the same Codex model matching rule as native-modes.md.
+        name = "site/content/docs/hosts-and-native-modes.md"
+        text = normal(read(name))
+        self.assertDocLacks(text, "codex needs exact model ids", name)
+        self.assertDocHasAll(text, (
+            "codex refuses `model_aliases`",
+            "matches the stored model id ignoring case, vendor prefix and surrounding whitespace",
+            "an exact member wins",
+        ), name)
+
     def test_platforms_claude_review_marker_has_manifest_condition(self):
         text = next(line for line in read("skills/optimax/references/platforms.md").splitlines() if line.startswith("Hooks: Claude Code"))
         self.assertDocHasAll(text, ("review marker also requires", "stack line", "manifest", "calculator.md#the-dispatch-guard"), "platforms.md")
