@@ -244,6 +244,7 @@ Controller (`performance.py`):
 - Damaged-ledger `off` guidance now separates repair from recording: it backs up and cuts the damaged tail, and records a new off event only when the retained state needs one, so a prefix that already has the session off repairs with `changed` false and no new row while `ledger_repaired` reports the repair.
 - The controller's help text qualifies its ledger-compatibility claim for v7 ledgers.
 - `abandon` says the owner check could not finish when the scan of other ledgers is incomplete, instead of saying the run belongs to another project or is mistyped.
+- Abandoning a run that was left in a subdirectory ledger names that stray ledger and the `--exact-root` rerun, instead of saying the run belongs to another project.
 
 Receipt (`receipt.py`):
 
