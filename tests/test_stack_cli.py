@@ -736,6 +736,52 @@ class InstallTests(StackCase):
         self.assertNotIn("telemetry_off", result.get("opt_ins_not_kept", []), result)
         self.assertNotIn("telemetry_off", result.get("rewire", {}).get("failed_opt_ins", []), result)
 
+    @needs_toml
+    def test_blocked_instruction_plan_does_not_keep_repair_tool_config_opt_in(self):
+        # r2em/F-C2-3: a blocked (unbalanced) lean-ctx rules block is a note
+        # only; it is never written. With the lean-ctx config already correct
+        # no gated repair step runs in the post-install rewire, so a fresh
+        # repair_tool_config opt-in must be withdrawn again instead of kept
+        # merely because a blocked instruction plan exists.
+        self.fake_tools(("lean-ctx",))
+        self.hosts(codex=False)
+        claude_md = self.put(self.home / ".claude" / "CLAUDE.md",
+                             "# my rules\n\n<!-- lean-ctx -->\n## LeanCTX\n")
+        code, result = self.js("wire", "--tools", "leanctx", "--platform", "claude", "--yes",
+                               "--opt-in", "repair_tool_config")
+        self.assertEqual(code, 0, result)
+        self.assertTrue(stack.si.opted_in("repair_tool_config", self.home, self.env), result)
+        self.assertEqual(claude_md.read_text(), "# my rules\n\n<!-- lean-ctx -->\n## LeanCTX\n")
+        stack.si.opt_out(["repair_tool_config"], "test fixture", self.home, self.env)
+        self.assertFalse(stack.si.opted_in("repair_tool_config", self.home, self.env))
+        config_before = self.leanctx_toml.read_text()
+        code, result = self.js("update", "--tools", "leanctx", "--yes", "--platform", "claude",
+                               "--opt-in", "repair_tool_config")
+        self.assertEqual(code, 0, result)
+        self.assertIn("rewire", result, result)
+        self.assertIn("unbalanced", str(result["rewire"].get("notes", [])), result)
+        self.assertFalse(stack.si.opted_in("repair_tool_config", self.home, self.env), result)
+        self.assertIn("repair_tool_config", result.get("opt_ins_not_kept", []), result)
+        self.assertEqual(claude_md.read_text(), "# my rules\n\n<!-- lean-ctx -->\n## LeanCTX\n")
+        self.assertEqual(self.leanctx_toml.read_text(), config_before)
+
+    def test_graphify_only_update_keeps_project_files_opt_in_when_index_runs(self):
+        # r2sl/F-C2-1: with Graphify as the only wired tool, a successful
+        # post-update index is the gated project_files change and happens in
+        # this command, so the fresh root opt-in must be kept.
+        self.fake_tools(("graphify", "graphify-mcp"))
+        self.hosts(codex=False)
+        (self.proj / ".git").mkdir()
+        code, result = self.js("wire", "--tools", "graphify", "--platform", "claude", "--yes")
+        self.assertEqual(code, 0, result)
+        code, result = self.js("update", "--tools", "graphify", "--yes", "--platform", "claude",
+                               "--opt-in", "project_files", "--project", str(self.proj))
+        self.assertEqual(code, 0, result)
+        self.assertTrue((self.proj / "graphify-index-built").exists(), result)
+        self.assertNotIn("project_files", result.get("rewire", {}).get("failed_opt_ins", []), result)
+        self.assertNotIn("project_files", result.get("opt_ins_not_kept", []), result)
+        self.assertTrue(stack.si.opted_in_for(self.proj, self.home, self.env), result)
+
     def test_version_probe_and_installer_use_absolute_path_entries_only(self):
         shadow = self.base / "shadow"
         shadow.mkdir()
