@@ -468,6 +468,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - The receipt of the lean-ctx disabled tools that Optimax owns lives under the stack home (`$OPTIMAX_STACK_HOME`, default `~/.optimax/stack/`) instead of beside lean-ctx's `config.toml`, so clearing that folder resets what Optimax owns. A receipt that an older version wrote beside the config is still read.
 - On Windows, when no `python3.x` name is on PATH, the TOML re-run command probes the `py` launcher (`py -3.13`, `py -3.12`, `py -3.11`), so it names an interpreter that a python.org install has.
 - The human `plan` output prints wire errors, such as a refused `project_files` root, as `ERROR:` lines, as `--json` does, instead of leaving them out.
+- The agentmemory launchd service steps find `launchctl` through absolute `PATH` entries only, use that absolute path in every step, and block the plan with a clear message when it cannot be found.
 
 Release and packaging:
 
