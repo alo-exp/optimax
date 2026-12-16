@@ -832,6 +832,43 @@ class ServiceTests(Base):
         self.assertIn([launchctl, "kickstart", "-k", "gui/501/com.agentmemory.server"], argvs)
         self.assertEqual(plan.steps[-1].action, "wait_health")
 
+    def test_windows_service_unwraps_cmd_shim_to_its_js_entry(self):
+        # On Windows npm puts agentmemory .cmd/.ps1 shims in the bin dir; node cannot parse a batch
+        # shim, so plan_service must resolve the shim to the package JS entry (package.json bin -> dist/cli.mjs).
+        win_bin = Path(self.tmp.name) / "winbin"
+        win_bin.mkdir()
+        for name in ("node.EXE", "agentmemory.CMD", "agentmemory.PS1"):
+            path = win_bin / name
+            path.write_text("fake windows launcher\n")
+            path.chmod(0o755)
+        pkg = win_bin / "node_modules" / "@agentmemory" / "agentmemory"
+        (pkg / "dist").mkdir(parents=True)
+        (pkg / "package.json").write_text(json.dumps({"bin": {"agentmemory": "dist/cli.mjs"}}))
+        (pkg / "dist" / "cli.mjs").write_text("// agentmemory js entry\n")
+        (pkg / "dist" / "cli.mjs").chmod(0o755)
+        env = {"PATH": str(win_bin), "PATHEXT": ".EXE;.CMD;.PS1"}
+        with mock.patch.object(si.rt, "_windows_host", return_value=True), \
+                mock.patch.dict(os.environ, {"PATHEXT": ".EXE;.CMD;.PS1"}):
+            plan = si.plan_service(self.ctx(platform="win32", env=env))
+        self.assertIsNone(plan.blocked, plan.blocked)
+        spawn = self.steps(plan, "spawn_background")[0]
+        self.assertTrue(spawn.params["argv"][1].lower().endswith("cli.mjs"), spawn.params["argv"])
+
+    def test_windows_service_blocks_when_cmd_shim_cannot_be_resolved(self):
+        win_bin = Path(self.tmp.name) / "winbin-unresolved"
+        win_bin.mkdir()
+        for name in ("node.EXE", "agentmemory.CMD"):
+            path = win_bin / name
+            path.write_text("fake windows launcher without a package\n")
+            path.chmod(0o755)
+        env = {"PATH": str(win_bin), "PATHEXT": ".EXE;.CMD"}
+        with mock.patch.object(si.rt, "_windows_host", return_value=True), \
+                mock.patch.dict(os.environ, {"PATHEXT": ".EXE;.CMD"}):
+            plan = si.plan_service(self.ctx(platform="win32", env=env))
+        self.assertIsNotNone(plan.blocked, plan.blocked)
+        self.assertIn("agentmemory", plan.blocked)
+        self.assertEqual(self.steps(plan, "spawn_background"), [])
+
     def test_launchd_service_is_not_restarted_when_plist_unchanged_and_healthy(self):
         first = si.plan_service(self.ctx(platform="darwin", uid=501))
         write = self.steps(first, "write_file")[0]
