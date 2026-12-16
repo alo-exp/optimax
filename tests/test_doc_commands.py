@@ -2894,6 +2894,16 @@ class GuardDenialPrepareFormDocTests(unittest.TestCase):
         self.assertIn('powershell only', calculator.lower())
         self.assertIn('request file', calculator)
 
+    def test_shell_safe_claims_name_the_windows_path_placeholder_note(self):
+        # C36 mirror of embermax/F-P2a-1 (Da06): on Windows a path that cannot be safely quoted is printed as a
+        # placeholder such as `<project-root>` with one note to use the actual paths, so each "shell-safe"
+        # claim about the deny text says so.
+        for name in ('skills/optimax/references/calculator.md', 'skills/optimax/references/platforms.md'):
+            with self.subTest(doc=name):
+                text = normal(read(name))
+                self.assertIn('`<project-root>`', text, name)
+                self.assertIn('use the actual paths', text, name)
+
 
 class CrossOsReplayClaimDocTests(unittest.TestCase):
     def test_replay_compatibility_claim_excludes_cross_os_root_histories(self):
