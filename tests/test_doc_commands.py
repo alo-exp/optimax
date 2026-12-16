@@ -1167,6 +1167,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('the controller accepts an id that is exactly a device word', '`aux-model-perf.csv` is not a device'), "the newest CHANGELOG section")
 
+    def test_guard_skips_an_older_ledger_with_a_device_name_id(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('the guard skips that ledger, so its deny text never prints a command the controller would refuse',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
