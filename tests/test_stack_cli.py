@@ -2983,7 +2983,9 @@ class RetireCliTests(StackCase):
         code, result = self.retire("--opt-in", "disable_cm_plugin")  # the failure is gone: the retry finishes the job
         self.assertEqual(code, 0, result)
         self.assertFalse(stack.si.granted("context_mode", "wire", self.home, self.env))
-        self.assertTrue(stack.si.opted_in("disable_cm_plugin", self.home, self.env))
+        # The first run already disabled the plugin in settings.json; the retry only removes hooks.json,
+        # so no gated change is applied and the opt-in stays unrecorded (fh/F-P3-5).
+        self.assertFalse(stack.si.opted_in("disable_cm_plugin", self.home, self.env))
 
     def test_retire_with_nothing_to_retire_does_not_record_disable_cm_plugin(self):
         self.hosts(claude=True, codex=False)

@@ -2674,7 +2674,10 @@ def cmd_retire(c):
                 if si.granted(tool, cap, c.home, c.env):
                     si.revoke([tool], [cap], source, c.home, c.env)
                     result["consent_revoked"].append("%s:%s" % (tool, cap))
-        if view.opt("disable_cm_plugin") and not si.opted_in("disable_cm_plugin", c.home, c.env):
+        gated_items = [item for item in result["items"] if item.get("gate") == "disable_cm_plugin"]
+        if (view.opt("disable_cm_plugin") and gated_items
+                and any(item["path"] in result["applied"] for item in gated_items)
+                and not si.opted_in("disable_cm_plugin", c.home, c.env)):
             si.opt_in(["disable_cm_plugin"], source, c.home, c.env)
     result["ok"] = not result["errors"]
     if result["ok"] and not applied.skipped:
