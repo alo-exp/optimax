@@ -9,8 +9,9 @@ Network filesystems are unsupported. The trusted host resolves exact model IDs, 
 rungs, dispatches natively, and independently reviews actual execution receipts.
 This engine never launches agents or changes native/global model settings.
 
-adopt_policy() or the first successful prepare appends ordered v1-to-v2-to-v3-to-v4-to-v5-to-v6
-policy events (one row per step; skipping a version is invalid). Historical rows
+adopt_policy() or the first successful prepare appends ordered v1-to-v2-to-v3-to-v4-to-v5-to-v6-to-v7
+policy events (one row per step; skipping a version is invalid). A ledger created by 0.7.6 starts on
+v7 even before any adoption row. Historical rows
 retain their original ordinal semantics. V2 retires old Executor tracks; v3
 preserves compatible Executor epochs/windows and retires old Advisor tracks. V4
 preserves Executor and Codex Advisor tracks and retires Claude Advisor tracks. V5
@@ -43,10 +44,12 @@ Assessments apply each prepared run's context floor.
 Status never adopts. Explicit on returns unapplied orchestrator suggestions.
 
 0.7.6 changes input handling, refusals and output only; it adds no stored ledger key and changes no stored
-meaning, so 0.7.4 and 0.7.5 controllers replay its ledgers identically. The controller works on the primary
-checkout (like the guard), so --root at a subdirectory or linked worktree is normalized and reported as
-root_normalized_from (sync and reconcile keep following the checkout they are given; --exact-root uses
---root verbatim, refused for on and prepare away from the primary). Lock waits give up after
+meaning, so on a ledger that has not adopted v7 and does not start on v7, 0.7.4 and 0.7.5 controllers
+replay its ledgers identically; versions before 0.7.6 cannot read a ledger that has adopted v7 or starts
+on v7. The controller works on the primary checkout (like the guard), so --root at a subdirectory or
+linked worktree is normalized and reported as root_normalized_from (sync and reconcile keep following
+the checkout they are given; --exact-root uses --root verbatim, refused for on and prepare away from the
+primary). Lock waits give up after
 OPTIMAX_LOCK_TIMEOUT seconds (default 15, 1-120). Model ids and efforts are matched to the stored spelling
 (case and vendor prefix, not snapshot dates) before storage. A damaged ledger is reported with its file, row, line
 and reason and a read-only `doctor` command; `doctor --repair` keeps the longest valid prefix after saving a
