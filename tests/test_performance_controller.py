@@ -257,6 +257,21 @@ class RootNormalisationTests(ControllerCase):
         self.assertIn("--exact-root --root %s" % sub, done.stderr)
         self.assertIn(str(repo), done.stderr)
 
+    def test_abandon_from_a_subdirectory_names_the_stray_ledger_and_exact_root(self):
+        repo = self.repo()
+        sub = repo / "pkg"
+        sub.mkdir()
+        run = self.make_stray(sub)
+        self.ok(repo, "u1", "s1", "on")
+        done = self.cli(sub, "u1", "s1", "abandon", run["run_id"], "--no-helper-id")
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(len(done.stderr.strip().splitlines()), 1)
+        self.assertIn("not in this ledger", done.stderr)
+        self.assertIn("--exact-root --root %s" % sub, done.stderr)
+        self.assertIn(str(self.ledger(sub, "u1")), done.stderr)
+        self.assertIn(str(repo), done.stderr)
+        self.assertNotIn("another project", done.stderr)
+
     def test_unknown_run_from_a_subdirectory_without_a_stray_ledger_still_names_exact_root(self):
         repo = self.repo()
         sub = repo / "pkg"
