@@ -308,6 +308,7 @@ Hooks and activation:
 - The stale project-default notice now includes the host skill invocation on both replacement commands.
 - SessionStart reports an incomplete holder scan instead of choosing a fallback identity when a ledger exceeds the scan's byte limit, and that is now the only case where it stops at the unknown-holder text: a scan of competing roots cut short by the count, the deadline or the listing falls through to the normal status command. The controller also reports that limit.
 - Activation guidance now lists the `OPTIMAX_DEFAULT=on` environment default alongside an explicit `on` and a saved `on --scope` default as a way a session turns on, and states that the hook only directs the explicit `on` flow and does not itself record an `on` event.
+- The SessionStart status command names the session holder's spelling in `--user` when `OPTIMAX_USER` differs from it only in letter case, so the command is not refused for letter case.
 
 Other scripts:
 
