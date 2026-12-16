@@ -141,6 +141,23 @@ class ReceiptTestCase(unittest.TestCase):
         self.assertEqual(env.get("USERPROFILE"), str(self.tmp / "home"))
         self.assertEqual(env.get("HOME"), str(self.tmp / "home"))
 
+    def test_run_script_child_env_carries_systemroot_when_present(self):
+        # Windows Python 3.9/3.10 child interpreters started with a scrubbed
+        # env can fail at startup without SYSTEMROOT; run_script must carry
+        # it over when the parent environment has it (as
+        # tests/test_activation.py CommandLineTests does).
+        captured = {}
+
+        def fake_run(args, **kwargs):
+            captured.update(kwargs)
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        with patch.dict(os.environ, {"SYSTEMROOT": "C:\\Windows"}):
+            with patch.object(subprocess, "run", side_effect=fake_run):
+                self.run_script("claude", "--agent-id", "x")
+        env = captured.get("env", {})
+        self.assertEqual(env.get("SYSTEMROOT"), "C:\\Windows")
+
     def claude(self, agent, *extra):
         return self.run_script("claude", "--agent-id", agent, "--projects-dir", str(self.projects), *extra)
 
