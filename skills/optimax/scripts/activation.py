@@ -1481,7 +1481,9 @@ def _hook_project(data, env, home):
     """The project the SessionStart hook describes: the candidates of _hook_bases, deduplicated.
 
     With competing roots, search for an on session before consulting standing defaults, as the guard does.
-    An off session or an incomplete survey must not be mistaken for an unset one. Returns (root, state, ledger),
+    An off session must not be mistaken for an unset one; a scan cut short by the file cap, the time budget
+    or enumeration is not proven, so it falls through to the normal selection below, while a ledger over the
+    byte limit still stops the hook. Returns (root, state, ledger),
     or None without a usable directory.
     """
     roots = []
@@ -1494,8 +1496,8 @@ def _hook_project(data, env, home):
     if len(roots) > 1:
         known, uncertain = None, False
         for root in roots:
-            holders, incomplete = _scan_session(root, data.get("session_id"), latest=True)
-            uncertain |= incomplete
+            holders, _incomplete, byte_limited = _scan_session_detail(root, data.get("session_id"), latest=True)
+            uncertain |= byte_limited  # only a byte limit stops the hook; a count/deadline/enumeration cut falls through
             selected = env.get("OPTIMAX_USER")
             if not _eligible_ledger_id(selected):
                 selected = read_pin(root)
