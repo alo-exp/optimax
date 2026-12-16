@@ -2045,6 +2045,23 @@ class ReleaseFixTests(Sandbox):
         self.assertIn("bounded Executors", text)
         self.assertIn("--root " + _hostcase.quote(_hostcase.expected_root(self.root)), text)
 
+    def test_competing_roots_with_a_file_capped_scan_print_a_status_command(self):
+        # Two competing roots; the inherited root's model-perf/ holds 2 ledger files but the
+        # holder scan is capped at 1, so it is incomplete. The count cut must not stop the hook:
+        # it falls through to normal root selection and prints a status command (calculator.md:72,
+        # policy.md:160), instead of only the unknown-holder text.
+        inherited = self.base / "inherited"
+        (inherited / "model-perf").mkdir(parents=True)
+        (inherited / ".git").mkdir()
+        (self.root / ".git").mkdir(parents=True, exist_ok=True)
+        for name in ("anna-model-perf.csv", "bert-model-perf.csv"):
+            (inherited / "model-perf" / name).write_text("x")
+        env = {"CLAUDE_PROJECT_DIR": str(inherited), "OPTIMAX_USER": "alice"}
+        with patch.object(activation, "_HOLDER_FILES", 1):
+            text = self.text(self.payload("resume", cwd=str(self.root)), env=env)
+        self.assertIn("--session sess-123 status", text)
+        self.assertNotIn("session holder is unknown", text)
+
     def test_env_project_with_a_default_wins_over_the_cwd_project(self):
         other = self.base / "other"
         other.mkdir()
