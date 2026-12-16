@@ -1308,6 +1308,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('lives under the stack home (`$optimax_stack_home`, default `~/.optimax/stack/`)',), "the newest CHANGELOG section")
 
+    def test_toml_rerun_command_probes_the_py_launcher(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('probes the `py` launcher (`py -3.13`, `py -3.12`, `py -3.11`)',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
