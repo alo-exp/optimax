@@ -3729,6 +3729,32 @@ class UnreadableConfigIsUnknownNotPassTests(NoTomlCase):
         check = self.check(result, "leanctx-hidden-tools")
         self.assertEqual(check["status"], "warn", check)
 
+    def test_verify_unknown_context_mode_does_not_fail_leanctx_execute_or_search(self):
+        self.full_stack()
+        self.put(self.codex_toml, '[mcp_servers.other]\ncommand = "x"\n')
+        self.put(self.leanctx_toml, 'disabled_tools = ["ctx_shell", "ctx_graph"]\n')
+        stack.si.grant(["leanctx"], ["install", "wire"], "test", self.home, self.env)
+        code, result = self.js("verify", "--tools", "leanctx", "--platform", "codex")
+        check = self.check(result, "leanctx-disabled-tools")
+        self.assertNotEqual(check["status"], "fail", check)
+        self.assertEqual(check["status"], "warn", check)
+        self.assertNotIn("ctx_execute", check["message"])
+        self.assertNotIn("ctx_search", check["message"])
+        self.assertIn(str(self.codex_toml), check["message"])
+        self.assertIn("unknown", check["message"].lower())
+
+    def test_verify_unknown_context_mode_still_fails_retained_tools(self):
+        self.full_stack()
+        self.put(self.codex_toml, '[mcp_servers.other]\ncommand = "x"\n')
+        self.put(self.leanctx_toml, 'disabled_tools = ["ctx_shell"]\n')
+        stack.si.grant(["leanctx"], ["install", "wire"], "test", self.home, self.env)
+        code, result = self.js("verify", "--tools", "leanctx", "--platform", "codex")
+        check = self.check(result, "leanctx-disabled-tools")
+        self.assertEqual(check["status"], "fail", check)
+        self.assertIn("ctx_graph", check["message"])
+        self.assertNotIn("ctx_execute", check["message"])
+        self.assertNotIn("ctx_search", check["message"])
+
     def test_an_unreadable_lean_ctx_config_is_cannot_read_not_invalid_and_not_a_failure(self):
         self.full_stack()
         self.put(self.leanctx_toml, 'rules_injection = "off"\n')
