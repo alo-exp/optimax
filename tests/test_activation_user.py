@@ -1327,9 +1327,12 @@ class WindowsQuotingTests(base.Sandbox):
 
     def test_characters_a_shell_would_expand_get_the_placeholder(self):
         for text in ("C:\\work\\a$b", "C:\\work\\a`b", "C:\\work\\$(x)", 'C:\\work\\a"b', "C:\\work\\%PATH%",
+                     "C:\\work\\a!b", "C:\\work\\!NAME!\\project",
                      "C:\\work\\", "\\\\server\\share\\dir", "C:\\work\\a\nb"):
             with self.subTest(text=text):
                 self.assertEqual(self.quoted(text), '"<project-root>"')
+        # The '<path>' placeholder used by printed on/status/doctor commands gets the same '!' treatment.
+        self.assertEqual(activation._shell_path("C:\\a!b\\p.py", "<path>", windows=True), '"<path>"')
 
     def test_the_posix_form_is_unchanged(self):
         with patch.object(activation, "_WINDOWS", False):

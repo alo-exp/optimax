@@ -405,7 +405,7 @@ class ReadyCommandQuotingTests(unittest.TestCase):
             return performance._ready_command(root, "sess", "claude")("me")
 
     def test_windows_roots_with_expandable_characters_get_the_placeholder(self):
-        for root in ("C:\\a$b", "C:\\a`b", 'C:\\a"b', "C:\\a%b%", "C:\\\\server\\share", "C:\\proj\\", "C:\\a\\\\b"):
+        for root in ("C:\\a$b", "C:\\a`b", 'C:\\a"b', "C:\\a%b%", "C:\\a!b", "C:\\!NAME!\\proj", "C:\\\\server\\share", "C:\\proj\\", "C:\\a\\\\b"):
             with self.subTest(root=root):
                 text = self.command(root, True)
                 self.assertIn('--root "<project-root>"', text)
