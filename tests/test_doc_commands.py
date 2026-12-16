@@ -1248,6 +1248,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('printed `relocate` remedy on windows uses the request-file form',), "the newest CHANGELOG section")
 
+    def test_windows_stdin_templates_carry_a_powershell_caveat(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('powershell-only caveat that names the git bash heredoc alternative',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
