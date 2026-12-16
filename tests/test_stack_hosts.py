@@ -43,7 +43,7 @@ def _home_patch_env(home):
     # Path.expanduser() (stack_hosts._override_dir) reads HOME on POSIX but
     # USERPROFILE on Windows, never HOME there; a patch around a tilde
     # override must name the fixture home under both keys.
-    return {"HOME": str(home)}
+    return {"HOME": str(home), "USERPROFILE": str(home)}
 
 
 class BomReaderTests(unittest.TestCase):
