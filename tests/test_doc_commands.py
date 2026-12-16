@@ -1324,6 +1324,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('resolves the npm `.cmd` or `.ps1` shim to its javascript entry',), "the newest CHANGELOG section")
 
+    def test_review_graph_docs_cover_read_only_and_unavailable(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('a read-only graph directory passes', 'no longer offers `unavailable` for a listed tool'), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
