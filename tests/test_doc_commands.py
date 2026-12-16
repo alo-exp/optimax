@@ -1228,6 +1228,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('help text qualifies its ledger-compatibility claim for v7 ledgers',), "the newest CHANGELOG section")
 
+    def test_abandon_says_the_owner_check_could_not_finish(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('the owner check could not finish when the scan of other ledgers is incomplete',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
