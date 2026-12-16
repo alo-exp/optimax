@@ -1212,6 +1212,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ("spell `--user` as the ledger's row 1 owner does",), "the newest CHANGELOG section")
 
+    def test_stop_hook_keeps_commands_with_a_placeholder(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('the stop hook still prints its `on`/`off`, `status` and `abandon` commands, with the placeholder',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
