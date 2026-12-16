@@ -1240,6 +1240,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ("differs only in letter case use the ledger's own spelling",), "the newest CHANGELOG section")
 
+    def test_off_with_case_variant_id_reports_a_healthy_ledger(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('no longer reports a healthy ledger as repaired on the first `off`', "`ledger_damaged: false` means the result loads under the ledger owner's id"), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
