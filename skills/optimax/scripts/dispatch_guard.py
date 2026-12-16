@@ -1522,14 +1522,15 @@ def _shown_root(holder, root):
 def _stdin_lines(base, verb, request, windows):
     """A one-line JSON template, usable under the headless script permission rule."""
     if windows:
-        # Unsafe Windows shell expansions in saved model names require the status template instead.
+        # Unsafe Windows shell expansions in saved model names require a request file instead.
         # Same set as _quote (_WINDOWS_UNSAFE) except '"': list2cmdline escapes it for the --% line,
         # and every JSON request holds one. '!' (cmd.exe delayed expansion) included (AV6).
         if _WINDOWS_UNSAFE.search("".join(char for char in request if char != '"')):
-            return ["Run {} status and fill in prepare_json_template.".format(base)]
+            return ["Run {} status, fill in its JSON with a request file, or use a request file instead of "
+                    "prepare_json_template.".format(base)]
         import subprocess
         argument = subprocess.list2cmdline([request])
-        return ["PowerShell only; in other shells run status and fill in prepare_json_template.",
+        return ["PowerShell only; in other shells use a request file instead.",
                 "{} {} --json --% {}".format(base, verb, argument)]
     argument = shlex.quote(request)
     return ["{} {} --json {}".format(base, verb, argument)]
