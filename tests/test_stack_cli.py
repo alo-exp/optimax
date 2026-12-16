@@ -2006,6 +2006,17 @@ class LeanctxTelemetryCliTests(StackCase):
 
 
 class LeanctxExecuteLanguagesCliTests(StackCase):
+    def test_not_selected_leanctx_does_not_keep_execute_languages_opt_in(self):
+        # fh/F-P3-6: only the named gate is at issue here; an unselected leanctx is
+        # "not installed" for this command (its change cannot happen in a graphify wire).
+        self.fake_tools(("graphify", "graphify-mcp"))
+        self.hosts(codex=False)
+        code, result = self.js("wire", "--tools", "graphify", "--platform", "claude", "--yes",
+                               "--opt-in", "leanctx_execute_languages")
+        self.assertEqual(code, 0, result)
+        self.assertFalse(stack.si.opted_in("leanctx_execute_languages", self.home, self.env), result)
+        self.assertIn("leanctx_execute_languages", result.get("failed_opt_ins", []), result)
+
     def test_missing_leanctx_does_not_keep_fresh_language_opt_in(self):
         self.hosts(codex=False)
         code, result = self.js("wire", "--tools", "leanctx", "--platform", "claude", "--yes",
