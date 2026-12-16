@@ -1332,6 +1332,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('names the advisor one-line template beside the executor and assess templates',), "the newest CHANGELOG section")
 
+    def test_headless_docs_explain_a_denied_controller_command(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('a denied controller command leaves the session unset and helper dispatch is denied',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
