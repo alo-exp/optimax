@@ -51,12 +51,18 @@ class LedgerSyncTests(unittest.TestCase):
         self.environment = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "HOME": str(self.base / "home"),
+            # Windows Path.home() (performance._locked_windows) reads USERPROFILE, never HOME.
+            "USERPROFILE": str(self.base / "home"),
             "GIT_CONFIG_GLOBAL": str(self.base / "gitconfig"),
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_AUTHOR_NAME": "Optimax Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
             "GIT_COMMITTER_NAME": "Optimax Test", "GIT_COMMITTER_EMAIL": "test@example.invalid",
             "OPTIMAX_PREFS_PATH": str(self.base / "home" / "prefs.json"),
         }
+        self._expected_systemroot = os.environ.get("SYSTEMROOT")
+        if self._expected_systemroot is not None:
+            # clear=True below would otherwise drop SYSTEMROOT for git/child processes on Windows.
+            self.environment["SYSTEMROOT"] = self._expected_systemroot
         patcher = patch.dict(os.environ, self.environment, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -112,6 +118,12 @@ class LedgerSyncTests(unittest.TestCase):
     def merge_to_main(self, path, branch):
         """Simulate a PR merge that fast-forwards origin/main to the thread branch."""
         git(path, "push", "-q", "origin", "refs/heads/%s:refs/heads/main" % branch)
+
+    def test_in_process_engine_uses_sandbox_home(self):
+        self.assertEqual(self.environment.get("USERPROFILE"), str(self.base / "home"))
+        if self._expected_systemroot is not None:
+            self.assertEqual(self.environment.get("SYSTEMROOT"), self._expected_systemroot)
+        self.assertEqual(Path.home(), self.base / "home")
 
     def test_large_valid_ledger_sync_and_doctor_ignore_damage_cap(self):
         root = self.clone("large", "thread-large")

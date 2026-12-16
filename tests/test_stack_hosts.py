@@ -39,6 +39,13 @@ def group(matcher, *commands):
     return {"matcher": matcher, "hooks": [{"type": "command", "command": c} for c in commands]}
 
 
+def _home_patch_env(home):
+    # Path.expanduser() (stack_hosts._override_dir) reads HOME on POSIX but
+    # USERPROFILE on Windows, never HOME there; a patch around a tilde
+    # override must name the fixture home under both keys.
+    return {"HOME": str(home), "USERPROFILE": str(home)}
+
+
 class BomReaderTests(unittest.TestCase):
     def test_shared_reader_decodes_bom_and_plain_utf8(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1291,7 +1298,7 @@ class HostDirectoryEnvTests(HostCase):
 
     def test_tilde_overrides_expand_like_the_absolute_spelling(self):
         # PXa-5 reference behaviour: stack already expands a leading ~; the other consumers must agree with it.
-        with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
+        with mock.patch.dict(os.environ, _home_patch_env(self.home)):
             self.assertEqual(sh.codex_dir(self.home, {"CODEX_HOME": "~/.codex-alt"}), self.home / ".codex-alt")
             self.assertEqual(sh.codex_config_path(self.home, {"CODEX_HOME": "~/.codex-alt"}),
                              self.home / ".codex-alt" / "config.toml")
@@ -1300,6 +1307,10 @@ class HostDirectoryEnvTests(HostCase):
                              self.home / ".claude-alt" / ".claude.json")
             self.assertEqual(sh.codex_dir(self.home, {"CODEX_HOME": "~/.codex-alt"}),
                              sh.codex_dir(self.home, {"CODEX_HOME": str(self.home / ".codex-alt")}))
+
+    def test_tilde_patch_names_a_windows_home(self):
+        self.assertEqual(_home_patch_env(self.home),
+                         {"HOME": str(self.home), "USERPROFILE": str(self.home)})
 
     def test_planners_read_and_write_the_overridden_files(self):
         env = dict(self.env, CLAUDE_CONFIG_DIR=str(self.root / "cc"))

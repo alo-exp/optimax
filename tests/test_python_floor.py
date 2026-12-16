@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills" / "optimax" / "scripts"
@@ -154,6 +155,18 @@ class FloorSyntaxTests(unittest.TestCase):
             with self.subTest(script=str(path.relative_to(ROOT))):
                 self.assertEqual(violations(path.read_text(encoding="utf-8"), str(path)), [])
 
+    def test_python39_smoke_env_names_a_windows_home(self):
+        # Windows Path.home() (performance._locked_windows) reads USERPROFILE, never HOME, and
+        # a scrubbed env needs SYSTEMROOT for 3.9 child startup; the smoke env must name both.
+        case = Python39SmokeTests("test_the_controller_commands_run_under_python_39")
+        try:
+            with patch.dict(os.environ, {"SYSTEMROOT": "C:\\Windows"}):
+                case.setUp()
+            self.assertEqual(case.env["USERPROFILE"], str(case.home))
+            self.assertEqual(case.env["SYSTEMROOT"], "C:\\Windows")
+        finally:
+            case.doCleanups()
+
 
 class DenyListSelfTests(unittest.TestCase):
     """The checker itself: it must flag what broke 0.7.5 on 3.9 and leave valid 3.9 code alone."""
@@ -215,7 +228,11 @@ class Python39SmokeTests(unittest.TestCase):
         self.root.mkdir()
         self.python = find_python39()
         self.env = {"HOME": str(self.home), "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-                    "LANG": "C.UTF-8"}
+                    # Windows Path.home() (performance._locked_windows) reads USERPROFILE, never HOME.
+                    "USERPROFILE": str(self.home), "LANG": "C.UTF-8"}
+        if "SYSTEMROOT" in os.environ:
+            # A scrubbed child env needs SYSTEMROOT for Windows 3.9 startup.
+            self.env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
 
     def run39(self, script, *arguments, stdin=None):
         return subprocess.run([self.python, "-I", "-B", str(SCRIPTS / script), *arguments], input=stdin,
