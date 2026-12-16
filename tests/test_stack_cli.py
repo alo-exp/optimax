@@ -4057,6 +4057,28 @@ class UnreadableConfigIsUnknownNotPassTests(NoTomlCase):
                 self.assertTrue(matching, notes)
                 self.assertIn("until", matching[0].lower(), matching[0])
 
+    def test_plan_and_wire_still_name_the_unreadable_config_when_kept_tools_cannot_be_read(self):
+        # The kept list cannot be read without tomllib (a non-string entry), and nothing overlap-shaped is
+        # exposed: plan and wire still name the unreadable config, without naming tools they have no evidence for.
+        self.fake_tools()
+        self.hosts(codex=False)
+        self.put(self.codex_toml, "model = \n")
+        self.put(self.leanctx_toml,
+                 'disabled_tools = ["ctx_execute", "ctx_search", "ctx_shell", "ctx_graph", 1]\n')
+        stack.si.grant(["leanctx"], ["install", "wire"], "test", self.home, self.env)
+        for argv, notes_of in (
+                (("plan", "--tools", "leanctx", "--platform", "claude"),
+                 lambda result: result["wire"]["notes"]),
+                (("wire", "--tools", "leanctx", "--yes", "--dry-run", "--platform", "claude"),
+                 lambda result: result["notes"])):
+            with self.subTest(command=argv[0]):
+                code, result = self.js(*argv)
+                notes = notes_of(result)
+                matching = [n for n in notes if "unknown" in n.lower() and str(self.codex_toml) in n]
+                self.assertTrue(matching, notes)
+                self.assertIn("until", matching[0].lower(), matching[0])
+                self.assertNotIn("ctx_execute", matching[0], matching[0])
+
     def test_a_known_absent_context_mode_still_leaves_them_available(self):
         self.fake_tools()
         self.hosts(codex=False)
