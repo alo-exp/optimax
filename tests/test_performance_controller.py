@@ -2062,6 +2062,23 @@ class TemplateTests(ControllerCase):
         self.assertIn('--session "s1"', lines[2])
         self.assertNotIn("<<'EOF'", templates["prepare_template"])
 
+    def test_windows_stdin_templates_carry_a_powershell_caveat(self):
+        engine = Engine(self.root, "u1")
+        engine.set_enabled("s1", True)
+        state = engine._state(engine._load())
+        templates = engine._templates("s1", state, "claude", windows=True)
+        instruction = templates["assess_instruction"]
+        self.assertIn("Windows stdin templates are PowerShell here-strings", instruction)
+        self.assertIn("Git Bash", instruction)
+        self.assertIn("<<'EOF'", instruction)
+        self.assertIn("request file", instruction)
+        # The stdin form itself stays a PowerShell here-string on Windows.
+        self.assertEqual(templates["prepare_template"].split("\n")[0], "@'")
+        # The POSIX wording carries no Windows shell caveat.
+        posix = engine._templates("s1", state, "claude", windows=False)["assess_instruction"]
+        self.assertNotIn("Git Bash", posix)
+        self.assertNotIn("Windows stdin templates", posix)
+
 
 class CodexPrepareNoticeTests(ControllerCase):
     NOTICE = ("Tell the user now. In-session /hooks may show Trusted while the runtime refuses; start a new "

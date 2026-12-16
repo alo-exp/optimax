@@ -3356,6 +3356,9 @@ class StatusTemplatesOnlyWhenOnDocTests(unittest.TestCase):
             "skills/optimax/references/calculator.md": (
                 "while off or unset, `status` prints none of these templates and `pending_runs` is empty",
                 "while the session is on they also print",
+                "on windows the stdin templates are powershell here-strings",
+                "in git bash use",
+                "or a request file instead",
             ),
         }
         for path, phrases in expectations.items():
