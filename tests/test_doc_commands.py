@@ -1163,6 +1163,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         self.assertDocHasAll(text, ('running one as a script writes no `__pycache__`', 'importing a shipped helper still needs `-b`'), "the newest CHANGELOG section")
         self.assertDocLacks(text, 'so running one writes no `__pycache__`', "the newest CHANGELOG section")
 
+    def test_exact_windows_device_word_is_accepted_by_the_controller(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('the controller accepts an id that is exactly a device word', '`aux-model-perf.csv` is not a device'), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
