@@ -2479,6 +2479,22 @@ class CaseVariantUserTests(ControllerCase):
         self.assertEqual(json.loads(last[-1])["enabled"], False)
         self.assertEqual({row[4] for row in read_records(self.path)[1:]}, {"u1"})
 
+    def test_case_only_off_reports_neither_repaired_nor_damaged_twice(self):
+        owner = Engine(self.root, "Alice")
+        owner.set_enabled("s2", True)
+        folded = Engine(self.root, "alice")
+        folded.path = owner.path  # what a case-insensitive volume resolves `alice-model-perf.csv` to
+        first = folded.set_enabled("s2", False)
+        self.assertTrue(first["changed"])
+        self.assertIs(first["ledger_repaired"], False)
+        self.assertIs(first["ledger_damaged"], False)
+        second = folded.set_enabled("s2", False)
+        self.assertFalse(second["changed"])
+        self.assertIs(second["ledger_repaired"], False)
+        self.assertIs(second["ledger_damaged"], False)
+        self.assertNotIn("other commands still fail", second["hint"])
+        self.assertEqual(Engine(self.root, "Alice").status("s2")["session_state"], "off")
+
     def test_off_refuses_when_the_ledger_belongs_to_a_different_user(self):
         before = self.path.read_bytes()
         engine = Engine(self.root, "someone-else")
