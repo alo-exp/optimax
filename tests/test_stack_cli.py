@@ -6234,6 +6234,19 @@ class DiffRedactionUnitTests(unittest.TestCase):
             case.run(result)
         self.assertTrue(result.wasSuccessful(), result.failures + result.errors)
 
+    def test_a_compact_json_change_after_a_secret_query_value_is_shown(self):
+        # r2em/F-C2-2: masking the whole compact one-line diff line must stop the secret
+        # query value at the end of its JSON string, so a later change stays visible.
+        secret = "oldsecret-token-value"
+        before = json.dumps({"mcpServers": {"s": {"url": "https://h/x?token=" + secret,
+                                                   "command": "oldcmd"}}}, separators=(",", ":")) + "\n"
+        after = before.replace('"command":"oldcmd"', '"command":"newcmd"')
+        diff = stack.unified(before, after, Path("/home/u/.claude.json"))
+        self.assertNotIn(secret, diff)
+        self.assertIn('"command":"oldcmd"', diff)
+        self.assertIn('"command":"newcmd"', diff)
+        self.assertIn("token=<redacted>", diff)
+
     def test_a_compact_one_line_json_diff_hides_url_passwords(self):
         db_password = "Sup3rS3cret"
         proxy_password = "Pr0xyPw"
