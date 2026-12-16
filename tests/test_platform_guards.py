@@ -1533,5 +1533,54 @@ class CliBooleanAdviceScanTests(unittest.TestCase):
         self.assertEqual([], found)
 
 
+
+CHILD_CALLS = ("run", "Popen", "check_output", "check_call", "call")
+
+
+def _is_scrubbed(value):
+    """A child env built from nothing: a dict literal with no ** spread, or dict(...) with no base mapping."""
+    if isinstance(value, ast.Dict):
+        return None not in value.keys
+    return (isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id == "dict"
+            and not value.args and not any(k.arg is None for k in value.keywords))
+
+
+def scrubbed_child_envs(source):
+    """(function, line) for each subprocess call given a scrubbed env in a function that never names SYSTEMROOT."""
+    tree = ast.parse(source)
+    hits = []
+    for function in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
+        text = ast.get_source_segment(source, function) or ""
+        if "SYSTEMROOT" in text:
+            continue
+        built = {t.id for n in ast.walk(function) if isinstance(n, ast.Assign) and _is_scrubbed(n.value)
+                 for t in n.targets if isinstance(t, ast.Name)}
+        for node in ast.walk(function):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and isinstance(node.func.value, ast.Name) and node.func.value.id == "subprocess"
+                    and node.func.attr in CHILD_CALLS):
+                continue
+            for keyword in node.keywords:
+                if keyword.arg == "env" and (_is_scrubbed(keyword.value) or
+                                             (isinstance(keyword.value, ast.Name) and keyword.value.id in built)):
+                    hits.append((function.name, node.lineno))
+    return hits
+
+
+class ChildEnvironmentScanTests(unittest.TestCase):
+    def test_scrubbed_child_environments_carry_systemroot(self):
+        # F-PXb-3 sweep (C36): a Windows child started with an env that drops SYSTEMROOT cannot initialise
+        # Python's random and socket support, so every scrubbed child env in the suite carries it over.
+        sample = ("def a():\n subprocess.run(['x'], env={'HOME': h})\n"
+                  "def b():\n env = {'PATH': p}\n subprocess.Popen(['x'], env=env)\n"
+                  "def c():\n env = {'PATH': p}\n if os.environ.get('SYSTEMROOT'):\n  env['SYSTEMROOT'] = 'r'\n"
+                  " subprocess.run(['x'], env=env)\n"
+                  "def d():\n subprocess.run(['x'], env=dict(os.environ, A='1'))\n"
+                  "def e():\n subprocess.run(['x'], env={**os.environ, 'A': '1'})\n")
+        self.assertEqual(scrubbed_child_envs(sample), [("a", 2), ("b", 5)])
+        unsafe = ["%s:%s:%s" % (path.name, name, line) for path in sorted(HERE.glob("*.py"))
+                  for name, line in scrubbed_child_envs(path.read_text(encoding="utf-8"))]
+        self.assertEqual(unsafe, [])
+
 if __name__ == "__main__":
     unittest.main()
