@@ -299,6 +299,17 @@ class ContextStackPlatformDocTests(unittest.TestCase):
         self.assertIn("cannot be read", unknown_policy)
         self.assertIn("stay hidden", unknown_policy)
 
+    def site_overlap_paragraph(self):
+        text = read("site/content/docs/context-stack.md")
+        start = text.index("The overlap between LeanCTX and the other owners")
+        return normal(text[start:].split("\n\n", 1)[0])
+
+    def test_site_overlap_paragraph_says_a_registered_context_mode_hides_its_families(self):
+        paragraph = self.site_overlap_paragraph()
+        self.assertIn("while context mode is still registered", paragraph)
+        for family in ("execute", "search", "fetch", "url_read", "index"):
+            self.assertIn(family, paragraph)
+
     def test_codex_plugin_trust_covers_installed_file_edits(self):
         for path in ("skills/context-stack/SKILL.md", "skills/context-stack/references/routing.md"):
             with self.subTest(path=path):
