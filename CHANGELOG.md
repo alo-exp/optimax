@@ -466,6 +466,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - `.env` plan and wire diffs no longer show an unchanged first or last line as changed when the file has a UTF-8 BOM or no final newline, so a URL password under a name that does not look secret is neither shown as a false change nor exposed.
 - `retire` records `disable_cm_plugin` only when it disables an enabled Context Mode plugin; a retire with nothing to retire leaves the opt-in unrecorded.
 - The receipt of the lean-ctx disabled tools that Optimax owns lives under the stack home (`$OPTIMAX_STACK_HOME`, default `~/.optimax/stack/`) instead of beside lean-ctx's `config.toml`, so clearing that folder resets what Optimax owns. A receipt that an older version wrote beside the config is still read.
+- On Windows, when no `python3.x` name is on PATH, the TOML re-run command probes the `py` launcher (`py -3.13`, `py -3.12`, `py -3.11`), so it names an interpreter that a python.org install has.
 
 Release and packaging:
 
