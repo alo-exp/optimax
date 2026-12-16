@@ -1538,6 +1538,46 @@ class LedgerSelectionTests(GuardCase):
                 self.assertIn("--user alice", text, text)
                 self.assertNotIn("--user Alice", text, text)
 
+    def test_a_device_name_ledger_from_0_7_5_does_not_block_a_dispatch(self):
+        # F-PXa-1: 0.7.5 accepted a device-name user id, so `con-model-perf.csv` may hold an enabled
+        # session. The 0.7.6 controller refuses `--user con`, so a deny built from it could never be
+        # acted on; like activation and the controller scan, the guard must not consider the ledger.
+        self.write_ledger("con", [self.session_entry(enabled=True)])
+        self.assertAllowed(self.payload(), env=self.env_without_user())
+
+    def test_a_device_name_ledger_with_a_pending_run_does_not_block_a_stop(self):
+        run_id = "ab" * 16
+        self.write_ledger("con", [self.session_entry(enabled=True),
+                                  ("launch", dict(session=SESSION, session_generation="g" * 32, platform="claude",
+                                                  role="executor", tier="low", model_id="m", effort="high"), run_id)])
+        stop = {"session_id": SESSION, "cwd": str(self.root), "hook_event_name": "Stop",
+                "stop_hook_active": False, "permission_mode": "auto",
+                "transcript_path": "/home/x/.claude/projects/p/%s.jsonl" % SESSION}
+        self.assertAllowed(stop, env=self.env_without_user())
+
+    def test_device_name_ledgers_are_not_candidates_but_safe_lookalikes_are(self):
+        import dispatch_guard
+
+        directory = self.root / "model-perf"
+        directory.mkdir(exist_ok=True)
+        # A dotted device stem cannot be created on Windows (the OS reserves it), so the plain
+        # hyphenated stems carry the check there; the named-user pin covers the dotted forms.
+        bad = ("con", "aux", "nul", "com1", "lpt1") + (() if os.name == "nt" else ("con.smith", "CON.x"))
+        good = ("alice", "auxiliary", "console.x", "alice.con", "com10", "a.com1")
+        for user in bad + good:
+            (directory / (user + "-model-perf.csv")).touch()
+        try:
+            paths = [path for path, _ in dispatch_guard._ledger_paths(str(self.root), [])]
+            for user in bad:
+                with self.subTest(user=user):
+                    self.assertNotIn(str(directory / (user + "-model-perf.csv")), paths)
+            for user in good:
+                with self.subTest(user=user):
+                    self.assertIn(str(directory / (user + "-model-perf.csv")), paths)
+        finally:
+            for user in bad + good:
+                (directory / (user + "-model-perf.csv")).unlink(missing_ok=True)
+
 
 class BaseDirectoryTests(GuardCase):
     """B7: try CLAUDE_PROJECT_DIR then the payload cwd; the first root whose ledger has the session on decides."""
@@ -4062,22 +4102,18 @@ class BatchThreeGuardTests(GuardCase):
         self.assertIn("--user alice ", dispatch_guard._base_command("/p", "s1", "/x", "alice", False))  # unchanged
         self.assertIn('--user="-x" ', dispatch_guard._base_command("C:\\p", "s1", "C:\\x", "-x", True))
 
-    def test_a_stray_dash_ledger_file_gives_commands_that_argparse_accepts(self):
-        # A file named `-x-model-perf.csv` holds the session: the printed commands name user `-x`.
+    def test_a_stray_dash_ledger_file_is_not_a_candidate(self):
+        # A file named `-x-model-perf.csv` is not a ledger the controller can open either: `-x`
+        # fails its safe user id rule (an alphanumeric first character) just as a device name
+        # does, so the guard must not print `--user=-x` commands for it.
+        import dispatch_guard
+
         run_id = "ab" * 16
-        self.write_ledger("-x", [self.session_entry(), ("launch", dict(session=SESSION, session_generation="g" * 32,
-                                                                       role="executor", tier="low", model_id="m",
-                                                                       effort="high", platform="claude"), run_id)])
-        reason = self.stop_reason("claude")
-        line = next(item for item in reason.splitlines() if " --user" in item)
-        argv = _hostcase.split(line)
-        self.assertIn("--user=-x", argv)
-        argv = argv[:argv.index("--session") + 2]
-        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.home)}
-        result = subprocess.run([sys.executable, "-I", "-B", str(PERFORMANCE), *argv[4:], "status"],
-                                capture_output=True, text=True, env=env, timeout=60)
-        self.assertNotIn("expected one argument", result.stderr)
-        self.assertNotEqual(result.returncode, 2, result.stderr)
+        path = self.write_ledger("-x", [self.session_entry(), ("launch", dict(session=SESSION, session_generation="g" * 32,
+                                                                              role="executor", tier="low", model_id="m",
+                                                                              effort="high", platform="claude"), run_id)])
+        self.assertNotIn(str(path), [candidate for candidate, _ in dispatch_guard._ledger_paths(str(self.root), [])])
+        self.assertAllowed(self.stop_payload("claude"))
 
     # ------------------------------------------------------------ PX-R1-01
     def test_reference_hook_explanation_promises(self):
