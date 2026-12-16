@@ -105,6 +105,9 @@ class ReceiptTestCase(unittest.TestCase):
     def run_script(self, *args, tz=None, extra_env=None):
         env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.tmp / "home"),
                "USERPROFILE": str(self.tmp / "home")}
+        systemroot = os.environ.get("SYSTEMROOT")
+        if systemroot:
+            env["SYSTEMROOT"] = systemroot
         if tz:
             env["TZ"] = tz
         env.update(extra_env or {})
@@ -694,6 +697,9 @@ class CodexReceiptTests(ReceiptTestCase):
         # The child's rollout lives in the writer's local-date folder 2026/12/03 while
         # its UTC start is 2026-12-02T16:53Z. At 17:00Z Sydney is already on 12-03.
         env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.tmp / "home"), "TZ": "Australia/Sydney"}
+        systemroot = os.environ.get("SYSTEMROOT")
+        if systemroot:
+            env["SYSTEMROOT"] = systemroot
         local_date = subprocess.check_output(
             [sys.executable, "-I", "-B", "-c",
              "from datetime import datetime, timezone; print(datetime(2026, 12, 2, 17, tzinfo=timezone.utc).astimezone().date())"],
