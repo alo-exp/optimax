@@ -1464,6 +1464,11 @@ class UserIdDocTests(DocTestCase):
             "never uses the network", "output only",
         ), "calculator.md")
 
+    def test_an_unfinished_ledger_listing_stops_with_the_choice(self):
+        text = normal(read("skills/optimax/references/calculator.md"))
+        sentence = next((part for part in re.split(r"(?<=[.!?])\s+", text) if "cannot all be listed" in part), "")
+        self.assertDocHasAll(sentence, ("model-perf/", "4,096", "2.5 s", "needs a choice"), "calculator.md")
+
     def test_the_pin_file_location_and_privacy_are_documented(self):
         text = normal(read("skills/optimax/references/calculator.md"))
         self.assertDocHasAll(text, (".git/optimax/", ".optimax/", "never committed", "owner-checked"), "calculator.md")
