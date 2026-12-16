@@ -1868,6 +1868,14 @@ def execute_wire(c, view, w, post_install=True):
             failed.update(g for g, on in gate_flags.items() if on)
         elif not applied.skipped:
             w.completed_gates.update(g for g, on in gate_flags.items() if on)
+            # fh/F-P3-7: a drifting shared 'leanctx' entry yields an "info" not-disabling change,
+            # neither an error nor blocked, yet the plugin stays enabled: the gated change did not
+            # happen, so a fresh disable_cm_plugin opt-in must not be kept. A CI skip is above:
+            # applied.skipped keeps the grant, as at 4b.
+            if gate_flags.get("disable_cm_plugin") and any(
+                    ch.kind == "info" and "not disabling" in ch.description for ch in changes):
+                failed.add("disable_cm_plugin")
+                w.completed_gates.discard("disable_cm_plugin")
     # 4b. lean-ctx dependent opt-ins when leanctx is not wired (not selected, or named but not installed):
     # their gated changes cannot happen in this command, so a fresh opt-in must not be kept (ox/F-P3-2).
     # repair_tool_config's instruction-block writes are planned only for a wired leanctx, and
