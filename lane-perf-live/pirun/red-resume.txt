@@ -1,0 +1,11 @@
+FAIL finish: pi gets the lean flags, extras, model, thinking and prompt; --freehand is not on argv :: [ "$(cat $FAKELOG)" = "-p --no-skills --offline --no-context-files --mode json --agent-dir $T/agent --session-dir $T/a.session --model omniroute/codex/m1 --thinking high finish" ]
+FAIL lean: PILEAN=0 drops the lean flags but freehand still goes by env :: [ "$(cat $FAKELOG)" = "-p --mode json --agent-dir $T/agent --session-dir $T/ln2.session --model omniroute/codex/m1 --thinking high finish" ] && grep -q PI_FREEHAND=1 $FAKELOG.env
+FAIL lean: a flag the caller already passes is not repeated, others are kept :: [ "$(cat $FAKELOG)" = "-p --offline --no-context-files --no-skills --no-extensions --mode json --agent-dir $T/agent --session-dir $T/ln3.session --model omniroute/codex/m1 --thinking high finish" ]
+FAIL resume: try 2 continues the same session with the continue prompt :: [ $rc = 0 ] && [ "$(field $T/rs1 tries)" = 2 ] && sed -n 2p $FAKELOG.all | grep -q -- "--session-dir $T/rs1.session --continue" && sed -n 2p $FAKELOG.all | grep -q "You were interrupted"
+FAIL resume: .model says the try resumes :: grep -q "^try 2 resumes the session" $T/rs1.model
+FAIL resume: a try that failed before any assistant turn reruns the brief fresh :: [ $rc = 0 ] && ! sed -n 2p $FAKELOG.all | grep -q -- "--continue" && sed -n 2p $FAKELOG.all | grep -q "flaky$" && [ -d $T/rs2.session.try1 ]
+FAIL resume: a rejected resume (4xx) falls back to a fresh rerun, not a used try :: [ $rc = 0 ] && [ "$(field $T/rs3 tries)" = 3 ] && grep -q "resume-rejected" $T/rs3.model && ! sed -n 3p $FAKELOG.all | grep -q -- "--continue"
+FAIL resume: at most PIMAXRESUME (2) resumes, then fresh :: [ "$(grep -c "resumes the session" $T/rs4.model)" = 2 ] && [ "$(grep -c -- "--continue" $FAKELOG.all)" = 2 ]
+FAIL resume: a worktree changed between tries means a fresh rerun :: [ $rc = 0 ] && grep -q "worktree changed" $T/rs5.model && ! sed -n 2p $FAKELOG.all | grep -q -- "--continue"
+FAIL resume: a second pirun on the same --out is refused while the first lives :: [ $rc = 125 ] && [ "$(field $T/rs7 reason)" = launch-failed ]
+pass=95 fail=10

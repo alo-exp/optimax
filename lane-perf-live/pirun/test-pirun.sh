@@ -11,7 +11,7 @@ printf 'import sys\nprint("report of", sum(1 for _ in open(sys.argv[1])), "event
 cat > $T/fakepi.sh <<'F'
 #!/bin/bash
 # fakepi.sh <pi args...> <mode>: the last argument (the prompt) picks the behaviour.
-for m; do :; done; printf '%s\n' "$*" > $FAKELOG; pwd > $FAKELOG.cwd; env | grep '^PI_FREEHAND=' > $FAKELOG.env
+for m; do :; done; printf '%s\n' "$*" > $FAKELOG; printf '%s\n' "$*" >> $FAKELOG.all; pwd > $FAKELOG.cwd; env | grep '^PI_FREEHAND=' > $FAKELOG.env
 n=$(($(cat $FAKECOUNT 2>/dev/null || echo 0)+1)); echo $n > $FAKECOUNT
 case $m in
   finish) echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}';;
@@ -26,6 +26,12 @@ case $m in
        echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}';;
   slowcap) sleep 3; echo '{"type":"auto_retry_end","success":false,"finalError":"503: overloaded"}'; exit 1;;
   down) echo '{"type":"auto_retry_end","success":false,"finalError":"503: overloaded"}'; exit 1;;
+  resumeflaky) if [ $n = 1 ]; then echo '{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse"}}'; echo '{"type":"auto_retry_end","success":false,"finalError":"503: overloaded"}'; exit 1; fi
+         echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}';;
+  rejectresume) case " $* " in *" --continue "*) echo '{"type":"auto_retry_end","success":false,"finalError":"400: invalid_request_error: tool_use ids were found without tool_result blocks"}'; exit 1;; esac
+         if [ $n = 1 ]; then echo '{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse"}}'; echo '{"type":"auto_retry_end","success":false,"finalError":"503: overloaded"}'; exit 1; fi
+         echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}';;
+  alwaysmid) echo '{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse"}}'; echo '{"type":"auto_retry_end","success":false,"finalError":"503: overloaded"}'; exit 1;;
   noise) echo '{"type":"auto_retry_start","attempt":1,"errorMessage":"503 ALL_TARGETS_SKIPPED 429 resets at 2099-01-01T00:00:00Z"}'
          echo '{"type":"tool_execution_end","result":{"content":[{"type":"text","text":"grep 503 ALL_TARGETS_SKIPPED finalError 429"}]}}'
          echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}';;
@@ -77,7 +83,7 @@ run a 30 finish -- --freehand; rc=$?
 check "finish: returns 0" '[ $rc = 0 ]' $T/a
 check "finish: exit file 0" '[ "$(cat $T/a.exit)" = 0 ]' $T/a
 check "finish: pi gets the lean flags, extras, model, thinking and prompt; --freehand is not on argv" \
-  '[ "$(cat $FAKELOG)" = "-p --no-skills --offline --no-context-files --mode json --agent-dir $T/agent --no-session --model omniroute/codex/m1 --thinking high finish" ]' $T/a
+  '[ "$(cat $FAKELOG)" = "-p --no-skills --offline --no-context-files --mode json --agent-dir $T/agent --session-dir $T/a.session --model omniroute/codex/m1 --thinking high finish" ]' $T/a
 check "finish: freehand goes to pi as PI_FREEHAND=1" 'grep -q "^PI_FREEHAND=1$" $FAKELOG.env' $T/a
 check "finish: pi runs in --cwd" '[ "$(cat $FAKELOG.cwd)" = $T/wd ]' $T/a
 check "finish: events captured" 'grep -q message_end $T/a.events.jsonl' $T/a
@@ -284,12 +290,32 @@ check "default hold: PIHOLDDEFAULT=0 turns the default patterns off" '[ "$(field
 # 20k lean flags and freehand by environment
 run ln1 30 finish; check "lean: no --freehand, PI_FREEHAND not set" '! grep -q PI_FREEHAND=1 $FAKELOG.env' $T/ln1
 PILEAN=0 run ln2 30 finish -- --freehand
-check "lean: PILEAN=0 drops the lean flags but freehand still goes by env" '[ "$(cat $FAKELOG)" = "-p --mode json --agent-dir $T/agent --no-session --model omniroute/codex/m1 --thinking high finish" ] && grep -q PI_FREEHAND=1 $FAKELOG.env' $T/ln2
+check "lean: PILEAN=0 drops the lean flags but freehand still goes by env" '[ "$(cat $FAKELOG)" = "-p --mode json --agent-dir $T/agent --session-dir $T/ln2.session --model omniroute/codex/m1 --thinking high finish" ] && grep -q PI_FREEHAND=1 $FAKELOG.env' $T/ln2
 run ln3 30 finish -- --no-skills --no-extensions
-check "lean: a flag the caller already passes is not repeated, others are kept" '[ "$(cat $FAKELOG)" = "-p --offline --no-context-files --no-skills --no-extensions --mode json --agent-dir $T/agent --no-session --model omniroute/codex/m1 --thinking high finish" ]' $T/ln3
+check "lean: a flag the caller already passes is not repeated, others are kept" '[ "$(cat $FAKELOG)" = "-p --offline --no-context-files --no-skills --no-extensions --mode json --agent-dir $T/agent --session-dir $T/ln3.session --model omniroute/codex/m1 --thinking high finish" ]' $T/ln3
 # 20l a fresh state dir is left with no temp files
 PISTATE=$T/state-fresh runm fs1 fresh/m1 30 finish
 check "state: no *.tmp.* files left in a fresh PISTATE" '[ -z "$(find $T/state-fresh -name "*.tmp*" 2>/dev/null)" ]' $T/fs1
+# 20m resume (V6): a try that failed after an assistant turn continues its session; else a fresh rerun
+rm -f $FAKELOG.all; runm rs1 rs/m1 30 resumeflaky --retry-on '503' --tries 3 --backoff 1; rc=$?
+check "resume: try 2 continues the same session with the continue prompt" '[ $rc = 0 ] && [ "$(field $T/rs1 tries)" = 2 ] && sed -n 2p $FAKELOG.all | grep -q -- "--session-dir $T/rs1.session --continue" && sed -n 2p $FAKELOG.all | grep -q "You were interrupted"' $T/rs1
+check "resume: .model says the try resumes" 'grep -q "^try 2 resumes the session" $T/rs1.model' $T/rs1
+rm -f $FAKELOG.all; runm rs2 rs/m2 30 flaky --retry-on '503' --tries 3 --backoff 1; rc=$?
+check "resume: a try that failed before any assistant turn reruns the brief fresh" '[ $rc = 0 ] && ! sed -n 2p $FAKELOG.all | grep -q -- "--continue" && sed -n 2p $FAKELOG.all | grep -q "flaky$" && [ -d $T/rs2.session.try1 ]' $T/rs2
+rm -f $FAKELOG.all; runm rs3 rs/m3 30 rejectresume --retry-on '503' --tries 3 --backoff 1; rc=$?
+check "resume: a rejected resume (4xx) falls back to a fresh rerun, not a used try" '[ $rc = 0 ] && [ "$(field $T/rs3 tries)" = 3 ] && grep -q "resume-rejected" $T/rs3.model && ! sed -n 3p $FAKELOG.all | grep -q -- "--continue"' $T/rs3
+rm -f $FAKELOG.all; runm rs4 rs/m4 30 alwaysmid --retry-on '503' --tries 5 --backoff 1; rc=$?
+check "resume: at most PIMAXRESUME (2) resumes, then fresh" '[ "$(grep -c "resumes the session" $T/rs4.model)" = 2 ] && [ "$(grep -c -- "--continue" $FAKELOG.all)" = 2 ]' $T/rs4
+mkdir -p $T/gitwd && git -C $T/gitwd init -q && echo a > $T/gitwd/f && git -C $T/gitwd add f && git -C $T/gitwd -c user.email=t@t -c user.name=t commit -qm i
+rm -f $FAKELOG.all $FAKECOUNT
+"$R" --out $T/rs5 --timeout 30 --sandbox $T/all.sb --cwd $T/gitwd --pi $T/fakepi.sh --agent-dir $T/agent --model rs/m5 --thinking high --report $T/extract.py --prompt resumeflaky --retry-on 503 --tries 3 --backoff 3 & lp5=$!
+for i in $(seq 1 40); do grep -q "retry in" $T/rs5.model 2>/dev/null && break; sleep 0.25; done; echo b >> $T/gitwd/f; wait $lp5; rc=$?
+check "resume: a worktree changed between tries means a fresh rerun" '[ $rc = 0 ] && grep -q "worktree changed" $T/rs5.model && ! sed -n 2p $FAKELOG.all | grep -q -- "--continue"' $T/rs5
+rm -f $FAKELOG.all; PIRESUME=0 runm rs6 rs/m6 30 resumeflaky --retry-on '503' --tries 3 --backoff 1
+check "resume: PIRESUME=0 keeps --no-session" 'grep -q -- "--no-session" $FAKELOG && ! grep -q -- "--continue" $FAKELOG.all' $T/rs6
+mkdir $T/rs7.lock; echo 1 > $T/rs7.lock/pid; sleep 2 & lpl=$!; echo $lpl > $T/rs7.lock/pid
+runm rs7 rs/m7 30 finish; rc=$?; kill $lpl 2>/dev/null; wait $lpl 2>/dev/null
+check "resume: a second pirun on the same --out is refused while the first lives" '[ $rc = 125 ] && [ "$(field $T/rs7 reason)" = launch-failed ]' $T/rs7
 export PIHARDCAP=2
 # 23 heavy shim: PIHEAVY=1 serialises fake "python3 -m unittest", non-heavy runs at once, exit code + SIGTERM forwarded
 RDIR=$(cd "$(dirname "$0")" && pwd); SHIM=$RDIR/piheavy.sh
