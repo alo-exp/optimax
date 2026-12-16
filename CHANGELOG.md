@@ -461,6 +461,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - Wiring does not keep new `repair_tool_config` or `disable_cm_plugin` opt-ins when LeanCTX is not wired (not installed or not selected).
 - A drifting lean-ctx MCP entry no longer keeps a fresh `disable_cm_plugin` opt-in when the plugin is left enabled.
 - `project_files` given to a wire that plans no project change (neither the agentmemory `.gitignore` block nor a Graphify index, including a blocked index plan) is withdrawn again instead of keeping the root grant.
+- `install` and `update` no longer keep a fresh `--opt-in` when no gated change ran (a skipped tool, a failed install, or no re-wire after installing), and a failed gated step in that re-wire withdraws its opt-in too.
 
 Release and packaging:
 
