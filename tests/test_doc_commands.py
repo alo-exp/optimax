@@ -1328,6 +1328,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('a read-only graph directory passes', 'no longer offers `unavailable` for a listed tool'), "the newest CHANGELOG section")
 
+    def test_headless_guidance_names_the_advisor_template(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('names the advisor one-line template beside the executor and assess templates',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
