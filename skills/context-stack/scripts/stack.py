@@ -1581,7 +1581,15 @@ def build_wire(c, view, post_install=True):
                 w.notes.append("an existing managed block from another tool sets these keys; it was left untouched; "
                                "differing values: " + json.dumps(_hidden_env_values(env_plan["differing"])))
         elif env_plan["action"] not in ("unchanged",) and env_plan["text"] is not None:
-            before = read_text(env_plan["path"])
+            try:
+                before = si._read_lossless(env_plan["path"])  # the planner's own read: BOM and line endings kept
+            except OSError:
+                before = read_text(env_plan["path"])
+            if before and not before.endswith("\n"):
+                # the planner only appended the missing final newline before its block; that is not a change
+                newline = "\r\n" if "\r\n" in env_plan["text"] else "\n"
+                if env_plan["text"].startswith(before + newline):
+                    before += newline
             w.items.append({"id": "file:%s" % env_plan["path"], "kind": "file", "gate": None, "granted": True,
                             "path": env_plan["path"], "description": "write the agentmemory .env managed block "
                             "(restart the agentmemory server afterwards)", "diff": unified(before, env_plan["text"], env_plan["path"])})

@@ -4181,7 +4181,7 @@ class DiffsShowNoNeighbouringSecretsTests(StackCase):
             with self.subTest(renderer=renderer):
                 code, out, err = self.cli(*command, "--dry-run", *renderer)
                 self.assertEqual(code, 0, out + err)
-                self.assertIn("OPENAI_API_KEY=***", out)
+                self.assertNotIn("OPENAI_API_KEY", out)  # unchanged apart from the BOM and the appended newline: not a diff line at all
                 self.assertNotIn(self.LAST_LINE_SECRET, out + err)
         self.assertEqual(path.read_bytes(), original.encode("utf-8"))
         code, result = self.js(*command, "--yes")
