@@ -18,17 +18,17 @@ are executor-only. The design tier (visual design work and, from v6, final
 business-document generation) exists only from v5: v1-v4 reject it with
 ValueError. The business_doc tier exists only in v1-v5: v6 merged it into design
 and rejects it with ValueError. Indices are zero-based. Executor steps must meet
-the tier floor. For v3-v6 Advisors, supply the actual recorded step even below a newly raised
+the tier floor. For v3-v7 Advisors, supply the actual recorded step even below a newly raised
 consultation floor; the lowest supported rung at or above the floor is selected
 with context_floor_raised and reset_required. Both track.step and assessment.step describe
 the independently established effective model/effort rung, rather than only a
 requested rung. The caller supplies verified exact model IDs; this helper does
 not verify provider identity or resolve aliases. Logical families below contain
-no fixed versions. Optional request.policy_version selects a frozen v1-v5
-registry for historical replay; the default is optimal-ultra-ladder-v6. Unknown
+no fixed versions. Optional request.policy_version selects a frozen v1-v6
+registry for historical replay; the default is optimal-ultra-ladder-v7. Unknown
 policy versions are rejected.
 
-Registry. v1-v5 are frozen for replay. v5 keeps the Codex ladders and
+Registry. v1-v6 are frozen for replay. v5 keeps the Codex ladders and
 replaces only the two Claude ladders, adding the logical family fable (current
 target Claude Fable 5.2; no version is fixed here). Claude Executor: haiku high,
 haiku xhigh, haiku max, sonnet high, opus medium, fable medium, opus xhigh, fable
@@ -38,12 +38,13 @@ High), so its ladder is the suffix of the Executor ladder from that floor and it
 performance track is separate from every other tier. V4_TO_V5_STEPS maps a
 retired v4 Claude step to its v5 step, never lower in quality.
 
-v6 (current) keeps all four ladders identical to v5 and merges the business_doc
+v6 (historical) keeps all four ladders identical to v5 and merges the business_doc
 Executor tier into design: the floors are claude low 0, medium 2, high 3, design 4
 and codex low 0, medium 1, high 2, design 4, so final PDF, Word and deck generation
 runs on design (Claude Opus Medium, Codex Sol High). The v5 floors, which still
 define business_doc, stay frozen for replay. Lineages are unchanged from v5, so
-only business_doc tracks are retired at adoption. Contextual Advisor requests (CONTEXTUAL_ADVISOR_POLICIES: v3, v4, v5, v6) accept advice_level
+only business_doc tracks are retired at adoption. Contextual Advisor requests
+(CONTEXTUAL_ADVISOR_POLICIES: v3, v4, v5, v6, v7) accept advice_level
 medium/high/super_high (default medium), constraining the minimum supported rung
 to 0/1/2 without creating separate performance tracks.
 

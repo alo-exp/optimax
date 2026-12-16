@@ -1,6 +1,8 @@
 """Contracts for the revised v7 routing policy."""
 import _bootstrap  # noqa: F401
 import sys
+import json
+import re
 import subprocess
 import tempfile
 import unittest
@@ -16,6 +18,33 @@ from test_policy_v5 import CLAUDE, CODEX, OLD_CLAUDE, SESSION, V4, V5, V6, V7, V
 class RegistryTests(unittest.TestCase):
     def test_current_version_is_v7(self):
         self.assertEqual(ladder.POLICY_VERSION, "optimal-ultra-ladder-v7")
+
+    def test_site_routing_policy_design_tier_matches_current_policy(self):
+        text = (Path(__file__).resolve().parents[1]
+                / "site/content/docs/routing-policy.md").read_text(encoding="utf-8")
+        self.assertNotIn("exists under v5 and v6 only", text)
+        self.assertIn("`design` tier exists from v5 onward", text)
+        self.assertIn("gives Design its own rung indices", text)
+
+    def test_site_prepare_sample_uses_current_codex_executor_indices(self):
+        text = (Path(__file__).resolve().parents[1]
+                / "site/content/docs/ledger-and-controller.md").read_text(encoding="utf-8")
+        samples = []
+        for match in re.finditer(r"`(\{[^`]+\})`", text):
+            try:
+                samples.append(json.loads(match.group(1)))
+            except ValueError:
+                continue
+        matches = [sample for sample in samples
+                   if sample.get("platform") == "codex"
+                   and sample.get("role") == "executor"
+                   and sample.get("tier") == "low"
+                   and "available_steps" in sample]
+        self.assertEqual(len(matches), 1)
+        sample = matches[0]
+        expected = list(range(len(ladder.track_ladder(
+            ladder.POLICY_VERSION, sample["platform"], sample["role"], sample["tier"]))))
+        self.assertEqual(sample["available_steps"], expected)
 
     def test_ladders_and_frozen_v6(self):
         ladders, floors = ladder.policy()

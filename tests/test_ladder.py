@@ -441,9 +441,20 @@ class LadderTests(unittest.TestCase):
             self.assertTrue(result.stderr.startswith("error: "), result.stderr)
             self.assertNotIn("Traceback", result.stderr)
 
-    def test_module_documents_the_frozen_registry_through_v5(self):
-        self.assertRegex(ladder.__doc__, r"frozen\s+v1-v5\s+registry")
-        self.assertNotRegex(ladder.__doc__, r"frozen\s+v1-v4")
+    def test_module_documents_the_frozen_registry_through_v6(self):
+        doc = ladder.__doc__
+        self.assertRegex(doc, r"frozen\s+v1-v6\s+registry")
+        self.assertRegex(doc, r"Registry\.\s+v1-v6 are frozen for replay")
+        self.assertRegex(doc, r"default is\s+optimal-ultra-ladder-v7")
+        self.assertIn("default is " + ladder.POLICY_VERSION, doc)
+        self.assertNotRegex(doc, r"default is\s+optimal-ultra-ladder-v6\b")
+        self.assertNotRegex(doc, r"v6 \(current\)")
+        self.assertRegex(doc, r"v3-v7 Advisors")
+        self.assertNotRegex(doc, r"v3-v6 Advisors")
+        self.assertRegex(doc, r"CONTEXTUAL_ADVISOR_POLICIES:\s+v3, v4, v5, v6, v7")
+        self.assertNotRegex(doc, r"CONTEXTUAL_ADVISOR_POLICIES:\s+v3, v4, v5, v6\)")
+        self.assertNotRegex(doc, r"frozen\s+v1-v5\s+registry")
+        self.assertNotRegex(doc, r"frozen\s+v1-v4")
 
     def test_timestamp_forms_normalise_to_one_instant_on_every_python(self):
         # fromisoformat differs between Python 3.9 and 3.11+ (offsets without colons, short fractions, comma
