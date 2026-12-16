@@ -5630,8 +5630,7 @@ class WindowsCorruptLedgerRecoveryTests(GuardCase):
         # path on Windows; the recovery test must accept that word (and the
         # multi-word <skill scripts dir>/performance.py placeholder) instead of
         # pinning the raw paths at fixed slices. Run the existing recovery
-        # checks against unsafe and long roots, which fail today at the
-        # --root/script slices.
+        # checks against unsafe and long roots so both spellings are covered.
         import dispatch_guard
         original_root = self.root
         try:
@@ -5659,11 +5658,20 @@ class WindowsCorruptLedgerRecoveryTests(GuardCase):
                 lines = [line for line in reason.splitlines() if line.rstrip().endswith((" doctor", " off"))]
                 self.assertEqual([line.rsplit(" ", 1)[-1] for line in lines], ["doctor", "off"], reason)
                 with mock.patch.object(_hostcase, "is_windows", return_value=True):
+                    import dispatch_guard
                     argv = [_hostcase.split(line) for line in lines]
+                    script_words = _hostcase.split(dispatch_guard._quote(
+                        str(PERFORMANCE), "<skill scripts dir>/performance.py", windows=True))
+                    root_word = _hostcase.split(dispatch_guard._quote(
+                        str(self.root), "<project-root>", windows=True))[0]
                 for item in argv:
-                    self.assertEqual(item[:4], ["python3", "-I", "-B", str(PERFORMANCE)])
-                    self.assertEqual(item[4:8], ["--root", str(self.root), "--user", "shafqat-rt076a"])
-                    self.assertEqual(item[8:10], ["--session", session])
+                    self.assertEqual(item[:3], ["python3", "-I", "-B"])
+                    self.assertEqual(item[3:3 + len(script_words)], script_words)
+                    root_at = item.index("--root")
+                    self.assertEqual(root_at, 3 + len(script_words))
+                    self.assertEqual(item[root_at:root_at + 2], ["--root", root_word])
+                    self.assertEqual(item[root_at + 2:root_at + 6],
+                                     ["--user", "shafqat-rt076a", "--session", session])
                 self.assertNotIn("prepare", reason)
 
 
