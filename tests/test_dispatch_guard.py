@@ -4244,6 +4244,7 @@ class ReviewStackDispatchTests(StackCase):
         self.manifest()
         reason = self.denial(self.review())
         self.assertIn("optimax-stack: graphify=<absolute path to graph.json>; leanctx=exact; agentmemory=off", reason)
+        self.assertIn("GRAPHIFY_OUT=graphify-out graphify update <copy> --no-cluster", reason)
         self.assertIn("graphify update <copy> --no-cluster", reason)
         self.assertIn("frozen copy", reason)
         self.assertNotIn("prepare", reason)
@@ -4687,6 +4688,7 @@ class ReviewPromptTests(StackCase):
         self.manifest()
         reason = self.blocked(self.prompt_payload("You are a reviewer.\n" + REVIEW + "\nReview src/."))
         self.assertIn("optimax-stack: graphify=<absolute path to graph.json>; leanctx=exact; agentmemory=off", reason)
+        self.assertIn("GRAPHIFY_OUT=graphify-out graphify update <copy> --no-cluster", reason)
         self.assertIn("graphify update <copy> --no-cluster", reason)
 
     def test_a_review_prompt_with_a_valid_line_goes_through(self):
