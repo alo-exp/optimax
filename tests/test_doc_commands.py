@@ -1292,6 +1292,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('no longer keep a fresh `--opt-in` when no gated change ran',), "the newest CHANGELOG section")
 
+    def test_unified_diffs_mask_credentials_on_every_changed_line(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('mask url passwords and secret query values on every changed line',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
