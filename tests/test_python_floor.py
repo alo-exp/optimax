@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills" / "optimax" / "scripts"
@@ -153,6 +154,18 @@ class FloorSyntaxTests(unittest.TestCase):
         for path in shipped_scripts():
             with self.subTest(script=str(path.relative_to(ROOT))):
                 self.assertEqual(violations(path.read_text(encoding="utf-8"), str(path)), [])
+
+    def test_python39_smoke_env_names_a_windows_home(self):
+        # Windows Path.home() (performance._locked_windows) reads USERPROFILE, never HOME, and
+        # a scrubbed env needs SYSTEMROOT for 3.9 child startup; the smoke env must name both.
+        case = Python39SmokeTests("test_the_controller_commands_run_under_python_39")
+        try:
+            with patch.dict(os.environ, {"SYSTEMROOT": "C:\\Windows"}):
+                case.setUp()
+            self.assertEqual(case.env["USERPROFILE"], str(case.home))
+            self.assertEqual(case.env["SYSTEMROOT"], "C:\\Windows")
+        finally:
+            case.doCleanups()
 
 
 class DenyListSelfTests(unittest.TestCase):
