@@ -5625,6 +5625,30 @@ class WindowsCorruptLedgerRecoveryTests(GuardCase):
         return dispatch_guard._deny_reason(str(self.root), session, str(SCRIPTS), "claude",
                                             [holder], [(None, {}, [])], windows=True)
 
+    def test_windows_recovery_commands_accept_placeholders_for_unsafe_or_long_paths(self):
+        # F-PXb-1: _quote placeholders an unsafe (>300/%/$/!/`/") root or script
+        # path on Windows; the recovery test must accept that word (and the
+        # multi-word <skill scripts dir>/performance.py placeholder) instead of
+        # pinning the raw paths at fixed slices. Run the existing recovery
+        # checks against unsafe and long roots, which fail today at the
+        # --root/script slices.
+        import dispatch_guard
+        original_root = self.root
+        try:
+            for label, unsafe in (("percent", "b 100%"),
+                                  ("long", "/".join(["a" * 100] * 4))):
+                with self.subTest(case=label):
+                    parent = Path(self.temp.name) / unsafe
+                    parent.mkdir(parents=True, exist_ok=True)
+                    self.root = parent / "project"
+                    self.root.mkdir(parents=True, exist_ok=True)
+                    self.assertEqual(
+                        dispatch_guard._quote(str(self.root), "<project-root>", windows=True),
+                        "<project-root>", label)
+                    self.test_windows_recovery_commands_carry_the_exact_user_and_session()
+        finally:
+            self.root = original_root
+
     def test_windows_recovery_commands_carry_the_exact_user_and_session(self):
         from unittest import mock
         for letter in ("a", "b"):
