@@ -5240,6 +5240,23 @@ class FailedGateWithdrawsOptInTests(StackCase):
             self.assertFalse(stack.si.opted_in(gate, self.home, self.env), result)
             self.assertIn(gate, result.get("failed_opt_ins", []), result)
 
+    def test_a_drifting_leanctx_entry_does_not_keep_disable_cm_plugin_opt_in(self):
+        # fh/F-P3-7: a drifting shared 'leanctx' entry leaves the LeanCTX plugin
+        # enabled (an "info" not-disabling change, not a blocked or error one), so
+        # a fresh disable_cm_plugin opt-in must be withdrawn like any failed gate.
+        self.full_stack()
+        self.put(self.claude_json, {"numStartups": 3, "mcpServers": {
+            "leanctx": {"command": "/opt/other/lean-ctx", "args": ["serve"]}}})
+        self.put(self.settings, {"enabledPlugins": {"lean-ctx@lean-ctx": True}})
+        code, result = self.js("wire", "--tools", "leanctx", "--platform", "claude", "--yes",
+                               "--opt-in", "disable_cm_plugin")
+        self.assertEqual(code, 1, result)
+        self.assertFalse(stack.si.opted_in("disable_cm_plugin", self.home, self.env), result)
+        self.assertIn("disable_cm_plugin", result.get("failed_opt_ins", []), result)
+        self.assertIn("disable_cm_plugin", result.get("opt_ins_not_kept", []), result)
+        self.assertIs(self.jread(self.settings)["enabledPlugins"]["lean-ctx@lean-ctx"], True)
+        self.assertEqual(self.jread(self.claude_json)["mcpServers"]["leanctx"]["command"], "/opt/other/lean-ctx")
+
     def test_a_manifest_that_cannot_be_written_does_not_keep_any_new_opt_in(self):
         self.full_stack()
         (self.home / ".optimax" / "stack" / "manifest.json").unlink()
