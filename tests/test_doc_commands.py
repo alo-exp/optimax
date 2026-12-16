@@ -1393,6 +1393,13 @@ class InstallDocTests(DocTestCase):
         text = read("INSTALL.md")
         self.assertDocHas(text, "Bash(python3 -I -B ", "INSTALL.md")
         self.assertDocHas(normal(text), "claude -p", "INSTALL.md")
+        # r2sl/F-C4-3: the unset-session denial needs a standing default ON with a recorded user id
+        # (dispatch_guard._unset_default); an env-only ON without an id allows dispatch and Stop.
+        for name in ("site/content/help/install.md", "INSTALL.md"):
+            with self.subTest(doc=name):
+                doc_text = normal(read(name))
+                self.assertDocHas(doc_text, "under a standing default on with a recorded user id a denied `on` leaves the session unset", name)
+                self.assertDocLacks(doc_text, "under a standing default on a denied `on`", name)
 
 
 class SkillDocTests(DocTestCase):
