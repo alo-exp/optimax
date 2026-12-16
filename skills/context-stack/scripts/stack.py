@@ -1902,7 +1902,7 @@ def execute_wire(c, view, w, post_install=True):
                 result["notes"].append("lean-ctx telemetry is off")
                 w.completed_gates.add("telemetry_off")
     # 5d. lean-ctx ctx_execute languages (opt-in; planned fresh because step 5 may have rewritten the config)
-    if view.opt(LEANCTX_EXECUTE_GATE) and w.skipped.get("leanctx") == "not installed":
+    if view.opt(LEANCTX_EXECUTE_GATE) and "leanctx" not in w.wire_tools:
         failed.add(LEANCTX_EXECUTE_GATE)
     if view.opt(LEANCTX_EXECUTE_GATE) and "leanctx" in w.wire_tools:
         change = plan_leanctx_execute_languages(c)
