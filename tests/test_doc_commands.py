@@ -1304,6 +1304,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('records `disable_cm_plugin` only when it disables an enabled context mode plugin',), "the newest CHANGELOG section")
 
+    def test_disabled_tools_receipt_lives_under_the_stack_home(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('lives under the stack home (`$optimax_stack_home`, default `~/.optimax/stack/`)',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
