@@ -1300,6 +1300,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('no longer show an unchanged first or last line as changed',), "the newest CHANGELOG section")
 
+    def test_retire_records_disable_opt_in_only_when_it_disables(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('records `disable_cm_plugin` only when it disables an enabled context mode plugin',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
