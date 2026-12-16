@@ -246,6 +246,7 @@ Controller (`performance.py`):
 - `abandon` says the owner check could not finish when the scan of other ledgers is incomplete, instead of saying the run belongs to another project or is mistyped.
 - Abandoning a run that was left in a subdirectory ledger names that stray ledger and the `--exact-root` rerun, instead of saying the run belongs to another project.
 - `doctor` repair commands for a ledger whose user id differs only in letter case use the ledger's own spelling, so each repair command runs as printed.
+- `off` with a user id that differs from the ledger owner only in letter case no longer reports a healthy ledger as repaired on the first `off` or as damaged on the second. `ledger_damaged: false` means the result loads under the ledger owner's id.
 
 Receipt (`receipt.py`):
 
