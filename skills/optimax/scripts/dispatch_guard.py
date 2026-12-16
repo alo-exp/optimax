@@ -94,7 +94,7 @@ The context-stack manifest and wire consent ($OPTIMAX_STACK_HOME or ~/.optimax/s
 Graphify needs a path to an existing regular file named graph.json that is not a link, LeanCTX needs `exact`,
 and `agentmemory=off` is required whenever the line is present. Absent or unconsented tools may say `unavailable`. A missing or unusable manifest
 requires nothing but `agentmemory=off` when a line is given, and `unavailable` is allowed. A bad line is denied with the
-line to add and `graphify update <copy> --no-cluster`; the guard builds and writes nothing. Codex hides the brief, so
+line to add and `GRAPHIFY_OUT=graphify-out graphify update <copy> --no-cluster`; the guard builds and writes nothing. Codex hides the brief, so
 nothing is checked at a Codex spawn. The guard checks the brief, not each tool call.
 
 Review sessions: a `UserPromptSubmit` event (block shape `{"decision":"block","reason":...}`) whose prompt carries the
@@ -689,7 +689,7 @@ def _stack_reason(problems, listed, first=None):
     lines = [first or _FIRST_LINE, "A review brief needs one context stack line: " + "; ".join(problems) + "."]
     if "graphify" in listed:
         lines += ["Build the graph on a frozen copy of the candidate, never on the candidate itself (no API key; code "
-                  "only):", "graphify update <copy> --no-cluster",
+                  "only):", "GRAPHIFY_OUT=graphify-out graphify update <copy> --no-cluster",
                   "The graph is <copy>/graphify-out/graph.json. Put this line alone in the brief, above any code "
                   "fence:"]
     else:
