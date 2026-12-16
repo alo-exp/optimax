@@ -2368,18 +2368,16 @@ class Engine:
             return owner
         return None
 
-    def _off_impossible(self, error, access=None):
-        """Explain how to recover a ledger without a supported header before retrying `off`."""
+    def _off_impossible(self, error, stored=None):
+        """Explain how to recover a ledger without a supported header before retrying `off`.
+
+        `stored` is the ledger bytes the caller already read (None when there are none).
+        """
         _, valid = self._head_copy()
         owner = None
-        if access is not None:
-            try:
-                stored = self._read_ledger_bytes(access)
-            except ValueError:
-                stored = None
-            if stored is not None:
-                payload = stored[len(_BOM):] if stored.startswith(_BOM) else stored
-                owner = self._spelling_owner(payload)
+        if stored is not None:
+            payload = stored[len(_BOM):] if stored.startswith(_BOM) else stored
+            owner = self._spelling_owner(payload)
         repair_command = self.doctor_command(repair=True, user=owner) if owner is not None else self.doctor_command(repair=True)
         doctor_command = self.doctor_command(user=owner) if owner is not None else self.doctor_command()
         way = ("the committed copy is valid: restore it with `%s` and run `off` again"
@@ -2402,7 +2400,7 @@ class Engine:
         """Back up and repair recoverable damage, then record `off` only if the retained state needs it."""
         original = self._read_ledger_bytes(access)
         if original is None:
-            raise self._off_impossible(error, access)
+            raise self._off_impossible(error, original)
         bom = original.startswith(_BOM)
         payload = original[len(_BOM):] if bom else original
         header_line = ",".join(FIELDS).encode("ascii")
@@ -2413,7 +2411,7 @@ class Engine:
         parsed = self._parse_leniently(payload)
         header, rows = parsed["header"], parsed["rows"]
         if header not in (FIELDS, LEGACY_FIELDS):
-            raise self._off_impossible(error, access)
+            raise self._off_impossible(error, original)
         owner = self.user
         if rows and isinstance(rows[0].get("user_id"), str):
             owner = rows[0]["user_id"]
