@@ -826,10 +826,15 @@ def _project_change_happened(c, view, w, failed):
     w.failed_gates, and it always withdraws, as before. Judged from what
     execute_wire actually did: a .gitignore whose block is now present and
     correct (written by this command, or already correct) counts, as does an
-    index plan that ran (its failure, if any, is the execution failure above)."""
+    index plan that ran successfully in this command. A CI skip of planned
+    project work is a reported skip, not a failure, so it still counts (as
+    before); an index that failed at execute, or never ran because
+    execute_wire returned before step 7, does not."""
     if "project_files" not in w.failed_gates:
         return False
-    if w.index_plan is not None and not w.index_plan.blocked:
+    if getattr(w, "index_ran_ok", False):
+        return True
+    if w.index_plan is not None and not w.index_plan.blocked and hosts_mod.ci_active(c.env):
         return True
     root = view.new_project_root or str(c.project_dir())
     try:
@@ -1473,6 +1478,7 @@ class Wire:
         self.service_plan = None
         self.gitignore_plan = None
         self.index_plan = None
+        self.index_ran_ok = False  # execute_wire step 7: the index actually ran and succeeded
         self.pending_gates = []
         self.with_rtk = False
         self.host_entries = {}
@@ -2160,6 +2166,8 @@ def execute_wire(c, view, w, post_install=True):
             if not res["ok"]:
                 failed.add("project_files")
                 result["errors"].append("graphify index: %s" % res["error"])
+            else:
+                w.index_ran_ok = True
     result["failed_opt_ins"] = sorted(failed | w.failed_gates)
     result["errors"] = list(dict.fromkeys(result["errors"]))  # a problem seen at planning and again at apply is one problem
     return result
