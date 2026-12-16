@@ -2003,14 +2003,23 @@ class ReleaseFixTests(Sandbox):
 
     def test_windows_mode_double_quotes_paths_and_uses_placeholders_for_quote_or_percent(self):
         plain, percent, quoted = self.base / "plain project", self.base / "100%", self.base / 'say "hi"'
+        # A plain folder under an unsafe parent: the whole absolute path carries the parent's %, so it
+        # must get the placeholder even though the folder name itself is plain.
+        nested = self.base / "100% parent" / "plain project"
         odd = (percent,) if os.name == "nt" else (percent, quoted)  # Windows forbids a double quote in a name
-        for folder in (plain,) + odd:
-            folder.mkdir()
+        for folder in (plain, nested) + odd:
+            folder.mkdir(parents=True)
             activation.write_default(folder, "project", "alice", True, env={}, home=self.home, now=NOW)
         with patch.object(activation, "_WINDOWS", True, create=True):
-            text = self.text(self.payload(cwd=str(plain)))
-            self.assertIn('"' + str(plain) + '"', text)
-            self.assertIn('"' + str(SCRIPTS / "performance.py") + '"', text)
+            # The whole absolute path decides: an unsafe or over-300-character base (or checkout, for
+            # the script path) gets the placeholder even for a plain folder name, so compute both
+            # expectations with the production rule instead of spelling the literal quoted paths.
+            for folder in (plain, nested):
+                with self.subTest(folder=str(folder)):
+                    text = self.text(self.payload(cwd=str(folder)))
+                    self.assertIn(activation._shell_path(folder, "<project-root>", windows=True), text)
+                    self.assertIn(activation._shell_path(SCRIPTS / "performance.py",
+                                                         "<path-to-optimax>/performance.py", windows=True), text)
             for folder in odd:
                 with self.subTest(folder=folder.name):
                     text = self.text(self.payload(cwd=str(folder)))
@@ -2035,6 +2044,23 @@ class ReleaseFixTests(Sandbox):
         text = self.text(self.payload("resume"), env={"CLAUDE_PROJECT_DIR": str(other)})
         self.assertIn("bounded Executors", text)
         self.assertIn("--root " + _hostcase.quote(_hostcase.expected_root(self.root)), text)
+
+    def test_competing_roots_with_a_file_capped_scan_print_a_status_command(self):
+        # Two competing roots; the inherited root's model-perf/ holds 2 ledger files but the
+        # holder scan is capped at 1, so it is incomplete. The count cut must not stop the hook:
+        # it falls through to normal root selection and prints a status command (calculator.md:72,
+        # policy.md:160), instead of only the unknown-holder text.
+        inherited = self.base / "inherited"
+        (inherited / "model-perf").mkdir(parents=True)
+        (inherited / ".git").mkdir()
+        (self.root / ".git").mkdir(parents=True, exist_ok=True)
+        for name in ("anna-model-perf.csv", "bert-model-perf.csv"):
+            (inherited / "model-perf" / name).write_text("x")
+        env = {"CLAUDE_PROJECT_DIR": str(inherited), "OPTIMAX_USER": "alice"}
+        with patch.object(activation, "_HOLDER_FILES", 1):
+            text = self.text(self.payload("resume", cwd=str(self.root)), env=env)
+        self.assertIn("--session sess-123 status", text)
+        self.assertNotIn("session holder is unknown", text)
 
     def test_env_project_with_a_default_wins_over_the_cwd_project(self):
         other = self.base / "other"

@@ -338,6 +338,21 @@ class DetectedUserTests(UserSandbox):
         self.assertEqual(found["others"], ["bob"])
         self.assertEqual(found["candidate"], "alice")
 
+    def test_an_incomplete_ledger_listing_asks_instead_of_adopting_the_detected_id(self):
+        self.ledger("bob")
+        self.gh_user("alice")
+        for name in ("junk-one.txt", "junk-two.txt"):
+            self.put(self.root / "model-perf" / name, "x")
+        with patch.object(activation, "_LEDGER_LISTING_LIMIT", 1):
+            found = self.who()
+            text = activation.ask_text(found, lambda user: "ON --user " + user)
+        self.assertIsNone(found["user_id"])
+        self.assertEqual((found["source"], found["ask"], found["candidate"]), ("gh", "continuity", "alice"))
+        self.assertIn("ledger_listing_incomplete", found["reasons"])
+        self.assertIn("could not list", text)
+        self.assertNotIn("ledgers for  and", text)
+        self.assertIn("ON --user <your-id>", text)
+
     def test_with_verified_team_sync_teammates_ledgers_are_expected_and_the_detected_id_is_used(self):
         self.ledger("bob")
         self.ledger("carol")
@@ -527,6 +542,19 @@ class DirectAskTextTests(UserSandbox):
         self.assertIn("bob, carol", text)
         self.assertIn("ON --user <chosen-id>", text)
         self.assertIn("ON --user alice", text)
+
+    def test_continuity_text_with_no_known_ledgers_does_not_name_an_empty_list(self):
+        result = {"ask": "continuity", "others": [], "candidate": "alice",
+                  "reasons": ["ledger_listing_incomplete"]}
+        text = activation.ask_text(result, self.command)
+        self.assertNotIn("ledgers for  and", text)
+        self.assertIn("could not list", text)
+        self.assertIn("your GitHub id is alice", text)
+        self.assertIn("ON --user <your-id>", text)
+        status_text = activation._ask_for_status(result)
+        self.assertNotIn("ledgers for  and", status_text)
+        self.assertIn("could not list", status_text)
+        self.assertIn("your GitHub id is alice", status_text)
 
     def test_nothing_to_ask_is_no_text(self):
         self.assertIsNone(activation.ask_text({"ask": None, "others": [], "candidate": None}, self.command))
@@ -944,6 +972,35 @@ class SessionHolderUserTests(HookSandbox):
         self.assertEqual((len(status), len(on)), (1, 1), text)
         return status[0], on[0]
 
+    def test_case_mismatched_env_id_names_the_holder_spelling_in_the_printed_status(self):
+        # fh/F-PXa-3: OPTIMAX_USER wins over the session holder in resolve_user, but only in letter case here.
+        # The printed status must still name the holder's spelling, or the controller refuses it for case.
+        self.hold("alice")
+        env = dict(self.env, OPTIMAX_USER="Alice")
+        text = self.text("resume", env=env)
+        self.assertIsNotNone(text)
+        status = [command for command in self.commands(text) if command.endswith(" status")][0]
+        self.assertIn("--user alice --session sess-123 status", status)
+        self.assertNotIn("finds it by itself", text)
+        self.assertNotIn("--user Alice", text)
+        self.assertIn("already recorded under alice", text)
+
+    def test_case_mismatched_env_default_id_names_the_holder_spelling_without_the_source_flag(self):
+        # A standing default whose owner is the holder's id in another letter case than OPTIMAX_USER:
+        # resolve() gates the default off on the case mismatch, so use a default under the env spelling itself.
+        # The mismatch branch must name the holder in status and on, and drop --source (an auto:* on is refused
+        # for an id other than the default's own spelling).
+        self.put(self.user_file(), record("on", "user", user="Alice"))
+        self.hold("alice")
+        env = dict(self.env, OPTIMAX_USER="Alice")
+        text = self.text("startup", env=env)
+        self.assertIsNotNone(text)
+        status = [command for command in self.commands(text) if command.endswith(" status")][0]
+        self.assertIn("--user alice --session sess-123 status", status)
+        self.assertNotIn("--source", text)
+        self.assertIn("on --user alice", text)
+        self.assertNotIn("finds it by itself", text)
+
     def test_the_printed_status_reports_on_for_a_session_held_under_the_pin(self):
         activation.write_pin(self.root, "carol", now=NOW)
         self.hold("carol")
@@ -1041,6 +1098,50 @@ class SessionHolderUserTests(HookSandbox):
         self.assertNotIn("user id: carol", text)
         self.assertNotIn("already recorded under carol", text)
         self.assertNotIn("--user carol", text)
+
+    def test_a_file_capped_scan_falls_through_to_optimax_user(self):
+        self.two_holders()
+        env = dict(self.env, OPTIMAX_USER="alice")
+        with patch.object(activation, "_HOLDER_FILES", 1):
+            found = activation._hook_user(self.root, env, self.home, "sess-123")
+            text = self.text("resume", env=env)
+        self.assertEqual(found["user_id"], "alice")
+        self.assertEqual(found["source"], "env")
+        self.assertIn("scan was incomplete", found.get("note") or "")
+        self.assertIn("--session sess-123 status", text)
+        self.assertNotIn("Do not apply a standing default or activate until the holder is established", text)
+        self.assertNotIn("user id: carol", text)
+        self.assertNotIn("--user carol", text)
+
+    def test_a_deadline_cut_scan_falls_through_to_optimax_user(self):
+        self.two_holders()
+        # the clock is in budget until the first ledger has been read, then past it, as in the test above
+        state = {"late": False}
+        real = activation._file_has_session
+
+        def read_then_expire(*args, **kwargs):
+            try:
+                return real(*args, clock=lambda: 0.0)  # the file read itself is in budget
+            finally:
+                state["late"] = True
+
+        env = dict(self.env, OPTIMAX_USER="alice")
+        with patch.object(activation.time, "monotonic", lambda: 1000.0 if state["late"] else 0.0), \
+                patch.object(activation, "_file_has_session", read_then_expire):
+            found = activation._hook_user(self.root, env, self.home, "sess-123")
+        self.assertEqual(found["user_id"], "alice")
+        self.assertEqual(found["source"], "env")
+        self.assertIn("scan was incomplete", found.get("note") or "")
+
+    def test_an_enumeration_cut_scan_falls_through_to_optimax_user(self):
+        self.two_holders()
+        env = dict(self.env, OPTIMAX_USER="alice")
+        with patch.object(activation, "_bounded_ledger_names",
+                          side_effect=TimeoutError("ledger enumeration incomplete")):
+            found = activation._hook_user(self.root, env, self.home, "sess-123")
+        self.assertEqual(found["user_id"], "alice")
+        self.assertEqual(found["source"], "env")
+        self.assertIn("scan was incomplete", found.get("note") or "")
 
     def test_a_scan_cut_by_the_deadline_names_no_session_holder(self):
         self.two_holders()
@@ -1327,9 +1428,12 @@ class WindowsQuotingTests(base.Sandbox):
 
     def test_characters_a_shell_would_expand_get_the_placeholder(self):
         for text in ("C:\\work\\a$b", "C:\\work\\a`b", "C:\\work\\$(x)", 'C:\\work\\a"b', "C:\\work\\%PATH%",
+                     "C:\\work\\a!b", "C:\\work\\!NAME!\\project",
                      "C:\\work\\", "\\\\server\\share\\dir", "C:\\work\\a\nb"):
             with self.subTest(text=text):
                 self.assertEqual(self.quoted(text), '"<project-root>"')
+        # The '<path>' placeholder used by printed on/status/doctor commands gets the same '!' treatment.
+        self.assertEqual(activation._shell_path("C:\\a!b\\p.py", "<path>", windows=True), '"<path>"')
 
     def test_the_posix_form_is_unchanged(self):
         with patch.object(activation, "_WINDOWS", False):
@@ -2084,7 +2188,8 @@ class HookHostTildeOverrideTests(base.Sandbox):
 
     def test_a_tilde_codex_home_names_a_transcript_under_the_expanded_home(self):
         # A transcript under ~/.codex-alt through a literal CODEX_HOME=~/.codex-alt is Codex, exactly as absolute.
-        with patch.dict(os.environ, {"HOME": str(self.home)}):
+        with patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}):
+            self.assertEqual(os.environ.get("USERPROFILE"), str(self.home))
             path = str(self.home / ".codex-alt" / "sessions" / "r.jsonl")
             self.assertEqual(activation._hook_host({"transcript_path": path}, {"CODEX_HOME": "~/.codex-alt"}), "codex")
             self.assertEqual(activation._hook_host({"transcript_path": path}, {"CODEX_HOME": str(self.home / ".codex-alt")}), "codex")
@@ -2099,7 +2204,8 @@ class HookHostTildeOverrideTests(base.Sandbox):
         tilde = {"CODEX_HOME": "~/.codex-alt", "CLAUDE_CONFIG_DIR": "~/.codex-alt/cfg"}
         # The expanded absolute spellings name the same files; both must pick claude (the deeper directory).
         absolute = {"CODEX_HOME": str(shallow), "CLAUDE_CONFIG_DIR": str(deep)}
-        with patch.dict(os.environ, {"HOME": str(self.home)}):
+        with patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}):
+            self.assertEqual(os.environ.get("USERPROFILE"), str(self.home))
             self.assertEqual(activation._hook_host({"transcript_path": path}, absolute), "claude")
             self.assertEqual(activation._hook_host({"transcript_path": path}, tilde), "claude")
 

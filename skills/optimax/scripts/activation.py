@@ -72,7 +72,7 @@ _DEVICE_NAMES = frozenset(("con", "prn", "aux", "nul") + tuple("com%d" % n for n
                           + tuple("lpt%d" % n for n in range(10)))
 _SESSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _SET_AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)")
-_WINDOWS_UNSAFE = re.compile(r'["%$`]')  # still expanded inside double quotes by cmd.exe, Git Bash or PowerShell
+_WINDOWS_UNSAFE = re.compile(r'["%$`!]')  # still expanded inside double quotes by cmd.exe, Git Bash or PowerShell
 _PATH_TEXT = re.compile(r"[^\x00-\x1f\x7f]{1,300}")  # control characters and very long paths get a placeholder
 _RECORD_KEYS = frozenset(("schema", "user_id", "default", "scope", "policy_version", "set_at", "set_by"))
 _PROJECT_KEYS = _RECORD_KEYS | {"root"}  # plus "root_id" outside a real .git directory
@@ -997,15 +997,25 @@ def _bounded_ledger_names(directory, dir_fd, deadline):
         raise TimeoutError("ledger enumeration incomplete")
 
 
-def _ledger_ids(root):
-    """Ids of the `*-model-perf.csv` files in `model-perf/`, as spelled, sorted. Names only: no file is opened."""
+def _ledger_ids_detail(root):
+    """(ids, incomplete): ids as in `_ledger_ids`; `incomplete` when the listing was cut short by the entry cap,
+    the deadline, or another enumeration error. An absent or non-directory `model-perf/` is not incomplete: it
+    provably holds no ledger, as in `_scan_session`."""
     directory = os.path.join(str(primary_root(root)), "model-perf")
     deadline = time.monotonic() + _HOLDER_BUDGET
     try:
         with _ledger_directory(directory) as dir_fd:
-            return sorted(name[:-len(_LEDGER_SUFFIX)] for name in _bounded_ledger_names(directory, dir_fd, deadline))
+            return sorted(name[:-len(_LEDGER_SUFFIX)] for name in _bounded_ledger_names(directory, dir_fd, deadline)), False
+    except (FileNotFoundError, NotADirectoryError):
+        return [], False
     except (OSError, ValueError):
-        return []
+        return [], True
+
+
+def _ledger_ids(root):
+    """Ids of the `*-model-perf.csv` files in `model-perf/`, as spelled, sorted. Names only: no file is opened."""
+    ids, _incomplete = _ledger_ids_detail(root)
+    return ids
 
 
 @contextmanager
@@ -1106,10 +1116,13 @@ def session_holders(root, session, with_incomplete=False):
     return (holders, incomplete) if with_incomplete else holders
 
 
-def _scan_session(root, session, *, latest=False):
+def _scan_session_detail(root, session, *, latest=False):
+    """(holders, incomplete, byte_limited): `incomplete` when a file, byte, time or enumeration cut shortened
+    the scan; `byte_limited` only when a ledger file exceeded the byte limit (the case SessionStart must not
+    fall back from)."""
     if not (isinstance(session, str) and _SESSION_ID.fullmatch(session)):
-        return [], False
-    holders, incomplete = [], False
+        return [], False, False
+    holders, incomplete, byte_limited = [], False, False
     try:
         directory = os.path.join(str(root), "model-perf")
         deadline = time.monotonic() + _HOLDER_BUDGET
@@ -1126,6 +1139,7 @@ def _scan_session(root, session, *, latest=False):
                     options = {"latest": True} if latest else {}
                     found, truncated = _file_has_session(path, user, session, deadline, dir_fd, **options)
                     incomplete |= truncated
+                    byte_limited |= truncated
                     if latest and found is not None:
                         holders.append((user, found))
                     elif not latest and found:
@@ -1135,11 +1149,18 @@ def _scan_session(root, session, *, latest=False):
                 if time.monotonic() >= deadline:
                     incomplete = True  # the file may have been cut short by the deadline
     except (FileNotFoundError, NotADirectoryError):
-        return [], False
+        return [], False, False
+    except TimeoutError:
+        return [], True, False
     except OSError:
-        return [], True
+        return [], True, False
     except Exception:
-        return [], False
+        return [], False, False
+    return holders, incomplete, byte_limited
+
+
+def _scan_session(root, session, *, latest=False):
+    holders, incomplete, _byte_limited = _scan_session_detail(root, session, latest=latest)
     return holders, incomplete
 
 
@@ -1214,7 +1235,7 @@ def resolve_user(root, env=None, home=None, explicit=None, session_user=None, al
         candidates = [(name, origin) for name, origin in candidates if origin == "gh"]
     if not candidates:
         return result(None, "none", ask="none")  # model-perf/ is not even listed: nothing to match against
-    ledgers = _ledger_ids(root)
+    ledgers, listing_incomplete = _ledger_ids_detail(root)
     spellings = {}
     for item in ledgers:
         spellings.setdefault(item.lower(), []).append(item)
@@ -1229,6 +1250,9 @@ def resolve_user(root, env=None, home=None, explicit=None, session_user=None, al
                     % (", ".join(item for item, _ in matches), chosen))
         return result(chosen, origin, note=note)
     name, origin = candidates[0]
+    if listing_incomplete:
+        reasons.append("ledger_listing_incomplete")
+        return result(None, origin, ask="continuity", others=[], candidate=name)
     if not ledgers:
         return result(name, origin)
     shown = ledgers[:_OTHERS_SHOWN]
@@ -1262,6 +1286,10 @@ def ask_text(result, command):
         others, new = result.get("others") or [], result.get("candidate")
         label = "GitLab" if result.get("source") == "glab" else "GitHub"
         timeout = _git_timeout_text(result)
+        if not others:
+            return timeout + ("Optimax could not list the ledgers in model-perf/ completely, and your {label} id is {new}. "
+                    "Ask the user once which id to use, then run `{keep}`. Optimax remembers the choice for this "
+                    "project.").format(label=label, new=new, keep=command("<your-id>"))
         if len(others) == 1:
             return timeout + ("This project has a ledger for {old} and your {label} id is {new}. Ask the user once which to "
                     "use, then run one of: `{keep}` (continue the existing history) or `{fresh}` (start a new "
@@ -1432,11 +1460,12 @@ def _shell_path(value, placeholder, force_placeholder=False, windows=None):
 
     POSIX: shlex.quote, so spaces, quotes, backticks and $(...) stay literal. Windows: double quotes, which cmd.exe,
     Git Bash and PowerShell all accept, with the placeholder instead when the path holds a character one of them
-    would still expand or unescape inside double quotes (a double quote, % for cmd.exe, $ or a backtick for Git Bash
-    and PowerShell, a doubled backslash such as a UNC path for Git Bash) or ends in a backslash (it would escape the
-    closing quote). A path with control characters, or longer than 300 characters, always gets the placeholder, and
-    so does any path when `force_placeholder` is set (the text bound). `windows` (default: this system) selects
-    the Windows rules, for callers that print text for another system.
+    would still expand or unescape inside double quotes (a double quote, % or ! for cmd.exe (delayed expansion),
+    $ or a backtick for Git Bash and PowerShell, a doubled backslash such as a UNC path for Git Bash) or ends
+    in a backslash (it would escape the closing quote). A path with control characters, or longer than 300
+    characters, always gets the placeholder, and so does any path when `force_placeholder` is set (the text
+    bound). `windows` (default: this system) selects the Windows rules, for callers that print text for another
+    system.
     """
     windows = _WINDOWS if windows is None else windows
     text = str(value)
@@ -1469,7 +1498,9 @@ def _hook_project(data, env, home):
     """The project the SessionStart hook describes: the candidates of _hook_bases, deduplicated.
 
     With competing roots, search for an on session before consulting standing defaults, as the guard does.
-    An off session or an incomplete survey must not be mistaken for an unset one. Returns (root, state, ledger),
+    An off session must not be mistaken for an unset one; a scan cut short by the file cap, the time budget
+    or enumeration is not proven, so it falls through to the normal selection below, while a ledger over the
+    byte limit still stops the hook. Returns (root, state, ledger),
     or None without a usable directory.
     """
     roots = []
@@ -1482,8 +1513,8 @@ def _hook_project(data, env, home):
     if len(roots) > 1:
         known, uncertain = None, False
         for root in roots:
-            holders, incomplete = _scan_session(root, data.get("session_id"), latest=True)
-            uncertain |= incomplete
+            holders, _incomplete, byte_limited = _scan_session_detail(root, data.get("session_id"), latest=True)
+            uncertain |= byte_limited  # only a byte limit stops the hook; a count/deadline/enumeration cut falls through
             selected = env.get("OPTIMAX_USER")
             if not _eligible_ledger_id(selected):
                 selected = read_pin(root)
@@ -1531,17 +1562,26 @@ def _hook_user(root, env, home, session=None):
 
     The ledger that already holds `session` counts as the controller counts it: only a single holder from a complete
     scan is the session's id (the controller passes no holder when several ledgers record the session, or when the
-    scan was cut short by the file cap or the time budget: a partial list proves nothing).
+    scan was cut short by the file cap, the time budget, or enumeration: a partial list proves nothing, so that step
+    is skipped and the next step applies). A ledger over the byte limit is the exception: no fallback id is chosen.
     """
     try:
-        holders, incomplete = session_holders(root, session, with_incomplete=True)
+        holders, incomplete, byte_limited = _scan_session_detail(root, session)
         if len(holders) > 1:  # several holders are proven even by a partial scan
             return dict(user_id=None, session_holders=holders)
-        if incomplete:
+        if byte_limited:
             return dict(user_id=None, scan_incomplete=True)
-        return resolve_user(root, env=env, home=home,
-                            session_user=holders[0] if holders and not incomplete else None,
-                            git_timeout=_HOOK_GIT_TIMEOUT)
+        holder = holders[0] if holders and not incomplete else None
+        found = resolve_user(root, env=env, home=home,
+                             session_user=holder,
+                             git_timeout=_HOOK_GIT_TIMEOUT)
+        if holder:
+            found = dict(found, session_holder=holder)
+        if incomplete:
+            note = ("the session-ledger scan was incomplete (more than %d ledgers, or the %s s budget ran out), "
+                    "so no id was taken from a ledger; pass --user to be sure." % (_HOLDER_FILES, _HOLDER_BUDGET))
+            found = dict(found, note=" ".join(filter(None, (found.get("note"), note))))
+        return found
     except Exception:
         return dict(user_id=None, source="none", note=None, ask="none", others=[], reasons=[], candidate=None)
 
@@ -1646,7 +1686,10 @@ def _ask_for_status(result, placeholder="<user>"):
     if result.get("ask") == "continuity":
         others, new = result.get("others") or [], result.get("candidate")
         label = "GitLab" if result.get("source") == "glab" else "GitHub"
-        if len(others) == 1:
+        if not others:
+            held = ("Optimax could not list the ledgers in model-perf/ completely, and your {} id is {}. "
+                    .format(label, new))
+        elif len(others) == 1:
             held = "This project has a ledger for {} and your {} id is {}. ".format(others[0], label, new)
         else:
             held = "This project has ledgers for {} and your {} id is {}. ".format(", ".join(others), label, new)
@@ -1725,6 +1768,13 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=Fals
     held_elsewhere = held and bool(default_user) and user != default_user
     known = default_user or user
     on_user = default_user or user
+    # A single complete-scan holder whose spelling differs from the resolved id only in letter case: an env-resolved
+    # id wins in resolve_user, but the controller refuses that spelling for the holder's ledger, so the printed
+    # commands must name the holder's spelling (the controller's case refusal is the source of truth).
+    holder = resolved.get("session_holder") if resolved else None
+    holder_mismatch = bool(holder and user and holder != user and holder.casefold() == user.casefold())
+    if holder_mismatch:
+        on_user = holder
 
     # Codex hooks run with an environment the agent's shell may not share, so the shell cannot back an env default
     # (`on --source auto:env` is refused there) and may not find the id the hook found: the printed commands then do
@@ -1734,7 +1784,8 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=Fals
         codex_env_default or (resolved is not None and resolved["source"] in _HOOK_ENV_ID_SOURCES))
 
     def ready(user_argument):
-        source_flag = " --source " + state["source"] if default_on and state["source"] and not codex_env_default else ""
+        source_flag = " --source " + state["source"] if default_on and state["source"] and not codex_env_default \
+            and not holder_mismatch else ""
         return "python3 -I -B {} --root {} {} on --user {}{} --platform {}".format(
             scripts, root_word, session_flag, user_argument, source_flag, host)
 
@@ -1746,9 +1797,11 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=Fals
     # holds this session before it falls back to the project's saved id. When no ledger holds the session and the
     # standing default belongs to another id than the project's, that fallback is the wrong ledger, so the default's id
     # is named in status as well.
-    default_differs = bool(default_user) and user != default_user and not held
+    default_differs = bool(default_user) and user != default_user and not held and not holder_mismatch
     if held_elsewhere:
         status_user = ""
+    elif holder_mismatch:
+        status_user = "--user %s " % holder
     else:
         status_user = "" if known and not hook_env_id and not default_differs else "--user %s " % (known or "<user>")
     status = "python3 -I -B {} --root {} {}{} status".format(scripts, root_word, status_user, session_flag)
@@ -1770,6 +1823,16 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=Fals
                 text += ("This project's saved id is {0}, but the standing default belongs to {1}, and no ledger holds "
                          "this session yet, so the status and `on` commands name {1}. ").format(user, default_user)
             return text, False
+        if holder_mismatch:
+            if with_on:
+                text = ("Optimax user id: {0} (from {1}). This session is already recorded under {2}, so use {2} as "
+                        "--user in the status and `on` commands; do not ask the user for an id. ").format(
+                            user, _SOURCE_WORDS.get(resolved["source"], "this machine"), holder)
+            else:
+                text = ("Optimax user id: {0} (from {1}). This session is already recorded under {2}, so use {2} as "
+                        "--user in the status command; do not ask the user for an id. ").format(
+                            user, _SOURCE_WORDS.get(resolved["source"], "this machine"), holder)
+            return text + (resolved["note"] + " " if resolved["note"] else ""), False
         if user:
             text = "Optimax user id: {} (from {}). {} ".format(
                 user, _SOURCE_WORDS.get(resolved["source"], "this machine"),
@@ -1794,6 +1857,8 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=Fals
         _text, has_on = lead_for(True)
         if held_elsewhere:
             return _activation_flow(None, None if has_on else ready_held(), holder=user)
+        if holder_mismatch:
+            return _activation_flow(None, None if has_on else ready(holder), holder=holder)
         source = "OPTIMAX_DEFAULT environment" if codex_env_default else state["source"]
         return _activation_flow(source, None if has_on else ready(on_user or "<your-id>"),
                                 _CODEX_ENV_DEFAULT_NOTE if codex_env_default else "")
