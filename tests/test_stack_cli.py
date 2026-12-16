@@ -3568,26 +3568,29 @@ class TomlRefusalBeforeSideEffectsTests(NoTomlCase):
 
     def test_json_body_carries_the_requirement_and_the_rerun_command(self):
         self.codex_stack()
-        code, result = self.js("wire", "--tools", "all", "--yes", "--platform", "both")
-        self.assertEqual(code, 2)
-        self.assertFalse(result["ok"])
-        self.assertIn("Python 3.11", result["error"])
-        self.assertEqual(result["requires"], "python>=3.11")
-        self.assertIn(result["rerun"], result["error"])
-        argv = shlex.split(result["rerun"])
-        self.assertEqual(argv[1], "-I")
-        self.assertTrue(argv[2].endswith("stack.py"))
-        self.assertEqual(argv[3:], ["--home", str(self.home), "wire", "--tools", "all", "--yes", "--platform", "both",
-                                    "--json"])
+        with mock.patch.object(_hostcase, "is_windows", return_value=True):
+            code, result = self.js("wire", "--tools", "all", "--yes", "--platform", "both")
+            self.assertEqual(code, 2)
+            self.assertFalse(result["ok"])
+            self.assertIn("Python 3.11", result["error"])
+            self.assertEqual(result["requires"], "python>=3.11")
+            self.assertIn(result["rerun"], result["error"])
+            argv = _hostcase.split(result["rerun"])
+            self.assertEqual(argv[1], "-I")
+            self.assertTrue(argv[2].endswith("stack.py"))
+            self.assertEqual(argv[3:], ["--home", str(self.home), "wire", "--tools", "all", "--yes", "--platform", "both",
+                                        "--json"])
 
     def test_the_rerun_prefers_python313_then_312_then_311_found_on_path(self):
         self.codex_stack()
         self.fake_python("python3.11", "python3.12")
-        result = self.js("wire", "--tools", "all", "--yes", "--platform", "both")[1]
-        self.assertEqual(shlex.split(result["rerun"])[0], str(self.bin / "python3.12"))
+        with mock.patch.object(_hostcase, "is_windows", return_value=True):
+            result = self.js("wire", "--tools", "all", "--yes", "--platform", "both")[1]
+            self.assertEqual(_hostcase.split(result["rerun"])[0], str(self.bin / "python3.12"))
         self.fake_python("python3.13")
-        result = self.js("wire", "--tools", "all", "--yes", "--platform", "both")[1]
-        self.assertEqual(shlex.split(result["rerun"])[0], str(self.bin / "python3.13"))
+        with mock.patch.object(_hostcase, "is_windows", return_value=True):
+            result = self.js("wire", "--tools", "all", "--yes", "--platform", "both")[1]
+            self.assertEqual(_hostcase.split(result["rerun"])[0], str(self.bin / "python3.13"))
 
     def test_the_rerun_is_quoted_for_cmd_exe_on_windows(self):
         """CL-022: shlex.quote single quotes mean nothing to cmd.exe; a path with a space needs double quotes."""
@@ -3673,8 +3676,9 @@ class TomlRefusalBeforeSideEffectsTests(NoTomlCase):
 
     def test_the_rerun_falls_back_to_python311_when_no_new_python_is_on_path(self):
         self.codex_stack()
-        result = self.js("wire", "--tools", "all", "--yes", "--platform", "both")[1]
-        self.assertEqual(shlex.split(result["rerun"])[0], "python3.11")
+        with mock.patch.object(_hostcase, "is_windows", return_value=True):
+            result = self.js("wire", "--tools", "all", "--yes", "--platform", "both")[1]
+            self.assertEqual(_hostcase.split(result["rerun"])[0], "python3.11")
 
     def test_the_message_says_to_install_python_first_when_no_new_python_is_on_path(self):
         """P4a-R1-11: the printed python3.11 may not exist; the message must not pretend it does."""
@@ -4875,7 +4879,8 @@ class RelativePathAndStateDirTests(StackCase):
         write_exe(work / "python3.13", "import sys\n")
         self.in_dir(work)
         c = type("C", (), {"env": {"PATH": "." + os.pathsep + str(self.bin)}, "argv": ["wire"]})()
-        self.assertEqual(shlex.split(stack.toml_rerun_command(c))[0], "python3.11")
+        with mock.patch.object(_hostcase, "is_windows", return_value=True):
+            self.assertEqual(_hostcase.split(stack.toml_rerun_command(c))[0], "python3.11")
 
     def test_the_bridge_check_ignores_a_relative_path_entry_when_picking_python3(self):
         self.fake_tools()

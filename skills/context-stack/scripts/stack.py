@@ -80,21 +80,59 @@ class TomlRequired(UsageError):
 
 
 TOML_PYTHONS = ("python3.13", "python3.12", "python3.11")
+TOML_PY_FLAGS = tuple("-" + name[len("python"):] for name in TOML_PYTHONS)
+TOML_PROBE = "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)"
 
 
 def _is_windows():
     return os.name == "nt"
 
 
-def toml_python(c):
-    """The first of python3.13, 3.12, 3.11 found on PATH, or None."""
+def _toml_probe_ok(py, flag, c):
+    """True when ``py FLAG`` runs a Python 3.11 or newer; output is never shown."""
+    runner = getattr(c, "_runner", None)
+    if runner is None:
+        ctx = getattr(c, "ctx", None)
+        runner = getattr(ctx, "runner", None) if ctx is not None else None
+    runner = runner or stack_probe._default_runner
+    env = dict(c.env) if getattr(c, "env", None) else None
+    try:
+        rc, _out, _err = runner([py, flag, "-c", TOML_PROBE], env=env, timeout=5)
+    except Exception:
+        return False
+    return rc == 0
+
+
+def toml_python_argv(c):
+    """The argv prefix of a Python 3.11+ interpreter, and whether it was verified.
+
+    The first of python3.13, 3.12, 3.11 found on PATH (verified by name). On Windows the python.org
+    install provides ``py`` but no ``python3.12`` name, so probe ``py -3.13``, ``py -3.12`` and
+    ``py -3.11`` instead; a found ``py`` whose probes all fail still prefixes the rerun (unverified),
+    so the advice never claims nothing is installed. Returns ``(None, False)`` when nothing is found.
+    """
     path = (c.env or {}).get("PATH", "")
-    return next((p for p in (rt.find_on_path(name, path) for name in TOML_PYTHONS) if p), None)
+    found = next((p for p in (rt.find_on_path(name, path) for name in TOML_PYTHONS) if p), None)
+    if found:
+        return [found], True
+    if _is_windows():
+        py = rt.find_on_path("py", path)
+        if py:
+            for flag in TOML_PY_FLAGS:
+                if _toml_probe_ok(py, flag, c):
+                    return [py, flag], True
+            return [py, TOML_PY_FLAGS[-1]], False
+    return None, False
 
 
-def toml_rerun_command(c):
+def toml_python(c):
+    """The binary of a Python 3.11+ found for the TOML rerun, or None."""
+    prefix, _verified = toml_python_argv(c)
+    return prefix[0] if prefix else None
+
+
+def _format_toml_rerun(argv):
     """The shell command, or exact argv if a safe cmd.exe line cannot be supplied."""
-    argv = [toml_python(c) or TOML_PYTHONS[-1], "-I", os.path.abspath(__file__)] + list(c.argv)
     if not _is_windows():
         return " ".join(shlex.quote(part) for part in argv)
     # cmd.exe can expand % and ! even inside quotes; CRT escapes for embedded quotes don't protect shell operators.
@@ -111,14 +149,31 @@ def toml_rerun_command(c):
     return line if len(line.encode("utf-16-le")) // 2 <= 8191 else argv
 
 
+def toml_rerun_command(c):
+    """The shell command, or exact argv if a safe cmd.exe line cannot be supplied."""
+    prefix, _verified = toml_python_argv(c)
+    argv = list(prefix or [TOML_PYTHONS[-1]]) + ["-I", os.path.abspath(__file__)] + list(c.argv)
+    return _format_toml_rerun(argv)
+
+
 def require_toml(c, reasons):
     """Refuse, before any side effect, a command whose steps need TOML on a Python without ``tomllib``."""
     if not reasons or stack_toml.available():
         return
-    rerun, found = toml_rerun_command(c), toml_python(c)
+    prefix, verified = toml_python_argv(c)
+    rerun = _format_toml_rerun(list(prefix or [TOML_PYTHONS[-1]]) + ["-I", os.path.abspath(__file__)] + list(c.argv))
     extra = {"requires": "python>=3.11", "rerun": rerun}
-    advice = ("Re-run it with a newer Python (python3.13, 3.12 or 3.11 on PATH is best)" if found else
-              "No Python 3.11 or newer was found on PATH. Install Python 3.11 or newer first, then re-run it")
+    if verified and prefix[1:2] and prefix[1].startswith("-3"):
+        advice = ("Re-run it with a newer Python found through the `py` launcher "
+                  "(py -3.13, py -3.12 or py -3.11 on PATH is best)")
+    elif verified:
+        advice = "Re-run it with a newer Python (python3.13, 3.12 or 3.11 on PATH is best)"
+    elif prefix:
+        advice = ("Re-run it with the `py` launcher (no py -3.13, py -3.12 or py -3.11 probe passed; "
+                  "install Python 3.11 or newer if the launcher has none)")
+    else:
+        advice = ("No Python 3.11 or newer was found on PATH. Install Python 3.11 or newer first, "
+                  "then re-run it")
     if isinstance(rerun, list):
         extra.update(rerun=None, rerun_argv=rerun)
         advice += " using this argv array (pass it to a launcher without a shell; do not paste it into cmd.exe): "
