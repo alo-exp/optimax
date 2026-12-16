@@ -1868,6 +1868,19 @@ def execute_wire(c, view, w, post_install=True):
             failed.update(g for g, on in gate_flags.items() if on)
         elif not applied.skipped:
             w.completed_gates.update(g for g, on in gate_flags.items() if on)
+    # 4b. lean-ctx dependent opt-ins when leanctx is not wired (not selected, or named but not installed):
+    # their gated changes cannot happen in this command, so a fresh opt-in must not be kept (ox/F-P3-2).
+    # repair_tool_config's instruction-block writes are planned only for a wired leanctx, and
+    # disable_cm_plugin's plugin change needs a wired leanctx replacement entry, so neither can be
+    # completed here. A CI skip is a reported skip, not a failure, so it never withdraws (as at 5, 5b).
+    # When leanctx is wired the existing steps below / at step 4 decide completion and failure.
+    if "leanctx" not in w.wire_tools and not ci:
+        if view.opt("repair_tool_config"):
+            failed.add("repair_tool_config")
+            w.completed_gates.discard("repair_tool_config")
+        if view.opt("disable_cm_plugin"):
+            failed.add("disable_cm_plugin")
+            w.completed_gates.discard("disable_cm_plugin")  # step 4 needs a wired leanctx entry to disable a plugin
     # 5. lean-ctx config (opt-in)
     if view.opt("repair_tool_config") and w.leanctx_cfg and "repair_tool_config" not in w.failed_gates:
         errors_before = len(result["errors"])
