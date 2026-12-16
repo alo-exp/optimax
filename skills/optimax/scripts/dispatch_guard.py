@@ -147,9 +147,11 @@ import time
 sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
 try:
+    from .ladder import POLICY_VERSION
     from .run_identity import RUN_ID as _RUN_ID, TASK_TOKEN as _TASK_TOKEN, abandoned_target, model_key, normalize_effort
 except ImportError:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from ladder import POLICY_VERSION
     from run_identity import RUN_ID as _RUN_ID, TASK_TOKEN as _TASK_TOKEN, abandoned_target, model_key, normalize_effort
 
 _VERSION = "0.7.6"
@@ -744,7 +746,7 @@ class _Scan(object):
     """What one pass over a ledger found."""
 
     __slots__ = ("current", "launches", "launched", "assessed", "abandoned", "damaged", "bad_line", "mentioned", "bound",
-                 "executions")
+                 "executions", "owner")
 
     def __init__(self):
         self.current = None       # the last parseable session row of this session
@@ -757,6 +759,7 @@ class _Scan(object):
         self.mentioned = False    # a bad row mentions this session
         self.bound = None         # the project root the ledger's metadata row is bound to
         self.executions = {}      # execution id -> run id, for the assessment rows that name a follow-up target
+        self.owner = None         # row 1's user_id: the spelling the controller accepts for this ledger
 
     def flag(self, line, mentions):
         self.damaged = True
@@ -790,6 +793,7 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
         result.flag(1, bool(mine.search(text)))
         return result
     kind, ident, data_at = header.index("event_type"), header.index("run_id"), header.index("data")
+    user_at = header.index("user_id")
     stamp_at = header.index("timestamp")
     sequence_at = header.index("sequence") if "sequence" in header else None
     if "�" in text:
@@ -818,6 +822,9 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
         if sequence_at is not None and row[sequence_at] != str(index):
             result.flag(reader.line_num, False)
         event, raw = row[kind], row[data_at]
+        if index == 1 and result.owner is None:
+            owner = row[user_at]
+            result.owner = owner if _safe_user(owner) else None
         if not (raw[:1] == "{" and raw[-1:] == "}"):
             result.flag(reader.line_num, bool(mine.search(raw)))
             continue
@@ -872,9 +879,12 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
                     result.executions.setdefault(target, run_id)
         elif event == "metadata" and result.bound is None:
             try:
-                bound = json.loads(raw).get("root")
+                metadata = json.loads(raw)
+                bound = metadata.get("root")
             except (ValueError, AttributeError):
                 continue
+            if result.owner is None and _safe_user(metadata.get("user_id")):
+                result.owner = metadata["user_id"]
             result.bound = bound if isinstance(bound, str) and os.path.isabs(bound) else None
     return result
 
@@ -910,7 +920,7 @@ def _ledger_paths(root, users, unreadable=None):
     out = [(path, True) for path in named]
     try:
         names = sorted(name for name in os.listdir(directory)
-                       if name.endswith("-model-perf.csv") and _user_of(name).lower() != "auto")
+                       if name.endswith("-model-perf.csv") and _safe_user(_user_of(name)))
     except OSError:
         note(directory)
         return out
@@ -937,6 +947,17 @@ def _ledger_paths(root, users, unreadable=None):
 
 def _user_of(path):
     return os.path.basename(path)[:-len("-model-perf.csv")]
+
+
+def _ledger_user(holder):
+    """The --user a printed command must carry for this ledger: row 1's owner, else the file name's user.
+
+    On a case-insensitive volume the holder's path may spell the user in another case (built from
+    OPTIMAX_USER) while opening a ledger whose row 1 holds a different spelling; the controller
+    refuses the path spelling, so the row-1 owner wins whenever the scan read one.
+    """
+    owner = getattr(holder.scan, "owner", None)
+    return owner if _safe_user(owner) else _user_of(holder.path)
 
 
 def _header_ok(text):
@@ -1435,11 +1456,21 @@ def _example(host, mine):
     """The request.json for the prepare command, from this session's latest Executor launch on this host."""
     latest = next((data for _, data in reversed(mine)
                    if data.get("platform") == host and data.get("role") == "executor"), None)
-    request = {"platform": host, "role": "executor", "tier": "<low|medium|high|design>"}
-    if latest is not None and isinstance(latest.get("models"), dict) and isinstance(latest.get("available_steps"), list):
-        request.update(models=latest["models"], available_steps=latest["available_steps"])
+    # prepare always adopts to the current policy; its ordinary Executor template cannot use indices from a
+    # Design run or an older policy (the controller's template guard in performance.py). Copying such indices
+    # would print a command the controller rejects, or silently caps an ordinary tier to a design ladder.
+    if (latest is not None and isinstance(latest.get("models"), dict)
+            and isinstance(latest.get("available_steps"), list)
+            and latest.get("policy_version") == POLICY_VERSION and latest.get("tier") != "design"):
+        # Ordinary current-policy indices are only valid for the ordinary tiers: design has its own ladder.
+        request = {"platform": host, "role": "executor", "tier": "<low|medium|high>",
+                   "models": latest["models"], "available_steps": latest["available_steps"]}
+    elif latest is not None and isinstance(latest.get("models"), dict):
+        request = {"platform": host, "role": "executor", "tier": "<low|medium|high|design>",
+                   "models": latest["models"], "available_steps": _PLACEHOLDER_STEPS}
     else:
-        request.update(models={"<family>": "<model id>"}, available_steps=_PLACEHOLDER_STEPS)
+        request = {"platform": host, "role": "executor", "tier": "<low|medium|high|design>",
+                   "models": {"<family>": "<model id>"}, "available_steps": _PLACEHOLDER_STEPS}
     return json.dumps(request, separators=(",", ":"))
 
 
@@ -1535,13 +1566,28 @@ def _stdin_lines(base, verb, request, windows):
     return ["{} {} --json {}".format(base, verb, argument)]
 
 
+# Path placeholders _quote substitutes on Windows when a path cannot be safely quoted (see _base_command);
+# generic template placeholders such as <family> or <run_id> are not in this set.
+_PATH_PLACEHOLDER_NOTE = "A path could not be safely quoted for this shell; use the actual paths in your command."
+_PATH_PLACEHOLDERS = ("<project-root>", "<skill scripts dir>/performance.py", "<skill scripts dir>/receipt.py",
+                      "<user>", "<session>")
+
 _CODEX_ESCAPE_POINTER = "Read-only review and research helpers are documented in the optimax skill"
 
 
-def _finish(host, lines):
-    """The deny text. On Codex it never ends in a period, which a copied last line would carry into a name."""
+def _finish(host, lines, windows=None):
+    """The deny text. On Codex it never ends in a period, which a copied last line would carry into a name.
+
+    A Windows command carrying a path placeholder (``<project-root>`` and kin, from ``_quote``) stays
+    verbatim with one substitution note after the Codex period strip, so the note itself never leaves
+    Codex text ending in a period."""
     text = "\n".join(lines)
-    return text.rstrip(".") if host == "codex" else text
+    if host == "codex":
+        text = text.rstrip(".")
+    if windows and any(placeholder in text for placeholder in _PATH_PLACEHOLDERS):
+        note = _PATH_PLACEHOLDER_NOTE.rstrip(".") if host == "codex" else _PATH_PLACEHOLDER_NOTE
+        text = text + "\n" + note if text else note
+    return text
 
 
 def _deny_reason(root, session, here, host, on, judged, windows=None, nested=False):
@@ -1549,7 +1595,7 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
     primary, (problem, mine, pending) = on[0], judged[0]
     session = primary.session or session
     ledger = os.path.basename(primary.path)
-    base = _base_command(_shown_root(primary, root), session, here, _user_of(primary.path), windows)
+    base = _base_command(_shown_root(primary, root), session, here, _ledger_user(primary), windows)
     off = "Stop the guard for this session: {} off".format(base)
     lines = [_FIRST_LINE]
     if primary.scan.damaged and nested:
@@ -1558,7 +1604,7 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
                       ledger, where),
                   "You are a helper: do not repair or stop the guard yourself. Stop and report this to your lead (the "
                   "root session), who can run `doctor` and fix the ledger."]
-        return _finish(host, lines + _other_ledgers(on))
+        return _finish(host, lines + _other_ledgers(on), windows)
     if primary.scan.damaged:
         where = " (first bad line: %d)" % primary.scan.bad_line if primary.scan.bad_line else ""
         lines += ["The ledger model-perf/{} has a damaged row{}, so the Optimax controller commands fail.".format(
@@ -1567,13 +1613,13 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
                   "`doctor` is read-only and shows the first bad row and the fix; `off` stops the guard for this "
                   "session. If `off` fails too, run `doctor --repair` (it saves a copy of the ledger first), then "
                   "`off` again. Tell the user the ledger needs repair."]
-        return _finish(host, lines + _other_ledgers(on))
+        return _finish(host, lines + _other_ledgers(on), windows)
     problem_line = _problem_line(problem, host, ledger, base, nested)
     kind = problem[0] if problem else None
     if problem_line:
         lines.append(problem_line)
     if kind == "controller":
-        return _finish(host, lines + _other_ledgers(on))
+        return _finish(host, lines + _other_ledgers(on), windows)
     escape = (_CODEX_ESCAPE_POINTER if host == "codex" else
               "Only for a non-implementation helper (reviewer, or read-only research with Explore, Plan, "
               "claude-code-guide or web-fetch), use instead: optimax-run: unscored (review|research)")
@@ -1581,7 +1627,7 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
     if kind == "asked":
         if host == "claude":
             lines += ["Keep this marker alone on its line:", "optimax-run: " + problem[2]]
-        return _finish(host, lines + tail)
+        return _finish(host, lines + tail, windows)
     if host == "claude" and kind in ("near", "oversize", "invalid", "multiple", "unknown"):
         prepared = [run_id for run_id, data in _pending(primary) if data.get("platform") != "codex"]
         if kind == "multiple":
@@ -1589,7 +1635,7 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
         if prepared:
             lines.append("Use your prepared reservation: put this line alone, above any code fence:")
             lines += ["optimax-run: " + run_id for run_id in prepared[:_PENDING_SHOWN]]
-            return _finish(host, lines + [escape] + tail)
+            return _finish(host, lines + [escape] + tail, windows)
     if host == "codex" and kind in (None, "label_run", "unknown"):
         usable = [(run_id, data) for run_id, data in pending
                   if sum(other.startswith(run_id[:12]) for other, _ in mine) == 1]
@@ -1601,7 +1647,7 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
             for index, (run_id, data) in enumerate(usable[:_PENDING_SHOWN]):
                 lines.append("{} ox_{} (pending: {}).".format(
                     "Name this task" if index == 0 else "Or", run_id[:12], _describe(data)))
-            return _finish(host, lines + [escape] + tail)
+            return _finish(host, lines + [escape] + tail, windows)
     if nested:
         lines.append("You are a helper inside an Optimax session. Use the `optimax-run:` line (Codex: task name) your "
                      "lead gave you for this sub-helper, or prepare one:")
@@ -1612,7 +1658,7 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
         lines.append(_CODEX_ESCAPE_POINTER if host == "codex" else
                      "Read-only research: use optimax-run: unscored (review|research) with a "
                      "read-only agent type.")
-        return _finish(host, lines + _other_ledgers(on))
+        return _finish(host, lines + _other_ledgers(on), windows)
     lines += _stdin_lines(base, "prepare", _example(host, mine), windows)
     if host == "codex":
         lines.append("Then name the task `ox_<first 12 of run_id>[_<label>]` (task_name_marker in the prepare output); "
@@ -1620,21 +1666,21 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
     else:
         lines += ["Then put the run_id from its output on its own line in the brief, exactly:", "optimax-run: <run_id>"]
     lines.append('For an advisor run use "role":"advisor" and omit "tier".')
-    return _finish(host, lines + [escape] + tail)
+    return _finish(host, lines + [escape] + tail, windows)
 
 
 def _followup_reason(root, session, here, host, holder, mine, hit, windows=None, abandoned=False):
     """Deny text for a message to a finished helper: start a new prepared dispatch instead."""
     windows = os.name == "nt" if windows is None else windows
     helper, run_id = hit
-    base = _base_command(_shown_root(holder, root), holder.session or session, here, _user_of(holder.path), windows)
+    base = _base_command(_shown_root(holder, root), holder.session or session, here, _ledger_user(holder), windows)
     state = ("Helper {} run {} was abandoned and is closed." if abandoned else
              "Helper {} finished run {} and it is assessed.")
     lines = [_FIRST_LINE, state.format(helper, run_id) + " New or fix work is a new prepared dispatch:"]
     lines += _stdin_lines(base, "prepare", _example(host, mine), windows)
     lines.append("Give the new helper the files and the previous report. If the user asked for the same helper, tell "
                  "them Optimax scores each piece of work separately.")
-    return "\n".join(lines)
+    return _finish(host, lines, windows)
 
 
 def _unset_reason(root, state, session, here, host, windows=None, *, stop=False):
@@ -1654,7 +1700,7 @@ def _unset_reason(root, state, session, here, host, windows=None, *, stop=False)
         source = "" if platform == "codex" and state["source"] == "auto:env" else " --source " + str(state["source"])
         lines.append("{} on{} --platform {}".format(base, source, platform))
     lines.append(base + " off")
-    return _stop_commands(lines, windows) if stop else "\n".join(lines)
+    return _stop_commands(lines, windows) if stop else _finish(host, lines, windows)
 
 
 def _other_ledgers(on):
@@ -1833,7 +1879,7 @@ def _codex_stop_parents(session, since_by_token, env, deadline):
 
 def _stop_reason(root, session, here, holder, pending, host, windows=None, env=None):
     windows = os.name == "nt" if windows is None else windows
-    base = _base_command(_shown_root(holder, root), holder.session or session, here, _user_of(holder.path), windows)
+    base = _base_command(_shown_root(holder, root), holder.session or session, here, _ledger_user(holder), windows)
     receipt_script = _quote(os.path.join(here, "receipt.py"), "<skill scripts dir>/receipt.py", windows)
     shown = pending[:_PENDING_SHOWN]
     count = len(pending)
@@ -1905,31 +1951,105 @@ def _stop_reason(root, session, here, holder, pending, host, windows=None, env=N
 def _stop_commands(lines, windows):
     """Stop text within _STOP_LIMIT characters, whole lines only.
 
-    Leave unsafe Windows commands out rather than printing incomplete commands. Then, while the text is over
-    the limit, drop whole lines from the middle (the first and last lines always stay) and say how many lines
-    were left out, so long paths or model ids cannot quietly lose the abandon commands at the end. A text
-    still over the limit with nothing left to drop (too few lines) is left as it is: no line is ever cut."""
-    if windows:
-        usable = [line for line in lines if not line.startswith("python3 ") or not re.search(r"<[^>]+>", line)]
-        if len(usable) < len(lines):
-            lines = usable + ["A path could not be safely quoted for this shell; use the actual paths in your command."]
+    A Windows command carrying a path placeholder (``<project-root>`` and kin, from ``_quote``) stays
+    verbatim with one substitution note: dropping it would leave "Run this" or "use abandon" with no
+    command to run. Then, while the text is over the limit, drop whole lines and say how many lines were
+    left out. The heading, the count line, the assess guidance and the closing line stay: dropping stops at
+    the last run's lines backwards (its abandon line, its receipt line and its ``run ...`` line together),
+    then other commands backwards, then other prose. A text still over the limit with nothing left to drop
+    is left as it is: no line is ever cut."""
+    has_placeholder = bool(windows) and any(placeholder in line for line in lines for placeholder in _PATH_PLACEHOLDERS)
+
     def _note(count):
         return "({} line{} left out to fit the Stop message; run status for the full list.)".format(
             count, "" if count == 1 else "s")
 
     kept = list(lines)
     omitted = 0
-    # Drop from just past the first line, so the heading and the closing line survive; the note that
-    # replaces the dropped lines is itself a line, so it is kept in the budget as the count grows.
-    while len(kept) > 2:
-        total = len("\n".join(kept)) + (len(_note(omitted + 1)) + 1 if omitted else 0)
-        if total <= _STOP_LIMIT:
-            break
-        del kept[1]
-        omitted += 1
+
+    def _total(candidate, drops):
+        return len("\n".join(candidate)) + (len(_note(drops + 1)) + 1 if drops else 0)
+
+    def _drop(indexes):
+        nonlocal omitted
+        for index in sorted(indexes, reverse=True):
+            del kept[index]
+            omitted += 1
+
+    # The heading (index 0), the count line (index 1), the assess guidance and the
+    # Claude-vs-Codex distinction stay until every command line is gone; the closing
+    # line (last) is never dropped in the command/prose passes below.
+    def _protected(line):
+        return ("assess_json_template" in line or "Claude has no agent ID to block by" in line
+                or "a Codex token message can still be denied" in line or " helper run" in line)
+
+    def _run_groups():
+        groups = []
+        for index, line in enumerate(kept):
+            if " abandon " in line:
+                run_id = line.rsplit(" ", 1)[-1]
+                if run_id.startswith("--"):
+                    run_id = line.rsplit(" ", 2)[-2] if " -- " in line else run_id
+                group = [index]
+                for other, text in enumerate(kept):
+                    if text.startswith("run " + run_id + " ("):
+                        group.append(other)
+                    elif other < index and text.startswith("python3 ") and run_id in text:
+                        group.append(other)
+                    elif ("codex" in text and run_id[:12] in text and "--task-name" in text):
+                        group.append(other)
+                if len(group) > 1:
+                    groups.append(sorted(set(group)))
+        return groups
+
+    while _total(kept, omitted) > _STOP_LIMIT:
+        more = [index for index, line in enumerate(kept)
+                if index > 1 and line.startswith("(") and " more not shown." in line]
+        if more:
+            _drop(more)
+            continue
+        warning = [index for index, line in enumerate(kept)
+                   if index > 1 and line.startswith("Where the direct parent could not be verified")]
+        if warning:
+            _drop(warning)
+            continue
+        groups = _run_groups()
+        if groups:
+            _drop(groups[-1])
+            continue
+        commands = [index for index, line in enumerate(kept)
+                    if index > 1 and index < len(kept) - 1 and line.startswith("python3 ")]
+        if commands:
+            _drop(commands[-1:])
+            continue
+        prose = [index for index, line in enumerate(kept)
+                 if 1 < index < len(kept) - 1 and not _protected(line)]
+        if prose:
+            _drop(prose[-1:])
+            continue
+        break
     if omitted:
-        kept.insert(1, _note(omitted))
-    return "\n".join(kept)
+        kept.insert(2 if len(kept) > 2 else 1, _note(omitted))
+    while len("\n".join(kept)) > _STOP_LIMIT and has_placeholder:
+        # The placeholder note is budgeted: if it does not fit, shed a command or prose line (never the
+        # heading, the count line or the closing line) so the note itself can stay.
+        commands = [index for index, line in enumerate(kept)
+                    if index > 0 and index < len(kept) - 1 and line.startswith("python3 ")]
+        if commands:
+            del kept[commands[-1]]
+            omitted += 1
+            continue
+        prose = [index for index, line in enumerate(kept)
+                 if 0 < index < len(kept) - 1 and "left out to fit" not in line]
+        if prose:
+            del kept[prose[-1]]
+            omitted += 1
+            continue
+        break
+    text = "\n".join(kept)
+    if has_placeholder and len(text) + len(_PATH_PLACEHOLDER_NOTE) + 1 <= _STOP_LIMIT:
+        text = text + "\n" + _PATH_PLACEHOLDER_NOTE if text else _PATH_PLACEHOLDER_NOTE
+    return text
 
 
 def _read_head(path, limit, first_line=False):

@@ -813,7 +813,35 @@ class ClaudeUnscoredTests(GuardCase):
         filled = request_from_reason(self.denial(self.claude_payload()))
         self.assertEqual((filled["platform"], filled["role"], filled["models"], filled["available_steps"]),
                          ("claude", "executor", MODELS, _steps("claude")))
-        self.assertEqual(filled["tier"], "<low|medium|high|design>")
+        self.assertEqual(filled["tier"], "<low|medium|high>")
+
+    def test_example_steps_never_cross_tiers_or_policies(self):
+        # The printed prepare example must work as printed: an ordinary launch's indices
+        # cannot be reused for design, a design launch's indices cannot cap an ordinary
+        # tier, and a launch from an older policy cannot be offered under the current one.
+        self.prepare(self.engine_, tier="high")
+        example = request_from_reason(self.denial(self.claude_payload()))
+        self.assertEqual(example["tier"], "<low|medium|high>")
+        self.assertEqual(example["models"], MODELS)
+        self.assertEqual(example["available_steps"], _steps("claude"))
+
+        self.prepare(self.engine_, tier="design")
+        example = request_from_reason(self.denial(self.claude_payload()))
+        self.assertEqual(example["tier"], "<low|medium|high|design>")
+        self.assertEqual(example["models"], MODELS)
+        self.assertEqual(example["available_steps"], "<ladder step indices available>")
+
+        run_id = "cd" * 16
+        self.write_ledger("alice", [self.session_entry(),
+                                    ("launch", dict(session=SESSION, session_generation="g" * 32, platform="claude",
+                                                    role="executor", tier="low",
+                                                    policy_version="optimal-ultra-ladder-v6", models=MODELS,
+                                                    available_steps=list(range(8)), model_id="haiku-test",
+                                                    effort="high"), run_id)])
+        example = request_from_reason(self.denial(self.claude_payload()))
+        self.assertEqual(example["tier"], "<low|medium|high|design>")
+        self.assertEqual(example["models"], MODELS)
+        self.assertEqual(example["available_steps"], "<ladder step indices available>")
 
     def test_example_is_never_built_from_an_advisor_launch(self):
         advisor_steps = _steps("claude", None, role="advisor")
@@ -884,6 +912,90 @@ class ClaudeUnscoredTests(GuardCase):
         self.assertNotIn("request.json", text)
         hostile = dispatch_guard._deny_reason("C:\\100%\\proj", "S", "C:\\x", "claude", [holder], judged, windows=True)
         self.assertIn("--root <project-root>", hostile)
+        self.assertIn("prepare --json", hostile)
+        # F-P2a-1: a Windows placeholder command stays, with one substitution note explaining it.
+        self.assertIn("A path could not be safely quoted for this shell; use the actual paths in your command",
+                      hostile)
+        self.assertEqual(hostile.count("use the actual paths in your command"), 1, hostile)
+        self.assertNotIn("use the actual paths in your command", text)  # safe Windows paths need no note
+        hostile_codex = dispatch_guard._deny_reason("C:\\100%\\proj", "S", "C:\\x", "codex", [holder], judged,
+                                                  windows=True)
+        self.assertIn("--root <project-root>", hostile_codex)
+        self.assertIn("prepare --json", hostile_codex)
+        self.assertEqual(hostile_codex.count("use the actual paths in your command"), 1, hostile_codex)
+        self.assertFalse(hostile_codex.endswith("."))  # Codex deny text still never ends in a period
+
+    def test_windows_path_placeholders_carry_the_substitution_note_on_non_stop_texts(self):
+        # F-P2a-1: every non-Stop text that prints a Windows path placeholder (deny branches,
+        # follow-up, non-Stop unset) keeps the command and carries the substitution note once;
+        # safe paths, POSIX paths and texts printing no command carry no note.
+        import dispatch_guard
+        note = "A path could not be safely quoted for this shell; use the actual paths in your command"
+        rooted = r"C:\100%\proj"
+        safe_root = r"C:\proj"
+        scripts = r"C:\x"
+        unsafe_scripts = r"C:\100%\scripts"
+        scan = dispatch_guard._Scan()
+        scan.current = {"enabled": True, "generation": "g" * 32}
+        holder = dispatch_guard._Holder("/p/model-perf/alice-model-perf.csv", scan, "S")
+        near_scan = dispatch_guard._Scan()
+        near_scan.current = {"enabled": True, "generation": "g" * 32}
+        near_scan.launches["a" * 32] = {"session": "S", "platform": "claude", "session_generation": "g" * 32,
+                                        "role": "executor", "tier": "low", "model_id": "m", "effort": "high"}
+        near_holder = dispatch_guard._Holder("/p/model-perf/alice-model-perf.csv", near_scan, "S")
+        damaged_scan = dispatch_guard._Scan()
+        damaged_scan.current = {"enabled": True, "generation": "g" * 32}
+        damaged_scan.flag(7, True)
+        damaged_holder = dispatch_guard._Holder("/p/model-perf/alice-model-perf.csv", damaged_scan, "S")
+        state = {"user_id": "alice", "source": "auto:project", "default": "on"}
+        cases = [
+            ("damaged", dispatch_guard._deny_reason(rooted, "S", scripts, "claude", [damaged_holder],
+                                                    [(None, [], [])], windows=True), "--root <project-root>"),
+            ("controller", dispatch_guard._deny_reason(rooted, "S", scripts, "claude", [holder],
+                                                       [(("controller",), [], [])], windows=True),
+             "--root <project-root>"),
+            ("asked", dispatch_guard._deny_reason(rooted, "S", scripts, "claude", [holder],
+                                                  [(("asked", "This spawn asks for X.", "model y"), [], [])],
+                                                  windows=True), "--root <project-root>"),
+            ("near-prepared", dispatch_guard._deny_reason(rooted, "S", scripts, "claude", [near_holder],
+                                                          [(("near",), [], [])], windows=True),
+             "--root <project-root>"),
+            ("nested", dispatch_guard._deny_reason(rooted, "S", scripts, "claude", [holder],
+                                                   [(None, [], [])], windows=True, nested=True),
+             "--root <project-root>"),
+            ("followup-claude", dispatch_guard._followup_reason(rooted, "S", scripts, "claude", holder, [],
+                                                                ("agent-1", "0" * 32), windows=True),
+             "--root <project-root>"),
+            ("followup-codex", dispatch_guard._followup_reason(rooted, "S", scripts, "codex", holder, [],
+                                                               ("agent-1", "0" * 32), windows=True),
+             "--root <project-root>"),
+            ("unset-root", dispatch_guard._unset_reason(rooted, state, "S", scripts, "codex", windows=True),
+             "--root <project-root>"),
+            ("unset-scripts", dispatch_guard._unset_reason(safe_root, state, "S", unsafe_scripts, "claude",
+                                                           windows=True), "<skill scripts dir>/performance.py"),
+            ("unset-user", dispatch_guard._unset_reason(safe_root, dict(state, user_id="al%ice"), "S", scripts,
+                                                         "claude", windows=True), "--user <user>"),
+            ("unset-session", dispatch_guard._unset_reason(safe_root, state, "S%S", scripts, "claude",
+                                                           windows=True), "--session <session>"),
+        ]
+        for label, text, placeholder in cases:
+            with self.subTest(case=label):
+                self.assertIn(placeholder, text)
+                self.assertEqual(text.count(note), 1, text)
+        followup_codex = dict((label, text) for label, text, _placeholder in cases)["followup-codex"]
+        self.assertFalse(followup_codex.endswith("."), followup_codex)
+        safe_deny = dispatch_guard._deny_reason(safe_root, "S", scripts, "claude", [holder], [(None, [], [])],
+                                                windows=True)
+        self.assertNotIn(note, safe_deny)  # generic prepare/marker placeholders are not path placeholders
+        safe_unset = dispatch_guard._unset_reason(safe_root, state, "S", scripts, "codex", windows=True)
+        self.assertNotIn(note, safe_unset)
+        posix = dispatch_guard._deny_reason("/tmp/100%/proj", "S", "/x", "claude", [holder], [(None, [], [])],
+                                            windows=False)
+        self.assertIn("/tmp/100%/proj", posix)
+        self.assertNotIn(note, posix)
+        damaged_nested = dispatch_guard._deny_reason(rooted, "S", scripts, "claude", [damaged_holder],
+                                                     [(None, [], [])], windows=True, nested=True)
+        self.assertNotIn(note, damaged_nested)  # a helper damaged-ledger text prints no command at all
 
     def test_final_texts_are_short(self):
         self.prepare(self.engine_)
@@ -1485,6 +1597,70 @@ class LedgerSelectionTests(GuardCase):
     def test_single_holder_deny_has_no_other_ledger_line(self):
         self.enable()
         self.assertNotIn("also recorded", self.denial(self.payload(), env=self.env_without_user()).lower())
+
+    def test_printed_commands_use_the_ledgers_row_one_user_not_the_requested_path_case(self):
+        # F-PXa-1: on a case-insensitive volume a path built from another spelling of the user id
+        # (here "Alice") opens the "alice" ledger, so the printed --user must be row 1's owner.
+        import dispatch_guard
+
+        self.write_ledger("alice", [self.session_entry()])
+        scan = dispatch_guard._scan(self.ledger("alice").read_text(encoding="utf-8"), SESSION, ())
+        holder = dispatch_guard._Holder(str(self.ledger("Alice")), scan, SESSION)
+        judged = [(None, [], [])]
+        pending = [("0" * 32, {"role": "executor", "tier": "low", "platform": "claude",
+                               "model_id": "model", "effort": "high"})]
+        texts = {
+            "deny": dispatch_guard._deny_reason(str(self.root), SESSION, str(SCRIPTS), "claude",
+                                                 [holder], judged, windows=False),
+            "followup": dispatch_guard._followup_reason(str(self.root), SESSION, str(SCRIPTS), "claude",
+                                                         holder, [], ("agent-1", "0" * 32), windows=False),
+            "stop": dispatch_guard._stop_reason(str(self.root), SESSION, str(SCRIPTS), holder, pending,
+                                                 "claude", windows=False, env={}),
+        }
+        for label, text in texts.items():
+            with self.subTest(text=label):
+                self.assertIn("--user alice", text, text)
+                self.assertNotIn("--user Alice", text, text)
+
+    def test_a_device_name_ledger_from_0_7_5_does_not_block_a_dispatch(self):
+        # F-PXa-1: 0.7.5 accepted a device-name user id, so `con-model-perf.csv` may hold an enabled
+        # session. The 0.7.6 controller refuses `--user con`, so a deny built from it could never be
+        # acted on; like activation and the controller scan, the guard must not consider the ledger.
+        self.write_ledger("con", [self.session_entry(enabled=True)])
+        self.assertAllowed(self.payload(), env=self.env_without_user())
+
+    def test_a_device_name_ledger_with_a_pending_run_does_not_block_a_stop(self):
+        run_id = "ab" * 16
+        self.write_ledger("con", [self.session_entry(enabled=True),
+                                  ("launch", dict(session=SESSION, session_generation="g" * 32, platform="claude",
+                                                  role="executor", tier="low", model_id="m", effort="high"), run_id)])
+        stop = {"session_id": SESSION, "cwd": str(self.root), "hook_event_name": "Stop",
+                "stop_hook_active": False, "permission_mode": "auto",
+                "transcript_path": "/home/x/.claude/projects/p/%s.jsonl" % SESSION}
+        self.assertAllowed(stop, env=self.env_without_user())
+
+    def test_device_name_ledgers_are_not_candidates_but_safe_lookalikes_are(self):
+        import dispatch_guard
+
+        directory = self.root / "model-perf"
+        directory.mkdir(exist_ok=True)
+        # A dotted device stem cannot be created on Windows (the OS reserves it), so the plain
+        # hyphenated stems carry the check there; the named-user pin covers the dotted forms.
+        bad = ("con", "aux", "nul", "com1", "lpt1") + (() if os.name == "nt" else ("con.smith", "CON.x"))
+        good = ("alice", "auxiliary", "console.x", "alice.con", "com10", "a.com1")
+        for user in bad + good:
+            (directory / (user + "-model-perf.csv")).touch()
+        try:
+            paths = [path for path, _ in dispatch_guard._ledger_paths(str(self.root), [])]
+            for user in bad:
+                with self.subTest(user=user):
+                    self.assertNotIn(str(directory / (user + "-model-perf.csv")), paths)
+            for user in good:
+                with self.subTest(user=user):
+                    self.assertIn(str(directory / (user + "-model-perf.csv")), paths)
+        finally:
+            for user in bad + good:
+                (directory / (user + "-model-perf.csv")).unlink(missing_ok=True)
 
 
 class BaseDirectoryTests(GuardCase):
@@ -2608,20 +2784,40 @@ class StopHookTests(GuardCase):
         self.assertAllowed(self.stop())
 
     def test_at_most_four_runs_are_listed(self):
-        runs = [self.prepare(self.engine_) for _ in range(6)]
-        reason = self.block(self.stop())
+        # fh/F-P2a-3: the end-to-end form of this test went through the checkout's SCRIPTS
+        # path and a temp-dir root, so whether _stop_commands trimmed the text to the
+        # 3000-character budget depended on both path lengths: at long paths the last
+        # listed run's lines were dropped and only three runs were listed. Call
+        # _stop_reason directly with fixed short paths, as the budget tests below do,
+        # so the four-listed contract is checked at the same lengths on every host.
+        # The assertions keep their substance: count at index 1, four listed runs,
+        # "2 more", within the character and line budgets.
+        import dispatch_guard
+        scan = dispatch_guard._Scan()
+        scan.current = {"enabled": True, "generation": "g1", "session": SESSION}
+        holder = dispatch_guard._Holder("/p/project/model-perf/alice-model-perf.csv", scan, SESSION)
+        pending = []
+        for index in range(6):
+            run_id = "%032x" % (index + 1)
+            pending.append((run_id, {"session": SESSION, "session_generation": "g1", "platform": "claude",
+                                     "role": "executor", "tier": "low", "model_id": "sonnet-test",
+                                     "effort": "high"}))
+            scan.launched[run_id] = "2026-12-01T10:20:30.123456+00:00"
+        reason = dispatch_guard._stop_reason("/p/project", SESSION, "/x/scripts", holder, pending, "claude",
+                                             windows=False, env={})
         self.assertEqual(reason.splitlines()[1], "6 helper runs of this session are prepared but not assessed:")
-        listed = [run for run in runs if "run %s (" % run["run_id"] in reason]
+        listed = [run_id for run_id, _data in pending if "run %s (" % run_id in reason]
         self.assertEqual(len(listed), 4)
         self.assertIn("2 more", reason)
+        self.assertLessEqual(len(reason), 3000, reason)
         self.assertLessEqual(len(reason.splitlines()), 22, reason)
 
     def test_stop_reason_stays_within_3000_with_long_paths_and_model_ids(self):
         # AV4: the Stop tests assert a 3000-character budget, but four pending runs with long
         # paths, a 128-character session id and long model ids used to exceed it and lose
         # abandon commands. The cap is enforced in _stop_commands: whole lines are dropped
-        # from the middle, the first and last lines survive, and the text says how many
-        # lines were left out.
+        # last-run-first (the count line, assess guidance and the closing line survive), and
+        # the text says how many lines were left out.
         import dispatch_guard
         session = "s" * 128
         user = "u" * 128
@@ -2656,6 +2852,40 @@ class StopHookTests(GuardCase):
             if line.startswith("python3 "):
                 _hostcase.split(line)  # a cut command would still parse, so check it ends whole
                 self.assertTrue(line.rstrip().endswith(tuple(run_id for run_id, _ in pending)) or " status" in line, line)
+
+    def test_ordinary_paths_four_runs_keep_count_and_assess_guidance(self):
+        # Four pending runs at ordinary install paths must not lose the count line or the
+        # assess guidance when the Stop text is trimmed to 3000 characters: the reason
+        # lists up to four runs, and the lead must still see how many are prepared and
+        # how to score a finished helper. Paths are fixed directly, not from this
+        # checkout or temp dir, so the lengths are the same on every host.
+        import dispatch_guard
+        here = "/Users/shafqat/.claude/plugins/cache/alo-labs/optimax/0.7.6/skills/optimax/scripts"
+        root = "/Users/shafqat/projects/optimax/live-test-076/app"
+        self.assertEqual((len(here), len(root)), (82, 49))
+        session = "12345678-1234-1234-1234-123456789abc"
+        for host, model in (("claude", "claude-sonnet-5-5"), ("codex", "gpt-6.2-sol")):
+            with self.subTest(host=host):
+                scan = dispatch_guard._Scan()
+                scan.current = {"enabled": True, "generation": "g1", "session": session}
+                pending = []
+                for index in range(4):
+                    if host == "codex":
+                        run_id = "%012x" % (0xABCDEF012345 + index) + "fedcba9876543210abcd"
+                    else:
+                        run_id = "%032x" % (index + 1)
+                    pending.append((run_id, {"session": session, "session_generation": "g1",
+                                              "platform": host, "role": "executor", "tier": "medium",
+                                              "model_id": model, "effort": "high"}))
+                    scan.launched[run_id] = "2026-12-01T10:20:30.123456+00:00"
+                holder = dispatch_guard._Holder(root + "/model-perf/shafqat-model-perf.csv", scan, session)
+                text = dispatch_guard._stop_reason(root, session, here, holder, pending, host,
+                                                   windows=False,
+                                                   env={"CODEX_HOME": str(self.home / "codex-home"),
+                                                        "HOME": str(self.home)})
+                self.assertLessEqual(len(text), 3000, text)
+                self.assertIn("4 helper runs of this session are prepared but not assessed:", text)
+                self.assertIn("assess_json_template", text)
 
     def test_unset_stop_reason_stays_within_3000_with_long_ids(self):
         # The standing-default Stop text goes through the same _stop_commands cap. Even at the
@@ -2792,6 +3022,26 @@ class StopHookTests(GuardCase):
         self.assertNotRegex(text, r"<[^>]+>")
         self.assertNotIn("<<", text)
         self.assertIn('--root "C:\\proj" --user "alice" --session "%s" --no-helper-id abandon %s' % (SESSION, run["run_id"]), text)
+
+    def test_stop_texts_for_windows_paths_with_unsafe_root(self):
+        # An unsafe Windows root is printed as <project-root>: the Stop text must keep the
+        # status and abandon commands (with the placeholder to substitute) and say so once,
+        # not drop every command that carries the placeholder.
+        import dispatch_guard
+        run = self.prepare(self.engine_)
+        scan = dispatch_guard._Scan()
+        scan.current = {"enabled": True, "generation": "g" * 32}
+        holder = dispatch_guard._Holder("/p/model-perf/alice-model-perf.csv", scan, SESSION)
+        pending = [(run["run_id"], {"role": "executor", "tier": "low", "platform": "claude"})]
+        text = dispatch_guard._stop_reason("C:\\100%\\proj", "S", "C:\\x", holder, pending, "claude",
+                                           windows=True)
+        self.assertLessEqual(len(text), 3000, text)
+        self.assertIn("<project-root>", text)
+        self.assertIn('--root <project-root> --user "alice" --session "%s" --no-helper-id abandon %s'
+                      % (SESSION, run["run_id"]), text)
+        self.assertTrue(any(line.startswith("python3 ") and line.endswith(" status") and "<project-root>" in line
+                            for line in text.splitlines()), text)
+        self.assertEqual(text.count("use the actual paths in your command"), 1, text)
 
     def test_subagent_stop_and_nested_stops_never_block(self):
         self.prepare(self.engine_)
@@ -2944,6 +3194,30 @@ class StandingDefaultTests(GuardCase):
         text = dispatch_guard._unset_reason("C:\\100%\\proj", state, "S", "C:\\x", "codex", windows=True)
         self.assertIn("--root <project-root> --user \"alice\" --session \"S\" on --source auto:project --platform codex",
                       text)
+
+    def test_unset_stop_texts_for_windows_paths(self):
+        # The same unsafe root on the Stop path: _unset_reason(..., stop=True) must keep the
+        # on and off commands with <project-root> in place, plus one substitution note.
+        import dispatch_guard
+        state = {"user_id": "alice", "source": "auto:project", "default": "on"}
+        for root in ("C:\\100%\\proj", "\\\\fileserver\\team\\proj"):
+            with self.subTest(root=root):
+                text = dispatch_guard._unset_reason(root, state, "S", "C:\\x", "claude",
+                                                    windows=True, stop=True)
+                self.assertLessEqual(len(text), 3000, text)
+                self.assertIn("--root <project-root> --user \"alice\" --session \"S\" "
+                              "on --source auto:project --platform claude", text)
+                self.assertTrue(any(line.startswith("python3 ") and line.endswith(" off")
+                                    and "--root <project-root>" in line
+                                    for line in text.splitlines()), text)
+                self.assertEqual(text.count("use the actual paths in your command"), 1, text)
+        # An unsafe scripts directory alone triggers the same note, once.
+        text = dispatch_guard._unset_reason("C:\\proj", state, "S", "C:\\100%\\scripts", "claude",
+                                            windows=True, stop=True)
+        self.assertIn("<skill scripts dir>/performance.py", text)
+        self.assertIn("on --source auto:project --platform claude", text)
+        self.assertTrue(any(line.startswith("python3 ") and line.endswith(" off") for line in text.splitlines()), text)
+        self.assertEqual(text.count("use the actual paths in your command"), 1, text)
 
     def test_stop_in_an_unset_session_blocks_once_with_both_commands(self):
         stop = {"session_id": SESSION, "cwd": str(self.root), "hook_event_name": "Stop", "stop_hook_active": False,
@@ -4010,22 +4284,18 @@ class BatchThreeGuardTests(GuardCase):
         self.assertIn("--user alice ", dispatch_guard._base_command("/p", "s1", "/x", "alice", False))  # unchanged
         self.assertIn('--user="-x" ', dispatch_guard._base_command("C:\\p", "s1", "C:\\x", "-x", True))
 
-    def test_a_stray_dash_ledger_file_gives_commands_that_argparse_accepts(self):
-        # A file named `-x-model-perf.csv` holds the session: the printed commands name user `-x`.
+    def test_a_stray_dash_ledger_file_is_not_a_candidate(self):
+        # A file named `-x-model-perf.csv` is not a ledger the controller can open either: `-x`
+        # fails its safe user id rule (an alphanumeric first character) just as a device name
+        # does, so the guard must not print `--user=-x` commands for it.
+        import dispatch_guard
+
         run_id = "ab" * 16
-        self.write_ledger("-x", [self.session_entry(), ("launch", dict(session=SESSION, session_generation="g" * 32,
-                                                                       role="executor", tier="low", model_id="m",
-                                                                       effort="high", platform="claude"), run_id)])
-        reason = self.stop_reason("claude")
-        line = next(item for item in reason.splitlines() if " --user" in item)
-        argv = _hostcase.split(line)
-        self.assertIn("--user=-x", argv)
-        argv = argv[:argv.index("--session") + 2]
-        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.home)}
-        result = subprocess.run([sys.executable, "-I", "-B", str(PERFORMANCE), *argv[4:], "status"],
-                                capture_output=True, text=True, env=env, timeout=60)
-        self.assertNotIn("expected one argument", result.stderr)
-        self.assertNotEqual(result.returncode, 2, result.stderr)
+        path = self.write_ledger("-x", [self.session_entry(), ("launch", dict(session=SESSION, session_generation="g" * 32,
+                                                                              role="executor", tier="low", model_id="m",
+                                                                              effort="high", platform="claude"), run_id)])
+        self.assertNotIn(str(path), [candidate for candidate, _ in dispatch_guard._ledger_paths(str(self.root), [])])
+        self.assertAllowed(self.stop_payload("claude"))
 
     # ------------------------------------------------------------ PX-R1-01
     def test_reference_hook_explanation_promises(self):
