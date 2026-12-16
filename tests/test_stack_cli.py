@@ -3628,6 +3628,37 @@ class TomlRefusalBeforeSideEffectsTests(NoTomlCase):
                 self.assertEqual(code, 2)
                 self.assertIn(json.dumps(result["rerun_argv"][:-1]), out + err)
 
+    def test_windows_rerun_prefers_the_py_launcher_version_it_probed(self):
+        """On Windows the python.org install puts py on PATH but no python3.x name; probe the launcher."""
+        self.codex_stack()
+        write_exe(self.bin / "py",
+                  "import sys\n"
+                  "if sys.argv[1:3] == ['-3.12', '-c']:\n"
+                  "    sys.exit(0)\n"
+                  "sys.exit(1)\n")
+        with mock.patch.object(stack, "_is_windows", return_value=True):
+            code, result = self.js("wire", "--tools", "graphify", "--platform", "codex")
+        self.assertEqual(code, 2, result)
+        self.assertNotIn("python3.11 -I", result["error"])
+        self.assertNotIn("No Python 3.11 or newer was found on PATH", result["error"])
+        self.assertNotIn("Install Python 3.11 or newer first", result["error"])
+        with mock.patch.object(_hostcase, "is_windows", return_value=True):
+            argv = _hostcase.split(result["rerun"])
+        self.assertEqual(argv[:3], [str(self.bin / "py"), "-3.12", "-I"])
+        self.assertTrue(argv[3].endswith("stack.py"), argv)
+
+    def test_windows_rerun_uses_py_launcher_when_no_version_probes_ok(self):
+        self.codex_stack()
+        write_exe(self.bin / "py", "import sys\nsys.exit(1)\n")
+        with mock.patch.object(stack, "_is_windows", return_value=True):
+            code, result = self.js("wire", "--tools", "graphify", "--platform", "codex")
+        self.assertEqual(code, 2, result)
+        self.assertNotIn("No Python 3.11 or newer was found on PATH", result["error"])
+        self.assertNotIn("python3.11 -I", result["error"])
+        with mock.patch.object(_hostcase, "is_windows", return_value=True):
+            argv = _hostcase.split(result["rerun"])
+        self.assertEqual(argv[:3], [str(self.bin / "py"), "-3.11", "-I"])
+
     @_hostcase.posix_only('the rerun line is POSIX shell quoted')
     def test_the_rerun_is_shell_quoted(self):
         self.codex_stack()

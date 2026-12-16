@@ -322,6 +322,13 @@ class ContextStackPlatformDocTests(unittest.TestCase):
             self.assertIn("wire skips missing tools with --tools all", text)
             self.assertIn("explicitly named missing tools fail", text)
 
+    def test_toml_rerun_names_the_py_launcher_on_windows(self):
+        text = normal(read("skills/context-stack/SKILL.md"))
+        self.assertIn("the `py` launcher", text)
+        self.assertIn("py -3.13", text)
+        self.assertIn("py -3.12", text)
+        self.assertIn("py -3.11", text)
+
     def test_install_recipe_windows_workaround(self):
         text = normal(read("INSTALL.md").split("S=\"<plugin dir>/skills/context-stack/scripts/stack.py\"", 1)[1].split("- Upgrading", 1)[0])
         for phrase in ("windows", "macos and linux only", "vendor instructions", "doctor", "wire"):
