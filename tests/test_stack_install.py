@@ -805,6 +805,7 @@ class ServiceTests(Base):
         (lib / "cli.mjs").write_text("#!/usr/bin/env node\n")
         (lib / "cli.mjs").chmod(0o755)
         (self.prefix / "bin/agentmemory").symlink_to(lib / "cli.mjs")
+        self.exe("launchctl")
         self.env = {"PATH": os.pathsep.join([str(cellar), str(self.prefix / "bin"), str(self.bin)])}
 
     def steps(self, plan, action=None):
@@ -825,9 +826,10 @@ class ServiceTests(Base):
         self.assertEqual(data["StandardOutPath"], str(self.home / ".agentmemory/server.log"))
         argvs = [s.argv for s in plan.steps if s.kind == "command"]
         plist = write.params["path"]
-        self.assertIn(["launchctl", "bootstrap", "gui/501", plist], argvs)
-        self.assertIn(["launchctl", "load", "-w", plist], argvs)
-        self.assertIn(["launchctl", "kickstart", "-k", "gui/501/com.agentmemory.server"], argvs)
+        launchctl = str(self.bin / "launchctl")
+        self.assertIn([launchctl, "bootstrap", "gui/501", plist], argvs)
+        self.assertIn([launchctl, "load", "-w", plist], argvs)
+        self.assertIn([launchctl, "kickstart", "-k", "gui/501/com.agentmemory.server"], argvs)
         self.assertEqual(plan.steps[-1].action, "wait_health")
 
     def test_launchd_service_is_not_restarted_when_plist_unchanged_and_healthy(self):
@@ -840,8 +842,19 @@ class ServiceTests(Base):
         self.assertEqual([s.action for s in plan.steps], ["wait_health"])
         self.assertTrue(any("not restarted" in n for n in plan.notes))
         down = si.plan_service(self.ctx(platform="darwin", uid=501, opener=lambda u, t: (503, "{}")))
-        self.assertIn(["launchctl", "kickstart", "-k", "gui/501/com.agentmemory.server"],
+        self.assertIn([str(self.bin / "launchctl"), "kickstart", "-k", "gui/501/com.agentmemory.server"],
                       [s.argv for s in down.steps if s.kind == "command"])
+
+    def test_launchd_steps_use_absolute_launchctl_and_block_without_one(self):
+        plan = si.plan_service(self.ctx(platform="darwin", uid=501))
+        self.assertIsNone(plan.blocked, plan.blocked)
+        argvs = [s.argv for s in plan.steps if s.kind == "command"]
+        self.assertTrue(argvs)
+        for argv in argvs:
+            self.assertEqual(argv[0], str(self.bin / "launchctl"))
+        no_launchctl = {"PATH": os.pathsep.join([str(self.cellar_bin), str(self.prefix / "bin")])}
+        blocked = si.plan_service(self.ctx(platform="darwin", uid=501, env=no_launchctl))
+        self.assertIn("launchctl", blocked.blocked or "")
 
     def test_launchd_service_restarts_when_plist_changes_even_if_healthy(self):
         first = si.plan_service(self.ctx(platform="darwin", uid=501))
