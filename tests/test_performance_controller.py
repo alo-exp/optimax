@@ -2607,6 +2607,18 @@ class AbandonNamesTheRightUser(ControllerCase):
         with self.assertRaisesRegex(ValueError, "is not in this ledger"):
             Engine(self.root, "bob").abandon("0" * 32)
 
+    def test_abandon_says_the_owner_check_could_not_finish_on_an_incomplete_scan(self):
+        # A decoy ledger sorting before alice's: with the file cap at 1 the scan never reaches
+        # alice's ledger, so no owner is seen but the scan is incomplete -- the refusal must say
+        # the owner check could not finish, not that the run belongs to another project.
+        (self.root / "model-perf" / "aaa-model-perf.csv").write_text("decoy\n", encoding="utf-8")
+        with patch.object(performance, "_HOLDER_FILES", 1):
+            with self.assertRaises(ValueError) as caught:
+                Engine(self.root, "bob").abandon(self.run["run_id"])
+        message = str(caught.exception)
+        self.assertRegex(message, r"is not in this ledger.*could not finish")
+        self.assertNotIn("another project", message)
+
 
 class BindingMismatchRemedyRuns(ControllerCase):
     """P2-12: the printed relocate command is complete, quoted and runnable."""
