@@ -1,0 +1,36 @@
+{
+  "defaultProvider": "omniroute",
+  "defaultModel": "claude/claude-sonnet-5-5",
+  "defaultThinkingLevel": "high",
+  "quietStartup": true,
+  "packages": [],
+  "skills": [
+    "!~/.agents/**"
+  ],
+  "extensions": [
+    "-builtin:mcp",
+    "-builtin:codemode",
+    "-builtin:tool-search",
+    "-builtin:llama.cpp"
+  ],
+  "defaultProjectTrust": "never",
+  "compaction": {
+    "modelOverrides": {
+      "omniroute/free-first": {
+        "reserveTokens": 131072
+      },
+      "omniroute/claude/claude-haiku-5-5": {
+        "reserveTokens": 131072
+      },
+      "omniroute/claude/claude-sonnet-5-5": {
+        "reserveTokens": 131072
+      },
+      "omniroute/claude/claude-fable-5-2": {
+        "reserveTokens": 131072
+      },
+      "omniroute/claude/claude-opus-5-5": {
+        "reserveTokens": 131072
+      }
+    }
+  }
+}

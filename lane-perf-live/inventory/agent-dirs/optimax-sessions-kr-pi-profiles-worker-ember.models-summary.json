@@ -1,0 +1,95 @@
+[
+  {
+    "provider": "omniroute",
+    "api": "openai-completions",
+    "compat": {
+      "supportsDeveloperRole": false,
+      "supportsReasoningEffort": false,
+      "maxTokensField": "max_tokens"
+    },
+    "models": [
+      {
+        "id": "free-first",
+        "name": "Ember 1.1 Max (free, OpenRouter first)",
+        "contextWindow": 272000,
+        "maxTokens": 128000,
+        "reasoning": true,
+        "thinkingLevelMap": {
+          "minimal": "max",
+          "low": "max",
+          "medium": "max",
+          "high": "max",
+          "xhigh": "max",
+          "max": "max"
+        },
+        "compat": {
+          "supportsReasoningEffort": true
+        },
+        "input": [
+          "text",
+          "image"
+        ]
+      },
+      {
+        "id": "ember-1.1-free",
+        "name": "Ember 1.1 Max (provider pool)",
+        "contextWindow": 872000,
+        "maxTokens": 128000,
+        "reasoning": true,
+        "thinkingLevelMap": {
+          "minimal": "max",
+          "low": "max",
+          "medium": "max",
+          "high": "max",
+          "xhigh": "max",
+          "max": "max"
+        },
+        "compat": {
+          "supportsReasoningEffort": true
+        },
+        "input": [
+          "text",
+          "image"
+        ]
+      },
+      {
+        "id": "codex/gpt-6.2-sol",
+        "name": "GPT 6.2 Sol",
+        "contextWindow": 272000,
+        "maxTokens": 128000,
+        "reasoning": true,
+        "thinkingLevelMap": {
+          "minimal": null,
+          "xhigh": "xhigh",
+          "max": "max"
+        },
+        "compat": {
+          "supportsReasoningEffort": true
+        },
+        "input": [
+          "text",
+          "image"
+        ]
+      },
+      {
+        "id": "codex/gpt-6.1-terra",
+        "name": "GPT-6.1 Terra",
+        "contextWindow": 272000,
+        "maxTokens": 128000,
+        "reasoning": true,
+        "thinkingLevelMap": {
+          "minimal": null,
+          "xhigh": "xhigh",
+          "max": "max"
+        },
+        "compat": {
+          "supportsReasoningEffort": true
+        },
+        "input": [
+          "text",
+          "image"
+        ]
+      }
+    ]
+  }
+]

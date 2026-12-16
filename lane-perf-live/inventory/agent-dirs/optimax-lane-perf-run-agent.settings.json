@@ -1,0 +1,20 @@
+{
+  "defaultProvider": "omniroute",
+  "defaultModel": "free-first",
+  "defaultThinkingLevel": "max",
+  "quietStartup": true,
+  "packages": [
+    "npm:pi-lean-ctx@3.12.12",
+    "/Users/shafqat/.pi/agent/npm/node_modules/@seandavi/pi-freehand"
+  ],
+  "skills": [
+    "!~/.agents/**"
+  ],
+  "extensions": [
+    "-builtin:mcp",
+    "-builtin:codemode",
+    "-builtin:tool-search",
+    "-builtin:llama.cpp"
+  ],
+  "defaultProjectTrust": "never"
+}

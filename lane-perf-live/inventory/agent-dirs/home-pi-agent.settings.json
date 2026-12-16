@@ -1,0 +1,46 @@
+{
+  "extensions": [],
+  "lastChangelogVersion": "0.84.3",
+  "theme": "dark",
+  "defaultProvider": "omniroute",
+  "defaultModel": "claude/claude-opus-5-5",
+  "defaultThinkingLevel": "high",
+  "packages": [
+    {
+      "source": "/opt/homebrew/lib/node_modules/@agentmemory/agentmemory/integrations/pi",
+      "skills": []
+    },
+    "npm:@seandavi/pi-freehand"
+  ],
+  "skills": [
+    "!~/.agents/**"
+  ],
+  "compaction": {
+    "modelOverrides": {
+      "omniroute/free-first": {
+        "reserveTokens": 131072
+      },
+      "omniroute/claude/claude-haiku-5-5": {
+        "reserveTokens": 131072
+      },
+      "omniroute/claude/claude-sonnet-5-5": {
+        "reserveTokens": 131072
+      },
+      "omniroute/claude/claude-opus-5-5": {
+        "reserveTokens": 131072
+      },
+      "omniroute/claude/claude-fable-5-2": {
+        "reserveTokens": 131072
+      },
+      "omniroute/codex/gpt-6.1-terra": {
+        "reserveTokens": 131072
+      },
+      "omniroute/codex/gpt-6.2-sol": {
+        "reserveTokens": 131072
+      },
+      "omniroute/codex/gpt-6.2-astra": {
+        "reserveTokens": 131072
+      }
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "defaultProvider": "omniroute",
+  "defaultModel": "codex/gpt-6.2-sol",
+  "defaultThinkingLevel": "high",
+  "quietStartup": true,
+  "packages": [
+    "npm:pi-lean-ctx@3.12.12"
+  ],
+  "skills": [
+    "!~/.agents/**"
+  ],
+  "extensions": [
+    "-builtin:mcp",
+    "-builtin:codemode",
+    "-builtin:tool-search",
+    "-builtin:llama.cpp"
+  ],
+  "defaultProjectTrust": "never"
+}

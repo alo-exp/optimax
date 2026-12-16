@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.omniroute.autoupgrade</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>-I</string>
+    <string>/Users/shafqat/.local/share/omni-autoupgrade/autoupgrade.py</string>
+  </array>
+  <key>WorkingDirectory</key><string>/Users/shafqat/.local/share/omni-autoupgrade</string>
+  <key>StartCalendarInterval</key>
+  <dict><key>Hour</key><integer>4</integer><key>Minute</key><integer>15</integer></dict>
+  <key>RunAtLoad</key><false/>
+  <key>ProcessType</key><string>Standard</string>
+  <key>LowPriorityIO</key><false/>
+  <key>StandardOutPath</key><string>/Users/shafqat/.local/state/omni-autoupgrade/launchd.out</string>
+  <key>StandardErrorPath</key><string>/Users/shafqat/.local/state/omni-autoupgrade/launchd.err</string>
+</dict>
+</plist>
