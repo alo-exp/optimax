@@ -1566,13 +1566,28 @@ def _stdin_lines(base, verb, request, windows):
     return ["{} {} --json {}".format(base, verb, argument)]
 
 
+# Path placeholders _quote substitutes on Windows when a path cannot be safely quoted (see _base_command);
+# generic template placeholders such as <family> or <run_id> are not in this set.
+_PATH_PLACEHOLDER_NOTE = "A path could not be safely quoted for this shell; use the actual paths in your command."
+_PATH_PLACEHOLDERS = ("<project-root>", "<skill scripts dir>/performance.py", "<skill scripts dir>/receipt.py",
+                      "<user>", "<session>")
+
 _CODEX_ESCAPE_POINTER = "Read-only review and research helpers are documented in the optimax skill"
 
 
-def _finish(host, lines):
-    """The deny text. On Codex it never ends in a period, which a copied last line would carry into a name."""
+def _finish(host, lines, windows=None):
+    """The deny text. On Codex it never ends in a period, which a copied last line would carry into a name.
+
+    A Windows command carrying a path placeholder (``<project-root>`` and kin, from ``_quote``) stays
+    verbatim with one substitution note after the Codex period strip, so the note itself never leaves
+    Codex text ending in a period."""
     text = "\n".join(lines)
-    return text.rstrip(".") if host == "codex" else text
+    if host == "codex":
+        text = text.rstrip(".")
+    if windows and any(placeholder in text for placeholder in _PATH_PLACEHOLDERS):
+        note = _PATH_PLACEHOLDER_NOTE.rstrip(".") if host == "codex" else _PATH_PLACEHOLDER_NOTE
+        text = text + "\n" + note if text else note
+    return text
 
 
 def _deny_reason(root, session, here, host, on, judged, windows=None, nested=False):
@@ -1589,7 +1604,7 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
                       ledger, where),
                   "You are a helper: do not repair or stop the guard yourself. Stop and report this to your lead (the "
                   "root session), who can run `doctor` and fix the ledger."]
-        return _finish(host, lines + _other_ledgers(on))
+        return _finish(host, lines + _other_ledgers(on), windows)
     if primary.scan.damaged:
         where = " (first bad line: %d)" % primary.scan.bad_line if primary.scan.bad_line else ""
         lines += ["The ledger model-perf/{} has a damaged row{}, so the Optimax controller commands fail.".format(
@@ -1598,13 +1613,13 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
                   "`doctor` is read-only and shows the first bad row and the fix; `off` stops the guard for this "
                   "session. If `off` fails too, run `doctor --repair` (it saves a copy of the ledger first), then "
                   "`off` again. Tell the user the ledger needs repair."]
-        return _finish(host, lines + _other_ledgers(on))
+        return _finish(host, lines + _other_ledgers(on), windows)
     problem_line = _problem_line(problem, host, ledger, base, nested)
     kind = problem[0] if problem else None
     if problem_line:
         lines.append(problem_line)
     if kind == "controller":
-        return _finish(host, lines + _other_ledgers(on))
+        return _finish(host, lines + _other_ledgers(on), windows)
     escape = (_CODEX_ESCAPE_POINTER if host == "codex" else
               "Only for a non-implementation helper (reviewer, or read-only research with Explore, Plan, "
               "claude-code-guide or web-fetch), use instead: optimax-run: unscored (review|research)")
@@ -1612,7 +1627,7 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
     if kind == "asked":
         if host == "claude":
             lines += ["Keep this marker alone on its line:", "optimax-run: " + problem[2]]
-        return _finish(host, lines + tail)
+        return _finish(host, lines + tail, windows)
     if host == "claude" and kind in ("near", "oversize", "invalid", "multiple", "unknown"):
         prepared = [run_id for run_id, data in _pending(primary) if data.get("platform") != "codex"]
         if kind == "multiple":
@@ -1620,7 +1635,7 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
         if prepared:
             lines.append("Use your prepared reservation: put this line alone, above any code fence:")
             lines += ["optimax-run: " + run_id for run_id in prepared[:_PENDING_SHOWN]]
-            return _finish(host, lines + [escape] + tail)
+            return _finish(host, lines + [escape] + tail, windows)
     if host == "codex" and kind in (None, "label_run", "unknown"):
         usable = [(run_id, data) for run_id, data in pending
                   if sum(other.startswith(run_id[:12]) for other, _ in mine) == 1]
@@ -1632,7 +1647,7 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
             for index, (run_id, data) in enumerate(usable[:_PENDING_SHOWN]):
                 lines.append("{} ox_{} (pending: {}).".format(
                     "Name this task" if index == 0 else "Or", run_id[:12], _describe(data)))
-            return _finish(host, lines + [escape] + tail)
+            return _finish(host, lines + [escape] + tail, windows)
     if nested:
         lines.append("You are a helper inside an Optimax session. Use the `optimax-run:` line (Codex: task name) your "
                      "lead gave you for this sub-helper, or prepare one:")
@@ -1643,7 +1658,7 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
         lines.append(_CODEX_ESCAPE_POINTER if host == "codex" else
                      "Read-only research: use optimax-run: unscored (review|research) with a "
                      "read-only agent type.")
-        return _finish(host, lines + _other_ledgers(on))
+        return _finish(host, lines + _other_ledgers(on), windows)
     lines += _stdin_lines(base, "prepare", _example(host, mine), windows)
     if host == "codex":
         lines.append("Then name the task `ox_<first 12 of run_id>[_<label>]` (task_name_marker in the prepare output); "
@@ -1651,7 +1666,7 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
     else:
         lines += ["Then put the run_id from its output on its own line in the brief, exactly:", "optimax-run: <run_id>"]
     lines.append('For an advisor run use "role":"advisor" and omit "tier".')
-    return _finish(host, lines + [escape] + tail)
+    return _finish(host, lines + [escape] + tail, windows)
 
 
 def _followup_reason(root, session, here, host, holder, mine, hit, windows=None, abandoned=False):
@@ -1665,7 +1680,7 @@ def _followup_reason(root, session, here, host, holder, mine, hit, windows=None,
     lines += _stdin_lines(base, "prepare", _example(host, mine), windows)
     lines.append("Give the new helper the files and the previous report. If the user asked for the same helper, tell "
                  "them Optimax scores each piece of work separately.")
-    return "\n".join(lines)
+    return _finish(host, lines, windows)
 
 
 def _unset_reason(root, state, session, here, host, windows=None, *, stop=False):
@@ -1685,7 +1700,7 @@ def _unset_reason(root, state, session, here, host, windows=None, *, stop=False)
         source = "" if platform == "codex" and state["source"] == "auto:env" else " --source " + str(state["source"])
         lines.append("{} on{} --platform {}".format(base, source, platform))
     lines.append(base + " off")
-    return _stop_commands(lines, windows) if stop else "\n".join(lines)
+    return _stop_commands(lines, windows) if stop else _finish(host, lines, windows)
 
 
 def _other_ledgers(on):
@@ -1943,9 +1958,6 @@ def _stop_commands(lines, windows):
     the last run's lines backwards (its abandon line, its receipt line and its ``run ...`` line together),
     then other commands backwards, then other prose. A text still over the limit with nothing left to drop
     is left as it is: no line is ever cut."""
-    _PLACEHOLDER_NOTE = "A path could not be safely quoted for this shell; use the actual paths in your command."
-    _PATH_PLACEHOLDERS = ("<project-root>", "<skill scripts dir>/performance.py", "<skill scripts dir>/receipt.py",
-                          "<user>", "<session>")
     has_placeholder = bool(windows) and any(placeholder in line for line in lines for placeholder in _PATH_PLACEHOLDERS)
 
     def _note(count):
@@ -2035,8 +2047,8 @@ def _stop_commands(lines, windows):
             continue
         break
     text = "\n".join(kept)
-    if has_placeholder and len(text) + len(_PLACEHOLDER_NOTE) + 1 <= _STOP_LIMIT:
-        text = text + "\n" + _PLACEHOLDER_NOTE if text else _PLACEHOLDER_NOTE
+    if has_placeholder and len(text) + len(_PATH_PLACEHOLDER_NOTE) + 1 <= _STOP_LIMIT:
+        text = text + "\n" + _PATH_PLACEHOLDER_NOTE if text else _PATH_PLACEHOLDER_NOTE
     return text
 
 
