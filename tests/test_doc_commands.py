@@ -2934,6 +2934,23 @@ class CrossOsReplayClaimDocTests(unittest.TestCase):
         self.assertIn('binding mismatch', entry)
 
 
+    def test_every_v7_forward_incompatibility_warning_covers_a_fresh_v7_ledger(self):
+        # C36 mirror of oh/F-P1-2: a ledger that 0.7.6 creates starts on v7 with no adoption row, so each public
+        # warning that pre-0.7.6 versions cannot read the v6 to v7 adoption also says they cannot read a fresh one.
+        warning = 'before 0.7.6 cannot read a ledger that contains the v6 to v7 adoption'
+        names = ('README.md', 'INSTALL.md', 'skills/optimax/SKILL.md', 'skills/optimax/references/policy.md',
+                 'site/content/docs/ledger-and-controller.md', 'site/content/docs/routing-policy.md',
+                 'site/content/help/install.md', 'site/content/help/what-is-optimax.md', 'CHANGELOG.md')
+        for name in names:
+            text = read(name)
+            if name == 'CHANGELOG.md':
+                text = text.split('\n## 0.7.5', 1)[0]
+            lines = [line for line in text.splitlines() if warning in line]
+            with self.subTest(doc=name):
+                self.assertTrue(lines, f'{name} no longer carries the v7 forward-incompatibility warning')
+                for line in lines:
+                    self.assertIn('starts on v7 even before any adoption row', line, name)
+
 class ReviewGraphDestinationDocTests(unittest.TestCase):
     def test_build_pins_destination_and_rejects_stale_graph(self):
         text = normal(read('skills/review-ladder/SKILL.md').split('**Context stack for reviewers.**', 1)[1].split('What enforces it:', 1)[0])
