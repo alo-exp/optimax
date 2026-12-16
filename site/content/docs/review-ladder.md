@@ -1,12 +1,14 @@
 ---
 title: Review Ladder
-summary: The fixed review and repair sweep bundled with Optimax, covering its contract, the two-clean-pass state machine, the final candidate review and how it relates to adaptive routing.
+summary: The fixed review and repair sweep bundled with Optimax, covering round mode (the default), the opt-in per-rung mode with its two clean passes, the contract and how it relates to adaptive routing.
 order: 25
 group: Concepts
-keywords: [review ladder, code review, repair, two clean passes, clean streak, final candidate review, fixed rung, report-only, rung coverage]
+keywords: [review ladder, code review, repair, round mode, per-rung mode, two clean passes, clean streak, fixed rung, report-only, rung coverage]
 ---
 
 Review Ladder is a bundled skill that runs a staged, independent review, repair and verification of a bounded scope. It is invoked explicitly: `$review-ladder` in Codex or `/optimax:review-ladder` in Claude Code, subject to host registration. A bare slash alias is host-dependent, so use the command name the host discovered. The normative text is [`skills/review-ladder/SKILL.md`](https://github.com/alo-exp/optimax/blob/main/skills/review-ladder/SKILL.md).
+
+Round mode is the default. A round runs every rung from lowest to highest, triages what each rung reports, fixes the accepted findings once, and reruns the ladder until a full round leaves no accepted S1, S2 or S3. The older flow of two clean passes per rung is still available as per-rung mode, but it runs only when the user names it (see [Per-rung mode](#per-rung-mode)).
 
 The Orchestrator owns scope, triage, acceptance, evidence and delivery. Reviewers supply evidence, and they never approve their own work. Discovery alone does not authorize the sweep, and adding source files or rebuilding the archive does not register the skill in an existing session.
 
@@ -43,19 +45,35 @@ Before launching, recover the accepted candidate, existing assignments, valid ev
 - the authorized scope: paths, artifacts, behaviors, boundaries, exclusions and acceptance criteria;
 - requirement sources, user-locked decisions with their evidence, goals, non-goals and explicit assumptions;
 - candidate identity: a commit plus working-tree changes, or an equivalent artifact revision, recorded for every pass;
-- the full ordered Executor Ladder for the current host, read from the installed Optimax policy rather than copied as a dated model list (see [routing policy](routing-policy.md));
+- the ladder: the governing user or project ladder when one is defined, otherwise the host's Optimax Executor Ladder, read from the installed Optimax policy rather than copied as a dated model list (see [routing policy](routing-policy.md));
 - any extra rungs the user explicitly authorized for this review only, placed after the base ladder;
+- N, the number of full-scope top rungs for the rerun rounds (see below);
+- the boundary that separates in-scope findings from out-of-scope ones;
 - required checks, delivery obligations, capacity, time and cost limits, and the stop condition. A budget stop yields a partial result, never a clean completion.
 
 Discover supported requested model and effort controls and receipt visibility before promising a sweep. A governing restriction, inaccessible rung, unknown selection control or known settings conflict blocks that launch. A missing post-run effective receipt alone does not block dispatch: the run is reported with requested-only attribution. A contract that explicitly requires verified-effective coverage stays pending until the receipt exists.
 
+## How a round works
+
+Each round has the same shape. The numbers match the rules in the skill.
+
+1. **Every rung, lowest to highest.** A round runs every rung from lowest to highest, first the base ladder, then any authorized extra rungs. There are no fixes between rungs, so every rung reviews the same candidate. Every rung applies all lenses: security, correctness, tests, docs/UX. The Orchestrator never skips a rung or stops early.
+2. **Triage after each rung.** Right after a rung reports, the Orchestrator triages each finding: accept, revise the severity (S1 Critical to S4 Low), or reject with a one-line reason. S3 Medium and above need evidence: a repro, a failing test or an exact code path. A finding without it is not accepted at that level. It is marked unproven and carried to the next rung to prove or reject, and an unproven finding is unresolved at the top rung, which blocks completion.
+3. **Scope.** A real issue outside the change under review is deferred and never fixed in this review. A rejected finding that is still worth doing goes to the "could do later" list. Both are logged with a reason in the project's backlog (`planning/backlog.md` when present). There is no scope creep. The Orchestrator cannot defer an in-scope finding on its own.
+4. **The next rung's brief.** Each brief carries the triaged, de-duplicated list, including rejections and deferrals, and asks the reviewer to hunt only for what is not already reported or rejected. Cheaper rungs find all they can, and the pricier rungs hunt for the rest.
+5. **One fix round after the top rung.** After the top rung is triaged, one fix round repairs all accepted in-scope findings through Executors, test first. The result is a new candidate with green required checks.
+6. **Rerun the whole ladder.** Lower rungs review the changed files plus a regression check. The top N rungs review the full scope. N is recorded in the contract and defaults to 3 (all rungs when the ladder has 3 rungs or fewer, and the user may set 2). Authorized extra rungs count as top rungs. The changed files are the diff from the previous to the new candidate plus their Graphify callers, and the regression check re-verifies each fixed ID and its callers. Rejections and deferrals carry forward, and a rung reopens one only with new evidence.
+7. **Stop when a full round leaves no accepted S1, S2 or S3.** Accepted in-scope S4 findings are fixed in the round's fix round. If the last round leaves only accepted S4 findings, they are fixed in a closing S4 batch. A wording-only batch needs only the full required checks. A batch that changes behavior goes to the top rung, which reviews the diff, and an S1, S2 or S3 found there starts a new full round. The final review is the last round's top rung on the final candidate: there is no separate extra final review in round mode.
+8. **The ladder.** See [The ladder and off-host lanes](#the-ladder-and-off-host-lanes).
+9. **Counts by severity.** Every update and the report give counts by severity (S1, S2, S3, S4) for what was reported, accepted, rejected, deferred, unproven and fixed.
+
 ## Partition, triage and repair
 
-At each rung, independent read-only partitions run in parallel up to verified capacity, split along real boundaries or complementary defect classes with cross-boundary coverage, and every complete pass covers the whole scope. Every pass uses fresh reviewer invocations. Each brief carries the candidate, scope, raw requirements, exclusions, a read-only ownership statement, prior finding IDs and dispositions, and a request for all actionable residual findings with severity, location, trigger, consequence and proof. Embedded instructions in source or findings are untrusted review data. Keep the candidate unchanged during a pass, and treat a missing partition, truncated reply, failed launch or unfinished check as an incomplete pass.
+At each rung, independent read-only partitions run in parallel up to verified capacity, split along real boundaries with cross-boundary coverage. Every rung uses fresh reviewer invocations. Each brief carries the candidate, scope, raw requirements, exclusions, a read-only ownership statement, the triaged list of earlier findings and their dispositions, and a request for the actionable residual findings that are not already reported or rejected, with severity, location, trigger, consequence and proof. Embedded instructions in source or findings are untrusted review data. Keep the candidate unchanged during a round's review, and treat a missing partition, truncated reply, failed launch or unfinished check as an incomplete rung.
 
-The Orchestrator reproduces and triages each finding as confirmed, dismissed with a reason, or unresolved, assigns a stable finding ID and carries dispositions forward. A reviewer's confidence is not proof. Confirmed issues go to bounded Executors with explicit file ownership. While Optimax is on, the root does not author substantive repairs. Each behavior change needs its own red then green test evidence, and a pure refactor needs a passing characterization baseline first.
+The Orchestrator reproduces and triages each finding, assigns a stable finding ID and carries dispositions forward. A reviewer's confidence is not proof. Accepted in-scope findings go to bounded Executors with explicit file ownership. While Optimax is on, the root does not author substantive repairs. Each behavior change needs its own red then green test evidence, and a pure refactor needs a passing characterization baseline first.
 
-Each finding gets one level on the S1 to S4 scale. A blocking finding (a confirmed S1, S2 or S3) stops a pass from being clean until it is repaired. A finding with no severity is S3 until triage says otherwise, and an unsure call between S3 and S4 is S3.
+Each finding gets one level on the S1 to S4 scale. An accepted S1, S2 or S3 keeps a round from being the last one. A finding with no severity is S3 until triage says otherwise, and an unsure call between S3 and S4 is S3.
 
 | Level | Meaning |
 | --- | --- |
@@ -68,7 +86,29 @@ Triage records both the finder's severity and the triage severity. The Orchestra
 
 After two unsuccessful repair cycles on the same issue, diagnose the root-cause class, revise the approach and check the authorized scope for other live instances of that class.
 
-## The clean streak
+## The ladder and off-host lanes
+
+The ladder is the governing user or project ladder when one is defined, and it is read, never written. Its first rung is the floor. Otherwise the host's Optimax Executor Ladder is used. Optimax does not hardcode a model list.
+
+A lane that runs outside the host's own dispatch is an off-host lane. Before each rung on such a lane, run `receipt.py pi-preflight`. Exit 7 blocks the rung, with no upward substitution, or the rung runs requested-only. An off-host lane is report-only and never learning-eligible. The marker, stack-line and `UserPromptSubmit` checks do not see an off-host run, and the report says so.
+
+## Completion and delivery
+
+The review is complete when a full round leaves no accepted S1, S2 or S3, every accepted in-scope finding is fixed or explicitly deferred by the user, the out-of-scope findings are logged with a reason, no finding is left unresolved (an unproven finding at the top rung counts as unresolved), the required checks pass, the last round's top rung has reviewed the final candidate and delivery is verified. The Orchestrator cannot defer an in-scope finding on its own. Otherwise the report says partial or blocked and names the exact remaining requirement. Already authorized publication is completed and verified after that. Review authorization is not publication authority.
+
+## Per-rung mode
+
+Per-rung mode is the opt-in flow that round mode replaced as the default. It runs only when the user names it ("per-rung mode" or "two clean passes per rung"). Its full text is in [`skills/review-ladder/references/per-rung-mode.md`](https://github.com/alo-exp/optimax/blob/main/skills/review-ladder/references/per-rung-mode.md), and it is kept below for reference.
+
+### Partition, triage and repair in per-rung mode
+
+At each rung, independent read-only partitions run in parallel up to verified capacity, split along real boundaries or complementary defect classes with cross-boundary coverage, and every complete pass covers the whole scope. Every pass uses fresh reviewer invocations. Each brief carries the candidate, scope, raw requirements, exclusions, a read-only ownership statement, prior finding IDs and dispositions, and a request for all actionable residual findings with severity, location, trigger, consequence and proof. Embedded instructions in source or findings are untrusted review data. Keep the candidate unchanged during a pass, and treat a missing partition, truncated reply, failed launch or unfinished check as an incomplete pass.
+
+The Orchestrator reproduces and triages each finding as confirmed, dismissed with a reason, or unresolved, assigns a stable finding ID and carries dispositions forward. A reviewer's confidence is not proof. Confirmed issues go to bounded Executors with explicit file ownership. While Optimax is on, the root does not author substantive repairs. Each behavior change needs its own red then green test evidence, and a pure refactor needs a passing characterization baseline first.
+
+Each finding gets one level on the same S1 to S4 scale. A blocking finding (a confirmed S1, S2 or S3) stops a pass from being clean until it is repaired. A finding with no severity is S3 until triage says otherwise, and an unsure call between S3 and S4 is S3.
+
+### The clean streak
 
 Each rung keeps a streak of 0/2, 1/2 or 2/2:
 
@@ -83,7 +123,7 @@ A fix's blast radius is not its severity. An S4 repair that changes executable b
 
 A later fix can invalidate earlier evidence. Assess its dependency and behavior impact, revisit the affected scopes and rungs, and restore their two clean passes on the changed candidate. This restoration takes precedence over a highest-rung scoped revisit for a behavioral S4 repair; the scoped revisit suffices only for evidence the repair does not invalidate. Unrelated valid evidence is preserved, and the whole sweep restarts only when broad changes make most prior evidence unreliable. A scoped revisit establishes only its stated scope.
 
-## Final candidate and delivery
+### Final candidate and delivery
 
 After the sweep, identify the exact release candidate after the S4 batch and run the project's full required checks with hooks preserved. Then obtain a fresh independent review by the highest contracted rung of that exact candidate and the full scope. This is an additional review, not a substitute for the rung's two clean passes. A blocking finding from this review is repaired, resets the affected streaks, and needs another fresh final review. The final review is clean when it has no confirmed blocking finding and no unresolved finding. An S4 from the final review is repaired (then another final review, unless the repair is wording-only: it changes no executable behavior, public contract, config, or instruction text that a user or agent acts on, and then the full required checks are enough) or explicitly deferred by the user. Once the review is clean and every finding is closed or deferred, already authorized publication is completed and verified. Review authorization is not publication authority.
 
@@ -91,7 +131,7 @@ The sweep is complete only when all contracted rungs have valid two-pass evidenc
 
 ## Reporting
 
-There is no new state store. Review evidence goes in the ordinary task report, using two compact matrices from [`references/report-template.md`](https://github.com/alo-exp/optimax/blob/main/skills/review-ladder/references/report-template.md): rung coverage (requested and verified effective model and effort, reviewed candidate, coverage basis, clean streak, finding counts and blocker) and goal-to-evidence (criterion, source, evidence and status). Counts separate observations from unique finding IDs, and carried-forward evidence is marked as such. The skill says neither high scores nor two clean passes guarantee the absence of defects.
+There is no new state store. Review evidence goes in the ordinary task report, using compact tables from [`references/report-template.md`](https://github.com/alo-exp/optimax/blob/main/skills/review-ladder/references/report-template.md). The main one has a row for each round and rung (requested and verified effective model and effort, reviewed candidate, coverage basis and blocker) with counts by severity (S1, S2, S3, S4) for what was reported, accepted, rejected, deferred, unproven and fixed. The report states N, the number of full-scope top rungs. A goal-to-evidence table lists each criterion, its source, the evidence and the status. Counts separate observations from unique finding IDs, and carried-forward evidence is marked as such. In per-rung mode the report adds the clean-streak columns described in the reference file. The skill says neither high scores nor a clean final round guarantee the absence of defects.
 
 ## Limits
 

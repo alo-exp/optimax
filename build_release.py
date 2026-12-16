@@ -28,7 +28,8 @@ FILES = (
     'scripts/instruction_audit.py', 'scripts/activation.py', 'scripts/identity.py', 'scripts/dispatch_guard.py',
     'scripts/receipt.py', 'scripts/run_identity.py',
 )
-REVIEW_LADDER_FILES = ('SKILL.md', 'agents/openai.yaml', 'references/report-template.md')
+REVIEW_LADDER_FILES = ('SKILL.md', 'agents/openai.yaml', 'references/report-template.md',
+                       'references/per-rung-mode.md')
 CONTEXT_STACK_FILES = (
     'SKILL.md', 'agents/openai.yaml', 'references/routing.md',
     'scripts/__init__.py', 'scripts/stack.py', 'scripts/stack_runtime.py', 'scripts/stack_toml.py',

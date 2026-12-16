@@ -85,11 +85,16 @@ class OptimaxPackagingTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('packaging_builder', ROOT / 'build_release.py')
         builder = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(builder)
-        review_files = ('SKILL.md', 'agents/openai.yaml', 'references/report-template.md')
+        review_files = ('SKILL.md', 'agents/openai.yaml', 'references/report-template.md',
+                        'references/per-rung-mode.md')
         for relative in ('LICENSE', *builder.MANIFESTS, *builder.ROOT_FILES,
                          *('skills/optimax/' + name for name in builder.FILES),
                          *('skills/review-ladder/' + name for name in review_files),
                          *('skills/context-stack/' + name for name in builder.CONTEXT_STACK_FILES)):
+            if relative == 'skills/review-ladder/references/per-rung-mode.md' and not (ROOT / relative).exists():
+                # The dedicated per-rung-mode tests assert that the file exists; do not let a missing source turn
+                # every fixture test into an error.
+                continue
             destination = root / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / relative, destination)
@@ -535,6 +540,27 @@ class OptimaxPackagingTests(unittest.TestCase):
                 self.assertIn('skills/context-stack/SKILL.md', names)
                 self.assertFalse(any('model-perf' in n or '__pycache__' in n for n in names))
 
+    @_hostcase.needs_symlinks
+    def test_per_rung_mode_reference_symlink_or_missing_source_fails_before_publication(self):
+        relative = 'skills/review-ladder/references/per-rung-mode.md'
+        self.assertTrue((ROOT / relative).is_file(), f'Missing file: {relative}')
+        for kind in ('symlink', 'missing'):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve() / 'source'
+                builder, _ = self.release_fixture(root)
+                path = root / relative
+                if kind == 'symlink':
+                    target = Path(tmp) / 'foreign'
+                    path.rename(target)
+                    path.symlink_to(target)
+                    expected = 'symlink'
+                else:
+                    path.unlink()
+                    expected = 'missing release file'
+                with patch.object(builder, 'ROOT', root), patch.object(builder, 'RUNTIME', root / 'skills/optimax'):
+                    with self.assertRaisesRegex(ValueError, expected):
+                        builder.build(Path(tmp) / 'output')
+
 
 class ReleaseDocAndListTests(unittest.TestCase):
     def load_builder(self):
@@ -595,6 +621,19 @@ class ReleaseDocAndListTests(unittest.TestCase):
             self.assertIn(f'`{path}`', step_two.group(1), f'release step 2 must bump the version in {path}')
         for constant in ('`_VERSION`', '`VERSION`', '`CLIENT_INFO`'):
             self.assertIn(constant, step_two.group(1), f'release step 2 must name the {constant} constant')
+
+    def test_per_rung_mode_reference_is_listed_and_ships_in_the_plugin_archive(self):
+        relative = 'skills/review-ladder/references/per-rung-mode.md'
+        self.assertTrue((ROOT / relative).is_file(), f'Missing file: {relative}')
+        builder = self.load_builder()
+        self.assertIn('references/per-rung-mode.md', builder.REVIEW_LADDER_FILES)
+        with tempfile.TemporaryDirectory() as tmp:
+            build = subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'build_release.py'), '--output', tmp],
+                                   capture_output=True, text=True, timeout=300)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            with zipfile.ZipFile(Path(tmp) / 'optimax-plugin.zip') as plugin:
+                self.assertIn(relative, plugin.namelist())
+                self.assertEqual(plugin.read(relative), (ROOT / relative).read_bytes())
 
     def test_runtime_and_review_ladder_file_lists_match_the_disk_exactly(self):
         builder = self.load_builder()

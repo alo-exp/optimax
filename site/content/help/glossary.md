@@ -102,10 +102,13 @@ keywords: [glossary, terms, definitions, orchestrator, executor, advisor, rung, 
 | Term | Meaning |
 | --- | --- |
 | Candidate | The exact code or artifact revision under review: a commit plus working-tree changes |
+| Round | One trip up the ladder in round mode, the default: every rung from lowest to highest, with triage after each rung and no fixes between rungs. One fix round follows the top rung, and the review stops when a full round leaves no accepted S1, S2 or S3 |
+| Unproven | A finding rated S3 Medium or higher that has no repro, failing test or exact code path. It is carried to the next rung to prove or reject, and it is unresolved if it is still unproven at the top rung |
+| Per-rung mode | The opt-in older flow, used only when you name it: two clean passes at each rung before moving to the next |
 | Pass | One full fresh review of the whole scope at one rung |
-| Clean pass | A complete pass with no unresolved finding, no check gap and no accepted fix for a blocking finding. A pass whose only confirmed findings are S4 is clean |
-| Clean streak | Consecutive clean passes at a rung. A blocking finding resets it to 0/2; only S4 does not. Two advance the review to the next rung |
-| Blocking finding | A confirmed S1, S2 or S3 finding. It stops a pass from being clean until it is repaired |
+| Clean pass | A per-rung mode term: a complete pass with no unresolved finding, no check gap and no accepted fix for a blocking finding. A pass whose only confirmed findings are S4 is clean |
+| Clean streak | A per-rung mode term: consecutive clean passes at a rung. A blocking finding resets it to 0/2; only S4 does not. Two advance the review to the next rung |
+| Blocking finding | A confirmed S1, S2 or S3 finding. In per-rung mode it stops a pass from being clean until it is repaired. In round mode, an accepted S1, S2 or S3 plays that role |
 | Severity (S1 to S4) | S1 Critical, S2 High, S3 Medium or S4 Low. A finding with no severity is S3 until triage says otherwise |
-| Finding | A reported issue, tracked with a stable ID and marked confirmed, dismissed or unresolved |
+| Finding | A reported issue, tracked with a stable ID and marked accepted, rejected, deferred, unproven or fixed (confirmed, dismissed or unresolved in per-rung mode) |
 | Report-only review | A fixed review with no matching adaptive reservation. It is documented in its review report and adds nothing to learned scores |
