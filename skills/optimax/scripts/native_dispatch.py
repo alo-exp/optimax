@@ -27,7 +27,7 @@ import json
 from pathlib import Path
 import re
 import sys
-sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
+sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir; this runs too late for this module's own bytecode on import, so importers need -B first
 
 try:
     from .run_identity import model_key, normalize_effort

@@ -5,7 +5,7 @@ import posixpath
 import sys
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
-sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
+sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir; this runs too late for this module's own bytecode on import, so importers need -B first
 
 try:
     from .session_policy import ROOT_ACTIVITIES, SUBSTANTIVE_ACTIVITIES, WORK_KINDS, execution_contract
