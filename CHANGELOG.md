@@ -148,6 +148,7 @@ Dispatch guard (`dispatch_guard.py`):
 - The execution boundary now describes review-tool interception and its transcript visibility limits.
 - Windows guard prepare corrections identify PowerShell and protect the JSON argument from shell parsing; other shells are directed to the status template.
 - Windows guard recovery commands, and the hook, controller and status commands that `activation.py` prints, use placeholders for paths containing exclamation marks, avoiding delayed expansion in cmd.exe.
+- The guard's printed `prepare` example no longer offers `design` with an ordinary run's steps, or an ordinary tier with the steps of a design run or an older-policy run.
 
 Controller (`performance.py`):
 
