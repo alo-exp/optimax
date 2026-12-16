@@ -1,6 +1,9 @@
-# 0.7.7 vendored Pi: recommended configuration (draft)
+# 0.7.7 vendored Pi: recommended configuration
 
-Status: DRAFT, 2026-12-17 03:55 Sydney. Pi measurements are from `m1/REPORT-M1.md` (Pi 1.10.0, raw events in
+Status: ADVISOR-REVIEWED, 2026-12-17 04:55 Sydney (2026-12-16 17:55Z). Advisor (Claude Opus 5.5 High, read-only):
+"ready with changes", report `run/A1.report.md`. Every finding's accept/reject decision and reason is in
+`run/A1-decisions.md`; accepted changes are folded in below and tagged with the finding ID (A1 to A26). Owner choices
+still open are in section 11. Earlier draft: 2026-12-17 03:55 Sydney. Pi measurements are from `m1/REPORT-M1.md` (Pi 1.10.0, raw events in
 `m1/raw/`); every other number is from today's lanes (see `REPORT.md`) or from the files named. OmniRoute is out of scope here: it belongs to the
 "Optimize OmniRoute cost and performance" thread (plan: `handoffs/omniroute-optimize-plan.md`). What Pi needs from
 OmniRoute is listed in section 10 as interface points, not as changes.
@@ -18,7 +21,7 @@ writes first (red before the change, green after).
 | Agent dirs in use | Global `~/.pi/agent`; `pi-profiles/{executor,reviewer}[-claude]`; `sessions/kr-pi/profiles/{orchestrator,worker-*}`; `lane-perf/run/agent`. Every lane passes `--agent-dir`. Settings drift between them (next row). |
 | Drift | Lane dirs turn off `builtin:mcp`, `codemode`, `tool-search`, `llama.cpp` and set `defaultProjectTrust: never`; the global agent does not. `free-first` has contextWindow 872 K in the global and `pi-profiles` dirs but 272 K in the screening and lane-perf dirs. Codex models 872 K vs 272 K likewise. |
 | Compaction | `reserveTokens 131072` overrides for free-first, Haiku, Sonnet, Opus, Fable (and terra/sol/astra in the global dir). **Ember (`ember-1.1-free`, `muse-code/muse-ember-1.1`) has no override.** The one compaction today (lane-083-1, overflow) failed because its summarization call hit the same 503 outage. |
-| Launch | `timeout -k 30 $TO sandbox-exec -f $SB pi -p --mode json --agent-dir $AD --no-session --model M --thinking T [--freehand] PROMPT`, behind `pigate` (24 pi processes) and pirun slots (`PICAP` 12). |
+| Launch | `timeout -k 30 $TO sandbox-exec -f $SB pi -p [EXTRA, e.g. --freehand] --mode json --agent-dir $AD --no-session --model M --thinking T PROMPT` (pirun-next's order, `test-pirun.sh:76`), behind `pigate` (24 pi processes) and pirun slots (`PICAP` 12). |
 | Retry | pirun: `--retry-on '"finalError":"(503|502|429)' --tries 3 --backoff 120` (doubling). Pi itself: `auto_retry` 3 attempts, 2 s, seen 67 times today on socket errors. |
 | Cold start | Boot (slot to session event) about 1.0 to 1.4 s median; first-call input 0.9 K (screening) to 16 K (Fable reviewers). Small next to lane time. |
 
@@ -27,17 +30,29 @@ writes first (red before the change, green after).
 Recommendation: Optimax vendors its own Pi install and never uses the global one.
 
 * Install Pi and pi-freehand into an Optimax-owned prefix, one directory per version, for example
-  `~/.optimax/vendor/pi/<version>/` (`npm i --prefix <dir> @earendil-works/pi-coding-agent@<version>
-  @seandavi/pi-freehand@<version>`), with a lockfile committed in Optimax that pins both versions and their integrity
-  hashes. pirun gets the binary path from Optimax config (`--pi <vendored path>`), never from `PATH`.
+  `~/.optimax/vendor/pi/<version>/`. Optimax commits a `package.json` and `package-lock.json` per pinned version
+  (both packages and every transitive dependency with integrity hashes) and installs with `npm ci` into
+  `<version>.tmp`, verifies (`pi --version`, the contract test), then renames it into place, so a half-finished
+  install is never used (A12). `npm i --prefix dir pkg@ver` is not used: it does not honour a committed lock.
+  pirun gets the binary path from Optimax config (`--pi <vendored path>`), never from `PATH`.
+* Node: the lockfile records the Node major the pin was tested on, and pirun refuses to launch (exit 127, logged)
+  when the `node` the vendored `pi` shebang finds has a different major (A15).
+* Per run, pirun resolves the binary once, records `pi_version` in `.stop`, and never resumes (V6) a session across a
+  version change. A version dir is removed only when no running pirun and no resumable session references it.
+  Rollback is repointing the config at the previous dir (A14).
+* Agent dirs are generated per Pi version (V2) and are read-only to lanes in the sandbox profile, so a lane or a newer
+  Pi cannot migrate settings under an older one (A16).
 * The 04:15 job keeps upgrading the global Pi for interactive use. It cannot reach the vendored copy because it only
   runs `npm i -g` and `npm i` in `~/.pi/agent/npm`. So the two coexist with no change to the job.
 * Optimax moves its pin forward on purpose: a version bump is a normal Optimax change (lockfile + the pinning tests
   below + one smoke lane), released like any other.
 * The job and running lanes: today the job can swap the global Pi under running lanes (it did at 10:54Z). With V1 the
-  lanes no longer use the global Pi, so this stops mattering for Optimax. One interface point remains (I5): the job
-  should still skip the pi-freehand step while any pirun slot is busy, if lanes keep loading freehand from
-  `~/.pi/agent/npm`. V1 removes that too by vendoring freehand.
+  lanes no longer use the global Pi or global freehand, so the Pi steps stop mattering. The OmniRoute step still
+  matters (A13): it upgrades and restarts OmniRoute under running lanes, Pi retries a refused connection for only
+  about 14 s (2, 4, 8 s), and pirun's hold regex does not match connection errors. So: the job keeps deferring its
+  OmniRoute step while pirun is busy (I5, I10), where busy means a held slot **or** an active hold (holding lanes have
+  freed their slot, so `slots/*` alone cannot see them); and pirun classes a refused connection to OmniRoute as a
+  short capacity hold.
 * Why pin at all: Pi's behaviour that pirun relies on (event names `auto_retry_start`, `compaction_end`, `agent_end`,
   `message_end.usage`, the `finalError` format, exit codes) is not a stable public contract. An unplanned upgrade
   mid-run is the failure mode to remove.
@@ -45,7 +60,13 @@ Recommendation: Optimax vendors its own Pi install and never uses the global one
 Tests first: (a) a pirun test that runs with a `PATH` whose `pi` is a fake that exits 99 and asserts the vendored
 binary was used; (b) a lockfile check that the vendored `pi --version` equals the pinned version; (c) a contract test
 that runs the vendored Pi against a fake OpenAI-compatible server (no network) and asserts the event names and fields
-pirun parses.
+pirun parses, using recorded real OmniRoute error and SSE fixtures (I13); (d) an install test where verification
+fails and the `.tmp` dir is never renamed; (e) a Node-major mismatch refusing to launch; (f) a busy-check test where a
+lane is holding (no slot) and the job's deferral still sees it; (g) a refused connection to the fake OmniRoute held
+and resumed, not failed.
+Where the tests run (A17): unit and contract tests on Linux GitHub runners with the faked `sandbox-exec` (the
+pirun-next suite ran 96/0 that way in a cloud session on 2026-12-16), plus one `macos-latest` job with a real
+`sandbox-exec` smoke. Not on the Mac (owner testing rule).
 
 ## V2. One Optimax agent dir, generated, not hand-copied
 
@@ -54,17 +75,22 @@ Recommendation: ship one agent-dir template in Optimax and generate per-role dir
 
 * `extensions`: `["-builtin:mcp", "-builtin:codemode", "-builtin:tool-search", "-builtin:llama.cpp"]`, and
   `defaultProjectTrust: "never"` (lanes run unattended; nothing in a repo under review should change Pi's config).
-* `packages`: pi-freehand only, from the vendored prefix. pi-lean-ctx and agentmemory: off for lanes. Measured (M1 1a,
-  1e): do not strip extensions wholesale to save tokens. The lean baseline was 1738 system chars with one tool (`bash`),
-  about 1051 first-call tokens; `--no-extensions` grew it to 3258 chars, 4 tools and about 1928 tokens, because the
-  extensions narrow Pi's default tool set. LeanCTX was already removed from `pi-profiles` on 12 Dec.
+* `packages`: pi-freehand only, from the vendored prefix. pi-lean-ctx and agentmemory: off for lanes. Correction (A3):
+  M1's lean 1738-char, 1-tool (`bash`) baseline came from **pi-lean-ctx's** prompt and tool mask (M1 1a), and
+  `--no-extensions` grew it to 3258 chars, 4 tools and about 1928 tokens. The shipped dir (freehand only, no lean-ctx)
+  was not measured. Freehand masks tools to bash and MCP and swaps the preamble (pi-freehand 0.2.0 `src/index.ts:132-137`),
+  so lanes that run with freehand should land near the lean baseline, and lanes without it (Haiku, Sonnet, Terra) get
+  Pi's stock 4-tool prompt. The contract test measures the generated dir per rung and records system chars, tools
+  and first-call tokens; a build thread only revisits lean-ctx if the non-freehand rungs come out much larger.
+  LeanCTX was already removed from `pi-profiles` on 12 Dec.
 * `skills: ["!~/.agents/**"]` (keeps user skills out of lanes), `quietStartup: true`.
 * The OmniRoute allowlist extension: in the template (lanes must only see OmniRoute models).
 * `models.json`: generated from one Optimax model table (id, contextWindow, maxTokens, thinking map), with the API key
   read from the Optimax secret store at generation time and the file written mode 600.
 
 Tests first: a generator test that builds the dirs from the template and asserts byte-equal settings across roles
-except the documented role fields; a test that no generated file contains a key outside `models.json`/`auth.json`.
+except the documented role fields; a test that no generated file contains a key outside `models.json`/`auth.json`;
+a sandbox test that a lane's write into its agent dir is denied (A16).
 
 ## V3. Context and compaction
 
@@ -82,8 +108,11 @@ except the documented role fields; a test that no generated file contains a key 
   than an 80-minute outage, so that is not enough on its own. Either the summarization model is set to a different pool than the lane's model
   (interface point I7), or pirun treats `compaction_end` with an error as a capacity hold (V5) and resumes (V6).
 
-Tests first: a test that fails when any model in the table lacks a compaction override; a pirun test where the fake Pi
-emits today's failed `compaction_end` and pirun holds instead of failing.
+Tests first (A9): a behaviour test, not a presence check: the vendored Pi against a fake model with a 50 K window and a
+40 K reserve, asserting `compaction_start` fires once context passes 10 K, run once with the override keyed by the
+virtual id (`omniroute/ember-1.1-free`) and once by the resolved id, which settles which key Pi looks up; a table test
+that fails when any model lacks an override; a pirun test where the fake Pi emits today's failed `compaction_end` and
+pirun holds instead of failing.
 
 ## V4. Launch flags per run
 
@@ -98,81 +127,143 @@ Measured on Pi 1.10.0 (M1 sections 1 and 2, n=3 each, Ember, `-p --mode json`):
   network beyond OmniRoute. With V1 the vendored prefix already has everything it needs.
 * `--no-context-files`: ship it as defence in depth. No saving in a clean cwd (byte-identical prompt), but it keeps a
   stray `AGENTS.md` or `CLAUDE.md` in a reviewed repo out of the system prompt.
-* `--freehand`: argument order matters. An extension boolean flag placed before the positional prompt made no model
-  call at all in 3 of 3 runs (exit 0, only the `session` event), while the same command with the prompt first called
-  the model normally. Today's pirun passes the prompt first and `--freehand` after it, which is why live lanes work.
-  The vendored launcher keeps that order, or sets `PI_FREEHAND=1` in the environment instead of passing the flag.
-  Remeasured with `PI_FREEHAND=1` (`m1/raw/item1g_*`, `item1h_*`, n=3 each): first-call input was 1005 tokens, the
-  same as the baseline, and 818 with `--no-skills`, the same as `--no-skills` alone. So freehand costs no prompt
-  tokens in this agent dir, and its value is its tool mask and budget meter, not size. The events do not show
-  whether its prompt swap ran, so the contract test above also asserts freehand's activation marker.
+* `--freehand`: corrected after review (A4, A11). In M1 1b, `--freehand` placed directly before the positional prompt
+  made no model call in 3 of 3 runs (exit 0, only the `session` event); in 1f it was followed by another flag and the
+  model was called; pirun-next builds `-p --freehand --mode json ...` (`test-pirun.sh:76`), also followed by a flag.
+  The data fit "Pi's parser gives `--freehand` the next bare word as a value" (freehand registers a boolean flag at
+  runtime, `src/index.ts:29`, after argv may already be split). Rule: **use `PI_FREEHAND=1` in the lane environment**,
+  which freehand 0.2.0 reads directly (`src/index.ts:111`), and never put a bare word right after `--freehand` if the
+  flag is used. The M1 `PI_FREEHAND=1` reruns (n=3, 1005 and 818 first-call tokens, identical to the runs without
+  freehand) cannot show freehand switched on: its preamble swap should change the prompt, and `m1/raw/` stayed on the
+  Mac. So the contract test asserts activation (freehand's preamble present, Pi's default preamble absent, freehand's
+  marker written) and records the token size; no claim about freehand's token cost stands until it passes.
 
-Tests first: a contract test that runs the vendored Pi against a fake OmniRoute with the exact launch argv pirun builds
-for every rung and fails unless a `message_start` follows the `session` event (this would have caught the freehand
-ordering trap); a pirun test that the argv contains `--no-skills --offline --no-context-files`.
+Tests first: a contract test that runs the vendored Pi against a fake OmniRoute with the exact launch argv and
+environment pirun builds for every rung and fails unless a `message_start` follows the `session` event (this would have
+caught the freehand ordering trap) and, on freehand rungs, unless freehand's activation is visible (A11); a pirun test
+that the argv contains `--no-skills --offline --no-context-files` and that freehand rungs set `PI_FREEHAND=1`.
 
-## V5. Concurrency: quota-aware holds and adaptive admission
+## V5. Concurrency: how many Pi runs at once, quota-aware holds, adaptive admission
 
-From the ranked list (REPORT.md section 3, items 1 and 2), prototyped in `lane-perf/pirun-next/`:
+From the ranked list (REPORT.md section 3, items 1 and 2), prototyped in `lane-perf/pirun-next/`, revised after the
+Advisor review (A1, A5, A6, A18-A23).
 
-* Holds: a quota error with a reset time holds until the reset plus a pad (bounded by `--max-hold`); an
-  "all targets skipped" 503 is a capacity hold for `--hold` seconds; holds are shared per model pool through a hold
-  file so one lane learns for all; the slot is freed while holding; a hold does not use a try.
-* Admission: per-pool AIMD with time-based increase (AIMD-t): start 3, +1 per 5 error-free minutes, halve on a 429 or
-  capacity 503, max 12 per pool (inside the Omni thread's tested 72-concurrent ceiling and the pigate 24 / PICAP 12
-  gates). Simulated on rung 9 (`tools/admit_sim.out`): 120 min with no limit hit vs 258 min at fixed cap 3; 217 min
-  and 9 failed calls when true capacity is 4, vs 228 min and 100 failures at fixed 6.
-* CPU-aware admission (added 2026-12-17 after the post-restart overload). Evidence: at 01:51 Sydney, 15 fix10 queues
-  restarted at once under PICAP 12 gave 12 to 13 Pi agents, about 89 Python processes on 10 cores (8 performance,
-  2 efficiency) and a 1-minute load of 290 to 371. Memory was 76% free, so the limit was local CPU from the tests the
-  agents run (`python3 -m unittest test_platform_guards` parses the whole repo), not OmniRoute. A count-only cap cannot
-  see this. The vendored pirun therefore admits a run only when all three gates pass:
-  1. Count gate: `PICAP` defaults to `clamp(floor(ncpu / 2), 2, 6)`, which is 5 on this Mac (the coordinator's 4 to 6
-     range). An explicit `PICAP` still wins, but values above `ncpu` are logged as a warning.
-  2. Load gate: before taking a slot, wait while the 1-minute load average is above `PILOADMAX` (default `ncpu`) or
-     fewer than `PIFREECORES` (default 2) cores are idle, re-checking every 15 s. The wait is logged (`load hold`) and
-     does not use a try. A run already holding a slot is never stopped by this gate.
-  3. Heavy-command semaphore (a safety net, not the plan; see the testing rule below): test and build commands (`python3 -m unittest`, `pytest`, `npm test`, `go test`,
-     `cargo test` and a configurable list) run through a PATH shim inside the sandbox that takes one of
-     `PIHEAVY` slots (default `clamp(floor(ncpu / 4), 1, 3)`, so 2 here) from a shared slot dir before it execs the
-     real command. Agents keep thinking and editing in parallel, and only the CPU-heavy steps queue.
-  Effective admission is the minimum of the per-pool AIMD-t limit, the count gate and the load gate.
-  Testing rule (owner, 2026-12-17 03:42 Sydney): CI runs on GitHub CI from a pushed branch; bulk or heavy pre-CI
-  testing (full suites, coverage) runs in Claude cloud sessions on the Claude ladders, never in Pi lanes or on
-  non-Claude models; only light testing runs on the Mac. So lane briefs and the vendored Pi system prompt say "run
-  only the focused tests for your change; push the branch for the full suite", and pirun's brief template carries that
-  line. The heavy shim stays only to stop a lane that ignores the rule from overloading the Mac (as the 89 concurrent
-  `unittest` processes did on 17 Dec); it queues the step, logs it as `heavy`, and the review counts a `heavy` line
-  as a brief violation to fix, not as normal use.
-  Tests first, one cycle per behaviour: the default from a faked `ncpu`; the load gate with a faked load source
-  (`PILOADCMD`) holding then admitting; the free-core floor; the heavy shim limiting two concurrent fake tests to
-  one at `PIHEAVY=1` while a non-heavy command runs at once; and the shim passing the real exit code and signals.
-* Replay of the lane-084 outage (REPORT 4.1): old pirun failed both lanes at 11:00Z; new pirun finished both at 12:21Z,
-  10 minutes after the outage ended, with no human rerun. Prototype accepted at 63 of 63 checks (pirun-next 15fe8d6).
-* CPU-aware admission prototype accepted at 96 of 96 checks (pirun-next d241e27, five TDD cycles). I reproduced each
-  cycle's red myself; see `run/P2-review.md`. AIMD-t is not prototyped yet and stays a build-thread cycle.
+**How many Pi runs can go in parallel (answer to the owner, 2026-12-16):** up to **12 at once** per Mac by default
+(count gate `PICAP 12`, inside the Mac-wide `pigate 24`), and up to 12 per model pool (AIMD-t). Mac load changes only
+when a **new** run may start: a new run waits while the 1-minute load average is above the core count (10 on this
+Mac) or no core is idle, and running lanes are never stopped. Test and build commands inside lanes are a separate,
+smaller queue: 2 at a time on this Mac (`PIHEAVY`). Today's fixed cap of 4 is what throttles lanes; it is replaced, not
+kept as a floor. Simulated on the rung-9 workload (`tools/admit_sim.py`, AIMD-t capped by the count gate, rerun
+2026-12-16 in the cloud): count gate 4 = 211 min, 5 = 170 min, 8 = 134 min, 12 = 120 min. The draft's
+`clamp(ncpu/2, 2, 6)` (5 here) was withdrawn (A6): it would throttle CPU-light reviewer lanes (most of a Fable lane is
+waiting about 89 s for a first token) to stop a CPU problem that came from test runs, which the load gate and the
+heavy queue already target. Pi itself starts light: 8 at once cost 0.44 s more to first answer than 1 (V9).
 
-Tests first: already written for holds (pirun-next cycles 1-2, see `run/P1-review.md`); AIMD gets its own cycle per
-behaviour (increase, halve, floor, per-pool isolation, shared state under concurrent writers); a test that pirun's
-brief template contains the light-tests-only line.
+* Holds:
+  - A quota error with a reset time holds until the reset plus a pad, bounded by `--max-hold`; the stated reset is an
+    upper bound, not a promise (on 16 Dec it said 12:50:39Z and the pool recovered at about 12:11 to 12:19), so a
+    held pool is probed every `--hold` seconds and the first success ends the hold (A18).
+  - An "all targets skipped" 503 and a refused connection to OmniRoute are capacity holds for `--hold` seconds.
+  - Holds are shared per **pool**, keyed by pool identity from the Omni side (I9: which models share an upstream
+    account or quota, so the Ember combo and direct Ember share one), not by model string. A success in the pool
+    clears the hold (A18).
+  - Only the final error of a failed try (rc not 0; `errorMessage` of the last `message_end` or `agent_end`) is
+    matched against the hold patterns. Retry events and tool output are never matched, so a lane that finished is
+    never filed as a failed try (A1, S1; the prototype greps the whole events file at `pirun.sh:316`).
+  - The slot is freed while holding; a hold does not use a try.
+  - Defaults (A5): `--hold 300`, `--max-hold 7200`. Two hours covers the 16 Dec Muse outage (1 h 36 m), so the
+    lane-084 replay finishes on its own under the defaults, not only under the replay's 5 s / 120 s. Past
+    `--max-hold` pirun exits 75 (`quota-exhausted` or `capacity-exhausted`); pirun's own queue requeues an exit-75 lane
+    once after a further `--max-hold`, never instantly (no spin), and a second 75 is reported to the driver.
+* Admission, all gates composed (effective limit = the minimum of the three, A6):
+  1. Count gate: `PICAP` default 12, global across pools (one slot dir per Mac, as today). An explicit `PICAP` wins;
+     values above `2 x ncpu` are logged as a warning.
+  2. Per-pool AIMD-t: start 3, +1 per 5 minutes **in which the pool had a running lane and no capacity error**
+     (no growth while idle or holding, so the cap is not back at 12 the moment an outage ends, A22), halve on a
+     non-quota capacity error (quota signals go to holds only), max 12 per pool (inside the Omni thread's tested
+     72-concurrent ceiling, I6). State lives in `~/.local/state/pirun/pools/<pool>`, written atomically, and resets
+     to the start value when it is older than one hour.
+  3. Load gate: a new run waits while the 1-minute load is above `PILOADMAX` (default `ncpu`) or fewer than
+     `PIFREECORES` (default 1) cores are idle, checked every 15 s, logged `load hold`, using no try. It is checked
+     again **after** the slot is taken; if over, the slot is released and the run waits again (A21). A running lane
+     is never stopped by it.
+  Slots are given in FIFO ticket order, and `PIPRIO=high` (resumed lanes and the driver's critical path) goes ahead of
+  normal tickets (A23).
+* CPU evidence (2026-12-17 01:51 Sydney): 15 fix10 queues restarted at once under PICAP 12 gave 12 to 13 Pi agents,
+  about 89 Python processes on 10 cores (8 performance, 2 efficiency) and a 1-minute load of 290 to 371, with 76% of
+  memory free. The limit was the tests the agents ran (`python3 -m unittest test_platform_guards` parses the whole
+  repo), not Pi and not OmniRoute. That is why the load gate and the heavy queue, not the count gate, carry the CPU
+  protection.
+* Heavy-command queue (a safety net, not the plan; testing rule below), rebuilt as a real PATH shim (A19, A20): pirun
+  puts the shim dir first on the sandboxed `PATH`; the shim dispatches on its own name (`python3`, `pytest`, `npm`,
+  `go`, `cargo` symlinks), finds the real binary on `PATH` minus its own dir, and queues only heavy argv
+  (`python3 -m unittest`, `pytest`, `npm test`, `go test`, `cargo test`, configurable). `PIHEAVY` slots default
+  `clamp(floor(ncpu / 4), 1, 3)` (2 here). A re-entry guard (`PIHEAVY_HELD=1` in the child's env) lets a nested
+  heavy command (`npm test` running `pytest`) run inside its parent's slot instead of deadlocking. The wait is bounded
+  (`PIHEAVYWAIT`, default 600 s), after which the command fails with "heavy queue full: push the branch for CI". The
+  slot dir is in the sandbox write allowlist (V7), and a slot is reclaimed only when its pid is absent from `ps`, not
+  when a sandboxed `kill -0` fails.
+  Testing rule (owner, 2026-12-17 03:42 Sydney, made stricter 2026-12-16 17:32Z): CI runs on GitHub CI from a pushed
+  branch; bulk or heavy pre-CI testing (full suites, coverage) runs in Claude cloud sessions on the Claude ladders,
+  never on the Mac, in Pi lanes or on non-Claude models; the Mac does light testing only. So lane briefs and the
+  vendored Pi system prompt say "run only the focused tests for your change; push the branch for the full suite", and
+  pirun's brief template carries that line. A `heavy` log line counts in review as a brief violation to fix.
+* Replay of the lane-084 outage (REPORT 4.1): old pirun failed both lanes at 11:00Z; pirun-next finished both at
+  12:21Z, 10 minutes after the outage ended, with no human rerun, under `--hold 5 --max-hold 120`. The build thread
+  reruns the replay under the defaults above and the fixed hold classification (A5). Prototype accepted at 63 of 63
+  checks (pirun-next 15fe8d6).
+* CPU-aware admission prototype: accepted at 96 of 96 checks (pirun-next d241e27, five TDD cycles); each cycle's red
+  reproduced by the orchestrator (`run/P2-review.md`), and the full suite rerun independently in a Claude cloud
+  session on 2026-12-16 in the foreground with the faked sandbox: **96 pass, 0 fail** (A7). AIMD-t, the A1 and A18
+  hold fixes, the PATH shim and the post-slot load recheck are not prototyped and are build-thread cycles.
+
+Tests first, one cycle per behaviour: hold only on a failed try's final error (a finished lane whose tool output
+contains the pattern is not held, A1); a pool success clears the hold; pool keys from the pool table; exit 75 and one
+delayed requeue; the replay under the default hold values; count gate default 12 from a faked `ncpu`; AIMD-t increase
+only while busy, halve, floor, per-pool isolation, shared state under concurrent writers, stale-state reset; load
+recheck after the slot; FIFO and `PIPRIO` order; shim via a `python3` symlink, nested heavy command at `PIHEAVY=1`,
+bounded wait failure, exit code and signals passed through; a test that pirun's brief template contains the
+light-tests-only line.
 
 ## V6. Resume instead of rerun
 
-Run every lane with a session (`--session-dir`, `--session-id`), and on a retry or a hold that outlived the process,
-continue the session with a short "continue from where you stopped" prompt instead of rerunning the brief.
+Run every lane with a session (`--session-dir`, plus `--session-id` only if the pinned `pi --help` lists it; M1 used
+only `--session-dir` and `--continue`, A26), and on a retry or a hold that outlived the process, continue the session
+with a short prompt instead of rerunning the brief.
 Measured (M1 section 3, n=2): a `--continue` follow-up took 2.35 and 2.95 s and 1405 and 1544 total tokens, against
 4.73 and 5.89 s and 2639 and 2725 tokens for a fresh rerun that redoes the work, so about 45% fewer tokens and half
-the time on a tiny task. The resumed call replays the whole history as uncached input (`cacheRead 0` in both runs),
-so the saving grows with the work a rerun would redo, not from caching. For a lane that dies 30 minutes in, the
-rerun redoes 30 minutes of calls; the resume pays one call carrying the history. Keep `--no-session` only for
-independent reruns (a new rung after a failed review, which should start clean with the prior report).
+the time on a tiny task. The measurement is weak (A8): n=2, a task far below providers' minimum cacheable size (so
+`cacheRead 0` says nothing about caching), and no stop mid tool call. The saving grows with the work a rerun would
+redo: for a lane that dies 30 minutes in, the rerun redoes 30 minutes of calls; the resume pays one call carrying the
+history. Keep `--no-session` for independent reruns (a new rung after a failed review starts clean with the prior
+report).
+
+Safety rules (A24-A26, A14):
+* Stopped mid tool call: a session can end on a tool call with no result, which Anthropic-style APIs reject with a
+  400 that Pi does not retry. If the first resumed call fails with a 4xx, pirun falls back to a fresh rerun of the
+  brief and logs `resume-rejected`. If the stop came before any assistant turn, pirun resends the brief instead of
+  "continue".
+* Worktree changed between tries: pirun records HEAD and a hash of `git status --porcelain` at the end of each try.
+  On a mismatch at resume time, it reruns fresh. A stale `.git/index.lock` is removed only when no process holds it.
+  The continue prompt is: "You were interrupted. Run `git status` and `git diff` first, check what is already done,
+  then continue the task."
+* One writer: the session dir is locked (`mkdir` lock with pid), so a lane restarted by its driver cannot append to
+  the same session.
+* Limits: at most 2 resumes per lane; no resume after a timeout (exit 124), which means the lane is too big, not
+  interrupted; no resume across a Pi version change (V1).
+* Retention: session dirs live under the run dir and are deleted with it; pirun keeps them 7 days at most.
 
 Tests first: a pirun test where the fake Pi fails on try 1 and asserts try 2 is launched with `--continue` and the
-same session dir; a contract test that the vendored Pi resumes a session that stopped mid tool call.
+same session dir; a contract test that SIGKILLs the vendored Pi after `tool_execution_start` against the fake server
+and asserts that the resume either succeeds or falls back to `resume-rejected` with a fresh rerun (A8, A24); a
+fingerprint-mismatch test; a lock test with two pirun processes on one session; the resume limit and the no-resume
+after 124 and across a version change.
 
 ## V7. Sandbox and signal isolation
 
-* Keep `sandbox-exec` with a write allowlist per lane (worktree, agent dir, run dir, tmp, caches).
+* Keep `sandbox-exec` with a write allowlist per lane: worktree, run dir (including the session dir), tmp, caches,
+  and pirun's shared state dirs the shim and gates use (`~/.local/state/pirun/{heavy,pools}`). The agent dir is
+  readable but not writable (A16).
 * Measured (M1 section 5): SIGTERM to `timeout` (2 of 2) and SIGTERM straight to Pi (1 of 1) both left no surviving
   tool child 10 s later; Pi exits 143 within 0.01 s. From source: Pi's bash tool spawns each command in its own
   process group and print mode's SIGTERM and SIGHUP handlers kill those groups before exiting. So `timeout -k` plus
@@ -197,8 +288,9 @@ same session dir; a contract test that the vendored Pi resumes a session that st
 | Fable Medium/High | `omniroute/claude/claude-fable-5-2` | as named | yes |
 | Codex Terra/Sol/Astra | `omniroute/codex/...` | as named | Sol and Astra yes, Terra no |
 
-(The `--freehand` column follows the owner's rule: above Sonnet/Sol and always for Ember.) The rung table lives in
-Optimax config, and pirun refuses a run whose model or thinking level is missing.
+(The `--freehand` column follows the owner's rule: above Sonnet/Sol and always for Ember.) Freehand rungs get
+`PI_FREEHAND=1` in the environment (V4). The rung table lives in Optimax config, and pirun refuses a run whose model
+or thinking level is missing.
 
 ## V9. Cold start and rerun cost
 
@@ -217,19 +309,36 @@ The cost that matters is the rerun (V6).
 | I2 | A `Retry-After` header on 429 and 503. | Lets the hold use the real wait instead of a fixed `--hold`. |
 | I3 | Combo and model names used by the rung table: `ember-1.1-free`, `claude/claude-{haiku,sonnet,opus}-5-5`, `claude/claude-fable-5-2`, `codex/gpt-6.1-terra`, `codex/gpt-6.2-sol`, `codex/gpt-6.2-astra`. Renames need a heads-up. | V8. |
 | I4 | The real context window and max output per model (Ember 872 K? Codex 272 K or 872 K?). | V3: one value per model. |
-| I5 | The 04:15 job: with V1 nothing is needed; until V1 ships, skip the Pi and pi-freehand steps while any `~/.local/state/pirun/slots/*` is held, and log the skip. | It upgraded Pi mid-lanes on 16 Dec. |
+| I5 | The 04:15 job keeps deferring its **OmniRoute** step while pirun is busy (a held slot or an active hold under `~/.local/state/pirun/`) and logs the skip. Until V1 ships, it also defers the Pi and pi-freehand steps. | It upgraded Pi mid-lanes on 16 Dec; an OmniRoute restart under lanes is still a failure after V1 (A13). |
 | I6 | The per-pool concurrency the Omni side considers safe (72 heavy requests tested clean) and any per-account caps, so AIMD's max is set below them. | V5. |
 | I7 | Which route a compaction summary should use when the lane's own pool is out (for example Haiku for an Ember lane). | V3: summarization failed on the same outage. |
 | I8 | Whether `client_session_id` or a similar header lets OmniRoute keep one lane on one account for cache hits. | Cache hit rate fell to 72-82% for some lanes. |
+| I9 | Pool identity: which model ids and combos share an upstream account or quota (for example the Ember combo and direct Ember). A small table or an endpoint. | V5 holds and AIMD are keyed by pool (A18). |
+| I10 | A readiness or drain signal for OmniRoute restarts (for example `/health` plus a "draining" state), so pirun holds instead of failing during an upgrade. | A13. |
+| I11 | A quota/health endpoint per pool, cheaper than a Pi cold start per probe. | A held pool is probed every `--hold` (V5). |
+| I12 | Whether OmniRoute retries internally, and how many times. | Avoids stacking OmniRoute retries, Pi's 3 retries and pirun's holds. |
+| I13 | Recorded real error bodies and SSE streams (429 quota, 503 skipped, a refused connection, a normal stream), secrets removed. | The fake OmniRoute in the contract tests must match the real one (V1 test c). |
 
-## 11. Open choices (to the coordinator for cards)
+## 11. Open choices
 
-* CPU defaults (new): default `PICAP = clamp(floor(ncpu/2), 2, 6)` (5 here), `PILOADMAX = ncpu`, `PIHEAVY = 2`.
-  Recommended: adopt these. The alternative is a fixed `PICAP 4` with no load gate, which is simpler but does not
-  adapt to other machines or to load from outside Optimax.
+Put to the owner as decision cards on 2026-12-16 (each with a recommended option; answers are recorded here when they
+arrive):
 
-1. Vendored Pi location and who bumps the pin (recommended: `~/.optimax/vendor/pi/<version>`, bumped by an Optimax PR).
-2. Whether lanes keep `--no-session` until V6 is proven, or switch with V6 in 0.7.7 (recommended: switch in 0.7.7,
-   behind the contract test).
-3. AIMD max per pool (recommended: 12, below the Omni thread's 72 tested).
-4. Summarization fallback route (recommended: ask the Omni thread, I7).
+1. **How many Pi runs at once** (V5): recommended up to 12 (count gate 12, per-pool AIMD-t to 12), with the load gate
+   (new runs wait above load 10 or with no idle core) and 2 heavy commands at a time. Alternatives: 5 by core count
+   (`ncpu/2`, the withdrawn draft), or keep today's fixed 4.
+2. **Hold defaults** (V5): recommended `--hold 300 --max-hold 7200` (lanes ride out a 2-hour outage), alternative
+   `--max-hold 1800` (lanes give up after 30 minutes and are requeued).
+3. **Vendored Pi location and pin bumps** (V1): recommended `~/.optimax/vendor/pi/<version>`, installed with `npm ci`
+   from a lock committed in Optimax, bumped only by an Optimax PR.
+4. **Resume (V6) in 0.7.7**: recommended switch in 0.7.7 behind the V6 contract and safety tests; alternative keep
+   `--no-session` until 0.7.8.
+5. **pirun-next adoption**: recommended use pirun-next (15fe8d6 + d241e27) as the base of the vendored pirun in the
+   0.7.7 build thread, with the A1, A18-A22 fixes done there test-first, and leave the live `~/.local/bin/pirun`
+   untouched until 0.7.7 ships. Alternatives: hot-swap pirun-next into the live pirun now (it still has the A1 bug),
+   or start the vendored pirun from scratch.
+
+Decided here, not carded (reasons in `run/A1-decisions.md`): AIMD max 12 per pool; `PIHEAVY` 2 and its 600 s wait;
+priority classes (normal, high); AIMD state location and one-hour reset; Node-major pin; session retention 7 days;
+CI on Linux runners with the faked sandbox plus one macOS smoke. Summarization fallback route: asked of the Omni
+thread (I7), not the owner.

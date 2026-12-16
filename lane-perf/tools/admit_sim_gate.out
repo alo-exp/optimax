@@ -1,0 +1,5 @@
+count gate  4: AIMD-t no limit 211 min; true cap 4 211 min/0 fails; true cap 6 211 min/0 fails
+count gate  5: AIMD-t no limit 170 min; true cap 4 217 min/9 fails; true cap 6 170 min/0 fails
+count gate  8: AIMD-t no limit 134 min; true cap 4 217 min/9 fails; true cap 6 153 min/4 fails
+count gate 12: AIMD-t no limit 120 min; true cap 4 217 min/9 fails; true cap 6 153 min/4 fails
+fixed 12 no limit: 115
