@@ -73,3 +73,61 @@ Rollback: `cd ~/.local/share/omni-autoupgrade && cp -p autoupgrade.py.bak-202612
   no contextWindow/maxTokens from that file and fix_compaction could add no override for it there.
 
 Both worktrees (`.wt-pideploy`, `.wt-pilive`) are left in place.
+
+---
+
+# Batch 2: cba04d8 (2026-12-16, 18:46–18:53Z)
+
+Source: `claude/project-thread-vfaj01` at `cba04d8c56955220a16554d788425887e194b5fa`, in the detached worktree
+`.wt-pideploy2`. New since cdd890d: PATH shims (python3, pytest, npm, go and cargo queue through piheavy.sh), a
+bounded heavy wait (exit 75 after 600 s), resumable sessions under `AGENT_DIR/pirun-sessions`, one pirun per `--out`
+(a lock dir), the empty-tmp-file fix in `start_ok` and the cpu.samples refresh, and fix_compaction.py `--model` and
+`--ensure-freehand`. Before the install I reviewed the diff for rm, kill and write paths, and checked that Pi 1.10.0
+takes `--session-dir` and `--continue`.
+
+## Step 1: pirun with shim (18:46:47Z)
+
+- Copied `pirun.sh`, `piheavy.sh` and `shim/` to `~/.local/share/pirun-live/cba04d8/` with `cp -a`. Both scripts are
+  byte-identical to the worktree and executable; `bash -n` passes for each; `shim/{cargo,go,npm,pytest,python3}` are
+  symlinks to `../piheavy.sh`.
+- Swapped `~/.local/bin/pirun` atomically (`ln -s` to `.pirun.new`, then `mv -f`). It was
+  `~/.local/share/pirun-live/cdd890d/pirun.sh` and is now `~/.local/share/pirun-live/cba04d8/pirun.sh`. The cdd890d
+  copy is kept.
+
+Rollback: `ln -s ~/.local/share/pirun-live/cdd890d/pirun.sh ~/.local/bin/.pirun.new && mv -f ~/.local/bin/.pirun.new ~/.local/bin/pirun`
+
+## Step 2: freehand and the Ember compaction override in 9 dirs (18:47:20Z)
+
+- Command: `fix_compaction.py --ensure-freehand ~/.pi/agent/npm/node_modules/@seandavi/pi-freehand --model omniroute/ember-1.1-free=872000 <dirs>`.
+  The dry run first said "would add 1: omniroute/ember-1.1-free; freehand would be added" for every dir.
+- Dirs: pi-profiles/{executor,executor-claude,reviewer,reviewer-claude},
+  sessions/kr-pi/profiles/{orchestrator,worker-executor,worker-reviewer}, lane-perf/run/agent-claude and
+  live-test-076/c4run/fix8/pe-Claude. Each gained
+  `compaction.modelOverrides["omniroute/ember-1.1-free"] = {reserveTokens 131072, keepRecentTokens 20000}`, and
+  pi-freehand was added to its `packages`.
+- pi-freehand's hooks all return early unless `PI_FREEHAND=1` or `--freehand` is set, so loading it changes nothing
+  for runs that don't ask for it.
+- Backups:
+  - `settings.json.predeploy-20261216T184720Z` in every dir (mine).
+  - `settings.json.bak-20261217T054721` in lane-perf/run/agent-claude, made by the script because the dir had no
+    `.bak-*` yet (its timestamp is local time).
+- Checks: all 9 files parse as JSON, each has the override and freehand, and a second dry run reports
+  "would add 0: -; freehand already loaded" for all 9. **PASS**
+- models.json was not touched. pi-profiles/executor still has no Ember entry in models.json; with this override it
+  now compacts like the other Ember dirs.
+
+Rollback (per dir): `cp -p settings.json.predeploy-20261216T184720Z settings.json`
+
+## Step 3: smoke checks
+
+- (a) `pirun ... --agent-dir lane-perf/run/agent --model omniroute/ember-1.1-free --thinking low --prompt "reply with OK" -- --freehand`
+  (out prefix under `/private/tmp/pirun-smoke2/`): exit 0, reason "finished", 1 try, final text "OK". A session dir
+  `a-2808540553/` (one `.jsonl`) was created under `lane-perf/run/agent/pirun-sessions/`, and the `a.lock` dir was
+  removed at the end. The CPU gate held the start from 18:47:53Z to 18:52:25Z (busy 83%, threshold 80), then gave
+  slot s13. **PASS**
+- (b) `~/.local/share/pirun-live/cba04d8/shim/python3 -c 'print(1)'` printed `1`, rc 0. **PASS**
+- (c) `pirun` with no arguments printed the usage text and exited 2. **PASS**
+- No `*.tmp.*` file was left in `~/.local/state/pirun/` (the batch 1 empty-tmp finding is fixed).
+
+The running PR 65 ladder was not stopped; its rungs pick up the new pirun at their next launch. `.wt-pideploy2` is
+left in place.
