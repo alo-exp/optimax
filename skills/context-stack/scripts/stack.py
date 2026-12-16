@@ -169,6 +169,12 @@ def read_text(path):
         return None
 
 
+def _read_text_lossless(path):
+    """Text of ``path`` with line endings untouched, bad bytes preserved and any BOM kept."""
+    with open(str(path), encoding="utf-8", errors="surrogateescape", newline="") as handle:
+        return handle.read()
+
+
 def read_json(path):
     text = read_text(path)
     if text is None:
@@ -1591,7 +1597,7 @@ def build_wire(c, view, post_install=True):
                                "differing values: " + json.dumps(_hidden_env_values(env_plan["differing"])))
         elif env_plan["action"] not in ("unchanged",) and env_plan["text"] is not None:
             try:
-                before = si._read_lossless(env_plan["path"])  # the planner's own read: BOM and line endings kept
+                before = _read_text_lossless(env_plan["path"])  # the planner's own read: BOM and line endings kept
             except OSError:
                 before = read_text(env_plan["path"])
             if before and not before.endswith("\n"):
