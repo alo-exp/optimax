@@ -5257,6 +5257,116 @@ class FailedGateWithdrawsOptInTests(StackCase):
         self.assertIs(self.jread(self.settings)["enabledPlugins"]["lean-ctx@lean-ctx"], True)
         self.assertEqual(self.jread(self.claude_json)["mcpServers"]["leanctx"]["command"], "/opt/other/lean-ctx")
 
+    def test_wire_without_project_tools_does_not_keep_project_files_opt_in(self):
+        # om/F-P3-4: project_files gates the .gitignore block (agentmemory) and the
+        # Graphify index (graphify); a leanctx-only wire plans neither, so a fresh
+        # opt-in for this root must be withdrawn (CHANGELOG: "on every failure path").
+        self.full_stack()
+        (self.proj / ".git").mkdir()
+        code, result = self.js("wire", "--tools", "leanctx", "--yes", "--platform", "claude",
+                               "--opt-in", "project_files", "--project", str(self.proj))
+        # Withdrawing a fresh opt-in whose gated change could not happen is silent
+        # (as for the lean-ctx gates): the wire itself succeeds, but the opt-in is
+        # listed as failed and not kept, and no root grant survives.
+        self.assertEqual(code, 0, result)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["errors"], [], result["errors"])
+        self.assertIn("project_files", result.get("failed_opt_ins", []), result)
+        self.assertIn("project_files", result.get("opt_ins_not_kept", []), result)
+        self.assertFalse(stack.si.opted_in_for(self.proj, self.home, self.env), result)
+        self.assertFalse(stack.si.opted_in("project_files", self.home, self.env), result)
+        self.assertEqual(stack.si.project_roots(self.home, self.env), [], result)
+        self.assertFalse((self.proj / ".gitignore").exists())
+
+    def test_no_wire_tools_does_not_keep_project_files_opt_in(self):
+        # om/F-P3-4 (early return): build_wire returns before the project section when
+        # no selected tool has wire consent and an installed binary, so no gated
+        # project change can happen in this command either.
+        self.hosts(codex=False)
+        (self.proj / ".git").mkdir()
+        code, result = self.js("wire", "--tools", "leanctx", "--yes", "--platform", "claude",
+                               "--opt-in", "project_files", "--project", str(self.proj))
+        self.assertEqual(code, 1, result)
+        self.assertTrue(any("leanctx is not installed" in e for e in result["errors"]), result["errors"])
+        self.assertIn("project_files", result.get("failed_opt_ins", []), result)
+        self.assertIn("project_files", result.get("opt_ins_not_kept", []), result)
+        self.assertFalse(stack.si.opted_in_for(self.proj, self.home, self.env), result)
+        self.assertFalse(stack.si.opted_in("project_files", self.home, self.env), result)
+
+    def test_blocked_graphify_index_does_not_keep_project_files_opt_in(self):
+        # om/F-P3-4: the index plan is blocked (graphify CLI unavailable to
+        # plan_graphify_index, e.g. graphify-mcp wired but the CLI gone); with no
+        # agentmemory wire there is no other project work, so the fresh opt-in
+        # must be withdrawn - and the block is an error, like a refused .gitignore.
+        self.fake_tools(("graphify-mcp", "graphify"))
+        self.hosts(codex=False)
+        (self.proj / ".git").mkdir()
+        blocked = stack.si.Plan(tool="graphify", action="index", capability="project_files",
+                                requires={"opt_ins": ["project_files"]}, blocked="graphify is not installed")
+        with mock.patch.object(stack.si, "plan_graphify_index", return_value=blocked):
+            code, result = self.js("wire", "--tools", "graphify", "--yes", "--platform", "claude",
+                                   "--opt-in", "project_files", "--project", str(self.proj))
+        self.assertEqual(code, 1, result)
+        self.assertFalse(result["ok"], result)
+        self.assertTrue(any("graphify is not installed" in e for e in result["errors"]), result["errors"])
+        self.assertIn("project_files", result.get("failed_opt_ins", []), result)
+        self.assertIn("project_files", result.get("opt_ins_not_kept", []), result)
+        self.assertFalse(stack.si.opted_in_for(self.proj, self.home, self.env), result)
+        self.assertFalse(stack.si.opted_in("project_files", self.home, self.env), result)
+        self.assertFalse((self.proj / ".gitignore").exists())
+
+    def test_already_satisfied_gitignore_keeps_project_files_opt_in(self):
+        # The .gitignore block is already present and correct: the gated state
+        # already holds, so the (fresh) opt-in is kept, like telemetry already off.
+        self.full_stack()
+        (self.proj / ".git").mkdir()
+        (self.proj / ".gitignore").write_text(stack.si.GITIGNORE_BLOCK)
+        code, result = self.js("wire", "--tools", "agentmemory", "--yes", "--platform", "claude",
+                               "--opt-in", "project_files", "--project", str(self.proj))
+        self.assertEqual(code, 0, result)
+        self.assertNotIn("project_files", result.get("failed_opt_ins", []), result)
+        self.assertTrue(stack.si.opted_in_for(self.proj, self.home, self.env), result)
+        self.assertIn("agentmemory managed block", (self.proj / ".gitignore").read_text())
+
+    def test_blocked_index_with_gitignore_work_keeps_project_files_opt_in(self):
+        # om/F-P3-4 (advisor 4c, as scoped to "with grant"): a blocked index is
+        # reported as an error and the gate marked failed, but the .gitignore
+        # write still happens here, so the fresh opt-in is NOT withdrawn: the
+        # failure is already visible in errors and the gate is only "not kept"
+        # when no project change happened at all. (Compare the refused .gitignore
+        # with a graphify index: there a change does happen too.)
+        self.fake_tools(("graphify-mcp", "graphify", "agentmemory"))
+        self.hosts(codex=False)
+        (self.proj / ".git").mkdir()
+        blocked = stack.si.Plan(tool="graphify", action="index", capability="project_files",
+                                requires={"opt_ins": ["project_files"]}, blocked="graphify is not installed")
+        with mock.patch.object(stack.si, "plan_graphify_index", return_value=blocked):
+            code, result = self.js("wire", "--tools", "agentmemory,graphify", "--yes", "--platform", "claude",
+                                   "--opt-in", "project_files", "--project", str(self.proj))
+        self.assertEqual(code, 1, result)
+        self.assertTrue(any("graphify is not installed" in e for e in result["errors"]), result["errors"])
+        self.assertIn("project_files", result.get("failed_opt_ins", []), result)
+        self.assertIn("agentmemory managed block", (self.proj / ".gitignore").read_text())
+        self.assertTrue(stack.si.opted_in_for(self.proj, self.home, self.env), result)
+        self.assertNotIn("project_files", result.get("opt_ins_not_kept", []), result)
+
+    def test_ci_skip_without_project_work_does_not_keep_project_files_opt_in(self):
+        # A CI skip is a reported skip, not a failure, but only when there was
+        # project work to skip: a leanctx-only wire under CI plans nothing, so
+        # keeping the fresh opt-in would promise project changes that never ran.
+        self.full_stack()
+        (self.proj / ".git").mkdir()
+        code, result = self.js("wire", "--tools", "leanctx", "--yes", "--platform", "claude",
+                               "--opt-in", "project_files", "--project", str(self.proj), env={"CI": "true"})
+        # No project work was planned, so there was nothing for CI to skip: the
+        # fresh opt-in is withdrawn (silently, like the leanctx-only cases above).
+        self.assertEqual(code, 0, result)
+        self.assertTrue(result["ok"], result)
+        self.assertIn("project_files", result.get("failed_opt_ins", []), result)
+        self.assertIn("project_files", result.get("opt_ins_not_kept", []), result)
+        self.assertFalse(stack.si.opted_in_for(self.proj, self.home, self.env), result)
+        self.assertFalse(stack.si.opted_in("project_files", self.home, self.env), result)
+
     def test_a_manifest_that_cannot_be_written_does_not_keep_any_new_opt_in(self):
         self.full_stack()
         (self.home / ".optimax" / "stack" / "manifest.json").unlink()
