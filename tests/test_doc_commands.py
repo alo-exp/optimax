@@ -1204,6 +1204,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ("instead of failing leanctx's own execute and search tools", 'the retained tools (shell, memory, graph, sessions) still fail'), "the newest CHANGELOG section")
 
+    def test_prepare_example_matches_tier_to_steps(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ("printed `prepare` example no longer offers `design` with an ordinary run's steps", 'older-policy run'), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
