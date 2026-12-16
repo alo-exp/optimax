@@ -1188,6 +1188,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         self.assertDocHasAll(text, ('names v7 as the current default and v1 to v6 as the frozen registry',), "the newest CHANGELOG section")
         self.assertDocLacks(text, 'documents its registry as v1 to v5', "the newest CHANGELOG section")
 
+    def test_drive_prefix_is_refused_even_when_dot_dot_folds_it_away(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('even when `..` segments would fold the prefix away',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
