@@ -3937,3 +3937,19 @@ class NoHelperIdHelpTextTests(ControllerCase):
         self.assertIn("cannot block by ID", folded)
         self.assertIn("on Codex a root token message can still be denied", folded)
         self.assertNotIn("cannot block follow-ups by ID", folded)
+
+    def test_help_docstring_qualifies_replay_for_v7_ledgers(self):
+        # F-P1-2: the --help docstring must not claim 0.7.4/0.7.5 replay every
+        # 0.7.6 ledger identically. Adoption runs through v7, and a ledger that
+        # adopted v7 or starts on v7 cannot be read by versions before 0.7.6.
+        folded = " ".join(performance.__doc__.split())
+        self.assertIn("v5-to-v6-to-v7", folded)
+        self.assertIn("versions before 0.7.6 cannot read a ledger", folded)
+        self.assertIn("adds no stored ledger key", folded)
+        # Any identical-replay claim must be qualified before it is made: the
+        # qualifier precedes the claim, and the unqualified form is gone.
+        self.assertNotIn("replay its ledgers identically. The controller",
+                         folded)
+        self.assertIn("has not adopted v7 and does not start on v7", folded)
+        self.assertLess(folded.index("has not adopted v7 and does not start on v7"),
+                        folded.index("replay its ledgers identically"))
