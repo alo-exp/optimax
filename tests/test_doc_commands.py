@@ -1208,6 +1208,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ("printed `prepare` example no longer offers `design` with an ordinary run's steps", 'older-policy run'), "the newest CHANGELOG section")
 
+    def test_guard_commands_spell_user_as_the_row_one_owner(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ("spell `--user` as the ledger's row 1 owner does",), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
