@@ -2905,6 +2905,15 @@ class GuardDenialPrepareFormDocTests(unittest.TestCase):
                 self.assertIn('use the actual paths', text, name)
 
 
+    def test_troubleshooting_headless_entry_names_all_three_json_templates(self):
+        # C36 mirror of embermax/F-P4a2-3 (Db05): status and on print three one-line templates, and the help
+        # troubleshooting entry for a denied headless controller call names all three, as INSTALL.md does.
+        text = read('site/content/help/troubleshooting.md')
+        entry = next(line for line in text.splitlines()
+                     if line.startswith('- **The controller command is denied in `claude -p` or auto mode.**'))
+        for name in ('`prepare_json_template`', '`prepare_advisor_json_template`', '`assess_json_template`'):
+            self.assertIn(name, entry)
+
 class CrossOsReplayClaimDocTests(unittest.TestCase):
     def test_replay_compatibility_claim_excludes_cross_os_root_histories(self):
         # P1-2: 0.7.6 accepts a recorded root in either system's syntax as text and can
