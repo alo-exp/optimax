@@ -338,6 +338,21 @@ class DetectedUserTests(UserSandbox):
         self.assertEqual(found["others"], ["bob"])
         self.assertEqual(found["candidate"], "alice")
 
+    def test_an_incomplete_ledger_listing_asks_instead_of_adopting_the_detected_id(self):
+        self.ledger("bob")
+        self.gh_user("alice")
+        for name in ("junk-one.txt", "junk-two.txt"):
+            self.put(self.root / "model-perf" / name, "x")
+        with patch.object(activation, "_LEDGER_LISTING_LIMIT", 1):
+            found = self.who()
+            text = activation.ask_text(found, lambda user: "ON --user " + user)
+        self.assertIsNone(found["user_id"])
+        self.assertEqual((found["source"], found["ask"], found["candidate"]), ("gh", "continuity", "alice"))
+        self.assertIn("ledger_listing_incomplete", found["reasons"])
+        self.assertIn("could not list", text)
+        self.assertNotIn("ledgers for  and", text)
+        self.assertIn("ON --user <your-id>", text)
+
     def test_with_verified_team_sync_teammates_ledgers_are_expected_and_the_detected_id_is_used(self):
         self.ledger("bob")
         self.ledger("carol")
@@ -527,6 +542,19 @@ class DirectAskTextTests(UserSandbox):
         self.assertIn("bob, carol", text)
         self.assertIn("ON --user <chosen-id>", text)
         self.assertIn("ON --user alice", text)
+
+    def test_continuity_text_with_no_known_ledgers_does_not_name_an_empty_list(self):
+        result = {"ask": "continuity", "others": [], "candidate": "alice",
+                  "reasons": ["ledger_listing_incomplete"]}
+        text = activation.ask_text(result, self.command)
+        self.assertNotIn("ledgers for  and", text)
+        self.assertIn("could not list", text)
+        self.assertIn("your GitHub id is alice", text)
+        self.assertIn("ON --user <your-id>", text)
+        status_text = activation._ask_for_status(result)
+        self.assertNotIn("ledgers for  and", status_text)
+        self.assertIn("could not list", status_text)
+        self.assertIn("your GitHub id is alice", status_text)
 
     def test_nothing_to_ask_is_no_text(self):
         self.assertIsNone(activation.ask_text({"ask": None, "others": [], "candidate": None}, self.command))
