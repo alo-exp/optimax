@@ -483,7 +483,12 @@ class DashSessionCommandTests(unittest.TestCase):
                 root = Path(self.tmp.name)
                 for _ in range(4):
                     root = root / ("a" * 80)
-                root.mkdir(parents=True)
+                try:
+                    root.mkdir(parents=True)
+                except OSError as exc:
+                    if os.name == "nt" and getattr(exc, "winerror", None) in (3, 206):
+                        raise unittest.SkipTest("host cannot create ordinary long paths: %s" % exc) from exc
+                    raise
                 return str(root)
 
             def __exit__(self, *args):
