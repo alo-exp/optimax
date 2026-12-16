@@ -2188,7 +2188,7 @@ class HookHostTildeOverrideTests(base.Sandbox):
 
     def test_a_tilde_codex_home_names_a_transcript_under_the_expanded_home(self):
         # A transcript under ~/.codex-alt through a literal CODEX_HOME=~/.codex-alt is Codex, exactly as absolute.
-        with patch.dict(os.environ, {"HOME": str(self.home)}):
+        with patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}):
             self.assertEqual(os.environ.get("USERPROFILE"), str(self.home))
             path = str(self.home / ".codex-alt" / "sessions" / "r.jsonl")
             self.assertEqual(activation._hook_host({"transcript_path": path}, {"CODEX_HOME": "~/.codex-alt"}), "codex")
@@ -2204,7 +2204,7 @@ class HookHostTildeOverrideTests(base.Sandbox):
         tilde = {"CODEX_HOME": "~/.codex-alt", "CLAUDE_CONFIG_DIR": "~/.codex-alt/cfg"}
         # The expanded absolute spellings name the same files; both must pick claude (the deeper directory).
         absolute = {"CODEX_HOME": str(shallow), "CLAUDE_CONFIG_DIR": str(deep)}
-        with patch.dict(os.environ, {"HOME": str(self.home)}):
+        with patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}):
             self.assertEqual(os.environ.get("USERPROFILE"), str(self.home))
             self.assertEqual(activation._hook_host({"transcript_path": path}, absolute), "claude")
             self.assertEqual(activation._hook_host({"transcript_path": path}, tilde), "claude")
