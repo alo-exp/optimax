@@ -78,6 +78,23 @@ def tree_state(root):
     return state
 
 
+def imported_top_level_names(source):
+    """Top-level module names imported by source text, at any indentation.
+
+    Relative imports (level > 0) are skipped: they name sibling modules by
+    construction. Absolute sibling fallbacks appear as their own names.
+    """
+    names = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                names.add(alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            if node.level == 0 and node.module:
+                names.add(node.module.split(".")[0])
+    return names
+
+
 def read_records(path):
     return [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
 
@@ -103,7 +120,11 @@ class ReceiptTestCase(unittest.TestCase):
         self._tmp.cleanup()
 
     def run_script(self, *args, tz=None, extra_env=None):
-        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.tmp / "home")}
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.tmp / "home"),
+               "USERPROFILE": str(self.tmp / "home")}
+        systemroot = os.environ.get("SYSTEMROOT")
+        if systemroot:
+            env["SYSTEMROOT"] = systemroot
         if tz:
             env["TZ"] = tz
         env.update(extra_env or {})
@@ -123,6 +144,39 @@ class ReceiptTestCase(unittest.TestCase):
             return json.loads(text)
         except ValueError:
             raise AssertionError(f"exit {result.returncode}: {stream} is not one JSON object:\n{text[-2000:]}") from None
+
+    def test_run_script_child_env_names_the_fixture_home_on_windows(self):
+        # Windows ntpath/Path.home() read USERPROFILE, never HOME: the child env
+        # run_script hands to receipt.py must name the fixture home under both keys
+        # or tilde/default-location lookups miss the fixture there.
+        captured = {}
+
+        def fake_run(args, **kwargs):
+            captured.update(kwargs)
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        with patch.object(subprocess, "run", side_effect=fake_run):
+            self.run_script("claude", "--agent-id", "x")
+        env = captured.get("env", {})
+        self.assertEqual(env.get("USERPROFILE"), str(self.tmp / "home"))
+        self.assertEqual(env.get("HOME"), str(self.tmp / "home"))
+
+    def test_run_script_child_env_carries_systemroot_when_present(self):
+        # Windows Python 3.9/3.10 child interpreters started with a scrubbed
+        # env can fail at startup without SYSTEMROOT; run_script must carry
+        # it over when the parent environment has it (as
+        # tests/test_activation.py CommandLineTests does).
+        captured = {}
+
+        def fake_run(args, **kwargs):
+            captured.update(kwargs)
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        with patch.dict(os.environ, {"SYSTEMROOT": "C:\\Windows"}):
+            with patch.object(subprocess, "run", side_effect=fake_run):
+                self.run_script("claude", "--agent-id", "x")
+        env = captured.get("env", {})
+        self.assertEqual(env.get("SYSTEMROOT"), "C:\\Windows")
 
     def claude(self, agent, *extra):
         return self.run_script("claude", "--agent-id", agent, "--projects-dir", str(self.projects), *extra)
@@ -660,6 +714,9 @@ class CodexReceiptTests(ReceiptTestCase):
         # The child's rollout lives in the writer's local-date folder 2026/12/03 while
         # its UTC start is 2026-12-02T16:53Z. At 17:00Z Sydney is already on 12-03.
         env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.tmp / "home"), "TZ": "Australia/Sydney"}
+        systemroot = os.environ.get("SYSTEMROOT")
+        if systemroot:
+            env["SYSTEMROOT"] = systemroot
         local_date = subprocess.check_output(
             [sys.executable, "-I", "-B", "-c",
              "from datetime import datetime, timezone; print(datetime(2026, 12, 2, 17, tzinfo=timezone.utc).astimezone().date())"],
@@ -1523,10 +1580,19 @@ class ReadOnlyTests(ReceiptTestCase):
         self.assertEqual(tree_state(self.tmp), before)
         self.assertEqual(tree_state(SCRIPT.parent), scripts_before)
 
+    def test_stdlib_check_catches_indented_and_comma_imports(self):
+        synthetic = "import os, requests\ndef f():\n    import urllib3\n    from collections import deque\n"
+        self.assertEqual(imported_top_level_names(synthetic), {"os", "requests", "urllib3", "collections"})
+        dotted_and_relative = "import urllib.request\nfrom .run_identity import RUN_ID\nfrom run_identity import RUN_ID\n"
+        self.assertEqual(imported_top_level_names(dotted_and_relative), {"urllib", "run_identity"})
+
     def test_script_is_stdlib_only_and_opens_nothing_for_writing(self):
         source = SCRIPT.read_text(encoding="utf-8")
-        imports = set(re.findall(r"^(?:from|import) ([a-z_]+)", source, re.MULTILINE))
-        self.assertLessEqual(imports, {"argparse", "datetime", "json", "os", "pathlib", "re", "stat", "sys"})
+        imports = imported_top_level_names(source)
+        # stdlib plus the shipped sibling scripts receipt.py imports (run_identity,
+        # dispatch_guard), whether at column 0 or indented as fallbacks.
+        self.assertLessEqual(imports, {"argparse", "datetime", "json", "os", "pathlib", "re", "stat", "sys"}
+                             | {"run_identity", "dispatch_guard"})
         for forbidden in ("write_text", "write_bytes", "mkdir", "unlink", "rename", "replace(", "remove(",
                           "rmtree", "'w'", '"w"', "'a'", '"a"', "subprocess"):
             self.assertNotIn(forbidden, source)
@@ -1541,7 +1607,11 @@ class TildeOverrideReceiptTests(ReceiptTestCase):
         self.home.mkdir()
         shutil.copytree(self.projects, self.home / ".claude-alt" / "projects")
         shutil.copytree(self.sessions, self.home / ".codex-alt" / "sessions")
-        self.env = {"HOME": str(self.home)}
+        self.env = {"HOME": str(self.home), "USERPROFILE": str(self.home)}
+
+    def test_env_names_the_fixture_home_on_windows(self):
+        self.assertEqual(self.env.get("USERPROFILE"), str(self.home))
+        self.assertEqual(self.env.get("HOME"), str(self.home))
 
     def test_find_claude_finds_the_transcript_through_a_tilde_claude_config_dir(self):
         absolute = self.run_script("claude", "--agent-id", LIVE_AGENT, "--session-id", LIVE_SESSION,
