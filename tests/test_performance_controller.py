@@ -3388,6 +3388,55 @@ class NoFollowWithoutOnofollow(ControllerCase):
                 self.assertIsNone(self.engine._read_ledger_bytes(access))
 
 
+    def test_ledger_and_backup_opens_request_o_binary(self):
+        """om/F-P1-1: _load, _ledger_bytes and _write_backup must request O_BINARY where it exists.
+
+        On Windows the ledger and its byte-for-byte backup must not have line ends
+        translated or reading stop at a Ctrl-Z byte (calculator.md promises the
+        backup is the original byte for byte). FLAG stands in for os.O_BINARY,
+        which only Windows has; the spy strips it so the real open stays valid
+        on any platform.
+        """
+        FLAG = 1 << 30
+        # setUp left the ledger as a symlink; restore the regular file for this test.
+        self.engine.path.unlink()
+        self.real.rename(self.engine.path)
+        seen = []
+        real_open = os.open
+
+        def spy(file, flags, *args, **keywords):
+            seen.append((str(file), flags))
+            return real_open(file, flags & ~FLAG, *args, **keywords)
+
+        def ledger_flags(records):
+            return [flags for path, flags in records if path.endswith(self.engine.path.name)]
+
+        def backup_flags(records):
+            return [flags for path, flags in records if ".corrupt-" in path]
+
+        with patch.object(os, "O_BINARY", FLAG, create=True), patch.object(os, "open", spy):
+            start = len(seen)
+            self.engine.status("s1")
+            status_flags = ledger_flags(seen[start:])
+            start = len(seen)
+            self.engine.doctor()
+            doctor_flags = ledger_flags(seen[start:])
+            good = self.engine.path.read_bytes()
+            damaged = good + b'1,2,3,"torn'
+            self.engine.path.write_bytes(damaged)
+            start = len(seen)
+            report = self.engine.doctor(repair=True)
+            repair_records = seen[start:]
+        self.assertTrue(report["repaired"])
+        self.assertTrue(status_flags and all(flags & FLAG for flags in status_flags),
+                        "_load (status) did not request O_BINARY: %r" % (status_flags,))
+        self.assertTrue(doctor_flags and all(flags & FLAG for flags in doctor_flags),
+                        "_ledger_bytes (doctor) did not request O_BINARY: %r" % (doctor_flags,))
+        repair_backup_flags = backup_flags(repair_records)
+        self.assertTrue(repair_backup_flags and all(flags & FLAG for flags in repair_backup_flags),
+                        "_write_backup (doctor --repair) did not request O_BINARY: %r" % (repair_backup_flags,))
+
+
 class TrackedDamagedLedger(ControllerCase):
     """CL-010 (doctor reads the committed copy in memory) and CL-012 (a restore command that works anywhere)."""
 
