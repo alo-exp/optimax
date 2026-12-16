@@ -27,14 +27,29 @@ writes first (red before the change, green after).
 
 ## V1. Version pin, and living with the 04:15 upgrade job
 
-Recommendation: Optimax vendors its own Pi install and never uses the global one.
+Owner decision (2026-12-16 21:05Z, see section 11): Optimax **ships no Pi binaries; it pins a Pi version**, and only
+an Optimax PR moves the pin. At plugin install, Optimax asks the user to choose between two modes:
+
+* **Existing Pi**: use the Pi the user already has on `PATH`. Optimax records the choice and the version it found.
+  pirun records `pi_version` in `.stop` on every run and logs a warning (once per run, no refusal) when it differs
+  from the pin. It still never resumes (V6) across a version change. The 04:15 upgrade job can still move this Pi,
+  so the job's wait-while-lanes-run rule (I5, I10; live on the owner's Mac since 2026-12-16) is what protects
+  running lanes in this mode.
+* **Optimax-managed Pi**: during plugin install, Optimax downloads the pinned Pi and pi-freehand (`npm ci` from the
+  committed lock below) into `~/.optimax/vendor/pi/<version>/`. pirun uses that binary, never `PATH`. The rest of
+  this section describes this mode.
+
+Install is the only time anything is downloaded. A pin bump in a later Optimax release downloads the new version on
+plugin update (managed mode only), and the old dir is kept until nothing references it (below). The install prompt
+recommends Optimax-managed, because it is the only mode that stops mid-run upgrades.
+
 
 * Install Pi and pi-freehand into an Optimax-owned prefix, one directory per version, for example
   `~/.optimax/vendor/pi/<version>/`. Optimax commits a `package.json` and `package-lock.json` per pinned version
   (both packages and every transitive dependency with integrity hashes) and installs with `npm ci` into
   `<version>.tmp`, verifies (`pi --version`, the contract test), then renames it into place, so a half-finished
   install is never used (A12). `npm i --prefix dir pkg@ver` is not used: it does not honour a committed lock.
-  pirun gets the binary path from Optimax config (`--pi <vendored path>`), never from `PATH`.
+  In managed mode pirun gets the binary path from Optimax config (`--pi <vendored path>`), never from `PATH`.
 * Node: the lockfile records the Node major the pin was tested on, and pirun refuses to launch (exit 127, logged)
   when the `node` the vendored `pi` shebang finds has a different major (A15).
 * Per run, pirun resolves the binary once, records `pi_version` in `.stop`, and never resumes (V6) a session across a
@@ -57,8 +72,11 @@ Recommendation: Optimax vendors its own Pi install and never uses the global one
   `message_end.usage`, the `finalError` format, exit codes) is not a stable public contract. An unplanned upgrade
   mid-run is the failure mode to remove.
 
-Tests first: (a) a pirun test that runs with a `PATH` whose `pi` is a fake that exits 99 and asserts the vendored
-binary was used; (b) a lockfile check that the vendored `pi --version` equals the pinned version; (c) a contract test
+Tests first: (a) a pirun test that runs, in managed mode, with a `PATH` whose `pi` is a fake that exits 99 and
+asserts the vendored binary was used; (a2) in existing-Pi mode, a fake `pi` on `PATH` whose `--version` differs from
+the pin: the run goes ahead, `.stop` records that version and one warning is logged; (a3) the install step: each answer
+to the install prompt writes the mode to Optimax config, and managed mode with no network fails the install cleanly
+(no half dir, existing-Pi mode still offered); (b) a lockfile check that the vendored `pi --version` equals the pinned version; (c) a contract test
 that runs the vendored Pi against a fake OpenAI-compatible server (no network) and asserts the event names and fields
 pirun parses, using recorded real OmniRoute error and SSE fixtures (I13); (d) an install test where verification
 fails and the `.tmp` dir is never renamed; (e) a Node-major mismatch refusing to launch; (f) a busy-check test where a
@@ -339,13 +357,17 @@ arrive):
    with the per-pool limit (3 to start, up to 12) as the OmniRoute bound.
 2. **Hold defaults** (V5): decided by the owner on the card, 2026-12-16 17:47Z: **up to 2 hours**
    (`--hold 300 --max-hold 7200`).
-3. **Vendored Pi location and pin bumps** (V1): recommended `~/.optimax/vendor/pi/<version>`, installed with `npm ci`
-   from a lock committed in Optimax, bumped only by an Optimax PR.
+3. **Vendored Pi location and pin bumps** (V1): decided by the owner on the card, 2026-12-16 21:05Z:
+   **`~/.optimax/vendor`, bumped only by Optimax PRs**, with his note in words (21:05Z): Optimax ships **no Pi
+   binaries**, only a pinned version. At plugin install it asks the user whether to use their existing Pi or keep a
+   separate Pi install under Optimax; for the separate install it downloads the pinned binaries during install. V1 now
+   describes both modes.
 4. **Resume (V6) in 0.7.7**: decided by the owner on the card, 2026-12-16 17:47Z: **resume in 0.7.7**, behind the V6
    contract and safety tests.
 5. **pirun-next adoption**: decided by the owner on the card, 2026-12-16 17:48Z: **pirun-next (15fe8d6 + d241e27) is the
    base of the 0.7.7 vendored pirun**. The 0.7.7 build thread does the A1, A18-A22 fixes and the CPU-use gate there
-   test-first; the live `~/.local/bin/pirun` stays untouched until 0.7.7 ships.
+   test-first. Superseded in part at 17:49Z: the owner asked for all Pi-side optimizations live on his Mac now, so a
+   live pirun built and tested in the cloud has run there since 18:21Z (source in PR 70, deploy log in PR 69).
 
 Decided here, not carded (reasons in `run/A1-decisions.md`): AIMD max 12 per pool; `PIHEAVY` 2 and its 600 s wait;
 priority classes (normal, high); AIMD state location and one-hour reset; Node-major pin; session retention 7 days;

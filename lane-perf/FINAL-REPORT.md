@@ -6,8 +6,9 @@ the files and accepted 25 in full and one in part (`run/A1-decisions.md`). Five 
 cards; their answers go into PLAN section 11.
 
 ## What the plan now recommends (one line each)
-- V1: Optimax vendors Pi and pi-freehand per version in `~/.optimax/vendor/pi/<version>`, installed by `npm ci` from a
-  lock committed in Optimax, Node major checked, one Pi version per run. The 04:15 job stays as it is for the
+- V1: Optimax ships no Pi binaries; it pins a Pi version (bumped only by Optimax PRs). At plugin install the user picks
+  their existing Pi or an Optimax-managed Pi; managed mode downloads the pin into `~/.optimax/vendor/pi/<version>` by
+  `npm ci` from a lock committed in Optimax, Node major checked, one Pi version per run. The 04:15 job stays as it is for the
   global Pi but defers its OmniRoute step while pirun is busy or holding.
 - V2: one generated agent dir per Pi version, read-only to lanes; freehand only, no lean-ctx, no user skills.
 - V3: a compaction override for every model, Ember included, proven by a behaviour test with a small fake window.
@@ -38,12 +39,15 @@ cards; their answers go into PLAN section 11.
 ## Decision cards (2026-12-16)
 1. How many Pi runs at once: card withdrawn; the owner decided in words (CPU-use gate, no core-count cap).
 2. Outage hold: owner chose up to 2 hours.
-3. Vendored location and pin bumps: recommended `~/.optimax/vendor`, bumped by an Optimax PR.
+3. Vendored location and pin bumps: owner chose `~/.optimax/vendor`, bumped only by Optimax PRs (21:05Z), with no Pi
+   binaries shipped and an install-time choice between existing Pi and Optimax-managed Pi (downloaded at install).
 4. Resume in 0.7.7: owner chose yes.
-5. pirun-next adoption: owner chose it as the base of the 0.7.7 vendored pirun; live `~/.local/bin/pirun` untouched.
+5. pirun-next adoption: owner chose it as the base of the 0.7.7 vendored pirun. At 17:49Z he asked for the Pi-side
+   optimizations live on his Mac now; that live pirun is in PR 70 (installed 18:21Z and 18:46Z, log in PR 69).
 
 ## Not done, on purpose
-- Nothing was run on the Mac, in Pi, or on a non-Claude model. The live `~/.local/bin/pirun` was not touched.
+- For this plan, nothing heavy was run on the Mac, in Pi, or on a non-Claude model. The live pirun work (PR 70) was
+   tested in the cloud; the Mac only installed it and ran light smoke checks.
 - The A1, A18-A22 fixes, AIMD-t, the PATH shim and the V6 safety rules are not prototyped; they are test-first cycles
   for the 0.7.7 build thread.
 - `m1/raw/` and secrets stay on the Mac.
