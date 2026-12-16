@@ -72,7 +72,7 @@ _DEVICE_NAMES = frozenset(("con", "prn", "aux", "nul") + tuple("com%d" % n for n
                           + tuple("lpt%d" % n for n in range(10)))
 _SESSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _SET_AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)")
-_WINDOWS_UNSAFE = re.compile(r'["%$`]')  # still expanded inside double quotes by cmd.exe, Git Bash or PowerShell
+_WINDOWS_UNSAFE = re.compile(r'["%$`!]')  # still expanded inside double quotes by cmd.exe, Git Bash or PowerShell
 _PATH_TEXT = re.compile(r"[^\x00-\x1f\x7f]{1,300}")  # control characters and very long paths get a placeholder
 _RECORD_KEYS = frozenset(("schema", "user_id", "default", "scope", "policy_version", "set_at", "set_by"))
 _PROJECT_KEYS = _RECORD_KEYS | {"root"}  # plus "root_id" outside a real .git directory
@@ -1432,11 +1432,12 @@ def _shell_path(value, placeholder, force_placeholder=False, windows=None):
 
     POSIX: shlex.quote, so spaces, quotes, backticks and $(...) stay literal. Windows: double quotes, which cmd.exe,
     Git Bash and PowerShell all accept, with the placeholder instead when the path holds a character one of them
-    would still expand or unescape inside double quotes (a double quote, % for cmd.exe, $ or a backtick for Git Bash
-    and PowerShell, a doubled backslash such as a UNC path for Git Bash) or ends in a backslash (it would escape the
-    closing quote). A path with control characters, or longer than 300 characters, always gets the placeholder, and
-    so does any path when `force_placeholder` is set (the text bound). `windows` (default: this system) selects
-    the Windows rules, for callers that print text for another system.
+    would still expand or unescape inside double quotes (a double quote, % or ! for cmd.exe (delayed expansion),
+    $ or a backtick for Git Bash and PowerShell, a doubled backslash such as a UNC path for Git Bash) or ends
+    in a backslash (it would escape the closing quote). A path with control characters, or longer than 300
+    characters, always gets the placeholder, and so does any path when `force_placeholder` is set (the text
+    bound). `windows` (default: this system) selects the Windows rules, for callers that print text for another
+    system.
     """
     windows = _WINDOWS if windows is None else windows
     text = str(value)
