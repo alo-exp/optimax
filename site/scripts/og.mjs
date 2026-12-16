@@ -26,7 +26,7 @@ html, body { width: 1200px; height: 630px; overflow: hidden; }
 .og .brand .mark { width: 30px; height: 30px; }
 .og h1 { font-size: 60px; max-width: none; }
 .og h1 .nw { white-space: nowrap; }
-.og h1 .hl { display: inline-block; line-height: 1; background: var(--accent-fill); color: var(--on-accent); padding: .02em .12em .08em; margin: 0 -.04em; border-radius: .08em; }
+.og h1 .hl { display: inline-block; line-height: 1; background: var(--accent-fill); color: var(--on-accent-large); padding: .02em .12em .08em; margin: 0 -.04em; border-radius: .08em; }
 .og p { margin-top: 30px; font-size: 25px; line-height: 1.4; color: var(--muted); max-width: 19em; }
 .og .hero-visual { grid-column: auto; }
 .og .stack { --tagw: 0px; }
@@ -37,7 +37,7 @@ html, body { width: 1200px; height: 630px; overflow: hidden; }
 .og .conn { height: 18px; }
 .og .cell span { font-size: 14px; }
 </style>
-<div class="og"><div>${brand}<h1>${headline}</h1><p>Process, context and memory management for Claude Code and Codex sessions.</p></div>${scene}</div></html>`;
+<div class="og"><div>${brand}<h1>${headline}</h1><p>Ultra-level planning and parallelization, without the Ultra cost.</p></div>${scene}</div></html>`;
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1200, height: 630 }, colorScheme: 'dark', reducedMotion: 'reduce' });

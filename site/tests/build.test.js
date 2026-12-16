@@ -271,11 +271,17 @@ for (const target of TARGETS) {
       assert.deepEqual([...drawn].sort((a, b) => a - b), drawn, 'hero diagram layers are out of order');
     });
 
-    test('the headline highlights "exokernel", and the hyphenated spelling appears nowhere', async () => {
+    test('the headline highlights "exokernel", the lead keeps your model in charge, and the hyphenated spelling appears nowhere', async () => {
       const h1 = index.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/)?.[1] ?? '';
       assert.match(h1, /<span class="hl">exokernel<\/span>/, `h1 does not highlight exokernel: ${h1}`);
       assert.equal(textOf(h1).trim(), 'A cost-optimizing exokernel for Claude and Codex');
       assert.match(await read(dist, 'index.html'), /<title>Optimax: a cost-optimizing exokernel for Claude and Codex<\/title>/);
+      assert.equal(meta(index, 'og:title'), 'Optimax: a cost-optimizing exokernel for Claude and Codex');
+      assert.match(meta(index, 'og:image:alt') ?? '', /^Optimax, a cost-optimizing exokernel for Claude and Codex\./);
+      // The subline says what that means for the reader: their model stays in charge, routing does the rest.
+      const lead = textOf(index.match(/<section class="hero"[\s\S]*?<p class="lead[^"]*"[^>]*>([\s\S]*?)<\/p>/)?.[1] ?? '');
+      assert.match(lead, /^\s*Keep the model you chose in charge\./, `hero lead does not open with the model in charge: ${lead}`);
+      assert.match(lead, /lightest model and effort that scores well on your own/, `hero lead does not name the routing: ${lead}`);
       const hyphenated = new RegExp(['exo', '-kernel'].join(''), 'i');
       for (const file of files.filter((f) => /\.(html|css|js|txt|xml|svg)$/.test(f))) {
         assert.doesNotMatch(await read(dist, file), hyphenated, `${file} spells it with a hyphen`);
@@ -324,6 +330,17 @@ for (const target of TARGETS) {
         assert.equal(toggle.attrs['aria-expanded'], 'false');
         assert.equal(toggle.attrs['aria-controls'], 'site-nav');
         assert.equal(all.find((t) => t.attrs.id === 'site-nav')?.tag, 'nav');
+      }
+    });
+
+    test('the brand carries the alpha badge on every page, and its link name says so', () => {
+      assert.ok(pages.some((p) => p.file === '404.html'), 'no 404 page in the build');
+      for (const { file, html } of pages) {
+        const brands = html.match(/<a class="brand"[\s\S]*?<\/a>/g) ?? [];
+        assert.equal(brands.length, 1, `${file}: expected one brand link`);
+        assert.deepEqual(elementsText(brands[0], 'class', 'badge-alpha'), ['Alpha'], `${file}: the brand has no alpha badge`);
+        assert.match(brands[0], /<span>Optimax<\/span>\s*<span class="badge-alpha">/, `${file}: the badge does not follow the wordmark`);
+        assert.match(tags(brands[0])[0].attrs['aria-label'], /Optimax alpha, home/i, `${file}: the brand link name does not say alpha`);
       }
     });
 
@@ -482,10 +499,30 @@ for (const target of TARGETS) {
       assert.ok(tags(stack).some((t) => t.tag === 'a' && t.attrs.href === 'docs/research/three-tool-stack/'), 'the stack section does not link to the research report');
     });
 
+    test('the Ultra section states the comparison as a design goal, with no benchmark claim, and links to the limits', () => {
+      const section = index.match(/<section id="ultra"[\s\S]*?<\/section>/)?.[0] ?? '';
+      assert.ok(section, 'the homepage has no #ultra section');
+      const text = textOf(section).replace(/\s+/g, ' ');
+      assert.match(text, /Ultracode/);
+      assert.match(text, /design goal, not a measured result/);
+      assert.match(text, /No benchmark yet compares Optimax with Ultracode or Ultra/);
+      assert.doesNotMatch(text, /\d\s?(%|x|×|times)\b/i, 'the Ultra section makes a numeric claim');
+      assert.ok(tags(section).some((t) => t.tag === 'a' && t.attrs.href === 'help/limits/'), 'the Ultra section does not link to the limits page');
+      // The benefit statement that used to be the headline is this section's heading.
+      const h2 = section.match(/<h2\b[^>]*>([\s\S]*?)<\/h2>/)?.[1] ?? '';
+      assert.equal(h2.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim(), 'Ultra-level planning and parallelization, without the Ultra cost');
+      assert.match(text, /The right model for every step\./, 'the Ultra section does not carry the how-line');
+      // The section is the first one after the hero.
+      const afterHero = index.slice(index.indexOf('<section class="hero"') + 1);
+      assert.match(afterHero.match(/<section\b[^>]*>/)?.[0] ?? '', /id="ultra"/, 'the Ultra section should be the first section after the hero');
+    });
+
     test('the homepage description fits a search result and is the same on its social cards', () => {
       const description = meta(index, 'description') ?? '';
       assert.ok(description.length >= 70 && description.length <= 160, `description is ${description.length} characters`);
       assert.match(description, /Claude Code and Codex/);
+      assert.match(description, /^Optimax is a cost-optimizing exokernel for Claude Code and Codex\./, 'description does not lead with the exokernel');
+      assert.match(description, /Ultra-level planning and parallelization/, 'description does not carry the Ultra benefit');
       assert.equal(meta(index, 'og:description'), description);
       assert.equal(meta(index, 'twitter:description'), description);
       // No savings or popularity claim: the sources say Optimax does not promise to save money.
@@ -567,23 +604,32 @@ describe('routing simulator copy', () => {
 
 describe('design system tokens', () => {
   const THEMES = {
-    light: { '--accent-fill': '#D2400C', '--accent': '#AE3306', '--on-accent': '#FFFFFF' },
-    dark: { '--accent-fill': '#FF6B35', '--accent': '#FF8A5C', '--on-accent': '#160703' },
+    light: { '--accent-fill': '#B5179E', '--accent': '#A01289', '--accent-soft': 'rgba(181,23,158,.11)', '--on-accent': '#FFFFFF', '--on-accent-large': '#000000' },
+    dark: { '--accent-fill': '#B5179E', '--accent': '#E86BD3', '--accent-soft': 'rgba(181,23,158,.13)', '--on-accent': '#FFFFFF', '--on-accent-large': '#FFFFFF' },
   };
-  let css; let project;
+  let css; let accentBlock; let tokens;
   before(async () => {
     css = await readFile(path.join(siteDir, 'src/styles.css'), 'utf8');
-    project = css.match(/\/\* =+ PROJECT TOKENS[\s\S]*?\/\* =+ END PROJECT TOKENS =+ \*\//)?.[0] ?? '';
+    accentBlock = css.match(/\/\* =+ ACCENT TOKENS[\s\S]*?\/\* =+ END ACCENT TOKENS =+ \*\//)?.[0] ?? '';
+    // The tokens as the stylesheet declares them, per theme: the contrast checks read these, not THEMES.
+    const declared = (re) => Object.fromEntries([...(accentBlock.match(re)?.[1] ?? '').matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
+    tokens = { light: declared(/:root\s*\{([^}]*)\}/), dark: declared(/:root\[data-theme="dark"\]\s*\{([^}]*)\}/) };
   });
+  // WCAG relative luminance of a #rrggbb colour, and the contrast ratio of two colours.
+  const luminance = (hex) => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a, b) => { const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
 
-  test('the project tokens sit in one delimited block, declared for light and for the chosen dark theme', () => {
-    assert.ok(project, 'styles.css has no PROJECT TOKENS block');
-    const blocks = [...project.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ selector: m[1].replace(/\/\*[\s\S]*?\*\//g, '').replace(/@media[^{]*\{?/, '').trim(), body: m[2] }));
+  test('the accent tokens sit in one delimited block, declared for light and for the chosen dark theme', () => {
+    assert.ok(accentBlock, 'styles.css has no ACCENT TOKENS block');
+    const blocks = [...accentBlock.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ selector: m[1].replace(/\/\*[\s\S]*?\*\//g, '').replace(/@media[^{]*\{?/, '').trim(), body: m[2] }));
     const expected = [[':root', 'light'], [':root[data-theme="dark"]', 'dark']];
     assert.deepEqual(blocks.map((b) => b.selector), expected.map(([selector]) => selector));
     for (const [i, [selector, theme]] of expected.entries()) {
       const declared = Object.fromEntries([...blocks[i].body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
-      assert.deepEqual(Object.keys(declared).sort(), ['--accent', '--accent-fill', '--accent-soft', '--on-accent'], `${selector} tokens`);
+      assert.deepEqual(Object.keys(declared).sort(), ['--accent', '--accent-fill', '--accent-soft', '--on-accent', '--on-accent-large'], `${selector} tokens`);
       for (const [name, value] of Object.entries(THEMES[theme])) assert.equal(declared[name].toUpperCase(), value.toUpperCase(), `${selector} ${name}`);
     }
   });
@@ -601,29 +647,134 @@ describe('design system tokens', () => {
     }
   });
 
-  test('the accent is set nowhere else, and no accent colour is hard-coded outside the block', () => {
-    const house = css.replace(project, '');
-    assert.doesNotMatch(house, /--(accent|accent-fill|accent-soft|on-accent)\s*:/, 'an accent token is declared outside the project block');
-    assert.doesNotMatch(house, /#(D2400C|AE3306|FF6B35|FF8A5C)|210,\s*64,\s*12|255,\s*107,\s*53/i, 'an accent colour is hard-coded in the house styles');
-    assert.match(css, /\/\* =+ HOUSE[\s\S]*\/\* =+ PROJECT TOKENS/, 'the house section should come first, then the project tokens');
+  test('the accent is set nowhere else, and no accent colour is hard-coded outside the accent block', () => {
+    const house = css.replace(accentBlock, '');
+    assert.doesNotMatch(house, /--(accent|accent-fill|accent-soft|on-accent|on-accent-large)\s*:/, 'an accent token is declared outside the accent block');
+    assert.doesNotMatch(house, /#(B5179E|A01289|E86BD3|F72585|BC0261|FF689E)|181,\s*23,\s*158|247,\s*37,\s*133/i, 'an accent colour is hard-coded in the house styles');
+    assert.match(css, /\/\* =+ HOUSE[\s\S]*\/\* =+ ACCENT TOKENS/, 'the house section should come first, then the accent tokens');
   });
 
   test('accent pairs keep 4.5:1 contrast in both themes', () => {
-    const lum = (hex) => {
-      const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
-      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    };
-    const ratio = (a, b) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
     const token = (block, name) => block.match(new RegExp(`${name}:\\s*(#[0-9a-fA-F]{6})`))?.[1];
     const light = css.match(/:root\s*\{[^}]*--bg:[^}]*\}/)[0];
     const dark = css.match(/:root\[data-theme="dark"\]\s*\{[^}]*--bg:[^}]*\}/)[0];
-    for (const [name, house, theme] of [['light', light, THEMES.light], ['dark', dark, THEMES.dark]]) {
-      assert.ok(ratio(theme['--accent-fill'], theme['--on-accent']) >= 4.5, `${name}: text on the accent fill`);
+    for (const [name, house, theme] of [['light', light, tokens.light], ['dark', dark, tokens.dark]]) {
+      assert.ok(contrast(theme['--accent-fill'], theme['--on-accent']) >= 4.5, `${name}: text on the accent fill`);
       for (const surface of ['--bg', '--bg-2', '--surface']) {
-        assert.ok(ratio(theme['--accent'], token(house, surface)) >= 4.5, `${name}: accent text on ${surface}`);
-        assert.ok(ratio(token(house, '--muted'), token(house, surface)) >= 4.5, `${name}: muted text on ${surface}`);
-        assert.ok(ratio(token(house, '--ink'), token(house, surface)) >= 4.5, `${name}: ink on ${surface}`);
+        assert.ok(contrast(theme['--accent'], token(house, surface)) >= 4.5, `${name}: accent text on ${surface}`);
+        assert.ok(contrast(token(house, '--muted'), token(house, surface)) >= 4.5, `${name}: muted text on ${surface}`);
+        assert.ok(contrast(token(house, '--ink'), token(house, surface)) >= 4.5, `${name}: ink on ${surface}`);
       }
     }
+  });
+
+  test('the alpha badge keeps 4.5:1: accent text on the soft accent over the page and the alternate background', () => {
+    const lum = ([r, g, b]) => {
+      const [x, y, z] = [r, g, b].map((c) => c / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * x + 0.7152 * y + 0.0722 * z;
+    };
+    const ratio = (a, b) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
+    const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+    const rule = css.match(/\.badge-alpha\s*\{([^}]*)\}/)?.[1];
+    assert.ok(rule, 'styles.css has no .badge-alpha rule');
+    assert.match(rule, /(^|[;\s])color:\s*var\(--accent\)/, 'the badge text is not --accent');
+    assert.match(rule, /background:\s*var\(--accent-soft\)/, 'the badge background is not --accent-soft');
+    assert.doesNotMatch(rule, /#[0-9a-fA-F]{3,8}\b|rgba?\(/, 'the badge hard-codes a colour');
+    const themes = [
+      ['light', css.match(/:root\s*\{[^}]*--bg:[^}]*\}/)[0], accentBlock.match(/:root\s*\{([^}]*)\}/)[1]],
+      ['dark', css.match(/:root\[data-theme="dark"\]\s*\{[^}]*--bg:[^}]*\}/)[0], accentBlock.match(/:root\[data-theme="dark"\]\s*\{([^}]*)\}/)[1]],
+    ];
+    for (const [name, house, tokens] of themes) {
+      const accent = rgb(tokens.match(/--accent:\s*(#[0-9a-fA-F]{6})/)[1]);
+      const soft = tokens.match(/--accent-soft:\s*rgba\(\s*(\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\s*\)/).slice(1).map(Number);
+      for (const surface of ['--bg', '--bg-2']) {
+        const under = rgb(house.match(new RegExp(`${surface}:\\s*(#[0-9a-fA-F]{6})`))[1]);
+        const panel = under.map((c, i) => soft[i] * soft[3] + c * (1 - soft[3]));
+        const got = ratio(accent, panel);
+        assert.ok(got >= 4.5, `${name}: badge text on --accent-soft over ${surface} is ${got.toFixed(2)}:1`);
+      }
+    }
+  });
+
+  test('--on-accent-large keeps the 3:1 large-text contrast on the fill: black in light, white in dark', () => {
+    assert.equal(tokens.light['--on-accent-large'], '#000000', 'the light headline highlight text is not black');
+    assert.equal(tokens.dark['--on-accent-large'].toUpperCase(), '#FFFFFF', 'the dark headline highlight text is not white');
+    for (const [name, minimum] of [['light', 3], ['dark', 3]]) {
+      const large = tokens[name]['--on-accent-large'];
+      assert.ok(large, `${name} declares no --on-accent-large`);
+      const got = contrast(tokens[name]['--accent-fill'], large);
+      assert.ok(got >= minimum, `${name}: --on-accent-large on --accent-fill is ${got.toFixed(2)}:1, needs ${minimum}:1`);
+    }
+  });
+
+  test('--on-accent-large is used by the headline highlight alone; small text on the fill keeps --on-accent', () => {
+    const body = (selector) => {
+      const found = css.match(new RegExp(`(?:^|\\n)${selector.replace(/\./g, '\\.')}\\s*\\{([^}]*)\\}`))?.[1];
+      assert.ok(found, `styles.css has no ${selector} rule`);
+      return found;
+    };
+    assert.equal([...css.matchAll(/var\(--on-accent-large\)/g)].length, 1, 'var(--on-accent-large) is used outside the headline highlight');
+    assert.match(body('.hero h1 .hl'), /(^|[;\s])color:\s*var\(--on-accent-large\)/, 'the headline highlight is not --on-accent-large');
+    for (const selector of ['::selection', '.ladder li.current', '.lost-code']) {
+      assert.match(body(selector), /(^|[;\s])color:\s*var\(--on-accent\)/, `${selector} is not --on-accent`);
+    }
+  });
+
+  test('the favicon fills its mark with the accent fill, in light and in dark', async () => {
+    const svg = await readFile(path.join(siteDir, 'src/favicon.svg'), 'utf8');
+    const fills = [...svg.matchAll(/path\{fill:(#[0-9a-fA-F]{6})\}/g)].map((m) => m[1].toUpperCase());
+    assert.deepEqual(fills, [THEMES.light['--accent-fill'], THEMES.dark['--accent-fill']]);
+  });
+
+  test('the og preview draws the headline highlight with --on-accent-large, as the page does', async () => {
+    const og = await readFile(path.join(siteDir, 'scripts/og.mjs'), 'utf8');
+    assert.match(og, /\.og h1 \.hl \{[^}]*color: var\(--on-accent-large\)/, 'the og preview highlight is not --on-accent-large');
+  });
+});
+
+// The accent is one fixed house accent, shared by every Ālo Labs project site, like the neutrals. These checks reject the
+// per-project wording the docs used to carry, and require the wording that replaces it. The phrases are written out here.
+describe('the accent is the Ālo Labs house accent, shared by every project', () => {
+  const PER_PROJECT = [
+    /project[- ]tokens?/i,
+    /\b(a|each|any) project('s)? (changes?|overrides?|edits?|restyles?|chooses?|picks?)\b/i,
+    /\b(one|only|single) (colou?rs?|values?|blocks?|parts?|things?) a project\b/i,
+    /\bchanges? (only )?the (four|five|one) (project |accent )?tokens\b/i,
+    /accent per project|per[- ]project accent/i,
+    /project'?s (own |five |light |dark |)?accent/i,
+    /\bown accent\b/i,
+    /reference accent/i,
+  ];
+  const SHARED = /shared by every (Ālo Labs )?project/i;
+  const HOUSE_WORD = /house|shared|the same|unchanged/i;
+  const DOCS = ['src/styles.css', 'DESIGN-SYSTEM.md', 'content/docs/website.md'];
+
+  for (const file of DOCS) {
+    test(`${file} names no per-project accent`, async () => {
+      const text = await readFile(path.join(siteDir, file), 'utf8');
+      const hits = PER_PROJECT.flatMap((re) => (text.match(re) ? [text.match(re)[0]] : []));
+      text.split('\n').forEach((line, i) => {
+        if (/accent/i.test(line) && /\bprojects?\b/i.test(line) && !HOUSE_WORD.test(line)) hits.push(`line ${i + 1}: ${line.trim().slice(0, 120)}`);
+      });
+      assert.deepEqual(hits, []);
+    });
+
+    test(`${file} says the accent is the Ālo Labs house accent, shared by every project`, async () => {
+      const text = await readFile(path.join(siteDir, file), 'utf8');
+      assert.match(text, /house accent/i);
+      assert.match(text, SHARED);
+    });
+  }
+
+  test('the stylesheet header says a reuse copy changes only the project diagram, never the colours', async () => {
+    const css = await readFile(path.join(siteDir, 'src/styles.css'), 'utf8');
+    assert.match(css.split('*/')[0], /reuse copy changes only the project diagram/i);
+  });
+});
+
+describe('release stage', () => {
+  test('the README says Optimax is in alpha', async () => {
+    const readme = await readFile(path.join(repoDir, 'README.md'), 'utf8');
+    assert.match(readme, /Optimax is in alpha\. The current version is \d+\.\d+\.\d+, and things may change between versions\./);
   });
 });

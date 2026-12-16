@@ -1,26 +1,29 @@
 # Ālo Labs design system ("Quiet dark")
 
-The Optimax site is the first use of the Ālo Labs open source design system. `src/styles.css` is the whole system in one file: a **house** section that every Ālo Labs project site shares, and one small **project tokens** block that a project edits. This page documents both.
+The Optimax site is the first use of the Ālo Labs open source design system. `src/styles.css` is the whole system in one file: a **house** section and an accent block, both shared by every Ālo Labs project site. The accent is the Ālo Labs house accent, the same in every project. This page documents both.
 
 ## What a new project changes
 
-1. **The four project tokens**, in the block between `/* ===== PROJECT TOKENS` and `/* ===== END PROJECT TOKENS ===== */`. Set each for light on `:root`, and the dark values once on `:root[data-theme="dark"]`.
-2. **The product name**, which lives in the markup: the last `<span>` of `.brand`, the page title and the copy.
-3. **The diagram** inside `.hero-visual`, and its rules in section 6 of the stylesheet, marked "Project diagram ... to here".
-4. **The hex values that live outside the stylesheet**: the accent in `src/favicon.svg`, and nothing else. The `theme-color` meta uses the house light `--bg` value and stays as it is.
+1. **The product name**, which lives in the markup: the `<span>` of `.brand` before `.badge-alpha`, the page title and the copy.
+2. **The diagram** inside `.hero-visual`, and its rules in section 6 of the stylesheet, marked "Project diagram ... to here".
 
-Everything else is the house. Do not add a second accent, and do not hard-code an accent colour outside the block; `tests/build.test.js` fails if you do.
+Nothing else changes. The accent is not one of these: the accent tokens and the accent in `src/favicon.svg` are the Ālo Labs house accent, the same in every project. The `theme-color` meta uses the house light `--bg` value and stays as it is.
 
-## Project tokens (Optimax: vermilion)
+Everything else is the house. Do not add a second accent, and do not hard-code an accent colour outside the accent block; `tests/build.test.js` fails if you do.
+
+A reuse copy changes only the project diagram rules, not colours.
+
+## Accent tokens (the Ālo Labs house accent)
 
 | Token | Use | Light | Dark |
 | --- | --- | --- | --- |
-| `--accent-fill` | Solid accent surfaces: the headline highlight, the current rung, dots, hover rules | `#D2400C` | `#FF6B35` |
-| `--on-accent` | Text and icons on `--accent-fill` | `#FFFFFF` | `#160703` |
-| `--accent` | Accent as text, or as a hairline on a neutral | `#AE3306` | `#FF8A5C` |
-| `--accent-soft` | Tinted panel behind accented content | `rgba(210,64,12,.11)` | `rgba(255,107,53,.13)` |
+| `--accent-fill` | Solid accent surfaces: the headline highlight, the current rung, dots, hover rules | `#B5179E` | `#B5179E` |
+| `--on-accent` | Text and icons on `--accent-fill` | `#FFFFFF` | `#FFFFFF` |
+| `--on-accent-large` | Text on `--accent-fill` at large sizes only (24px+ or 18.66px+ bold), used by the headline highlight alone. Black in light, white in dark (light uses the 3:1 large-text rule) | `#000000` | `#FFFFFF` |
+| `--accent` | Accent as text, or as a hairline on a neutral | `#A01289` | `#E86BD3` |
+| `--accent-soft` | Tinted panel behind accented content | `rgba(181,23,158,.11)` | `rgba(181,23,158,.13)` |
 
-Rules for choosing them: `--on-accent` on `--accent-fill` must reach 4.5:1, and `--accent` must reach 4.5:1 on `--bg`, `--bg-2` and `--surface`. That is why the fill and the text accent are two colours. The unit tests compute these ratios.
+The rules the house accent keeps: `--on-accent` on `--accent-fill` must reach 4.5:1, and `--accent` must reach 4.5:1 on `--bg`, `--bg-2` and `--surface`. That is why the fill and the text accent are two colours: a darker shade of the fill in light, a lighter tint in dark. `--on-accent-large` is for large text only, so the small text on the fill (the current rung, the selection, the lost-code block) keeps `--on-accent`. On `--accent-fill` it must reach 3:1 in both themes, the WCAG large-text rule: black reaches 3.58:1 in light and white 5.86:1 in dark. The unit tests compute these ratios.
 
 ## House tokens
 
@@ -83,6 +86,7 @@ Motion is short and happens once: the hero enters on load, and the diagram pulse
 | `.icon-btn`, `.text-btn`, `.copy` | 44px icon button, underlined text button, copy button (`data-copy` holds the text) |
 | `.link` | Inline link with an animated underline |
 | `.site-header`, `.brand`, `.ver`, `.site-nav`, `.nav-tools` | Fixed header. `.site-nav` is the inline links above 1280px and the full-screen menu below it, opened by `#menu-toggle`; from 1281px to 1340px the links sit closer and the GitHub icon is hidden. The markup is `src/partials/header.html`, shared by every page: links to the homepage sections, then, after a hairline (`.nav-sep`), the other pages (Docs, Help). `aria-current` marks the section the visitor is in |
+| `.badge-alpha` | The release stage, inside `.brand` right after the wordmark: 11px/600 capitals, `--accent` on `--accent-soft`, 4px corners. Not a link and no hover of its own; the brand link's `aria-label` names the stage. Remove the span when the stage ends |
 | `.pill`, `.tag`, `.label` | Rounded status link, rounded category tag, small muted label |
 | `.hero`, `.hero-copy`, `.hero-visual`, `.hl` | Hero grid; `.hl` is the highlighter block on one word of the headline |
 | `.sec-head` | Section heading on 8 columns with a lead on 4 |
@@ -137,4 +141,4 @@ Rules:
 
 ## Checks
 
-`npm test` checks the token block, the contrast of the accent and neutral pairs, the fonts and the build. `npm run test:browser` checks both themes, 360px to 1440px without horizontal overflow, reduced motion, and that the fonts on screen are the two shipped families. For the docs layout, `npm test` builds the fixture content in `tests/fixtures/content` and checks the pages, links, heading ids, sidebar and search indexes, and unit-tests the search scorer; `npm run test:browser` checks search by keyboard, the sidebar, the theme and overflow on the fixtures, and walks every real Docs and Help page.
+`npm test` checks the token block, the contrast of the accent and neutral pairs and of `--on-accent-large`, the fonts and the build. `npm run test:browser` checks both themes, 360px to 1440px without horizontal overflow, reduced motion, and that the fonts on screen are the two shipped families. For the docs layout, `npm test` builds the fixture content in `tests/fixtures/content` and checks the pages, links, heading ids, sidebar and search indexes, and unit-tests the search scorer; `npm run test:browser` checks search by keyboard, the sidebar, the theme and overflow on the fixtures, and walks every real Docs and Help page.

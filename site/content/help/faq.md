@@ -62,9 +62,13 @@ Turning it off does not uninstall it. Removing the plugin is a host action, and 
 
 ## Cost and quality
 
+### How does Optimax compare with Ultracode and Ultra modes?
+
+Ultracode in Claude Code and Ultra in Codex are the hosts' own multi-agent orchestration modes. Optimax is built to give an ordinary session the same kind of planning and parallel work, or better, without their cost: the plan is checked by an Advisor, the host dispatches every ready task in parallel, and each delegated task starts on the lightest model and effort for its class. That is the design goal, not a measured result. No benchmark yet compares Optimax with those modes, and live testing has not covered parallel Executor scheduling or the native modes themselves. Optimax cooperates with a native mode but cannot score the hidden workers inside it. See [hosts and native modes](../docs/hosts-and-native-modes.md) and [what Optimax cannot do](limits.md).
+
 ### Will it save me money?
 
-Optimax does not claim that. A ladder is a policy order, not a promise that a later rung is smarter or cheaper, and cost and speed are never used as a score. It aims to put each kind of task on a model and effort that the independently scored results support.
+Optimax does not claim a measured saving. Its design keeps strong models for the work whose results need them, which is how it aims to cost less than an Ultra mode, but no benchmark has measured that. A ladder is a policy order, not a promise that a later rung is smarter or cheaper, and cost and speed are never used as a score. It aims to put each kind of task on a model and effort that the independently scored results support.
 
 ### Can I trust the scores?
 
