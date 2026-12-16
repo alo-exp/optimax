@@ -215,6 +215,12 @@ def _call_with_deadline(function, limit):
 SENTINEL_ENV = "OPTIMAX_TEST_SENTINEL_XDG"
 PRINT_ENV = "import os,sys; sys.stdout.write(repr(os.environ.get('XDG_CONFIG_HOME')))"
 
+def _minimal_child_env():
+    env = {"PATH": "/usr/bin"}
+    if "SYSTEMROOT" in os.environ:
+        env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+    return env
+
 
 class DetachedDescendantTests(unittest.TestCase):
     """P4-10: a detached descendant holding the pipes neither defeats timeouts nor turns success into 124."""
@@ -295,8 +301,16 @@ class ChildEnvironmentTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def test_runner_does_not_inherit_the_real_environment_when_given_one(self):
-        rc, out, err = stack_probe._default_runner([sys.executable, "-c", PRINT_ENV], env={"PATH": "/usr/bin"})
+        rc, out, err = stack_probe._default_runner([sys.executable, "-c", PRINT_ENV], env=_minimal_child_env())
         self.assertEqual((rc, out), (0, "None"), err)
+
+    def test_runner_env_carries_systemroot_when_present(self):
+        with mock.patch.dict(os.environ, {"SYSTEMROOT": "C:\\Windows"}):
+            rc, out, err = stack_probe._default_runner(
+                [sys.executable, "-c",
+                 "import os,sys;sys.stdout.write(repr(os.environ.get('SYSTEMROOT')))"],
+                env=_minimal_child_env())
+        self.assertEqual((rc, out), (0, repr("C:\\Windows")), err)
 
     def test_runner_without_an_environment_uses_the_process_environment(self):
         rc, out, err = stack_probe._default_runner([sys.executable, "-c", PRINT_ENV])
@@ -312,7 +326,7 @@ class ChildEnvironmentTests(unittest.TestCase):
                                "json.dump({'x': os.environ.get('XDG_CONFIG_HOME'), 'c': os.environ.get('CODEX_HOME')},"
                                " open(%r, 'w'))\nsys.argv = [%r, 'plain']\nrunpy.run_path(%r, run_name='__main__')\n"
                                % (str(record), str(server), str(server)))
-            result = stack_probe.mcp_handshake([sys.executable, str(wrapper)], {"PATH": "/usr/bin"}, timeout=10)
+            result = stack_probe.mcp_handshake([sys.executable, str(wrapper)], _minimal_child_env(), timeout=10)
             self.assertTrue(result["ok"], result)
             self.assertEqual(json.loads(record.read_text()), {"x": None, "c": None})
 

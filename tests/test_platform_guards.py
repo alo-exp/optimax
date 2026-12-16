@@ -1114,6 +1114,19 @@ def platform_patch_violations(source, filename):
 
 
 class StaticPlatformChecks(unittest.TestCase):
+    def test_write_scanner_self_tests_stay_out_of_the_checkout(self):
+        recorded = []
+        real = tempfile.TemporaryDirectory
+
+        def recording(*args, **kwargs):
+            recorded.append(kwargs.get("dir", args[3] if len(args) > 3 else None))
+            return real(*args, **kwargs)
+
+        with mock.patch.object(tempfile, "TemporaryDirectory", recording):
+            self.test_write_scanner_catches_aliased_unsafe_helper()
+            self.test_write_scanner_catches_path_open_at_module_scope()
+        self.assertEqual(recorded, [None, None])
+
     def test_symlink_sweep_catches_public_helper(self):
         source = 'class Example:\n def helper(self):\n  os.symlink("a", "b")\n def test_example(self):\n  self.helper()\n'
         with tempfile.TemporaryDirectory() as directory:
@@ -1213,21 +1226,23 @@ class StaticPlatformChecks(unittest.TestCase):
 
 
     def test_write_scanner_catches_aliased_unsafe_helper(self):
-        with tempfile.TemporaryDirectory(dir=HERE.parent) as folder:
+        with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "synthetic.py"
             path.write_text("alias = atomic_write\ndef unsafe(path):\n    alias(path, 'x')\n    path.write_text('config')\n")
-            with mock.patch.object(Path, "glob", side_effect=lambda pattern: iter([path])):
-                with self.assertRaisesRegex(AssertionError, "synthetic.py:unsafe:alias"):
-                    self.test_script_writes_use_containment_checked_writer()
-                self.assertTrue(any(key.endswith(':unsafe:path.write_text') for key in script_write_sites()))
+            with mock.patch.object(sys.modules[__name__], 'HERE', Path(folder)):
+                with mock.patch.object(Path, "glob", side_effect=lambda pattern: iter([path])):
+                    with self.assertRaisesRegex(AssertionError, "synthetic.py:unsafe:alias"):
+                        self.test_script_writes_use_containment_checked_writer()
+                    self.assertTrue(any(key.endswith(':unsafe:path.write_text') for key in script_write_sites()))
 
     def test_write_scanner_catches_path_open_at_module_scope(self):
-        with tempfile.TemporaryDirectory(dir=HERE.parent) as folder:
+        with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "synthetic.py"
             path.write_text("Path('config').open('ab')\n")
-            with mock.patch.object(Path, "glob", return_value=iter([path])):
-                with self.assertRaisesRegex(AssertionError, r"synthetic.py:<module>:Path\('config'\)\.open"):
-                    self.test_script_writes_use_containment_checked_writer()
+            with mock.patch.object(sys.modules[__name__], 'HERE', Path(folder)):
+                with mock.patch.object(Path, "glob", return_value=iter([path])):
+                    with self.assertRaisesRegex(AssertionError, r"synthetic.py:<module>:Path\('config'\)\.open"):
+                        self.test_script_writes_use_containment_checked_writer()
 
     def test_script_writes_use_containment_checked_writer(self):
         offenders = [key for key in script_write_sites() if key not in ALLOWLIST]

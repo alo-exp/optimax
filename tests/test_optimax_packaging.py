@@ -27,6 +27,14 @@ def module_constant(relative, name):
     raise AssertionError(f'{relative} has no top-level literal {name}')
 
 
+def _packaged_child_env(home, **extra):
+    env = {'PATH': os.environ.get('PATH', ''), 'HOME': str(home), 'USERPROFILE': str(home)}
+    if 'SYSTEMROOT' in os.environ:
+        env['SYSTEMROOT'] = os.environ['SYSTEMROOT']
+    env.update(extra)
+    return env
+
+
 class OptimaxPackagingTests(unittest.TestCase):
     def test_plugin_only_build_has_no_installer_dependency_or_payload(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -314,6 +322,16 @@ class OptimaxPackagingTests(unittest.TestCase):
                    for p in (ROOT / 'skills/context-stack').rglob('*') if p.is_file() and '__pycache__' not in p.parts}
         self.assertEqual(on_disk, set(builder.CONTEXT_STACK_FILES))
 
+    def test_packaged_child_envs_carry_systemroot_and_userprofile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / 'home'
+            with patch.dict(os.environ, {"SYSTEMROOT": "C:\\Windows"}):
+                env = _packaged_child_env(home, GH_CONFIG_DIR='gh')
+            self.assertEqual(env.get('SYSTEMROOT'), 'C:\\Windows')
+            self.assertEqual(env.get('USERPROFILE'), str(home))
+            self.assertEqual(env.get('HOME'), str(home))
+            self.assertEqual(env.get('GH_CONFIG_DIR'), 'gh')
+
     def test_packaged_stack_cli_runs_from_the_extracted_archive(self):
         with tempfile.TemporaryDirectory() as tmp:
             build = subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'build_release.py'), '--output', tmp], capture_output=True, text=True)
@@ -325,7 +343,7 @@ class OptimaxPackagingTests(unittest.TestCase):
             home.mkdir()
             result = subprocess.run([sys.executable, '-I', '-B', str(extracted / 'skills/context-stack/scripts/stack.py'),
                                      '--home', str(home), 'status', '--json'], capture_output=True, text=True,
-                                    env={'PATH': os.environ.get('PATH', ''), 'HOME': str(home)})
+                                    env=_packaged_child_env(home))
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout)['command'], 'status')
             for name in ('SKILL.md', 'references/routing.md'):
@@ -477,8 +495,8 @@ class OptimaxPackagingTests(unittest.TestCase):
                 directory.mkdir()
             (gh / 'hosts.yml').write_text('github.com:\n    user: Packaged\n', encoding='utf-8')
             payload = json.dumps({'hook_event_name': 'SessionStart', 'source': 'startup', 'session_id': 's1', 'cwd': str(project)})
-            env = {'PATH': os.environ.get('PATH', ''), 'HOME': str(home), 'GH_CONFIG_DIR': str(gh), 'OPTIMAX_DEFAULT': 'on',
-                   'CLAUDE_PROJECT_DIR': str(project), 'GIT_CONFIG_GLOBAL': os.devnull}
+            env = _packaged_child_env(home, GH_CONFIG_DIR=str(gh), OPTIMAX_DEFAULT='on',
+                                      CLAUDE_PROJECT_DIR=str(project), GIT_CONFIG_GLOBAL=os.devnull)
             done = subprocess.run([sys.executable, '-I', '-B', str(extracted / 'skills/optimax/scripts/activation.py'), 'hook'],
                                   input=payload, capture_output=True, text=True, env=env, timeout=30)
             self.assertEqual(done.returncode, 0, done.stderr)
