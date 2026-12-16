@@ -997,15 +997,25 @@ def _bounded_ledger_names(directory, dir_fd, deadline):
         raise TimeoutError("ledger enumeration incomplete")
 
 
-def _ledger_ids(root):
-    """Ids of the `*-model-perf.csv` files in `model-perf/`, as spelled, sorted. Names only: no file is opened."""
+def _ledger_ids_detail(root):
+    """(ids, incomplete): ids as in `_ledger_ids`; `incomplete` when the listing was cut short by the entry cap,
+    the deadline, or another enumeration error. An absent or non-directory `model-perf/` is not incomplete: it
+    provably holds no ledger, as in `_scan_session`."""
     directory = os.path.join(str(primary_root(root)), "model-perf")
     deadline = time.monotonic() + _HOLDER_BUDGET
     try:
         with _ledger_directory(directory) as dir_fd:
-            return sorted(name[:-len(_LEDGER_SUFFIX)] for name in _bounded_ledger_names(directory, dir_fd, deadline))
+            return sorted(name[:-len(_LEDGER_SUFFIX)] for name in _bounded_ledger_names(directory, dir_fd, deadline)), False
+    except (FileNotFoundError, NotADirectoryError):
+        return [], False
     except (OSError, ValueError):
-        return []
+        return [], True
+
+
+def _ledger_ids(root):
+    """Ids of the `*-model-perf.csv` files in `model-perf/`, as spelled, sorted. Names only: no file is opened."""
+    ids, _incomplete = _ledger_ids_detail(root)
+    return ids
 
 
 @contextmanager
@@ -1225,7 +1235,7 @@ def resolve_user(root, env=None, home=None, explicit=None, session_user=None, al
         candidates = [(name, origin) for name, origin in candidates if origin == "gh"]
     if not candidates:
         return result(None, "none", ask="none")  # model-perf/ is not even listed: nothing to match against
-    ledgers = _ledger_ids(root)
+    ledgers, listing_incomplete = _ledger_ids_detail(root)
     spellings = {}
     for item in ledgers:
         spellings.setdefault(item.lower(), []).append(item)
@@ -1240,6 +1250,9 @@ def resolve_user(root, env=None, home=None, explicit=None, session_user=None, al
                     % (", ".join(item for item, _ in matches), chosen))
         return result(chosen, origin, note=note)
     name, origin = candidates[0]
+    if listing_incomplete:
+        reasons.append("ledger_listing_incomplete")
+        return result(None, origin, ask="continuity", others=[], candidate=name)
     if not ledgers:
         return result(name, origin)
     shown = ledgers[:_OTHERS_SHOWN]
@@ -1273,6 +1286,10 @@ def ask_text(result, command):
         others, new = result.get("others") or [], result.get("candidate")
         label = "GitLab" if result.get("source") == "glab" else "GitHub"
         timeout = _git_timeout_text(result)
+        if not others:
+            return timeout + ("Optimax could not list the ledgers in model-perf/ completely, and your {label} id is {new}. "
+                    "Ask the user once which id to use, then run `{keep}`. Optimax remembers the choice for this "
+                    "project.").format(label=label, new=new, keep=command("<your-id>"))
         if len(others) == 1:
             return timeout + ("This project has a ledger for {old} and your {label} id is {new}. Ask the user once which to "
                     "use, then run one of: `{keep}` (continue the existing history) or `{fresh}` (start a new "
@@ -1669,7 +1686,10 @@ def _ask_for_status(result, placeholder="<user>"):
     if result.get("ask") == "continuity":
         others, new = result.get("others") or [], result.get("candidate")
         label = "GitLab" if result.get("source") == "glab" else "GitHub"
-        if len(others) == 1:
+        if not others:
+            held = ("Optimax could not list the ledgers in model-perf/ completely, and your {} id is {}. "
+                    .format(label, new))
+        elif len(others) == 1:
             held = "This project has a ledger for {} and your {} id is {}. ".format(others[0], label, new)
         else:
             held = "This project has ledgers for {} and your {} id is {}. ".format(", ".join(others), label, new)
