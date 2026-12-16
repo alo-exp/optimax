@@ -40,7 +40,7 @@ cards; their answers go into PLAN section 11.
 2. Outage hold: owner chose up to 2 hours.
 3. Vendored location and pin bumps: recommended `~/.optimax/vendor`, bumped by an Optimax PR.
 4. Resume in 0.7.7: owner chose yes.
-5. pirun-next adoption: recommended as the base of the 0.7.7 vendored pirun; live `~/.local/bin/pirun` untouched.
+5. pirun-next adoption: owner chose it as the base of the 0.7.7 vendored pirun; live `~/.local/bin/pirun` untouched.
 
 ## Not done, on purpose
 - Nothing was run on the Mac, in Pi, or on a non-Claude model. The live `~/.local/bin/pirun` was not touched.
