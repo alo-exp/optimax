@@ -469,6 +469,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - On Windows, when no `python3.x` name is on PATH, the TOML re-run command probes the `py` launcher (`py -3.13`, `py -3.12`, `py -3.11`), so it names an interpreter that a python.org install has.
 - The human `plan` output prints wire errors, such as a refused `project_files` root, as `ERROR:` lines, as `--json` does, instead of leaving them out.
 - The agentmemory launchd service steps find `launchctl` through absolute `PATH` entries only, use that absolute path in every step, and block the plan with a clear message when it cannot be found.
+- On Windows the agentmemory service resolves the npm `.cmd` or `.ps1` shim to its JavaScript entry under `node_modules` and starts that with node, blocking the plan when the entry cannot be found, instead of launching the batch shim.
 
 Release and packaging:
 
