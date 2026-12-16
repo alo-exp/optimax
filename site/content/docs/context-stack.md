@@ -29,7 +29,7 @@ Operating rules from [`references/routing.md`](https://github.com/alo-exp/optima
 6. Memory is for durable facts such as decisions, conventions and fixes. It is not a transcript store, and secrets are never saved.
 7. If a tool is missing, unhealthy or blocked, say which one, what `verify` reported and what you did instead.
 
-The overlap between LeanCTX and the other owners is resolved by `disabled_tools` in `~/.config/lean-ctx/config.toml`, computed from live MCP tool lists. It hides only what another owner has: LeanCTX's shell tools (`ctx_shell`, `shell`), memory, knowledge and session tools (agentmemory), and the graph tool (Graphify). While Context Mode is still registered with any host, its overlap rule stays live and also hides the execute, search, fetch, url_read and index families. Once Context Mode is not registered anywhere, LeanCTX's execute, search and fetch tools stay available.
+The overlap between LeanCTX and the other owners is resolved by `disabled_tools` in `~/.config/lean-ctx/config.toml`, computed from live MCP tool lists. It hides only what another owner has: LeanCTX's shell tools (`ctx_shell`, `shell`), memory, knowledge and session tools (agentmemory), and the graph tool (Graphify). While Context Mode is still registered with any host, its overlap rule stays live and also hides the execute, search, fetch, url_read and index families. When the Context Mode state is unknown because a host config cannot be read, those tools stay hidden until the config can be read; the list is never shrunk on an unknown state, and `plan` and `wire` name the unreadable config and the tools kept hidden. Once Context Mode is not registered anywhere, LeanCTX's execute, search and fetch tools stay available.
 
 ## Retired in 0.7.0
 
