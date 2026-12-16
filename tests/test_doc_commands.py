@@ -310,6 +310,11 @@ class ContextStackPlatformDocTests(unittest.TestCase):
         for family in ("execute", "search", "fetch", "url_read", "index"):
             self.assertIn(family, paragraph)
 
+    def test_site_overlap_paragraph_keeps_the_families_hidden_on_an_unknown_state(self):
+        paragraph = self.site_overlap_paragraph()
+        for phrase in ("unknown", "cannot be read", "stay hidden", "never shrunk"):
+            self.assertIn(phrase, paragraph)
+
     def test_codex_plugin_trust_covers_installed_file_edits(self):
         for path in ("skills/context-stack/SKILL.md", "skills/context-stack/references/routing.md"):
             with self.subTest(path=path):
