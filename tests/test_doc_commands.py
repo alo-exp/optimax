@@ -471,6 +471,15 @@ class PublicBehaviorDocTests(DocTestCase):
         self.assertDocLacks(text, "pending runs, nothing else", "native-modes.md")
         self.assertDocHasAll(text, ("review briefs", "review prompt", "review tool calls", "calculator.md#the-dispatch-guard"), "native-modes.md")
 
+    def test_native_modes_codex_model_matching_emits_the_supported_spelling(self):
+        text = normal(read("skills/optimax/references/native-modes.md"))
+        self.assertDocLacks(text, "codex requires exact model ids", "native-modes.md")
+        self.assertDocHasAll(text, (
+            "codex refuses `model_aliases`",
+            "member that matches the stored model id ignoring case, vendor prefix and surrounding whitespace",
+            "an exact member wins",
+        ), "native-modes.md")
+
     def test_platforms_claude_review_marker_has_manifest_condition(self):
         text = next(line for line in read("skills/optimax/references/platforms.md").splitlines() if line.startswith("Hooks: Claude Code"))
         self.assertDocHasAll(text, ("review marker also requires", "stack line", "manifest", "calculator.md#the-dispatch-guard"), "platforms.md")
