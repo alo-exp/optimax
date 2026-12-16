@@ -2011,12 +2011,15 @@ class ReleaseFixTests(Sandbox):
             folder.mkdir(parents=True)
             activation.write_default(folder, "project", "alice", True, env={}, home=self.home, now=NOW)
         with patch.object(activation, "_WINDOWS", True, create=True):
-            text = self.text(self.payload(cwd=str(plain)))
-            self.assertIn('"' + str(plain) + '"', text)
-            self.assertIn('"' + str(SCRIPTS / "performance.py") + '"', text)
-            with self.subTest(folder=str(nested)):
-                text = self.text(self.payload(cwd=str(nested)))
-                self.assertIn('"' + str(nested) + '"', text)
+            # The whole absolute path decides: an unsafe or over-300-character base (or checkout, for
+            # the script path) gets the placeholder even for a plain folder name, so compute both
+            # expectations with the production rule instead of spelling the literal quoted paths.
+            for folder in (plain, nested):
+                with self.subTest(folder=str(folder)):
+                    text = self.text(self.payload(cwd=str(folder)))
+                    self.assertIn(activation._shell_path(folder, "<project-root>", windows=True), text)
+                    self.assertIn(activation._shell_path(SCRIPTS / "performance.py",
+                                                         "<path-to-optimax>/performance.py", windows=True), text)
             for folder in odd:
                 with self.subTest(folder=folder.name):
                     text = self.text(self.payload(cwd=str(folder)))
