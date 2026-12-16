@@ -1,0 +1,7 @@
+FAIL finish: pi gets the lean flags, extras, model, thinking and prompt; --freehand is not on argv :: [ "$(cat $FAKELOG)" = "-p --no-skills --offline --no-context-files --mode json --agent-dir $T/agent --session-dir $(sessdir a) --model omniroute/codex/m1 --thinking high finish" ]
+FAIL lean: PILEAN=0 drops the lean flags but freehand still goes by env :: [ "$(cat $FAKELOG)" = "-p --mode json --agent-dir $T/agent --session-dir $(sessdir ln2) --model omniroute/codex/m1 --thinking high finish" ] && grep -q PI_FREEHAND=1 $FAKELOG.env
+FAIL lean: a flag the caller already passes is not repeated, others are kept :: [ "$(cat $FAKELOG)" = "-p --offline --no-context-files --no-skills --no-extensions --mode json --agent-dir $T/agent --session-dir $(sessdir ln3) --model omniroute/codex/m1 --thinking high finish" ]
+FAIL resume: the session dir is under the agent dir (lane sandboxes can write there) :: [ -d "$(sessdir a)" ]
+FAIL resume: try 2 continues the same session with the continue prompt :: [ $rc = 0 ] && [ "$(field $T/rs1 tries)" = 2 ] && sed -n 2p $FAKELOG.all | grep -q -- "--session-dir $(sessdir rs1) --continue" && sed -n 2p $FAKELOG.all | grep -q "You were interrupted"
+FAIL resume: a try that failed before any assistant turn reruns the brief fresh :: [ $rc = 0 ] && ! sed -n 2p $FAKELOG.all | grep -q -- "--continue" && sed -n 2p $FAKELOG.all | grep -q "flaky$" && [ -d "$(sessdir rs2).try1" ]
+pass=107 fail=6
