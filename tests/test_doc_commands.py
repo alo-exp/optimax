@@ -1316,6 +1316,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('the human `plan` output prints wire errors', 'as `error:` lines'), "the newest CHANGELOG section")
 
+    def test_launchctl_is_found_through_absolute_path_entries(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('find `launchctl` through absolute `path` entries only',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
