@@ -24,13 +24,13 @@
 # are kept as PREFIX.try<k>.events.jsonl and pirun retries after a backoff (default 4 tries, 120 s, doubling).
 #
 # --hold-on ERE: when the events of a try match ERE, the try is a hold, not a retry, and does not use up --tries.
-# Holds are bounded by --max-hold SECS (default 1800) total holding time for this run. If the try's final_error
+# Holds are bounded by --max-hold SECS (default 7200) total holding time for this run. If the try's final_error
 # says "resets at <ISO-8601 UTC>", hold until then plus --hold-pad SECS (default 15); if that is beyond the hold
 # budget left, end at once with exit 75, reason quota-exhausted. With no reset time, hold --hold SECS (default
 # 300) capped by the budget left; if the budget is used up, end with exit 75, reason capacity-exhausted.
 # --hold-on wins over --retry-on when both match. The Pi slot is free while holding.
-# Holds are shared by every run on the same --model: PIHOLDS (default ~/.local/state/pirun/holds) holds one file
-# per model (non [A-Za-z0-9._-] become "_") with the epoch the hold ends; writers only move it later, atomically
+# Holds are shared by every run in the same pool: PIHOLDS (default ~/.local/state/pirun/holds) holds one file
+# per pool (see Admission) with the epoch the hold ends; writers only move it later, atomically
 # (temp file + mv). Before every try a run waits out its pool's hold, counting it against --max-hold.
 # A hold, and a wait for the pool's hold, are logged to PREFIX.model as
 #   "try K ended on <code>; hold until <ISO> (quota|capacity) <now>"   (<code> is the leading 3 digits of the try's
@@ -40,31 +40,39 @@
 # is too far away, else capacity-exhausted). SIGTERM/INT/HUP during a hold end it at once (128+n, killed).
 # .stop gains holds (count) and held_secs (total time held).
 #
-# CPU-aware admission (before a slot is taken, so a run already holding a slot is never stopped by it):
-#   PINCPU is the core count (default: the real count via sysctl/getconf; tests inject it).
-#   PICAP defaults to clamp(floor(PINCPU/2),2,6) when unset; an explicit PICAP wins, but PICAP > PINCPU
-#   logs "warning: PICAP=<n> exceeds PINCPU=<n> <time>" in PREFIX.model.
-#   PILOADCMD, when set, is run to print "load1 idle_cores" (tests inject a fake); otherwise load1 and
-#   idle cores come from the real OS. While load1 > PILOADMAX (default PINCPU) or idle_cores <
-#   PIFREECORES (default 2) the run waits before taking a slot, re-checking every PIWAIT (default 20) s,
-#   logging "load hold load=<load1> max=<PILOADMAX> idle=<idle> <time>" once in PREFIX.model; the wait
-#   does not use a try. A run already holding a slot is never stopped by this gate.
+# Admission (live rule, owner 2026-12-16: no core-count cap; sustained CPU use and the model pool decide):
+#   PICAP is ignored (logged once in PREFIX.model). PIHARDCAP, if set, is a hard cap on all live slots in PISLOTS.
+#   Pools: the model's quota pool is pool_of(MODEL): "omniroute/" is dropped, the Ember aliases (ember-1.1-free,
+#   muse-code/muse-ember*) share pool "ember", PIPOOLS (a file of "GLOB POOL" lines) can add more; else the model
+#   with non [A-Za-z0-9._-] as "_". Holds (PIHOLDS/<pool>) and limits are per pool.
+#   Per-pool AIMD-t (state PISTATE/pools/<pool>: "cap last_increase last_error last_seen"): a pool starts at
+#   PIPOOLSTART (default 3) runs at once, gains 1 per PIPOOLSTEP (default 300) s while it has a running lane and no
+#   error, up to PIPOOLMAX (default 12); a --retry-on error halves it (min 1); a hold freezes growth; a pool unused
+#   for PIPOOLIDLE (default 3600) s starts again at PIPOOLSTART. A run waiting for room logs "pool wait <pool> cap=<n>".
+#   CPU gate (Mac-wide, PISTATE default ~/.local/state/pirun): busy % of all cores is sampled every PICPUSTEP
+#   (default 15) s (top on macOS, /proc/stat on Linux, or PICPUCMD for tests) into PISTATE/cpu.samples and averaged
+#   over PICPUWIN (default 180) s. New runs wait while the gate is closed: it closes at an average >= PICPUHI
+#   (default 80) and reopens below PICPULO (default 70). At most PISTARTS (default 2) runs start per PICPUSTEP s, so a
+#   burst ramps up while the samples catch up. Waits log "cpu hold busy=<avg>%" once and use no try. A running lane
+#   is never stopped by any gate.
+#   Holds by default: with no --hold-on, PIHOLDDEFAULT (default 1) holds on a 429 with "resets at" and a 503 "all
+#   targets were skipped"; --max-hold defaults to 7200 s (owner, 2026-12-16). Only how a failed try ended is matched
+#   (finalError, or an assistant message_end with stopReason error), never tool output or a retry that later
+#   succeeded. A quota hold probes every --hold s even when the stated reset is later; a success clears the pool hold.
+#   Lean launch (PILEAN default 1): --no-skills --offline --no-context-files are added unless already passed, and
+#   --freehand is passed to pi as PI_FREEHAND=1 (pi-freehand reads it) instead of on argv.
 #   PIHEAVY is the heavy-command semaphore size (default clamp(floor(PINCPU/4),1,3)), enforced by the
-#   piheavy.sh shim in this repo: "piheavy.sh python3 -m unittest ..." (also pytest, npm test, go test,
-#   cargo test, or PIHEAVYCMDS) takes a slot from PIHEAVYDIR (default ~/.local/state/pirun/heavy) before
-#   running the real command, returns its exact exit code and forwards SIGTERM/SIGINT/SIGHUP to it.
-#   Put the shim's directory first on PATH inside the sandbox so agents' test/build commands queue
-#   while thinking/editing continues in parallel; non-heavy commands run at once.
+#   piheavy.sh shim in this repo (see piheavy.sh).
 #
-# Slots: at most PICAP (default PICAP=clamp(floor(PINCPU/2),2,6), see above) pirun runs at once per PISLOTS dir (default ~/.local/state/pirun/slots), polled
-# every PIWAIT (default 20) seconds. Lock dirs PISLOTS/s<n> hold the owner's pid, as pislot.sh does, so both share a dir.
+# Slots: lock dirs PISLOTS/s<n> (default ~/.local/state/pirun/slots) hold the owner's pid and pool, polled every
+# PIWAIT (default 20) s; a slot whose owner is gone is reclaimed.
 # PIBIN is the default for --pi (else "pi" on PATH). Exits with the run's exit code; 2 on a usage error.
 
 usage() { [ -n "$1" ] && echo "pirun: $1" >&2; sed -n '4,6p' "$0" | sed 's/^# //' >&2; exit 2; }
 now() { date -u +%FT%TZ; }
 abs() { case $1 in /*|'') printf '%s' "$1";; *) printf '%s' "$PWD/$1";; esac; }
 
-OUT= TO= SB= WD= AD= MODEL= TH= PROMPT= HAVEPROMPT= REPORT= RETRY= HOLDON= TRIES=4 WAIT=120 HOLD=300 HOLDPAD=15 MAXHOLD=1800 PIBIN=${PIBIN:-pi}
+OUT= TO= SB= WD= AD= MODEL= TH= PROMPT= HAVEPROMPT= REPORT= RETRY= HOLDON= TRIES=4 WAIT=120 HOLD=300 HOLDPAD=15 MAXHOLD=7200 PIBIN=${PIBIN:-pi}
 while [ $# -gt 0 ]; do
   case $1 in --) shift; break;; -h|--help) usage;; esac
   [ $# -ge 2 ] || usage "$1 needs a value"
@@ -83,6 +91,15 @@ for v in TO TRIES WAIT HOLD HOLDPAD MAXHOLD; do case ${!v} in ''|*[!0-9]*) usage
 [ "$TRIES" -ge 1 ] || usage "--tries must be at least 1"
 OUT=$(abs "$OUT"); SB=$(abs "$SB"); AD=$(abs "$AD"); REPORT=$(abs "$REPORT"); case $PIBIN in */*) PIBIN=$(abs "$PIBIN");; esac
 EXTRA=("$@")
+HOLDX=$HOLDON   # an explicit --hold-on (the .model "try K" format depends on it)
+[ -z "$HOLDON" ] && [ "${PIHOLDDEFAULT:-1}" != 0 ] && HOLDON='"finalError":"(429.*resets at|503.*all targets were skipped)'
+FH= PIARGS=() LEAN=()
+for a in "${EXTRA[@]}"; do if [ "$a" = --freehand ]; then FH=1; else PIARGS+=("$a"); fi; done
+if [ "${PILEAN:-1}" != 0 ]; then
+  for f in --no-skills --offline --no-context-files; do
+    have=0; for a in "${PIARGS[@]}"; do [ "$a" = "$f" ] && have=1; done; [ $have = 0 ] && LEAN+=("$f")
+  done
+fi
 
 # The stop record, the report and the SIGKILL watcher, in one small Python program.
 PY='
@@ -161,48 +178,121 @@ STARTED=$(now); CHILD= BG= SLOT= DONE= k=1 USED=0 HOLDS=0 HELD=0 HSTART=
 rec() { python3 -I -B -c "$PY" "$1" "$OUT" $$ "$STARTED" "${@:2}"; }
 
 PISLOTS=${PISLOTS:-$HOME/.local/state/pirun/slots}
-PINCPU=${PINCPU:-$(sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}
-case $PINCPU in ''|*[!0-9]*|[0]|0) PINCPU=4;; esac
-[ "$PINCPU" -ge 1 ] || PINCPU=4
-if [ -z "${PICAP:-}" ]; then PICAP=$((PINCPU/2)); [ "$PICAP" -lt 2 ] && PICAP=2; [ "$PICAP" -gt 6 ] && PICAP=6; fi
-case $PICAP in ''|*[!0-9]*) PICAP=4;; esac
-[ "$PICAP" -ge 1 ] || PICAP=1
-PILOADMAX=${PILOADMAX:-$PINCPU}; PIFREECORES=${PIFREECORES:-2}
-case $PIFREECORES in ''|*[!0-9-]*) PIFREECORES=2;; esac
-PILoadCmd=${PILOADCMD:-}
-load_vals() {  # load_vals: prints "load1 idle_cores" from PILOADCMD or the real source
-  if [ -n "$PILoadCmd" ]; then eval "$PILoadCmd" 2>/dev/null; return; fi
-  python3 -I -B -c '
-import os
-try: ld = os.getloadavg()[0]
-except OSError: ld = 0
-try: nc = len(os.sched_getaffinity(0))
-except Exception: nc = os.cpu_count() or 4
-print("%g %d" % (ld, max(0, nc - int(ld + 0.999999))))
-' 2>/dev/null || echo "0 999"
+PISTATE=${PISTATE:-$HOME/.local/state/pirun}
+PIPOOLSTART=${PIPOOLSTART:-3}; PIPOOLMAX=${PIPOOLMAX:-12}; PIPOOLSTEP=${PIPOOLSTEP:-300}; PIPOOLIDLE=${PIPOOLIDLE:-3600}
+PICPUHI=${PICPUHI:-80}; PICPULO=${PICPULO:-70}; PICPUWIN=${PICPUWIN:-180}; PICPUSTEP=${PICPUSTEP:-15}; PISTARTS=${PISTARTS:-2}
+for v in PIPOOLSTART PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PICPUHI PICPULO PICPUWIN PICPUSTEP PISTARTS; do
+  case ${!v} in ''|*[!0-9]*) usage "$v must be a whole number";; esac; done
+[ "$PIPOOLSTART" -ge 1 ] || PIPOOLSTART=1; [ "$PIPOOLMAX" -ge "$PIPOOLSTART" ] || PIPOOLMAX=$PIPOOLSTART
+case ${PIHARDCAP:-} in *[!0-9]*) PIHARDCAP=;; esac
+pool_of() {  # pool_of MODEL: the quota pool a model belongs to (PIPOOLS file "GLOB POOL" lines first)
+  local m=${1#omniroute/} pat pool
+  if [ -n "${PIPOOLS:-}" ] && [ -r "$PIPOOLS" ]; then
+    while read -r pat pool; do case $pat in ''|\#*) continue;; esac; case $m in $pat) printf '%s' "$pool"; return;; esac; done < "$PIPOOLS"
+  fi
+  case $m in *ember-1.1-free*|*muse-ember*|muse-code/*ember*) printf ember; return;; esac
+  printf '%s' "$m" | tr -c 'A-Za-z0-9._-' '_'
 }
-load_gate() {  # load_gate: wait before taking a slot while load1 > PILOADMAX (does not use a try)
-  local vals ld lc logged=0
-  while :; do
-    vals=$(load_vals)
-    ld=$(printf '%s' "$vals" | awk '{print $1}'); lc=$(printf '%s' "$vals" | awk '{print $2}')
-    case $ld in ''|*[!0-9.]*) ld=0;; esac; case $lc in ''|*[!0-9]*) lc=999;; esac
-    OVER=$(awk -v a="$ld" -v b="$PILOADMAX" -v i="$lc" -v f="$PIFREECORES" 'BEGIN{print (a>b || i<f)?1:0}')
-    [ "$OVER" = 1 ] || break
-    if [ $logged = 0 ]; then echo "load hold load=$ld max=$PILOADMAX idle=$lc $(now)" >> "$OUT.model"; logged=1; fi
-    sleep "${PIWAIT:-20}" & BG=$!; wait $BG; BG=
+POOL=$(pool_of "$MODEL")
+lk() {  # lk DIR: a mkdir lock; a lock whose owner is gone is taken over
+  local i=0 p
+  while ! mkdir "$1" 2>/dev/null; do
+    i=$((i+1))
+    if [ $i -ge 50 ]; then p=$(cat "$1/pid" 2>/dev/null); if [ -z "$p" ] || ! kill -0 "$p" 2>/dev/null; then rm -rf "$1"; fi; i=0; fi
+    sleep 0.1
   done
+  echo $$ > "$1/pid"
 }
-slot_take() {
-  mkdir -p "$PISLOTS"
+ulk() { rm -rf "$1"; }
+PSF=$PISTATE/pools/$POOL
+pstate_read() {  # sets PCAP PINC PERR PSEEN from the pool's AIMD-t state ("cap last_increase last_error last_seen")
+  local t; t=$(date +%s); PCAP=$PIPOOLSTART PINC=$t PERR=0 PSEEN=$t
+  [ -f "$PSF" ] && read -r PCAP PINC PERR PSEEN < "$PSF" 2>/dev/null
+  for v in PCAP PINC PERR PSEEN; do case ${!v} in ''|*[!0-9]*) eval $v=$t;; esac; done
+  case $PCAP in ''|*[!0-9]*|0) PCAP=$PIPOOLSTART;; esac
+}
+pstate_write() { printf '%s %s %s %s\n' "$PCAP" "$PINC" "$PERR" "$PSEEN" > "$PSF.tmp.$$" && mv -f "$PSF.tmp.$$" "$PSF"; }
+pool_halve() {  # a retry-class error (overload): halve the pool's limit, and no growth for PIPOOLSTEP
+  mkdir -p "$PISTATE/pools"; lk "$PSF.lock"; pstate_read
+  PCAP=$((PCAP/2)); [ "$PCAP" -ge 1 ] || PCAP=1; PERR=$(date +%s); pstate_write; ulk "$PSF.lock"
+}
+pool_err() {  # a quota or capacity hold: no growth for PIPOOLSTEP (holds, not the limit, handle quota)
+  mkdir -p "$PISTATE/pools"; lk "$PSF.lock"; pstate_read; PERR=$(date +%s); pstate_write; ulk "$PSF.lock"
+}
+slots_count() {  # prints "in_pool total" live slots in PISLOTS (a slot whose owner is gone is reclaimed)
+  local d p n=0 t=0
+  for d in "$PISLOTS"/s*; do
+    [ -d "$d" ] || continue
+    p=$(cat "$d/pid" 2>/dev/null)
+    if [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null; then rm -rf "$d"; continue; fi
+    t=$((t+1)); [ "$(cat "$d/pool" 2>/dev/null)" = "$POOL" ] && n=$((n+1))
+  done
+  echo "$n $t"
+}
+cpu_sample() {  # cpu_sample: busy % of all cores now (PICPUCMD for tests; top on macOS; /proc/stat on Linux)
+  if [ -n "${PICPUCMD:-}" ]; then eval "$PICPUCMD" 2>/dev/null; return; fi
+  case $(uname -s) in
+    Darwin) top -l 2 -n 0 -s 1 2>/dev/null | awk '/CPU usage/{for(i=2;i<=NF;i++) if($i ~ /^idle/) v=$(i-1)} END{gsub("%","",v); if(v=="") print 0; else printf "%.1f\n", 100-v}';;
+    *) python3 -I -B -c '
+import time
+def r():
+    with open("/proc/stat") as f: v = [int(x) for x in f.readline().split()[1:]]
+    return sum(v), v[3] + (v[4] if len(v) > 4 else 0)
+a, ai = r(); time.sleep(1); b, bi = r()
+print("%.1f" % (100.0 * (1 - (bi - ai) / max(1, b - a))))' 2>/dev/null || echo 0;;
+  esac
+}
+cpu_avg() {  # cpu_avg: refresh the shared samples when the newest is PICPUSTEP old, print the PICPUWIN average
+  local f=$PISTATE/cpu.samples t last v
+  mkdir -p "$PISTATE"; lk "$PISTATE/cpu.lock"; t=$(date +%s)
+  last=$(tail -1 "$f" 2>/dev/null | cut -d' ' -f1); case $last in ''|*[!0-9]*) last=0;; esac
+  if [ $((t-last)) -ge "$PICPUSTEP" ]; then v=$(cpu_sample); case $v in ''|*[!0-9.]*) v=0;; esac; echo "$t $v" >> "$f"; fi
+  awk -v t="$t" '$1 > t-600' "$f" > "$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f"
+  awk -v t="$t" -v w="$PICPUWIN" '$1 > t-w {s+=$2; n++} END{if(n) printf "%.0f\n", s/n; else print 0}' "$f"
+  ulk "$PISTATE/cpu.lock"
+}
+cpu_open() {  # cpu_open: 0 when new runs may start; closes at >= PICPUHI, reopens below PICPULO (state in PISTATE/cpu.gate)
+  local a g; a=$(cpu_avg); CPUAVG=$a
+  g=$(cat "$PISTATE/cpu.gate" 2>/dev/null); [ -n "$g" ] || g=open
+  if [ "$a" -ge "$PICPUHI" ]; then g=closed; elif [ "$a" -lt "$PICPULO" ]; then g=open; fi
+  echo $g > "$PISTATE/cpu.gate.tmp.$$" && mv -f "$PISTATE/cpu.gate.tmp.$$" "$PISTATE/cpu.gate"
+  [ $g = open ]
+}
+start_ok() {  # start_ok: at most PISTARTS new runs per PICPUSTEP seconds Mac-wide; records this start
+  local f=$PISTATE/starts t n
+  lk "$PISTATE/starts.lock"; t=$(date +%s)
+  awk -v t="$t" '$1 > t-600' "$f" > "$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f"
+  n=$(awk -v t="$t" -v s="$PICPUSTEP" '$1 > t-s {n++} END{print n+0}' "$f" 2>/dev/null); case $n in ''|*[!0-9]*) n=0;; esac
+  if [ "$n" -lt "$PISTARTS" ]; then echo "$t" >> "$f"; ulk "$PISTATE/starts.lock"; return 0; fi
+  ulk "$PISTATE/starts.lock"; return 1
+}
+slot_take() {  # wait for the CPU gate and room in the pool (AIMD-t), then take a slot
+  local cpulog=0 poollog=0 t c n tot i d ok
+  mkdir -p "$PISLOTS" "$PISTATE/pools"
   while :; do
-    local i=1 d p
-    while [ $i -le "$PICAP" ]; do
-      d=$PISLOTS/s$i
-      if mkdir "$d" 2>/dev/null; then echo $$ > "$d/pid"; SLOT=$d; return 0; fi
-      p=$(cat "$d/pid" 2>/dev/null); if [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null; then rm -rf "$d"; fi
-      i=$((i+1))
-    done
+    if ! cpu_open; then
+      [ $cpulog = 0 ] && { echo "cpu hold busy=${CPUAVG}% hi=$PICPUHI lo=$PICPULO $(now)" >> "$OUT.model"; cpulog=1; }
+      sleep "${PIWAIT:-20}" & BG=$!; wait $BG; BG=; continue
+    fi
+    ok=0
+    lk "$PSF.lock"; pstate_read; t=$(date +%s)
+    [ $((t-PSEEN)) -gt "$PIPOOLIDLE" ] && { PCAP=$PIPOOLSTART; PINC=$t; }
+    c=$(slots_count); n=${c% *}; tot=${c#* }
+    if [ "$n" -gt 0 ] && [ $((t-PINC)) -ge "$PIPOOLSTEP" ] && [ $((t-PERR)) -ge "$PIPOOLSTEP" ] && [ "$PCAP" -lt "$PIPOOLMAX" ]; then
+      PCAP=$((PCAP+1)); PINC=$t
+    fi
+    [ "$PCAP" -gt "$PIPOOLMAX" ] && PCAP=$PIPOOLMAX
+    PSEEN=$t; pstate_write
+    if [ "$n" -lt "$PCAP" ] && { [ -z "${PIHARDCAP:-}" ] || [ "$tot" -lt "$PIHARDCAP" ]; }; then
+      if start_ok; then
+        i=1; while :; do d=$PISLOTS/s$i; if mkdir "$d" 2>/dev/null; then echo $$ > "$d/pid"; echo "$POOL" > "$d/pool"; SLOT=$d; break; fi; i=$((i+1)); done
+        ok=1
+      fi
+    elif [ $poollog = 0 ] && [ "$n" -ge "$PCAP" ]; then
+      echo "pool wait $POOL cap=$PCAP running=$n $(now)" >> "$OUT.model"; poollog=1
+    fi
+    ulk "$PSF.lock"
+    [ $ok = 1 ] && return 0
     sleep "${PIWAIT:-20}" & BG=$!; wait $BG; BG=
   done
 }
@@ -250,7 +340,7 @@ print(code)
 ' "$1" 2>/dev/null
 }
 PIHOLDS=${PIHOLDS:-$HOME/.local/state/pirun/holds}
-POOLFILE=$PIHOLDS/$(printf '%s' "$MODEL" | tr -c 'A-Za-z0-9._-' '_')
+POOLFILE=$PIHOLDS/$POOL
 pool_write() {  # pool_write EPOCH: move the pool hold to EPOCH if later, atomically; never earlier
   [ -n "$HOLDON" ] || return 0
   mkdir -p "$PIHOLDS" 2>/dev/null || return 0
@@ -262,19 +352,43 @@ pool_write() {  # pool_write EPOCH: move the pool hold to EPOCH if later, atomic
   { printf '%s\n' "$1" > "$tmp" && mv -f "$tmp" "$POOLFILE"; } 2>/dev/null || rm -f "$tmp" 2>/dev/null
   return 0
 }
-pool_wait() {  # pool_wait: before a try, wait out the pool hold if one is in force (counts against --max-hold)
-  local end_e now_e wait_e
+pool_wait() {  # pool_wait: before a try, wait out the pool hold, re-reading it every --hold s (a success clears it)
+  local end_e now_e wait_e logged=0
   [ -n "$HOLDON" ] || return 0
-  [ -f "$POOLFILE" ] || return 0
-  end_e=$(cat "$POOLFILE" 2>/dev/null)
-  case $end_e in ''|*[!0-9-]*) return 0;; esac
-  now_e=$(date +%s); wait_e=$((end_e-now_e))
-  [ $wait_e -gt 0 ] || return 0
-  if [ $wait_e -gt $((MAXHOLD-HELD)) ]; then finish 75 capacity-exhausted ""; exit 75; fi
-  echo "pool hold until $(iso_of_epoch $end_e); waiting $(now)" >> "$OUT.model"
-  rec running $k "" "" "$HOLDS" "$HELD"
-  hold_sleep $wait_e $end_e
-  return 0
+  while :; do
+    [ -f "$POOLFILE" ] || return 0
+    end_e=$(cat "$POOLFILE" 2>/dev/null)
+    case $end_e in ''|*[!0-9-]*) return 0;; esac
+    now_e=$(date +%s); wait_e=$((end_e-now_e))
+    [ $wait_e -gt 0 ] || return 0
+    if [ $wait_e -gt $((MAXHOLD-HELD)) ]; then finish 75 capacity-exhausted ""; exit 75; fi
+    [ $logged = 0 ] && { echo "pool hold until $(iso_of_epoch $end_e); waiting $(now)" >> "$OUT.model"; logged=1; }
+    rec running $k "" "" "$HOLDS" "$HELD"
+    [ $wait_e -gt "$HOLD" ] && [ "$HOLD" -gt 0 ] && wait_e=$HOLD
+    hold_sleep $wait_e
+  done
+}
+final_lines() {  # final_lines FILE: only the event lines that report how a failed try ended (A1: never tool output or a retry that later succeeded)
+  python3 -I -B -c '
+import json, sys
+try:
+    with open(sys.argv[1], errors="replace") as f: lines = f.read().splitlines()
+except OSError: sys.exit()
+stop = None
+for line in lines:
+    try: e = json.loads(line)
+    except ValueError: continue
+    if isinstance(e, dict) and e.get("type") == "message_end" and isinstance(e.get("message"), dict) and e["message"].get("role") == "assistant":
+        stop = e["message"].get("stopReason")
+if stop == "stop" and sys.argv[2] == "0": sys.exit()
+for line in lines:
+    try: e = json.loads(line)
+    except ValueError: continue
+    if not isinstance(e, dict): continue
+    m = e.get("message")
+    if e.get("finalError") or (e.get("type") == "message_end" and isinstance(m, dict) and m.get("stopReason") == "error"):
+        print(line)
+' "$1" "$2" 2>/dev/null
 }
 
 finish() {  # finish RC REASON SIGNAL: free the slot, then report, .stop and .exit, in that order
@@ -296,7 +410,7 @@ trap 'onsig TERM 15' TERM; trap 'onsig INT 2' INT; trap 'onsig HUP 1' HUP
 trap 'rc=$?; [ -z "$DONE" ] && finish $rc error ""' EXIT
 
 rm -f "$OUT.exit"; rec running 1 "" "" "$HOLDS" "$HELD"
-[ "$PICAP" -gt "$PINCPU" ] && echo "warning: PICAP=$PICAP exceeds PINCPU=$PINCPU $(now)" >> "$OUT.model"
+[ -n "${PICAP:-}" ] && echo "PICAP=$PICAP ignored: admission is per model pool and by CPU use (PIHARDCAP sets a hard cap) $(now)" >> "$OUT.model"
 python3 -I -B -c "$PY" watch "$OUT" $$ "$STARTED" "$REPORT" < /dev/null > /dev/null 2>&1
 launch_failed() { echo "pirun: $2" > "$OUT.stderr"; finish $1 launch-failed ""; exit $1; }
 [ -r "$SB" ] || launch_failed 125 "cannot read sandbox profile $SB"
@@ -304,20 +418,24 @@ command -v "$PIBIN" > /dev/null 2>&1 && [ -x "$(command -v "$PIBIN")" ] || launc
 cd "$WD" 2>/dev/null || launch_failed 125 "cannot cd to $WD"
 while :; do
   pool_wait
-  load_gate
   slot_take
-  if [ -n "$RETRY" ] || [ -n "$HOLDON" ]; then echo "slot $SLOT try $k $(now)" >> "$OUT.model"; else echo "slot $SLOT $(now)" >> "$OUT.model"; fi
+  if [ -n "$RETRY" ] || [ -n "$HOLDX" ]; then echo "slot $SLOT try $k $(now)" >> "$OUT.model"; else echo "slot $SLOT $(now)" >> "$OUT.model"; fi
   t0=$(date +%s)
-  timeout -k 30 "$TO" sandbox-exec -f "$SB" "$PIBIN" -p "${EXTRA[@]}" --mode json --agent-dir "$AD" --no-session \
+  if [ -n "$FH" ]; then export PI_FREEHAND=1; fi
+  timeout -k 30 "$TO" sandbox-exec -f "$SB" "$PIBIN" -p "${LEAN[@]}" "${PIARGS[@]}" --mode json --agent-dir "$AD" --no-session \
     --model "$MODEL" --thinking "$TH" "$PROMPT" < /dev/null > "$OUT.events.jsonl" 2> "$OUT.stderr" &
   CHILD=$!; rec running $k $CHILD "$SLOT" "$HOLDS" "$HELD"
   wait $CHILD; rc=$?; CHILD=
   slot_free
-  if [ -n "$HOLDON" ] && grep -Eq -e "$HOLDON" "$OUT.events.jsonl"; then
+  FL=$(final_lines "$OUT.events.jsonl" $rc)
+  if [ -n "$HOLDON" ] && [ -n "$FL" ] && printf '%s\n' "$FL" | grep -Eq -e "$HOLDON"; then
+    pool_err
     reset_e=$(reset_epoch "$OUT.events.jsonl")
     if [ -n "$reset_e" ]; then
       now_e=$(date +%s); end_e=$((reset_e+HOLDPAD)); wait_e=$((end_e-now_e)); [ $wait_e -lt 0 ] && wait_e=0
       if [ $wait_e -gt $((MAXHOLD-HELD)) ]; then finish 75 quota-exhausted ""; exit 75; fi
+      # the stated reset is an upper bound (16 Dec: said 12:50, recovered about 12:15): probe every --hold s
+      [ $wait_e -gt "$HOLD" ] && [ "$HOLD" -gt 0 ] && { wait_e=$HOLD; end_e=$((now_e+HOLD)); }
       code=$(final_code "$OUT.events.jsonl")
       mv "$OUT.events.jsonl" "$OUT.try$k.events.jsonl"
       pool_write $end_e
@@ -341,7 +459,8 @@ while :; do
     k=$((k+1)); continue
   fi
   USED=$((USED+1))
-  if [ -n "$RETRY" ] && [ $USED -lt "$TRIES" ] && m=$(grep -Eo -m1 -e "$RETRY" "$OUT.events.jsonl" | head -1) && [ -n "$m" ]; then
+  if [ -n "$RETRY" ] && [ $USED -lt "$TRIES" ] && [ -n "$FL" ] && m=$(printf '%s\n' "$FL" | grep -Eo -m1 -e "$RETRY" | head -1) && [ -n "$m" ]; then
+    pool_halve
     code=$(printf '%s' "$m" | grep -Eo '[0-9]{3}' | head -1)
     mv "$OUT.events.jsonl" "$OUT.try$k.events.jsonl"
     echo "try $k ended on ${code:-a retryable error}; retry in ${WAIT}s $(now)" >> "$OUT.model"
@@ -351,6 +470,7 @@ while :; do
   fi
   break
 done
+[ $rc = 0 ] && [ -z "$FL" ] && [ -n "$HOLDON" ] && rm -f "$POOLFILE" 2>/dev/null   # a success clears the pool hold
 case $rc in
   0) finish 0 auto "";;
   124) finish 124 timeout "";;
