@@ -1264,6 +1264,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('automatic user resolution asks once instead of quietly adopting the detected login',), "the newest CHANGELOG section")
 
+    def test_dispatch_adapter_matches_a_prefixed_stored_model_id(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('ignoring case, a vendor prefix and surrounding whitespace, and emits that member',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
