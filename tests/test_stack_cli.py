@@ -6247,6 +6247,17 @@ class DiffRedactionUnitTests(unittest.TestCase):
         self.assertIn('"command":"newcmd"', diff)
         self.assertIn("token=<redacted>", diff)
 
+    def test_a_secret_query_value_with_an_apostrophe_stays_hidden_in_full(self):
+        # An apostrophe is legal unencoded in a URL query, so it must not end the hidden
+        # value: only the JSON/TOML double quote that closes the string may.
+        tail = "cdS3cretTail"
+        before = json.dumps({"mcpServers": {"s": {"url": "https://h/x?token=ab'" + tail + "&m=1"}}},
+                            separators=(",", ":")) + "\n"
+        after = before.replace("&m=1", "&m=2")
+        diff = stack.unified(before, after, Path("/home/u/.claude.json"))
+        self.assertNotIn(tail, diff)
+        self.assertIn("token=<redacted>", diff)
+
     def test_a_compact_one_line_json_diff_hides_url_passwords(self):
         db_password = "Sup3rS3cret"
         proxy_password = "Pr0xyPw"
