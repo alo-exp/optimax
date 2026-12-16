@@ -1,0 +1,9 @@
+[
+  {
+    "label": "item6_conc1_i1",
+    "out": "raw/item6_conc1_i1.jsonl",
+    "extra": [],
+    "prompt": "Reply with the single word OK.",
+    "session_mode": "no-session"
+  }
+]

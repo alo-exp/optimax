@@ -1,0 +1,5 @@
+#!/bin/bash
+# Test-only stand-in for sandbox-exec, for running test-pirun.sh inside a lane that is already sandboxed
+# (macOS refuses a nested sandbox_apply). Drops "-f PROFILE" and runs the command. Use: PATH=$PWD/testbin:$PATH ./test-pirun.sh
+[ "$1" = -f ] && shift 2
+exec "$@"

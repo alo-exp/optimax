@@ -1,0 +1,18 @@
+[
+  {
+    "label": "item3_fresh_r1",
+    "out": "raw/item3_fresh_r1.jsonl",
+    "extra": [],
+    "prompt": "Use the bash tool to create a file notes.txt with exactly 5 lines: alpha, beta, gamma, delta, epsilon (one per line). Then use bash to count lines with wc -l notes.txt and reply with the count. How many lines are in notes.txt?",
+    "session_mode": "no-session",
+    "cwd": "/Users/shafqat/projects/optimax/lane-perf/m1/work3"
+  },
+  {
+    "label": "item3_fresh_r2",
+    "out": "raw/item3_fresh_r2.jsonl",
+    "extra": [],
+    "prompt": "Use the bash tool to create a file notes.txt with exactly 5 lines: alpha, beta, gamma, delta, epsilon (one per line). Then use bash to count lines with wc -l notes.txt and reply with the count. How many lines are in notes.txt?",
+    "session_mode": "no-session",
+    "cwd": "/Users/shafqat/projects/optimax/lane-perf/m1/work3"
+  }
+]

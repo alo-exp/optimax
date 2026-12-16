@@ -1,0 +1,58 @@
+[
+  {
+    "label": "item6_conc8_i1",
+    "out": "raw/item6_conc8_i1.jsonl",
+    "extra": [],
+    "prompt": "Reply with the single word OK.",
+    "session_mode": "no-session"
+  },
+  {
+    "label": "item6_conc8_i2",
+    "out": "raw/item6_conc8_i2.jsonl",
+    "extra": [],
+    "prompt": "Reply with the single word OK.",
+    "session_mode": "no-session"
+  },
+  {
+    "label": "item6_conc8_i3",
+    "out": "raw/item6_conc8_i3.jsonl",
+    "extra": [],
+    "prompt": "Reply with the single word OK.",
+    "session_mode": "no-session"
+  },
+  {
+    "label": "item6_conc8_i4",
+    "out": "raw/item6_conc8_i4.jsonl",
+    "extra": [],
+    "prompt": "Reply with the single word OK.",
+    "session_mode": "no-session"
+  },
+  {
+    "label": "item6_conc8_i5",
+    "out": "raw/item6_conc8_i5.jsonl",
+    "extra": [],
+    "prompt": "Reply with the single word OK.",
+    "session_mode": "no-session"
+  },
+  {
+    "label": "item6_conc8_i6",
+    "out": "raw/item6_conc8_i6.jsonl",
+    "extra": [],
+    "prompt": "Reply with the single word OK.",
+    "session_mode": "no-session"
+  },
+  {
+    "label": "item6_conc8_i7",
+    "out": "raw/item6_conc8_i7.jsonl",
+    "extra": [],
+    "prompt": "Reply with the single word OK.",
+    "session_mode": "no-session"
+  },
+  {
+    "label": "item6_conc8_i8",
+    "out": "raw/item6_conc8_i8.jsonl",
+    "extra": [],
+    "prompt": "Reply with the single word OK.",
+    "session_mode": "no-session"
+  }
+]

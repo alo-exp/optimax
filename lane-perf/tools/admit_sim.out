@@ -1,0 +1,17 @@
+measured actual rung 9 wall time: 220 min (cap 3)
+fixed cap 3   no limit:  258 min
+fixed cap 4   no limit:  211 min
+fixed cap 6   no limit:  141 min
+fixed cap 10  no limit:  115 min
+AIMD from 3   no limit:  192 min
+AIMD-t from 3 no limit:  120 min
+fixed cap 3   true capacity 4:  258 min, 0 capacity failures
+fixed cap 6   true capacity 4:  228 min, 100 capacity failures
+fixed cap 10  true capacity 4:  212 min, 225 capacity failures
+AIMD from 3   true capacity 4:  232 min, 4 capacity failures
+AIMD-t from 3 true capacity 4:  217 min, 9 capacity failures
+fixed cap 3   true capacity 6:  258 min, 0 capacity failures
+fixed cap 6   true capacity 6:  141 min, 0 capacity failures
+fixed cap 10  true capacity 6:  141 min, 100 capacity failures
+AIMD from 3   true capacity 6:  203 min, 2 capacity failures
+AIMD-t from 3 true capacity 6:  153 min, 4 capacity failures

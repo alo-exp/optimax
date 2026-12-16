@@ -1,0 +1,30 @@
+[
+  {
+    "label": "item6_conc4_i1",
+    "out": "raw/item6_conc4_i1.jsonl",
+    "extra": [],
+    "prompt": "Reply with the single word OK.",
+    "session_mode": "no-session"
+  },
+  {
+    "label": "item6_conc4_i2",
+    "out": "raw/item6_conc4_i2.jsonl",
+    "extra": [],
+    "prompt": "Reply with the single word OK.",
+    "session_mode": "no-session"
+  },
+  {
+    "label": "item6_conc4_i3",
+    "out": "raw/item6_conc4_i3.jsonl",
+    "extra": [],
+    "prompt": "Reply with the single word OK.",
+    "session_mode": "no-session"
+  },
+  {
+    "label": "item6_conc4_i4",
+    "out": "raw/item6_conc4_i4.jsonl",
+    "extra": [],
+    "prompt": "Reply with the single word OK.",
+    "session_mode": "no-session"
+  }
+]

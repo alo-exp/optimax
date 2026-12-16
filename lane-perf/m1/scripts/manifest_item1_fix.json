@@ -1,0 +1,53 @@
+[
+ {
+  "label": "item1g_freehandenv_r1",
+  "out": "raw/item1g_freehandenv_r1.jsonl",
+  "extra": [],
+  "prompt": "Reply with the single word OK.",
+  "session_mode": "no-session"
+ },
+ {
+  "label": "item1g_freehandenv_r2",
+  "out": "raw/item1g_freehandenv_r2.jsonl",
+  "extra": [],
+  "prompt": "Reply with the single word OK.",
+  "session_mode": "no-session"
+ },
+ {
+  "label": "item1g_freehandenv_r3",
+  "out": "raw/item1g_freehandenv_r3.jsonl",
+  "extra": [],
+  "prompt": "Reply with the single word OK.",
+  "session_mode": "no-session"
+ },
+ {
+  "label": "item1h_freehandenv_combo_r1",
+  "out": "raw/item1h_freehandenv_combo_r1.jsonl",
+  "extra": [
+   "--no-context-files",
+   "--no-skills"
+  ],
+  "prompt": "Reply with the single word OK.",
+  "session_mode": "no-session"
+ },
+ {
+  "label": "item1h_freehandenv_combo_r2",
+  "out": "raw/item1h_freehandenv_combo_r2.jsonl",
+  "extra": [
+   "--no-context-files",
+   "--no-skills"
+  ],
+  "prompt": "Reply with the single word OK.",
+  "session_mode": "no-session"
+ },
+ {
+  "label": "item1h_freehandenv_combo_r3",
+  "out": "raw/item1h_freehandenv_combo_r3.jsonl",
+  "extra": [
+   "--no-context-files",
+   "--no-skills"
+  ],
+  "prompt": "Reply with the single word OK.",
+  "session_mode": "no-session"
+ }
+]

@@ -1,0 +1,4 @@
+(version 1)
+(allow default)
+(deny file-write*)
+(allow file-write* (subpath "@WT@") (subpath "@A@") (subpath "/Users/shafqat/projects/optimax/lane-perf/run") (subpath "/private/tmp") (subpath "/private/var/folders") (subpath "/dev") (subpath "/Users/shafqat/.lean-ctx") (subpath "/Users/shafqat/Library/Caches") (subpath "/Users/shafqat/.npm"))
