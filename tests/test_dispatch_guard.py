@@ -3043,6 +3043,43 @@ class StopHookTests(GuardCase):
                             for line in text.splitlines()), text)
         self.assertEqual(text.count("use the actual paths in your command"), 1, text)
 
+    def test_stop_text_keeps_placeholder_note_near_the_3000_character_limit(self):
+        # r2em/F-C1-1 + r2sl/F-C3-1: a surviving Windows path placeholder must carry the
+        # substitution note even when the trimmed text lands just under the 3000-character
+        # limit (calculator.md promises a placeholder followed by one such note instead of a
+        # bare placeholder). The first case is the reproduced Codex boundary: root
+        # C:\bad!root, scripts dir C:\ plus 95 p characters, a 128-character session, four
+        # Codex runs and a 120-character model id trimmed to 2914 characters with
+        # <project-root> present and no note. The second case pins the same contract
+        # directly on _stop_commands at a 2960-character placeholder text.
+        import dispatch_guard
+        from unittest import mock
+        session = "s" * 128
+        scan = dispatch_guard._Scan()
+        scan.current = {"enabled": True, "generation": "g" * 32, "session": session}
+        holder = dispatch_guard._Holder("/p/model-perf/alice-model-perf.csv", scan, session)
+        pending = []
+        for index in range(4):
+            run_id = "%012x" % (0xABCDEF012345 + index) + "fedcba9876543210abcd"
+            pending.append((run_id, {"role": "executor", "tier": "low", "model_id": "m" * 120,
+                                     "effort": "high", "platform": "codex", "session": session,
+                                     "session_generation": "g" * 32}))
+            scan.launched[run_id] = "2026-12-01T10:20:30.123456+00:00"
+        with mock.patch.object(dispatch_guard, "_codex_stop_parents", return_value={}):
+            text = dispatch_guard._stop_reason("C:\\bad!root", session, "C:\\" + "p" * 95, holder,
+                                               pending, "codex", windows=True, env={})
+        self.assertIn("<project-root>", text)
+        self.assertLessEqual(len(text), 3000, text)
+        self.assertEqual(text.count("use the actual paths in your command"), 1, text)
+        lines = ["Heading", "python3 -I -B <project-root>/performance.py status"]
+        lines.append("x" * (2969 - len("\n".join(lines)) - 1 - 1 - len("Closing.")))
+        lines.append("Closing.")
+        self.assertEqual(len("\n".join(lines)), 2969)
+        direct = dispatch_guard._stop_commands(lines, True)
+        self.assertIn("<project-root>", direct)
+        self.assertLessEqual(len(direct), 3000, direct)
+        self.assertEqual(direct.count("use the actual paths in your command"), 1, direct)
+
     def test_subagent_stop_and_nested_stops_never_block(self):
         self.prepare(self.engine_)
         self.assertAllowed(self.fixture("claude-subagent-stop-running", session_id=SESSION, background_tasks=[]))
