@@ -2784,12 +2784,32 @@ class StopHookTests(GuardCase):
         self.assertAllowed(self.stop())
 
     def test_at_most_four_runs_are_listed(self):
-        runs = [self.prepare(self.engine_) for _ in range(6)]
-        reason = self.block(self.stop())
+        # fh/F-P2a-3: the end-to-end form of this test went through the checkout's SCRIPTS
+        # path and a temp-dir root, so whether _stop_commands trimmed the text to the
+        # 3000-character budget depended on both path lengths: at long paths the last
+        # listed run's lines were dropped and only three runs were listed. Call
+        # _stop_reason directly with fixed short paths, as the budget tests below do,
+        # so the four-listed contract is checked at the same lengths on every host.
+        # The assertions keep their substance: count at index 1, four listed runs,
+        # "2 more", within the character and line budgets.
+        import dispatch_guard
+        scan = dispatch_guard._Scan()
+        scan.current = {"enabled": True, "generation": "g1", "session": SESSION}
+        holder = dispatch_guard._Holder("/p/project/model-perf/alice-model-perf.csv", scan, SESSION)
+        pending = []
+        for index in range(6):
+            run_id = "%032x" % (index + 1)
+            pending.append((run_id, {"session": SESSION, "session_generation": "g1", "platform": "claude",
+                                     "role": "executor", "tier": "low", "model_id": "sonnet-test",
+                                     "effort": "high"}))
+            scan.launched[run_id] = "2026-12-01T10:20:30.123456+00:00"
+        reason = dispatch_guard._stop_reason("/p/project", SESSION, "/x/scripts", holder, pending, "claude",
+                                             windows=False, env={})
         self.assertEqual(reason.splitlines()[1], "6 helper runs of this session are prepared but not assessed:")
-        listed = [run for run in runs if "run %s (" % run["run_id"] in reason]
+        listed = [run_id for run_id, _data in pending if "run %s (" % run_id in reason]
         self.assertEqual(len(listed), 4)
         self.assertIn("2 more", reason)
+        self.assertLessEqual(len(reason), 3000, reason)
         self.assertLessEqual(len(reason.splitlines()), 22, reason)
 
     def test_stop_reason_stays_within_3000_with_long_paths_and_model_ids(self):
