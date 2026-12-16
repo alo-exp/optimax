@@ -456,6 +456,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - Codex MCP adoption removes a conflicting `url` when switching the entry to stdio.
 - An agentmemory `.gitignore` block with only an opening marker still reports the missing end marker.
 - Installation instructions now preview wiring after installation with the intended opt-ins before approval.
+- A new repository root given with `--opt-in project_files` is listed in `consent_needed` and `consent_recorded` as `opt-in: project_files (<root>)` even when an older grant or a grant for another root exists, and a failed new-root grant made on top of such a grant is withdrawn.
 
 Release and packaging:
 
