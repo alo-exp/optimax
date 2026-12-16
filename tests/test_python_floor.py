@@ -228,7 +228,11 @@ class Python39SmokeTests(unittest.TestCase):
         self.root.mkdir()
         self.python = find_python39()
         self.env = {"HOME": str(self.home), "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-                    "LANG": "C.UTF-8"}
+                    # Windows Path.home() (performance._locked_windows) reads USERPROFILE, never HOME.
+                    "USERPROFILE": str(self.home), "LANG": "C.UTF-8"}
+        if "SYSTEMROOT" in os.environ:
+            # A scrubbed child env needs SYSTEMROOT for Windows 3.9 startup.
+            self.env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
 
     def run39(self, script, *arguments, stdin=None):
         return subprocess.run([self.python, "-I", "-B", str(SCRIPTS / script), *arguments], input=stdin,
