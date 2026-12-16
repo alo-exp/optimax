@@ -1220,6 +1220,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('standing-default corrections explain windows path placeholders',), "the newest CHANGELOG section")
 
+    def test_review_stack_deny_pins_graphify_out(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('pins the graph build output with `graphify_out=graphify-out`',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
