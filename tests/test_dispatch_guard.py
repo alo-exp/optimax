@@ -1514,6 +1514,30 @@ class LedgerSelectionTests(GuardCase):
         self.enable()
         self.assertNotIn("also recorded", self.denial(self.payload(), env=self.env_without_user()).lower())
 
+    def test_printed_commands_use_the_ledgers_row_one_user_not_the_requested_path_case(self):
+        # F-PXa-1: on a case-insensitive volume a path built from another spelling of the user id
+        # (here "Alice") opens the "alice" ledger, so the printed --user must be row 1's owner.
+        import dispatch_guard
+
+        self.write_ledger("alice", [self.session_entry()])
+        scan = dispatch_guard._scan(self.ledger("alice").read_text(encoding="utf-8"), SESSION, ())
+        holder = dispatch_guard._Holder(str(self.ledger("Alice")), scan, SESSION)
+        judged = [(None, [], [])]
+        pending = [("0" * 32, {"role": "executor", "tier": "low", "platform": "claude",
+                               "model_id": "model", "effort": "high"})]
+        texts = {
+            "deny": dispatch_guard._deny_reason(str(self.root), SESSION, str(SCRIPTS), "claude",
+                                                 [holder], judged, windows=False),
+            "followup": dispatch_guard._followup_reason(str(self.root), SESSION, str(SCRIPTS), "claude",
+                                                         holder, [], ("agent-1", "0" * 32), windows=False),
+            "stop": dispatch_guard._stop_reason(str(self.root), SESSION, str(SCRIPTS), holder, pending,
+                                                 "claude", windows=False, env={}),
+        }
+        for label, text in texts.items():
+            with self.subTest(text=label):
+                self.assertIn("--user alice", text, text)
+                self.assertNotIn("--user Alice", text, text)
+
 
 class BaseDirectoryTests(GuardCase):
     """B7: try CLAUDE_PROJECT_DIR then the payload cwd; the first root whose ledger has the session on decides."""
