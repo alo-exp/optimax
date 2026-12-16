@@ -1200,6 +1200,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('`plan` and `wire` name the overlap tools kept hidden while the state is unknown',), "the newest CHANGELOG section")
 
+    def test_verify_warns_instead_of_failing_leanctx_execute_and_search(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ("instead of failing leanctx's own execute and search tools", 'the retained tools (shell, memory, graph, sessions) still fail'), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
