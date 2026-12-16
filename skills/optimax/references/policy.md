@@ -56,7 +56,7 @@ If the same pair exists on the destination track, keep it at its new index. Othe
 | Codex Advisor | Sol XHigh | Sol Max |
 | Codex Advisor | Astra Max | Astra XHigh |
 
-Optimax versions before 0.7.6 cannot read a ledger that contains the v6 to v7 adoption. Upgrade every machine and thread sharing a synced ledger together.
+Optimax versions before 0.7.6 cannot read a ledger that contains the v6 to v7 adoption. A ledger created by 0.7.6 starts on v7 even before any adoption row, so versions before 0.7.6 cannot read it either. Upgrade every machine and thread sharing a synced ledger together.
 
 
 New transition, launch, and assessment-attribution payloads identify `policy_version` explicitly. Advisor launch provenance also records its `advice_level` and minimum rung, without adding a score track or CSV complexity tier. CSV schema 2 remains unchanged. Read [controller usage](calculator.md) for adoption and preparation commands.

@@ -83,7 +83,7 @@ Controller commands normally use the primary checkout; `sync` and `reconcile` fo
 
 ### Policy v7 (0.7.6)
 
-Policy `optimal-ultra-ladder-v7` updates Executor, Design and Advisor routing. Both hosts retire their prior tracks; the next preparation for each retired track starts a fresh epoch and an empty scoring window. Optimax versions before 0.7.6 cannot read a ledger that contains the v6 to v7 adoption. Update every machine and thread that shares a synced ledger before any of them adopts v7.
+Policy `optimal-ultra-ladder-v7` updates Executor, Design and Advisor routing. Both hosts retire their prior tracks; the next preparation for each retired track starts a fresh epoch and an empty scoring window. Optimax versions before 0.7.6 cannot read a ledger that contains the v6 to v7 adoption. A ledger created by 0.7.6 starts on v7 even before any adoption row, so versions before 0.7.6 cannot read it either. Update every machine and thread that shares a synced ledger before any of them adopts v7.
 
 ### Policy v6 (0.7.4)
 
