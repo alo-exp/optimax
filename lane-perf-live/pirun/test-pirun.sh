@@ -13,6 +13,7 @@ cat > $T/fakepi.sh <<'F'
 # fakepi.sh <pi args...> <mode>: the last argument (the prompt) picks the behaviour.
 for m; do :; done; printf '%s\n' "$*" > $FAKELOG; printf '%s\n' "$*" >> $FAKELOG.all; pwd > $FAKELOG.cwd; env | grep '^PI_FREEHAND=' > $FAKELOG.env
 n=$(($(cat $FAKECOUNT 2>/dev/null || echo 0)+1)); echo $n > $FAKECOUNT
+case $m in "You were interrupted"*) m=$(cat $FAKECOUNT.mode 2>/dev/null);; *) echo "$m" > $FAKECOUNT.mode;; esac
 case $m in
   finish) echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}';;
   length) echo '{"type":"message_end","message":{"role":"assistant","stopReason":"length"}}';;
@@ -315,7 +316,7 @@ rm -f $FAKELOG.all; PIRESUME=0 runm rs6 rs/m6 30 resumeflaky --retry-on '503' --
 check "resume: PIRESUME=0 keeps --no-session" 'grep -q -- "--no-session" $FAKELOG && ! grep -q -- "--continue" $FAKELOG.all' $T/rs6
 mkdir $T/rs7.lock; echo 1 > $T/rs7.lock/pid; sleep 2 & lpl=$!; echo $lpl > $T/rs7.lock/pid
 runm rs7 rs/m7 30 finish; rc=$?; kill $lpl 2>/dev/null; wait $lpl 2>/dev/null
-check "resume: a second pirun on the same --out is refused while the first lives" '[ $rc = 125 ] && [ "$(field $T/rs7 reason)" = launch-failed ]' $T/rs7
+check "resume: a second pirun on the same --out is refused while the first lives, touching none of its files" '[ $rc = 125 ] && [ ! -f $T/rs7.stop ] && [ ! -f $T/rs7.exit ]' $T/rs7
 export PIHARDCAP=2
 # 23 heavy shim: PIHEAVY=1 serialises fake "python3 -m unittest", non-heavy runs at once, exit code + SIGTERM forwarded
 RDIR=$(cd "$(dirname "$0")" && pwd); SHIM=$RDIR/piheavy.sh

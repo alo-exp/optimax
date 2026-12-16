@@ -394,6 +394,7 @@ for line in lines:
 finish() {  # finish RC REASON SIGNAL: free the slot, then report, .stop and .exit, in that order
   [ -n "$DONE" ] && return; DONE=1
   slot_free; rec ended "$1" "$2" "$3" "$k" "$HOLDS" "$HELD" "$REPORT"; echo "$1" > "$OUT.exit"
+  [ "$(cat "$OUT.lock/pid" 2>/dev/null)" = $$ ] && rm -rf "$OUT.lock"
 }
 onsig() {  # onsig NAME NUMBER: stop pi (its whole process group), wait up to 10 s, then kill it
   trap '' TERM INT HUP
@@ -409,6 +410,13 @@ onsig() {  # onsig NAME NUMBER: stop pi (its whole process group), wait up to 10
 trap 'onsig TERM 15' TERM; trap 'onsig INT 2' INT; trap 'onsig HUP 1' HUP
 trap 'rc=$?; [ -z "$DONE" ] && finish $rc error ""' EXIT
 
+# one pirun per --out (a driver restart must not append to a live run's session); refused before any record is touched
+if ! mkdir "$OUT.lock" 2>/dev/null; then
+  _p=$(cat "$OUT.lock/pid" 2>/dev/null)
+  if [ -n "$_p" ] && kill -0 "$_p" 2>/dev/null; then echo "pirun: another pirun (pid $_p) is using --out $OUT" >&2; trap - EXIT; exit 125; fi
+  rm -rf "$OUT.lock"; mkdir "$OUT.lock" 2>/dev/null || { echo "pirun: cannot lock $OUT.lock" >&2; trap - EXIT; exit 125; }
+fi
+echo $$ > "$OUT.lock/pid"
 rm -f "$OUT.exit"; rec running 1 "" "" "$HOLDS" "$HELD"
 [ -n "${PICAP:-}" ] && echo "PICAP=$PICAP ignored: admission is per model pool and by CPU use (PIHARDCAP sets a hard cap) $(now)" >> "$OUT.model"
 python3 -I -B -c "$PY" watch "$OUT" $$ "$STARTED" "$REPORT" < /dev/null > /dev/null 2>&1
@@ -416,18 +424,44 @@ launch_failed() { echo "pirun: $2" > "$OUT.stderr"; finish $1 launch-failed ""; 
 [ -r "$SB" ] || launch_failed 125 "cannot read sandbox profile $SB"
 command -v "$PIBIN" > /dev/null 2>&1 && [ -x "$(command -v "$PIBIN")" ] || launch_failed 127 "pi not found: $PIBIN"
 cd "$WD" 2>/dev/null || launch_failed 125 "cannot cd to $WD"
+fp() { if git -C "$WD" rev-parse --git-dir > /dev/null 2>&1; then { git -C "$WD" rev-parse HEAD; git -C "$WD" status --porcelain; } 2>/dev/null | cksum; else echo none; fi; }
+SESS=$OUT.session RESUMES=0 NEXT=fresh FPEND= PIMAXRESUME=${PIMAXRESUME:-2}
+case $PIMAXRESUME in ''|*[!0-9]*) PIMAXRESUME=2;; esac
+CONT="You were interrupted by a provider error and this session is being continued. First run git status and git diff (if this is a git worktree) and check what is already done, then continue the original task from where you stopped. Do not redo finished steps."
 while :; do
   pool_wait
   slot_take
   if [ -n "$RETRY" ] || [ -n "$HOLDX" ]; then echo "slot $SLOT try $k $(now)" >> "$OUT.model"; else echo "slot $SLOT $(now)" >> "$OUT.model"; fi
+  if [ "${PIRESUME:-1}" != 0 ]; then
+    if [ $NEXT = resume ] && [ "$(fp)" != "$FPEND" ]; then echo "worktree changed since try $((k-1)); fresh rerun of the brief $(now)" >> "$OUT.model"; NEXT=fresh; fi
+    if [ $NEXT = resume ]; then
+      RESUMES=$((RESUMES+1)); SARGS=(--session-dir "$SESS" --continue); P=$CONT
+      echo "try $k resumes the session (resume $RESUMES of $PIMAXRESUME) $(now)" >> "$OUT.model"
+    else
+      [ -d "$SESS" ] && [ -n "$(ls -A "$SESS" 2>/dev/null)" -o $k -gt 1 ] && mv "$SESS" "$SESS.try$((k-1))" 2>/dev/null
+      mkdir -p "$SESS"; SARGS=(--session-dir "$SESS"); P=$PROMPT
+    fi
+  else
+    SARGS=(--no-session); P=$PROMPT
+  fi
+  WASRESUME=; [ $NEXT = resume ] && WASRESUME=1
   t0=$(date +%s)
   if [ -n "$FH" ]; then export PI_FREEHAND=1; fi
-  timeout -k 30 "$TO" sandbox-exec -f "$SB" "$PIBIN" -p "${LEAN[@]}" "${PIARGS[@]}" --mode json --agent-dir "$AD" --no-session \
-    --model "$MODEL" --thinking "$TH" "$PROMPT" < /dev/null > "$OUT.events.jsonl" 2> "$OUT.stderr" &
+  timeout -k 30 "$TO" sandbox-exec -f "$SB" "$PIBIN" -p "${LEAN[@]}" "${PIARGS[@]}" --mode json --agent-dir "$AD" "${SARGS[@]}" \
+    --model "$MODEL" --thinking "$TH" "$P" < /dev/null > "$OUT.events.jsonl" 2> "$OUT.stderr" &
   CHILD=$!; rec running $k $CHILD "$SLOT" "$HOLDS" "$HELD"
   wait $CHILD; rc=$?; CHILD=
   slot_free
   FL=$(final_lines "$OUT.events.jsonl" $rc)
+  FPEND=$(fp)
+  if [ -n "$WASRESUME" ] && [ $rc != 0 ] && printf '%s\n' "$FL" | grep -Eq '"finalError":"4(0[0-9]|1[0-9]|2[0-8]|[3-9][0-9])'; then
+    mv "$OUT.events.jsonl" "$OUT.try$k.events.jsonl"
+    echo "try $k: resume-rejected ($(final_code "$OUT.try$k.events.jsonl")); fresh rerun of the brief $(now)" >> "$OUT.model"
+    NEXT=fresh; k=$((k+1)); continue
+  fi
+  NEXT=fresh
+  if [ "${PIRESUME:-1}" != 0 ] && [ $rc != 0 ] && [ $rc != 124 ] && [ "$RESUMES" -lt "$PIMAXRESUME" ] && \
+     grep '"type":"message_end"' "$OUT.events.jsonl" 2>/dev/null | grep -q '"role":"assistant"'; then NEXT=resume; fi
   if [ -n "$HOLDON" ] && [ -n "$FL" ] && printf '%s\n' "$FL" | grep -Eq -e "$HOLDON"; then
     pool_err
     reset_e=$(reset_epoch "$OUT.events.jsonl")
