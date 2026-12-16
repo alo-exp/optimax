@@ -1139,6 +1139,17 @@ class ChangelogDocTests(DocTestCase):
         self.assertDocLacks(text, "`ox_<12hex>_<label>`", "the newest CHANGELOG section")
 
 
+class ChangelogFixRoundDocTests(DocTestCase):
+    """0.7.6 fix rounds 9 and 10: each user-visible fix is a plain sentence in the newest CHANGELOG section."""
+
+    def newest(self):
+        return normal(ChangelogDocTests().section())
+
+    def test_secret_names_list_pass_pwd_passphrase_and_creds(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('the whole words `pat`, `sig`, `pass`, `pwd`, `passphrase` and `creds`',), "the newest CHANGELOG section")
+
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
