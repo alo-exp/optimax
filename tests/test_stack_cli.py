@@ -757,8 +757,10 @@ class WireTests(StackCase):
         self.hosts(codex=False)
         self.fake_tools(("lean-ctx",))
         self.put(self.leanctx_toml, 'disabled_tools = ["ctx_graph", "mine"]\n')
+        # a receipt written before it moved under the stack home is still read (fallback) ...
         receipt = self.leanctx_toml.parent / "optimax-disabled-tools.json"
         self.put(receipt, {"schema": 1, "disabled_tools": ["ctx_graph"]})
+        kept = rt.state_dir(self.env, self.home) / "optimax-disabled-tools.json"
         # This fixture uses only JSON-valued TOML assignments and simple tables.
         class FixtureToml:
             TOMLDecodeError = ValueError
@@ -790,6 +792,8 @@ class WireTests(StackCase):
                             for item in result["items"]), result)
         self.assertTrue(stack.si.opted_in("repair_tool_config", self.home, self.env))
         self.assertIn('rules_injection = "', self.leanctx_toml.read_text())
+        # ... and the rewritten receipt lives under the stack home, the legacy file untouched
+        self.assertEqual(self.jread(kept)["disabled_tools"], ["ctx_graph"])
         self.assertEqual(self.jread(receipt)["disabled_tools"], ["ctx_graph"])
 
     @needs_toml
@@ -808,7 +812,7 @@ class WireTests(StackCase):
         owned = set(self.jread(receipt)["disabled_tools"])
         self.assertTrue(owned, self.jread(receipt))
         # clearing the stack home must reset ownership: a hand-re-added overlap name stays
-        # disabled and is reported as unreceipted by verify, never silently removed by wire
+        # disabled and stays unreceipted, never silently removed by wire
         self.put(self.leanctx_toml, 'disabled_tools = ["ctx_search"]\n')
         receipt.unlink()
         code, result = self.js("wire", "--tools", "leanctx", "--yes", "--opt-in", "repair_tool_config", env=env)
@@ -1619,7 +1623,8 @@ class LeanctxBackupCliTests(StackCase):
     def test_failed_vendor_config_repair_restores_prior_state(self):
         self.full_stack()
         original = b'# exact original\r\ndisabled_tools = ["mine"]\r\n'
-        receipt = self.leanctx_toml.parent / "optimax-disabled-tools.json"
+        receipt = rt.state_dir(self.env, self.home) / "optimax-disabled-tools.json"
+        legacy_receipt = self.leanctx_toml.parent / "optimax-disabled-tools.json"
         self.leanctx_toml.parent.mkdir(parents=True)
 
         def damage_config(*args):
@@ -1639,6 +1644,7 @@ class LeanctxBackupCliTests(StackCase):
                 self.assertNotEqual(code, 0, result)
                 self.assertIn("could not be checked after the update", "\n".join(result["errors"]))
                 self.assertFalse(receipt.exists())
+                self.assertFalse(legacy_receipt.exists())
                 self.assertEqual(self.leanctx_toml.read_bytes() if self.leanctx_toml.exists() else None, before)
 
     def test_successful_config_command_backs_up_original_bytes(self):
@@ -1728,7 +1734,7 @@ class LeanctxPolicyCliTests(StackCase):
         self.assertNotIn("ctx_search", self.config()["disabled_tools"])
 
     def receipt_old_overlap(self):
-        self.put(self.leanctx_toml.parent / 'optimax-disabled-tools.json',
+        self.put(rt.state_dir(self.env, self.home) / 'optimax-disabled-tools.json',
                  {'schema': 1, 'disabled_tools': ['ctx_search', 'ctx_execute', 'ctx_url_read', 'ctx_index']})
 
     def test_the_old_context_mode_overlap_names_are_removed_and_user_names_kept(self):
