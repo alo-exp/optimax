@@ -2749,6 +2749,40 @@ class StopHookTests(GuardCase):
                 _hostcase.split(line)  # a cut command would still parse, so check it ends whole
                 self.assertTrue(line.rstrip().endswith(tuple(run_id for run_id, _ in pending)) or " status" in line, line)
 
+    def test_ordinary_paths_four_runs_keep_count_and_assess_guidance(self):
+        # Four pending runs at ordinary install paths must not lose the count line or the
+        # assess guidance when the Stop text is trimmed to 3000 characters: the reason
+        # lists up to four runs, and the lead must still see how many are prepared and
+        # how to score a finished helper. Paths are fixed directly, not from this
+        # checkout or temp dir, so the lengths are the same on every host.
+        import dispatch_guard
+        here = "/Users/shafqat/.claude/plugins/cache/alo-labs/optimax/0.7.6/skills/optimax/scripts"
+        root = "/Users/shafqat/projects/optimax/live-test-076/app"
+        self.assertEqual((len(here), len(root)), (82, 49))
+        session = "12345678-1234-1234-1234-123456789abc"
+        for host, model in (("claude", "claude-sonnet-5-5"), ("codex", "gpt-6.2-sol")):
+            with self.subTest(host=host):
+                scan = dispatch_guard._Scan()
+                scan.current = {"enabled": True, "generation": "g1", "session": session}
+                pending = []
+                for index in range(4):
+                    if host == "codex":
+                        run_id = "%012x" % (0xABCDEF012345 + index) + "fedcba9876543210abcd"
+                    else:
+                        run_id = "%032x" % (index + 1)
+                    pending.append((run_id, {"session": session, "session_generation": "g1",
+                                              "platform": host, "role": "executor", "tier": "medium",
+                                              "model_id": model, "effort": "high"}))
+                    scan.launched[run_id] = "2026-12-01T10:20:30.123456+00:00"
+                holder = dispatch_guard._Holder(root + "/model-perf/shafqat-model-perf.csv", scan, session)
+                text = dispatch_guard._stop_reason(root, session, here, holder, pending, host,
+                                                   windows=False,
+                                                   env={"CODEX_HOME": str(self.home / "codex-home"),
+                                                        "HOME": str(self.home)})
+                self.assertLessEqual(len(text), 3000, text)
+                self.assertIn("4 helper runs of this session are prepared but not assessed:", text)
+                self.assertIn("assess_json_template", text)
+
     def test_unset_stop_reason_stays_within_3000_with_long_ids(self):
         # The standing-default Stop text goes through the same _stop_commands cap. Even at the
         # longest ids and a root just under the 300-character path text it fits (about 2200
