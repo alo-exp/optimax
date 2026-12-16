@@ -1288,6 +1288,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('given to a wire that plans no project change',), "the newest CHANGELOG section")
 
+    def test_install_and_update_drop_opt_ins_without_a_gated_change(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('no longer keep a fresh `--opt-in` when no gated change ran',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
