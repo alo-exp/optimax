@@ -4514,15 +4514,43 @@ class ReviewStackDispatchTests(StackCase):
         self.manifest()
         reason = self.denial(self.review())
         self.assertIn("optimax-stack: graphify=<absolute path to graph.json>; leanctx=exact; agentmemory=off", reason)
+        self.assertIn("GRAPHIFY_OUT=graphify-out graphify update <copy> --no-cluster", reason)
         self.assertIn("graphify update <copy> --no-cluster", reason)
         self.assertIn("frozen copy", reason)
         self.assertNotIn("prepare", reason)
 
+    def test_review_ladder_skill_does_not_offer_unavailable_for_listed_graphify(self):
+        text = (ROOT / "skills/review-ladder/SKILL.md").read_text(encoding="utf-8")
+        self.assertNotIn("or mark Graphify unavailable", text)
+        self.assertIn("is denied while the manifest lists Graphify", text)
+
     def test_bad_graph_path_fixture_with_long_base(self):
         long_base = self.base / ('a' * 150) / ('b' * 150)
-        long_base.mkdir(parents=True)
+        try:
+            long_base.mkdir(parents=True)
+        except OSError as exc:
+            if os.name == 'nt' and getattr(exc, 'winerror', None) in (3, 206):
+                self.skipTest('host cannot create ordinary long paths: %s' % exc)
+            raise
         self.base = long_base
         self.test_a_bad_graph_path_of_200_characters_is_printed_in_full()
+
+    def test_bad_graph_path_fixture_with_long_base_skips_when_host_cannot_create_long_paths(self):
+        # Simulate a Windows host without long-path support: os.name is "nt" and mkdir
+        # fails with winerror 206. The fixture must skip, as the activation analogue
+        # does, instead of erroring; delegated assertion stays for capable hosts.
+        class LongPathError(OSError):
+            pass
+
+        error = LongPathError("The specified path is too long")
+        error.winerror = 206
+
+        def refuse(*args, **kwargs):
+            raise error
+
+        with patch.object(os, "name", "nt"), patch.object(Path, "mkdir", refuse):
+            with self.assertRaises(unittest.SkipTest):
+                self.test_bad_graph_path_fixture_with_long_base()
 
     def test_a_bad_graph_path_of_200_characters_is_printed_in_full(self):
         # MAC-C2-F1: a long TMPDIR (macOS) made the deny cut the bad path to 80 characters ("frozen-c...").
@@ -4957,6 +4985,7 @@ class ReviewPromptTests(StackCase):
         self.manifest()
         reason = self.blocked(self.prompt_payload("You are a reviewer.\n" + REVIEW + "\nReview src/."))
         self.assertIn("optimax-stack: graphify=<absolute path to graph.json>; leanctx=exact; agentmemory=off", reason)
+        self.assertIn("GRAPHIFY_OUT=graphify-out graphify update <copy> --no-cluster", reason)
         self.assertIn("graphify update <copy> --no-cluster", reason)
 
     def test_a_review_prompt_with_a_valid_line_goes_through(self):
@@ -5792,6 +5821,10 @@ class WindowsPrepareShellTests(unittest.TestCase):
             lines = dispatch_guard._stdin_lines("python3 -I -B script.py", "prepare", request,
                                                 dispatch_guard.os.name == "nt")
         self.assertIn("PowerShell", lines[0])
+        # fh/F-P4a2-3: the other-shells route must not point at the PowerShell
+        # prepare_json_template; it names a request file instead.
+        self.assertIn("request file", lines[0])
+        self.assertNotIn("prepare_json_template", lines[0])
         command = lines[1]
         prefix, raw = command.split(" --% ", 1)
         self.assertTrue(prefix.endswith(" prepare --json"))
@@ -5812,8 +5845,8 @@ class WindowsPrepareShellTests(unittest.TestCase):
                 with mock.patch.object(dispatch_guard.os, "name", "nt"):
                     lines = dispatch_guard._stdin_lines("python3 -I -B script.py", "prepare", request,
                                                         dispatch_guard.os.name == "nt")
-                self.assertEqual(lines, ["Run python3 -I -B script.py status and fill in "
-                                         "prepare_json_template."])
+                self.assertEqual(lines, ["Run python3 -I -B script.py status, fill in its JSON with a request file, "
+                                         "or use a request file instead of prepare_json_template."])
         request = json.dumps({"platform": "claude", "model": 'mo"del'}, separators=(",", ":"))
         with mock.patch.object(dispatch_guard.os, "name", "nt"):
             lines = dispatch_guard._stdin_lines("python3 -I -B script.py", "prepare", request,
@@ -5866,6 +5899,29 @@ class WindowsCorruptLedgerRecoveryTests(GuardCase):
         return dispatch_guard._deny_reason(str(self.root), session, str(SCRIPTS), "claude",
                                             [holder], [(None, {}, [])], windows=True)
 
+    def test_windows_recovery_commands_accept_placeholders_for_unsafe_or_long_paths(self):
+        # F-PXb-1: _quote placeholders an unsafe (>300/%/$/!/`/") root or script
+        # path on Windows; the recovery test must accept that word (and the
+        # multi-word <skill scripts dir>/performance.py placeholder) instead of
+        # pinning the raw paths at fixed slices. Run the existing recovery
+        # checks against unsafe and long roots so both spellings are covered.
+        import dispatch_guard
+        original_root = self.root
+        try:
+            for label, unsafe in (("percent", "b 100%"),
+                                  ("long", "/".join(["a" * 100] * 4))):
+                with self.subTest(case=label):
+                    parent = Path(self.temp.name) / unsafe
+                    parent.mkdir(parents=True, exist_ok=True)
+                    self.root = parent / "project"
+                    self.root.mkdir(parents=True, exist_ok=True)
+                    self.assertEqual(
+                        dispatch_guard._quote(str(self.root), "<project-root>", windows=True),
+                        "<project-root>", label)
+                    self.test_windows_recovery_commands_carry_the_exact_user_and_session()
+        finally:
+            self.root = original_root
+
     def test_windows_recovery_commands_carry_the_exact_user_and_session(self):
         from unittest import mock
         for letter in ("a", "b"):
@@ -5876,11 +5932,20 @@ class WindowsCorruptLedgerRecoveryTests(GuardCase):
                 lines = [line for line in reason.splitlines() if line.rstrip().endswith((" doctor", " off"))]
                 self.assertEqual([line.rsplit(" ", 1)[-1] for line in lines], ["doctor", "off"], reason)
                 with mock.patch.object(_hostcase, "is_windows", return_value=True):
+                    import dispatch_guard
                     argv = [_hostcase.split(line) for line in lines]
+                    script_words = _hostcase.split(dispatch_guard._quote(
+                        str(PERFORMANCE), "<skill scripts dir>/performance.py", windows=True))
+                    root_word = _hostcase.split(dispatch_guard._quote(
+                        str(self.root), "<project-root>", windows=True))[0]
                 for item in argv:
-                    self.assertEqual(item[:4], ["python3", "-I", "-B", str(PERFORMANCE)])
-                    self.assertEqual(item[4:8], ["--root", str(self.root), "--user", "shafqat-rt076a"])
-                    self.assertEqual(item[8:10], ["--session", session])
+                    self.assertEqual(item[:3], ["python3", "-I", "-B"])
+                    self.assertEqual(item[3:3 + len(script_words)], script_words)
+                    root_at = item.index("--root")
+                    self.assertEqual(root_at, 3 + len(script_words))
+                    self.assertEqual(item[root_at:root_at + 2], ["--root", root_word])
+                    self.assertEqual(item[root_at + 2:root_at + 6],
+                                     ["--user", "shafqat-rt076a", "--session", session])
                 self.assertNotIn("prepare", reason)
 
 

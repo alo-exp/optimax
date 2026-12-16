@@ -62,7 +62,7 @@ There is no fallback on model and effort: a Codex spawn with no usable task name
 
 To fix it:
 
-1. Read the specific cause immediately after the banner. If the denial gives a correction for a usable reservation, reuse that reservation. Otherwise run `prepare` in an earlier step, not in the same batch of tool calls as the dispatch. For a fresh reservation the denial gives a one-line `prepare --json` command.
+1. Read the specific cause immediately after the banner. If the denial gives a correction for a usable reservation, reuse that reservation. Otherwise run `prepare` in an earlier step, not in the same batch of tool calls as the dispatch. For a fresh reservation the denial gives a one-line `prepare --json` command; on Windows that form is PowerShell only, so in another shell use a request file instead.
 2. Copy the `brief_marker` line from its output into the brief, or name the Codex task with its `task_name_marker`.
 3. Dispatch the helper again.
 
@@ -123,7 +123,7 @@ Fix: run `python3 -I -B <plugin>/skills/optimax/scripts/receipt.py pi-preflight 
 - **A message to a finished helper was allowed.** The guard denies a follow-up when it can match an assessed or abandoned run. Until a run is closed, the guard cannot tell a finished helper from a running one and allows the message. Check host completion before messaging; resuming a finished helper can make its receipt unusable.
 - **Pending run notices.** `pending_runs` lists runs that are not assessed. `pending_runs_now_ineligible` and `stale_runs` list runs prepared before the session was turned off, which `assess` now records as ineligible.
 - **No `OPTIMAX_USER` in a Codex session.** The Codex agent shell inherits the environment of the Codex app-server daemon, not of your terminal. Use the id the hook context names, pass `--user <id>`, or let `on` save the project's id. If the daemon runs with another home folder, it also may not see your `gh` login.
-- **The controller command is denied in `claude -p` or auto mode.** Allow the scripts with a permission rule: see [install](install.md#headless-runs-and-auto-mode). The rule covers one script command per call. A call with a heredoc, a `;` or `&&` is still denied, so use one command per call, with no heredoc, and the one-line `--json` templates (`prepare_json_template`, `assess_json_template`). In auto mode the host can also block the instruction-audit reads; that is a host limit.
+- **The controller command is denied in `claude -p` or auto mode.** Allow the scripts with a permission rule: see [install](install.md#headless-runs-and-auto-mode). The rule covers one script command per call. A call with a heredoc, a `;` or `&&` is still denied, so use one command per call, with no heredoc, and the one-line `--json` templates (`prepare_json_template`, `assess_json_template`); on Windows the one-line templates are PowerShell only, so in another shell use a request file instead. In auto mode the host can also block the instruction-audit reads; that is a host limit.
 - **The Codex hook and the agent's shell disagree.** `shell_environment_policy.set` reaches only the agent's shell, never the hooks, and `OPTIMAX_DEFAULT`, `OPTIMAX_USER`, `GH_CONFIG_DIR` and `XDG_CONFIG_HOME` can differ between them. If `on --source auto:env` is refused (`OPTIMAX_DEFAULT is not set to on here`), run the plain `on` command the hook prints, or save a default with `on --scope project` or `on --scope user`.
 
 ## The policy does not activate
