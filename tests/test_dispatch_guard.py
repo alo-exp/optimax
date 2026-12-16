@@ -4256,7 +4256,12 @@ class ReviewStackDispatchTests(StackCase):
 
     def test_bad_graph_path_fixture_with_long_base(self):
         long_base = self.base / ('a' * 150) / ('b' * 150)
-        long_base.mkdir(parents=True)
+        try:
+            long_base.mkdir(parents=True)
+        except OSError as exc:
+            if os.name == 'nt' and getattr(exc, 'winerror', None) in (3, 206):
+                self.skipTest('host cannot create ordinary long paths: %s' % exc)
+            raise
         self.base = long_base
         self.test_a_bad_graph_path_of_200_characters_is_printed_in_full()
 
