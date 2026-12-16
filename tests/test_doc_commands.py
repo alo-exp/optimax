@@ -1196,6 +1196,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('execute-languages opt-in when leanctx is not installed or not selected',), "the newest CHANGELOG section")
 
+    def test_plan_and_wire_name_overlap_tools_kept_hidden(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('`plan` and `wire` name the overlap tools kept hidden while the state is unknown',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
