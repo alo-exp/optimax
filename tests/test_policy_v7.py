@@ -19,6 +19,13 @@ class RegistryTests(unittest.TestCase):
     def test_current_version_is_v7(self):
         self.assertEqual(ladder.POLICY_VERSION, "optimal-ultra-ladder-v7")
 
+    def test_site_routing_policy_design_tier_matches_current_policy(self):
+        text = (Path(__file__).resolve().parents[1]
+                / "site/content/docs/routing-policy.md").read_text(encoding="utf-8")
+        self.assertNotIn("exists under v5 and v6 only", text)
+        self.assertIn("`design` tier exists from v5 onward", text)
+        self.assertIn("gives Design its own rung indices", text)
+
     def test_site_prepare_sample_uses_current_codex_executor_indices(self):
         text = (Path(__file__).resolve().parents[1]
                 / "site/content/docs/ledger-and-controller.md").read_text(encoding="utf-8")
