@@ -4249,6 +4249,11 @@ class ReviewStackDispatchTests(StackCase):
         self.assertIn("frozen copy", reason)
         self.assertNotIn("prepare", reason)
 
+    def test_review_ladder_skill_does_not_offer_unavailable_for_listed_graphify(self):
+        text = (ROOT / "skills/review-ladder/SKILL.md").read_text(encoding="utf-8")
+        self.assertNotIn("or mark Graphify unavailable", text)
+        self.assertIn("is denied while the manifest lists Graphify", text)
+
     def test_bad_graph_path_fixture_with_long_base(self):
         long_base = self.base / ('a' * 150) / ('b' * 150)
         long_base.mkdir(parents=True)
