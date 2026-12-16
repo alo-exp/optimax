@@ -5,7 +5,7 @@ import posixpath
 import sys
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
-sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
+sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir; this runs too late for this module's own bytecode on import, so importers need -B first
 
 try:
     from .session_policy import ROOT_ACTIVITIES, SUBSTANTIVE_ACTIVITIES, WORK_KINDS, execution_contract
@@ -135,6 +135,11 @@ def _normalized_write_paths(paths):
             raise ValueError("write_paths cannot contain NUL or multiple leading slashes")
         if "\\" in path:
             raise ValueError(f"write_paths entry {path!r} contains a backslash; write paths use `/` as the separator")
+        raw = path
+        while raw.startswith("./"):
+            raw = raw[2:]
+        if len(raw) >= 2 and raw[1] == ":" and raw[0].isascii() and raw[0].isalpha():
+            raise ValueError(f"write_paths entry {path!r} starts with a Windows drive prefix; write paths are POSIX paths")
         path = posixpath.normpath(path)
         if len(path) >= 2 and path[1] == ":" and path[0].isascii() and path[0].isalpha():
             raise ValueError(f"write_paths entry {path!r} starts with a Windows drive prefix; write paths are POSIX paths")

@@ -99,6 +99,45 @@ class DispatchTests(unittest.TestCase):
             self.assertIn(text, result["arguments"]["message"])
         self.assertEqual(result["provenance"]["requested_model_id"], "codex-exact-v1")
 
+    def test_codex_stored_prefixed_id_matches_supported_host_spelling(self):
+        r = reservation() | {"model_id": "OpenAI/GPT-6.1-Terra"}
+        c = capabilities() | {"supported_models": ["gpt-6.1-terra"],
+                              "effective_model_id": "gpt-6.1-terra"}
+        result = adapter.prepare_dispatch(r, "Work.", "codex-spawn", c)
+        self.assertEqual(result["arguments"]["model"], "gpt-6.1-terra")
+        self.assertEqual(result["provenance"]["requested_model_id"], "OpenAI/GPT-6.1-Terra")
+        # An exact supported member wins over an inexact one naming the same model.
+        exact = capabilities() | {"supported_models": ["gpt-6.1-terra", "OpenAI/GPT-6.1-Terra"],
+                                  "effective_model_id": "gpt-6.1-terra"}
+        self.assertEqual(adapter.prepare_dispatch(r, "Work.", "codex-spawn", exact)["arguments"]["model"],
+                         "OpenAI/GPT-6.1-Terra")
+        # More than one inexact match is ambiguous and refused.
+        ambiguous = capabilities() | {"supported_models": ["gpt-6.1-terra", "OPENAI/GPT-6.1-TERRA"],
+                                      "effective_model_id": "gpt-6.1-terra"}
+        with self.assertRaisesRegex(ValueError, "requested model"):
+            adapter.prepare_dispatch(r, "Work.", "codex-spawn", ambiguous)
+        # A different snapshot date is a different model, not a spelling difference.
+        dated = reservation() | {"model_id": "OpenAI/GPT-6.1-Terra-2026-01-01"}
+        c_dated = capabilities() | {"supported_models": ["gpt-6.1-terra-2026-02-01"],
+                                    "effective_model_id": "gpt-6.1-terra-2026-02-01"}
+        with self.assertRaisesRegex(ValueError, "requested model"):
+            adapter.prepare_dispatch(dated, "Work.", "codex-spawn", c_dated)
+
+    def test_codex_effective_assertions_match_reservation_by_model_and_effort_keys(self):
+        r = reservation() | {"model_id": "OpenAI/GPT-6.1-Terra"}
+        c = capabilities() | {"supported_models": ["OpenAI/GPT-6.1-Terra"],
+                              "effective_model_id": "gpt-6.1-terra",
+                              "effective_effort": "extra-high"}
+        result = adapter.prepare_dispatch(r, "Work.", "codex-spawn", c)
+        self.assertEqual(result["arguments"]["model"], "OpenAI/GPT-6.1-Terra")
+        self.assertEqual(result["provenance"]["requested_model_id"], "OpenAI/GPT-6.1-Terra")
+        for field, value in (("effective_model_id", "gpt-6.1-sol"),
+                             ("effective_model_id", "gpt-6.1-terra-2026-02-01"),
+                             ("effective_effort", "high")):
+            with self.subTest(field=field, value=value), \
+                    self.assertRaisesRegex(ValueError, field + ".*conflicts"):
+                adapter.prepare_dispatch(r, "Work.", "codex-spawn", c | {field: value})
+
     def test_supported_requested_controls_allow_dispatch_without_effective_evidence(self):
         for platform, route in (("codex", "codex-spawn"), ("claude", "claude-agent")):
             for evidence in ({}, {"effective_settings_verified": False},

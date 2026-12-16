@@ -7,7 +7,9 @@ four named values. Prints one dispatch object; invalid input exits 2.
 Capabilities must be copied from the actual installed tool schema and contain
 schema_verified=True, tool, allowed_arguments, required_arguments, argument_map
 (model/effort/prompt plus fork for Codex), supported_models, supported_efforts.
-Optional model_aliases map exact requested IDs to supported Claude aliases.
+Optional model_aliases map exact requested IDs to supported Claude aliases. Without an alias,
+the reservation's stored model id is matched to a supported model ignoring case, vendor
+prefix and surrounding whitespace, and the supported member that matched is emitted.
 Optional static_arguments supply other required fields. The reservation's own markers
 are used, never invented: a Claude prompt starts with its brief_marker line (the
 dispatch guard reads it there), and a Codex spawn carries its task_name_marker as
@@ -25,7 +27,13 @@ import json
 from pathlib import Path
 import re
 import sys
-sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
+sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir; this runs too late for this module's own bytecode on import, so importers need -B first
+
+try:
+    from .run_identity import model_key, normalize_effort
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from run_identity import model_key, normalize_effort
 
 TASK_MARKER = re.compile(r"ox_[0-9a-f]{12}")  # the dispatch guard's task token: ox_ plus 12 lowercase hex characters
 TASK_LABEL = r"_[A-Za-z0-9_-]{1,64}"
@@ -125,9 +133,18 @@ def _selected_model(identity, route, capabilities):
         _string(alias, "model alias")
     if route == "codex-spawn" and aliases:
         raise _error("Codex model aliases are unsupported; exact model override is required")
-    selected = aliases.get(identity["model_id"], identity["model_id"])
-    if selected not in _strings(capabilities.get("supported_models"), "supported_models"):
-        raise _error("requested model is not declared supported by the actual schema")
+    supported = _strings(capabilities.get("supported_models"), "supported_models")
+    if identity["model_id"] in aliases:
+        selected = aliases[identity["model_id"]]
+        if selected not in supported:
+            raise _error("requested model is not declared supported by the actual schema")
+    elif identity["model_id"] in supported:
+        selected = identity["model_id"]
+    else:
+        matched = [member for member in supported if model_key(member) == model_key(identity["model_id"])]
+        if len(matched) != 1:
+            raise _error("requested model is not declared supported by the actual schema")
+        selected = matched[0]
     if identity["effort"] not in _strings(capabilities.get("supported_efforts"), "supported_efforts"):
         raise _error("requested effort is not declared supported by the actual schema")
     return selected
@@ -153,10 +170,14 @@ def prepare_dispatch(reservation, brief, route, capabilities):
     if ("effective_settings_verified" in capabilities
             and type(capabilities["effective_settings_verified"]) is not bool):
         raise _error("effective_settings_verified must be a boolean when provided")
-    for field, expected in (("effective_model_id", identity["model_id"]),
-                            ("effective_effort", identity["effort"])):
-        if capabilities.get(field) is not None and capabilities[field] != expected:
-            raise _error(field + " conflicts with reservation")
+    effective_model = capabilities.get("effective_model_id")
+    if effective_model is not None and not (isinstance(effective_model, str)
+                                            and model_key(effective_model) == model_key(identity["model_id"])):
+        raise _error("effective_model_id conflicts with reservation")
+    effective_effort = capabilities.get("effective_effort")
+    if effective_effort is not None and not (isinstance(effective_effort, str)
+                                             and normalize_effort(effective_effort) == normalize_effort(identity["effort"])):
+        raise _error("effective_effort conflicts with reservation")
     provenance = {
         "run_id": identity["run_id"], "epoch": identity["epoch"], "role": identity["role"],
         "requested_model_id": identity["model_id"], "requested_effort": identity["effort"],

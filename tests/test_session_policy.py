@@ -1,6 +1,7 @@
 """Observable recommendation contracts; no platform settings are changed."""
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -147,7 +148,7 @@ class SessionPolicyTests(unittest.TestCase):
 
 
 class ImportBytecodeTests(unittest.TestCase):
-    """A plugin edit untrusts Codex hooks, so importing these modules without -B must not write bytecode beside them.
+    """A plugin edit untrusts Codex hooks, so importing these modules without -B must not write bytecode for their siblings beside them.
 
     Python writes a module's own bytecode before its body runs, so the importer sets the flag for that one file;
     session_policy sets it before its sibling imports, so the sibling ladder is never written.
@@ -166,6 +167,18 @@ class ImportBytecodeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             written = self.run_import(temp, "import session_policy")
         self.assertEqual([name for name in written if "ladder" in name], [], written)
+
+    def test_import_bytecode_claim_is_scoped_to_script_runs(self):
+        root = Path(__file__).resolve().parents[1]
+        phrase = "only when run as a script; importing a helper needs `-b`"
+        docs = {}
+        for name in ("skills/optimax/references/calculator.md", "skills/optimax/references/platforms.md"):
+            text = re.sub(r"\s+", " ", (root / name).read_text(encoding="utf-8")).lower()
+            docs[name] = text
+            with self.subTest(doc=name):
+                self.assertIn(phrase, text)
+                self.assertIn("sys.dont_write_bytecode", text)
+        self.assertNotIn("even without `-b`", docs["skills/optimax/references/calculator.md"])
 
     def test_a_flagged_importer_writes_no_bytecode_for_the_policy_modules(self):
         with tempfile.TemporaryDirectory() as temp:
