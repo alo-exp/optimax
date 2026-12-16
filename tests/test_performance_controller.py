@@ -2101,6 +2101,23 @@ class TemplateTests(ControllerCase):
         self.assertIn('--session "s1"', lines[2])
         self.assertNotIn("<<'EOF'", templates["prepare_template"])
 
+    def test_windows_stdin_templates_carry_a_powershell_caveat(self):
+        engine = Engine(self.root, "u1")
+        engine.set_enabled("s1", True)
+        state = engine._state(engine._load())
+        templates = engine._templates("s1", state, "claude", windows=True)
+        instruction = templates["assess_instruction"]
+        self.assertIn("Windows stdin templates are PowerShell here-strings", instruction)
+        self.assertIn("Git Bash", instruction)
+        self.assertIn("<<'EOF'", instruction)
+        self.assertIn("request file", instruction)
+        # The stdin form itself stays a PowerShell here-string on Windows.
+        self.assertEqual(templates["prepare_template"].split("\n")[0], "@'")
+        # The POSIX wording carries no Windows shell caveat.
+        posix = engine._templates("s1", state, "claude", windows=False)["assess_instruction"]
+        self.assertNotIn("Git Bash", posix)
+        self.assertNotIn("Windows stdin templates", posix)
+
 
 class CodexPrepareNoticeTests(ControllerCase):
     NOTICE = ("Tell the user now. In-session /hooks may show Trusted while the runtime refuses; start a new "
@@ -3381,11 +3398,13 @@ class SessionGrammar(ControllerCase):
 
 
 class DeviceNameUsers(ControllerCase):
-    """P1-R1-01 (controller copy): an id whose part before its first dot is a Windows device name is refused."""
+    """P1-R1-01 (controller copy): a dotted id whose part before its first dot is a Windows device name is refused;
+    a dot-less device word (aux, con, COM0) names <id>-model-perf.csv, whose part before its first dot is not a
+    device name, so it stays valid and a 0.7.5 ledger written for it loads."""
 
-    REFUSED = ("aux.smith", "AUX.smith", "con", "con.x", "nul.tar", "com1.5", "COM0", "lpt0", "lpt9.txt", "prn.a.b",
-               "com0.x")
-    ALLOWED = ("auxiliary", "console.x", "smith.aux", "a.con", "com10", "lpt", "com", "nulled.x")
+    REFUSED = ("aux.smith", "AUX.smith", "con.x", "nul.tar", "com1.5", "lpt9.txt", "prn.a.b", "com0.x")
+    ALLOWED = ("aux", "con", "COM0", "lpt0", "auxiliary", "console.x", "smith.aux", "a.con", "com10", "lpt", "com",
+               "nulled.x")
 
     def setUp(self):
         super().setUp()
@@ -3402,6 +3421,23 @@ class DeviceNameUsers(ControllerCase):
         for user in self.ALLOWED:
             with self.subTest(user=user):
                 self.assertEqual(Engine(self.root, user).user, user)
+
+    def test_a_dotless_device_id_with_an_existing_ledger_loads_and_turns_off(self):
+        seeded = Engine(self.root, "u1")
+        seeded.set_enabled("s1", True)
+        path = seeded.path
+        records = read_records(path)
+        for row in records[1:]:
+            row[4] = "aux"
+            row[-1] = row[-1].replace('"user_id":"u1"', '"user_id":"aux"')
+        write_records(path, records)
+        path.rename(path.with_name("aux-model-perf.csv"))
+        engine = Engine(self.root, "aux")
+        self.assertEqual(engine.status("s1")["session_state"], "on")
+        self.assertEqual(engine.set_enabled("s1", False)["session_state"], "off")
+        self.assertTrue(engine.doctor()["healthy"])
+        with self.assertRaisesRegex(ValueError, "user must be an explicit safe user ID"):
+            Engine(self.root, "aux.smith")
 
     def test_the_cli_refuses_aux_smith_with_a_nonzero_exit_and_writes_nothing(self):
         done = self.cli(self.root, "aux.smith", "s1", "on")
@@ -3450,6 +3486,55 @@ class NoFollowWithoutOnofollow(ControllerCase):
             self.engine.path.unlink()
             with self.engine._transaction(None) as access:
                 self.assertIsNone(self.engine._read_ledger_bytes(access))
+
+
+    def test_ledger_and_backup_opens_request_o_binary(self):
+        """om/F-P1-1: _load, _ledger_bytes and _write_backup must request O_BINARY where it exists.
+
+        On Windows the ledger and its byte-for-byte backup must not have line ends
+        translated or reading stop at a Ctrl-Z byte (calculator.md promises the
+        backup is the original byte for byte). FLAG stands in for os.O_BINARY,
+        which only Windows has; the spy strips it so the real open stays valid
+        on any platform.
+        """
+        FLAG = 1 << 30
+        # setUp left the ledger as a symlink; restore the regular file for this test.
+        self.engine.path.unlink()
+        self.real.rename(self.engine.path)
+        seen = []
+        real_open = os.open
+
+        def spy(file, flags, *args, **keywords):
+            seen.append((str(file), flags))
+            return real_open(file, flags & ~FLAG, *args, **keywords)
+
+        def ledger_flags(records):
+            return [flags for path, flags in records if path.endswith(self.engine.path.name)]
+
+        def backup_flags(records):
+            return [flags for path, flags in records if ".corrupt-" in path]
+
+        with patch.object(os, "O_BINARY", FLAG, create=True), patch.object(os, "open", spy):
+            start = len(seen)
+            self.engine.status("s1")
+            status_flags = ledger_flags(seen[start:])
+            start = len(seen)
+            self.engine.doctor()
+            doctor_flags = ledger_flags(seen[start:])
+            good = self.engine.path.read_bytes()
+            damaged = good + b'1,2,3,"torn'
+            self.engine.path.write_bytes(damaged)
+            start = len(seen)
+            report = self.engine.doctor(repair=True)
+            repair_records = seen[start:]
+        self.assertTrue(report["repaired"])
+        self.assertTrue(status_flags and all(flags & FLAG for flags in status_flags),
+                        "_load (status) did not request O_BINARY: %r" % (status_flags,))
+        self.assertTrue(doctor_flags and all(flags & FLAG for flags in doctor_flags),
+                        "_ledger_bytes (doctor) did not request O_BINARY: %r" % (doctor_flags,))
+        repair_backup_flags = backup_flags(repair_records)
+        self.assertTrue(repair_backup_flags and all(flags & FLAG for flags in repair_backup_flags),
+                        "_write_backup (doctor --repair) did not request O_BINARY: %r" % (repair_backup_flags,))
 
 
 class TrackedDamagedLedger(ControllerCase):
@@ -3529,6 +3614,17 @@ class WindowsQuoting(ControllerCase):
     def test_a_plain_windows_root_is_double_quoted(self):
         command = self.command_for("plain dir")
         self.assertIn('--root "%s" --user u1' % (self.base / "plain dir"), command)
+
+    def test_relocate_command_on_windows_uses_the_request_file_form(self):
+        root = self.base / "plain dir"
+        root.mkdir()
+        engine = Engine(root, "u1")
+        for bound in (r"C:\old\proj", r"C:\old\%proj", "/old/proj"):
+            with self.subTest(bound=bound):
+                with patch.object(sys, "platform", "win32"):
+                    command = engine._relocate_command(bound)
+                self.assertIn("relocate <request.json>", command)
+                self.assertNotIn("--json", command)
 
 
 if __name__ == "__main__":

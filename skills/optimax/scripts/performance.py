@@ -1021,9 +1021,11 @@ class Engine:
     """Reserve settings and record independently reviewed execution receipts."""
 
     def __init__(self, root, user):
-        if not isinstance(user, str) or not _SAFE_ID.fullmatch(user) or user.split(".")[0].casefold() in _DEVICE_NAMES:
-            raise ValueError("user must be an explicit safe user ID (letters, digits, _, ., -; the part before the "
-                             "first dot is not a Windows device name such as con, aux, nul, com1 or lpt1)")
+        if not isinstance(user, str) or not _SAFE_ID.fullmatch(user) or \
+                ("." in user and user.split(".")[0].casefold() in _DEVICE_NAMES):
+            raise ValueError("user must be an explicit safe user ID (letters, digits, _, ., -; for a dotted id the "
+                             "part before the first dot is not a Windows device name such as con, aux, nul, com1 "
+                             "or lpt1)")
         self.root = Path(root).resolve(strict=True)
         if not self.root.is_dir():
             raise ValueError("root must be an existing project directory")
@@ -1222,7 +1224,7 @@ class Engine:
         if not access.directory_present:
             return []
         with nullcontext(access.directory_fd) as directory_fd:
-            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
             try:
                 if directory_fd is None:
                     descriptor = _open_without_following(self.path, flags)
@@ -1349,13 +1351,18 @@ class Engine:
             _shell_word(self.root), self._relative_ledger())
 
     def _relocate_command(self, bound):
-        """The complete relocate command for a ledger recorded at `bound`: one line, quoted for this system."""
-        request = json.dumps({"from_root": bound})
+        """The complete relocate command for a ledger recorded at `bound`: one line, quoted for this system.
+
+        On Windows the inline JSON form cannot survive cmd.exe, Git Bash and PowerShell alike (the
+        backslash-doubled JSON that CommandLineToArgvW quoting produces is collapsed by Git Bash to
+        invalid JSON, and PowerShell does not treat a backslash-quote as an escape), so always print the
+        request-file form there: `relocate <request.json>` with the file holding
+        `{"from_root": "<bound>"}` (bound itself stays in the binding-mismatch message above). POSIX
+        keeps the runnable inline form."""
         if sys.platform == "win32":
-            argument = _windows_argument(request) if "%" not in request else "<request.json>"
-        else:
-            argument = shlex.quote(request)
-        return self._script_command("--session", "optimax-relocate", "relocate", "--json", argument)
+            return self._script_command("--session", "optimax-relocate", "relocate", "<request.json>")
+        return self._script_command("--session", "optimax-relocate", "relocate", "--json",
+                                     shlex.quote(json.dumps({"from_root": bound})))
 
     def doctor_command(self, repair=False, user=None):
         return self._script_command(*(("--repair",) if repair else ()), "doctor", user=user)
@@ -1979,7 +1986,10 @@ class Engine:
                 "message carrying the reservation token can still be denied even when abandon stored no target. "
                 "In a headless or one-command-per-call shell use the *_json_template commands: one "
                 "command, no heredoc, no `;`." + (" Windows one-line templates are for PowerShell only; "
-                "if the filled JSON contains %, or in another shell, use a request file instead." if windows else "")))
+                "if the filled JSON contains %, or in another shell, use a request file instead. "
+                "Windows stdin templates are PowerShell here-strings; in Git Bash use "
+                "`prepare - <<'EOF'` or `assess - <<'EOF'` with the JSON in the heredoc, or a request file instead."
+                if windows else "")))
 
     def _status(self, session, state, platform=None):
         tracks = []
@@ -2056,7 +2066,7 @@ class Engine:
         """Read exact bytes, or check existence, without following a symlink."""
         if not access.directory_present:
             return None
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
         try:
             if access.directory_fd is None:
                 descriptor = _open_without_following(self.path, flags)
@@ -2127,7 +2137,7 @@ class Engine:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         for attempt in range(100):
             name = "%s.corrupt-%s%s" % (self.path.name, stamp, "" if attempt == 0 else "-%d" % attempt)
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
             try:
                 if access.directory_fd is None:
                     descriptor = os.open(self.directory / name, flags, 0o600)
