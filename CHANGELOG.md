@@ -150,6 +150,7 @@ Dispatch guard (`dispatch_guard.py`):
 - Windows guard recovery commands, and the hook, controller and status commands that `activation.py` prints, use placeholders for paths containing exclamation marks, avoiding delayed expansion in cmd.exe.
 - The guard's printed `prepare` example no longer offers `design` with an ordinary run's steps, or an ordinary tier with the steps of a design run or an older-policy run.
 - The guard's deny, follow-up and Stop commands spell `--user` as the ledger's row 1 owner does, so a ledger opened under another letter case on a case-insensitive volume no longer yields a command the controller refuses.
+- When a Windows path cannot be safely quoted, the Stop hook still prints its `on`/`off`, `status` and `abandon` commands, with the placeholder and a note to use the actual paths, instead of leaving the block with no command to run.
 
 Controller (`performance.py`):
 
