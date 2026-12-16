@@ -2003,14 +2003,20 @@ class ReleaseFixTests(Sandbox):
 
     def test_windows_mode_double_quotes_paths_and_uses_placeholders_for_quote_or_percent(self):
         plain, percent, quoted = self.base / "plain project", self.base / "100%", self.base / 'say "hi"'
+        # A plain folder under an unsafe parent: the whole absolute path carries the parent's %, so it
+        # must get the placeholder even though the folder name itself is plain.
+        nested = self.base / "100% parent" / "plain project"
         odd = (percent,) if os.name == "nt" else (percent, quoted)  # Windows forbids a double quote in a name
-        for folder in (plain,) + odd:
-            folder.mkdir()
+        for folder in (plain, nested) + odd:
+            folder.mkdir(parents=True)
             activation.write_default(folder, "project", "alice", True, env={}, home=self.home, now=NOW)
         with patch.object(activation, "_WINDOWS", True, create=True):
             text = self.text(self.payload(cwd=str(plain)))
             self.assertIn('"' + str(plain) + '"', text)
             self.assertIn('"' + str(SCRIPTS / "performance.py") + '"', text)
+            with self.subTest(folder=str(nested)):
+                text = self.text(self.payload(cwd=str(nested)))
+                self.assertIn('"' + str(nested) + '"', text)
             for folder in odd:
                 with self.subTest(folder=folder.name):
                     text = self.text(self.payload(cwd=str(folder)))
