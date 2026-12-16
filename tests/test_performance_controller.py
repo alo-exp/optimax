@@ -3953,3 +3953,17 @@ class NoHelperIdHelpTextTests(ControllerCase):
         self.assertIn("has not adopted v7 and does not start on v7", folded)
         self.assertLess(folded.index("has not adopted v7 and does not start on v7"),
                         folded.index("replay its ledgers identically"))
+
+    def test_calculator_says_a_fresh_076_ledger_starts_on_v7(self):
+        # oh/F-P1-2: _initialize writes policy_version v7 into every new ledger, so a
+        # ledger created by 0.7.6 starts on v7 (with no adoption row) and is unreadable
+        # before 0.7.6. calculator.md must say so, not only name adoption ledgers, and
+        # the :61 replay promise must exclude start-on-v7 ledgers as well as adopted ones.
+        text = (Path(__file__).resolve().parents[1]
+                / "skills/optimax/references/calculator.md").read_text(encoding="utf-8")
+        folded = " ".join(text.split())
+        self.assertIn("created by 0.7.6", folded)
+        self.assertIn("starts on v7", folded)
+        self.assertIn("versions before 0.7.6 cannot read a ledger that contains "
+                      "the v6 to v7 adoption", folded)
+        self.assertIn("have not adopted v7 and do not start on v7", folded)
