@@ -361,7 +361,12 @@ def unified(before, after, path):
     extra = _unmarked_hidden_changes(raw_before, raw_after, path, diff)
     if extra and not diff:
         diff = ["--- a/%s\n" % label, "+++ b/%s\n" % label]
-    return "".join(mask_secrets(line if line.endswith("\n") else line + "\n") for line in diff + extra)
+    def _shown(line):
+        shown = line if line.endswith("\n") else line + "\n"
+        if shown.startswith(("+", "-")) and not shown.startswith(("+++", "---")):
+            shown = stack_redact.mask_url(shown)
+        return mask_secrets(shown)
+    return "".join(_shown(line) for line in diff + extra)
 
 
 def service_file_diff(path, content):
