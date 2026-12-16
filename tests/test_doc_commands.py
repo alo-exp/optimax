@@ -1268,6 +1268,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('ignoring case, a vendor prefix and surrounding whitespace, and emits that member',), "the newest CHANGELOG section")
 
+    def test_new_project_files_root_is_listed_with_an_older_grant(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('as `opt-in: project_files (<root>)` even when an older grant or a grant for another root exists',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
