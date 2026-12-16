@@ -1345,13 +1345,18 @@ class Engine:
             _shell_word(self.root), self._relative_ledger())
 
     def _relocate_command(self, bound):
-        """The complete relocate command for a ledger recorded at `bound`: one line, quoted for this system."""
-        request = json.dumps({"from_root": bound})
+        """The complete relocate command for a ledger recorded at `bound`: one line, quoted for this system.
+
+        On Windows the inline JSON form cannot survive cmd.exe, Git Bash and PowerShell alike (the
+        backslash-doubled JSON that CommandLineToArgvW quoting produces is collapsed by Git Bash to
+        invalid JSON, and PowerShell does not treat a backslash-quote as an escape), so always print the
+        request-file form there: `relocate <request.json>` with the file holding
+        `{"from_root": "<bound>"}` (bound itself stays in the binding-mismatch message above). POSIX
+        keeps the runnable inline form."""
         if sys.platform == "win32":
-            argument = _windows_argument(request) if "%" not in request else "<request.json>"
-        else:
-            argument = shlex.quote(request)
-        return self._script_command("--session", "optimax-relocate", "relocate", "--json", argument)
+            return self._script_command("--session", "optimax-relocate", "relocate", "<request.json>")
+        return self._script_command("--session", "optimax-relocate", "relocate", "--json",
+                                     shlex.quote(json.dumps({"from_root": bound})))
 
     def doctor_command(self, repair=False):
         return self._script_command(*(("--repair",) if repair else ()), "doctor")
