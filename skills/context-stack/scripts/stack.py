@@ -750,12 +750,36 @@ def opt_out(c, names, source):
     return si.opt_out(names, source, c.home, c.env)
 
 
-def forget_failed_opt_ins(c, view, result, failed, source):
+def _project_change_happened(c, view, w, failed):
+    """True when a gated project change demonstrably happened in this command
+    despite a planning-time project_files failure (a blocked index, or a refused
+    .gitignore), so that failure is reported without withdrawing the fresh root
+    grant: something the opt-in gates did change. Only a planning mark is
+    excused this way - a failure execute_wire itself recorded (a failed index
+    run, a .gitignore that could not be written) is in `failed` but not in
+    w.failed_gates, and it always withdraws, as before. Judged from what
+    execute_wire actually did: a .gitignore whose block is now present and
+    correct (written by this command, or already correct) counts, as does an
+    index plan that ran (its failure, if any, is the execution failure above)."""
+    if "project_files" not in w.failed_gates:
+        return False
+    if w.index_plan is not None and not w.index_plan.blocked:
+        return True
+    root = view.new_project_root or str(c.project_dir())
+    try:
+        plan = si.plan_gitignore_block(root)
+    except OSError:
+        return False
+    return plan["action"] == "unchanged"
+
+
+def forget_failed_opt_ins(c, view, result, failed, source, w=None):
     """Withdraw only consent added by this command for changes that failed."""
     fresh = {line.split(": ", 1)[1].split(" (", 1)[0] for line in result.get("consent_recorded", [])
              if line.startswith("opt-in: ")}
     gone = opt_out(c, [n for n in failed if n in fresh and n != "project_files"], source)
-    if "project_files" in failed and view.new_project_root:
+    if ("project_files" in failed and view.new_project_root
+            and not (w is not None and _project_change_happened(c, view, w, failed))):
         if si.withdraw_project_root(view.new_project_root, source, c.home, c.env,
                                     revoke_empty="project_files" in fresh):
             gone.append("project_files")
@@ -1419,6 +1443,12 @@ def build_wire(c, view, post_install=True):
     w.wire_tools = [t for t in candidates if t not in w.skipped]
     if not w.wire_tools:
         w.notes.append("nothing to wire: no selected tool has both wire consent and an installed binary")
+        # om/F-P3-4: no tool is wired, so no gated project change (the .gitignore
+        # block or the Graphify index) can happen in this command; a fresh
+        # project_files opt-in for this root must not be kept. (project_refused
+        # already marked the gate above when the root cannot take it.)
+        if not view.project_refused and "project_files" in view.p_opts:
+            w.failed_gates.add("project_files")
         return w
     versions = {t: v["version"] for t, v in c.versions(rt.ACTIVE_TOOLS, manifest0).items() if v["ok"]}
     token = rt.manifest_hash(c.env, c.home)
@@ -1640,12 +1670,44 @@ def build_wire(c, view, post_install=True):
         if "graphify" in w.wire_tools and not refusal:
             plan = si.plan_graphify_index(project, c.ctx)
             w.index_plan = plan
-            if not plan.blocked:
+            if plan.blocked:
+                if granted:  # the opt-in is for a change that cannot happen: a failure, not silence
+                    w.errors.append("graphify index not planned: %s" % plan.blocked)
+                    # Mark the gate failed here; forget_failed_opt_ins withdraws
+                    # it only when no project change happened at all, so a
+                    # .gitignore written by this same command keeps the opt-in,
+                    # as with a refused .gitignore alongside a successful index.
+                    w.failed_gates.add("project_files")
+            else:
                 for step in plan.steps:
                     w.items.append(_command_item(step.argv, step.describe(), "project_files", granted))
                 w.notes.extend(plan.disclosures)
                 if not granted and "project_files" not in w.pending_gates:
                     w.pending_gates.append("project_files")
+        # om/F-P3-4: when the opt-in was given with this command for this root but
+        # neither gated project change was planned or already holds, the fresh
+        # root grant must be withdrawn (CHANGELOG: withdrawn "on every failure
+        # path"). An already-correct .gitignore block satisfies the gate (as
+        # telemetry already off does), and a blocked or refused plan has already
+        # marked the gate above; a CI skip of planned work is a reported skip,
+        # not a failure, so it keeps the grant (execute_wire notes it). A grant made
+        # earlier (not by this command) is never withdrawn here: the mark only
+        # withdraws consent this command recorded (forget_failed_opt_ins).
+        if granted and "project_files" in view.p_opts and not refusal:
+            gitignore_planned = w.gitignore_plan is not None and w.gitignore_plan["action"] not in ("refused",)
+            index_planned = w.index_plan is not None and not w.index_plan.blocked
+            index_blocked = w.index_plan is not None and bool(w.index_plan.blocked)
+            if not gitignore_planned and not index_planned:
+                # No gated project change happened or is already satisfied. When
+                # the index was blocked that was already marked a failure above;
+                # when neither tool planned any work the gate is marked failed
+                # now - unless CI skipped planned work (a reported skip, decided
+                # in execute_wire), which the planned-work branches above cover.
+                if (hosts_mod.ci_active(c.env) and not index_blocked
+                        and not (w.gitignore_plan is None and w.index_plan is None)):
+                    pass  # CI skipped planned project work: keep the opt-in (execute_wire notes it)
+                else:
+                    w.failed_gates.add("project_files")
     return w
 
 
@@ -2077,7 +2139,7 @@ def cmd_wire(c, repair=False):
                                rollback_source)
         raise
     result.update(outcome)
-    forget_failed_opt_ins(c, view, result, outcome.get("failed_opt_ins", ()), rollback_source)
+    forget_failed_opt_ins(c, view, result, outcome.get("failed_opt_ins", ()), rollback_source, w)
     result["handshakes"] = handshake_summary(w.handshakes)
     result["disabled_tools"] = w.disabled
     result["installs"] = pre["installs"]
