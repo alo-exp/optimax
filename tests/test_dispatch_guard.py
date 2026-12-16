@@ -2712,8 +2712,8 @@ class StopHookTests(GuardCase):
         # AV4: the Stop tests assert a 3000-character budget, but four pending runs with long
         # paths, a 128-character session id and long model ids used to exceed it and lose
         # abandon commands. The cap is enforced in _stop_commands: whole lines are dropped
-        # from the middle, the first and last lines survive, and the text says how many
-        # lines were left out.
+        # last-run-first (the count line, assess guidance and the closing line survive), and
+        # the text says how many lines were left out.
         import dispatch_guard
         session = "s" * 128
         user = "u" * 128

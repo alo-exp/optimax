@@ -1937,9 +1937,10 @@ def _stop_commands(lines, windows):
     """Stop text within _STOP_LIMIT characters, whole lines only.
 
     Leave unsafe Windows commands out rather than printing incomplete commands. Then, while the text is over
-    the limit, drop whole lines from the middle (the first and last lines always stay) and say how many lines
-    were left out, so long paths or model ids cannot quietly lose the abandon commands at the end. A text
-    still over the limit with nothing left to drop (too few lines) is left as it is: no line is ever cut."""
+    the limit, drop whole lines and say how many lines were left out. The heading, the count line, the
+    assess guidance and the closing line stay: dropping stops at the last run's lines backwards (its abandon
+    line, its receipt line and its ``run ...`` line together), then other commands backwards, then other
+    prose. A text still over the limit with nothing left to drop is left as it is: no line is ever cut."""
     if windows:
         usable = [line for line in lines if not line.startswith("python3 ") or not re.search(r"<[^>]+>", line)]
         if len(usable) < len(lines):
@@ -1950,16 +1951,70 @@ def _stop_commands(lines, windows):
 
     kept = list(lines)
     omitted = 0
-    # Drop from just past the first line, so the heading and the closing line survive; the note that
-    # replaces the dropped lines is itself a line, so it is kept in the budget as the count grows.
-    while len(kept) > 2:
-        total = len("\n".join(kept)) + (len(_note(omitted + 1)) + 1 if omitted else 0)
-        if total <= _STOP_LIMIT:
-            break
-        del kept[1]
-        omitted += 1
+
+    def _total(candidate, drops):
+        return len("\n".join(candidate)) + (len(_note(drops + 1)) + 1 if drops else 0)
+
+    def _drop(indexes):
+        nonlocal omitted
+        for index in sorted(indexes, reverse=True):
+            del kept[index]
+            omitted += 1
+
+    # The heading (index 0), the count line (index 1), the assess guidance and the
+    # Claude-vs-Codex distinction stay until every command line is gone; the closing
+    # line (last) is never dropped in the command/prose passes below.
+    def _protected(line):
+        return ("assess_json_template" in line or "Claude has no agent ID to block by" in line
+                or "a Codex token message can still be denied" in line or " helper run" in line)
+
+    def _run_groups():
+        groups = []
+        for index, line in enumerate(kept):
+            if " abandon " in line:
+                run_id = line.rsplit(" ", 1)[-1]
+                if run_id.startswith("--"):
+                    run_id = line.rsplit(" ", 2)[-2] if " -- " in line else run_id
+                group = [index]
+                for other, text in enumerate(kept):
+                    if text.startswith("run " + run_id + " ("):
+                        group.append(other)
+                    elif other < index and text.startswith("python3 ") and run_id in text:
+                        group.append(other)
+                    elif ("codex" in text and run_id[:12] in text and "--task-name" in text):
+                        group.append(other)
+                if len(group) > 1:
+                    groups.append(sorted(set(group)))
+        return groups
+
+    while _total(kept, omitted) > _STOP_LIMIT:
+        more = [index for index, line in enumerate(kept)
+                if index > 1 and line.startswith("(") and " more not shown." in line]
+        if more:
+            _drop(more)
+            continue
+        warning = [index for index, line in enumerate(kept)
+                   if index > 1 and line.startswith("Where the direct parent could not be verified")]
+        if warning:
+            _drop(warning)
+            continue
+        groups = _run_groups()
+        if groups:
+            _drop(groups[-1])
+            continue
+        commands = [index for index, line in enumerate(kept)
+                    if index > 1 and index < len(kept) - 1 and line.startswith("python3 ")]
+        if commands:
+            _drop(commands[-1:])
+            continue
+        prose = [index for index, line in enumerate(kept)
+                 if 1 < index < len(kept) - 1 and not _protected(line)]
+        if prose:
+            _drop(prose[-1:])
+            continue
+        break
     if omitted:
-        kept.insert(1, _note(omitted))
+        kept.insert(2 if len(kept) > 2 else 1, _note(omitted))
     return "\n".join(kept)
 
 
