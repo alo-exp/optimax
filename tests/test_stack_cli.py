@@ -4383,6 +4383,63 @@ class ProjectFilesScopeTests(StackCase):
         self.assertEqual(self.wire(one)[0], 0)
         self.assertFalse((one / ".gitignore").exists())
 
+    def test_a_new_project_root_is_listed_in_consent_needed_and_recorded(self):
+        self.full_stack()
+        one = self.repo("one")
+        stack.si.opt_in(["project_files"], "legacy", self.home, self.env)  # a 0.7.5 grant: no recorded root
+        line = "opt-in: project_files (%s)" % os.path.realpath(str(one))
+        args = ("wire", "--tools", "graphify", "--platform", "claude", "--project", str(one),
+                "--opt-in", "project_files")
+        code, result = self.js(*args, "--dry-run")
+        self.assertEqual(code, 0, result)
+        self.assertIn(line, result["consent_needed"])
+        code, result = self.js(*args, "--yes")
+        self.assertEqual(code, 0, result)
+        self.assertIn(line, result["consent_recorded"])
+        self.assertTrue(stack.si.opted_in_for(one, self.home, self.env))
+        self.assertEqual(stack.si.project_roots(self.home, self.env), [os.path.realpath(str(one))])
+
+    def test_a_project_root_granted_for_another_repository_is_listed_for_this_one(self):
+        self.full_stack()
+        one, two = self.repo("one"), self.repo("two")
+        stack.si.grant_project_root(two, "fixture", self.home, self.env)
+        line = "opt-in: project_files (%s)" % os.path.realpath(str(one))
+        args = ("wire", "--tools", "graphify", "--platform", "claude", "--project", str(one),
+                "--opt-in", "project_files")
+        code, result = self.js(*args, "--dry-run")
+        self.assertEqual(code, 0, result)
+        self.assertIn(line, result["consent_needed"])
+        code, result = self.js(*args, "--yes")
+        self.assertEqual(code, 0, result)
+        self.assertIn(line, result["consent_recorded"])
+        self.assertTrue(stack.si.opted_in_for(one, self.home, self.env))
+        self.assertTrue(stack.si.opted_in_for(two, self.home, self.env))
+
+    def test_a_project_root_already_granted_is_not_listed_again(self):
+        self.full_stack()
+        one = self.repo("one")
+        stack.si.grant_project_root(one, "fixture", self.home, self.env)
+        args = ("wire", "--tools", "graphify", "--platform", "claude", "--project", str(one),
+                "--opt-in", "project_files")
+        code, result = self.js(*args, "--dry-run")
+        self.assertEqual(code, 0, result)
+        self.assertFalse(any(l.startswith("opt-in: project_files") for l in result["consent_needed"]), result)
+        code, result = self.js(*args, "--yes")
+        self.assertEqual(code, 0, result)
+        self.assertFalse(any(l.startswith("opt-in: project_files") for l in result["consent_recorded"]), result)
+
+    def test_a_failed_new_root_grant_from_a_legacy_opt_in_is_withdrawn(self):
+        self.full_stack()
+        one = self.repo("one")
+        stack.si.opt_in(["project_files"], "legacy", self.home, self.env)
+        (one / ".gitignore").write_text("# === agentmemory managed block ===\n.agentmemory/*\n")  # no end marker
+        code, result = self.js("wire", "--tools", "agentmemory", "--yes", "--platform", "claude",
+                               "--project", str(one), "--opt-in", "project_files")
+        self.assertEqual(code, 1, result)
+        self.assertIn("project_files", result.get("opt_ins_not_kept", []))
+        self.assertFalse(stack.si.opted_in("project_files", self.home, self.env), result)
+        self.assertEqual(stack.si.project_roots(self.home, self.env), [])
+
 
 @needs_toml
 class HostDirectoryOverrideTests(StackCase):
