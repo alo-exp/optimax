@@ -51,6 +51,8 @@ class LedgerSyncTests(unittest.TestCase):
         self.environment = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "HOME": str(self.base / "home"),
+            # Windows Path.home() (performance._locked_windows) reads USERPROFILE, never HOME.
+            "USERPROFILE": str(self.base / "home"),
             "GIT_CONFIG_GLOBAL": str(self.base / "gitconfig"),
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_AUTHOR_NAME": "Optimax Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
@@ -58,6 +60,9 @@ class LedgerSyncTests(unittest.TestCase):
             "OPTIMAX_PREFS_PATH": str(self.base / "home" / "prefs.json"),
         }
         self._expected_systemroot = os.environ.get("SYSTEMROOT")
+        if self._expected_systemroot is not None:
+            # clear=True below would otherwise drop SYSTEMROOT for git/child processes on Windows.
+            self.environment["SYSTEMROOT"] = self._expected_systemroot
         patcher = patch.dict(os.environ, self.environment, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
