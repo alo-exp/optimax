@@ -1219,7 +1219,7 @@ class Engine:
         if not access.directory_present:
             return []
         with nullcontext(access.directory_fd) as directory_fd:
-            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
             try:
                 if directory_fd is None:
                     descriptor = _open_without_following(self.path, flags)
@@ -2060,7 +2060,7 @@ class Engine:
         """Read exact bytes, or check existence, without following a symlink."""
         if not access.directory_present:
             return None
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
         try:
             if access.directory_fd is None:
                 descriptor = _open_without_following(self.path, flags)
@@ -2131,7 +2131,7 @@ class Engine:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         for attempt in range(100):
             name = "%s.corrupt-%s%s" % (self.path.name, stamp, "" if attempt == 0 else "-%d" % attempt)
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
             try:
                 if access.directory_fd is None:
                     descriptor = os.open(self.directory / name, flags, 0o600)
