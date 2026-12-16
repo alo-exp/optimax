@@ -2273,8 +2273,12 @@ def run_verify(c):
     codex_config = hosts_mod.read_codex_servers(cfg_path)
     codex_servers, codex_problem = codex_config
     codex_unknown = "Codex registrations unknown in %s: %s" % (cfg_path, codex_problem) if codex_problem else ""
-    cm_state = hosts_mod.context_mode_state(c.home, c.env, codex_config=codex_config, project=c.project_dir())
-    cm_registered = cm_state != "absent"  # unknown keeps the overlap tools hidden, as when it is registered
+    cm_unreadable = []
+    cm_state = hosts_mod.context_mode_state(c.home, c.env, codex_config=codex_config, project=c.project_dir(),
+                                            unreadable=cm_unreadable)
+    # verify only: an unknown state is not registered, so LeanCTX's own execute/search/fetch/index tools are not a
+    # failure; retained categories (shell/memory/graph/sessions) still fail. Wire keeps the never-shrink treatment.
+    cm_registered = cm_state == "registered"
     if "leanctx" in exposed:
         shell = [t for t in exposed["leanctx"] if "shell" in str(t).lower()]
         effective = probes["leanctx"].get("effective_config", False)
@@ -2290,6 +2294,10 @@ def run_verify(c):
             add("leanctx-disabled-tools", "fail", "lean-ctx still exposes tools that another tool owns (memory, graph, "
                 "sessions) or that collide with agentmemory (disabled_tools incomplete): " + ", ".join(rest),
                 tools=rest)
+        elif cm_state == "unknown":
+            where = ", ".join(sorted({str(u.get("path", "")) for u in cm_unreadable if u.get("path")})) or "a host config"
+            add("leanctx-disabled-tools", "warn", "Context Mode state is unknown: %s cannot be read, so whether "
+                "lean-ctx overlap tools should stay hidden is unverified until the config can be read" % where, tools=[])
         else:
             add("leanctx-disabled-tools", "pass" if effective else "warn",
                 "lean-ctx exposes only the tools it owns" if effective else
