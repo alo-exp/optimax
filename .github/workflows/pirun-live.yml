@@ -1,0 +1,40 @@
+name: pirun-live
+# Tests for the live Pi launcher and helpers in lane-perf-live/ (pirun, piheavy shim, agent-dir and upgrade-job fixes).
+on:
+  pull_request:
+    paths: ['lane-perf-live/**', '.github/workflows/pirun-live.yml']
+  push:
+    branches: [main]
+    paths: ['lane-perf-live/**', '.github/workflows/pirun-live.yml']
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: pirun suite (fake sandbox-exec)
+        working-directory: lane-perf-live/pirun
+        run: PATH=$PWD/testbin:$PATH ./test-pirun.sh
+      - name: agent-dir compaction tests
+        working-directory: lane-perf-live/agentdirs
+        run: python3 -m unittest -v test_fix_compaction
+      - name: upgrade-job tests
+        working-directory: lane-perf-live/autoupgrade
+        run: python3 -m unittest -v test_autoupgrade
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: GNU timeout on PATH
+        run: |
+          command -v timeout || { brew list coreutils >/dev/null 2>&1 || brew install coreutils; echo "$(brew --prefix)/opt/coreutils/libexec/gnubin" >> "$GITHUB_PATH"; }
+      - name: pirun suite under the real sandbox-exec and macOS /bin/bash
+        working-directory: lane-perf-live/pirun
+        run: /bin/bash --version | head -1 && ./test-pirun.sh
+      - name: agent-dir and upgrade-job tests
+        run: |
+          (cd lane-perf-live/agentdirs && python3 -m unittest test_fix_compaction)
+          (cd lane-perf-live/autoupgrade && python3 -m unittest test_autoupgrade)
