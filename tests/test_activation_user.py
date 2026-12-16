@@ -944,6 +944,35 @@ class SessionHolderUserTests(HookSandbox):
         self.assertEqual((len(status), len(on)), (1, 1), text)
         return status[0], on[0]
 
+    def test_case_mismatched_env_id_names_the_holder_spelling_in_the_printed_status(self):
+        # fh/F-PXa-3: OPTIMAX_USER wins over the session holder in resolve_user, but only in letter case here.
+        # The printed status must still name the holder's spelling, or the controller refuses it for case.
+        self.hold("alice")
+        env = dict(self.env, OPTIMAX_USER="Alice")
+        text = self.text("resume", env=env)
+        self.assertIsNotNone(text)
+        status = [command for command in self.commands(text) if command.endswith(" status")][0]
+        self.assertIn("--user alice --session sess-123 status", status)
+        self.assertNotIn("finds it by itself", text)
+        self.assertNotIn("--user Alice", text)
+        self.assertIn("already recorded under alice", text)
+
+    def test_case_mismatched_env_default_id_names_the_holder_spelling_without_the_source_flag(self):
+        # A standing default whose owner is the holder's id in another letter case than OPTIMAX_USER:
+        # resolve() gates the default off on the case mismatch, so use a default under the env spelling itself.
+        # The mismatch branch must name the holder in status and on, and drop --source (an auto:* on is refused
+        # for an id other than the default's own spelling).
+        self.put(self.user_file(), record("on", "user", user="Alice"))
+        self.hold("alice")
+        env = dict(self.env, OPTIMAX_USER="Alice")
+        text = self.text("startup", env=env)
+        self.assertIsNotNone(text)
+        status = [command for command in self.commands(text) if command.endswith(" status")][0]
+        self.assertIn("--user alice --session sess-123 status", status)
+        self.assertNotIn("--source", text)
+        self.assertIn("on --user alice", text)
+        self.assertNotIn("finds it by itself", text)
+
     def test_the_printed_status_reports_on_for_a_session_held_under_the_pin(self):
         activation.write_pin(self.root, "carol", now=NOW)
         self.hold("carol")
