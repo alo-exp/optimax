@@ -332,6 +332,7 @@ Other scripts:
 - `instruction_audit.py` no longer lets a refused symbolic link hide the real file it points to: with `CLAUDE.md` linked to `AGENTS.md` (or `AGENTS.override.md` linked to `AGENTS.md` on Codex), the real `AGENTS.md` is now read and checked, and the link is still refused.
 - `native_dispatch.py`, `ladder.py` and `performance.py` (request file and stdin), `receipt.py pi-preflight` (`models.json`, Claude run meta file) and `activation.py` (preference, team and consent files) read JSON with or without a UTF-8 byte order mark. Before, a request or `models.json` saved by Windows PowerShell 5.1 or Notepad failed with `Unexpected UTF-8 BOM`, and a hand-edited preference or team file with a BOM was ignored as corrupt.
 - Receipt JSONL transcripts now accept a leading UTF-8 byte order mark without misclassifying the first record as truncated.
+- `native_dispatch.py` matches a reservation's stored model id to the supported-model member that names the same model, ignoring case, a vendor prefix and surrounding whitespace, and emits that member, so a prefixed stored spelling no longer refuses a Codex dispatch.
 
 Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed here):
 
