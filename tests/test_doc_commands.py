@@ -1252,6 +1252,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('powershell-only caveat that names the git bash heredoc alternative',), "the newest CHANGELOG section")
 
+    def test_windows_ledger_and_backup_open_in_binary_mode(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('damaged-ledger backup in binary mode, so the backup is the original byte for byte',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
