@@ -124,6 +124,22 @@ class ReceiptTestCase(unittest.TestCase):
         except ValueError:
             raise AssertionError(f"exit {result.returncode}: {stream} is not one JSON object:\n{text[-2000:]}") from None
 
+    def test_run_script_child_env_names_the_fixture_home_on_windows(self):
+        # Windows ntpath/Path.home() read USERPROFILE, never HOME: the child env
+        # run_script hands to receipt.py must name the fixture home under both keys
+        # or tilde/default-location lookups miss the fixture there.
+        captured = {}
+
+        def fake_run(args, **kwargs):
+            captured.update(kwargs)
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        with patch.object(subprocess, "run", side_effect=fake_run):
+            self.run_script("claude", "--agent-id", "x")
+        env = captured.get("env", {})
+        self.assertEqual(env.get("USERPROFILE"), str(self.tmp / "home"))
+        self.assertEqual(env.get("HOME"), str(self.tmp / "home"))
+
     def claude(self, agent, *extra):
         return self.run_script("claude", "--agent-id", agent, "--projects-dir", str(self.projects), *extra)
 
@@ -1542,6 +1558,10 @@ class TildeOverrideReceiptTests(ReceiptTestCase):
         shutil.copytree(self.projects, self.home / ".claude-alt" / "projects")
         shutil.copytree(self.sessions, self.home / ".codex-alt" / "sessions")
         self.env = {"HOME": str(self.home)}
+
+    def test_env_names_the_fixture_home_on_windows(self):
+        self.assertEqual(self.env.get("USERPROFILE"), str(self.home))
+        self.assertEqual(self.env.get("HOME"), str(self.home))
 
     def test_find_claude_finds_the_transcript_through_a_tilde_claude_config_dir(self):
         absolute = self.run_script("claude", "--agent-id", LIVE_AGENT, "--session-id", LIVE_SESSION,
