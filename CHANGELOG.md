@@ -235,7 +235,7 @@ Controller (`performance.py`):
 - Retired sync cleanup preserves and reports ambiguous sibling files instead of deleting them by name.
 - Status and off can inspect and disable recorded legacy session IDs, while new sessions still require dispatch-compatible IDs.
 - Clarified the size limit and backup exceptions for damaged-ledger `off` recovery.
-- Windows one-line JSON templates use PowerShell stop-parsing and explain when to use a request file instead.
+- Windows one-line JSON templates use PowerShell stop-parsing (`--%`) and are for PowerShell only. The Windows dispatch denial and the controller docs say so and name a request file for any other shell, instead of pointing other shells at `prepare_json_template`.
 - Damaged-ledger `off` guidance now separates repair from recording: it backs up and cuts the damaged tail, and records a new off event only when the retained state needs one, so a prefix that already has the session off repairs with `changed` false and no new row while `ledger_repaired` reports the repair.
 
 Receipt (`receipt.py`):
