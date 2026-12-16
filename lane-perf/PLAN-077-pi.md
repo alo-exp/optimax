@@ -148,16 +148,25 @@ that the argv contains `--no-skills --offline --no-context-files` and that freeh
 From the ranked list (REPORT.md section 3, items 1 and 2), prototyped in `lane-perf/pirun-next/`, revised after the
 Advisor review (A1, A5, A6, A18-A23).
 
-**How many Pi runs can go in parallel (answer to the owner, 2026-12-16):** up to **12 at once** per Mac by default
-(count gate `PICAP 12`, inside the Mac-wide `pigate 24`), and up to 12 per model pool (AIMD-t). Mac load changes only
-when a **new** run may start: a new run waits while the 1-minute load average is above the core count (10 on this
-Mac) or no core is idle, and running lanes are never stopped. Test and build commands inside lanes are a separate,
-smaller queue: 2 at a time on this Mac (`PIHEAVY`). Today's fixed cap of 4 is what throttles lanes; it is replaced, not
-kept as a floor. Simulated on the rung-9 workload (`tools/admit_sim.py`, AIMD-t capped by the count gate, rerun
-2026-12-16 in the cloud): count gate 4 = 211 min, 5 = 170 min, 8 = 134 min, 12 = 120 min. The draft's
-`clamp(ncpu/2, 2, 6)` (5 here) was withdrawn (A6): it would throttle CPU-light reviewer lanes (most of a Fable lane is
-waiting about 89 s for a first token) to stop a CPU problem that came from test runs, which the load gate and the
-heavy queue already target. Pi itself starts light: 8 at once cost 0.44 s more to first answer than 1 (V9).
+**How many Pi runs can go in parallel (owner's rule, 2026-12-16 17:46Z):** there is **no fixed or core-count cap**.
+The number of Pi runs is set by sustained CPU use and by OmniRoute's per-pool limit only:
+* CPU gate: pirun measures real CPU use (busy share of all cores, from `top -l 2 -n 0` on macOS, or `/proc/stat` on
+  Linux; not the 1-minute load average, which counts waiting processes and overstated use on 17 Dec), sampled every
+  15 s and averaged over the last 3 minutes. New runs stop being admitted while that average is **80% or more** of
+  total capacity (800% of 1000% on this 10-core Mac) and start again once it falls **below 70%** (hysteresis, so it
+  does not flap). Running lanes are never stopped or paused. Because CPU use lags a start, at most 2 new runs start
+  per 15 s sample, so a burst of queued lanes ramps up over about a minute instead of all at once.
+* Per-pool limit (the OmniRoute bound, AIMD-t below): each model pool, such as all Ember lanes, starts with **3 runs
+  at once**, gains one per 5 busy error-free minutes up to 12, and halves on a capacity error.
+* So on this Mac the ceiling is 12 per pool times the pools in use, and the CPU gate is the only Mac-wide limit. Today's
+  `pigate 24` and `PICAP` caps are not used by the vendored pirun (the per-pool limit covers OmniRoute).
+* Test and build commands inside lanes still go through the heavy shim (2 at a time here) as a safety net; full
+  suites do not run on the Mac (testing rule), so it should rarely queue.
+Why: the 17 Dec overload came from lanes running test suites (below), not from Pi; Pi starts light (8 at once cost
+0.44 s more to first answer than 1, V9) and most of a reviewer lane is waiting for the model (about 89 s to a first
+token on Fable). The core-count cap (`clamp(ncpu/2, 2, 6)`, 5 here) and the `PIFREECORES` check are withdrawn (A6 and
+the owner's rule). Simulated on the rung-9 workload (`tools/admit_sim_gate.py`): a fixed cap of 4 takes 211 min,
+5 takes 170 min, and per-pool AIMD-t with no other cap takes 120 min.
 
 * Holds:
   - A quota error with a reset time holds until the reset plus a pad, bounded by `--max-hold`; the stated reset is an
@@ -175,25 +184,24 @@ heavy queue already target. Pi itself starts light: 8 at once cost 0.44 s more t
     lane-084 replay finishes on its own under the defaults, not only under the replay's 5 s / 120 s. Past
     `--max-hold` pirun exits 75 (`quota-exhausted` or `capacity-exhausted`); pirun's own queue requeues an exit-75 lane
     once after a further `--max-hold`, never instantly (no spin), and a second 75 is reported to the driver.
-* Admission, all gates composed (effective limit = the minimum of the three, A6):
-  1. Count gate: `PICAP` default 12, global across pools (one slot dir per Mac, as today). An explicit `PICAP` wins;
-     values above `2 x ncpu` are logged as a warning.
-  2. Per-pool AIMD-t: start 3, +1 per 5 minutes **in which the pool had a running lane and no capacity error**
+* Admission, gates composed: a new run starts only when its pool's AIMD-t limit has room **and** the CPU gate is open.
+  1. Per-pool AIMD-t: start 3, +1 per 5 minutes **in which the pool had a running lane and no capacity error**
      (no growth while idle or holding, so the cap is not back at 12 the moment an outage ends, A22), halve on a
      non-quota capacity error (quota signals go to holds only), max 12 per pool (inside the Omni thread's tested
      72-concurrent ceiling, I6). State lives in `~/.local/state/pirun/pools/<pool>`, written atomically, and resets
      to the start value when it is older than one hour.
-  3. Load gate: a new run waits while the 1-minute load is above `PILOADMAX` (default `ncpu`) or fewer than
-     `PIFREECORES` (default 1) cores are idle, checked every 15 s, logged `load hold`, using no try. It is checked
-     again **after** the slot is taken; if over, the slot is released and the run waits again (A21). A running lane
-     is never stopped by it.
+  2. CPU gate (above): closed at a 3-minute average of 80% or more of all cores, reopened below 70%, at most 2 starts
+     per 15 s sample. The CPU source is a command (`PICPUCMD`, default the platform sampler) so tests can fake it. It
+     is checked again **after** the pool slot is taken; if closed, the slot is released and the run waits again
+     (A21). Waits are logged `cpu hold` and use no try. A running lane is never stopped by it.
   Slots are given in FIFO ticket order, and `PIPRIO=high` (resumed lanes and the driver's critical path) goes ahead of
   normal tickets (A23).
 * CPU evidence (2026-12-17 01:51 Sydney): 15 fix10 queues restarted at once under PICAP 12 gave 12 to 13 Pi agents,
   about 89 Python processes on 10 cores (8 performance, 2 efficiency) and a 1-minute load of 290 to 371, with 76% of
   memory free. The limit was the tests the agents ran (`python3 -m unittest test_platform_guards` parses the whole
-  repo), not Pi and not OmniRoute. That is why the load gate and the heavy queue, not the count gate, carry the CPU
-  protection.
+  repo), not Pi and not OmniRoute. That is why the CPU gate and the heavy queue, not a count cap, carry the CPU
+  protection. The 1-minute load (290 to 371) also shows why load is the wrong signal: it counts runnable processes,
+  so it reads many times the core count while CPU use cannot exceed 100% of capacity.
 * Heavy-command queue (a safety net, not the plan; testing rule below), rebuilt as a real PATH shim (A19, A20): pirun
   puts the shim dir first on the sandboxed `PATH`; the shim dispatches on its own name (`python3`, `pytest`, `npm`,
   `go`, `cargo` symlinks), finds the real binary on `PATH` minus its own dir, and queues only heavy argv
@@ -215,12 +223,14 @@ heavy queue already target. Pi itself starts light: 8 at once cost 0.44 s more t
 * CPU-aware admission prototype: accepted at 96 of 96 checks (pirun-next d241e27, five TDD cycles); each cycle's red
   reproduced by the orchestrator (`run/P2-review.md`), and the full suite rerun independently in a Claude cloud
   session on 2026-12-16 in the foreground with the faked sandbox: **96 pass, 0 fail** (A7). AIMD-t, the A1 and A18
-  hold fixes, the PATH shim and the post-slot load recheck are not prototyped and are build-thread cycles.
+  hold fixes, the PATH shim and the CPU-use gate (which replaces P2's load-average, free-core and `PICAP` cycles) are not prototyped and are build-thread cycles.
 
 Tests first, one cycle per behaviour: hold only on a failed try's final error (a finished lane whose tool output
 contains the pattern is not held, A1); a pool success clears the hold; pool keys from the pool table; exit 75 and one
-delayed requeue; the replay under the default hold values; count gate default 12 from a faked `ncpu`; AIMD-t increase
-only while busy, halve, floor, per-pool isolation, shared state under concurrent writers, stale-state reset; load
+delayed requeue; the replay under the default hold values; no core-count cap (a faked 2-core machine still admits
+per the pool limit); the CPU gate closing at a faked 80% 3-minute average, staying closed at 75%, reopening below 70%,
+and at most 2 starts per sample; AIMD-t increase
+only while busy, halve, floor, per-pool isolation, shared state under concurrent writers, stale-state reset; CPU
 recheck after the slot; FIFO and `PIPRIO` order; shim via a `python3` symlink, nested heavy command at `PIHEAVY=1`,
 bounded wait failure, exit code and signals passed through; a test that pirun's brief template contains the
 light-tests-only line.
@@ -324,11 +334,11 @@ The cost that matters is the rerun (V6).
 Put to the owner as decision cards on 2026-12-16 (each with a recommended option; answers are recorded here when they
 arrive):
 
-1. **How many Pi runs at once** (V5): recommended up to 12 (count gate 12, per-pool AIMD-t to 12), with the load gate
-   (new runs wait above load 10 or with no idle core) and 2 heavy commands at a time. Alternatives: 5 by core count
-   (`ncpu/2`, the withdrawn draft), or keep today's fixed 4.
-2. **Hold defaults** (V5): recommended `--hold 300 --max-hold 7200` (lanes ride out a 2-hour outage), alternative
-   `--max-hold 1800` (lanes give up after 30 minutes and are requeued).
+1. **How many Pi runs at once** (V5): decided by the owner in words on 2026-12-16 17:46Z (the card was withdrawn):
+   no core-count cap; sustained CPU use decides (throttle new starts at 80%+ of all cores, unthrottle below 70%),
+   with the per-pool limit (3 to start, up to 12) as the OmniRoute bound.
+2. **Hold defaults** (V5): decided by the owner on the card, 2026-12-16 17:47Z: **up to 2 hours**
+   (`--hold 300 --max-hold 7200`).
 3. **Vendored Pi location and pin bumps** (V1): recommended `~/.optimax/vendor/pi/<version>`, installed with `npm ci`
    from a lock committed in Optimax, bumped only by an Optimax PR.
 4. **Resume (V6) in 0.7.7**: recommended switch in 0.7.7 behind the V6 contract and safety tests; alternative keep

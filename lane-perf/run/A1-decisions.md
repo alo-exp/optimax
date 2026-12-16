@@ -46,3 +46,10 @@ deciding; "checked" names what I looked at. Accepted items are folded into `../P
 | A26 | S3 | Accept | Session dir lock, at most 2 resumes per lane, no resume after exit 124; `--session-id` existence checked against the pinned `pi --help` in the contract test, else `--session-dir` + `--continue` only. |
 | I9-I13 | - | Accept | Added to section 10. |
 | Open choices | - | Accept in part | Owner cards only for choices that change the goal or cost: parallelism, hold defaults, vendored location/pin, V6 in 0.7.7, pirun-next adoption. Decided in the plan (recorded): shim max wait, priority classes, AIMD state location/reset, Node pinning, session retention, CI runner OS, AIMD max, PIHEAVY. |
+
+## Owner follow-up, 2026-12-16 17:46Z (in words, original Pi thread)
+"It should be dynamically based on current CPU load, not core count. Throttle only if sustained load over combined
+80%+ across all CPUs ... and dynamically unthrottle again." So A6's fix becomes: no count gate at all; a CPU-use gate
+(3-minute average, close at 80%, reopen below 70%, at most 2 starts per 15 s) plus the per-pool AIMD-t limit. The
+load-average and `PIFREECORES` checks of A21 are replaced by that gate (the post-slot recheck stays). The parallelism
+card was withdrawn. Hold card answered 17:47Z: up to 2 hours.

@@ -13,8 +13,10 @@ cards; their answers go into PLAN section 11.
 - V3: a compaction override for every model, Ember included, proven by a behaviour test with a small fake window.
 - V4: `--no-skills --offline --no-context-files`; freehand through `PI_FREEHAND=1` (freehand 0.2.0 reads it), and its
   activation is asserted, not assumed.
-- V5: **up to 12 Pi runs at once** (12 per model pool via AIMD-t); new runs wait while the Mac's 1-minute load is
-  above its core count or no core is idle; tests and builds queue 2 at a time through a real PATH shim. Holds match
+- V5 (owner's rule, 17:46Z): **no fixed or core-count cap on Pi runs**. New runs stop being admitted while real CPU
+  use, averaged over 3 minutes, is 80% or more of all cores, and resume below 70%; running lanes are never stopped;
+  at most 2 starts per 15 s so bursts ramp up. Each model pool starts at 3 runs at once and grows to 12 (the
+  OmniRoute bound). Tests and builds still queue 2 at a time through a real PATH shim as a safety net. Holds match
   only a failed try's final error, are keyed by quota pool, clear on success, and last up to 2 hours by default.
 - V6: resume interrupted lanes instead of rerunning, with a fallback to a fresh rerun, a worktree fingerprint, a
   session lock and limits.
@@ -34,8 +36,8 @@ cards; their answers go into PLAN section 11.
   pattern on every try, so a finished lane can be rerun. It must be fixed before pirun-next goes live.
 
 ## Decision cards (2026-12-16)
-1. How many Pi runs at once: recommended up to 12, load-gated.
-2. Outage hold: recommended up to 2 hours.
+1. How many Pi runs at once: card withdrawn; the owner decided in words (CPU-use gate, no core-count cap).
+2. Outage hold: owner chose up to 2 hours.
 3. Vendored location and pin bumps: recommended `~/.optimax/vendor`, bumped by an Optimax PR.
 4. Resume in 0.7.7: recommended yes.
 5. pirun-next adoption: recommended as the base of the 0.7.7 vendored pirun; live `~/.local/bin/pirun` untouched.
