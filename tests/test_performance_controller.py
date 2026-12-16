@@ -3317,11 +3317,13 @@ class SessionGrammar(ControllerCase):
 
 
 class DeviceNameUsers(ControllerCase):
-    """P1-R1-01 (controller copy): an id whose part before its first dot is a Windows device name is refused."""
+    """P1-R1-01 (controller copy): a dotted id whose part before its first dot is a Windows device name is refused;
+    a dot-less device word (aux, con, COM0) names <id>-model-perf.csv, whose part before its first dot is not a
+    device name, so it stays valid and a 0.7.5 ledger written for it loads."""
 
-    REFUSED = ("aux.smith", "AUX.smith", "con", "con.x", "nul.tar", "com1.5", "COM0", "lpt0", "lpt9.txt", "prn.a.b",
-               "com0.x")
-    ALLOWED = ("auxiliary", "console.x", "smith.aux", "a.con", "com10", "lpt", "com", "nulled.x")
+    REFUSED = ("aux.smith", "AUX.smith", "con.x", "nul.tar", "com1.5", "lpt9.txt", "prn.a.b", "com0.x")
+    ALLOWED = ("aux", "con", "COM0", "lpt0", "auxiliary", "console.x", "smith.aux", "a.con", "com10", "lpt", "com",
+               "nulled.x")
 
     def setUp(self):
         super().setUp()
@@ -3338,6 +3340,23 @@ class DeviceNameUsers(ControllerCase):
         for user in self.ALLOWED:
             with self.subTest(user=user):
                 self.assertEqual(Engine(self.root, user).user, user)
+
+    def test_a_dotless_device_id_with_an_existing_ledger_loads_and_turns_off(self):
+        seeded = Engine(self.root, "u1")
+        seeded.set_enabled("s1", True)
+        path = seeded.path
+        records = read_records(path)
+        for row in records[1:]:
+            row[4] = "aux"
+            row[-1] = row[-1].replace('"user_id":"u1"', '"user_id":"aux"')
+        write_records(path, records)
+        path.rename(path.with_name("aux-model-perf.csv"))
+        engine = Engine(self.root, "aux")
+        self.assertEqual(engine.status("s1")["session_state"], "on")
+        self.assertEqual(engine.set_enabled("s1", False)["session_state"], "off")
+        self.assertTrue(engine.doctor()["healthy"])
+        with self.assertRaisesRegex(ValueError, "user must be an explicit safe user ID"):
+            Engine(self.root, "aux.smith")
 
     def test_the_cli_refuses_aux_smith_with_a_nonzero_exit_and_writes_nothing(self):
         done = self.cli(self.root, "aux.smith", "s1", "on")
