@@ -1276,6 +1276,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('no longer keeps a fresh `telemetry_off` or `service` opt-in',), "the newest CHANGELOG section")
 
+    def test_wire_drops_repair_and_disable_opt_ins_without_leanctx(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('new `repair_tool_config` or `disable_cm_plugin` opt-ins when leanctx is not wired',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
