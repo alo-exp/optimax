@@ -1114,6 +1114,19 @@ def platform_patch_violations(source, filename):
 
 
 class StaticPlatformChecks(unittest.TestCase):
+    def test_write_scanner_self_tests_stay_out_of_the_checkout(self):
+        recorded = []
+        real = tempfile.TemporaryDirectory
+
+        def recording(*args, **kwargs):
+            recorded.append(kwargs.get("dir", args[3] if len(args) > 3 else None))
+            return real(*args, **kwargs)
+
+        with mock.patch.object(tempfile, "TemporaryDirectory", recording):
+            self.test_write_scanner_catches_aliased_unsafe_helper()
+            self.test_write_scanner_catches_path_open_at_module_scope()
+        self.assertEqual(recorded, [None, None])
+
     def test_symlink_sweep_catches_public_helper(self):
         source = 'class Example:\n def helper(self):\n  os.symlink("a", "b")\n def test_example(self):\n  self.helper()\n'
         with tempfile.TemporaryDirectory() as directory:
