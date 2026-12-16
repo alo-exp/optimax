@@ -1106,10 +1106,13 @@ def session_holders(root, session, with_incomplete=False):
     return (holders, incomplete) if with_incomplete else holders
 
 
-def _scan_session(root, session, *, latest=False):
+def _scan_session_detail(root, session, *, latest=False):
+    """(holders, incomplete, byte_limited): `incomplete` when a file, byte, time or enumeration cut shortened
+    the scan; `byte_limited` only when a ledger file exceeded the byte limit (the case SessionStart must not
+    fall back from)."""
     if not (isinstance(session, str) and _SESSION_ID.fullmatch(session)):
-        return [], False
-    holders, incomplete = [], False
+        return [], False, False
+    holders, incomplete, byte_limited = [], False, False
     try:
         directory = os.path.join(str(root), "model-perf")
         deadline = time.monotonic() + _HOLDER_BUDGET
@@ -1126,6 +1129,7 @@ def _scan_session(root, session, *, latest=False):
                     options = {"latest": True} if latest else {}
                     found, truncated = _file_has_session(path, user, session, deadline, dir_fd, **options)
                     incomplete |= truncated
+                    byte_limited |= truncated
                     if latest and found is not None:
                         holders.append((user, found))
                     elif not latest and found:
@@ -1135,11 +1139,18 @@ def _scan_session(root, session, *, latest=False):
                 if time.monotonic() >= deadline:
                     incomplete = True  # the file may have been cut short by the deadline
     except (FileNotFoundError, NotADirectoryError):
-        return [], False
+        return [], False, False
+    except TimeoutError:
+        return [], True, False
     except OSError:
-        return [], True
+        return [], True, False
     except Exception:
-        return [], False
+        return [], False, False
+    return holders, incomplete, byte_limited
+
+
+def _scan_session(root, session, *, latest=False):
+    holders, incomplete, _byte_limited = _scan_session_detail(root, session, latest=latest)
     return holders, incomplete
 
 
@@ -1532,17 +1543,23 @@ def _hook_user(root, env, home, session=None):
 
     The ledger that already holds `session` counts as the controller counts it: only a single holder from a complete
     scan is the session's id (the controller passes no holder when several ledgers record the session, or when the
-    scan was cut short by the file cap or the time budget: a partial list proves nothing).
+    scan was cut short by the file cap, the time budget, or enumeration: a partial list proves nothing, so that step
+    is skipped and the next step applies). A ledger over the byte limit is the exception: no fallback id is chosen.
     """
     try:
-        holders, incomplete = session_holders(root, session, with_incomplete=True)
+        holders, incomplete, byte_limited = _scan_session_detail(root, session)
         if len(holders) > 1:  # several holders are proven even by a partial scan
             return dict(user_id=None, session_holders=holders)
-        if incomplete:
+        if byte_limited:
             return dict(user_id=None, scan_incomplete=True)
-        return resolve_user(root, env=env, home=home,
-                            session_user=holders[0] if holders and not incomplete else None,
-                            git_timeout=_HOOK_GIT_TIMEOUT)
+        found = resolve_user(root, env=env, home=home,
+                             session_user=holders[0] if holders and not incomplete else None,
+                             git_timeout=_HOOK_GIT_TIMEOUT)
+        if incomplete:
+            note = ("the session-ledger scan was incomplete (more than %d ledgers, or the %s s budget ran out), "
+                    "so no id was taken from a ledger; pass --user to be sure." % (_HOLDER_FILES, _HOLDER_BUDGET))
+            found = dict(found, note=" ".join(filter(None, (found.get("note"), note))))
+        return found
     except Exception:
         return dict(user_id=None, source="none", note=None, ask="none", others=[], reasons=[], candidate=None)
 
