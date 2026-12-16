@@ -1256,6 +1256,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('damaged-ledger backup in binary mode, so the backup is the original byte for byte',), "the newest CHANGELOG section")
 
+    def test_sessionstart_status_names_the_holder_spelling(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ("names the session holder's spelling in `--user`",), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
