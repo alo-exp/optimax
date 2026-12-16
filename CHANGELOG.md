@@ -457,6 +457,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - An agentmemory `.gitignore` block with only an opening marker still reports the missing end marker.
 - Installation instructions now preview wiring after installation with the intended opt-ins before approval.
 - A new repository root given with `--opt-in project_files` is listed in `consent_needed` and `consent_recorded` as `opt-in: project_files (<root>)` even when an older grant or a grant for another root exists, and a failed new-root grant made on top of such a grant is withdrawn.
+- `wire` no longer keeps a fresh `telemetry_off` or `service` opt-in when lean-ctx or agentmemory is not wired in that command (not selected, or named but not installed); the gated change is reported as not kept instead of recorded as granted.
 
 Release and packaging:
 
