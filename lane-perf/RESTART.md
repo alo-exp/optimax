@@ -37,3 +37,8 @@ Left to do, in the cloud:
 4. Final report in the thread with PLAN and REPORT attached; resolve the thread once the owner accepts.
 Note: the pirun-next prototypes need macOS `sandbox-exec` (testbin fakes it) and are Mac code; do not run their full
 suite in the cloud unless asked. Full suites go to GitHub CI per the owner's testing rule.
+
+## Cloud steps done, 2026-12-16 18:05Z
+1 to 4 above are done: Advisor report `run/A1.report.md`, decisions `run/A1-decisions.md`, plan revised (commit
+28b72b8 and after), five decision cards posted in the thread, `FINAL-REPORT.md` written. Left: record the owner's card
+answers in PLAN section 11, then the thread resolves. pirun-next's suite ran 96/0 in the cloud on Linux.

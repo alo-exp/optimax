@@ -1,0 +1,47 @@
+# Vendored Pi settings for 0.7.7: final report (2026-12-16 18:05Z, cloud)
+
+Result: the plan `PLAN-077-pi.md` is Advisor-reviewed and revised. The Advisor (Claude Opus 5.5 High, read-only, run
+in a Claude cloud session) said "ready with changes" with 26 findings (`run/A1.report.md`). I checked each against
+the files and accepted 25 in full and one in part (`run/A1-decisions.md`). Five owner choices are on decision
+cards; their answers go into PLAN section 11.
+
+## What the plan now recommends (one line each)
+- V1: Optimax vendors Pi and pi-freehand per version in `~/.optimax/vendor/pi/<version>`, installed by `npm ci` from a
+  lock committed in Optimax, Node major checked, one Pi version per run. The 04:15 job stays as it is for the
+  global Pi but defers its OmniRoute step while pirun is busy or holding.
+- V2: one generated agent dir per Pi version, read-only to lanes; freehand only, no lean-ctx, no user skills.
+- V3: a compaction override for every model, Ember included, proven by a behaviour test with a small fake window.
+- V4: `--no-skills --offline --no-context-files`; freehand through `PI_FREEHAND=1` (freehand 0.2.0 reads it), and its
+  activation is asserted, not assumed.
+- V5: **up to 12 Pi runs at once** (12 per model pool via AIMD-t); new runs wait while the Mac's 1-minute load is
+  above its core count or no core is idle; tests and builds queue 2 at a time through a real PATH shim. Holds match
+  only a failed try's final error, are keyed by quota pool, clear on success, and last up to 2 hours by default.
+- V6: resume interrupted lanes instead of rerunning, with a fallback to a fresh rerun, a worktree fingerprint, a
+  session lock and limits.
+- V7 to V9: unchanged apart from the sandbox allowlist (agent dir read-only, pirun state dirs writable) and
+  `PI_FREEHAND=1` in the rung table.
+- Section 10 adds interface points I9 to I13 for the OmniRoute thread (pool identity, drain signal, quota endpoint,
+  internal retries, recorded fixtures).
+
+## Evidence gathered in this cloud session
+- pirun-next d241e27 full suite, Linux container, faked `sandbox-exec`, foreground: **96 pass, 0 fail**. This
+  confirms the prototype's claim and shows the suite can run on Linux CI runners.
+- pi-freehand 0.2.0 source: boolean flag (`src/index.ts:29`), `PI_FREEHAND=1` activation (`:111`), preamble swap
+  (`:135-137`).
+- `tools/admit_sim_gate.py` (output `tools/admit_sim_gate.out`): on the rung-9 workload, a count gate of 4 takes
+  211 min, 5 takes 170 min, 12 takes 120 min.
+- Advisor finding A1 (S1) confirmed in code: `pirun-next/pirun.sh:316` greps the whole events file for the hold
+  pattern on every try, so a finished lane can be rerun. It must be fixed before pirun-next goes live.
+
+## Decision cards (2026-12-16)
+1. How many Pi runs at once: recommended up to 12, load-gated.
+2. Outage hold: recommended up to 2 hours.
+3. Vendored location and pin bumps: recommended `~/.optimax/vendor`, bumped by an Optimax PR.
+4. Resume in 0.7.7: recommended yes.
+5. pirun-next adoption: recommended as the base of the 0.7.7 vendored pirun; live `~/.local/bin/pirun` untouched.
+
+## Not done, on purpose
+- Nothing was run on the Mac, in Pi, or on a non-Claude model. The live `~/.local/bin/pirun` was not touched.
+- The A1, A18-A22 fixes, AIMD-t, the PATH shim and the V6 safety rules are not prototyped; they are test-first cycles
+  for the 0.7.7 build thread.
+- `m1/raw/` and secrets stay on the Mac.
