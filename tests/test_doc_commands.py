@@ -1296,6 +1296,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('mask url passwords and secret query values on every changed line',), "the newest CHANGELOG section")
 
+    def test_env_diffs_keep_unchanged_edge_lines(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('no longer show an unchanged first or last line as changed',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
