@@ -1921,7 +1921,6 @@ class LeanctxTelemetryCliTests(StackCase):
         plan = self.js("plan", "--tools", "all")[1]
         self.assertFalse([i for i in plan["wire"]["items"] if i.get("argv", [])[-2:] == ["telemetry", "off"]])
 
-    @needs_toml
     def test_missing_or_unselected_leanctx_does_not_keep_telemetry_off(self):
         # embermax/F-P3-1: telemetry_off gates `lean-ctx telemetry off`; when leanctx is not
         # wired (not selected, or named but not installed) that change cannot happen in this
@@ -1968,6 +1967,7 @@ class LeanctxTelemetryCliTests(StackCase):
                 self.assertIn("service", result.get("failed_opt_ins", []), result)
                 self.assertFalse(stack.si.opted_in("service", self.home, self.env), result)
 
+    @needs_toml
     def test_ci_skips_the_command(self):
         self.full_stack()
         code, result = self.js("wire", "--tools", "all", "--yes", "--platform", "both", "--opt-in", "telemetry_off",

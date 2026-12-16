@@ -1890,6 +1890,12 @@ def execute_wire(c, view, w, post_install=True):
     if not ci and view.opt("repair_tool_config") and (w.leanctx_cfg or writes) and "repair_tool_config" not in failed:
         w.completed_gates.add("repair_tool_config")
     # 5c. lean-ctx telemetry off (opt-in)
+    if view.opt("telemetry_off") and "leanctx" not in w.wire_tools and not ci:
+        # leanctx is not wired in this command (not selected, or named but not installed), so the
+        # gated `telemetry off` cannot happen here: do not keep a fresh opt-in for it (F-P3-1).
+        # A CI skip below is a reported skip, not a failure, so it never withdraws; and when
+        # leanctx is wired and telemetry is already "off" the gated state already holds.
+        failed.add("telemetry_off")
     if view.opt("telemetry_off") and "leanctx" in w.wire_tools and w.telemetry != "off":
         if ci:
             result["notes"].append("lean-ctx telemetry not changed (CI)")
@@ -1922,6 +1928,12 @@ def execute_wire(c, view, w, post_install=True):
             elif not applied.skipped:
                 w.completed_gates.add(LEANCTX_EXECUTE_GATE)
     # 6. agentmemory service (opt-in)
+    if view.opt("service") and w.service_plan is None and not ci:
+        # agentmemory is not wired in this command, so there is no service plan and the gated
+        # service cannot start here: do not keep a fresh opt-in for it (F-P3-1). A blocked plan
+        # is already a failed gate (build_wire) and a CI skip below is a reported skip, not a
+        # failure, so neither is affected by this mark.
+        failed.add("service")
     if view.opt("service") and w.service_plan is not None and not w.service_plan.blocked:
         if ci:
             result["notes"].append("service not started (CI)")
