@@ -4260,6 +4260,23 @@ class ReviewStackDispatchTests(StackCase):
         self.base = long_base
         self.test_a_bad_graph_path_of_200_characters_is_printed_in_full()
 
+    def test_bad_graph_path_fixture_with_long_base_skips_when_host_cannot_create_long_paths(self):
+        # Simulate a Windows host without long-path support: os.name is "nt" and mkdir
+        # fails with winerror 206. The fixture must skip, as the activation analogue
+        # does, instead of erroring; delegated assertion stays for capable hosts.
+        class LongPathError(OSError):
+            pass
+
+        error = LongPathError("The specified path is too long")
+        error.winerror = 206
+
+        def refuse(*args, **kwargs):
+            raise error
+
+        with patch.object(os, "name", "nt"), patch.object(Path, "mkdir", refuse):
+            with self.assertRaises(unittest.SkipTest):
+                self.test_bad_graph_path_fixture_with_long_base()
+
     def test_a_bad_graph_path_of_200_characters_is_printed_in_full(self):
         # MAC-C2-F1: a long TMPDIR (macOS) made the deny cut the bad path to 80 characters ("frozen-c...").
         self.manifest()
