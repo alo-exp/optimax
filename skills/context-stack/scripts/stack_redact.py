@@ -21,7 +21,10 @@ VALUE_TABLES = ("env", "headers", "http_headers")
 _PAIR_OPTIONS = ("--header", "--headers", "-H", "--env", "-e")
 _SECRET_PAIR = re.compile(r"^(\s*[\w.-]*%s[\w.-]*\s*[:=]\s*)(.*)$" % SECRET_NAME, re.I | re.S)
 _QUERY_PARAM = re.compile(r"[?&;]([^=?&;#\s]*)=")
-_QUERY_VALUE = re.compile(r"[^&;#\s]*")
+# A secret query value stops at a quote as well as at "&", ";", "#" or whitespace: when this runs over a
+# whole diff line, the quote ends the JSON/TOML string holding the URL, so the rest of a compact
+# one-line line (a later key) stays visible instead of being swallowed into the hidden value.
+_QUERY_VALUE = re.compile(r"[^&;#\s\"']*")
 _SECRET_QUERY_NAME = re.compile(SECRET_NAME, re.I)
 # The user info runs to the LAST "@" before the path, query or fragment (as urllib.parse.urlsplit reads it), so an
 # unencoded "@" inside a password stays hidden.
