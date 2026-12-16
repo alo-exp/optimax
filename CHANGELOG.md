@@ -464,6 +464,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - `install` and `update` no longer keep a fresh `--opt-in` when no gated change ran (a skipped tool, a failed install, or no re-wire after installing), and a failed gated step in that re-wire withdraws its opt-in too.
 - Unified diffs mask URL passwords and secret query values on every changed line, so a compact one-line JSON host file no longer prints credentials in `plan`, `doctor` or `wire` diffs.
 - `.env` plan and wire diffs no longer show an unchanged first or last line as changed when the file has a UTF-8 BOM or no final newline, so a URL password under a name that does not look secret is neither shown as a false change nor exposed.
+- `retire` records `disable_cm_plugin` only when it disables an enabled Context Mode plugin; a retire with nothing to retire leaves the opt-in unrecorded.
 
 Release and packaging:
 
