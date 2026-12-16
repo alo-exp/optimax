@@ -912,6 +912,90 @@ class ClaudeUnscoredTests(GuardCase):
         self.assertNotIn("request.json", text)
         hostile = dispatch_guard._deny_reason("C:\\100%\\proj", "S", "C:\\x", "claude", [holder], judged, windows=True)
         self.assertIn("--root <project-root>", hostile)
+        self.assertIn("prepare --json", hostile)
+        # F-P2a-1: a Windows placeholder command stays, with one substitution note explaining it.
+        self.assertIn("A path could not be safely quoted for this shell; use the actual paths in your command",
+                      hostile)
+        self.assertEqual(hostile.count("use the actual paths in your command"), 1, hostile)
+        self.assertNotIn("use the actual paths in your command", text)  # safe Windows paths need no note
+        hostile_codex = dispatch_guard._deny_reason("C:\\100%\\proj", "S", "C:\\x", "codex", [holder], judged,
+                                                  windows=True)
+        self.assertIn("--root <project-root>", hostile_codex)
+        self.assertIn("prepare --json", hostile_codex)
+        self.assertEqual(hostile_codex.count("use the actual paths in your command"), 1, hostile_codex)
+        self.assertFalse(hostile_codex.endswith("."))  # Codex deny text still never ends in a period
+
+    def test_windows_path_placeholders_carry_the_substitution_note_on_non_stop_texts(self):
+        # F-P2a-1: every non-Stop text that prints a Windows path placeholder (deny branches,
+        # follow-up, non-Stop unset) keeps the command and carries the substitution note once;
+        # safe paths, POSIX paths and texts printing no command carry no note.
+        import dispatch_guard
+        note = "A path could not be safely quoted for this shell; use the actual paths in your command"
+        rooted = r"C:\100%\proj"
+        safe_root = r"C:\proj"
+        scripts = r"C:\x"
+        unsafe_scripts = r"C:\100%\scripts"
+        scan = dispatch_guard._Scan()
+        scan.current = {"enabled": True, "generation": "g" * 32}
+        holder = dispatch_guard._Holder("/p/model-perf/alice-model-perf.csv", scan, "S")
+        near_scan = dispatch_guard._Scan()
+        near_scan.current = {"enabled": True, "generation": "g" * 32}
+        near_scan.launches["a" * 32] = {"session": "S", "platform": "claude", "session_generation": "g" * 32,
+                                        "role": "executor", "tier": "low", "model_id": "m", "effort": "high"}
+        near_holder = dispatch_guard._Holder("/p/model-perf/alice-model-perf.csv", near_scan, "S")
+        damaged_scan = dispatch_guard._Scan()
+        damaged_scan.current = {"enabled": True, "generation": "g" * 32}
+        damaged_scan.flag(7, True)
+        damaged_holder = dispatch_guard._Holder("/p/model-perf/alice-model-perf.csv", damaged_scan, "S")
+        state = {"user_id": "alice", "source": "auto:project", "default": "on"}
+        cases = [
+            ("damaged", dispatch_guard._deny_reason(rooted, "S", scripts, "claude", [damaged_holder],
+                                                    [(None, [], [])], windows=True), "--root <project-root>"),
+            ("controller", dispatch_guard._deny_reason(rooted, "S", scripts, "claude", [holder],
+                                                       [(("controller",), [], [])], windows=True),
+             "--root <project-root>"),
+            ("asked", dispatch_guard._deny_reason(rooted, "S", scripts, "claude", [holder],
+                                                  [(("asked", "This spawn asks for X.", "model y"), [], [])],
+                                                  windows=True), "--root <project-root>"),
+            ("near-prepared", dispatch_guard._deny_reason(rooted, "S", scripts, "claude", [near_holder],
+                                                          [(("near",), [], [])], windows=True),
+             "--root <project-root>"),
+            ("nested", dispatch_guard._deny_reason(rooted, "S", scripts, "claude", [holder],
+                                                   [(None, [], [])], windows=True, nested=True),
+             "--root <project-root>"),
+            ("followup-claude", dispatch_guard._followup_reason(rooted, "S", scripts, "claude", holder, [],
+                                                                ("agent-1", "0" * 32), windows=True),
+             "--root <project-root>"),
+            ("followup-codex", dispatch_guard._followup_reason(rooted, "S", scripts, "codex", holder, [],
+                                                               ("agent-1", "0" * 32), windows=True),
+             "--root <project-root>"),
+            ("unset-root", dispatch_guard._unset_reason(rooted, state, "S", scripts, "codex", windows=True),
+             "--root <project-root>"),
+            ("unset-scripts", dispatch_guard._unset_reason(safe_root, state, "S", unsafe_scripts, "claude",
+                                                           windows=True), "<skill scripts dir>/performance.py"),
+            ("unset-user", dispatch_guard._unset_reason(safe_root, dict(state, user_id="al%ice"), "S", scripts,
+                                                         "claude", windows=True), "--user <user>"),
+            ("unset-session", dispatch_guard._unset_reason(safe_root, state, "S%S", scripts, "claude",
+                                                           windows=True), "--session <session>"),
+        ]
+        for label, text, placeholder in cases:
+            with self.subTest(case=label):
+                self.assertIn(placeholder, text)
+                self.assertEqual(text.count(note), 1, text)
+        followup_codex = dict((label, text) for label, text, _placeholder in cases)["followup-codex"]
+        self.assertFalse(followup_codex.endswith("."), followup_codex)
+        safe_deny = dispatch_guard._deny_reason(safe_root, "S", scripts, "claude", [holder], [(None, [], [])],
+                                                windows=True)
+        self.assertNotIn(note, safe_deny)  # generic prepare/marker placeholders are not path placeholders
+        safe_unset = dispatch_guard._unset_reason(safe_root, state, "S", scripts, "codex", windows=True)
+        self.assertNotIn(note, safe_unset)
+        posix = dispatch_guard._deny_reason("/tmp/100%/proj", "S", "/x", "claude", [holder], [(None, [], [])],
+                                            windows=False)
+        self.assertIn("/tmp/100%/proj", posix)
+        self.assertNotIn(note, posix)
+        damaged_nested = dispatch_guard._deny_reason(rooted, "S", scripts, "claude", [damaged_holder],
+                                                     [(None, [], [])], windows=True, nested=True)
+        self.assertNotIn(note, damaged_nested)  # a helper damaged-ledger text prints no command at all
 
     def test_final_texts_are_short(self):
         self.prepare(self.engine_)
