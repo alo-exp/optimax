@@ -554,6 +554,7 @@ Docs.
 - The Pages guides document reserved layout IDs and heading collision suffixes.
 - The README upgrade walkthrough explains the Context Mode plugin opt-in and manual review of project-scoped registrations.
 - Controller summaries distinguish checkout-specific sync and reconcile from primary-checkout normalization and qualify the linked-worktree note.
+- The review graph instructions say that a read-only graph directory passes and that `graphify=unavailable` is denied while the manifest lists Graphify; the skill no longer offers `unavailable` for a listed tool.
 
 Review ladder (`skills/review-ladder`):
 
