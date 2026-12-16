@@ -39,7 +39,7 @@ cards; their answers go into PLAN section 11.
 1. How many Pi runs at once: card withdrawn; the owner decided in words (CPU-use gate, no core-count cap).
 2. Outage hold: owner chose up to 2 hours.
 3. Vendored location and pin bumps: recommended `~/.optimax/vendor`, bumped by an Optimax PR.
-4. Resume in 0.7.7: recommended yes.
+4. Resume in 0.7.7: owner chose yes.
 5. pirun-next adoption: recommended as the base of the 0.7.7 vendored pirun; live `~/.local/bin/pirun` untouched.
 
 ## Not done, on purpose

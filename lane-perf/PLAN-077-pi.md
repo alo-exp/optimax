@@ -341,8 +341,8 @@ arrive):
    (`--hold 300 --max-hold 7200`).
 3. **Vendored Pi location and pin bumps** (V1): recommended `~/.optimax/vendor/pi/<version>`, installed with `npm ci`
    from a lock committed in Optimax, bumped only by an Optimax PR.
-4. **Resume (V6) in 0.7.7**: recommended switch in 0.7.7 behind the V6 contract and safety tests; alternative keep
-   `--no-session` until 0.7.8.
+4. **Resume (V6) in 0.7.7**: decided by the owner on the card, 2026-12-16 17:47Z: **resume in 0.7.7**, behind the V6
+   contract and safety tests.
 5. **pirun-next adoption**: recommended use pirun-next (15fe8d6 + d241e27) as the base of the vendored pirun in the
    0.7.7 build thread, with the A1, A18-A22 fixes done there test-first, and leave the live `~/.local/bin/pirun`
    untouched until 0.7.7 ships. Alternatives: hot-swap pirun-next into the live pirun now (it still has the A1 bug),
