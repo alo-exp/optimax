@@ -1149,6 +1149,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('the whole words `pat`, `sig`, `pass`, `pwd`, `passphrase` and `creds`',), "the newest CHANGELOG section")
 
+    def test_hook_controller_and_status_commands_use_exclamation_placeholders(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('the hook, controller and status commands that `activation.py` prints, use placeholders for paths containing exclamation marks',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
