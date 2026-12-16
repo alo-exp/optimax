@@ -6,10 +6,11 @@ import re
 from urllib.parse import unquote_plus
 
 REDACTED = "<redacted>"  # what a secret value shows as in any output; its key or option name stays
-# A name that looks secret. ``pat`` (personal access token) and ``sig`` only count as whole words, so ``--path``,
-# ``--design`` and ``--sigint`` stay readable.
+# A name that looks secret. ``pat`` (personal access token), ``sig``, ``pass``, ``pwd``, ``passphrase`` and
+# ``creds`` only count as whole words, so ``--path``, ``--design``, ``--sigint``, ``--passthrough``, ``--compass``
+# and ``--patch`` stay readable.
 SECRET_NAME = (r"(?:token|secret|passw(?:or)?d|key|credential|auth|cookie|bearer|jwt|signature"
-               r"|(?<![a-z0-9])(?:pat|sig)(?![a-z0-9]))")
+               r"|(?<![a-z0-9])(?:pat|sig|pass(?:phrase)?|pwd|creds)(?![a-z0-9]))")
 _SECRET_OPTION = re.compile(r"^--?[\w.-]*%s[\w.-]*(?:=|$)" % SECRET_NAME, re.I)
 # Tables of an MCP entry whose values are all hidden: env values, and HTTP servers' request headers (Claude `headers`,
 # Codex `http_headers`), which may carry a token.

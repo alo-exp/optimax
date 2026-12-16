@@ -413,6 +413,14 @@ class RunPlanTests(Base):
         self.assertEqual(result["steps"][0]["stdout"], "<redacted>")
         self.assertEqual(result["steps"][0]["stderr"], "<redacted>")
 
+    def test_secret_option_names_include_pass_pwd_passphrase_creds(self):
+        S = "SENTINEL-P3-7-91c2"
+        for args in (["--pass", S], ["--db-pass", S], ["--pwd", S],
+                     ["--passphrase", S], ["--creds", S], ["-e", "DB_PASS=" + S]):
+            self.assertNotIn(S, json.dumps(si.stack_redact.mask_args(args)), args)
+        for args in (["--passthrough", "b"], ["--compass", "b"], ["--patch", "d"]):
+            self.assertEqual(si.stack_redact.mask_args(args), args)
+
     def test_context_mode_needs_licence_acceptance_as_well_as_install_consent(self):
         self.grant("context_mode")
         runner = FakeRunner()
@@ -797,6 +805,7 @@ class ServiceTests(Base):
         (lib / "cli.mjs").write_text("#!/usr/bin/env node\n")
         (lib / "cli.mjs").chmod(0o755)
         (self.prefix / "bin/agentmemory").symlink_to(lib / "cli.mjs")
+        self.exe("launchctl")
         self.env = {"PATH": os.pathsep.join([str(cellar), str(self.prefix / "bin"), str(self.bin)])}
 
     def steps(self, plan, action=None):
@@ -817,10 +826,48 @@ class ServiceTests(Base):
         self.assertEqual(data["StandardOutPath"], str(self.home / ".agentmemory/server.log"))
         argvs = [s.argv for s in plan.steps if s.kind == "command"]
         plist = write.params["path"]
-        self.assertIn(["launchctl", "bootstrap", "gui/501", plist], argvs)
-        self.assertIn(["launchctl", "load", "-w", plist], argvs)
-        self.assertIn(["launchctl", "kickstart", "-k", "gui/501/com.agentmemory.server"], argvs)
+        launchctl = str(self.bin / "launchctl")
+        self.assertIn([launchctl, "bootstrap", "gui/501", plist], argvs)
+        self.assertIn([launchctl, "load", "-w", plist], argvs)
+        self.assertIn([launchctl, "kickstart", "-k", "gui/501/com.agentmemory.server"], argvs)
         self.assertEqual(plan.steps[-1].action, "wait_health")
+
+    def test_windows_service_unwraps_cmd_shim_to_its_js_entry(self):
+        # On Windows npm puts agentmemory .cmd/.ps1 shims in the bin dir; node cannot parse a batch
+        # shim, so plan_service must resolve the shim to the package JS entry (package.json bin -> dist/cli.mjs).
+        win_bin = Path(self.tmp.name) / "winbin"
+        win_bin.mkdir()
+        for name in ("node.EXE", "agentmemory.CMD", "agentmemory.PS1"):
+            path = win_bin / name
+            path.write_text("fake windows launcher\n")
+            path.chmod(0o755)
+        pkg = win_bin / "node_modules" / "@agentmemory" / "agentmemory"
+        (pkg / "dist").mkdir(parents=True)
+        (pkg / "package.json").write_text(json.dumps({"bin": {"agentmemory": "dist/cli.mjs"}}))
+        (pkg / "dist" / "cli.mjs").write_text("// agentmemory js entry\n")
+        (pkg / "dist" / "cli.mjs").chmod(0o755)
+        env = {"PATH": str(win_bin), "PATHEXT": ".EXE;.CMD;.PS1"}
+        with mock.patch.object(si.rt, "_windows_host", return_value=True), \
+                mock.patch.dict(os.environ, {"PATHEXT": ".EXE;.CMD;.PS1"}):
+            plan = si.plan_service(self.ctx(platform="win32", env=env))
+        self.assertIsNone(plan.blocked, plan.blocked)
+        spawn = self.steps(plan, "spawn_background")[0]
+        self.assertTrue(spawn.params["argv"][1].lower().endswith("cli.mjs"), spawn.params["argv"])
+
+    def test_windows_service_blocks_when_cmd_shim_cannot_be_resolved(self):
+        win_bin = Path(self.tmp.name) / "winbin-unresolved"
+        win_bin.mkdir()
+        for name in ("node.EXE", "agentmemory.CMD"):
+            path = win_bin / name
+            path.write_text("fake windows launcher without a package\n")
+            path.chmod(0o755)
+        env = {"PATH": str(win_bin), "PATHEXT": ".EXE;.CMD"}
+        with mock.patch.object(si.rt, "_windows_host", return_value=True), \
+                mock.patch.dict(os.environ, {"PATHEXT": ".EXE;.CMD"}):
+            plan = si.plan_service(self.ctx(platform="win32", env=env))
+        self.assertIsNotNone(plan.blocked, plan.blocked)
+        self.assertIn("agentmemory", plan.blocked)
+        self.assertEqual(self.steps(plan, "spawn_background"), [])
 
     def test_launchd_service_is_not_restarted_when_plist_unchanged_and_healthy(self):
         first = si.plan_service(self.ctx(platform="darwin", uid=501))
@@ -832,8 +879,19 @@ class ServiceTests(Base):
         self.assertEqual([s.action for s in plan.steps], ["wait_health"])
         self.assertTrue(any("not restarted" in n for n in plan.notes))
         down = si.plan_service(self.ctx(platform="darwin", uid=501, opener=lambda u, t: (503, "{}")))
-        self.assertIn(["launchctl", "kickstart", "-k", "gui/501/com.agentmemory.server"],
+        self.assertIn([str(self.bin / "launchctl"), "kickstart", "-k", "gui/501/com.agentmemory.server"],
                       [s.argv for s in down.steps if s.kind == "command"])
+
+    def test_launchd_steps_use_absolute_launchctl_and_block_without_one(self):
+        plan = si.plan_service(self.ctx(platform="darwin", uid=501))
+        self.assertIsNone(plan.blocked, plan.blocked)
+        argvs = [s.argv for s in plan.steps if s.kind == "command"]
+        self.assertTrue(argvs)
+        for argv in argvs:
+            self.assertEqual(argv[0], str(self.bin / "launchctl"))
+        no_launchctl = {"PATH": os.pathsep.join([str(self.cellar_bin), str(self.prefix / "bin")])}
+        blocked = si.plan_service(self.ctx(platform="darwin", uid=501, env=no_launchctl))
+        self.assertIn("launchctl", blocked.blocked or "")
 
     def test_launchd_service_restarts_when_plist_changes_even_if_healthy(self):
         first = si.plan_service(self.ctx(platform="darwin", uid=501))

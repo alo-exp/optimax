@@ -1296,6 +1296,31 @@ def _service_current(ctx, path, content, base_url):
     return bool(stack_probe.agentmemory_health(base_url, timeout=3, opener=ctx.opener)["ok"])
 
 
+def _windows_shim_entry(*shims):
+    """The JavaScript entry behind a Windows npm shim (.cmd/.bat/.ps1), or None.
+
+    npm global installs leave a batch/PowerShell shim in the bin directory and the package under
+    ``node_modules/@agentmemory/agentmemory`` beside it (``<prefix>/node_modules/...``) or in the POSIX-style
+    ``<prefix>/lib/node_modules/...`` tree. Node cannot parse a batch shim, so the service must launch the
+    package entry (its ``package.json`` ``bin``, else ``dist/cli.mjs``) with node instead.
+    """
+    roots = []
+    for shim in shims:
+        if shim and Path(shim).parent not in roots:
+            roots.append(Path(shim).parent)
+    for root in roots:
+        for package_dir in (root / "node_modules" / "@agentmemory" / "agentmemory",
+                            root.parent / "lib" / "node_modules" / "@agentmemory" / "agentmemory"):
+            resolved = _package_entry(package_dir)
+            if resolved is not None and Path(resolved).is_file():
+                return str(resolved)
+            for fallback in ("dist/cli.mjs", "dist/cli.bundle.mjs"):
+                candidate = package_dir / fallback
+                if candidate.is_file():
+                    return str(candidate)
+    return None
+
+
 def plan_service(ctx=None, base_url=AGENTMEMORY_BASE_URL, wait=30):
     """Plan to run the agentmemory server as a service (launchd, systemd --user, or nohup)."""
     ctx = ctx or Context()
@@ -1307,6 +1332,12 @@ def plan_service(ctx=None, base_url=AGENTMEMORY_BASE_URL, wait=30):
     entry = os.path.realpath(entry_link)
     if os.sep + "Cellar" + os.sep in entry:
         entry = entry_link
+    if entry.lower().endswith((".cmd", ".bat", ".ps1")):
+        resolved = _windows_shim_entry(entry_link, entry)
+        if resolved is None:
+            return _block(plan, "agentmemory service cannot resolve the Windows shim %s to its JavaScript entry "
+                                "under node_modules/@agentmemory/agentmemory; reinstall agentmemory first" % entry_link)
+        entry = resolved
     log = str(ctx.home / ".agentmemory" / "server.log")
     path_env = os.pathsep.join([os.path.dirname(node), "/usr/local/bin", "/usr/bin", "/bin"])
     service_env = worker_env(ctx)
@@ -1321,13 +1352,16 @@ def plan_service(ctx=None, base_url=AGENTMEMORY_BASE_URL, wait=30):
             plan.notes.append("agentmemory service already running with this launchd plist; not restarted")
             plan.steps.append(health)
             return plan
+        launchctl = ctx.program("launchctl")
+        if not launchctl:
+            return _block(plan, "agentmemory service needs launchctl on PATH; install it first")
         plan.steps += [
             _act("write_file", {"path": plist_path, "content": content}, desc="write launchd plist"),
-            _cmd(["launchctl", "bootout", "%s/%s" % (domain, SERVICE_LABEL)], ignore_failure=True,
+            _cmd([launchctl, "bootout", "%s/%s" % (domain, SERVICE_LABEL)], ignore_failure=True,
                  desc="unload any previous agentmemory service"),
-            _cmd(["launchctl", "bootstrap", domain, plist_path], group="launchd", alt="bootstrap"),
-            _cmd(["launchctl", "load", "-w", plist_path], group="launchd", alt="load"),
-            _cmd(["launchctl", "kickstart", "-k", "%s/%s" % (domain, SERVICE_LABEL)], ignore_failure=True),
+            _cmd([launchctl, "bootstrap", domain, plist_path], group="launchd", alt="bootstrap"),
+            _cmd([launchctl, "load", "-w", plist_path], group="launchd", alt="load"),
+            _cmd([launchctl, "kickstart", "-k", "%s/%s" % (domain, SERVICE_LABEL)], ignore_failure=True),
             health]
         return plan
     systemctl = ctx.program("systemctl")

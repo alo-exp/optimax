@@ -1178,6 +1178,7 @@ class WireTests(StackCase):
         self.fake_tools(("agentmemory",))
         write_exe(self.bin / "node", NODE)
         write_exe(self.bin / "systemctl", NODE)
+        write_exe(self.bin / "launchctl", NODE)
         args = ["/old/node", "/old/identifiable-server", "--token", "my-secret",
                 "--token=equal-secret", "-H", "Authorization: Bearer header-secret",
                 "--env", "API_KEY=env-secret"]
@@ -1208,6 +1209,7 @@ class WireTests(StackCase):
         self.fake_tools(("agentmemory",))
         write_exe(self.bin / "node", NODE)
         write_exe(self.bin / "systemctl", NODE)
+        write_exe(self.bin / "launchctl", NODE)
         for platform, relative, added in (
                 ("darwin", "Library/LaunchAgents/com.agentmemory.server.plist", "+\t<key>ProgramArguments</key>"),
                 ("linux", ".config/systemd/user/agentmemory.service", "+ExecStart=")):

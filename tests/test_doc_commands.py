@@ -2254,7 +2254,7 @@ class Batch4DocTests(DocTestCase):
             with self.subTest(path=path):
                 self.assertDocHasAll(text, (
                     "hidden values show as `<redacted>`, with their names or options kept",
-                    "a name looks secret when it contains token, secret, password, passwd, key, credential, auth, cookie, bearer, jwt or signature, or when it is the whole word `pat` or `sig`",
+                    "a name looks secret when it contains token, secret, password, passwd, key, credential, auth, cookie, bearer, jwt or signature, or when it is the whole word `pat`, `sig`, `pass`, `pwd`, `passphrase` or `creds`",
                     "is marked `(value changed)` in a diff",
                     "the drift report lists `hidden values differ: env key` without printing the value",
                 ), path)
