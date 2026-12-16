@@ -5551,6 +5551,10 @@ class WindowsPrepareShellTests(unittest.TestCase):
             lines = dispatch_guard._stdin_lines("python3 -I -B script.py", "prepare", request,
                                                 dispatch_guard.os.name == "nt")
         self.assertIn("PowerShell", lines[0])
+        # fh/F-P4a2-3: the other-shells route must not point at the PowerShell
+        # prepare_json_template; it names a request file instead.
+        self.assertIn("request file", lines[0])
+        self.assertNotIn("prepare_json_template", lines[0])
         command = lines[1]
         prefix, raw = command.split(" --% ", 1)
         self.assertTrue(prefix.endswith(" prepare --json"))
@@ -5571,8 +5575,8 @@ class WindowsPrepareShellTests(unittest.TestCase):
                 with mock.patch.object(dispatch_guard.os, "name", "nt"):
                     lines = dispatch_guard._stdin_lines("python3 -I -B script.py", "prepare", request,
                                                         dispatch_guard.os.name == "nt")
-                self.assertEqual(lines, ["Run python3 -I -B script.py status and fill in "
-                                         "prepare_json_template."])
+                self.assertEqual(lines, ["Run python3 -I -B script.py status, fill in its JSON with a request file, "
+                                         "or use a request file instead of prepare_json_template."])
         request = json.dumps({"platform": "claude", "model": 'mo"del'}, separators=(",", ":"))
         with mock.patch.object(dispatch_guard.os, "name", "nt"):
             lines = dispatch_guard._stdin_lines("python3 -I -B script.py", "prepare", request,

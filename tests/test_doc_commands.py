@@ -2812,8 +2812,21 @@ class GuardDenialPrepareFormDocTests(unittest.TestCase):
         self.assertIn('prepare_json_template', guard)
         self.assertIn('shell-safe', guard)
         self.assertIn('manual stdin', guard)
+        # fh/F-P4a2-3: on Windows the one-line templates are the PowerShell `--%` form
+        # (performance.py one_line), so another shell is pointed at a request file instead.
+        self.assertIn('PowerShell only', guard)
+        self.assertIn('request file', guard)
+        skill_bullet = next(line for line in read('skills/optimax/SKILL.md').splitlines()
+                            if line.startswith('- Pass `prepare` and `assess` requests on stdin'))
+        self.assertIn('PowerShell only', skill_bullet)
+        self.assertIn('request file', skill_bullet)
+        self.assertIn('prepare_json_template', skill_bullet)
         site = read('site/content/help/troubleshooting.md')
         self.assertIn('one-line `prepare --json` command', site)
+        trouble = next(line for line in site.splitlines()
+                       if 'one-line `prepare --json` command' in line)
+        self.assertIn('PowerShell only', trouble)
+        self.assertIn('request file', trouble)
         section = read('CHANGELOG.md').split('\n## 0.7.5', 1)[0]
         entry = next(line for line in section.splitlines()
                      if line.startswith('- The references describe the guard'))
