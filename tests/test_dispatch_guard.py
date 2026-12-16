@@ -5962,6 +5962,46 @@ class WindowsCorruptLedgerRecoveryTests(GuardCase):
         finally:
             self.root = original_root
 
+    def test_windows_recovery_long_path_mkdir_winerror_skips_instead_of_erroring(self):
+        # Simulate a Windows host without long-path support: the module os
+        # reports "nt" and only the long parent's mkdir fails (winerror 206).
+        # The long case must skip while the percent case still runs its
+        # assertions, instead of the OSError escaping as an error.
+        import types
+
+        injected = OSError("The specified path is too long")
+        injected.winerror = 206
+        real_mkdir = Path.mkdir
+        long_suffix = "/".join(["a" * 100] * 4)
+
+        def fake_mkdir(self_path, *args, **kwargs):
+            if long_suffix in str(self_path).replace("\\", "/"):
+                raise injected
+            return real_mkdir(self_path, *args, **kwargs)
+
+        carry_calls = []
+        real_carry = type(self).test_windows_recovery_commands_carry_the_exact_user_and_session
+
+        def counting_carry(instance):
+            carry_calls.append(str(instance.root))
+            return real_carry(instance)
+
+        fake_os = types.SimpleNamespace(**vars(os))
+        fake_os.name = "nt"
+        suite = unittest.TestSuite()
+        suite.addTest(type(self)("test_windows_recovery_commands_accept_placeholders_for_unsafe_or_long_paths"))
+        result = unittest.TestResult()
+        with patch.dict(globals(), {"os": fake_os}), \
+                patch.object(Path, "mkdir", fake_mkdir), \
+                patch.object(type(self), "test_windows_recovery_commands_carry_the_exact_user_and_session", counting_carry):
+            suite.run(result)
+        self.assertEqual(result.failures, [], "percent case must still pass: %s" % (result.failures,))
+        self.assertEqual(result.errors, [], "long mkdir must skip, not error: %s" % (result.errors,))
+        self.assertEqual(len(result.skipped), 1, "long case must skip once: %r" % (result.skipped,))
+        self.assertIn("host cannot create ordinary long paths", result.skipped[0][1])
+        self.assertEqual(len(carry_calls), 1, "percent case must still run its assertions: %r" % (carry_calls,))
+        self.assertIn("b 100%", carry_calls[0])
+
     def test_windows_recovery_commands_carry_the_exact_user_and_session(self):
         from unittest import mock
         for letter in ("a", "b"):
