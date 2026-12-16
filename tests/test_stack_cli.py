@@ -2985,6 +2985,16 @@ class RetireCliTests(StackCase):
         self.assertFalse(stack.si.granted("context_mode", "wire", self.home, self.env))
         self.assertTrue(stack.si.opted_in("disable_cm_plugin", self.home, self.env))
 
+    def test_retire_with_nothing_to_retire_does_not_record_disable_cm_plugin(self):
+        self.hosts(claude=True, codex=False)
+        self.put(self.settings, {"enabledPlugins": {"lean-ctx@lean-ctx": True}})
+        code, result = self.js("retire", "--tools", "rtk", "--yes", "--platform", "claude",
+                               "--opt-in", "disable_cm_plugin")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["items"], [], result)
+        self.assertFalse(stack.si.opted_in("disable_cm_plugin", self.home, self.env), result)
+        self.assertIs(self.jread(self.settings)["enabledPlugins"]["lean-ctx@lean-ctx"], True)
+
     @needs_toml
     def test_a_disabled_plugin_is_reported_as_staying_disabled(self):
         self.legacy_stack()
