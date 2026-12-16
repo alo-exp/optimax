@@ -9,8 +9,9 @@ Network filesystems are unsupported. The trusted host resolves exact model IDs, 
 rungs, dispatches natively, and independently reviews actual execution receipts.
 This engine never launches agents or changes native/global model settings.
 
-adopt_policy() or the first successful prepare appends ordered v1-to-v2-to-v3-to-v4-to-v5-to-v6
-policy events (one row per step; skipping a version is invalid). Historical rows
+adopt_policy() or the first successful prepare appends ordered v1-to-v2-to-v3-to-v4-to-v5-to-v6-to-v7
+policy events (one row per step; skipping a version is invalid). A ledger created by 0.7.6 starts on
+v7 even before any adoption row. Historical rows
 retain their original ordinal semantics. V2 retires old Executor tracks; v3
 preserves compatible Executor epochs/windows and retires old Advisor tracks. V4
 preserves Executor and Codex Advisor tracks and retires Claude Advisor tracks. V5
@@ -43,10 +44,12 @@ Assessments apply each prepared run's context floor.
 Status never adopts. Explicit on returns unapplied orchestrator suggestions.
 
 0.7.6 changes input handling, refusals and output only; it adds no stored ledger key and changes no stored
-meaning, so 0.7.4 and 0.7.5 controllers replay its ledgers identically. The controller works on the primary
-checkout (like the guard), so --root at a subdirectory or linked worktree is normalized and reported as
-root_normalized_from (sync and reconcile keep following the checkout they are given; --exact-root uses
---root verbatim, refused for on and prepare away from the primary). Lock waits give up after
+meaning, so on a ledger that has not adopted v7 and does not start on v7, 0.7.4 and 0.7.5 controllers
+replay its ledgers identically; versions before 0.7.6 cannot read a ledger that has adopted v7 or starts
+on v7. The controller works on the primary checkout (like the guard), so --root at a subdirectory or
+linked worktree is normalized and reported as root_normalized_from (sync and reconcile keep following
+the checkout they are given; --exact-root uses --root verbatim, refused for on and prepare away from the
+primary). Lock waits give up after
 OPTIMAX_LOCK_TIMEOUT seconds (default 15, 1-120). Model ids and efforts are matched to the stored spelling
 (case and vendor prefix, not snapshot dates) before storage. A damaged ledger is reported with its file, row, line
 and reason and a read-only `doctor` command; `doctor --repair` keeps the longest valid prefix after saving a
@@ -1334,10 +1337,11 @@ class Engine:
                 bound = target
         return rows, bound
 
-    def _script_command(self, *flags):
+    def _script_command(self, *flags, user=None):
         """The doctor command line to print: quoted so a copy and paste keeps spaces and metacharacters."""
         return "python3 -I -B %s --root %s --user %s %s" % (_shell_word(Path(__file__).resolve()),
-                                                           _shell_word(self.root), self.user, " ".join(flags))
+                                                           _shell_word(self.root),
+                                                           self.user if user is None else user, " ".join(flags))
 
     def _restore_command(self):
         """Restore from HEAD (not the index), anchored at the project root."""
@@ -1353,8 +1357,8 @@ class Engine:
             argument = shlex.quote(request)
         return self._script_command("--session", "optimax-relocate", "relocate", "--json", argument)
 
-    def doctor_command(self, repair=False):
-        return self._script_command(*(("--repair",) if repair else ()), "doctor")
+    def doctor_command(self, repair=False, user=None):
+        return self._script_command(*(("--repair",) if repair else ()), "doctor", user=user)
 
     def _damage(self, error, rows):
         """The error to raise for a damaged ledger: for the project ledger it names the file, the row
@@ -1367,17 +1371,17 @@ class Engine:
             place.append("sequence %d" % error.sequence)
             if lines and 0 < error.sequence <= len(lines):
                 place.append("line %d" % _start_line(lines, rows.first, error.sequence))
-        remedy = self._remedy() if error.owner is None else _OWNER_REMEDY % error.owner
+        remedy = self._remedy(error.owner_also) if error.owner is None else _OWNER_REMEDY % error.owner
         if error.owner_also is not None:
             remedy = "The ledger also holds user %s, not %s (rerun with --user %s). %s" % (
                 error.owner_also, self.user, error.owner_also, remedy)
         return LedgerError("%s (%s). %s" % (error.reason, ", ".join(place), remedy),
                            error.sequence, error.reason, error.owner, error.owner_also)
 
-    def _remedy(self):
+    def _remedy(self, owner=None):
         """What to do about a damaged ledger; it ends with the read-only doctor command."""
         return ("Restore the file from git history or a backup, or diagnose it, read-only: %s"
-                % self.doctor_command())
+                % (self.doctor_command(user=owner) if owner is not None else self.doctor_command()))
 
     def _undecodable(self, descriptor, error):
         """UnicodeDecodeError for a ledger that is not UTF-8: same type, now naming the file, line and remedy.
@@ -2296,7 +2300,7 @@ class Engine:
         available = keep >= 1 and not head_valid and binding_error is None
         report["repair"] = dict(
             available=available, truncates=True, keep_rows=keep, drop_rows=drop,
-            command=self.doctor_command(repair=True),
+            command=self.doctor_command(repair=True, user=owner) if owner is not None else self.doctor_command(repair=True),
             note=("--repair keeps the first %d rows and discards the other %d (a copy is saved as %s.corrupt-<time>); "
                   "rows written after the damage, including an `off`, are lost, so run `off` again afterwards if "
                   "needed. If this ledger came from a newer Optimax, upgrade instead: --repair removes rows this "
@@ -2332,14 +2336,29 @@ class Engine:
             raise ValueError("ledger %s has no valid rows to keep (its header or first row is damaged); nothing was "
                              "changed: move the file aside, or restore it from git or a backup"
                              % self._relative_ledger())
-        self._parse_ledger_bytes(prefix)  # the kept rows must load under the requested user
-        backup = self._write_backup(access, _BOM + payload if bom else payload)
-        self._replace_ledger_bytes(access, prefix)
+        checker = self if owner is None else Engine(self.root, owner)
+        checker._parse_ledger_bytes(prefix)  # the kept rows must load under their ledger's own user spelling
+        backup_access = checker._backup_access(access, self.path.name)
+        backup = checker._write_backup(backup_access, _BOM + payload if bom else payload)
+        checker._replace_ledger_bytes(backup_access, prefix)
         return dict(report, repaired=True, backup=str(backup), kept_rows=keep, dropped_rows=drop,
                     note=report["repair"]["note"])
 
+    def _backup_access(self, access, ledger_name):
+        """A fresh binding to this engine's ledger file for a case-variant repair: the shared access
+        recorded the requested spelling's name, so its file flag must not be carried into the owner's."""
+        if self.path.name == ledger_name and access.ledger_present:
+            return access
+        fresh = access.__class__(access.root_fd, access.guards)
+        fresh.directory_present = access.directory_present
+        fresh.directory_fd = access.directory_fd
+        fresh.directory_identity = access.directory_identity
+        return fresh
+
     def _spelling_owner(self, payload):
         """The user spelling of a ledger whose rows differ from --user only in letter case, else None."""
+        if payload.startswith(_BOM):
+            payload = payload[len(_BOM):]
         try:
             rows = self._parse_leniently(payload)["rows"]
         except (UnicodeError, csv.Error, ValueError):
@@ -2349,16 +2368,25 @@ class Engine:
             return owner
         return None
 
-    def _off_impossible(self, error):
-        """Explain how to recover a ledger without a supported header before retrying `off`."""
+    def _off_impossible(self, error, stored=None):
+        """Explain how to recover a ledger without a supported header before retrying `off`.
+
+        `stored` is the ledger bytes the caller already read (None when there are none).
+        """
         _, valid = self._head_copy()
+        owner = None
+        if stored is not None:
+            payload = stored[len(_BOM):] if stored.startswith(_BOM) else stored
+            owner = self._spelling_owner(payload)
+        repair_command = self.doctor_command(repair=True, user=owner) if owner is not None else self.doctor_command(repair=True)
+        doctor_command = self.doctor_command(user=owner) if owner is not None else self.doctor_command()
         way = ("the committed copy is valid: restore it with `%s` and run `off` again"
                % self._restore_command()) if valid else (
             "run `doctor --repair` (%s) and then `off` again if repair succeeds; if --repair finds no valid rows to keep, "
-            "move the file aside or restore it from git history or a backup first" % self.doctor_command(repair=True))
+            "move the file aside or restore it from git history or a backup first" % repair_command)
         return LedgerError(
             "unsupported or corrupt ledger header (ledger %s). `off` cannot be recorded in this ledger: %s. Or "
-            "diagnose it, read-only: %s" % (self.path, way, self.doctor_command()))
+            "diagnose it, read-only: %s" % (self.path, way, doctor_command))
 
     def _event_bytes(self, sequence, user, event_type, data, header=FIELDS):
         """One CSV row for `user`, also usable for the append-only damaged-first-row exception."""
@@ -2372,7 +2400,7 @@ class Engine:
         """Back up and repair recoverable damage, then record `off` only if the retained state needs it."""
         original = self._read_ledger_bytes(access)
         if original is None:
-            raise self._off_impossible(error)
+            raise self._off_impossible(error, original)
         bom = original.startswith(_BOM)
         payload = original[len(_BOM):] if bom else original
         header_line = ",".join(FIELDS).encode("ascii")
@@ -2383,7 +2411,7 @@ class Engine:
         parsed = self._parse_leniently(payload)
         header, rows = parsed["header"], parsed["rows"]
         if header not in (FIELDS, LEGACY_FIELDS):
-            raise self._off_impossible(error)
+            raise self._off_impossible(error, original)
         owner = self.user
         if rows and isinstance(rows[0].get("user_id"), str):
             owner = rows[0]["user_id"]
@@ -2458,9 +2486,9 @@ class Engine:
             if repair and original:
                 backup = self._write_backup(access, original)
             self._replace_ledger_bytes(access, written)
-        healthy = (changed or repair) and checker._inspect(written)["first_bad"] is None
+        healthy = checker._inspect(written)["first_bad"] is None
         result = dict(enabled=False, session_state="off", session=session, user_id=self.user, root=str(self.root),
-                      ledger=str(self.path), changed=changed, ledger_damaged=not healthy, ledger_repaired=healthy,
+                      ledger=str(self.path), changed=changed, ledger_damaged=not healthy, ledger_repaired=repair,
                       ledger_error=str(error), hint="the session is off, but this ledger is damaged and other commands "
                       "still fail: see the doctor command at the end of ledger_error")
         if healthy:
@@ -3044,12 +3072,17 @@ class Engine:
             state = self._state(rows)
             run = state["runs"].get(run_id)
             if run is None:
-                owners = (_ledger_holders(self.directory, run_id, exclude=self.path.name, needle=run_id)
-                          if re.fullmatch(r"[0-9a-f]{32}", run_id) else [])
+                owners, incomplete = (_ledger_scan(self.directory, run_id, exclude=self.path.name, needle=run_id)
+                                      if re.fullmatch(r"[0-9a-f]{32}", run_id) else ([], False))
                 if owners:
                     raise ValueError("run %s is not in this ledger (model-perf/%s, user %s): it was prepared by "
                                      "another user, %s. Abandon it with --user %s."
                                      % (run_id, self.path.name, self.user, " or ".join(owners), owners[0]))
+                if incomplete:
+                    raise ValueError("run %s is not in this ledger (model-perf/%s, user %s): the owner check could "
+                                     "not finish (more than %d ledgers here, a byte limit, or the %s s scan budget "
+                                     "ran out); rerun with that run's --user and --root."
+                                     % (run_id, self.path.name, self.user, _HOLDER_FILES, _HOLDER_BUDGET))
                 raise ValueError("run %s is not in this ledger (model-perf/%s, user %s): it belongs to another "
                                  "project, or the id is mistyped. Copy the run_id from its prepare output, with "
                                  "that run's --user and --root." % (run_id, self.path.name, self.user))
@@ -3796,15 +3829,17 @@ def _stray_ledger(directory, user, primary=None):
                 hint="not migrated; to assess runs recorded there rerun with --exact-root --root %s" % directory)
 
 
-def _unknown_run_text(root, given, user):
+def _unknown_run_text(root, given, user, verb="assess", run_id=None):
     """`unknown run_id` for an assess given a subdirectory root: it looked in the primary checkout's ledger, where an
     older version's run (recorded under the subdirectory) is not. Names the stray ledger and --exact-root."""
     stray = _stray_ledger(given, user, root)
-    text = "unknown run_id in the ledger at the project root %s (--root %s was normalized to it)" % (root, given)
+    text = ("run %s is not in this ledger: unknown run_id in the ledger at the project root %s "
+            "(--root %s was normalized to it)" % (run_id, root, given) if run_id is not None else
+            "unknown run_id in the ledger at the project root %s (--root %s was normalized to it)" % (root, given))
     if stray is not None:
         pending = "?" if stray["pending_runs"] is None else stray["pending_runs"]
-        return ("%s; a ledger left at %s holds %s pending run(s): to assess runs recorded there rerun with "
-                "--exact-root --root %s" % (text, stray["path"], pending, given))
+        return ("%s; a ledger left at %s holds %s pending run(s): to %s runs recorded there rerun with "
+                "--exact-root --root %s" % (text, stray["path"], pending, verb, given))
     return "%s; if the run was recorded under %s, rerun with --exact-root --root %s" % (text, given, given)
 
 
@@ -4087,9 +4122,14 @@ def main(argv=None):
         elif command == "abandon":
             if arguments.request is None:
                 raise ValueError("abandon requires a run_id: abandon <run_id> [--reason TEXT]")
-            result = engine.abandon(arguments.request, reason=arguments.reason, session=arguments.session,
-                                    agent_id=arguments.agent_id, task_name=arguments.task_name,
-                                    no_helper_id=arguments.no_helper_id)
+            try:
+                result = engine.abandon(arguments.request, reason=arguments.reason, session=arguments.session,
+                                        agent_id=arguments.agent_id, task_name=arguments.task_name,
+                                        no_helper_id=arguments.no_helper_id)
+            except ValueError as error:
+                if root == given or "belongs to another project" not in str(error):
+                    raise
+                raise ValueError(_unknown_run_text(root, given, user, "abandon", arguments.request)) from None
         else:
             request = _request_object(arguments)
             if command == "relocate":

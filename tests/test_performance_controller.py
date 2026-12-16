@@ -257,6 +257,21 @@ class RootNormalisationTests(ControllerCase):
         self.assertIn("--exact-root --root %s" % sub, done.stderr)
         self.assertIn(str(repo), done.stderr)
 
+    def test_abandon_from_a_subdirectory_names_the_stray_ledger_and_exact_root(self):
+        repo = self.repo()
+        sub = repo / "pkg"
+        sub.mkdir()
+        run = self.make_stray(sub)
+        self.ok(repo, "u1", "s1", "on")
+        done = self.cli(sub, "u1", "s1", "abandon", run["run_id"], "--no-helper-id")
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(len(done.stderr.strip().splitlines()), 1)
+        self.assertIn("not in this ledger", done.stderr)
+        self.assertIn("--exact-root --root %s" % sub, done.stderr)
+        self.assertIn(str(self.ledger(sub, "u1")), done.stderr)
+        self.assertIn(str(repo), done.stderr)
+        self.assertNotIn("another project", done.stderr)
+
     def test_unknown_run_from_a_subdirectory_without_a_stray_ledger_still_names_exact_root(self):
         repo = self.repo()
         sub = repo / "pkg"
@@ -779,6 +794,30 @@ class DoctorTests(DamagedLedgerCase):
         done = self.cli(self.root, "u1", "sA", "--repair", "status")
         self.assertEqual(done.returncode, 1)
         self.assertIn("--repair is only valid for doctor", done.stderr)
+
+    def test_printed_repair_command_runs_under_a_case_variant_user(self):
+        records = read_records(self.path)
+        for row in records[1:]:
+            row[4] = "U1"
+            row[-1] = row[-1].replace('"user_id":"u1"', '"user_id":"U1"')
+        write_records(self.path, records)
+        self.break_session_row(sequence=3)
+        damaged = self.path.read_bytes()
+        report = self.ok(self.root, "u1", "sA", "doctor")
+        self.assertEqual(report["ledger_user"], "U1")
+        self.assertTrue(report["repair"]["available"], report)
+        command = report["repair"]["command"]
+        self.assertIn("--user U1", command)
+        self.assertNotIn("--user u1", command)
+        # The file a `--user U1` command opens: on a case-insensitive volume the rename is the same file,
+        # as in the owner-spelling tests above.
+        self.path.rename(self.path.with_name("U1-model-perf.csv"))
+        done = subprocess.run(_hostcase.split(command), capture_output=True, text=True, env=self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        repaired = json.loads(done.stdout)
+        self.assertTrue(repaired["repaired"], repaired)
+        self.assertEqual(Path(repaired["backup"]).read_bytes(), damaged)
+        self.assertTrue(self.ok(self.root, "U1", "sA", "doctor")["healthy"])
 
 
 def read_records_good(payload):
@@ -2292,6 +2331,20 @@ class LenientOffRepairTests(DamagedLedgerCase):
         self.assertTrue(done.stderr.strip().endswith(self.doctor_command()), done.stderr)
         self.assertEqual(self.path.read_bytes(), damaged)
 
+    def test_off_refusal_for_a_case_variant_ledger_prints_the_owner_repair_command(self):
+        records = read_records(self.path)
+        for row in records[1:]:
+            row[4] = "U1"
+            row[-1] = row[-1].replace('"user_id":"u1"', '"user_id":"U1"')
+        records[0][3] = "kind"
+        write_records(self.path, records)
+        damaged = self.path.read_bytes()
+        done = self.cli(self.root, "u1", "sA", "off")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("--user U1 --repair doctor", done.stderr)
+        self.assertTrue(done.stderr.strip().endswith("--user U1 doctor"), done.stderr)
+        self.assertEqual(self.path.read_bytes(), damaged)
+
     def check_torn_legacy_ledger(self):
         for tracked in (False, True):
             with self.subTest(tracked=tracked):
@@ -2425,6 +2478,22 @@ class CaseVariantUserTests(ControllerCase):
         self.assertEqual(last[4], "u1", "the appended row carries the owner's spelling")
         self.assertEqual(json.loads(last[-1])["enabled"], False)
         self.assertEqual({row[4] for row in read_records(self.path)[1:]}, {"u1"})
+
+    def test_case_only_off_reports_neither_repaired_nor_damaged_twice(self):
+        owner = Engine(self.root, "Alice")
+        owner.set_enabled("s2", True)
+        folded = Engine(self.root, "alice")
+        folded.path = owner.path  # what a case-insensitive volume resolves `alice-model-perf.csv` to
+        first = folded.set_enabled("s2", False)
+        self.assertTrue(first["changed"])
+        self.assertIs(first["ledger_repaired"], False)
+        self.assertIs(first["ledger_damaged"], False)
+        second = folded.set_enabled("s2", False)
+        self.assertFalse(second["changed"])
+        self.assertIs(second["ledger_repaired"], False)
+        self.assertIs(second["ledger_damaged"], False)
+        self.assertNotIn("other commands still fail", second["hint"])
+        self.assertEqual(Engine(self.root, "Alice").status("s2")["session_state"], "off")
 
     def test_off_refuses_when_the_ledger_belongs_to_a_different_user(self):
         before = self.path.read_bytes()
@@ -2606,6 +2675,18 @@ class AbandonNamesTheRightUser(ControllerCase):
     def test_an_unknown_run_still_says_it_is_not_in_this_ledger(self):
         with self.assertRaisesRegex(ValueError, "is not in this ledger"):
             Engine(self.root, "bob").abandon("0" * 32)
+
+    def test_abandon_says_the_owner_check_could_not_finish_on_an_incomplete_scan(self):
+        # A decoy ledger sorting before alice's: with the file cap at 1 the scan never reaches
+        # alice's ledger, so no owner is seen but the scan is incomplete -- the refusal must say
+        # the owner check could not finish, not that the run belongs to another project.
+        (self.root / "model-perf" / "aaa-model-perf.csv").write_text("decoy\n", encoding="utf-8")
+        with patch.object(performance, "_HOLDER_FILES", 1):
+            with self.assertRaises(ValueError) as caught:
+                Engine(self.root, "bob").abandon(self.run["run_id"])
+        message = str(caught.exception)
+        self.assertRegex(message, r"is not in this ledger.*could not finish")
+        self.assertNotIn("another project", message)
 
 
 class BindingMismatchRemedyRuns(ControllerCase):
@@ -3937,3 +4018,33 @@ class NoHelperIdHelpTextTests(ControllerCase):
         self.assertIn("cannot block by ID", folded)
         self.assertIn("on Codex a root token message can still be denied", folded)
         self.assertNotIn("cannot block follow-ups by ID", folded)
+
+    def test_help_docstring_qualifies_replay_for_v7_ledgers(self):
+        # F-P1-2: the --help docstring must not claim 0.7.4/0.7.5 replay every
+        # 0.7.6 ledger identically. Adoption runs through v7, and a ledger that
+        # adopted v7 or starts on v7 cannot be read by versions before 0.7.6.
+        folded = " ".join(performance.__doc__.split())
+        self.assertIn("v5-to-v6-to-v7", folded)
+        self.assertIn("versions before 0.7.6 cannot read a ledger", folded)
+        self.assertIn("adds no stored ledger key", folded)
+        # Any identical-replay claim must be qualified before it is made: the
+        # qualifier precedes the claim, and the unqualified form is gone.
+        self.assertNotIn("replay its ledgers identically. The controller",
+                         folded)
+        self.assertIn("has not adopted v7 and does not start on v7", folded)
+        self.assertLess(folded.index("has not adopted v7 and does not start on v7"),
+                        folded.index("replay its ledgers identically"))
+
+    def test_calculator_says_a_fresh_076_ledger_starts_on_v7(self):
+        # oh/F-P1-2: _initialize writes policy_version v7 into every new ledger, so a
+        # ledger created by 0.7.6 starts on v7 (with no adoption row) and is unreadable
+        # before 0.7.6. calculator.md must say so, not only name adoption ledgers, and
+        # the :61 replay promise must exclude start-on-v7 ledgers as well as adopted ones.
+        text = (Path(__file__).resolve().parents[1]
+                / "skills/optimax/references/calculator.md").read_text(encoding="utf-8")
+        folded = " ".join(text.split())
+        self.assertIn("created by 0.7.6", folded)
+        self.assertIn("starts on v7", folded)
+        self.assertIn("versions before 0.7.6 cannot read a ledger that contains "
+                      "the v6 to v7 adoption", folded)
+        self.assertIn("have not adopted v7 and do not start on v7", folded)

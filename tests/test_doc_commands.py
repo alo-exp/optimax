@@ -1921,6 +1921,7 @@ class Release076RepairDocTests(DocTestCase):
             "`ledger_backup`", "`<ledger>.corrupt-<time>`",
             normal("git -C <root> restore --source=HEAD --worktree -- <ledger>"),
             "cuts the file before the first row that does not validate", "`doctor --repair` itself refuses",
+            "the printed repair command runs as printed", "use the ledger's own spelling",
             # output keys
             "`linked_worktree_note`", "`hooks_trust`", "`receipt_command`", "`assess_instruction`",
             "`prepare_json_template`", "`prepare_advisor_json_template`", "`assess_json_template`",
@@ -3432,7 +3433,7 @@ class DamagedLedgerOffAppendDocTests(unittest.TestCase):
     def test_off_code_records_only_when_retained_state_needs_it(self):
         source = read("skills/optimax/scripts/performance.py")
         self.assertIn("changed = latest is not False", source)
-        self.assertIn("ledger_repaired=healthy", source)
+        self.assertIn("ledger_repaired=repair", source)
         self.assertIn("record `off` only if the retained state needs it", source)
         calculator = normal(read("skills/optimax/references/calculator.md"))
         self.assertIn("records an off row only if the retained state needs one", calculator)
