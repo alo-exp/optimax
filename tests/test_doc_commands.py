@@ -1183,6 +1183,11 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('the only case where it stops at the unknown-holder text', 'falls through to the normal status command'), "the newest CHANGELOG section")
 
+    def test_ladder_docstring_names_v7_default_and_frozen_registry(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('names v7 as the current default and v1 to v6 as the frozen registry',), "the newest CHANGELOG section")
+        self.assertDocLacks(text, 'documents its registry as v1 to v5', "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
