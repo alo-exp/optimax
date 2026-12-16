@@ -5019,6 +5019,9 @@ class ClaudeOnlyWithoutTomlTests(NoTomlCase):
 class CommandLineTests(StackCase):
     def run_script(self, *args, flags=("-I",)):
         env = {"PATH": str(self.bin), "HOME": str(self.home), "FAKE_STASH": str(self.stash)}
+        systemroot = os.environ.get("SYSTEMROOT")
+        if systemroot:
+            env["SYSTEMROOT"] = systemroot
         return subprocess.run([sys.executable, *flags, str(SCRIPTS / "stack.py"), *args], capture_output=True,
                               text=True, env=env, timeout=120)
 

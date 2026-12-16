@@ -1329,9 +1329,12 @@ class StackReminderTests(Sandbox):
         self.put_manifest(path=elsewhere / "manifest.json")  # found only through the real os.environ mapping
         self.put_consent(path=elsewhere / "consent.json")
         payload = json.dumps({"source": "startup", "session_id": "abc-1", "cwd": str(self.root)}).encode()
+        env = {"HOME": str(self.home), "PATH": os.environ.get("PATH", ""), "OPTIMAX_STACK_HOME": str(elsewhere)}
+        systemroot = os.environ.get("SYSTEMROOT")
+        if systemroot:
+            env["SYSTEMROOT"] = systemroot
         result = subprocess.run([sys.executable, "-I", str(SCRIPT), "hook"], input=payload, capture_output=True,
-                                env={"HOME": str(self.home), "PATH": os.environ.get("PATH", ""),
-                                     "OPTIMAX_STACK_HOME": str(elsewhere)}, timeout=20)
+                                env=env, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, b"")
         self.assertIn("context stack", json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"])
@@ -1815,8 +1818,12 @@ class CommandLineTests(Sandbox):
                     json.loads(result.stdout)
 
     def test_hook_closed_stdin_and_bad_args(self):
+        env = {"HOME": str(self.home)}
+        systemroot = os.environ.get("SYSTEMROOT")
+        if systemroot:
+            env["SYSTEMROOT"] = systemroot
         result = subprocess.run([sys.executable, "-I", str(SCRIPT), "hook"], stdin=subprocess.DEVNULL,
-                                capture_output=True, env={"HOME": str(self.home)}, timeout=20)
+                                capture_output=True, env=env, timeout=20)
         self.assertEqual(result.returncode, 0)
         result = self.run_script("hook", "--bogus", "extra", stdin=b"{}")
         self.assertEqual(result.returncode, 0)
@@ -1824,8 +1831,12 @@ class CommandLineTests(Sandbox):
 
     def test_hook_does_not_hang_on_open_idle_stdin(self):
         import time
+        env = {"HOME": str(self.home)}
+        systemroot = os.environ.get("SYSTEMROOT")
+        if systemroot:
+            env["SYSTEMROOT"] = systemroot
         process = subprocess.Popen([sys.executable, "-I", str(SCRIPT), "hook"], stdin=subprocess.PIPE,
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={"HOME": str(self.home)})
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
         def cleanup():
             process.kill()
             process.communicate()
@@ -1961,9 +1972,12 @@ class ReleaseFixTests(Sandbox):
         return out["hookSpecificOutput"]["additionalContext"]
 
     def spawn_hook(self):
+        env = {"HOME": str(self.home), "PATH": os.environ.get("PATH", "")}
+        systemroot = os.environ.get("SYSTEMROOT")
+        if systemroot:
+            env["SYSTEMROOT"] = systemroot
         process = subprocess.Popen([sys.executable, "-I", "-B", str(SCRIPT), "hook"], stdin=subprocess.PIPE,
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                   env={"HOME": str(self.home), "PATH": os.environ.get("PATH", "")})
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
 
         def cleanup():
             if process.poll() is None:

@@ -4016,6 +4016,9 @@ class BatchTwoGuardTests(GuardCase):
     def test_the_printed_equals_forms_parse_in_performance_and_receipt(self):
         session = "-sess-dash"
         env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.home)}
+        systemroot = os.environ.get("SYSTEMROOT")
+        if systemroot:
+            env["SYSTEMROOT"] = systemroot
         status = subprocess.run([sys.executable, "-I", "-B", str(PERFORMANCE), "--root", str(self.root), "--user", "alice",
                                  "--session=" + session, "status"], capture_output=True, text=True, env=env, timeout=60)
         self.assertEqual((status.returncode, status.stderr), (0, ""))

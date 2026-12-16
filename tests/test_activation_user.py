@@ -811,6 +811,9 @@ class UserCommandLineTests(UserSandbox):
         import subprocess
         environment = {"PATH": str(self.nobin), "HOME": str(self.home), "GH_CONFIG_DIR": str(self.gh),
                        "GLAB_CONFIG_DIR": str(self.glab)}
+        systemroot = os.environ.get("SYSTEMROOT")
+        if systemroot:
+            environment["SYSTEMROOT"] = systemroot
         return subprocess.run([sys.executable, "-I", "-B", str(base.SCRIPT), *arguments], capture_output=True,
                               text=True, env=environment, timeout=30)
 
@@ -856,6 +859,9 @@ class HookSandbox(UserSandbox):
         self.assertEqual(words[:3], ["python3", "-I", "-B"], command)
         process_env = {"HOME": str(self.home), "PATH": str(self.nobin), "GH_CONFIG_DIR": str(self.gh),
                        "GLAB_CONFIG_DIR": str(self.glab), "CODEX_HOME": str(self.home / ".codex")}
+        systemroot = os.environ.get("SYSTEMROOT")
+        if systemroot:
+            process_env["SYSTEMROOT"] = systemroot
         process_env.update(env or {})
         done = subprocess.run([sys.executable] + words[1:], stdin=subprocess.DEVNULL, capture_output=True,
                               text=True, env=process_env, timeout=60)
@@ -1974,10 +1980,13 @@ class PrefsFileNamedSyncTests(base.Sandbox):
 
     def test_cl_006_the_controller_off_user_scope_leaves_the_off_default_in_place(self):
         script = base.SCRIPTS / "performance.py"
+        env = {"HOME": str(self.home), "PATH": os.environ.get("PATH", ""), "OPTIMAX_PREFS_PATH": str(self.prefs)}
+        systemroot = os.environ.get("SYSTEMROOT")
+        if systemroot:
+            env["SYSTEMROOT"] = systemroot
         done = subprocess.run(
             [sys.executable, "-I", "-B", str(script), "--root", str(self.root), "--session", "s1", "--user", "alice",
-             "off", "--scope", "user"], capture_output=True, text=True, timeout=60,
-            env={"HOME": str(self.home), "PATH": os.environ.get("PATH", ""), "OPTIMAX_PREFS_PATH": str(self.prefs)})
+             "off", "--scope", "user"], capture_output=True, text=True, timeout=60, env=env)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertTrue(self.prefs.is_file(), done.stdout)
         self.assertNotIn("sync_consent_cleared", done.stdout)
