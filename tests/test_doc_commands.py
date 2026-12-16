@@ -3421,7 +3421,7 @@ class DamagedLedgerOffAppendDocTests(unittest.TestCase):
     def test_off_code_records_only_when_retained_state_needs_it(self):
         source = read("skills/optimax/scripts/performance.py")
         self.assertIn("changed = latest is not False", source)
-        self.assertIn("ledger_repaired=healthy", source)
+        self.assertIn("ledger_repaired=repair", source)
         self.assertIn("record `off` only if the retained state needs it", source)
         calculator = normal(read("skills/optimax/references/calculator.md"))
         self.assertIn("records an off row only if the retained state needs one", calculator)

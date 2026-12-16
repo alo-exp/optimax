@@ -2488,9 +2488,9 @@ class Engine:
             if repair and original:
                 backup = self._write_backup(access, original)
             self._replace_ledger_bytes(access, written)
-        healthy = (changed or repair) and checker._inspect(written)["first_bad"] is None
+        healthy = checker._inspect(written)["first_bad"] is None
         result = dict(enabled=False, session_state="off", session=session, user_id=self.user, root=str(self.root),
-                      ledger=str(self.path), changed=changed, ledger_damaged=not healthy, ledger_repaired=healthy,
+                      ledger=str(self.path), changed=changed, ledger_damaged=not healthy, ledger_repaired=repair,
                       ledger_error=str(error), hint="the session is off, but this ledger is damaged and other commands "
                       "still fail: see the doctor command at the end of ledger_error")
         if healthy:
