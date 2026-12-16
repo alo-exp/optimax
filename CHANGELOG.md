@@ -245,6 +245,7 @@ Controller (`performance.py`):
 - The controller's help text qualifies its ledger-compatibility claim for v7 ledgers.
 - `abandon` says the owner check could not finish when the scan of other ledgers is incomplete, instead of saying the run belongs to another project or is mistyped.
 - Abandoning a run that was left in a subdirectory ledger names that stray ledger and the `--exact-root` rerun, instead of saying the run belongs to another project.
+- `doctor` repair commands for a ledger whose user id differs only in letter case use the ledger's own spelling, so each repair command runs as printed.
 
 Receipt (`receipt.py`):
 
