@@ -79,8 +79,20 @@ def tree_state(root):
 
 
 def imported_top_level_names(source):
-    """Top-level module names imported by source text (stub: today's regex)."""
-    return set(re.findall(r"^(?:from|import) ([a-z_]+)", source, re.MULTILINE))
+    """Top-level module names imported by source text, at any indentation.
+
+    Relative imports (level > 0) are skipped: they name sibling modules by
+    construction. Absolute sibling fallbacks appear as their own names.
+    """
+    names = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                names.add(alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            if node.level == 0 and node.module:
+                names.add(node.module.split(".")[0])
+    return names
 
 
 def read_records(path):
@@ -1576,8 +1588,11 @@ class ReadOnlyTests(ReceiptTestCase):
 
     def test_script_is_stdlib_only_and_opens_nothing_for_writing(self):
         source = SCRIPT.read_text(encoding="utf-8")
-        imports = set(re.findall(r"^(?:from|import) ([a-z_]+)", source, re.MULTILINE))
-        self.assertLessEqual(imports, {"argparse", "datetime", "json", "os", "pathlib", "re", "stat", "sys"})
+        imports = imported_top_level_names(source)
+        # stdlib plus the shipped sibling scripts receipt.py imports (run_identity,
+        # dispatch_guard), whether at column 0 or indented as fallbacks.
+        self.assertLessEqual(imports, {"argparse", "datetime", "json", "os", "pathlib", "re", "stat", "sys"}
+                             | {"run_identity", "dispatch_guard"})
         for forbidden in ("write_text", "write_bytes", "mkdir", "unlink", "rename", "replace(", "remove(",
                           "rmtree", "'w'", '"w"', "'a'", '"a"', "subprocess"):
             self.assertNotIn(forbidden, source)
