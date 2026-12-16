@@ -2925,6 +2925,8 @@ def render(c, result, code):
         render_items(c, wire["items"])
         for note in wire["notes"]:
             c.say("note: " + note)
+        for err in wire.get("errors", []):
+            c.say("ERROR: " + err)
         show_tail(c, result)
     elif name in ("install", "update"):
         if not c.plan_shown:
