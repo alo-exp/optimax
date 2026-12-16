@@ -247,7 +247,7 @@ cpu_avg() {  # cpu_avg: refresh the shared samples when the newest is PICPUSTEP 
   mkdir -p "$PISTATE"; lk "$PISTATE/cpu.lock"; t=$(date +%s)
   last=$(tail -1 "$f" 2>/dev/null | cut -d' ' -f1); case $last in ''|*[!0-9]*) last=0;; esac
   if [ $((t-last)) -ge "$PICPUSTEP" ]; then v=$(cpu_sample); case $v in ''|*[!0-9.]*) v=0;; esac; echo "$t $v" >> "$f"; fi
-  awk -v t="$t" '$1 > t-600' "$f" > "$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f"
+  [ -f "$f" ] && { awk -v t="$t" '$1 > t-600' "$f" > "$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f" || rm -f "$f.tmp.$$"; }
   awk -v t="$t" -v w="$PICPUWIN" '$1 > t-w {s+=$2; n++} END{if(n) printf "%.0f\n", s/n; else print 0}' "$f"
   ulk "$PISTATE/cpu.lock"
 }
@@ -261,7 +261,7 @@ cpu_open() {  # cpu_open: 0 when new runs may start; closes at >= PICPUHI, reope
 start_ok() {  # start_ok: at most PISTARTS new runs per PICPUSTEP seconds Mac-wide; records this start
   local f=$PISTATE/starts t n
   lk "$PISTATE/starts.lock"; t=$(date +%s)
-  awk -v t="$t" '$1 > t-600' "$f" > "$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f"
+  [ -f "$f" ] && { awk -v t="$t" '$1 > t-600' "$f" > "$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f" || rm -f "$f.tmp.$$"; }
   n=$(awk -v t="$t" -v s="$PICPUSTEP" '$1 > t-s {n++} END{print n+0}' "$f" 2>/dev/null); case $n in ''|*[!0-9]*) n=0;; esac
   if [ "$n" -lt "$PISTARTS" ]; then echo "$t" >> "$f"; ulk "$PISTATE/starts.lock"; return 0; fi
   ulk "$PISTATE/starts.lock"; return 1

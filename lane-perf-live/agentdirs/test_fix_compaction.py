@@ -62,6 +62,31 @@ class FixCompaction(unittest.TestCase):
         with open(os.path.join(d, "settings.json"), "w") as f: json.dump({}, f)
         self.assertEqual(fc.fix(d), [])
 
+    def test_extra_model_key_gets_an_override_even_without_a_models_entry(self):
+        d = agent_dir({}, {"providers": {}})
+        added = fc.fix(d, extra={"omniroute/ember-1.1-free": 872000})
+        o = json.load(open(os.path.join(d, "settings.json")))["compaction"]["modelOverrides"]
+        self.assertEqual(o["omniroute/ember-1.1-free"]["reserveTokens"], 131072)
+        self.assertEqual(added, ["omniroute/ember-1.1-free"])
+
+    def test_ensure_freehand_adds_the_package_once_and_keeps_others(self):
+        d = agent_dir({"packages": ["npm:pi-lean-ctx@3.12.12"]}, MODELS)
+        fh = "/x/npm/node_modules/@seandavi/pi-freehand"
+        self.assertTrue(fc.ensure_freehand(d, fh))
+        self.assertFalse(fc.ensure_freehand(d, fh))
+        self.assertEqual(json.load(open(os.path.join(d, "settings.json")))["packages"], ["npm:pi-lean-ctx@3.12.12", fh])
+
+    def test_ensure_freehand_leaves_a_dir_that_already_loads_it(self):
+        d = agent_dir({"packages": ["npm:@seandavi/pi-freehand"]}, MODELS)
+        self.assertFalse(fc.ensure_freehand(d, "/x/pi-freehand"))
+
+    def test_main_options(self):
+        d = agent_dir({}, {"providers": {}})
+        fc.main(["--model", "omniroute/ember-1.1-free=872000", "--ensure-freehand", "/x/pi-freehand", d])
+        s = json.load(open(os.path.join(d, "settings.json")))
+        self.assertIn("omniroute/ember-1.1-free", s["compaction"]["modelOverrides"])
+        self.assertEqual(s["packages"], ["/x/pi-freehand"])
+
 
 if __name__ == "__main__":
     unittest.main()

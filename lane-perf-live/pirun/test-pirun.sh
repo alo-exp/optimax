@@ -287,6 +287,9 @@ PILEAN=0 run ln2 30 finish -- --freehand
 check "lean: PILEAN=0 drops the lean flags but freehand still goes by env" '[ "$(cat $FAKELOG)" = "-p --mode json --agent-dir $T/agent --no-session --model omniroute/codex/m1 --thinking high finish" ] && grep -q PI_FREEHAND=1 $FAKELOG.env' $T/ln2
 run ln3 30 finish -- --no-skills --no-extensions
 check "lean: a flag the caller already passes is not repeated, others are kept" '[ "$(cat $FAKELOG)" = "-p --offline --no-context-files --no-skills --no-extensions --mode json --agent-dir $T/agent --no-session --model omniroute/codex/m1 --thinking high finish" ]' $T/ln3
+# 20l a fresh state dir is left with no temp files
+PISTATE=$T/state-fresh runm fs1 fresh/m1 30 finish
+check "state: no *.tmp.* files left in a fresh PISTATE" '[ -z "$(find $T/state-fresh -name "*.tmp*" 2>/dev/null)" ]' $T/fs1
 export PIHARDCAP=2
 # 23 heavy shim: PIHEAVY=1 serialises fake "python3 -m unittest", non-heavy runs at once, exit code + SIGTERM forwarded
 RDIR=$(cd "$(dirname "$0")" && pwd); SHIM=$RDIR/piheavy.sh
