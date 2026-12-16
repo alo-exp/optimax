@@ -1936,15 +1936,18 @@ def _stop_reason(root, session, here, holder, pending, host, windows=None, env=N
 def _stop_commands(lines, windows):
     """Stop text within _STOP_LIMIT characters, whole lines only.
 
-    Leave unsafe Windows commands out rather than printing incomplete commands. Then, while the text is over
-    the limit, drop whole lines and say how many lines were left out. The heading, the count line, the
-    assess guidance and the closing line stay: dropping stops at the last run's lines backwards (its abandon
-    line, its receipt line and its ``run ...`` line together), then other commands backwards, then other
-    prose. A text still over the limit with nothing left to drop is left as it is: no line is ever cut."""
-    if windows:
-        usable = [line for line in lines if not line.startswith("python3 ") or not re.search(r"<[^>]+>", line)]
-        if len(usable) < len(lines):
-            lines = usable + ["A path could not be safely quoted for this shell; use the actual paths in your command."]
+    A Windows command carrying a path placeholder (``<project-root>`` and kin, from ``_quote``) stays
+    verbatim with one substitution note: dropping it would leave "Run this" or "use abandon" with no
+    command to run. Then, while the text is over the limit, drop whole lines and say how many lines were
+    left out. The heading, the count line, the assess guidance and the closing line stay: dropping stops at
+    the last run's lines backwards (its abandon line, its receipt line and its ``run ...`` line together),
+    then other commands backwards, then other prose. A text still over the limit with nothing left to drop
+    is left as it is: no line is ever cut."""
+    _PLACEHOLDER_NOTE = "A path could not be safely quoted for this shell; use the actual paths in your command."
+    _PATH_PLACEHOLDERS = ("<project-root>", "<skill scripts dir>/performance.py", "<skill scripts dir>/receipt.py",
+                          "<user>", "<session>")
+    has_placeholder = bool(windows) and any(placeholder in line for line in lines for placeholder in _PATH_PLACEHOLDERS)
+
     def _note(count):
         return "({} line{} left out to fit the Stop message; run status for the full list.)".format(
             count, "" if count == 1 else "s")
@@ -2015,7 +2018,26 @@ def _stop_commands(lines, windows):
         break
     if omitted:
         kept.insert(2 if len(kept) > 2 else 1, _note(omitted))
-    return "\n".join(kept)
+    while len("\n".join(kept)) > _STOP_LIMIT and has_placeholder:
+        # The placeholder note is budgeted: if it does not fit, shed a command or prose line (never the
+        # heading, the count line or the closing line) so the note itself can stay.
+        commands = [index for index, line in enumerate(kept)
+                    if index > 0 and index < len(kept) - 1 and line.startswith("python3 ")]
+        if commands:
+            del kept[commands[-1]]
+            omitted += 1
+            continue
+        prose = [index for index, line in enumerate(kept)
+                 if 0 < index < len(kept) - 1 and "left out to fit" not in line]
+        if prose:
+            del kept[prose[-1]]
+            omitted += 1
+            continue
+        break
+    text = "\n".join(kept)
+    if has_placeholder and len(text) + len(_PLACEHOLDER_NOTE) + 1 <= _STOP_LIMIT:
+        text = text + "\n" + _PLACEHOLDER_NOTE if text else _PLACEHOLDER_NOTE
+    return text
 
 
 def _read_head(path, limit, first_line=False):
