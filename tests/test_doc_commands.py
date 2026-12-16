@@ -1260,6 +1260,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ("names the session holder's spelling in `--user`",), "the newest CHANGELOG section")
 
+    def test_unfinished_ledger_listing_asks_once(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('automatic user resolution asks once instead of quietly adopting the detected login',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
