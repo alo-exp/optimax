@@ -10,6 +10,8 @@ compare settings/combos/migrations/rules with the snapshot; check the concurrenc
 code. Any failure rolls back: stop the service, restore the DB (if the new version ran), reinstall the previous version,
 start the service. Restoring the DB loses the few minutes of logs/usage written since the backup.
 Secrets: state snapshots mask secret-like keys and are never logged; .env files are copied, never opened.
+Lanes: before upgrading, waits (re-checking every 10 min, up to 4 h) while any Pi process or pirun launcher runs, so
+nothing is swapped under running lanes; still busy at 4 h means no upgrade today (logged, no alert).
 Usage: autoupgrade.py [--check-only]
 """
 import json
@@ -48,6 +50,8 @@ class Config:
     pi_bin: str = "pi"
     keep_backups: int = 3
     check_only: bool = False
+    defer_poll: int = 600          # while Pi lanes run, re-check every 10 min
+    defer_max: int = 4 * 3600      # and give up for today after 4 h (no alert)
 
     def __post_init__(self):
         if not self.backup_root:
@@ -311,9 +315,44 @@ def upgrade_freehand(env, cfg):
 DEFAULT_STEPS = [("omniroute", upgrade_omniroute), ("pi", upgrade_pi), ("pi-freehand", upgrade_freehand)]
 
 
+def lanes_busy(env):
+    """True while any Pi process or pirun launcher (running, waiting or holding) is alive."""
+    for cmd in (["pgrep", "-x", "pi"], ["pgrep", "-f", "pirun(\\.sh)?( |$)"]):
+        rc, out = env.run(cmd, timeout=30)
+        if rc == 0 and out.strip():
+            return True
+    return False
+
+
+def wait_for_idle_lanes(env, cfg):
+    """Wait while Pi lanes run (never swap Pi, pi-freehand or OmniRoute under them). False if still busy at defer_max."""
+    waited = 0
+    while lanes_busy(env):
+        if waited >= cfg.defer_max:
+            return False
+        env.sleep(cfg.defer_poll)
+        waited += cfg.defer_poll
+    if waited:
+        env.log(f"lanes idle after waiting {waited} s")
+    return True
+
+
 def run_all(env, cfg, steps=None):
     steps = steps or DEFAULT_STEPS
     os.makedirs(cfg.state_dir, exist_ok=True)
+    if not cfg.check_only and not wait_for_idle_lanes(env, cfg):
+        results = {name: {"result": "deferred", "problems": [], "reason": "Pi lanes still running"} for name, _ in steps}
+        env.log(f"deferred: Pi lanes still running after {cfg.defer_max} s; no upgrade today")
+        status = {"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "ok": True, "results": results,
+                  "deferred": True}
+        try:
+            with open(cfg.status_file) as f:
+                status["consecutive_check_failures"] = json.load(f).get("consecutive_check_failures", 0)
+        except (OSError, ValueError):
+            status["consecutive_check_failures"] = 0
+        with open(cfg.status_file, "w") as f:
+            json.dump(status, f, indent=1, sort_keys=True)
+        return status
     try:
         with open(cfg.status_file) as f:
             prev = json.load(f)
