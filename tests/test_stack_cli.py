@@ -20,6 +20,7 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "skills/context-stack/scripts"
 sys.path.insert(0, str(SCRIPTS))
 import stack
 import stack_runtime as rt
+import stack_probe
 import stack_toml
 
 try:
@@ -3746,6 +3747,38 @@ class UnreadableConfigIsUnknownNotPassTests(NoTomlCase):
         disabled = result["wire"]["disabled_tools"]
         self.assertIn("ctx_execute", disabled)
         self.assertIn("ctx_search", disabled)
+
+    def test_plan_discloses_overlap_tools_hidden_because_cm_state_is_unknown(self):
+        self.fake_tools()
+        self.hosts(codex=False)
+        self.put(self.codex_toml, "model = \n")
+        stack.si.grant(["leanctx"], ["install", "wire"], "test", self.home, self.env)
+        code, result = self.js("plan", "--tools", "leanctx", "--platform", "claude")
+        disabled = result["wire"]["disabled_tools"]
+        overlap = stack_probe.leanctx_cm_overlap_names(disabled)
+        self.assertIn("ctx_execute", overlap)
+        self.assertIn("ctx_search", overlap)
+        notes = result["wire"]["notes"]
+        matching = [n for n in notes if "unknown" in n.lower() and "ctx_execute" in n]
+        self.assertTrue(matching, notes)
+        note = matching[0]
+        self.assertIn("ctx_search", note)
+        self.assertIn(str(self.codex_toml), note)
+        self.assertIn("until", note.lower())
+
+    def test_plan_discloses_overlap_hidden_when_claude_config_unreadable(self):
+        self.fake_tools()
+        self.hosts(codex=False)
+        self.put(self.claude_json, "{invalid")
+        stack.si.grant(["leanctx"], ["install", "wire"], "test", self.home, self.env)
+        code, result = self.js("plan", "--tools", "leanctx", "--platform", "claude")
+        disabled = result["wire"]["disabled_tools"]
+        overlap = stack_probe.leanctx_cm_overlap_names(disabled)
+        self.assertIn("ctx_execute", overlap)
+        notes = result["wire"]["notes"]
+        matching = [n for n in notes if "unknown" in n.lower() and "ctx_execute" in n]
+        self.assertTrue(matching, notes)
+        self.assertIn(str(self.claude_json), matching[0])
 
     def test_a_known_absent_context_mode_still_leaves_them_available(self):
         self.fake_tools()

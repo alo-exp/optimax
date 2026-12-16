@@ -293,6 +293,11 @@ class ContextStackPlatformDocTests(unittest.TestCase):
         text = normal(read('skills/context-stack/SKILL.md'))
         self.assertIn('names without a receipt are kept', text)
         self.assertIn('only names recorded as added by optimax', text)
+        self.assertIn("unknown", text)
+        unknown_policy = text.split("leanctx tool policy.", 1)[1][:1200] if "leanctx tool policy." in text else text
+        self.assertIn("unknown", unknown_policy)
+        self.assertIn("cannot be read", unknown_policy)
+        self.assertIn("stay hidden", unknown_policy)
 
     def test_codex_plugin_trust_covers_installed_file_edits(self):
         for path in ("skills/context-stack/SKILL.md", "skills/context-stack/references/routing.md"):
