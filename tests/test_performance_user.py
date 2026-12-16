@@ -14,6 +14,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import types
 from datetime import datetime, timezone
 from unittest.mock import patch
 
@@ -490,6 +491,23 @@ class DashSessionCommandTests(unittest.TestCase):
 
         with patch.object(tempfile, "TemporaryDirectory", LongTemporaryDirectory):
             self.check_printed_commands_parse_with_performance_py()
+
+    def test_long_root_mkdir_winerror_skips_instead_of_erroring(self):
+        """On Windows without long-path support the long mkdir fails before the >300 branch can run;
+        it must skip (winerror 3/206), mirroring tests/test_activation_user.py, not error."""
+        injected = OSError("The filename or extension is too long.")
+        injected.winerror = 206
+
+        def fake_mkdir(self_path, *args, **kwargs):
+            raise injected
+
+        # Only this module's os sees "nt" (pathlib keeps the real os on POSIX);
+        # only the mkdir step is faked, so the real test reaches its long-root branch.
+        fake_os = types.SimpleNamespace(**vars(os))
+        fake_os.name = "nt"
+        with patch.dict(globals(), {"os": fake_os}), patch.object(Path, "mkdir", fake_mkdir):
+            with self.assertRaisesRegex(unittest.SkipTest, "host cannot create ordinary long paths"):
+                self.test_the_printed_commands_parse_with_performance_py()
 
     def test_templates(self):
         for windows, word in ((False, "-abc"), (True, '"-abc"')):
