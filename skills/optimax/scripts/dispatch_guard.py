@@ -314,9 +314,14 @@ def _read_stdin(limit=_STDIN_LIMIT, deadline=_STDIN_DEADLINE):
 
 
 def _safe_user(value):
-    """A ledger id, not a Windows device name or the reserved resolution request `auto`."""
+    """A ledger id, not a dotted Windows device name or the reserved resolution request `auto`.
+
+    A bare device word (`aux`) is safe: its ledger `aux-model-perf.csv` is not a device, as the
+    controller accepts it. Only an id with a dot whose part before the first dot is a device name
+    (`aux.smith`) names a device and is refused, matching performance.py.
+    """
     return (isinstance(value, str) and _SAFE_ID.fullmatch(value) is not None and value.lower() != "auto"
-            and value.partition(".")[0].lower() not in _DEVICES)
+            and ("." not in value or value.partition(".")[0].lower() not in _DEVICES))
 
 
 def _session_ok(value):
