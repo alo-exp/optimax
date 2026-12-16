@@ -5226,6 +5226,20 @@ class FailedGateWithdrawsOptInTests(StackCase):
         self.assertIn("project_files", result["failed_opt_ins"])
         self.assertFalse(stack.si.opted_in("project_files", self.home, self.env))
 
+    @needs_toml
+    def test_missing_leanctx_does_not_keep_repair_or_disable_opt_ins(self):
+        # ox/F-P3-2: repair_tool_config and disable_cm_plugin gate lean-ctx config /
+        # plugin changes that cannot happen when leanctx is not wired, so a fresh
+        # opt-in for either must be withdrawn, like the execute-languages gate.
+        self.hosts(codex=False)
+        code, result = self.js("wire", "--tools", "leanctx", "--platform", "claude", "--yes",
+                               "--opt-in", "repair_tool_config,disable_cm_plugin")
+        self.assertEqual(code, 1, result)
+        self.assertIn("leanctx is not installed", str(result.get("errors")), result)
+        for gate in ("repair_tool_config", "disable_cm_plugin"):
+            self.assertFalse(stack.si.opted_in(gate, self.home, self.env), result)
+            self.assertIn(gate, result.get("failed_opt_ins", []), result)
+
     def test_a_manifest_that_cannot_be_written_does_not_keep_any_new_opt_in(self):
         self.full_stack()
         (self.home / ".optimax" / "stack" / "manifest.json").unlink()
