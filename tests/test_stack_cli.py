@@ -4188,6 +4188,23 @@ class DiffsShowNoNeighbouringSecretsTests(StackCase):
         self.assertEqual(code, 0, result)
         self.assertTrue(path.read_bytes().startswith((original + "\n").encode("utf-8")))
 
+    def test_a_url_password_under_a_plain_name_is_not_shown_for_bom_or_no_final_newline(self):
+        url_line = "DATABASE_URL=postgres://app:%s@db.internal/prod" % self.LAST_LINE_SECRET
+        variants = (("bom", "\ufeff" + url_line + "\n"), ("no-final-newline", url_line))
+        for name, env_text in variants:
+            with self.subTest(variant=name):
+                if name == "bom":
+                    self.seed(env_text)
+                else:  # seed() builds the health server and manifest; a second call conflicts with itself
+                    self.put(self.home / ".agentmemory" / ".env", env_text)
+                text = self.outputs()
+                self.assertIn("optimax context-stack managed block", text)
+                self.assertNotIn(self.LAST_LINE_SECRET, text)
+                self.assertNotIn("-DATABASE_URL", text)
+                self.assertNotIn("\ufeffDATABASE_URL", text)
+                # the line is unchanged apart from the BOM / the appended newline the planner adds
+                self.assertNotIn("+DATABASE_URL", text)
+
     def test_a_changed_line_that_holds_a_secret_is_masked(self):
         self.assertEqual(stack.unified('X=1\nAPI_TOKEN=abc\n', 'X=1\nAPI_TOKEN=def\n', "f").count("abc"), 0)
         diff = stack.unified('{\n "env": {"GITHUB_TOKEN": "abc"}\n}\n', '{\n "env": {"GITHUB_TOKEN": "def"}\n}\n', "f")
