@@ -1192,6 +1192,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('even when `..` segments would fold the prefix away',), "the newest CHANGELOG section")
 
+    def test_execute_languages_opt_in_needs_leanctx_selected(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('execute-languages opt-in when leanctx is not installed or not selected',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
