@@ -795,6 +795,30 @@ class DoctorTests(DamagedLedgerCase):
         self.assertEqual(done.returncode, 1)
         self.assertIn("--repair is only valid for doctor", done.stderr)
 
+    def test_printed_repair_command_runs_under_a_case_variant_user(self):
+        records = read_records(self.path)
+        for row in records[1:]:
+            row[4] = "U1"
+            row[-1] = row[-1].replace('"user_id":"u1"', '"user_id":"U1"')
+        write_records(self.path, records)
+        self.break_session_row(sequence=3)
+        damaged = self.path.read_bytes()
+        report = self.ok(self.root, "u1", "sA", "doctor")
+        self.assertEqual(report["ledger_user"], "U1")
+        self.assertTrue(report["repair"]["available"], report)
+        command = report["repair"]["command"]
+        self.assertIn("--user U1", command)
+        self.assertNotIn("--user u1", command)
+        # The file a `--user U1` command opens: on a case-insensitive volume the rename is the same file,
+        # as in the owner-spelling tests above.
+        self.path.rename(self.path.with_name("U1-model-perf.csv"))
+        done = subprocess.run(_hostcase.split(command), capture_output=True, text=True, env=self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        repaired = json.loads(done.stdout)
+        self.assertTrue(repaired["repaired"], repaired)
+        self.assertEqual(Path(repaired["backup"]).read_bytes(), damaged)
+        self.assertTrue(self.ok(self.root, "U1", "sA", "doctor")["healthy"])
+
 
 def read_records_good(payload):
     return list(csv.reader(io.StringIO(payload.decode("utf-8"), newline="")))
@@ -2305,6 +2329,20 @@ class LenientOffRepairTests(DamagedLedgerCase):
         self.assertIn("doctor", message)
         self.assertIn("and then `off`", message)
         self.assertTrue(done.stderr.strip().endswith(self.doctor_command()), done.stderr)
+        self.assertEqual(self.path.read_bytes(), damaged)
+
+    def test_off_refusal_for_a_case_variant_ledger_prints_the_owner_repair_command(self):
+        records = read_records(self.path)
+        for row in records[1:]:
+            row[4] = "U1"
+            row[-1] = row[-1].replace('"user_id":"u1"', '"user_id":"U1"')
+        records[0][3] = "kind"
+        write_records(self.path, records)
+        damaged = self.path.read_bytes()
+        done = self.cli(self.root, "u1", "sA", "off")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("--user U1 --repair doctor", done.stderr)
+        self.assertTrue(done.stderr.strip().endswith("--user U1 doctor"), done.stderr)
         self.assertEqual(self.path.read_bytes(), damaged)
 
     def check_torn_legacy_ledger(self):
