@@ -1216,6 +1216,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('the stop hook still prints its `on`/`off`, `status` and `abandon` commands, with the placeholder',), "the newest CHANGELOG section")
 
+    def test_guard_corrections_explain_path_placeholders(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('standing-default corrections explain windows path placeholders',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
