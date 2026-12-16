@@ -1232,6 +1232,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('the owner check could not finish when the scan of other ledgers is incomplete',), "the newest CHANGELOG section")
 
+    def test_abandon_names_the_stray_ledger_and_exact_root(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('names that stray ledger and the `--exact-root` rerun',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
