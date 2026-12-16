@@ -16,8 +16,8 @@ Severity is the triaged severity: S1 Critical, S2 High, S3 Medium, S4 Low. Line 
 |---|---|---|---|---|
 | S1 Critical | 0 | 0 | 0 | 0 |
 | S2 High | 1 | 0 | 0 | 1 |
-| S3 Medium | 8 | 0 | 0 | 8 |
-| S4 Low | 8 | 34 | 5 | 47 |
+| S3 Medium | 11 | 0 | 0 | 11 |
+| S4 Low | 11 | 47 | 5 | 63 |
 
 The review reported four of the five "could do later" items as Medium. They are listed as Low here because they are hardening, not live defects.
 
@@ -156,6 +156,60 @@ The review reported four of the five "could do later" items as Medium. They are 
 - **Problem:** The main-module check fails, so nothing builds and the exit code is 0. `npm run build` works.
 - **Why deferred:** The check is identical to 0.7.5 `site/build.js:164`. Revised from S3 to S4 in triage.
 - **Fix:** Compare real paths in the main-module check.
+
+### D18. A user-interrupted Claude helper reads as resumed, not incomplete (S3)
+
+- **Source:** `fh/F-P2b-1`
+- **Where:** `skills/optimax/scripts/receipt.py:166-176` (`_claude_is_prompt`), `:425-427`; docs at `skills/optimax/references/platforms.md:138`, `:144`
+- **Trigger:** `receipt.py claude --agent-id ID --session-id SID` for a helper whose transcript holds the "[Request interrupted by user]" record Claude Code writes on an interrupt (no `isMeta`, no `origin`). Seen on Claude Code 2.1.295 to 2.1.336.
+- **Problem:** The interrupt marker counts as a second prompt, so the receipt fails with `resumed` (exit 3) instead of `incomplete` (exit 5). The docs name only two ways a continuation is detected, and an interrupt is neither. Reproduced.
+- **Why deferred:** `receipt.py:175` is unchanged from 0.7.5 (`receipt.py:102`), and the 0.7.6 segment rework made no claim about interrupt markers.
+- **Fix:** Do not count the host's interrupt marker as a prompt, so the run falls through to `incomplete`. Add a receipt test with the marker record.
+
+### D19. A traverse-only ancestor directory makes readable instruction files read as errors (S3)
+
+- **Source:** `fh/F-P2b-3`
+- **Where:** `skills/optimax/scripts/instruction_audit.py:71`, `:75` (`_safe_open`); docs at `skills/optimax/references/calculator.md:169`, `:171`
+- **Trigger:** `instruction_audit.py` (or the audit inside every `on`) on macOS or Linux, from a working directory with an ancestor the user may traverse but not list (mode `0711` or `0311`), such as a `0711` `/home` on a shared host.
+- **Problem:** Each ancestor is opened with `O_RDONLY | O_DIRECTORY`, which needs read permission, not just search permission. The open fails with `EACCES`, so every `CLAUDE.md` or `AGENTS.md` below it gets `read_status: "error"` and is never scanned, though the user can read it. The docs allow unreviewed candidates only when the platform lacks the primitives. Reproduced.
+- **Why deferred:** The opens are unchanged from 0.7.5 (`instruction_audit.py:58`, `:61`).
+- **Fix:** Open ancestors with `O_PATH` or `O_SEARCH` where the platform has it, or fall back to a search-only walk. Add a test, gated on a non-root uid, with a `0o311` ancestor over a readable `CLAUDE.md`.
+
+### D20. The agentmemory `connect` step runs again on the second wire (S4)
+
+- **Source:** `fh/F-P3-8`
+- **Where:** `skills/context-stack/scripts/stack.py:1564` (receipt key), `:1557-1558`, `:623-626` (`cli_path`), `:1814`
+- **Trigger:** agentmemory installed the usual npm way, where `bin/agentmemory` is a symlink to `.../dist/cli.mjs`. Run `stack.py --platform claude wire --tools agentmemory --yes` twice.
+- **Problem:** The post-install receipt key is the argv string. The first wire uses the `PATH` spelling and the second uses the manifest's resolved `cli.mjs` path, so the key differs and `connect` runs once more, though host commands should run on first wiring only. Reproduced. Reported as S3; the verifier and triage set it to S4, because it repeats only once and no doc promises once-only.
+- **Why deferred:** The argv-string key is the same in 0.7.5.
+- **Fix:** Key the receipt on the command's resolved real path, or on the tool and step name. Add a test with a symlinked `agentmemory` on `PATH` that expects `connect` exactly once.
+
+### D21. Two site test files crash on a CRLF checkout (S3)
+
+- **Source:** `fh/F-P4b-1`
+- **Where:** `site/tests/workflow.test.js:8` (also `:12`, `:13`, `:20`, `:21`, `:28`, `:31`); `site/tests/external-docs.test.js:230`
+- **Trigger:** Windows with Git for Windows' default `core.autocrlf=true`, so `.github/workflows/pages.yml` is checked out with CRLF (the repo has no `.gitattributes`). Then `cd site && npm ci && npm test`.
+- **Problem:** The regexes hard-code `\n` after a token, `match()` returns null on CRLF text, and the top-level destructuring throws, so the whole file fails before any test runs. The build itself already accepts CRLF (`site/scripts/content.mjs:97`, `:180`).
+- **Why deferred:** The regexes are unchanged from 0.7.5.
+- **Fix:** Use `\r?\n` in these regexes, or add a `.gitattributes` rule that pins `*.yml` to `eol=lf`. Add a test that parses a CRLF copy of `pages.yml`.
+
+### D22. The Help sync table puts `kill_switch` and `sync_off` under "`sync_disabled` first" (S4)
+
+- **Source:** `fh/F-P4b-3`
+- **Where:** `site/content/help/troubleshooting.md:182` (rows at `:186`, `:187`); code `skills/optimax/scripts/activation.py:563-567`, `:586`; docs `skills/optimax/references/calculator.md:110`
+- **Trigger:** `OPTIMAX_AUTOACTIVATE=0` or `OPTIMAX_SYNC=0` set, then `performance.py ... sync`, and the user compares the output with the "When sync is simply off" table.
+- **Problem:** The code returns `kill_switch` or `sync_off` on its own. `sync_disabled` is only the fall-through reason, as `calculator.md:110` says. The table's first two rows never appear as written.
+- **Why deferred:** The table is unchanged from 0.7.5.
+- **Fix:** List `kill_switch` and `sync_off` as their own reasons, as `calculator.md:110` does. Add a doc test against the calculator order.
+
+### D23. The website docs say contract breaks fail the build, but four contract rules are not checked (S4)
+
+- **Source:** `fh/F-P4b-7`
+- **Where:** `site/content/docs/website.md:39`; code `site/scripts/content.mjs:108-109`, `:200-207`, `:283`, `:306-310`; contract `site/content/CONTRACT.md:21`, `:24-26`
+- **Trigger:** A contributor adds a page with two headings of the same text, an `order` outside the documented range, a fenced block with no language, or raw HTML, and relies on `npm run build` to catch it.
+- **Problem:** The build passes all four, though `CONTRACT.md` states each rule as mandatory and `website.md:39` says contract breaks fail the build.
+- **Why deferred:** The checks and the claim are unchanged from 0.7.5.
+- **Fix:** Enforce the four rules in `content.mjs`, or say which rules the build checks. Add four must-fail fixtures to the contract test group in `content.test.js`.
 
 ## 0.7.6 Lows (fix in 0.7.7)
 
@@ -366,6 +420,97 @@ Each was found by the 0.7.6 review in code or docs that 0.7.6 changed, and triag
 - **Where:** `tests/test_path_identity.py:148-149` (also `:166`, `:173`, `:178`); `Respelled.setUp` at `:39-53`
 - **Problem:** setUp never patches HOME or USERPROFILE, so Engine writes leave a lock file under the real profile (`performance.py:1085-1086`). Results stay correct.
 - **Fix:** Patch HOME and USERPROFILE to a temp dir in setUp.
+
+### L35. The agentmemory `.env` backup is not where INSTALL.md says (S4)
+
+- **Source:** `fh/F-P3-10`
+- **Where:** `skills/context-stack/scripts/stack_install.py:1492`; docs `INSTALL.md:104`; `stack.py:1839-1844`
+- **Problem:** The old `.env` goes to a single `~/.agentmemory/.env.bak`, overwritten on each write and not listed in `result["backups"]`, while INSTALL.md says every edit is backed up under `~/.optimax/stack/backups/`.
+- **Fix:** Back the `.env` up under `backups/<stamp>/` and list it, or name `.env.bak` in INSTALL.md.
+
+### L36. README says the guard allows everything outside an on session, but a standing default denies (S4)
+
+- **Source:** `fh/F-P4a1-1`
+- **Where:** `README.md:72` (sibling `CHANGELOG.md:122`); code `skills/optimax/scripts/dispatch_guard.py:1183-1187`, `:2223-2227`
+- **Problem:** With a standing default on and a session that never ran `on`, the guard denies `Agent` dispatches and blocks `Stop`. README never mentions this, INSTALL.md mentions it only for a stray ledger (`INSTALL.md:80`), and `CHANGELOG.md:122` still says the dispatch is allowed outside an on session. Reported as S3; the verifier set it to S4. L30 is the same gap in the review-ladder skill.
+- **Fix:** Qualify the README sentence for a standing default, matching the deny text.
+
+### L37. CHANGELOG quotes deny text that the guard never prints (S4)
+
+- **Source:** `fh/F-P4a1-2`
+- **Where:** `CHANGELOG.md:90`; code `skills/optimax/scripts/dispatch_guard.py:1622`
+- **Problem:** The changelog quotes `advisor: omit tier` as deny text. The guard prints `For an advisor run use "role":"advisor" and omit "tier".`, and the quoted string appears nowhere else.
+- **Fix:** Quote the real text. Add a doc test that each backticked deny literal in the newest entry is a substring of `dispatch_guard.py`.
+
+### L38. The 0.7.6 known limits say the guard matches only Agent and Task (S4)
+
+- **Source:** `fh/F-P4a1-3`
+- **Where:** `CHANGELOG.md:554`; code `hooks/hooks.json:19`, `skills/optimax/scripts/dispatch_guard.py:325-338`
+- **Problem:** The matcher also covers `SendMessage`, `spawn_agent`, `followup_task`, `send_message` and MCP names, as `CHANGELOG.md:76` in the same entry says.
+- **Fix:** Reword the parenthetical to match `hooks/hooks.json`.
+
+### L39. README's verification summary omits the December 2026 live re-test (S4)
+
+- **Source:** `fh/F-P4a1-4`
+- **Where:** `README.md:209`; contradicting `CHANGELOG.md:552`, `README.md:76`
+- **Problem:** README says the live re-check of the 0.7.6 guard and `Stop` hook "is not yet recorded", while the changelog records it. The `docs/` records it points to stop at v0.6.0.
+- **Fix:** Name the re-test in README and add a 0.7.6 section to `docs/VERIFICATION.md`.
+
+### L40. The stack-line denial prints a Graphify build command without `GRAPHIFY_NO_AUTO_REFRESH=1` (S4)
+
+- **Source:** `fh/F-P4a2-2`
+- **Where:** `skills/optimax/scripts/dispatch_guard.py:691-693` (`_stack_reason`); docs `skills/review-ladder/SKILL.md:43`
+- **Problem:** The review-ladder skill requires the variable for every Graphify build and update. Run verbatim, the printed command can refresh stale user-scope Graphify skill copies. Only Graphify's own skill files are at stake.
+- **Fix:** Prefix the printed command with `GRAPHIFY_NO_AUTO_REFRESH=1`. Add a `_stack_reason` test.
+
+### L41. The report template says the guard does not check each tool call (S4)
+
+- **Source:** `fh/F-P4a2-4`
+- **Where:** `skills/review-ladder/references/report-template.md:9`; code `skills/optimax/scripts/dispatch_guard.py:2156-2189`; compare `skills/optimax/references/calculator.md:91`
+- **Problem:** Inside a recognised review the guard denies each agentmemory call and each LeanCTX `map` or `signatures` call. The template sentence is unqualified, unlike `calculator.md:91`. The opening sentence of `skills/review-ladder/SKILL.md:49` has the same wording.
+- **Fix:** Scope the sentence to the stack line and point to the per-call checks.
+
+### L42. A new site test fails on Windows accounts that cannot create symlinks (S4)
+
+- **Source:** `fh/F-P4b-2`
+- **Where:** `site/tests/output-safety.test.js:29`; rule at `site/content/docs/testing-and-verification.md:78`
+- **Problem:** The test creates a directory symlink with no EPERM handling, so it fails instead of skipping, against the project's own rule for symlink tests.
+- **Fix:** Skip on EPERM, or use a `'junction'` on win32.
+
+### L43. The ledger docs say `--user auto` reads the id from an activation record (S4)
+
+- **Source:** `fh/F-P4b-4`
+- **Where:** `site/content/docs/ledger-and-controller.md:107`; code `skills/optimax/scripts/performance.py:3853-3858`, `:3979-3983`; docs `skills/optimax/references/calculator.md:72`
+- **Problem:** `auto` uses the full resolve order that the same page states at line 52, and the activation record is only one step in it.
+- **Fix:** Point to the resolve order at line 52.
+
+### L44. The install help page dates team sync to 0.7.0 (S4)
+
+- **Source:** `fh/F-P4b-5`
+- **Where:** `site/content/help/install.md:92`; `CHANGELOG.md:786-788`; `site/content/help/what-is-optimax.md:59`
+- **Problem:** Per-project team sync came in 0.6.0, as the changelog and the site's own version table say. The sentence was rewritten in 0.7.6.
+- **Fix:** Say 0.6.0.
+
+### L45. The site contract's example link points to a heading that no longer exists (S4)
+
+- **Source:** `fh/F-P4b-6`
+- **Where:** `site/content/CONTRACT.md:28`; code `site/scripts/content.mjs:220-223`
+- **Problem:** `architecture-and-design.md#4-components` fails the build, because 0.7.6 renamed section 4 to "Kernel subsystems" (`docs/next/architecture-and-design.md:183`).
+- **Fix:** Update the anchor. Add a test that resolves the contract's example links against the real sources.
+
+### L46. Two dispatch-guard length bounds fail under a very long temp path (S4)
+
+- **Source:** `fh/F-PXb-3`
+- **Where:** `tests/test_dispatch_guard.py:890`, `:228`; `skills/optimax/scripts/dispatch_guard.py:1030-1031`
+- **Problem:** On POSIX the deny text embeds the fixture root, so the absolute bounds fail once the root is about 370 characters (line 890) or 620 (line 228). The failure reports the long text truthfully.
+- **Fix:** Bound the text net of the path, or run these tests from a short root as `long_root` does in `tests/test_activation_user.py:1469-1475`.
+
+### L47. Four stack CLI tests pass vacuously on Python 3.9 and 3.10 (S4)
+
+- **Source:** `fh/F-PXb-5`
+- **Where:** `tests/test_stack_cli.py:1059`, `:2254`, `:3237`, `:4788`; decorator at `:30`; refusal at `skills/context-stack/scripts/stack.py:129`
+- **Problem:** The tests run a Codex TOML write without `@needs_toml`. Without `tomllib` the command refuses with exit 2, so the assertions hold trivially. Python 3.11+ still checks the behaviour.
+- **Fix:** Add `@needs_toml`, or assert the return code.
 
 ## Could do later (hardening and test coverage)
 
