@@ -1922,6 +1922,52 @@ class LeanctxTelemetryCliTests(StackCase):
         self.assertFalse([i for i in plan["wire"]["items"] if i.get("argv", [])[-2:] == ["telemetry", "off"]])
 
     @needs_toml
+    def test_missing_or_unselected_leanctx_does_not_keep_telemetry_off(self):
+        # embermax/F-P3-1: telemetry_off gates `lean-ctx telemetry off`; when leanctx is not
+        # wired (not selected, or named but not installed) that change cannot happen in this
+        # command, so a fresh opt-in must be withdrawn like the execute-languages twin.
+        cases = (("unselected", ("graphify", "graphify-mcp")), ("not installed", ()))
+        for label, fakes in cases:
+            with self.subTest(case=label):
+                if self.consent.exists():
+                    self.consent.unlink()
+                if fakes:
+                    self.fake_tools(fakes)
+                    self.hosts(codex=False)
+                    tools = "graphify"
+                    expected_code = 0
+                else:
+                    self.hosts(codex=False)
+                    tools = "leanctx"
+                    expected_code = 1
+                code, result = self.js("wire", "--tools", tools, "--platform", "claude", "--yes",
+                                       "--opt-in", "telemetry_off")
+                self.assertEqual(code, expected_code, result)
+                if expected_code != 0:
+                    self.assertIn("leanctx is not installed", str(result.get("errors")), result)
+                self.assertIn("telemetry_off", result.get("failed_opt_ins", []), result)
+                self.assertFalse(stack.si.opted_in("telemetry_off", self.home, self.env), result)
+
+    def test_unselected_or_missing_agentmemory_does_not_keep_service_opt_in(self):
+        # embermax/F-P3-1 (service twin): no agentmemory in wire_tools -> no service plan,
+        # so the service change cannot happen in this command and must not be kept.
+        cases = (("unselected", ("graphify", "graphify-mcp"), "graphify", 0),
+                 ("not installed", (), "agentmemory", 1))
+        for label, fakes, tools, expected_code in cases:
+            with self.subTest(case=label):
+                if self.consent.exists():
+                    self.consent.unlink()
+                self.hosts(codex=False)
+                if fakes:
+                    self.fake_tools(fakes)
+                code, result = self.js("wire", "--tools", tools, "--platform", "claude", "--yes",
+                                       "--opt-in", "service")
+                self.assertEqual(code, expected_code, result)
+                if expected_code != 0:
+                    self.assertIn("agentmemory is not installed", str(result.get("errors")), result)
+                self.assertIn("service", result.get("failed_opt_ins", []), result)
+                self.assertFalse(stack.si.opted_in("service", self.home, self.env), result)
+
     def test_ci_skips_the_command(self):
         self.full_stack()
         code, result = self.js("wire", "--tools", "all", "--yes", "--platform", "both", "--opt-in", "telemetry_off",
