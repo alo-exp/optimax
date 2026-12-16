@@ -1246,6 +1246,15 @@ class ReferenceDocTests(DocTestCase):
                                          "enabled session and project root", "hook delivery before diagnosing trust"),
                              "platforms.md")
         self.assertDocLacks(normal(platforms), "starts, the hooks are not trusted", "platforms.md")
+        # ox/F-P4a2-3: under a standing default ON a denied `on` leaves the session unset, so the guard
+        # denies every helper dispatch (and Stop blocks once); the deny's `on`/`off` are the denied ones.
+        for name in ("skills/optimax/references/platforms.md", "site/content/help/install.md"):
+            with self.subTest(doc=name):
+                doc_text = normal(read(name))
+                self.assertDocHasAll(doc_text, ("a denied `on` leaves the session unset",
+                                                "denies every helper dispatch",
+                                                "`optimax_autoactivate=0`"), name)
+                self.assertDocLacks(doc_text, "and optimax then stays off without a prompt. allow", name)
         text = normal(read("skills/optimax/references/platforms.md"))
         self.assertDocHasAll(text, (
             "collaborationspawn_agent", "agent_type", "ox_guard_selftest", "optimax guard active",
@@ -2007,6 +2016,10 @@ class Release076RepairDocTests(DocTestCase):
     def test_every_new_behaviour_is_documented_where_it_is_met(self):
         for name, needles in self.NEEDLES.items():
             self.assertDocHasAll(normal(read(name)), needles, name)
+        # F-P3-3: verify withholds unstructured server.log text; only a safe EADDRINUSE diagnostic survives.
+        text = normal(read("site/content/docs/context-stack.md"))
+        self.assertDocLacks(text, "includes the `server.log` tail", "site/content/docs/context-stack.md")
+        self.assertDocHasAll(text, ("eaddrinuse", "withheld"), "site/content/docs/context-stack.md")
 
     def test_follow_up_text_hands_off_the_prior_report_without_suggesting_off(self):
         text = normal(read("skills/optimax/references/calculator.md"))

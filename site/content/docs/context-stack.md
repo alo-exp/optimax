@@ -130,7 +130,7 @@ Each check reports `pass`, `warn`, `fail` or `skip`, and `verify` exits nonzero 
 | `claude-leanctx-hooks`, `codex-leanctx-hooks` | fail while lean-ctx rewrite, observe or Codex hooks remain. The `redirect` and `read-dedup` hooks stay on Claude by design and are listed in the pass message |
 | `claude-cm-cache-heal` | warn on the obsolete Context Mode cache-heal hook |
 | `retired-wiring` | fail while RTK or Context Mode wiring is left; warn when it is project-scoped |
-| `agentmemory-health` | fail when the server is unhealthy; includes the `server.log` tail |
+| `agentmemory-health` | fail when the server is unhealthy; includes only a safe `EADDRINUSE` diagnostic reduced from the `server.log` tail (other log text is withheld as `<redacted>`) |
 | `agentmemory-bridge` | warn when the bridge is installed but Python `watchdog` is missing |
 | `leanctx-telemetry` | warn while telemetry is on |
 | `leanctx-config`, `leanctx-manage-hooks` | fail on invalid TOML, warn when `setup.manage_hooks` is not false |
