@@ -249,6 +249,7 @@ Controller (`performance.py`):
 - `off` with a user id that differs from the ledger owner only in letter case no longer reports a healthy ledger as repaired on the first `off` or as damaged on the second. `ledger_damaged: false` means the result loads under the ledger owner's id.
 - The printed `relocate` remedy on Windows uses the request-file form, so the doubled backslashes of a Windows root no longer make invalid JSON in Git Bash or PowerShell.
 - Windows stdin templates carry a PowerShell-only caveat that names the Git Bash heredoc alternative, as the reference does.
+- On Windows the controller opens the ledger and its damaged-ledger backup in binary mode, so the backup is the original byte for byte; it no longer loses bytes after a Ctrl-Z or turns lone line feeds into CRLF.
 
 Receipt (`receipt.py`):
 
