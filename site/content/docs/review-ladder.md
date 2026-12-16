@@ -24,7 +24,7 @@ A report-only reviewer still needs a marker so the dispatch guard allows it in a
 
 ## Context stack for reviewers
 
-Before each pass, Review Ladder builds a local-AST Graphify graph of the frozen candidate copy (`graphify update <copy> --no-cluster`, no API key), never inside the candidate tree. Every reviewer brief then carries one stack line:
+Before each pass, Review Ladder builds a local-AST Graphify graph of the frozen candidate copy (`GRAPHIFY_OUT=graphify-out graphify update <copy> --no-cluster`, no API key), never inside the candidate tree. Every reviewer brief then carries one stack line:
 
 ```text
 optimax-stack: graphify=<absolute path to graph.json>; leanctx=exact; agentmemory=off
