@@ -17,7 +17,7 @@ Severity is the triaged severity: S1 Critical, S2 High, S3 Medium, S4 Low. Line 
 | S1 Critical | 0 | 0 | 0 | 0 |
 | S2 High | 1 | 0 | 0 | 1 |
 | S3 Medium | 11 | 0 | 0 | 11 |
-| S4 Low | 11 | 53 | 5 | 69 |
+| S4 Low | 11 | 61 | 5 | 77 |
 
 The review reported four of the five "could do later" items as Medium. They are listed as Low here because they are hardening, not live defects.
 
@@ -553,6 +553,62 @@ Each was found by the 0.7.6 review in code or docs that 0.7.6 changed, and triag
 - **Where:** `skills/optimax/scripts/dispatch_guard.py:1442` (pinned at `tests/test_dispatch_guard.py:811`); `CHANGELOG.md:535-586`
 - **Problem:** On a session's first dispatch the deny text still shows `"<family>": "<model id>"` placeholders. 0.7.5 listed this as a known limit (`CHANGELOG.md:632`); the 0.7.6 list no longer does. The concrete example in `calculator.md:184-185` is a workaround.
 - **Fix:** Fill the example from the host ladder on first dispatch, or restore the known-limit line.
+
+### L54. Clearing the stack home does not reset ownership while a legacy receipt sits beside the config (S4)
+
+- **Source:** `r2sl/F-C2-2`
+- **Where:** `skills/context-stack/scripts/stack_hosts.py:1223`; `CHANGELOG.md:468`
+- **Problem:** When the stack-home receipt is missing, the reader falls back to a legacy receipt beside the config, so clearing the stack home does not reset ownership as the changelog says. The sequence that reaches this is contrived.
+- **Fix:** Say in the changelog that a legacy receipt beside the config is still read after the stack home is cleared, or stop the fallback once a stack home exists.
+
+### L55. The calculator reference promises the graph build command whenever review tools are listed (S4)
+
+- **Source:** `r2sl/F-C3-3`
+- **Where:** `skills/optimax/references/calculator.md:91`; `skills/optimax/scripts/dispatch_guard.py:692-698`
+- **Problem:** The reference says the build command is given whenever review tools are listed, but the guard emits it only when Graphify is listed. In the LeanCTX-only case the wording is wrong.
+- **Fix:** Say the build command is given when Graphify is listed.
+
+### L56. The review-ladder skill is stricter than the guard on an uninstalled Graphify (S4)
+
+- **Source:** `r2sl/F-C3-4`
+- **Where:** `skills/review-ladder/SKILL.md:43`; `skills/optimax/scripts/dispatch_guard.py:567-568`
+- **Problem:** The skill says `graphify=unavailable` is denied while the manifest lists Graphify, but the guard skips manifest entries whose command is not installed. The skill only errs on the strict side.
+- **Fix:** Say the denial applies when Graphify is installed and listed.
+
+### L57. The fresh-v7 doc test does not cover the calculator reference (S4)
+
+- **Source:** `r2sl/F-C3-5`
+- **Where:** `tests/test_doc_commands.py:3195-3210`; `skills/optimax/references/calculator.md:175`
+- **Problem:** The test's file tuple omits `calculator.md`, so deleting the fresh-v7 sentence at line 175 still passes because line 61 has the same words.
+- **Fix:** Add `calculator.md` to the tuple and pin the sentence at its own location.
+
+### L58. Troubleshooting overgeneralises where a guard denial sends the user (S4)
+
+- **Source:** `r2sl/F-C4-1`
+- **Where:** `site/content/help/troubleshooting.md:65`; `skills/optimax/scripts/dispatch_guard.py:1553-1561`
+- **Problem:** The page says a denial always points to one route, but the guard diverts some denials to `status` or the request file. The denial prints the safe route itself, so nobody is misled.
+- **Fix:** Say the denial names the route to take.
+
+### L59. Troubleshooting omits the % fallback beside the user-id templates (S4)
+
+- **Source:** `r2sl/F-C4-2`
+- **Where:** `site/content/help/troubleshooting.md:126`, `site/content/help/install.md:107`, `site/content/docs/ledger-and-controller.md:108`; `skills/optimax/scripts/performance.py:1945-1952,1987-1991`
+- **Problem:** The controller's messages already carve out the `%` fallback, but the troubleshooting page does not mention it.
+- **Fix:** Add the fallback to the troubleshooting entry, matching install.md.
+
+### L60. The site's review-ladder pages omit the Graphify write limits the skill requires (S4)
+
+- **Source:** `r2sl/F-C4-4`
+- **Where:** `site/content/docs/review-ladder.md:27`, `site/content/help/review-ladder.md:53`; `skills/review-ladder/SKILL.md:43`
+- **Problem:** The pages leave out `GRAPHIFY_NO_AUTO_REFRESH=1` and the query-cache write limits. The skill text governs the supported path, so this is documentation only.
+- **Fix:** Name both limits on the two pages, or link to the skill step.
+
+### L61. The testing page says the doc tests only read documents (S4)
+
+- **Source:** `r2sl/F-C4-6`
+- **Where:** `site/content/docs/testing-and-verification.md:31`; `tests/test_doc_commands.py:882-885,1605-1609,1951-1964`
+- **Problem:** Some doc tests run subprocesses, so "reads documents only" is not exact. The page's disclaimer about host compliance stays true.
+- **Fix:** Say the doc tests read documents and run a few bundled commands.
 
 ## Could do later (hardening and test coverage)
 
