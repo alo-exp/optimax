@@ -746,7 +746,7 @@ class _Scan(object):
     """What one pass over a ledger found."""
 
     __slots__ = ("current", "launches", "launched", "assessed", "abandoned", "damaged", "bad_line", "mentioned", "bound",
-                 "executions")
+                 "executions", "owner")
 
     def __init__(self):
         self.current = None       # the last parseable session row of this session
@@ -759,6 +759,7 @@ class _Scan(object):
         self.mentioned = False    # a bad row mentions this session
         self.bound = None         # the project root the ledger's metadata row is bound to
         self.executions = {}      # execution id -> run id, for the assessment rows that name a follow-up target
+        self.owner = None         # row 1's user_id: the spelling the controller accepts for this ledger
 
     def flag(self, line, mentions):
         self.damaged = True
@@ -792,6 +793,7 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
         result.flag(1, bool(mine.search(text)))
         return result
     kind, ident, data_at = header.index("event_type"), header.index("run_id"), header.index("data")
+    user_at = header.index("user_id")
     stamp_at = header.index("timestamp")
     sequence_at = header.index("sequence") if "sequence" in header else None
     if "�" in text:
@@ -820,6 +822,9 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
         if sequence_at is not None and row[sequence_at] != str(index):
             result.flag(reader.line_num, False)
         event, raw = row[kind], row[data_at]
+        if index == 1 and result.owner is None:
+            owner = row[user_at]
+            result.owner = owner if _safe_user(owner) else None
         if not (raw[:1] == "{" and raw[-1:] == "}"):
             result.flag(reader.line_num, bool(mine.search(raw)))
             continue
@@ -874,9 +879,12 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
                     result.executions.setdefault(target, run_id)
         elif event == "metadata" and result.bound is None:
             try:
-                bound = json.loads(raw).get("root")
+                metadata = json.loads(raw)
+                bound = metadata.get("root")
             except (ValueError, AttributeError):
                 continue
+            if result.owner is None and _safe_user(metadata.get("user_id")):
+                result.owner = metadata["user_id"]
             result.bound = bound if isinstance(bound, str) and os.path.isabs(bound) else None
     return result
 
@@ -939,6 +947,17 @@ def _ledger_paths(root, users, unreadable=None):
 
 def _user_of(path):
     return os.path.basename(path)[:-len("-model-perf.csv")]
+
+
+def _ledger_user(holder):
+    """The --user a printed command must carry for this ledger: row 1's owner, else the file name's user.
+
+    On a case-insensitive volume the holder's path may spell the user in another case (built from
+    OPTIMAX_USER) while opening a ledger whose row 1 holds a different spelling; the controller
+    refuses the path spelling, so the row-1 owner wins whenever the scan read one.
+    """
+    owner = getattr(holder.scan, "owner", None)
+    return owner if _safe_user(owner) else _user_of(holder.path)
 
 
 def _header_ok(text):
@@ -1561,7 +1580,7 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
     primary, (problem, mine, pending) = on[0], judged[0]
     session = primary.session or session
     ledger = os.path.basename(primary.path)
-    base = _base_command(_shown_root(primary, root), session, here, _user_of(primary.path), windows)
+    base = _base_command(_shown_root(primary, root), session, here, _ledger_user(primary), windows)
     off = "Stop the guard for this session: {} off".format(base)
     lines = [_FIRST_LINE]
     if primary.scan.damaged and nested:
@@ -1639,7 +1658,7 @@ def _followup_reason(root, session, here, host, holder, mine, hit, windows=None,
     """Deny text for a message to a finished helper: start a new prepared dispatch instead."""
     windows = os.name == "nt" if windows is None else windows
     helper, run_id = hit
-    base = _base_command(_shown_root(holder, root), holder.session or session, here, _user_of(holder.path), windows)
+    base = _base_command(_shown_root(holder, root), holder.session or session, here, _ledger_user(holder), windows)
     state = ("Helper {} run {} was abandoned and is closed." if abandoned else
              "Helper {} finished run {} and it is assessed.")
     lines = [_FIRST_LINE, state.format(helper, run_id) + " New or fix work is a new prepared dispatch:"]
@@ -1845,7 +1864,7 @@ def _codex_stop_parents(session, since_by_token, env, deadline):
 
 def _stop_reason(root, session, here, holder, pending, host, windows=None, env=None):
     windows = os.name == "nt" if windows is None else windows
-    base = _base_command(_shown_root(holder, root), holder.session or session, here, _user_of(holder.path), windows)
+    base = _base_command(_shown_root(holder, root), holder.session or session, here, _ledger_user(holder), windows)
     receipt_script = _quote(os.path.join(here, "receipt.py"), "<skill scripts dir>/receipt.py", windows)
     shown = pending[:_PENDING_SHOWN]
     count = len(pending)
