@@ -558,6 +558,7 @@ Docs.
 - The headless controller guidance names the Advisor one-line template beside the Executor and assess templates, as `on` and `status` print them.
 - The headless Claude and auto-mode guidance says that under a standing default of on, a denied controller command leaves the session unset and helper dispatch is denied; the allow rule or `OPTIMAX_AUTOACTIVATE=0` is the way out.
 - The context-stack guidance explains that `verify` withholds unstructured agentmemory server-log text and keeps only a safe `EADDRINUSE` diagnostic.
+- The site's `prepare` sample lists the six v7 Codex Executor rung indices.
 
 Review ladder (`skills/review-ladder`):
 
