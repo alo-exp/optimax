@@ -19,7 +19,7 @@ def task(id, deps=(), paths=(), resources=()):
 
 class NormalizedDrivePathTests(unittest.TestCase):
     def test_normalized_drive_prefix_is_rejected(self):
-        for path in ('C:/x', './C:/x', 'src/../C:/x', './z:relative'):
+        for path in ('C:/x', './C:/x', 'src/../C:/x', './z:relative', 'C:/../proj/src/app.py', 'c:/..', './C:/../proj/src/app.py'):
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'POSIX'):
                 readiness([task('a', paths=[path])], [], [], 1, 0)
         self.assertEqual(readiness([task('a', paths=['src/../lib'])], [], [], 1, 0)['ready'], ['a'])
