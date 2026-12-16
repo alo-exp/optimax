@@ -1360,7 +1360,13 @@ def rewire_after_tool_change(c):
     finally:
         c.tools = saved
     outcome["ok"] = not outcome["errors"] and not outcome["drift"]
-    outcome["finished_work"] = bool(w.completed_gates or w.instruction_plans)
+    # r2em/F-C2-3 + r2sl/F-C2-1: finished work is what actually completed --
+    # a completed gate, an instruction write that changes a file, or a
+    # successful Graphify index (K301's index_ran_ok). A blocked instruction
+    # plan alone completed nothing, and a Graphify-only rewire that indexed
+    # successfully did finish gated work even with no completed gate.
+    outcome["finished_work"] = bool(w.completed_gates or w.index_ran_ok
+                                    or any(ch.changes_file for ch in w.instruction_plans))
     return outcome
 
 
@@ -1426,7 +1432,8 @@ def cmd_install(c, action):
     # step, so their fresh opt-ins are withdrawn here (CHANGELOG: withdrawn "on
     # every failure path"). When a rewire ran, withdraw exactly the gates it
     # reports as failed -- unless it finished no gated work at all and reported
-    # none (a silent skip: no completed gate and no rules-block plan), in which
+    # none (a silent skip: no completed gate, no instruction write and no
+    # successful index, r2em/F-C2-3 + r2sl/F-C2-1), in which
     # case no gated step ran either and the fresh set is withdrawn.
     if rewired is not None:
         if rewired.get("finished_work") or result.get("rewire", {}).get("failed_opt_ins"):
