@@ -1272,6 +1272,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('as `opt-in: project_files (<root>)` even when an older grant or a grant for another root exists',), "the newest CHANGELOG section")
 
+    def test_wire_drops_fresh_opt_ins_for_unwired_tools(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('no longer keeps a fresh `telemetry_off` or `service` opt-in',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
