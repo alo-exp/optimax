@@ -1337,10 +1337,11 @@ class Engine:
                 bound = target
         return rows, bound
 
-    def _script_command(self, *flags):
+    def _script_command(self, *flags, user=None):
         """The doctor command line to print: quoted so a copy and paste keeps spaces and metacharacters."""
         return "python3 -I -B %s --root %s --user %s %s" % (_shell_word(Path(__file__).resolve()),
-                                                           _shell_word(self.root), self.user, " ".join(flags))
+                                                           _shell_word(self.root),
+                                                           self.user if user is None else user, " ".join(flags))
 
     def _restore_command(self):
         """Restore from HEAD (not the index), anchored at the project root."""
@@ -1356,8 +1357,8 @@ class Engine:
             argument = shlex.quote(request)
         return self._script_command("--session", "optimax-relocate", "relocate", "--json", argument)
 
-    def doctor_command(self, repair=False):
-        return self._script_command(*(("--repair",) if repair else ()), "doctor")
+    def doctor_command(self, repair=False, user=None):
+        return self._script_command(*(("--repair",) if repair else ()), "doctor", user=user)
 
     def _damage(self, error, rows):
         """The error to raise for a damaged ledger: for the project ledger it names the file, the row
@@ -1370,17 +1371,17 @@ class Engine:
             place.append("sequence %d" % error.sequence)
             if lines and 0 < error.sequence <= len(lines):
                 place.append("line %d" % _start_line(lines, rows.first, error.sequence))
-        remedy = self._remedy() if error.owner is None else _OWNER_REMEDY % error.owner
+        remedy = self._remedy(error.owner_also) if error.owner is None else _OWNER_REMEDY % error.owner
         if error.owner_also is not None:
             remedy = "The ledger also holds user %s, not %s (rerun with --user %s). %s" % (
                 error.owner_also, self.user, error.owner_also, remedy)
         return LedgerError("%s (%s). %s" % (error.reason, ", ".join(place), remedy),
                            error.sequence, error.reason, error.owner, error.owner_also)
 
-    def _remedy(self):
+    def _remedy(self, owner=None):
         """What to do about a damaged ledger; it ends with the read-only doctor command."""
         return ("Restore the file from git history or a backup, or diagnose it, read-only: %s"
-                % self.doctor_command())
+                % (self.doctor_command(user=owner) if owner is not None else self.doctor_command()))
 
     def _undecodable(self, descriptor, error):
         """UnicodeDecodeError for a ledger that is not UTF-8: same type, now naming the file, line and remedy.
@@ -2299,7 +2300,7 @@ class Engine:
         available = keep >= 1 and not head_valid and binding_error is None
         report["repair"] = dict(
             available=available, truncates=True, keep_rows=keep, drop_rows=drop,
-            command=self.doctor_command(repair=True),
+            command=self.doctor_command(repair=True, user=owner) if owner is not None else self.doctor_command(repair=True),
             note=("--repair keeps the first %d rows and discards the other %d (a copy is saved as %s.corrupt-<time>); "
                   "rows written after the damage, including an `off`, are lost, so run `off` again afterwards if "
                   "needed. If this ledger came from a newer Optimax, upgrade instead: --repair removes rows this "
@@ -2335,14 +2336,29 @@ class Engine:
             raise ValueError("ledger %s has no valid rows to keep (its header or first row is damaged); nothing was "
                              "changed: move the file aside, or restore it from git or a backup"
                              % self._relative_ledger())
-        self._parse_ledger_bytes(prefix)  # the kept rows must load under the requested user
-        backup = self._write_backup(access, _BOM + payload if bom else payload)
-        self._replace_ledger_bytes(access, prefix)
+        checker = self if owner is None else Engine(self.root, owner)
+        checker._parse_ledger_bytes(prefix)  # the kept rows must load under their ledger's own user spelling
+        backup_access = checker._backup_access(access, self.path.name)
+        backup = checker._write_backup(backup_access, _BOM + payload if bom else payload)
+        checker._replace_ledger_bytes(backup_access, prefix)
         return dict(report, repaired=True, backup=str(backup), kept_rows=keep, dropped_rows=drop,
                     note=report["repair"]["note"])
 
+    def _backup_access(self, access, ledger_name):
+        """A fresh binding to this engine's ledger file for a case-variant repair: the shared access
+        recorded the requested spelling's name, so its file flag must not be carried into the owner's."""
+        if self.path.name == ledger_name and access.ledger_present:
+            return access
+        fresh = access.__class__(access.root_fd, access.guards)
+        fresh.directory_present = access.directory_present
+        fresh.directory_fd = access.directory_fd
+        fresh.directory_identity = access.directory_identity
+        return fresh
+
     def _spelling_owner(self, payload):
         """The user spelling of a ledger whose rows differ from --user only in letter case, else None."""
+        if payload.startswith(_BOM):
+            payload = payload[len(_BOM):]
         try:
             rows = self._parse_leniently(payload)["rows"]
         except (UnicodeError, csv.Error, ValueError):
@@ -2352,16 +2368,27 @@ class Engine:
             return owner
         return None
 
-    def _off_impossible(self, error):
+    def _off_impossible(self, error, access=None):
         """Explain how to recover a ledger without a supported header before retrying `off`."""
         _, valid = self._head_copy()
+        owner = None
+        if access is not None:
+            try:
+                stored = self._read_ledger_bytes(access)
+            except ValueError:
+                stored = None
+            if stored is not None:
+                payload = stored[len(_BOM):] if stored.startswith(_BOM) else stored
+                owner = self._spelling_owner(payload)
+        repair_command = self.doctor_command(repair=True, user=owner) if owner is not None else self.doctor_command(repair=True)
+        doctor_command = self.doctor_command(user=owner) if owner is not None else self.doctor_command()
         way = ("the committed copy is valid: restore it with `%s` and run `off` again"
                % self._restore_command()) if valid else (
             "run `doctor --repair` (%s) and then `off` again if repair succeeds; if --repair finds no valid rows to keep, "
-            "move the file aside or restore it from git history or a backup first" % self.doctor_command(repair=True))
+            "move the file aside or restore it from git history or a backup first" % repair_command)
         return LedgerError(
             "unsupported or corrupt ledger header (ledger %s). `off` cannot be recorded in this ledger: %s. Or "
-            "diagnose it, read-only: %s" % (self.path, way, self.doctor_command()))
+            "diagnose it, read-only: %s" % (self.path, way, doctor_command))
 
     def _event_bytes(self, sequence, user, event_type, data, header=FIELDS):
         """One CSV row for `user`, also usable for the append-only damaged-first-row exception."""
@@ -2375,7 +2402,7 @@ class Engine:
         """Back up and repair recoverable damage, then record `off` only if the retained state needs it."""
         original = self._read_ledger_bytes(access)
         if original is None:
-            raise self._off_impossible(error)
+            raise self._off_impossible(error, access)
         bom = original.startswith(_BOM)
         payload = original[len(_BOM):] if bom else original
         header_line = ",".join(FIELDS).encode("ascii")
@@ -2386,7 +2413,7 @@ class Engine:
         parsed = self._parse_leniently(payload)
         header, rows = parsed["header"], parsed["rows"]
         if header not in (FIELDS, LEGACY_FIELDS):
-            raise self._off_impossible(error)
+            raise self._off_impossible(error, access)
         owner = self.user
         if rows and isinstance(rows[0].get("user_id"), str):
             owner = rows[0]["user_id"]
