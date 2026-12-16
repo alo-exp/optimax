@@ -38,7 +38,7 @@ Python 3.9 or newer runs everything that needs no TOML (Claude Code wiring, `sta
 |---|---|
 | `status` | Manifest source (`current`, `legacy` or `none`) with `migration_pending`, consent, and tool versions of the three active tools (any retired entry flagged). Read only. |
 | `plan` | Dry run of install, update and wire with diffs of every host file and every command. Writes nothing. |
-| `install` / `update` | Install missing tools, or upgrade to latest, from the built-in table only (Graphify, agentmemory, LeanCTX). Records install consent. |
+| `install` / `update` | Install missing tools, or upgrade to latest, from the built-in table only (Graphify, agentmemory, LeanCTX). Records install consent. An `--opt-in` given here is kept only when the post-install re-wire actually runs its gated change; otherwise it is withdrawn again, as on `wire`/`repair`. |
 | `wire` | Shared manifest, MCP entries, tool setup commands. Records wire consent. Opt-ins gate the rest. |
 | `verify` | Manifest, binaries and versions of the active tools, MCP handshakes with tool counts, no overlapping tool names, no LeanCTX shell tool exposed (FAIL), host settings that still hide LeanCTX execute, search or fetch (WARN), duplicate registrations, no retired-tool wiring left (FAIL; WARN when the registration is project-scoped), no lean-ctx rewrite or observe hooks, agentmemory health, lean-ctx rules injection switched off (FAIL), no lean-ctx rules block left in `CLAUDE.md` or `AGENTS.md` (WARN), LeanCTX telemetry (WARN while on), which interpreted languages `ctx_execute` is allowed to run (`leanctx-execute-languages`, WARN while python or javascript is missing). Exits nonzero on any failure. |
 | `doctor` | `verify` plus the repair plan. Writes nothing. |

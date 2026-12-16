@@ -733,7 +733,11 @@ class View:
                 if not si.granted(tool, cap, self.c.home, self.c.env):
                     out.append("consent: %s %s" % (tool, cap))
         for name in sorted(self.p_opts):
-            if not si.opted_in(name, self.c.home, self.c.env):
+            if name == "project_files":
+                root = os.path.realpath(str(self.c.project_dir()))
+                if not si.opted_in_for(root, self.c.home, self.c.env):
+                    out.append("opt-in: project_files (%s)" % root)
+            elif not si.opted_in(name, self.c.home, self.c.env):
                 out.append("opt-in: %s" % name)
         for spec in self.c.licenses:
             if not si.license_accepted(spec.partition("=")[0], self.c.home, self.c.env):
@@ -746,11 +750,36 @@ def opt_out(c, names, source):
     return si.opt_out(names, source, c.home, c.env)
 
 
-def forget_failed_opt_ins(c, view, result, failed, source):
+def _project_change_happened(c, view, w, failed):
+    """True when a gated project change demonstrably happened in this command
+    despite a planning-time project_files failure (a blocked index, or a refused
+    .gitignore), so that failure is reported without withdrawing the fresh root
+    grant: something the opt-in gates did change. Only a planning mark is
+    excused this way - a failure execute_wire itself recorded (a failed index
+    run, a .gitignore that could not be written) is in `failed` but not in
+    w.failed_gates, and it always withdraws, as before. Judged from what
+    execute_wire actually did: a .gitignore whose block is now present and
+    correct (written by this command, or already correct) counts, as does an
+    index plan that ran (its failure, if any, is the execution failure above)."""
+    if "project_files" not in w.failed_gates:
+        return False
+    if w.index_plan is not None and not w.index_plan.blocked:
+        return True
+    root = view.new_project_root or str(c.project_dir())
+    try:
+        plan = si.plan_gitignore_block(root)
+    except OSError:
+        return False
+    return plan["action"] == "unchanged"
+
+
+def forget_failed_opt_ins(c, view, result, failed, source, w=None):
     """Withdraw only consent added by this command for changes that failed."""
-    fresh = {line.split(": ", 1)[1] for line in result.get("consent_recorded", []) if line.startswith("opt-in: ")}
+    fresh = {line.split(": ", 1)[1].split(" (", 1)[0] for line in result.get("consent_recorded", [])
+             if line.startswith("opt-in: ")}
     gone = opt_out(c, [n for n in failed if n in fresh and n != "project_files"], source)
-    if "project_files" in failed and view.new_project_root:
+    if ("project_files" in failed and view.new_project_root
+            and not (w is not None and _project_change_happened(c, view, w, failed))):
         if si.withdraw_project_root(view.new_project_root, source, c.home, c.env,
                                     revoke_empty="project_files" in fresh):
             gone.append("project_files")
@@ -1260,6 +1289,7 @@ def rewire_after_tool_change(c):
     finally:
         c.tools = saved
     outcome["ok"] = not outcome["errors"] and not outcome["drift"]
+    outcome["finished_work"] = bool(w.completed_gates or w.instruction_plans)
     return outcome
 
 
@@ -1305,6 +1335,7 @@ def cmd_install(c, action):
     finally:
         if ran:
             restored.extend(path for path in restore_instruction_files(c, snapshot) if path not in restored)
+    rewired = None
     if ran:
         result["instruction_files_restored"] = restored
         result["host_files_changed_by_installer"] = [
@@ -1315,8 +1346,26 @@ def cmd_install(c, action):
         if ok:
             rewired = rewire_after_tool_change(c)
             if rewired is not None:
-                result["rewire"] = {k: rewired.get(k) for k in ("ok", "applied", "errors", "drift", "notes", "skipped")}
+                result["rewire"] = {k: rewired.get(k) for k in ("ok", "applied", "errors", "drift", "notes", "skipped",
+                                                                "failed_opt_ins")}
                 ok = ok and bool(rewired["ok"])
+    # sh/F-P3-1: `install`/`update` record every --opt-in up front, but an opt-in is
+    # kept only when the gated change happened in this command. A skipped (already
+    # installed) tool, a failed installer, and a run with no rewire ran no gated
+    # step, so their fresh opt-ins are withdrawn here (CHANGELOG: withdrawn "on
+    # every failure path"). When a rewire ran, withdraw exactly the gates it
+    # reports as failed -- unless it finished no gated work at all and reported
+    # none (a silent skip: no completed gate and no rules-block plan), in which
+    # case no gated step ran either and the fresh set is withdrawn.
+    if rewired is not None:
+        if rewired.get("finished_work") or result.get("rewire", {}).get("failed_opt_ins"):
+            failed_opt_ins = rewired.get("failed_opt_ins", ())
+        else:
+            failed_opt_ins = si.OPT_INS
+    else:
+        failed_opt_ins = si.OPT_INS
+    forget_failed_opt_ins(c, view, result, failed_opt_ins,
+                          "stack.py %s: the gated change failed" % action)
     result["ok"] = ok
     if ok:
         migrate_as_side_effect(c, result)
@@ -1414,6 +1463,12 @@ def build_wire(c, view, post_install=True):
     w.wire_tools = [t for t in candidates if t not in w.skipped]
     if not w.wire_tools:
         w.notes.append("nothing to wire: no selected tool has both wire consent and an installed binary")
+        # om/F-P3-4: no tool is wired, so no gated project change (the .gitignore
+        # block or the Graphify index) can happen in this command; a fresh
+        # project_files opt-in for this root must not be kept. (project_refused
+        # already marked the gate above when the root cannot take it.)
+        if not view.project_refused and "project_files" in view.p_opts:
+            w.failed_gates.add("project_files")
         return w
     versions = {t: v["version"] for t, v in c.versions(rt.ACTIVE_TOOLS, manifest0).items() if v["ok"]}
     token = rt.manifest_hash(c.env, c.home)
@@ -1635,12 +1690,44 @@ def build_wire(c, view, post_install=True):
         if "graphify" in w.wire_tools and not refusal:
             plan = si.plan_graphify_index(project, c.ctx)
             w.index_plan = plan
-            if not plan.blocked:
+            if plan.blocked:
+                if granted:  # the opt-in is for a change that cannot happen: a failure, not silence
+                    w.errors.append("graphify index not planned: %s" % plan.blocked)
+                    # Mark the gate failed here; forget_failed_opt_ins withdraws
+                    # it only when no project change happened at all, so a
+                    # .gitignore written by this same command keeps the opt-in,
+                    # as with a refused .gitignore alongside a successful index.
+                    w.failed_gates.add("project_files")
+            else:
                 for step in plan.steps:
                     w.items.append(_command_item(step.argv, step.describe(), "project_files", granted))
                 w.notes.extend(plan.disclosures)
                 if not granted and "project_files" not in w.pending_gates:
                     w.pending_gates.append("project_files")
+        # om/F-P3-4: when the opt-in was given with this command for this root but
+        # neither gated project change was planned or already holds, the fresh
+        # root grant must be withdrawn (CHANGELOG: withdrawn "on every failure
+        # path"). An already-correct .gitignore block satisfies the gate (as
+        # telemetry already off does), and a blocked or refused plan has already
+        # marked the gate above; a CI skip of planned work is a reported skip,
+        # not a failure, so it keeps the grant (execute_wire notes it). A grant made
+        # earlier (not by this command) is never withdrawn here: the mark only
+        # withdraws consent this command recorded (forget_failed_opt_ins).
+        if granted and "project_files" in view.p_opts and not refusal:
+            gitignore_planned = w.gitignore_plan is not None and w.gitignore_plan["action"] not in ("refused",)
+            index_planned = w.index_plan is not None and not w.index_plan.blocked
+            index_blocked = w.index_plan is not None and bool(w.index_plan.blocked)
+            if not gitignore_planned and not index_planned:
+                # No gated project change happened or is already satisfied. When
+                # the index was blocked that was already marked a failure above;
+                # when neither tool planned any work the gate is marked failed
+                # now - unless CI skipped planned work (a reported skip, decided
+                # in execute_wire), which the planned-work branches above cover.
+                if (hosts_mod.ci_active(c.env) and not index_blocked
+                        and not (w.gitignore_plan is None and w.index_plan is None)):
+                    pass  # CI skipped planned project work: keep the opt-in (execute_wire notes it)
+                else:
+                    w.failed_gates.add("project_files")
     return w
 
 
@@ -1863,6 +1950,27 @@ def execute_wire(c, view, w, post_install=True):
             failed.update(g for g, on in gate_flags.items() if on)
         elif not applied.skipped:
             w.completed_gates.update(g for g, on in gate_flags.items() if on)
+            # fh/F-P3-7: a drifting shared 'leanctx' entry yields an "info" not-disabling change,
+            # neither an error nor blocked, yet the plugin stays enabled: the gated change did not
+            # happen, so a fresh disable_cm_plugin opt-in must not be kept. A CI skip is above:
+            # applied.skipped keeps the grant, as at 4b.
+            if gate_flags.get("disable_cm_plugin") and any(
+                    ch.kind == "info" and "not disabling" in ch.description for ch in changes):
+                failed.add("disable_cm_plugin")
+                w.completed_gates.discard("disable_cm_plugin")
+    # 4b. lean-ctx dependent opt-ins when leanctx is not wired (not selected, or named but not installed):
+    # their gated changes cannot happen in this command, so a fresh opt-in must not be kept (ox/F-P3-2).
+    # repair_tool_config's instruction-block writes are planned only for a wired leanctx, and
+    # disable_cm_plugin's plugin change needs a wired leanctx replacement entry, so neither can be
+    # completed here. A CI skip is a reported skip, not a failure, so it never withdraws (as at 5, 5b).
+    # When leanctx is wired the existing steps below / at step 4 decide completion and failure.
+    if "leanctx" not in w.wire_tools and not ci:
+        if view.opt("repair_tool_config"):
+            failed.add("repair_tool_config")
+            w.completed_gates.discard("repair_tool_config")
+        if view.opt("disable_cm_plugin"):
+            failed.add("disable_cm_plugin")
+            w.completed_gates.discard("disable_cm_plugin")  # step 4 needs a wired leanctx entry to disable a plugin
     # 5. lean-ctx config (opt-in)
     if view.opt("repair_tool_config") and w.leanctx_cfg and "repair_tool_config" not in w.failed_gates:
         errors_before = len(result["errors"])
@@ -1885,6 +1993,12 @@ def execute_wire(c, view, w, post_install=True):
     if not ci and view.opt("repair_tool_config") and (w.leanctx_cfg or writes) and "repair_tool_config" not in failed:
         w.completed_gates.add("repair_tool_config")
     # 5c. lean-ctx telemetry off (opt-in)
+    if view.opt("telemetry_off") and "leanctx" not in w.wire_tools and not ci:
+        # leanctx is not wired in this command (not selected, or named but not installed), so the
+        # gated `telemetry off` cannot happen here: do not keep a fresh opt-in for it (F-P3-1).
+        # A CI skip below is a reported skip, not a failure, so it never withdraws; and when
+        # leanctx is wired and telemetry is already "off" the gated state already holds.
+        failed.add("telemetry_off")
     if view.opt("telemetry_off") and "leanctx" in w.wire_tools and w.telemetry != "off":
         if ci:
             result["notes"].append("lean-ctx telemetry not changed (CI)")
@@ -1897,7 +2011,7 @@ def execute_wire(c, view, w, post_install=True):
                 result["notes"].append("lean-ctx telemetry is off")
                 w.completed_gates.add("telemetry_off")
     # 5d. lean-ctx ctx_execute languages (opt-in; planned fresh because step 5 may have rewritten the config)
-    if view.opt(LEANCTX_EXECUTE_GATE) and w.skipped.get("leanctx") == "not installed":
+    if view.opt(LEANCTX_EXECUTE_GATE) and "leanctx" not in w.wire_tools:
         failed.add(LEANCTX_EXECUTE_GATE)
     if view.opt(LEANCTX_EXECUTE_GATE) and "leanctx" in w.wire_tools:
         change = plan_leanctx_execute_languages(c)
@@ -1917,6 +2031,12 @@ def execute_wire(c, view, w, post_install=True):
             elif not applied.skipped:
                 w.completed_gates.add(LEANCTX_EXECUTE_GATE)
     # 6. agentmemory service (opt-in)
+    if view.opt("service") and w.service_plan is None and not ci:
+        # agentmemory is not wired in this command, so there is no service plan and the gated
+        # service cannot start here: do not keep a fresh opt-in for it (F-P3-1). A blocked plan
+        # is already a failed gate (build_wire) and a CI skip below is a reported skip, not a
+        # failure, so neither is affected by this mark.
+        failed.add("service")
     if view.opt("service") and w.service_plan is not None and not w.service_plan.blocked:
         if ci:
             result["notes"].append("service not started (CI)")
@@ -2039,7 +2159,7 @@ def cmd_wire(c, repair=False):
                                rollback_source)
         raise
     result.update(outcome)
-    forget_failed_opt_ins(c, view, result, outcome.get("failed_opt_ins", ()), rollback_source)
+    forget_failed_opt_ins(c, view, result, outcome.get("failed_opt_ins", ()), rollback_source, w)
     result["handshakes"] = handshake_summary(w.handshakes)
     result["disabled_tools"] = w.disabled
     result["installs"] = pre["installs"]
