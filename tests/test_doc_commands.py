@@ -1344,6 +1344,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ("the site's `prepare` sample lists the six v7 codex executor rung indices",), "the newest CHANGELOG section")
 
+    def test_routing_page_says_design_tier_exists_from_v5(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('the `design` tier exists from v5 onward, including v7',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
