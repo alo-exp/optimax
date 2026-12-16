@@ -1153,6 +1153,11 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('the hook, controller and status commands that `activation.py` prints, use placeholders for paths containing exclamation marks',), "the newest CHANGELOG section")
 
+    def test_stop_reason_drops_the_last_runs_lines_first(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ("starting with the last run's lines and working backwards", 'the count line, the `assess_json_template` guidance', 'no line is ever cut'), "the newest CHANGELOG section")
+        self.assertDocLacks(text, 'whole lines are left out from the middle', "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
