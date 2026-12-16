@@ -28,7 +28,11 @@ def module_constant(relative, name):
 
 
 def _packaged_child_env(home, **extra):
-    return {'PATH': os.environ.get('PATH', ''), 'HOME': str(home), **extra}
+    env = {'PATH': os.environ.get('PATH', ''), 'HOME': str(home), 'USERPROFILE': str(home)}
+    if 'SYSTEMROOT' in os.environ:
+        env['SYSTEMROOT'] = os.environ['SYSTEMROOT']
+    env.update(extra)
+    return env
 
 
 class OptimaxPackagingTests(unittest.TestCase):
