@@ -773,8 +773,10 @@ class ApplyTests(HostCase):
                         if name in operations:
                             sites.append(root.parent.name + '/' + path.name + ':' + name)
         # LeanCTX vendor repair adds one backup read and one contained rollback write.
+        # The wire planner adds one read-only open: stack.py's _read_text_lossless reads the .env it plans
+        # with line endings, bad bytes and any BOM kept, so the "before" text matches the planner's.
         self.assertEqual(hashlib.sha256('\n'.join(sorted(sites)).encode()).hexdigest(),
-                         '4d2c14a5ec5024bad92892cfd0576aaaeec2c631b216be0aa14c41e966c3286e', sites)
+                         '731d8d41fb2c04edf26904d2c036a8b5f8a321c42fcb9b28e5a7e557806c4428', sites)
         self.test_bom_backup_and_rollback_are_byte_exact()
 
     def test_bom_backup_and_rollback_are_byte_exact(self):
