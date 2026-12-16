@@ -1155,6 +1155,7 @@ class SkillDocTests(DocTestCase):
     def test_controller_requests_go_on_stdin(self):
         self.assertDocHasAll(self.text, (
             "prepare - <<'eof'", "--json", "no /tmp files", "`p=`", "prepare_template", "assess_template",
+            "`prepare_json_template`", "`prepare_advisor_json_template`", "`assess_json_template`",
             "pending_runs",
         ), "SKILL.md")
 
