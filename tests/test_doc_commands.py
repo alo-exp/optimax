@@ -1236,6 +1236,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('names that stray ledger and the `--exact-root` rerun',), "the newest CHANGELOG section")
 
+    def test_doctor_repair_commands_use_the_ledger_spelling(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ("differs only in letter case use the ledger's own spelling",), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
