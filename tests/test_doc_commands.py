@@ -2979,6 +2979,17 @@ class ReviewGraphDestinationDocTests(unittest.TestCase):
             self.assertIn(phrase, text)
 
 
+    def test_every_printed_build_command_pins_the_destination(self):
+        # C36 mirror of hh/F-P4a2-1 (Db01): the guard now prints the pinned build command, so each page that
+        # quotes it pins GRAPHIFY_OUT too; an inherited override would otherwise write the graph elsewhere.
+        for name in ('skills/optimax/references/calculator.md', 'site/content/docs/review-ladder.md',
+                     'site/content/help/review-ladder.md'):
+            with self.subTest(doc=name):
+                text = normal(read(name))
+                self.assertIn('graphify_out=graphify-out graphify update <copy> --no-cluster', text, name)
+                self.assertEqual(text.count('graphify update <copy>'),
+                                 text.count('graphify_out=graphify-out graphify update <copy>'), name)
+
 class ReviewGraphWriteBoundaryDocTests(unittest.TestCase):
     def test_graphify_review_discloses_and_limits_writes(self):
         text = normal(read("skills/review-ladder/SKILL.md").split("**Context stack for reviewers.**", 1)[1].split("What enforces it:", 1)[0])
