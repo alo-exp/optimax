@@ -1179,6 +1179,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('or the ledgers could not be listed', 'it no longer stops there: it skips that step and the next id step applies'), "the newest CHANGELOG section")
 
+    def test_sessionstart_stops_at_unknown_holder_only_for_byte_limit(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('the only case where it stops at the unknown-holder text', 'falls through to the normal status command'), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
