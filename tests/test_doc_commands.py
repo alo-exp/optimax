@@ -1248,7 +1248,7 @@ class ReferenceDocTests(DocTestCase):
         self.assertDocLacks(normal(platforms), "starts, the hooks are not trusted", "platforms.md")
         # ox/F-P4a2-3: under a standing default ON a denied `on` leaves the session unset, so the guard
         # denies every helper dispatch (and Stop blocks once); the deny's `on`/`off` are the denied ones.
-        for name in ("skills/optimax/references/platforms.md", "site/content/help/install.md"):
+        for name in ("skills/optimax/references/platforms.md", "site/content/help/install.md", "INSTALL.md"):
             with self.subTest(doc=name):
                 doc_text = normal(read(name))
                 self.assertDocHasAll(doc_text, ("a denied `on` leaves the session unset",
