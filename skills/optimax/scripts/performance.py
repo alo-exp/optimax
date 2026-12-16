@@ -3047,12 +3047,17 @@ class Engine:
             state = self._state(rows)
             run = state["runs"].get(run_id)
             if run is None:
-                owners = (_ledger_holders(self.directory, run_id, exclude=self.path.name, needle=run_id)
-                          if re.fullmatch(r"[0-9a-f]{32}", run_id) else [])
+                owners, incomplete = (_ledger_scan(self.directory, run_id, exclude=self.path.name, needle=run_id)
+                                      if re.fullmatch(r"[0-9a-f]{32}", run_id) else ([], False))
                 if owners:
                     raise ValueError("run %s is not in this ledger (model-perf/%s, user %s): it was prepared by "
                                      "another user, %s. Abandon it with --user %s."
                                      % (run_id, self.path.name, self.user, " or ".join(owners), owners[0]))
+                if incomplete:
+                    raise ValueError("run %s is not in this ledger (model-perf/%s, user %s): the owner check could "
+                                     "not finish (more than %d ledgers here, a byte limit, or the %s s scan budget "
+                                     "ran out); rerun with that run's --user and --root."
+                                     % (run_id, self.path.name, self.user, _HOLDER_FILES, _HOLDER_BUDGET))
                 raise ValueError("run %s is not in this ledger (model-perf/%s, user %s): it belongs to another "
                                  "project, or the id is mistyped. Copy the run_id from its prepare output, with "
                                  "that run's --user and --root." % (run_id, self.path.name, self.user))
