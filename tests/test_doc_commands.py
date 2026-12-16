@@ -2887,6 +2887,14 @@ class GuardDenialPrepareFormDocTests(unittest.TestCase):
         self.assertIn('one-line `prepare --json`', entry)
         self.assertIn('prepare_json_template', entry)
 
+    def test_calculator_denial_names_the_windows_template_as_powershell_only(self):
+        # C36 mirror of fh/F-P4a2-3 (Db06): calculator.md's denial paragraph says, as platforms.md does, that
+        # the Windows prepare_json_template is PowerShell only and another shell uses a request file.
+        calculator = normal(read('skills/optimax/references/calculator.md'))
+        self.assertIn('powershell only', calculator.lower())
+        self.assertIn('request file', calculator)
+
+
 class CrossOsReplayClaimDocTests(unittest.TestCase):
     def test_replay_compatibility_claim_excludes_cross_os_root_histories(self):
         # P1-2: 0.7.6 accepts a recorded root in either system's syntax as text and can
