@@ -17,7 +17,7 @@ Severity is the triaged severity: S1 Critical, S2 High, S3 Medium, S4 Low. Line 
 | S1 Critical | 0 | 0 | 0 | 0 |
 | S2 High | 1 | 0 | 0 | 1 |
 | S3 Medium | 11 | 0 | 0 | 11 |
-| S4 Low | 11 | 47 | 5 | 63 |
+| S4 Low | 11 | 53 | 5 | 69 |
 
 The review reported four of the five "could do later" items as Medium. They are listed as Low here because they are hardening, not live defects.
 
@@ -511,6 +511,48 @@ Each was found by the 0.7.6 review in code or docs that 0.7.6 changed, and triag
 - **Where:** `tests/test_stack_cli.py:1059`, `:2254`, `:3237`, `:4788`; decorator at `:30`; refusal at `skills/context-stack/scripts/stack.py:129`
 - **Problem:** The tests run a Codex TOML write without `@needs_toml`. Without `tomllib` the command refuses with exit 2, so the assertions hold trivially. Python 3.11+ still checks the behaviour.
 - **Fix:** Add `@needs_toml`, or assert the return code.
+
+### L48. The docs call Explore and Plan read-only without saying they keep Bash (S4)
+
+- **Source:** `rq/F-RQA-1`
+- **Where:** `skills/optimax/references/calculator.md:87`; `skills/optimax/scripts/dispatch_guard.py:20-21`, `:196`
+- **Problem:** `unscored (research)` and `unscored (native)` are allowed for Explore and Plan as read-only types, but those helpers keep Bash, so they can still write files unscored. 0.7.5 said so (`CHANGELOG.md:630`); no 0.7.6 doc does.
+- **Fix:** Add the Bash caveat beside the read-only list in SKILL.md, calculator.md and platforms.md, and in the known limits. Add a doc test for it.
+
+### L49. The trust docs do not say a restored plugin tree needs a re-trust (S4)
+
+- **Source:** `rq/F-RQA-2`
+- **Where:** `skills/optimax/references/platforms.md:82`; `INSTALL.md:76`
+- **Problem:** Restoring a byte-identical plugin cache can still make Codex flag SessionStart as modified. The docs name only edits and upgrades as trust-loss triggers.
+- **Fix:** Add one sentence: a restore, even byte-identical, may need a re-trust at the "Hooks need review" prompt and a new session. Add a doc test.
+
+### L50. The Codex docs do not mention the second Enter that `$optimax` autocomplete needs (S4)
+
+- **Source:** `rq/F-RQA-3`
+- **Where:** `skills/optimax/references/platforms.md:82`; `INSTALL.md:18`
+- **Problem:** On first use, choosing `$optimax` from autocomplete needs a second Enter before the skill runs. No doc says so; only the "Unnamed hook" half of the 0.7.5 finding was documented.
+- **Fix:** Note the second Enter in the Codex activation section, next to the "Unnamed hook" note. Add a doc test.
+
+### L51. The 0.7.6 headline says the finished-helper gap is closed, but pending helpers are still allowed (S4)
+
+- **Source:** `rq/F-RQB-1`
+- **Where:** `CHANGELOG.md:5`; residual at `CHANGELOG.md:542`; code `skills/optimax/scripts/dispatch_guard.py:1260-1266`
+- **Problem:** Line 5 says 0.7.6 closes "messages sent to a finished helper". The guard denies only assessed or abandoned targets, and line 542 states that a follow-up to a finished but unassessed helper is allowed. The user-facing docs state the limit correctly.
+- **Fix:** Qualify line 5 to assessed or abandoned helpers and point to the residual. Add a doc test that the two lines agree.
+
+### L52. No test pins the Codex Sol model id in the platform docs (S4)
+
+- **Source:** `rq/F-RQB-4`
+- **Where:** `skills/optimax/references/platforms.md:58`; `tests/test_doc_commands.py`
+- **Problem:** The text is correct today (`gpt-6.2-sol`), but nothing asserts it, so a regression to `gpt-6.1-sol` would pass the suite.
+- **Fix:** Add a doc test that platforms.md names `gpt-6.2-sol` and the other dated ids, and not `gpt-6.1-sol`.
+
+### L53. The first-dispatch placeholder example dropped out of the known limits (S4)
+
+- **Source:** `rq/F-RQB-6`
+- **Where:** `skills/optimax/scripts/dispatch_guard.py:1442` (pinned at `tests/test_dispatch_guard.py:811`); `CHANGELOG.md:535-586`
+- **Problem:** On a session's first dispatch the deny text still shows `"<family>": "<model id>"` placeholders. 0.7.5 listed this as a known limit (`CHANGELOG.md:632`); the 0.7.6 list no longer does. The concrete example in `calculator.md:184-185` is a workaround.
+- **Fix:** Fill the example from the host ladder on first dispatch, or restore the known-limit line.
 
 ## Could do later (hardening and test coverage)
 
