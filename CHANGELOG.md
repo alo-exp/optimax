@@ -557,6 +557,7 @@ Docs.
 - The review graph instructions say that a read-only graph directory passes and that `graphify=unavailable` is denied while the manifest lists Graphify; the skill no longer offers `unavailable` for a listed tool.
 - The headless controller guidance names the Advisor one-line template beside the Executor and assess templates, as `on` and `status` print them.
 - The headless Claude and auto-mode guidance says that under a standing default of on, a denied controller command leaves the session unset and helper dispatch is denied; the allow rule or `OPTIMAX_AUTOACTIVATE=0` is the way out.
+- The context-stack guidance explains that `verify` withholds unstructured agentmemory server-log text and keeps only a safe `EADDRINUSE` diagnostic.
 
 Review ladder (`skills/review-ladder`):
 
