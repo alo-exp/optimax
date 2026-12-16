@@ -2497,8 +2497,16 @@ def run_verify(c):
                 add("leanctx-hidden-tools", "pass", "nothing hides LeanCTX's execute, search or fetch tools",
                     findings=[])
         elif cm_state == "unknown":
-            add("leanctx-hidden-tools", "warn", "cannot tell whether Context Mode is still registered (a host config.toml "
-                "cannot be read, needs Python 3.11+), so its overlap tools stay hidden until it can be read", findings=[])
+            where = ", ".join(sorted({str(u.get("path", "")) for u in cm_unreadable if u.get("path")})) or "a host config"
+            # Python 3.11+ advice applies only when a TOML config could not be read for lack of tomllib;
+            # a malformed Claude JSON config (or an invalid TOML on 3.11+) needs the file fixed, not an upgrade.
+            needs_py311 = (not stack_toml.available()) and any(
+                str(u.get("path", "")).endswith(".toml") for u in cm_unreadable) or (
+                not cm_unreadable and not stack_toml.available())
+            py_note = ", needs Python 3.11+" if needs_py311 else ""
+            add("leanctx-hidden-tools", "warn", "cannot tell whether Context Mode is still registered (%s "
+                "cannot be read%s), so its overlap tools stay hidden until it can be read" % (where, py_note),
+                findings=[], unreadable=cm_unreadable)
         else:
             add("leanctx-hidden-tools", "warn", "Context Mode is still registered; its overlap tools should stay hidden "
                 "(retire it to hand them to LeanCTX)", findings=[])
