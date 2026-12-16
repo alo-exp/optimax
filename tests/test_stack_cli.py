@@ -666,6 +666,63 @@ class InstallTests(StackCase):
         self.assertEqual((code, result["results"][0]["status"]), (0, "installed"))
         self.assertGreater(len(self.calls()), before)
 
+    def test_skipped_install_does_not_keep_opt_ins(self):
+        # sh/F-P3-1: `install` records every --opt-in up front, but a skipped (already
+        # installed) tool runs no gated step and no rewire, so a fresh opt-in must be
+        # withdrawn again rather than left granted for a later wire/repair.
+        code, result = self.js("install", "--tools", "graphify", "--yes")
+        self.assertEqual(code, 0, result)
+        self.assertFalse(stack.si.opted_in("leanctx_execute_languages", self.home, self.env))
+        self.assertFalse(stack.si.opted_in("telemetry_off", self.home, self.env))
+        code, result = self.js("install", "--tools", "graphify", "--yes",
+                               "--opt-in", "leanctx_execute_languages,telemetry_off")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["results"][0]["status"], "skipped")
+        self.assertFalse(stack.si.opted_in("leanctx_execute_languages", self.home, self.env), result)
+        self.assertFalse(stack.si.opted_in("telemetry_off", self.home, self.env), result)
+        self.assertEqual(set(result.get("opt_ins_not_kept", [])),
+                         {"leanctx_execute_languages", "telemetry_off"})
+
+    def test_install_without_rewire_does_not_keep_opt_ins(self):
+        # sh/F-P3-1: a fresh install with no wire consent runs no rewire, so no gated
+        # change happened in this command and a fresh opt-in must not be kept.
+        code, result = self.js("install", "--tools", "graphify", "--yes", "--opt-in", "telemetry_off")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["results"][0]["status"], "installed")
+        self.assertNotIn("rewire", result)
+        self.assertFalse(stack.si.opted_in("telemetry_off", self.home, self.env), result)
+        self.assertIn("telemetry_off", result.get("opt_ins_not_kept", []), result)
+
+    def test_failed_rewire_gate_withdraws_fresh_opt_in(self):
+        # sh/F-P3-1: when the post-install rewire runs but its gated step fails (here
+        # leanctx is not among the wired tools, so `telemetry off` cannot run), the
+        # fresh opt-in must be withdrawn and reported in the rewire outcome.
+        self.fake_tools(("graphify", "graphify-mcp"))
+        self.hosts(codex=False)
+        code, result = self.js("wire", "--tools", "graphify", "--platform", "claude", "--yes")
+        self.assertEqual(code, 0, result)
+        code, result = self.js("update", "--tools", "graphify", "--yes", "--platform", "claude",
+                               "--opt-in", "telemetry_off")
+        self.assertEqual(code, 0, result)
+        self.assertIn("rewire", result, result)
+        self.assertIn("telemetry_off", result["rewire"].get("failed_opt_ins", []), result)
+        self.assertFalse(stack.si.opted_in("telemetry_off", self.home, self.env), result)
+        self.assertIn("telemetry_off", result.get("opt_ins_not_kept", []), result)
+
+    def test_successful_rewire_gate_keeps_fresh_opt_in(self):
+        # Positive control for sh/F-P3-1: when the post-install rewire does run the
+        # gated step successfully, the fresh opt-in is kept (not withdrawn).
+        self.fake_tools(("lean-ctx",))
+        self.hosts(codex=False)
+        code, result = self.js("wire", "--tools", "leanctx", "--platform", "claude", "--yes")
+        self.assertEqual(code, 0, result)
+        code, result = self.js("update", "--tools", "leanctx", "--yes", "--platform", "claude",
+                               "--opt-in", "telemetry_off")
+        self.assertEqual(code, 0, result)
+        self.assertTrue(stack.si.opted_in("telemetry_off", self.home, self.env), result)
+        self.assertNotIn("telemetry_off", result.get("opt_ins_not_kept", []), result)
+        self.assertNotIn("telemetry_off", result.get("rewire", {}).get("failed_opt_ins", []), result)
+
     def test_version_probe_and_installer_use_absolute_path_entries_only(self):
         shadow = self.base / "shadow"
         shadow.mkdir()
