@@ -1336,6 +1336,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('a denied controller command leaves the session unset and helper dispatch is denied',), "the newest CHANGELOG section")
 
+    def test_context_stack_docs_explain_withheld_server_log_text(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('withholds unstructured agentmemory server-log text and keeps only a safe `eaddrinuse` diagnostic',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
