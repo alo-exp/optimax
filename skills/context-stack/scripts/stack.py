@@ -169,6 +169,12 @@ def read_text(path):
         return None
 
 
+def _read_text_lossless(path):
+    """Text of ``path`` with line endings untouched, bad bytes preserved and any BOM kept."""
+    with open(str(path), encoding="utf-8", errors="surrogateescape", newline="") as handle:
+        return handle.read()
+
+
 def read_json(path):
     text = read_text(path)
     if text is None:
@@ -361,7 +367,12 @@ def unified(before, after, path):
     extra = _unmarked_hidden_changes(raw_before, raw_after, path, diff)
     if extra and not diff:
         diff = ["--- a/%s\n" % label, "+++ b/%s\n" % label]
-    return "".join(mask_secrets(line if line.endswith("\n") else line + "\n") for line in diff + extra)
+    def _shown(line):
+        shown = line if line.endswith("\n") else line + "\n"
+        if shown.startswith(("+", "-")) and not shown.startswith(("+++", "---")):
+            shown = stack_redact.mask_url(shown)
+        return mask_secrets(shown)
+    return "".join(_shown(line) for line in diff + extra)
 
 
 def service_file_diff(path, content):
@@ -1414,6 +1425,7 @@ class Wire:
         self.telemetry = None
         self.cm_registered = False  # Context Mode still registered with some host, or unknown (its overlap rules stay live)
         self.cm_state = "absent"    # registered | absent | unknown
+        self.cm_unreadable = []     # host configs that could not be read while cm_state is unknown
         self.base_url = si.AGENTMEMORY_BASE_URL
 
 
@@ -1483,7 +1495,8 @@ def build_wire(c, view, post_install=True):
                         "diff": unified(w.before_text, w.after_text, path)})
     # MCP handshakes (needed to compute lean-ctx disabled tools)
     probe = [t for t in MCP_TOOLS if t in w.wire_tools]
-    w.cm_state = hosts_mod.context_mode_state(c.home, c.env, project=c.project_dir())
+    w.cm_unreadable = []
+    w.cm_state = hosts_mod.context_mode_state(c.home, c.env, project=c.project_dir(), unreadable=w.cm_unreadable)
     # unknown (a config that could hold Context Mode cannot be read) is treated as still registered: never shrink
     w.cm_registered = w.cm_state != "absent"
     if "leanctx" in w.wire_tools:
@@ -1505,6 +1518,13 @@ def build_wire(c, view, post_install=True):
                 w.notes.append("disabled_tools computed without %s's tool list: %s" % (other, w.handshakes[other]["error"]))
         if w.unknown:
             w.notes.append("lean-ctx tools left enabled that are not known to be safe (review): " + ", ".join(w.unknown))
+        if w.cm_state == "unknown":
+            overlap = stack_probe.leanctx_cm_overlap_names(w.disabled)
+            if overlap:
+                where = ", ".join(sorted({str(u.get("path", "")) for u in w.cm_unreadable if u.get("path")})) or "a host config"
+                w.notes.append(
+                    "Context Mode state is unknown because %s cannot be read: lean-ctx overlap tools stay hidden "
+                    "until the config can be read; this never shrinks the list: %s" % (where, ", ".join(overlap)))
     elif "leanctx" in w.wire_tools:
         w.notes.append("lean-ctx MCP handshake failed (%s): disabled_tools cannot be computed" % (lean or {}).get("error"))
     # host planning
@@ -1631,7 +1651,15 @@ def build_wire(c, view, post_install=True):
                 w.notes.append("an existing managed block from another tool sets these keys; it was left untouched; "
                                "differing values: " + json.dumps(_hidden_env_values(env_plan["differing"])))
         elif env_plan["action"] not in ("unchanged",) and env_plan["text"] is not None:
-            before = read_text(env_plan["path"])
+            try:
+                before = _read_text_lossless(env_plan["path"])  # the planner's own read: BOM and line endings kept
+            except OSError:
+                before = read_text(env_plan["path"])
+            if before and not before.endswith("\n"):
+                # the planner only appended the missing final newline before its block; that is not a change
+                newline = "\r\n" if "\r\n" in env_plan["text"] else "\n"
+                if env_plan["text"].startswith(before + newline):
+                    before += newline
             w.items.append({"id": "file:%s" % env_plan["path"], "kind": "file", "gate": None, "granted": True,
                             "path": env_plan["path"], "description": "write the agentmemory .env managed block "
                             "(restart the agentmemory server afterwards)", "diff": unified(before, env_plan["text"], env_plan["path"])})
@@ -2371,8 +2399,12 @@ def run_verify(c):
     codex_config = hosts_mod.read_codex_servers(cfg_path)
     codex_servers, codex_problem = codex_config
     codex_unknown = "Codex registrations unknown in %s: %s" % (cfg_path, codex_problem) if codex_problem else ""
-    cm_state = hosts_mod.context_mode_state(c.home, c.env, codex_config=codex_config, project=c.project_dir())
-    cm_registered = cm_state != "absent"  # unknown keeps the overlap tools hidden, as when it is registered
+    cm_unreadable = []
+    cm_state = hosts_mod.context_mode_state(c.home, c.env, codex_config=codex_config, project=c.project_dir(),
+                                            unreadable=cm_unreadable)
+    # verify only: an unknown state is not registered, so LeanCTX's own execute/search/fetch/index tools are not a
+    # failure; retained categories (shell/memory/graph/sessions) still fail. Wire keeps the never-shrink treatment.
+    cm_registered = cm_state == "registered"
     if "leanctx" in exposed:
         shell = [t for t in exposed["leanctx"] if "shell" in str(t).lower()]
         effective = probes["leanctx"].get("effective_config", False)
@@ -2388,6 +2420,10 @@ def run_verify(c):
             add("leanctx-disabled-tools", "fail", "lean-ctx still exposes tools that another tool owns (memory, graph, "
                 "sessions) or that collide with agentmemory (disabled_tools incomplete): " + ", ".join(rest),
                 tools=rest)
+        elif cm_state == "unknown":
+            where = ", ".join(sorted({str(u.get("path", "")) for u in cm_unreadable if u.get("path")})) or "a host config"
+            add("leanctx-disabled-tools", "warn", "Context Mode state is unknown: %s cannot be read, so whether "
+                "lean-ctx overlap tools should stay hidden is unverified until the config can be read" % where, tools=[])
         else:
             add("leanctx-disabled-tools", "pass" if effective else "warn",
                 "lean-ctx exposes only the tools it owns" if effective else

@@ -20,6 +20,7 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "skills/context-stack/scripts"
 sys.path.insert(0, str(SCRIPTS))
 import stack
 import stack_runtime as rt
+import stack_probe
 import stack_toml
 
 try:
@@ -3842,6 +3843,32 @@ class UnreadableConfigIsUnknownNotPassTests(NoTomlCase):
         check = self.check(result, "leanctx-hidden-tools")
         self.assertEqual(check["status"], "warn", check)
 
+    def test_verify_unknown_context_mode_does_not_fail_leanctx_execute_or_search(self):
+        self.full_stack()
+        self.put(self.codex_toml, '[mcp_servers.other]\ncommand = "x"\n')
+        self.put(self.leanctx_toml, 'disabled_tools = ["ctx_shell", "ctx_graph"]\n')
+        stack.si.grant(["leanctx"], ["install", "wire"], "test", self.home, self.env)
+        code, result = self.js("verify", "--tools", "leanctx", "--platform", "codex")
+        check = self.check(result, "leanctx-disabled-tools")
+        self.assertNotEqual(check["status"], "fail", check)
+        self.assertEqual(check["status"], "warn", check)
+        self.assertNotIn("ctx_execute", check["message"])
+        self.assertNotIn("ctx_search", check["message"])
+        self.assertIn(str(self.codex_toml), check["message"])
+        self.assertIn("unknown", check["message"].lower())
+
+    def test_verify_unknown_context_mode_still_fails_retained_tools(self):
+        self.full_stack()
+        self.put(self.codex_toml, '[mcp_servers.other]\ncommand = "x"\n')
+        self.put(self.leanctx_toml, 'disabled_tools = ["ctx_shell"]\n')
+        stack.si.grant(["leanctx"], ["install", "wire"], "test", self.home, self.env)
+        code, result = self.js("verify", "--tools", "leanctx", "--platform", "codex")
+        check = self.check(result, "leanctx-disabled-tools")
+        self.assertEqual(check["status"], "fail", check)
+        self.assertIn("ctx_graph", check["message"])
+        self.assertNotIn("ctx_execute", check["message"])
+        self.assertNotIn("ctx_search", check["message"])
+
     def test_an_unreadable_lean_ctx_config_is_cannot_read_not_invalid_and_not_a_failure(self):
         self.full_stack()
         self.put(self.leanctx_toml, 'rules_injection = "off"\n')
@@ -3860,6 +3887,38 @@ class UnreadableConfigIsUnknownNotPassTests(NoTomlCase):
         disabled = result["wire"]["disabled_tools"]
         self.assertIn("ctx_execute", disabled)
         self.assertIn("ctx_search", disabled)
+
+    def test_plan_discloses_overlap_tools_hidden_because_cm_state_is_unknown(self):
+        self.fake_tools()
+        self.hosts(codex=False)
+        self.put(self.codex_toml, "model = \n")
+        stack.si.grant(["leanctx"], ["install", "wire"], "test", self.home, self.env)
+        code, result = self.js("plan", "--tools", "leanctx", "--platform", "claude")
+        disabled = result["wire"]["disabled_tools"]
+        overlap = stack_probe.leanctx_cm_overlap_names(disabled)
+        self.assertIn("ctx_execute", overlap)
+        self.assertIn("ctx_search", overlap)
+        notes = result["wire"]["notes"]
+        matching = [n for n in notes if "unknown" in n.lower() and "ctx_execute" in n]
+        self.assertTrue(matching, notes)
+        note = matching[0]
+        self.assertIn("ctx_search", note)
+        self.assertIn(str(self.codex_toml), note)
+        self.assertIn("until", note.lower())
+
+    def test_plan_discloses_overlap_hidden_when_claude_config_unreadable(self):
+        self.fake_tools()
+        self.hosts(codex=False)
+        self.put(self.claude_json, "{invalid")
+        stack.si.grant(["leanctx"], ["install", "wire"], "test", self.home, self.env)
+        code, result = self.js("plan", "--tools", "leanctx", "--platform", "claude")
+        disabled = result["wire"]["disabled_tools"]
+        overlap = stack_probe.leanctx_cm_overlap_names(disabled)
+        self.assertIn("ctx_execute", overlap)
+        notes = result["wire"]["notes"]
+        matching = [n for n in notes if "unknown" in n.lower() and "ctx_execute" in n]
+        self.assertTrue(matching, notes)
+        self.assertIn(str(self.claude_json), matching[0])
 
     def test_a_known_absent_context_mode_still_leaves_them_available(self):
         self.fake_tools()
@@ -4295,12 +4354,29 @@ class DiffsShowNoNeighbouringSecretsTests(StackCase):
             with self.subTest(renderer=renderer):
                 code, out, err = self.cli(*command, "--dry-run", *renderer)
                 self.assertEqual(code, 0, out + err)
-                self.assertIn("OPENAI_API_KEY=***", out)
+                self.assertNotIn("OPENAI_API_KEY", out)  # unchanged apart from the BOM and the appended newline: not a diff line at all
                 self.assertNotIn(self.LAST_LINE_SECRET, out + err)
         self.assertEqual(path.read_bytes(), original.encode("utf-8"))
         code, result = self.js(*command, "--yes")
         self.assertEqual(code, 0, result)
         self.assertTrue(path.read_bytes().startswith((original + "\n").encode("utf-8")))
+
+    def test_a_url_password_under_a_plain_name_is_not_shown_for_bom_or_no_final_newline(self):
+        url_line = "DATABASE_URL=postgres://app:%s@db.internal/prod" % self.LAST_LINE_SECRET
+        variants = (("bom", "\ufeff" + url_line + "\n"), ("no-final-newline", url_line))
+        for name, env_text in variants:
+            with self.subTest(variant=name):
+                if name == "bom":
+                    self.seed(env_text)
+                else:  # seed() builds the health server and manifest; a second call conflicts with itself
+                    self.put(self.home / ".agentmemory" / ".env", env_text)
+                text = self.outputs()
+                self.assertIn("optimax context-stack managed block", text)
+                self.assertNotIn(self.LAST_LINE_SECRET, text)
+                self.assertNotIn("-DATABASE_URL", text)
+                self.assertNotIn("\ufeffDATABASE_URL", text)
+                # the line is unchanged apart from the BOM / the appended newline the planner adds
+                self.assertNotIn("+DATABASE_URL", text)
 
     def test_a_changed_line_that_holds_a_secret_is_masked(self):
         self.assertEqual(stack.unified('X=1\nAPI_TOKEN=abc\n', 'X=1\nAPI_TOKEN=def\n', "f").count("abc"), 0)
@@ -6063,6 +6139,23 @@ class DiffRedactionUnitTests(unittest.TestCase):
         with mock.patch.dict(case.test_a_file_without_server_entries_is_diffed_as_before.__globals__, {'Path': PureWindowsPath}):
             case.run(result)
         self.assertTrue(result.wasSuccessful(), result.failures + result.errors)
+
+    def test_a_compact_one_line_json_diff_hides_url_passwords(self):
+        db_password = "Sup3rS3cret"
+        proxy_password = "Pr0xyPw"
+        base = {"env": {"DATABASE_URL": "postgres://app:%s@db.internal/prod" % db_password,
+                        "HTTPS_PROXY": "http://bob:%s@proxy:8080" % proxy_password}}
+        before_obj = dict(base)
+        before_obj["hooks"] = {"PreToolUse": [{"matcher": "Bash", "hooks": [
+            {"type": "command", "command": "lean-ctx hook rewrite"}]}]}
+        before = json.dumps(before_obj, separators=(",", ":")) + "\n"
+        after = json.dumps(base, separators=(",", ":")) + "\n"
+        diff = stack.unified(before, after, Path("/home/u/.claude/settings.json"))
+        self.assertNotIn(db_password, diff)
+        self.assertNotIn(proxy_password, diff)
+        self.assertIn("<redacted>", diff)
+        self.assertIn("db.internal", diff)
+        self.assertIn("proxy:8080", diff)
 
     def test_a_file_without_server_entries_is_diffed_as_before(self):
         path = Path("/home/u/.agentmemory/.env")
