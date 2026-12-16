@@ -78,6 +78,11 @@ def tree_state(root):
     return state
 
 
+def imported_top_level_names(source):
+    """Top-level module names imported by source text (stub: today's regex)."""
+    return set(re.findall(r"^(?:from|import) ([a-z_]+)", source, re.MULTILINE))
+
+
 def read_records(path):
     return [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
 
@@ -1562,6 +1567,12 @@ class ReadOnlyTests(ReceiptTestCase):
         self.pi_receipt("--session-id", "missing", "--sessions-dir", str(self.pi / "sessions"), "--gateway-log", log)
         self.assertEqual(tree_state(self.tmp), before)
         self.assertEqual(tree_state(SCRIPT.parent), scripts_before)
+
+    def test_stdlib_check_catches_indented_and_comma_imports(self):
+        synthetic = "import os, requests\ndef f():\n    import urllib3\n    from collections import deque\n"
+        self.assertEqual(imported_top_level_names(synthetic), {"os", "requests", "urllib3", "collections"})
+        dotted_and_relative = "import urllib.request\nfrom .run_identity import RUN_ID\nfrom run_identity import RUN_ID\n"
+        self.assertEqual(imported_top_level_names(dotted_and_relative), {"urllib", "run_identity"})
 
     def test_script_is_stdlib_only_and_opens_nothing_for_writing(self):
         source = SCRIPT.read_text(encoding="utf-8")
