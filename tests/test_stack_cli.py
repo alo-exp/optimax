@@ -6264,6 +6264,39 @@ class DiffRedactionUnitTests(unittest.TestCase):
         self.assertIn("db.internal", diff)
         self.assertIn("proxy:8080", diff)
 
+    def test_content_lines_that_look_like_diff_headers_have_their_secrets_masked(self):
+        # r2sl/F-C2-3: a removed line whose text starts with "--" shows in a diff as "--- ...", and an
+        # added line whose text starts with "++" as "+++ ..."; neither is a file header, so a URL
+        # password (or a secret assignment) on it must be masked while the host stays visible.
+        secret = "synthetic"
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            env_file = home / ".agentmemory" / ".env"
+            env_file.parent.mkdir(parents=True)
+            before = ("# === optimax context-stack managed block ===\n"
+                      "-- https://u:%s@host/x\n"
+                      "# === end optimax context-stack managed block ===\n" % secret)
+            env_file.write_text(before)
+            ctx = stack.si.Context(home=home, env={}, platform="linux", machine="x86_64")
+            plan = stack.si.plan_agentmemory_env(ctx)
+            self.assertEqual(plan["action"], "replace", plan)
+            removed_diff = stack.unified(before, plan["text"], plan["path"])
+        self.assertNotIn(secret, removed_diff)
+        self.assertIn("https://u:<redacted>@host/x", removed_diff)
+        header_lines = removed_diff.splitlines()[:2]
+        self.assertTrue(header_lines[0].startswith("--- a/"), removed_diff)
+        self.assertTrue(header_lines[1].startswith("+++ b/"), removed_diff)
+
+        added_diff = stack.unified("A=1\n", "A=1\n++ https://u:%s@host/x\n" % secret,
+                                   Path("/home/u/.agentmemory/.env"))
+        self.assertNotIn(secret, added_diff)
+        self.assertIn("https://u:<redacted>@host/x", added_diff)
+
+        assignment_diff = stack.unified("--TOKEN=%s\n" % secret, "B=2\n",
+                                        Path("/home/u/.agentmemory/.env"))
+        self.assertNotIn(secret, assignment_diff)
+        self.assertIn("TOKEN=***", assignment_diff)
+
     def test_a_file_without_server_entries_is_diffed_as_before(self):
         path = Path("/home/u/.agentmemory/.env")
         label = str(path).lstrip("/\\")
