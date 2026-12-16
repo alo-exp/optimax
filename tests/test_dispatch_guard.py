@@ -2919,6 +2919,26 @@ class StopHookTests(GuardCase):
         self.assertNotIn("<<", text)
         self.assertIn('--root "C:\\proj" --user "alice" --session "%s" --no-helper-id abandon %s' % (SESSION, run["run_id"]), text)
 
+    def test_stop_texts_for_windows_paths_with_unsafe_root(self):
+        # An unsafe Windows root is printed as <project-root>: the Stop text must keep the
+        # status and abandon commands (with the placeholder to substitute) and say so once,
+        # not drop every command that carries the placeholder.
+        import dispatch_guard
+        run = self.prepare(self.engine_)
+        scan = dispatch_guard._Scan()
+        scan.current = {"enabled": True, "generation": "g" * 32}
+        holder = dispatch_guard._Holder("/p/model-perf/alice-model-perf.csv", scan, SESSION)
+        pending = [(run["run_id"], {"role": "executor", "tier": "low", "platform": "claude"})]
+        text = dispatch_guard._stop_reason("C:\\100%\\proj", "S", "C:\\x", holder, pending, "claude",
+                                           windows=True)
+        self.assertLessEqual(len(text), 3000, text)
+        self.assertIn("<project-root>", text)
+        self.assertIn('--root <project-root> --user "alice" --session "%s" --no-helper-id abandon %s'
+                      % (SESSION, run["run_id"]), text)
+        self.assertTrue(any(line.startswith("python3 ") and line.endswith(" status") and "<project-root>" in line
+                            for line in text.splitlines()), text)
+        self.assertEqual(text.count("use the actual paths in your command"), 1, text)
+
     def test_subagent_stop_and_nested_stops_never_block(self):
         self.prepare(self.engine_)
         self.assertAllowed(self.fixture("claude-subagent-stop-running", session_id=SESSION, background_tasks=[]))
@@ -3070,6 +3090,30 @@ class StandingDefaultTests(GuardCase):
         text = dispatch_guard._unset_reason("C:\\100%\\proj", state, "S", "C:\\x", "codex", windows=True)
         self.assertIn("--root <project-root> --user \"alice\" --session \"S\" on --source auto:project --platform codex",
                       text)
+
+    def test_unset_stop_texts_for_windows_paths(self):
+        # The same unsafe root on the Stop path: _unset_reason(..., stop=True) must keep the
+        # on and off commands with <project-root> in place, plus one substitution note.
+        import dispatch_guard
+        state = {"user_id": "alice", "source": "auto:project", "default": "on"}
+        for root in ("C:\\100%\\proj", "\\\\fileserver\\team\\proj"):
+            with self.subTest(root=root):
+                text = dispatch_guard._unset_reason(root, state, "S", "C:\\x", "claude",
+                                                    windows=True, stop=True)
+                self.assertLessEqual(len(text), 3000, text)
+                self.assertIn("--root <project-root> --user \"alice\" --session \"S\" "
+                              "on --source auto:project --platform claude", text)
+                self.assertTrue(any(line.startswith("python3 ") and line.endswith(" off")
+                                    and "--root <project-root>" in line
+                                    for line in text.splitlines()), text)
+                self.assertEqual(text.count("use the actual paths in your command"), 1, text)
+        # An unsafe scripts directory alone triggers the same note, once.
+        text = dispatch_guard._unset_reason("C:\\proj", state, "S", "C:\\100%\\scripts", "claude",
+                                            windows=True, stop=True)
+        self.assertIn("<skill scripts dir>/performance.py", text)
+        self.assertIn("on --source auto:project --platform claude", text)
+        self.assertTrue(any(line.startswith("python3 ") and line.endswith(" off") for line in text.splitlines()), text)
+        self.assertEqual(text.count("use the actual paths in your command"), 1, text)
 
     def test_stop_in_an_unset_session_blocks_once_with_both_commands(self):
         stop = {"session_id": SESSION, "cwd": str(self.root), "hook_event_name": "Stop", "stop_hook_active": False,
