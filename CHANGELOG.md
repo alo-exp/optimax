@@ -348,7 +348,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - Wrongly shaped consent or manifest content (a nested value, a non-object entry) reads as "not granted" or invalid and no longer raises.
 - `stack` output no longer shows an MCP server's env values, header values or secret-looking command-line options. Each value shows as `<redacted>` and its name stays. Diffs show only the changed lines, with the same masking. A Codex `config.toml` diff that names MCP servers is withheld when the editor cannot redact it, and on Python 3.9 and 3.10, which have no `tomllib`.
 - Drift messages hide MCP header values and secret-looking command-line options too.
-- URL passwords and secret-looking query values in a server `url`, and in server arguments, are hidden in plans, drift text and diffs. The secret names now also include cookie, bearer, jwt and signature, and the whole words `pat` and `sig`.
+- URL passwords and secret-looking query values in a server `url`, and in server arguments, are hidden in plans, drift text and diffs. The secret names now also include cookie, bearer, jwt and signature, and the whole words `pat`, `sig`, `pass`, `pwd`, `passphrase` and `creds`.
 - `status`, `verify` and `doctor` show the manifest warnings, such as an `OPTIMAX_<TOOL>_COMMAND` override that Optimax does not use, in human and JSON output.
 - `status` and `verify` can show `command is unavailable` as a warning for a tool that is not required and is not installed.
 - The Codex hooks-trust check reports all four Optimax hooks, including `UserPromptSubmit`.
