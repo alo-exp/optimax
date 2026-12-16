@@ -1158,6 +1158,11 @@ class ChangelogFixRoundDocTests(DocTestCase):
         self.assertDocHasAll(text, ("starting with the last run's lines and working backwards", 'the count line, the `assess_json_template` guidance', 'no line is ever cut'), "the newest CHANGELOG section")
         self.assertDocLacks(text, 'whole lines are left out from the middle', "the newest CHANGELOG section")
 
+    def test_no_bytecode_claim_is_scoped_to_scripts_run_as_entry_points(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('running one as a script writes no `__pycache__`', 'importing a shipped helper still needs `-b`'), "the newest CHANGELOG section")
+        self.assertDocLacks(text, 'so running one writes no `__pycache__`', "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
