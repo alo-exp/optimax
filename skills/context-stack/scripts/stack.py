@@ -733,7 +733,11 @@ class View:
                 if not si.granted(tool, cap, self.c.home, self.c.env):
                     out.append("consent: %s %s" % (tool, cap))
         for name in sorted(self.p_opts):
-            if not si.opted_in(name, self.c.home, self.c.env):
+            if name == "project_files":
+                root = os.path.realpath(str(self.c.project_dir()))
+                if not si.opted_in_for(root, self.c.home, self.c.env):
+                    out.append("opt-in: project_files (%s)" % root)
+            elif not si.opted_in(name, self.c.home, self.c.env):
                 out.append("opt-in: %s" % name)
         for spec in self.c.licenses:
             if not si.license_accepted(spec.partition("=")[0], self.c.home, self.c.env):
@@ -748,7 +752,8 @@ def opt_out(c, names, source):
 
 def forget_failed_opt_ins(c, view, result, failed, source):
     """Withdraw only consent added by this command for changes that failed."""
-    fresh = {line.split(": ", 1)[1] for line in result.get("consent_recorded", []) if line.startswith("opt-in: ")}
+    fresh = {line.split(": ", 1)[1].split(" (", 1)[0] for line in result.get("consent_recorded", [])
+             if line.startswith("opt-in: ")}
     gone = opt_out(c, [n for n in failed if n in fresh and n != "project_files"], source)
     if "project_files" in failed and view.new_project_root:
         if si.withdraw_project_root(view.new_project_root, source, c.home, c.env,
