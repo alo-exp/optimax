@@ -247,6 +247,7 @@ Controller (`performance.py`):
 - Abandoning a run that was left in a subdirectory ledger names that stray ledger and the `--exact-root` rerun, instead of saying the run belongs to another project.
 - `doctor` repair commands for a ledger whose user id differs only in letter case use the ledger's own spelling, so each repair command runs as printed.
 - `off` with a user id that differs from the ledger owner only in letter case no longer reports a healthy ledger as repaired on the first `off` or as damaged on the second. `ledger_damaged: false` means the result loads under the ledger owner's id.
+- The printed `relocate` remedy on Windows uses the request-file form, so the doubled backslashes of a Windows root no longer make invalid JSON in Git Bash or PowerShell.
 
 Receipt (`receipt.py`):
 
