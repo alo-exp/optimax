@@ -1984,6 +1984,10 @@ class Release076RepairDocTests(DocTestCase):
     def test_every_new_behaviour_is_documented_where_it_is_met(self):
         for name, needles in self.NEEDLES.items():
             self.assertDocHasAll(normal(read(name)), needles, name)
+        # F-P3-3: verify withholds unstructured server.log text; only a safe EADDRINUSE diagnostic survives.
+        text = normal(read("site/content/docs/context-stack.md"))
+        self.assertDocLacks(text, "includes the `server.log` tail", "site/content/docs/context-stack.md")
+        self.assertDocHasAll(text, ("eaddrinuse", "withheld"), "site/content/docs/context-stack.md")
 
     def test_follow_up_text_hands_off_the_prior_report_without_suggesting_off(self):
         text = normal(read("skills/optimax/references/calculator.md"))
