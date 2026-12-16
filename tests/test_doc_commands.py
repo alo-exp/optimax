@@ -1340,6 +1340,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('withholds unstructured agentmemory server-log text and keeps only a safe `eaddrinuse` diagnostic',), "the newest CHANGELOG section")
 
+    def test_site_prepare_sample_lists_six_v7_codex_rungs(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ("the site's `prepare` sample lists the six v7 codex executor rung indices",), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
