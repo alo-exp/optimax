@@ -1018,9 +1018,11 @@ class Engine:
     """Reserve settings and record independently reviewed execution receipts."""
 
     def __init__(self, root, user):
-        if not isinstance(user, str) or not _SAFE_ID.fullmatch(user) or user.split(".")[0].casefold() in _DEVICE_NAMES:
-            raise ValueError("user must be an explicit safe user ID (letters, digits, _, ., -; the part before the "
-                             "first dot is not a Windows device name such as con, aux, nul, com1 or lpt1)")
+        if not isinstance(user, str) or not _SAFE_ID.fullmatch(user) or \
+                ("." in user and user.split(".")[0].casefold() in _DEVICE_NAMES):
+            raise ValueError("user must be an explicit safe user ID (letters, digits, _, ., -; for a dotted id the "
+                             "part before the first dot is not a Windows device name such as con, aux, nul, com1 "
+                             "or lpt1)")
         self.root = Path(root).resolve(strict=True)
         if not self.root.is_dir():
             raise ValueError("root must be an existing project directory")
