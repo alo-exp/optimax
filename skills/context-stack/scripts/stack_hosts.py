@@ -1166,15 +1166,20 @@ def _hooks_of(data: Mapping[str, Any]) -> Mapping[str, Any]:
 
 def context_mode_state(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None,
                        codex_config: Optional[Tuple[Dict[str, Any], Optional[str]]] = None,
-                       project: Optional[Any] = None) -> str:
+                       project: Optional[Any] = None,
+                       unreadable: Optional[List[Dict[str, str]]] = None) -> str:
     """``registered`` (Context Mode is wired with a host, including project registrations), ``absent`` or
-    ``unknown`` (a host config file cannot be read, and no registration was seen elsewhere)."""
-    unreadable = []  # type: List[Dict[str, str]]
-    found = retired_wiring(home, ("claude", "codex"), project=project, unreadable=unreadable, env=env,
+    ``unknown`` (a host config file cannot be read, and no registration was seen elsewhere).  When
+    ``unreadable`` is a list it is filled with the configs that could not be read (``path`` and
+    ``reason``), so a caller can name them when ``unknown`` keeps a decision conservative."""
+    local = []  # type: List[Dict[str, str]]
+    found = retired_wiring(home, ("claude", "codex"), project=project, unreadable=local, env=env,
                            codex_config=codex_config)
+    if unreadable is not None:
+        unreadable.extend(local)
     if any(f["tool"] == "context_mode" for f in found):
         return "registered"
-    return "unknown" if unreadable else "absent"
+    return "unknown" if local else "absent"
 
 
 def context_mode_registered(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None) -> bool:

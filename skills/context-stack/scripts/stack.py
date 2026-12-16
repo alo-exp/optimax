@@ -1370,6 +1370,7 @@ class Wire:
         self.telemetry = None
         self.cm_registered = False  # Context Mode still registered with some host, or unknown (its overlap rules stay live)
         self.cm_state = "absent"    # registered | absent | unknown
+        self.cm_unreadable = []     # host configs that could not be read while cm_state is unknown
         self.base_url = si.AGENTMEMORY_BASE_URL
 
 
@@ -1433,7 +1434,8 @@ def build_wire(c, view, post_install=True):
                         "diff": unified(w.before_text, w.after_text, path)})
     # MCP handshakes (needed to compute lean-ctx disabled tools)
     probe = [t for t in MCP_TOOLS if t in w.wire_tools]
-    w.cm_state = hosts_mod.context_mode_state(c.home, c.env, project=c.project_dir())
+    w.cm_unreadable = []
+    w.cm_state = hosts_mod.context_mode_state(c.home, c.env, project=c.project_dir(), unreadable=w.cm_unreadable)
     # unknown (a config that could hold Context Mode cannot be read) is treated as still registered: never shrink
     w.cm_registered = w.cm_state != "absent"
     if "leanctx" in w.wire_tools:
@@ -1455,6 +1457,13 @@ def build_wire(c, view, post_install=True):
                 w.notes.append("disabled_tools computed without %s's tool list: %s" % (other, w.handshakes[other]["error"]))
         if w.unknown:
             w.notes.append("lean-ctx tools left enabled that are not known to be safe (review): " + ", ".join(w.unknown))
+        if w.cm_state == "unknown":
+            overlap = stack_probe.leanctx_cm_overlap_names(w.disabled)
+            if overlap:
+                where = ", ".join(sorted({str(u.get("path", "")) for u in w.cm_unreadable if u.get("path")})) or "a host config"
+                w.notes.append(
+                    "Context Mode state is unknown because %s cannot be read: lean-ctx overlap tools stay hidden "
+                    "until the config can be read; this never shrinks the list: %s" % (where, ", ".join(overlap)))
     elif "leanctx" in w.wire_tools:
         w.notes.append("lean-ctx MCP handshake failed (%s): disabled_tools cannot be computed" % (lean or {}).get("error"))
     # host planning
