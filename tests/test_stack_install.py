@@ -413,6 +413,14 @@ class RunPlanTests(Base):
         self.assertEqual(result["steps"][0]["stdout"], "<redacted>")
         self.assertEqual(result["steps"][0]["stderr"], "<redacted>")
 
+    def test_secret_option_names_include_pass_pwd_passphrase_creds(self):
+        S = "SENTINEL-P3-7-91c2"
+        for args in (["--pass", S], ["--db-pass", S], ["--pwd", S],
+                     ["--passphrase", S], ["--creds", S], ["-e", "DB_PASS=" + S]):
+            self.assertNotIn(S, json.dumps(si.stack_redact.mask_args(args)), args)
+        for args in (["--passthrough", "b"], ["--compass", "b"], ["--patch", "d"]):
+            self.assertEqual(si.stack_redact.mask_args(args), args)
+
     def test_context_mode_needs_licence_acceptance_as_well_as_install_consent(self):
         self.grant("context_mode")
         runner = FakeRunner()
