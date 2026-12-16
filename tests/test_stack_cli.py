@@ -626,6 +626,18 @@ class PlanTests(StackCase):
         self.assertIsNone(result["wire"]["blocked"])
         self.assertTrue(result["wire"]["items"])
 
+    def test_human_plan_shows_wire_errors(self):
+        self.fake_tools(("graphify", "graphify-mcp"))
+        self.hosts(codex=False)
+        argv = ("plan", "--tools", "graphify", "--opt-in", "project_files", "--project", str(self.home))
+        code, result = self.js(*argv)
+        self.assertEqual(code, 0, result)
+        self.assertTrue(any("home directory" in e for e in result["wire"]["errors"]), result["wire"]["errors"])
+        code, out, err = self.cli(*argv)
+        self.assertEqual(code, 0, out + err)
+        self.assertTrue(any(line.startswith("ERROR: ") and "home directory" in line
+                            for line in out.splitlines()), out + err)
+
 
 # ===================================================================== install / update
 class InstallTests(StackCase):
@@ -815,8 +827,10 @@ class WireTests(StackCase):
         self.hosts(codex=False)
         self.fake_tools(("lean-ctx",))
         self.put(self.leanctx_toml, 'disabled_tools = ["ctx_graph", "mine"]\n')
+        # a receipt written before it moved under the stack home is still read (fallback) ...
         receipt = self.leanctx_toml.parent / "optimax-disabled-tools.json"
         self.put(receipt, {"schema": 1, "disabled_tools": ["ctx_graph"]})
+        kept = rt.state_dir(self.env, self.home) / "optimax-disabled-tools.json"
         # This fixture uses only JSON-valued TOML assignments and simple tables.
         class FixtureToml:
             TOMLDecodeError = ValueError
@@ -848,7 +862,32 @@ class WireTests(StackCase):
                             for item in result["items"]), result)
         self.assertTrue(stack.si.opted_in("repair_tool_config", self.home, self.env))
         self.assertIn('rules_injection = "', self.leanctx_toml.read_text())
+        # ... and the rewritten receipt lives under the stack home, the legacy file untouched
+        self.assertEqual(self.jread(kept)["disabled_tools"], ["ctx_graph"])
         self.assertEqual(self.jread(receipt)["disabled_tools"], ["ctx_graph"])
+
+    @needs_toml
+    def test_disabled_tools_receipt_lives_under_stack_home(self):
+        # The disabled-tools ownership receipt is Optimax's own state: it belongs under
+        # $OPTIMAX_STACK_HOME (default ~/.optimax/stack/), not next to lean-ctx's config,
+        # so clearing the stack home resets ownership and the override is honoured.
+        self.full_stack()
+        stack_home = self.home / "stackhome"
+        env = {"OPTIMAX_STACK_HOME": str(stack_home)}
+        code, result = self.js("wire", "--tools", "leanctx", "--yes", "--opt-in", "repair_tool_config", env=env)
+        self.assertEqual(code, 0, result)
+        receipt = stack_home / "optimax-disabled-tools.json"
+        self.assertTrue(receipt.exists(), "disabled-tools receipt not written under OPTIMAX_STACK_HOME")
+        self.assertFalse((self.leanctx_toml.parent / "optimax-disabled-tools.json").exists())
+        owned = set(self.jread(receipt)["disabled_tools"])
+        self.assertTrue(owned, self.jread(receipt))
+        # clearing the stack home must reset ownership: a hand-re-added overlap name stays
+        # disabled and stays unreceipted, never silently removed by wire
+        self.put(self.leanctx_toml, 'disabled_tools = ["ctx_search"]\n')
+        receipt.unlink()
+        code, result = self.js("wire", "--tools", "leanctx", "--yes", "--opt-in", "repair_tool_config", env=env)
+        self.assertEqual(code, 0, result)
+        self.assertIn("ctx_search", tomllib.loads(self.leanctx_toml.read_text())["disabled_tools"])
 
     @_hostcase.needs_symlinks
     def test_wire_reports_agentmemory_env_escape(self):
@@ -1654,7 +1693,8 @@ class LeanctxBackupCliTests(StackCase):
     def test_failed_vendor_config_repair_restores_prior_state(self):
         self.full_stack()
         original = b'# exact original\r\ndisabled_tools = ["mine"]\r\n'
-        receipt = self.leanctx_toml.parent / "optimax-disabled-tools.json"
+        receipt = rt.state_dir(self.env, self.home) / "optimax-disabled-tools.json"
+        legacy_receipt = self.leanctx_toml.parent / "optimax-disabled-tools.json"
         self.leanctx_toml.parent.mkdir(parents=True)
 
         def damage_config(*args):
@@ -1674,6 +1714,7 @@ class LeanctxBackupCliTests(StackCase):
                 self.assertNotEqual(code, 0, result)
                 self.assertIn("could not be checked after the update", "\n".join(result["errors"]))
                 self.assertFalse(receipt.exists())
+                self.assertFalse(legacy_receipt.exists())
                 self.assertEqual(self.leanctx_toml.read_bytes() if self.leanctx_toml.exists() else None, before)
 
     def test_successful_config_command_backs_up_original_bytes(self):
@@ -1763,7 +1804,7 @@ class LeanctxPolicyCliTests(StackCase):
         self.assertNotIn("ctx_search", self.config()["disabled_tools"])
 
     def receipt_old_overlap(self):
-        self.put(self.leanctx_toml.parent / 'optimax-disabled-tools.json',
+        self.put(rt.state_dir(self.env, self.home) / 'optimax-disabled-tools.json',
                  {'schema': 1, 'disabled_tools': ['ctx_search', 'ctx_execute', 'ctx_url_read', 'ctx_index']})
 
     def test_the_old_context_mode_overlap_names_are_removed_and_user_names_kept(self):
@@ -3098,7 +3139,19 @@ class RetireCliTests(StackCase):
         code, result = self.retire("--opt-in", "disable_cm_plugin")  # the failure is gone: the retry finishes the job
         self.assertEqual(code, 0, result)
         self.assertFalse(stack.si.granted("context_mode", "wire", self.home, self.env))
-        self.assertTrue(stack.si.opted_in("disable_cm_plugin", self.home, self.env))
+        # The first run already disabled the plugin in settings.json; the retry only removes hooks.json,
+        # so no gated change is applied and the opt-in stays unrecorded (fh/F-P3-5).
+        self.assertFalse(stack.si.opted_in("disable_cm_plugin", self.home, self.env))
+
+    def test_retire_with_nothing_to_retire_does_not_record_disable_cm_plugin(self):
+        self.hosts(claude=True, codex=False)
+        self.put(self.settings, {"enabledPlugins": {"lean-ctx@lean-ctx": True}})
+        code, result = self.js("retire", "--tools", "rtk", "--yes", "--platform", "claude",
+                               "--opt-in", "disable_cm_plugin")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["items"], [], result)
+        self.assertFalse(stack.si.opted_in("disable_cm_plugin", self.home, self.env), result)
+        self.assertIs(self.jread(self.settings)["enabledPlugins"]["lean-ctx@lean-ctx"], True)
 
     @needs_toml
     def test_a_disabled_plugin_is_reported_as_staying_disabled(self):
@@ -3642,26 +3695,29 @@ class TomlRefusalBeforeSideEffectsTests(NoTomlCase):
 
     def test_json_body_carries_the_requirement_and_the_rerun_command(self):
         self.codex_stack()
-        code, result = self.js("wire", "--tools", "all", "--yes", "--platform", "both")
-        self.assertEqual(code, 2)
-        self.assertFalse(result["ok"])
-        self.assertIn("Python 3.11", result["error"])
-        self.assertEqual(result["requires"], "python>=3.11")
-        self.assertIn(result["rerun"], result["error"])
-        argv = shlex.split(result["rerun"])
-        self.assertEqual(argv[1], "-I")
-        self.assertTrue(argv[2].endswith("stack.py"))
-        self.assertEqual(argv[3:], ["--home", str(self.home), "wire", "--tools", "all", "--yes", "--platform", "both",
-                                    "--json"])
+        with mock.patch.object(_hostcase, "is_windows", return_value=True):
+            code, result = self.js("wire", "--tools", "all", "--yes", "--platform", "both")
+            self.assertEqual(code, 2)
+            self.assertFalse(result["ok"])
+            self.assertIn("Python 3.11", result["error"])
+            self.assertEqual(result["requires"], "python>=3.11")
+            self.assertIn(result["rerun"], result["error"])
+            argv = _hostcase.split(result["rerun"])
+            self.assertEqual(argv[1], "-I")
+            self.assertTrue(argv[2].endswith("stack.py"))
+            self.assertEqual(argv[3:], ["--home", str(self.home), "wire", "--tools", "all", "--yes", "--platform", "both",
+                                        "--json"])
 
     def test_the_rerun_prefers_python313_then_312_then_311_found_on_path(self):
         self.codex_stack()
         self.fake_python("python3.11", "python3.12")
-        result = self.js("wire", "--tools", "all", "--yes", "--platform", "both")[1]
-        self.assertEqual(shlex.split(result["rerun"])[0], str(self.bin / "python3.12"))
+        with mock.patch.object(_hostcase, "is_windows", return_value=True):
+            result = self.js("wire", "--tools", "all", "--yes", "--platform", "both")[1]
+            self.assertEqual(_hostcase.split(result["rerun"])[0], str(self.bin / "python3.12"))
         self.fake_python("python3.13")
-        result = self.js("wire", "--tools", "all", "--yes", "--platform", "both")[1]
-        self.assertEqual(shlex.split(result["rerun"])[0], str(self.bin / "python3.13"))
+        with mock.patch.object(_hostcase, "is_windows", return_value=True):
+            result = self.js("wire", "--tools", "all", "--yes", "--platform", "both")[1]
+            self.assertEqual(_hostcase.split(result["rerun"])[0], str(self.bin / "python3.13"))
 
     def test_the_rerun_is_quoted_for_cmd_exe_on_windows(self):
         """CL-022: shlex.quote single quotes mean nothing to cmd.exe; a path with a space needs double quotes."""
@@ -3702,6 +3758,37 @@ class TomlRefusalBeforeSideEffectsTests(NoTomlCase):
                 self.assertEqual(code, 2)
                 self.assertIn(json.dumps(result["rerun_argv"][:-1]), out + err)
 
+    def test_windows_rerun_prefers_the_py_launcher_version_it_probed(self):
+        """On Windows the python.org install puts py on PATH but no python3.x name; probe the launcher."""
+        self.codex_stack()
+        write_exe(self.bin / "py",
+                  "import sys\n"
+                  "if sys.argv[1:3] == ['-3.12', '-c']:\n"
+                  "    sys.exit(0)\n"
+                  "sys.exit(1)\n")
+        with mock.patch.object(stack, "_is_windows", return_value=True):
+            code, result = self.js("wire", "--tools", "graphify", "--platform", "codex")
+        self.assertEqual(code, 2, result)
+        self.assertNotIn("python3.11 -I", result["error"])
+        self.assertNotIn("No Python 3.11 or newer was found on PATH", result["error"])
+        self.assertNotIn("Install Python 3.11 or newer first", result["error"])
+        with mock.patch.object(_hostcase, "is_windows", return_value=True):
+            argv = _hostcase.split(result["rerun"])
+        self.assertEqual(argv[:3], [str(self.bin / "py"), "-3.12", "-I"])
+        self.assertTrue(argv[3].endswith("stack.py"), argv)
+
+    def test_windows_rerun_uses_py_launcher_when_no_version_probes_ok(self):
+        self.codex_stack()
+        write_exe(self.bin / "py", "import sys\nsys.exit(1)\n")
+        with mock.patch.object(stack, "_is_windows", return_value=True):
+            code, result = self.js("wire", "--tools", "graphify", "--platform", "codex")
+        self.assertEqual(code, 2, result)
+        self.assertNotIn("No Python 3.11 or newer was found on PATH", result["error"])
+        self.assertNotIn("python3.11 -I", result["error"])
+        with mock.patch.object(_hostcase, "is_windows", return_value=True):
+            argv = _hostcase.split(result["rerun"])
+        self.assertEqual(argv[:3], [str(self.bin / "py"), "-3.11", "-I"])
+
     @_hostcase.posix_only('the rerun line is POSIX shell quoted')
     def test_the_rerun_is_shell_quoted(self):
         self.codex_stack()
@@ -3716,8 +3803,9 @@ class TomlRefusalBeforeSideEffectsTests(NoTomlCase):
 
     def test_the_rerun_falls_back_to_python311_when_no_new_python_is_on_path(self):
         self.codex_stack()
-        result = self.js("wire", "--tools", "all", "--yes", "--platform", "both")[1]
-        self.assertEqual(shlex.split(result["rerun"])[0], "python3.11")
+        with mock.patch.object(_hostcase, "is_windows", return_value=True):
+            result = self.js("wire", "--tools", "all", "--yes", "--platform", "both")[1]
+            self.assertEqual(_hostcase.split(result["rerun"])[0], "python3.11")
 
     def test_the_message_says_to_install_python_first_when_no_new_python_is_on_path(self):
         """P4a-R1-11: the printed python3.11 may not exist; the message must not pretend it does."""
@@ -5050,7 +5138,8 @@ class RelativePathAndStateDirTests(StackCase):
         write_exe(work / "python3.13", "import sys\n")
         self.in_dir(work)
         c = type("C", (), {"env": {"PATH": "." + os.pathsep + str(self.bin)}, "argv": ["wire"]})()
-        self.assertEqual(shlex.split(stack.toml_rerun_command(c))[0], "python3.11")
+        with mock.patch.object(_hostcase, "is_windows", return_value=True):
+            self.assertEqual(_hostcase.split(stack.toml_rerun_command(c))[0], "python3.11")
 
     def test_the_bridge_check_ignores_a_relative_path_entry_when_picking_python3(self):
         self.fake_tools()

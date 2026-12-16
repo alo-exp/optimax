@@ -514,6 +514,19 @@ class LeanctxProvenanceTests(HostCase):
             changes = sh.plan_leanctx_config(self.home, self.env, shrink_cm_overlap=True)
         self.assertEqual([c.argv[3:] for c in changes], [['disabled_tools', 'ctx_search']])
 
+    def test_a_valid_stack_home_receipt_wins_over_the_legacy_receipt(self):
+        # The receipt under the stack home is authoritative, even when it lists nothing;
+        # the legacy file beside config.toml is only a fallback when no valid receipt
+        # exists there, so pre-move installations keep their ownership evidence.
+        self.put(self.home / '.config/lean-ctx/optimax-disabled-tools.json',
+                 {'schema': 1, 'disabled_tools': ['ctx_search']})
+        self.assertEqual(sh.leanctx_owned_disabled(self.home, self.env), ['ctx_search'])
+        current = rt.state_dir(self.env, self.home) / 'optimax-disabled-tools.json'
+        self.put(current, {'schema': 1, 'disabled_tools': []})
+        self.assertEqual(sh.leanctx_owned_disabled(self.home, self.env), [])
+        self.put(current, 'not json')
+        self.assertEqual(sh.leanctx_owned_disabled(self.home, self.env), ['ctx_search'])
+
 
 @needs_toml
 class LeanctxConfigTests(HostCase):

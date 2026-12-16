@@ -1192,15 +1192,36 @@ def context_mode_registered(home: Optional[Any] = None, env: Optional[Mapping[st
 
 # ---------------------------------------------------------------- lean-ctx config
 
-def leanctx_owned_disabled(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None) -> List[str]:
-    """Only a valid receipt is evidence that Optimax added a disabled name."""
-    path = leanctx_config_path(home, env).parent / "optimax-disabled-tools.json"
+def leanctx_owned_receipt_path(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None) -> Path:
+    """The disabled-tools ownership receipt: Optimax's own state, so it lives in the one stack home
+    (``$OPTIMAX_STACK_HOME``, default ``~/.optimax/stack/``), never beside lean-ctx's ``config.toml``.
+    Clearing that folder therefore resets ownership, as the docs promise."""
+    return rt.state_dir(env, home) / "optimax-disabled-tools.json"
+
+
+def _read_owned_receipt(path: Path) -> Optional[List[str]]:
+    """The receipt's names, or None when there is no valid receipt at ``path`` (absent, unreadable or
+    wrongly shaped), so a caller can fall back to an older location."""
     try:
         data = json.loads(stack_toml.read_utf8(path))
-        names = data.get("disabled_tools") if isinstance(data, dict) and data.get("schema") == 1 else None
-        return names if isinstance(names, list) and all(isinstance(n, str) for n in names) else []
     except (OSError, ValueError):
-        return []
+        return None
+    names = data.get("disabled_tools") if isinstance(data, dict) and data.get("schema") == 1 else None
+    return names if isinstance(names, list) and all(isinstance(n, str) for n in names) else None
+
+
+def leanctx_owned_disabled(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None) -> List[str]:
+    """Only a valid receipt is evidence that Optimax added a disabled name.
+
+    The receipt under the stack home is authoritative (a valid one wins even when it lists nothing:
+    clearing ownership is a real state, not a missing file).  Installations wired before the receipt
+    moved keep their evidence: when no valid receipt exists there, the legacy file beside lean-ctx's
+    ``config.toml`` is still read.  That fallback never shrinks ownership."""
+    owned = _read_owned_receipt(leanctx_owned_receipt_path(home, env))
+    if owned is not None:
+        return owned
+    owned = _read_owned_receipt(leanctx_config_path(home, env).parent / "optimax-disabled-tools.json")
+    return owned if owned is not None else []
 
 
 def plan_leanctx_config(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None,
