@@ -1980,7 +1980,10 @@ class Engine:
                 "message carrying the reservation token can still be denied even when abandon stored no target. "
                 "In a headless or one-command-per-call shell use the *_json_template commands: one "
                 "command, no heredoc, no `;`." + (" Windows one-line templates are for PowerShell only; "
-                "if the filled JSON contains %, or in another shell, use a request file instead." if windows else "")))
+                "if the filled JSON contains %, or in another shell, use a request file instead. "
+                "Windows stdin templates are PowerShell here-strings; in Git Bash use "
+                "`prepare - <<'EOF'` or `assess - <<'EOF'` with the JSON in the heredoc, or a request file instead."
+                if windows else "")))
 
     def _status(self, session, state, platform=None):
         tracks = []
