@@ -920,7 +920,7 @@ def _ledger_paths(root, users, unreadable=None):
     out = [(path, True) for path in named]
     try:
         names = sorted(name for name in os.listdir(directory)
-                       if name.endswith("-model-perf.csv") and _user_of(name).lower() != "auto")
+                       if name.endswith("-model-perf.csv") and _safe_user(_user_of(name)))
     except OSError:
         note(directory)
         return out
