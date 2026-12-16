@@ -1280,6 +1280,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('new `repair_tool_config` or `disable_cm_plugin` opt-ins when leanctx is not wired',), "the newest CHANGELOG section")
 
+    def test_drifting_entry_drops_disable_opt_in_when_plugin_stays(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('fresh `disable_cm_plugin` opt-in when the plugin is left enabled',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
