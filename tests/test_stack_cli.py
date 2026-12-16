@@ -3932,6 +3932,27 @@ class UnreadableConfigIsUnknownNotPassTests(NoTomlCase):
         code, result = self.js("verify", "--tools", "leanctx", "--platform", "codex")
         check = self.check(result, "leanctx-hidden-tools")
         self.assertEqual(check["status"], "warn", check)
+        self.assertIn(str(self.codex_toml), check["message"])
+        self.assertIn("Python 3.11", check["message"])  # tomllib is missing in this case, so the advice applies
+
+    def test_verify_hidden_tools_warning_names_unreadable_claude_json_without_python_advice(self):
+        # Malformed ~/.claude.json (readable, empty Codex config.toml) makes the Context Mode state unknown
+        # through Claude JSON, not TOML; an exposed retained tool (ctx_graph) makes leanctx-disabled-tools fail,
+        # so the hidden-tools warning is the only explanation left and must name .claude.json, not Python 3.11+.
+        self.full_stack()
+        self.put(self.claude_json, "{invalid")
+        self.put(self.codex_toml, "")
+        self.put(self.leanctx_toml, 'disabled_tools = ["ctx_shell"]\n')
+        stack.si.grant(["leanctx"], ["install", "wire"], "test", self.home, self.env)
+        code, result = self.js("verify", "--tools", "leanctx", "--platform", "both")
+        disabled = self.check(result, "leanctx-disabled-tools")
+        self.assertEqual(disabled["status"], "fail", disabled)
+        self.assertIn("ctx_graph", disabled["message"])
+        check = self.check(result, "leanctx-hidden-tools")
+        self.assertEqual(check["status"], "warn", check)
+        self.assertIn(str(self.claude_json), check["message"])
+        self.assertNotIn("Python 3.11", check["message"])
+        self.assertNotIn("config.toml", check["message"])
 
     def test_verify_unknown_context_mode_does_not_fail_leanctx_execute_or_search(self):
         self.full_stack()
