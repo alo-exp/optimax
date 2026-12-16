@@ -3449,6 +3449,17 @@ class WindowsQuoting(ControllerCase):
         command = self.command_for("plain dir")
         self.assertIn('--root "%s" --user u1' % (self.base / "plain dir"), command)
 
+    def test_relocate_command_on_windows_uses_the_request_file_form(self):
+        root = self.base / "plain dir"
+        root.mkdir()
+        engine = Engine(root, "u1")
+        for bound in (r"C:\old\proj", r"C:\old\%proj", "/old/proj"):
+            with self.subTest(bound=bound):
+                with patch.object(sys, "platform", "win32"):
+                    command = engine._relocate_command(bound)
+                self.assertIn("relocate <request.json>", command)
+                self.assertNotIn("--json", command)
+
 
 if __name__ == "__main__":
     unittest.main()
