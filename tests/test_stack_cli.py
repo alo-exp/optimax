@@ -4031,6 +4031,32 @@ class UnreadableConfigIsUnknownNotPassTests(NoTomlCase):
         self.assertTrue(matching, notes)
         self.assertIn(str(self.claude_json), matching[0])
 
+    def test_plan_and_wire_name_overlap_tools_already_hidden_when_cm_state_unknown(self):
+        # Steady state: an earlier wire already hid every overlap tool, so nothing overlap-shaped is exposed,
+        # disabled_tools carries none of them, and the note cannot be gated on newly hidden names. plan and
+        # wire must still name the unreadable config and the tools kept hidden.
+        self.fake_tools()
+        self.hosts(codex=False)
+        self.put(self.codex_toml, "model = \n")
+        self.put(self.leanctx_toml,
+                 'disabled_tools = ["ctx_execute", "ctx_search", "ctx_shell", "ctx_graph"]\n')
+        stack.si.grant(["leanctx"], ["install", "wire"], "test", self.home, self.env)
+        for argv, notes_of in (
+                (("plan", "--tools", "leanctx", "--platform", "claude"),
+                 lambda result: result["wire"]["notes"]),
+                (("wire", "--tools", "leanctx", "--yes", "--dry-run", "--platform", "claude"),
+                 lambda result: result["notes"])):
+            with self.subTest(command=argv[0]):
+                code, result = self.js(*argv)
+                disabled = result["wire"]["disabled_tools"] if argv[0] == "plan" else result["disabled_tools"]
+                self.assertNotIn("ctx_execute", disabled, result)  # already hidden, not newly disabled
+                self.assertNotIn("ctx_search", disabled, result)
+                notes = notes_of(result)
+                matching = [n for n in notes if "unknown" in n.lower()
+                            and str(self.codex_toml) in n and "ctx_execute" in n and "ctx_search" in n]
+                self.assertTrue(matching, notes)
+                self.assertIn("until", matching[0].lower(), matching[0])
+
     def test_a_known_absent_context_mode_still_leaves_them_available(self):
         self.fake_tools()
         self.hosts(codex=False)
