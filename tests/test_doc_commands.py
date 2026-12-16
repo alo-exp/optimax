@@ -334,6 +334,14 @@ class ContextStackPlatformDocTests(unittest.TestCase):
         self.assertIn("py -3.12", text)
         self.assertIn("py -3.11", text)
 
+    def test_public_docs_name_the_py_launcher_for_the_windows_toml_rerun(self):
+        # C36 mirror of ox/F-P3-4: the public pages describing the TOML rerun say what SKILL.md says on Windows.
+        for name in ("INSTALL.md", "site/content/docs/context-stack.md", "site/content/help/context-stack.md"):
+            with self.subTest(doc=name):
+                text = normal(read(name))
+                for needle in ("the `py` launcher", "py -3.13", "py -3.12", "py -3.11"):
+                    self.assertIn(needle, text, f"{name} lacks {needle!r}")
+
     def test_install_recipe_windows_workaround(self):
         text = normal(read("INSTALL.md").split("S=\"<plugin dir>/skills/context-stack/scripts/stack.py\"", 1)[1].split("- Upgrading", 1)[0])
         for phrase in ("windows", "macos and linux only", "vendor instructions", "doctor", "wire"):
