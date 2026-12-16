@@ -23,7 +23,7 @@ Two operating rules you will notice: a compressed or summarized view is a map, n
 
 ## Before you start
 
-- Python 3.9 or newer. Python 3.11 or newer is needed to read Codex and LeanCTX TOML files. On an older Python a command that needs them refuses before it records consent or changes anything, and prints the exact command to re-run under `python3.13`, `3.12` or `3.11` found on `PATH`; with `--json` that command is the `rerun` key. On Windows, if it cannot be safely pasted into `cmd.exe`, use the argv array with a launcher that does not invoke a shell (`rerun_argv` with `--json`, with `rerun` set to `null`).
+- Python 3.9 or newer. Python 3.11 or newer is needed to read Codex and LeanCTX TOML files. On an older Python a command that needs them refuses before it records consent or changes anything, and prints the exact command to re-run under `python3.13`, `3.12` or `3.11` found on `PATH`; with `--json` that command is the `rerun` key. On Windows, when no `python3.x` name is found, the command is under the `py` launcher (`py -3.13`, `py -3.12` or `py -3.11` probed on `PATH`). On Windows, if it cannot be safely pasted into `cmd.exe`, use the argv array with a launcher that does not invoke a shell (`rerun_argv` with `--json`, with `rerun` set to `null`).
 - `uv` or `pipx` for Graphify, Node 20 or newer with `npm` for agentmemory, and Homebrew or `cargo` for LeanCTX.
 - Two things you should know before saying yes. Graphify indexing of documentation and other non-code files may call an LLM API (the code-only index does not). LeanCTX sends pseudonymous product telemetry by default. The `telemetry_off` opt-in runs `lean-ctx telemetry off`.
 
