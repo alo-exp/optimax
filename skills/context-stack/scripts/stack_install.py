@@ -1321,13 +1321,16 @@ def plan_service(ctx=None, base_url=AGENTMEMORY_BASE_URL, wait=30):
             plan.notes.append("agentmemory service already running with this launchd plist; not restarted")
             plan.steps.append(health)
             return plan
+        launchctl = ctx.program("launchctl")
+        if not launchctl:
+            return _block(plan, "agentmemory service needs launchctl on PATH; install it first")
         plan.steps += [
             _act("write_file", {"path": plist_path, "content": content}, desc="write launchd plist"),
-            _cmd(["launchctl", "bootout", "%s/%s" % (domain, SERVICE_LABEL)], ignore_failure=True,
+            _cmd([launchctl, "bootout", "%s/%s" % (domain, SERVICE_LABEL)], ignore_failure=True,
                  desc="unload any previous agentmemory service"),
-            _cmd(["launchctl", "bootstrap", domain, plist_path], group="launchd", alt="bootstrap"),
-            _cmd(["launchctl", "load", "-w", plist_path], group="launchd", alt="load"),
-            _cmd(["launchctl", "kickstart", "-k", "%s/%s" % (domain, SERVICE_LABEL)], ignore_failure=True),
+            _cmd([launchctl, "bootstrap", domain, plist_path], group="launchd", alt="bootstrap"),
+            _cmd([launchctl, "load", "-w", plist_path], group="launchd", alt="load"),
+            _cmd([launchctl, "kickstart", "-k", "%s/%s" % (domain, SERVICE_LABEL)], ignore_failure=True),
             health]
         return plan
     systemctl = ctx.program("systemctl")
