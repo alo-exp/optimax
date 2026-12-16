@@ -1289,6 +1289,7 @@ def rewire_after_tool_change(c):
     finally:
         c.tools = saved
     outcome["ok"] = not outcome["errors"] and not outcome["drift"]
+    outcome["finished_work"] = bool(w.completed_gates or w.instruction_plans)
     return outcome
 
 
@@ -1334,6 +1335,7 @@ def cmd_install(c, action):
     finally:
         if ran:
             restored.extend(path for path in restore_instruction_files(c, snapshot) if path not in restored)
+    rewired = None
     if ran:
         result["instruction_files_restored"] = restored
         result["host_files_changed_by_installer"] = [
@@ -1344,8 +1346,26 @@ def cmd_install(c, action):
         if ok:
             rewired = rewire_after_tool_change(c)
             if rewired is not None:
-                result["rewire"] = {k: rewired.get(k) for k in ("ok", "applied", "errors", "drift", "notes", "skipped")}
+                result["rewire"] = {k: rewired.get(k) for k in ("ok", "applied", "errors", "drift", "notes", "skipped",
+                                                                "failed_opt_ins")}
                 ok = ok and bool(rewired["ok"])
+    # sh/F-P3-1: `install`/`update` record every --opt-in up front, but an opt-in is
+    # kept only when the gated change happened in this command. A skipped (already
+    # installed) tool, a failed installer, and a run with no rewire ran no gated
+    # step, so their fresh opt-ins are withdrawn here (CHANGELOG: withdrawn "on
+    # every failure path"). When a rewire ran, withdraw exactly the gates it
+    # reports as failed -- unless it finished no gated work at all and reported
+    # none (a silent skip: no completed gate and no rules-block plan), in which
+    # case no gated step ran either and the fresh set is withdrawn.
+    if rewired is not None:
+        if rewired.get("finished_work") or result.get("rewire", {}).get("failed_opt_ins"):
+            failed_opt_ins = rewired.get("failed_opt_ins", ())
+        else:
+            failed_opt_ins = si.OPT_INS
+    else:
+        failed_opt_ins = si.OPT_INS
+    forget_failed_opt_ins(c, view, result, failed_opt_ins,
+                          "stack.py %s: the gated change failed" % action)
     result["ok"] = ok
     if ok:
         migrate_as_side_effect(c, result)
