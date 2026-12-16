@@ -5952,9 +5952,14 @@ class WindowsCorruptLedgerRecoveryTests(GuardCase):
                                   ("long", "/".join(["a" * 100] * 4))):
                 with self.subTest(case=label):
                     parent = Path(self.temp.name) / unsafe
-                    parent.mkdir(parents=True, exist_ok=True)
-                    self.root = parent / "project"
-                    self.root.mkdir(parents=True, exist_ok=True)
+                    try:
+                        parent.mkdir(parents=True, exist_ok=True)
+                        self.root = parent / "project"
+                        self.root.mkdir(parents=True, exist_ok=True)
+                    except OSError as exc:
+                        if os.name == 'nt' and getattr(exc, 'winerror', None) in (3, 206):
+                            self.skipTest('host cannot create ordinary long paths: %s' % exc)
+                        raise
                     self.assertEqual(
                         dispatch_guard._quote(str(self.root), "<project-root>", windows=True),
                         "<project-root>", label)
