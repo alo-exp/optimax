@@ -1320,6 +1320,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('find `launchctl` through absolute `path` entries only',), "the newest CHANGELOG section")
 
+    def test_windows_service_starts_the_npm_shims_javascript_entry(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('resolves the npm `.cmd` or `.ps1` shim to its javascript entry',), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
