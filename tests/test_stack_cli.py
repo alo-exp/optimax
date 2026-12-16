@@ -625,6 +625,18 @@ class PlanTests(StackCase):
         self.assertIsNone(result["wire"]["blocked"])
         self.assertTrue(result["wire"]["items"])
 
+    def test_human_plan_shows_wire_errors(self):
+        self.fake_tools(("graphify", "graphify-mcp"))
+        self.hosts(codex=False)
+        argv = ("plan", "--tools", "graphify", "--opt-in", "project_files", "--project", str(self.home))
+        code, result = self.js(*argv)
+        self.assertEqual(code, 0, result)
+        self.assertTrue(any("home directory" in e for e in result["wire"]["errors"]), result["wire"]["errors"])
+        code, out, err = self.cli(*argv)
+        self.assertEqual(code, 0, out + err)
+        self.assertTrue(any(line.startswith("ERROR: ") and "home directory" in line
+                            for line in out.splitlines()), out + err)
+
 
 # ===================================================================== install / update
 class InstallTests(StackCase):
