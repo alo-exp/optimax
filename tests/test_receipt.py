@@ -103,7 +103,8 @@ class ReceiptTestCase(unittest.TestCase):
         self._tmp.cleanup()
 
     def run_script(self, *args, tz=None, extra_env=None):
-        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.tmp / "home")}
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.tmp / "home"),
+               "USERPROFILE": str(self.tmp / "home")}
         if tz:
             env["TZ"] = tz
         env.update(extra_env or {})
@@ -1557,7 +1558,7 @@ class TildeOverrideReceiptTests(ReceiptTestCase):
         self.home.mkdir()
         shutil.copytree(self.projects, self.home / ".claude-alt" / "projects")
         shutil.copytree(self.sessions, self.home / ".codex-alt" / "sessions")
-        self.env = {"HOME": str(self.home)}
+        self.env = {"HOME": str(self.home), "USERPROFILE": str(self.home)}
 
     def test_env_names_the_fixture_home_on_windows(self):
         self.assertEqual(self.env.get("USERPROFILE"), str(self.home))
