@@ -1,0 +1,16 @@
+FAIL finish: pi gets the lean flags, extras, model, thinking and prompt; --freehand is not on argv :: [ "$(cat $FAKELOG)" = "-p --no-skills 
+FAIL finish: freehand goes to pi as PI_FREEHAND=1 :: grep -q "^PI_FREEHAND=1$" $FAKELOG.env
+FAIL capacity: the pool hold was written, and the success on try 2 cleared it :: grep -q "(capacity)" $T/c1.model && [ ! -f $T/holds/cap_m1 
+FAIL picap: PICAP=1 does not cap: a second same-pool run starts at once :: [ $took = yes ]
+FAIL picap: .model says PICAP is ignored :: grep -q "PICAP=1 ignored" $T/ig2.model
+FAIL pool limit: same pool waits at cap 1 :: [ $w = yes ] && grep -q "^pool wait poolA cap=1" $T/pl2.model
+FAIL aimd: busy pool grows by one after PIPOOLSTEP :: [ $grew = yes ] && [ "$(cut -d" " -f1 $PISTATE/pools/poolC)" -ge 2 ]
+FAIL aimd: a pool idle over an hour resets to PIPOOLSTART :: [ "$(cut -d" " -f1 $PISTATE/pools/poolE)" = 3 ]
+FAIL aimd: a retry-class error halves the pool cap :: [ "$(cut -d" " -f1 $PISTATE/pools/poolF)" = 2 ]
+FAIL pool keys: muse-ember waits on the ember pool hold :: grep -q "^pool hold until " $T/em1.model && [ "$(field $T/em1 reason)" = finished
+FAIL pool clear: a finished run removes its pool hold :: [ "$(field $T/cl1 reason)" = finished ] && [ ! -f $T/holds/clr_m1 ]
+FAIL cpu gate: holds at 95% busy, logs cpu hold :: [ $s1 = no ] && grep -q "^cpu hold busy=" $T/cg1.model
+FAIL cpu gate: stays closed at 75% (hysteresis) :: [ $s2 = no ]
+FAIL cpu gate: closed state survives in PISTATE/cpu.gate :: [ "$(cat $PISTATE/cpu.gate)" = open ]
+FAIL start rate: three starts spread over at least 3 s at 1 per 2 s :: [ -n "$st" ] && [ "$st" -ge 3 ]
+(run stopped by timeout 1500 s during check 20i: the old pirun held the finished 'noise' run for 300 s per hold on a pattern found in a retry event, which is the A1 bug itself)

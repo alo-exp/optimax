@@ -1,0 +1,4 @@
+FAIL path shim: shim dir ships python3/pytest/npm/go/cargo links to piheavy.sh :: ( for b in python3 pytest npm go cargo; do [ -L "$RDIR/shim/$b" ] && [ "$(basename "$(readlink "$RDIR/shim/$b")")" = piheavy.sh ] || exit 1; done )
+FAIL path shim: the wait is bounded: exit 75 and says to push for CI :: [ $_rcw = 75 ] && grep -q "push the branch for CI" $T/heavy2.wait && [ $(($(date +%s)-t0)) -le 8 ]
+FAIL path shim: pirun puts its shim dir first on the lane PATH :: [ "$(cat $FAKELOG.path | cut -d: -f1)" = "$RDIR/shim" ]
+pass=109 fail=3

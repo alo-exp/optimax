@@ -62,7 +62,14 @@
 #   Lean launch (PILEAN default 1): --no-skills --offline --no-context-files are added unless already passed, and
 #   --freehand is passed to pi as PI_FREEHAND=1 (pi-freehand reads it) instead of on argv.
 #   PIHEAVY is the heavy-command semaphore size (default clamp(floor(PINCPU/4),1,3)), enforced by the
-#   piheavy.sh shim in this repo (see piheavy.sh).
+#   piheavy.sh shim (see piheavy.sh): pirun puts its shim/ dir (python3, pytest, npm, go, cargo links to piheavy.sh)
+#   first on the lane's PATH unless PIHEAVYPATH=0, so test and build steps queue while thinking goes on in parallel.
+# Resume (PIRESUME default 1): each try runs with --session-dir PREFIX.session. A try that failed (not a timeout)
+#   after an assistant turn is continued with --continue and a short "you were interrupted" prompt, at most
+#   PIMAXRESUME (default 2) times; otherwise, or if the git worktree in --cwd changed since the try ended, the brief
+#   is rerun fresh (the old session kept as PREFIX.session.try<k>). A resumed try that fails with a 4xx (not 429)
+#   is logged resume-rejected and rerun fresh without using a try. PIRESUME=0 restores --no-session.
+#   One pirun per --out: a second one exits 125 at once (PREFIX.lock), touching none of the first one's files.
 #
 # Slots: lock dirs PISLOTS/s<n> (default ~/.local/state/pirun/slots) hold the owner's pid and pool, polled every
 # PIWAIT (default 20) s; a slot whose owner is gone is reclaimed.
@@ -424,6 +431,9 @@ launch_failed() { echo "pirun: $2" > "$OUT.stderr"; finish $1 launch-failed ""; 
 [ -r "$SB" ] || launch_failed 125 "cannot read sandbox profile $SB"
 command -v "$PIBIN" > /dev/null 2>&1 && [ -x "$(command -v "$PIBIN")" ] || launch_failed 127 "pi not found: $PIBIN"
 cd "$WD" 2>/dev/null || launch_failed 125 "cannot cd to $WD"
+SELF=$0; while [ -L "$SELF" ]; do _l=$(readlink "$SELF"); case $_l in /*) SELF=$_l;; *) SELF=$(dirname "$SELF")/$_l;; esac; done
+RDIR=$(cd "$(dirname "$SELF")" && pwd); LPATH=$PATH
+[ "${PIHEAVYPATH:-1}" != 0 ] && [ -d "$RDIR/shim" ] && LPATH=$RDIR/shim:$PATH   # heavy commands in lanes queue (piheavy.sh)
 fp() { if git -C "$WD" rev-parse --git-dir > /dev/null 2>&1; then { git -C "$WD" rev-parse HEAD; git -C "$WD" status --porcelain; } 2>/dev/null | cksum; else echo none; fi; }
 SESS=$OUT.session RESUMES=0 NEXT=fresh FPEND= PIMAXRESUME=${PIMAXRESUME:-2}
 case $PIMAXRESUME in ''|*[!0-9]*) PIMAXRESUME=2;; esac
@@ -447,7 +457,7 @@ while :; do
   WASRESUME=; [ $NEXT = resume ] && WASRESUME=1
   t0=$(date +%s)
   if [ -n "$FH" ]; then export PI_FREEHAND=1; fi
-  timeout -k 30 "$TO" sandbox-exec -f "$SB" "$PIBIN" -p "${LEAN[@]}" "${PIARGS[@]}" --mode json --agent-dir "$AD" "${SARGS[@]}" \
+  PATH=$LPATH timeout -k 30 "$TO" sandbox-exec -f "$SB" "$PIBIN" -p "${LEAN[@]}" "${PIARGS[@]}" --mode json --agent-dir "$AD" "${SARGS[@]}" \
     --model "$MODEL" --thinking "$TH" "$P" < /dev/null > "$OUT.events.jsonl" 2> "$OUT.stderr" &
   CHILD=$!; rec running $k $CHILD "$SLOT" "$HOLDS" "$HELD"
   wait $CHILD; rc=$?; CHILD=

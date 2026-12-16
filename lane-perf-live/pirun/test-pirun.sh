@@ -11,7 +11,7 @@ printf 'import sys\nprint("report of", sum(1 for _ in open(sys.argv[1])), "event
 cat > $T/fakepi.sh <<'F'
 #!/bin/bash
 # fakepi.sh <pi args...> <mode>: the last argument (the prompt) picks the behaviour.
-for m; do :; done; printf '%s\n' "$*" > $FAKELOG; printf '%s\n' "$*" >> $FAKELOG.all; pwd > $FAKELOG.cwd; env | grep '^PI_FREEHAND=' > $FAKELOG.env
+for m; do :; done; printf '%s\n' "$*" > $FAKELOG; printf '%s\n' "$*" >> $FAKELOG.all; printf "%s\n" "$PATH" > $FAKELOG.path; pwd > $FAKELOG.cwd; env | grep '^PI_FREEHAND=' > $FAKELOG.env
 n=$(($(cat $FAKECOUNT 2>/dev/null || echo 0)+1)); echo $n > $FAKECOUNT
 case $m in "You were interrupted"*) m=$(cat $FAKECOUNT.mode 2>/dev/null);; *) echo "$m" > $FAKECOUNT.mode;; esac
 case $m in
@@ -379,6 +379,24 @@ sleep 2; _child=$(pgrep -P $_sigpid 2>/dev/null | head -1); kill -TERM $_sigpid 
 _gone=no; _i=0; while [ $_i -lt 20 ]; do pgrep -f "$T/fakepython3" >/dev/null || { _gone=yes; break; }; sleep 0.25; _i=$((_i+1)); done
 check "heavy shim: SIGTERM to the shim reaches the child" '[ "'$_gone'" = yes ]' $T/probe
 export FAKEPYSLEEP=2 PIWHATEVER=; unset PIHEAVY PIHEAVYDIR PIHEAVYREAL
+# 23b the shim as a real PATH shim (A19, A20): dispatch on its own name, find the real binary past its dir,
+# re-entry guard, bounded wait, an unwritable slot dir runs the command at once, and pirun puts it first on PATH
+mkdir -p $T/fakebin; cp $T/fakepython3 $T/fakebin/python3; chmod +x $T/fakebin/python3
+check "path shim: shim dir ships python3/pytest/npm/go/cargo links to piheavy.sh" '( for b in python3 pytest npm go cargo; do [ -L "$RDIR/shim/$b" ] && [ "$(basename "$(readlink "$RDIR/shim/$b")")" = piheavy.sh ] || exit 1; done )' $T/probe
+export PIHEAVY=1 PIHEAVYDIR=$T/heavy2 FAKEPYLOG=$T/heavy2.log FAKEPYSLEEP=1; : > $FAKEPYLOG
+PATH="$RDIR/shim:$T/fakebin:$PATH" timeout 20 python3 -m unittest test_y >/dev/null 2>&1; _rcp=$?
+check "path shim: python3 through the shim runs the real python3 on PATH (no recursion)" '[ $_rcp = 0 ] && grep -q "^start" $FAKEPYLOG' $T/probe
+mkdir -p $PIHEAVYDIR/h1; sleep 30 & _holder=$!; echo $_holder > $PIHEAVYDIR/h1/pid
+PIHEAVY_HELD=1 PATH="$RDIR/shim:$T/fakebin:$PATH" timeout 20 python3 -m unittest test_n >/dev/null 2>&1; _rcn=$?
+check "path shim: a nested heavy command (PIHEAVY_HELD=1) runs inside its parent's slot" '[ $_rcn = 0 ]' $T/probe
+t0=$(date +%s); PIHEAVYWAIT=2 PATH="$RDIR/shim:$T/fakebin:$PATH" timeout 20 python3 -m unittest test_w >$T/heavy2.wait 2>&1; _rcw=$?
+check "path shim: the wait is bounded: exit 75 and says to push for CI" '[ $_rcw = 75 ] && grep -q "push the branch for CI" $T/heavy2.wait && [ $(($(date +%s)-t0)) -le 8 ]' $T/probe
+kill $_holder 2>/dev/null; wait $_holder 2>/dev/null
+touch $T/notadir; PIHEAVYDIR=$T/notadir/x PATH="$RDIR/shim:$T/fakebin:$PATH" timeout 20 python3 -m unittest test_u >/dev/null 2>&1; _rcu=$?
+check "path shim: an unwritable slot dir runs the command at once" '[ $_rcu = 0 ]' $T/probe
+unset PIHEAVY PIHEAVYDIR; export FAKEPYSLEEP=2
+run sp1 30 finish; check "path shim: pirun puts its shim dir first on the lane PATH" '[ "$(cat $FAKELOG.path | cut -d: -f1)" = "$RDIR/shim" ]' $T/sp1
+PIHEAVYPATH=0 run sp2 30 finish; check "path shim: PIHEAVYPATH=0 leaves PATH alone" '[ "$(cat $FAKELOG.path | cut -d: -f1)" != "$RDIR/shim" ]' $T/sp2
 # 24 usage comment documents the live admission variables and the shim
 check "usage: documents PIPOOLSTART PIPOOLMAX PIPOOLSTEP PICPUHI PICPULO PICPUCMD PISTARTS PIHARDCAP PILEAN PIHOLDDEFAULT piheavy.sh" '( for v in PIPOOLSTART PIPOOLMAX PIPOOLSTEP PICPUHI PICPULO PICPUCMD PISTARTS PIHARDCAP PILEAN PIHOLDDEFAULT piheavy.sh; do grep -q $v "$R" || exit 1; done )' $T/probe
 pkill -f "$T/fakepi.sh"
