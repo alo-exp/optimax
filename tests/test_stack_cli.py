@@ -5752,6 +5752,23 @@ class DiffRedactionUnitTests(unittest.TestCase):
             case.run(result)
         self.assertTrue(result.wasSuccessful(), result.failures + result.errors)
 
+    def test_a_compact_one_line_json_diff_hides_url_passwords(self):
+        db_password = "Sup3rS3cret"
+        proxy_password = "Pr0xyPw"
+        base = {"env": {"DATABASE_URL": "postgres://app:%s@db.internal/prod" % db_password,
+                        "HTTPS_PROXY": "http://bob:%s@proxy:8080" % proxy_password}}
+        before_obj = dict(base)
+        before_obj["hooks"] = {"PreToolUse": [{"matcher": "Bash", "hooks": [
+            {"type": "command", "command": "lean-ctx hook rewrite"}]}]}
+        before = json.dumps(before_obj, separators=(",", ":")) + "\n"
+        after = json.dumps(base, separators=(",", ":")) + "\n"
+        diff = stack.unified(before, after, Path("/home/u/.claude/settings.json"))
+        self.assertNotIn(db_password, diff)
+        self.assertNotIn(proxy_password, diff)
+        self.assertIn("<redacted>", diff)
+        self.assertIn("db.internal", diff)
+        self.assertIn("proxy:8080", diff)
+
     def test_a_file_without_server_entries_is_diffed_as_before(self):
         path = Path("/home/u/.agentmemory/.env")
         label = str(path).lstrip("/\\")
