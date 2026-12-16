@@ -1554,9 +1554,12 @@ def _hook_user(root, env, home, session=None):
             return dict(user_id=None, session_holders=holders)
         if byte_limited:
             return dict(user_id=None, scan_incomplete=True)
+        holder = holders[0] if holders and not incomplete else None
         found = resolve_user(root, env=env, home=home,
-                             session_user=holders[0] if holders and not incomplete else None,
+                             session_user=holder,
                              git_timeout=_HOOK_GIT_TIMEOUT)
+        if holder:
+            found = dict(found, session_holder=holder)
         if incomplete:
             note = ("the session-ledger scan was incomplete (more than %d ledgers, or the %s s budget ran out), "
                     "so no id was taken from a ledger; pass --user to be sure." % (_HOLDER_FILES, _HOLDER_BUDGET))
@@ -1745,6 +1748,13 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=Fals
     held_elsewhere = held and bool(default_user) and user != default_user
     known = default_user or user
     on_user = default_user or user
+    # A single complete-scan holder whose spelling differs from the resolved id only in letter case: an env-resolved
+    # id wins in resolve_user, but the controller refuses that spelling for the holder's ledger, so the printed
+    # commands must name the holder's spelling (the controller's case refusal is the source of truth).
+    holder = resolved.get("session_holder") if resolved else None
+    holder_mismatch = bool(holder and user and holder != user and holder.casefold() == user.casefold())
+    if holder_mismatch:
+        on_user = holder
 
     # Codex hooks run with an environment the agent's shell may not share, so the shell cannot back an env default
     # (`on --source auto:env` is refused there) and may not find the id the hook found: the printed commands then do
@@ -1754,7 +1764,8 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=Fals
         codex_env_default or (resolved is not None and resolved["source"] in _HOOK_ENV_ID_SOURCES))
 
     def ready(user_argument):
-        source_flag = " --source " + state["source"] if default_on and state["source"] and not codex_env_default else ""
+        source_flag = " --source " + state["source"] if default_on and state["source"] and not codex_env_default \
+            and not holder_mismatch else ""
         return "python3 -I -B {} --root {} {} on --user {}{} --platform {}".format(
             scripts, root_word, session_flag, user_argument, source_flag, host)
 
@@ -1766,9 +1777,11 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=Fals
     # holds this session before it falls back to the project's saved id. When no ledger holds the session and the
     # standing default belongs to another id than the project's, that fallback is the wrong ledger, so the default's id
     # is named in status as well.
-    default_differs = bool(default_user) and user != default_user and not held
+    default_differs = bool(default_user) and user != default_user and not held and not holder_mismatch
     if held_elsewhere:
         status_user = ""
+    elif holder_mismatch:
+        status_user = "--user %s " % holder
     else:
         status_user = "" if known and not hook_env_id and not default_differs else "--user %s " % (known or "<user>")
     status = "python3 -I -B {} --root {} {}{} status".format(scripts, root_word, status_user, session_flag)
@@ -1790,6 +1803,16 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=Fals
                 text += ("This project's saved id is {0}, but the standing default belongs to {1}, and no ledger holds "
                          "this session yet, so the status and `on` commands name {1}. ").format(user, default_user)
             return text, False
+        if holder_mismatch:
+            if with_on:
+                text = ("Optimax user id: {0} (from {1}). This session is already recorded under {2}, so use {2} as "
+                        "--user in the status and `on` commands; do not ask the user for an id. ").format(
+                            user, _SOURCE_WORDS.get(resolved["source"], "this machine"), holder)
+            else:
+                text = ("Optimax user id: {0} (from {1}). This session is already recorded under {2}, so use {2} as "
+                        "--user in the status command; do not ask the user for an id. ").format(
+                            user, _SOURCE_WORDS.get(resolved["source"], "this machine"), holder)
+            return text + (resolved["note"] + " " if resolved["note"] else ""), False
         if user:
             text = "Optimax user id: {} (from {}). {} ".format(
                 user, _SOURCE_WORDS.get(resolved["source"], "this machine"),
@@ -1814,6 +1837,8 @@ def _hook_text(data, env, home, shorten=False, lean=False, memo=None, fixed=Fals
         _text, has_on = lead_for(True)
         if held_elsewhere:
             return _activation_flow(None, None if has_on else ready_held(), holder=user)
+        if holder_mismatch:
+            return _activation_flow(None, None if has_on else ready(holder), holder=holder)
         source = "OPTIMAX_DEFAULT environment" if codex_env_default else state["source"]
         return _activation_flow(source, None if has_on else ready(on_user or "<your-id>"),
                                 _CODEX_ENV_DEFAULT_NOTE if codex_env_default else "")
