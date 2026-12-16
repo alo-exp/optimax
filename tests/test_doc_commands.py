@@ -1312,6 +1312,10 @@ class ChangelogFixRoundDocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('probes the `py` launcher (`py -3.13`, `py -3.12`, `py -3.11`)',), "the newest CHANGELOG section")
 
+    def test_human_plan_prints_wire_errors(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('the human `plan` output prints wire errors', 'as `error:` lines'), "the newest CHANGELOG section")
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
