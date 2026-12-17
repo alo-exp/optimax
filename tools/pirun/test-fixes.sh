@@ -498,6 +498,51 @@ PYEOF
   check "exit order: .exit absent while report runs" '[ "$(cat $C/exit.seen 2>/dev/null)" = no ]' "$C/out"
 }
 
+t_retry_timing_term_in_backoff_keeps_report() {
+  local bg ppid rc i
+  cat > "$C/count.py" <<PYEOF
+import sys
+print(sum(1 for _ in open(sys.argv[1])))
+PYEOF
+  runp --report "$C/count.py" --retry-on '"finalError":"503' --tries 3 --backoff 30 --prompt flaky >"$C/run.log" 2>&1 &
+  bg=$!
+  i=0
+  while [ $i -lt 100 ] && ! grep -q "retry in" "$C/out.model" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  ppid=$(field $C/out pid)
+  [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  wait "$bg" 2>/dev/null; rc=$?
+  echo "$bg" >> "$C/pids"; [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "term in backoff: pirun rc 143" '[ $rc = 143 ]' "$C/out"
+  check "term in backoff: report not empty" '[ -s "$C/out.report.md" ]' "$C/out"
+  check "term in backoff: final_error starts with 503" 'field $C/out final_error | grep -q "^503"' "$C/out"
+}
+
+t_hold_timing_term_in_hold_keeps_report() {
+  local bg ppid rc i
+  cat > "$C/count.py" <<PYEOF
+import sys
+print(sum(1 for _ in open(sys.argv[1])))
+PYEOF
+  runp --report "$C/count.py" --hold-on ALL_TARGETS_SKIPPED --hold 30 --max-hold 60 --tries 3 --prompt cap >"$C/run.log" 2>&1 &
+  bg=$!
+  i=0
+  while [ $i -lt 100 ] && ! grep -q "hold until" "$C/out.model" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  ppid=$(field $C/out pid)
+  [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  wait "$bg" 2>/dev/null; rc=$?
+  echo "$bg" >> "$C/pids"; [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "term in hold: pirun rc 143" '[ $rc = 143 ]' "$C/out"
+  check "term in hold: report not empty" '[ -s "$C/out.report.md" ]' "$C/out"
+  check "term in hold: final_error starts with 503" 'field $C/out final_error | grep -q "^503"' "$C/out"
+}
+
+t_doc_report_last_try() {
+  local readme=$HERE/README.md
+  [ -f "$readme" ] || { check "doc last try: readme exists" 'false' ""; return; }
+  check "doc last try: report and final_error from latest try between tries" 'grep -qiE "between tries.*(latest|last) try|latest try.*final_error" "$readme"' ""
+  check "doc last try: during backoff or hold" 'grep -qiE "during a backoff or a hold" "$readme"' ""
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
