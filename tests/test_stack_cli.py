@@ -1170,6 +1170,79 @@ class WireTests(StackCase):
         self.assertEqual(self.leanctx_toml.read_text(), before, result)
 
     @needs_toml
+    def test_plain_wire_blocked_rules_block_withdraws_fresh_repair_tool_config(self):
+        # r4el/F-C2-1: plain `wire` (not install/update) with the lean-ctx
+        # config already correct and only a blocked (unbalanced) rules
+        # block as repair work: the already-correct completion is refused,
+        # and that refusal must record repair_tool_config as failed so the
+        # fresh opt-in is withdrawn, as CHANGELOG.md promises for a blocked
+        # rules-block plan. The handshake here succeeds (disabled_tools is
+        # not None), unlike the unverified-handshake case above.
+        self.hosts(codex=False)
+        self.fake_tools(("lean-ctx",))
+        claude_md = self.put(self.home / ".claude" / "CLAUDE.md",
+                             "# my rules\n\n<!-- lean-ctx -->\n## LeanCTX\n")
+        code, result = self.js("wire", "--tools", "leanctx", "--platform", "claude", "--yes",
+                               "--opt-in", "repair_tool_config")
+        self.assertEqual(code, 0, result)
+        # Confirm this fixture's first wire really ran the config commands,
+        # so the second wire below plans none (config already correct).
+        self.assertTrue(any(item.get("gate") == "repair_tool_config" and item.get("kind") == "command"
+                            for item in result["items"]), result)
+        self.assertTrue(stack.si.opted_in("repair_tool_config", self.home, self.env), result)
+        self.assertEqual(claude_md.read_text(), "# my rules\n\n<!-- lean-ctx -->\n## LeanCTX\n")
+        config_before = self.leanctx_toml.read_text()
+        stack.si.opt_out(["repair_tool_config"], "test fixture", self.home, self.env)
+        self.assertFalse(stack.si.opted_in("repair_tool_config", self.home, self.env))
+        code, result = self.js("wire", "--tools", "leanctx", "--platform", "claude", "--yes",
+                               "--opt-in", "repair_tool_config")
+        self.assertEqual(code, 0, result)
+        self.assertTrue(result["ok"], result)
+        self.assertIn("unbalanced", " ".join(result["notes"]), result)
+        self.assertIsNotNone(result["disabled_tools"], result)
+        self.assertIn("repair_tool_config", result.get("failed_opt_ins", []), result)
+        self.assertIn("repair_tool_config", result.get("opt_ins_not_kept", []), result)
+        self.assertFalse(stack.si.opted_in("repair_tool_config", self.home, self.env), result)
+        self.assertEqual(claude_md.read_text(), "# my rules\n\n<!-- lean-ctx -->\n## LeanCTX\n")
+        self.assertEqual(self.leanctx_toml.read_text(), config_before, result)
+
+    @needs_toml
+    def test_update_blocked_rules_block_still_withdraws_second_fresh_no_work_opt_in(self):
+        # PIN (r4el/F-C2-1 update path, not a red): a fresh
+        # repair_tool_config plus a second fresh opt-in that does no work
+        # in a leanctx-only rewire (project_files: neither gated project
+        # change is planned) must still be withdrawn when the blocked
+        # rules block makes the rewire report repair_tool_config failed.
+        # Recording that failure must not keep the second fresh opt-in.
+        self.fake_installers()
+        self.fake_tools(("lean-ctx",))
+        self.hosts(codex=False)
+        (self.proj / ".git").mkdir()
+        claude_md = self.put(self.home / ".claude" / "CLAUDE.md",
+                             "# my rules\n\n<!-- lean-ctx -->\n## LeanCTX\n")
+        code, result = self.js("wire", "--tools", "leanctx", "--platform", "claude", "--yes",
+                               "--opt-in", "repair_tool_config")
+        self.assertEqual(code, 0, result)
+        self.assertTrue(stack.si.opted_in("repair_tool_config", self.home, self.env), result)
+        stack.si.opt_out(["repair_tool_config"], "test fixture", self.home, self.env)
+        self.assertFalse(stack.si.opted_in("repair_tool_config", self.home, self.env))
+        self.assertFalse(stack.si.opted_in_for(self.proj, self.home, self.env), result)
+        code, result = self.js("update", "--tools", "leanctx", "--yes", "--platform", "claude",
+                               "--opt-in", "repair_tool_config,project_files",
+                               "--project", str(self.proj))
+        self.assertEqual(code, 0, result)
+        self.assertTrue(result["ok"], result)
+        self.assertIn("rewire", result, result)
+        self.assertIn("unbalanced", " ".join(result["rewire"].get("notes", [])), result)
+        self.assertIn("repair_tool_config", result["rewire"].get("failed_opt_ins", []), result)
+        self.assertFalse(stack.si.opted_in("repair_tool_config", self.home, self.env), result)
+        self.assertIn("repair_tool_config", result.get("opt_ins_not_kept", []), result)
+        self.assertIn("project_files", result.get("opt_ins_not_kept", []), result)
+        self.assertFalse(stack.si.opted_in_for(self.proj, self.home, self.env), result)
+        self.assertFalse(stack.si.opted_in("project_files", self.home, self.env), result)
+        self.assertEqual(claude_md.read_text(), "# my rules\n\n<!-- lean-ctx -->\n## LeanCTX\n")
+
+    @needs_toml
     def test_disabled_tools_receipt_lives_under_stack_home(self):
         # The disabled-tools ownership receipt is Optimax's own state: it belongs under
         # $OPTIMAX_STACK_HOME (default ~/.optimax/stack/), not next to lean-ctx's config,
