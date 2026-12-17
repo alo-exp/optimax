@@ -1461,6 +1461,17 @@ class ChangelogRound2DocTests(DocTestCase):
 
 
 
+
+class ChangelogRound3DocTests(DocTestCase):
+    """0.7.6 round 3: each user-visible fix is a plain sentence in the newest CHANGELOG section."""
+
+    def newest(self):
+        return normal(ChangelogDocTests().section())
+
+    def test_plan_and_wiring_previews_escape_a_non_utf8_line(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('show a non-utf-8 line in a managed `.env` or `.gitignore` block as its visible escape', 'instead of a character that cannot be written as utf-8', 'so the diff can be read and copied as text'), "the newest CHANGELOG section")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
