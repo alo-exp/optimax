@@ -2227,6 +2227,46 @@ t_sweep_leftover_descendants() {
   check "sweep: no slot dirs left" '[ "$noslots" = 1 ]' "$C/o"
 }
 
+t_signal_timing_term_in_spawn_gap() {
+  local bg rc i fakepid gone noslots sawexit pgid mypgid
+  cat > "$C/gap.hook" <<GAPEOF
+_gap_h4() {
+  case "\$0" in */pirun.sh) :;; *) return;; esac
+  case "\$BASH_COMMAND" in 'CHILD=\$!'*) :;; *) return;; esac
+  mkdir "$C/gap.once" 2>/dev/null || return
+  sleep 1
+  kill -TERM \$\$
+}
+trap '_gap_h4' DEBUG
+GAPEOF
+  set -m
+  export BASH_ENV="$C/gap.hook"
+  runp --out "$C/o" --prompt slowpid >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  unset BASH_ENV
+  sawexit=0; i=0
+  while [ $i -lt 100 ]; do [ -e "$C/o.exit" ] && { sawexit=1; break; }; sleep 0.2; i=$((i+1)); done
+  i=0; while [ $i -lt 25 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  if kill -0 "$bg" 2>/dev/null; then kill -KILL "$bg" 2>/dev/null; fi
+  wait "$bg" 2>/dev/null; rc=$?
+  set +m
+  fakepid=$(cat "$FAKECOUNT.pid" 2>/dev/null)
+  [ -n "$fakepid" ] && echo "$fakepid" >> "$C/pids"
+  sleep 3
+  gone=0; if [ -n "$fakepid" ] && ! kill -0 "$fakepid" 2>/dev/null; then gone=1; fi
+  noslots=0; if _no_slots "$PISLOTS"; then noslots=1; fi
+  check "spawn-gap: hook fired (gap.once exists)" '[ -e "$C/gap.once" ]' "$C/o"
+  check "spawn-gap: fake pid gone 3s after .exit" '[ "$gone" = 1 ]' "$C/o"
+  check "spawn-gap: .exit 143 record exit 143 reason killed signal TERM" '[ "$(cat $C/o.exit 2>/dev/null)" = 143 ] && [ "$(field $C/o exit)" = 143 ] && [ "$(field $C/o reason)" = killed ] && [ "$(field $C/o signal)" = TERM ]' "$C/o"
+  check "spawn-gap: no slot dirs left" '[ "$noslots" = 1 ]' "$C/o"
+  if [ -n "$fakepid" ] && kill -0 "$fakepid" 2>/dev/null; then
+    pgid=$(ps -o pgid= -p "$fakepid" 2>/dev/null | tr -d ' ')
+    mypgid=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')
+    kill -KILL "$fakepid" 2>/dev/null
+    if [ -n "$pgid" ] && [ "$pgid" != "$mypgid" ]; then kill -KILL -- -"$pgid" 2>/dev/null; fi
+  fi
+}
+
 t_sandbox_deny_profile_applied() {
   local rc
   if ! _sandbox_ok; then
