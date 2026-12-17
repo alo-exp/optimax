@@ -430,6 +430,7 @@ trap 'onsig TERM 15' TERM; trap 'onsig INT 2' INT; trap 'onsig HUP 1' HUP
 trap 'rc=$?; [ -z "$DONE" ] && finish $rc error ""' EXIT
 
 # one pirun per --out (a driver restart must not append to a live run's session); refused before any record is touched
+[ -d "$(dirname "$OUT")" ] || { echo "pirun: --out directory does not exist: $(dirname "$OUT")" >&2; trap - EXIT; exit 125; }
 if ! mkdir "$OUT.lock" 2>/dev/null; then
   _p=$(cat "$OUT.lock/pid" 2>/dev/null)
   if [ -n "$_p" ] && kill -0 "$_p" 2>/dev/null; then echo "pirun: another pirun (pid $_p) is using --out $OUT" >&2; trap - EXIT; exit 125; fi
