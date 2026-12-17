@@ -1496,6 +1496,10 @@ class ChangelogRound3DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('when the `.gitignore` plan was refused but the graphify index ran in the post-install rewire', 'the planning failure is now reported without withdrawing the fresh root grant'), "the newest CHANGELOG section")
 
+    def test_wiring_withdraws_only_the_failing_host_gate(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ("no longer withdraws both host gate opt-ins when only one gate's file fails", 'a gate whose change actually applied is kept, and only the failing gate is withdrawn'), "the newest CHANGELOG section")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
