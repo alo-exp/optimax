@@ -1592,6 +1592,10 @@ class ChangelogRound5DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ("`off` names another user's ledger holding the id before checking its form", "`status` prints no prepare or receipt template for a legacy id, which `prepare` and the guard do not accept"), "the newest CHANGELOG section")
 
+    def test_damaged_ledger_off_returns_the_healthy_off_fields(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ("damaged-ledger `off` returns `source`, `activation`, `execution_contract` and `pending_runs_excluded_by_off` like a healthy `off`", "`null` when no valid prefix can be replayed"), "the newest CHANGELOG section")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
