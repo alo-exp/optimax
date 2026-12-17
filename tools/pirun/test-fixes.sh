@@ -1104,7 +1104,8 @@ t_signal_timing_old_watcher_stands_down() {
 #!/bin/bash
 if [ "\$5" = running ] && [ ! -e "$C/b.mark" ]; then
   : > "$C/b.mark"
-  sleep 4
+  _gi=0
+  while [ ! -e "$C/b.go" ] && [ \$_gi -lt 100 ]; do sleep 0.2; _gi=\$((_gi+1)); done
 fi
 exec "$real" "\$@"
 EOS6
@@ -1128,6 +1129,7 @@ EOS6
   set +m
   check "old watcher: no .exit written over B after 3s" '[ ! -e "$C/out.exit" ]' "$C/out"
   if [ -e "$C/out.stop" ]; then check "old watcher: .stop absent or B pid" '[ "$(field $C/out pid)" = "$pidB" ]' "$C/out"; else check "old watcher: .stop absent or B pid (absent)" 'true' "$C/out"; fi
+  : > "$C/b.go"
   i=0
   while [ $i -lt 100 ] && kill -0 "$bgB" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
   wait "$bgB" 2>/dev/null; rc=$?
