@@ -100,8 +100,12 @@ PY='
 import datetime, json, os, shutil, signal, subprocess, sys, time
 def now(): return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 def put(path, text):
-    with open(path + ".tmp", "w") as f: f.write(text)
-    os.replace(path + ".tmp", path)
+    try:
+        with open(path + ".tmp", "w") as f: f.write(text)
+        os.replace(path + ".tmp", path)
+    except OSError:
+        try: os.remove(path + ".tmp")
+        except OSError: pass
 def scan(p):
     last_event = last_stop = final_error = None
     try:
@@ -124,16 +128,20 @@ def report(p, extract):
         limit = int(os.environ.get("PIREPORTTO", "60"))
         if limit < 1: limit = 60
     except (ValueError, TypeError): limit = 60
-    with open(p + ".report.md", "w") as out:
-        proc = subprocess.Popen([sys.executable, "-I", "-B", extract, p + ".events.jsonl"], stdout=out, start_new_session=True)
-        try:
-            proc.wait(timeout=limit)
-        except subprocess.TimeoutExpired:
-            try: os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-            except OSError: pass
-            try: proc.wait(timeout=5)
-            except Exception: pass
-            return "extract timed out after %ds" % limit
+    try:
+        with open(p + ".report.md", "w") as out:
+            proc = subprocess.Popen([sys.executable, "-I", "-B", extract, p + ".events.jsonl"], stdout=out, start_new_session=True)
+            try:
+                rc = proc.wait(timeout=limit)
+            except subprocess.TimeoutExpired:
+                try: os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                except OSError: pass
+                try: proc.wait(timeout=5)
+                except Exception: pass
+                return "extract timed out after %ds" % limit
+            if rc != 0: return "extract exit %s" % rc
+    except OSError as e:
+        return ("%s: %s" % (type(e).__name__, e))[:300]
     return None
 def ended(p, pid, started, rc, reason, sig, tries, holds=0, held=0, report_error=None):
     le, ls, fe = scan(p)
