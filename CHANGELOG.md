@@ -246,6 +246,7 @@ Controller (`performance.py`):
 - Windows one-line JSON templates use PowerShell stop-parsing (`--%`) and are for PowerShell only. The Windows dispatch denial and the controller docs say so and name a request file for any other shell, instead of pointing other shells at `prepare_json_template`.
 - Damaged-ledger `off` guidance now separates repair from recording: it backs up and cuts the damaged tail, and records a new off event only when the retained state needs one, so a prefix that already has the session off repairs with `changed` false and no new row while `ledger_repaired` reports the repair.
 - The controller's help text qualifies its ledger-compatibility claim for v7 ledgers.
+- `--help` now qualifies the identical-replay claim for ledgers whose recorded roots are in the other system's path syntax, matching the cross-OS limit for 0.7.4 and 0.7.5 readers.
 - `abandon` says the owner check could not finish when the scan of other ledgers is incomplete, instead of saying the run belongs to another project or is mistyped.
 - Abandoning a run that was left in a subdirectory ledger names that stray ledger and the `--exact-root` rerun, instead of saying the run belongs to another project.
 - `abandon` from a subdirectory whose owner scan could not finish now keeps that refusal and names the stray ledger and the `--exact-root` rerun.
