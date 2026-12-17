@@ -1174,6 +1174,31 @@ t_doc_watcher_grace() {
   return 0
 }
 
+t_resume_timing_sigkill_after_rejected_counts_try() {
+  local bg ppid rc i have_hold
+  export FAKECPUFILE=$C/cpu PICPUHI=50 PICPULO=40 PICPUWIN=1 PICPUSTEP=1 PIHEAVYPATH=0
+  PIHEAVYPATH=0 runp --retry-on '"finalError":"503' --tries 3 --backoff 2 --prompt rejectresumecpu >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  have_hold=0
+  i=0
+  while [ $i -lt 100 ]; do
+    if grep -q "resume-rejected" "$C/out.model" 2>/dev/null && grep -q "cpu hold" "$C/out.model" 2>/dev/null; then have_hold=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  check "sigkill after rejected resume: resume-rejected then cpu hold seen" '[ "$have_hold" = 1 ]' "$C/out"
+  check "sigkill after rejected resume: fake flipped cpu file to 100" '[ "$(cat $C/cpu 2>/dev/null)" = 100 ]' "$C/out"
+  ppid=$(field $C/out pid)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "sigkill after rejected resume: pirun pid seen" '[ -n "$ppid" ]' "$C/out"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  wait "$bg" 2>/dev/null; rc=$?
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  check "sigkill after rejected resume: .exit 137" '[ "$(cat $C/out.exit 2>/dev/null)" = 137 ]' "$C/out"
+  check "sigkill after rejected resume: reason killed signal KILL" '[ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = KILL ]' "$C/out"
+  check "sigkill after rejected resume: tries 3" '[ "$(field $C/out tries)" = 3 ]' "$C/out"
+}
 
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
