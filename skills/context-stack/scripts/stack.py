@@ -835,14 +835,13 @@ def _project_change_happened(c, view, w, failed):
     execute_wire actually did: a .gitignore whose block is now present and
     correct (written by this command, or already correct) counts, as does an
     index plan that ran successfully in this command. A CI skip of planned
-    project work is a reported skip, not a failure, so it still counts (as
-    before); an index that failed at execute, or never ran because
-    execute_wire returned before step 7, does not."""
+    project work does not count here: under CI neither gated change runs, so
+    a planned-but-not-run index cannot excuse a planning failure; only an
+    unchanged .gitignore does. An index that failed at execute, or never
+    ran because execute_wire returned before step 7, does not."""
     if "project_files" not in w.failed_gates:
         return False
     if getattr(w, "index_ran_ok", False):
-        return True
-    if w.index_plan is not None and not w.index_plan.blocked and hosts_mod.ci_active(c.env):
         return True
     root = view.new_project_root or str(c.project_dir())
     try:
