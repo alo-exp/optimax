@@ -1525,6 +1525,10 @@ class ChangelogRound3DocTests(DocTestCase):
         self.assertDocHasAll(text, ('is denied while graphify is required (its command is installed and, when wire consent is recorded, it is wired)', 'the skill offers `unavailable` only for a tool the guard does not require'), "the newest CHANGELOG section")
         self.assertDocLacks(text, 'for a listed tool', "the newest CHANGELOG section")
 
+    def test_install_guide_states_the_argv_rerun_case(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('the windows toml re-run case where the arguments cannot be safely pasted into `cmd.exe`', 'the command is the `rerun_argv` array with `--json`, with `rerun` null'), "the newest CHANGELOG section")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
