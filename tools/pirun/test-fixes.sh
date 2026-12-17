@@ -115,6 +115,18 @@ t_doc_readme_no_stale() {
   return 0
 }
 
+t_hold_timing_held_secs_counts_scheduled_hold() {
+  # a 1 s capped hold whose sleep overshoots (as on a loaded CI runner) still counts 1 s:
+  # held_secs is the hold pirun scheduled, so it never exceeds --max-hold
+  local rc
+  mkdir -p "$C/slow"
+  printf '#!/bin/bash\n/bin/sleep "$@"; /bin/sleep 1.1\n' > "$C/slow/sleep"; chmod +x "$C/slow/sleep"
+  PATH="$C/slow:$PATH" runp --model omniroute/capbudget/m1 --hold-on 503 --hold 2 --max-hold 1 --tries 3 --prompt down; rc=$?
+  check "held: exit 75 capacity-exhausted" '[ $rc = 75 ] && [ "$(field $C/out reason)" = capacity-exhausted ]' "$C/out"
+  check "held: tries 2, holds 1" '[ "$(field $C/out tries)" = 2 ] && [ "$(field $C/out holds)" = 1 ]' "$C/out"
+  check "held: held_secs is the scheduled 1 s" '[ "$(field $C/out held_secs)" = 1 ]' "$C/out"
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
