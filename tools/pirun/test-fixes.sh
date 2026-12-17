@@ -306,6 +306,67 @@ t_paths_relative_out_sandbox_agent_report_pi() {
   check "relpaths: rel.report.md exists" '[ -f "$C/rel.report.md" ]' "$C/rel"
 }
 
+t_report_timing_extract_timeout_kills_group() {
+  local bg ppid rc i childpid selfpid alive within
+  cat > "$C/hang.py" <<PYEOF
+import os, subprocess, sys, time
+open("$C/rep.started", "w").write("started\n")
+open("$C/rep.self", "w").write(str(os.getpid()) + "\n")
+child = subprocess.Popen(["sleep", "120"])
+open("$C/rep.child", "w").write(str(child.pid) + "\n")
+time.sleep(120)
+PYEOF
+  PIREPORTTO=2 runp --report "$C/hang.py" --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!
+  ppid=
+  i=0
+  while [ $i -lt 100 ]; do
+    ppid=$(field $C/out pid)
+    [ -n "$ppid" ] && [ "$ppid" != 0 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  within=0
+  i=0
+  while [ $i -lt 100 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  kill -0 "$bg" 2>/dev/null || within=1
+  if [ $within = 0 ]; then
+    selfpid=$(cat "$C/rep.self" 2>/dev/null)
+    [ -n "$selfpid" ] && kill -TERM "$selfpid" 2>/dev/null
+    childpid=$(cat "$C/rep.child" 2>/dev/null)
+    [ -n "$childpid" ] && kill -TERM "$childpid" 2>/dev/null
+    [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+    i=0
+    while [ $i -lt 25 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+    kill -KILL "$bg" 2>/dev/null
+    [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  fi
+  wait "$bg" 2>/dev/null; rc=$?
+  childpid=$(cat "$C/rep.child" 2>/dev/null)
+  alive=0
+  i=0
+  while [ $i -lt 25 ]; do
+    if [ -n "$childpid" ] && kill -0 "$childpid" 2>/dev/null; then alive=1; sleep 0.2; i=$((i+1)); else alive=0; break; fi
+  done
+  selfpid=$(cat "$C/rep.self" 2>/dev/null)
+  [ -n "$selfpid" ] && kill -KILL "$selfpid" 2>/dev/null
+  [ -n "$childpid" ] && kill -KILL "$childpid" 2>/dev/null
+  echo "$bg" >> "$C/pids"; [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "report timeout: pirun exited within 20s" '[ $within = 1 ]' "$C/out"
+  check "report timeout: pirun exited 0" '[ $rc = 0 ]' "$C/out"
+  check "report timeout: reason finished exit 0" '[ "$(field $C/out reason)" = finished ] && [ "$(field $C/out exit)" = 0 ]' "$C/out"
+  check "report timeout: .exit holds 0" '[ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+  check "report timeout: report_error starts with extract timed out" 'field $C/out report_error | grep -q "^extract timed out"' "$C/out"
+  check "report timeout: extract child sleep killed" '[ $alive = 0 ] && [ -n "$childpid" ]' "$C/out"
+}
+
+t_doc_report_timeout() {
+  local readme=$HERE/README.md
+  [ -f "$readme" ] || { check "doc report timeout: readme exists" 'false' ""; return; }
+  check "doc report timeout: readme names PIREPORTTO" 'grep -q "PIREPORTTO" "$readme"' ""
+  check "doc report timeout: PIREPORTTO default 60" 'grep "PIREPORTTO" "$readme" | grep -q "60"' ""
+  check "doc report timeout: extract killed with its process group" 'grep -qiE "extract.*killed.*process group|killed with its process group" "$readme"' ""
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
