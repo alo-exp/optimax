@@ -1974,7 +1974,10 @@ def _stop_commands(lines, windows):
     omitted = 0
 
     def _total(candidate, drops):
-        return len("\n".join(candidate)) + (len(_note(drops + 1)) + 1 if drops else 0)
+        # Reserve room for the placeholder substitution note whenever a placeholder can
+        # survive, so trimming never leaves a bare placeholder just under the limit.
+        reserve = len(_PATH_PLACEHOLDER_NOTE) + 1 if has_placeholder else 0
+        return len("\n".join(candidate)) + (len(_note(drops + 1)) + 1 if drops else 0) + reserve
 
     def _drop(indexes):
         nonlocal omitted
@@ -2036,7 +2039,7 @@ def _stop_commands(lines, windows):
         break
     if omitted:
         kept.insert(2 if len(kept) > 2 else 1, _note(omitted))
-    while len("\n".join(kept)) > _STOP_LIMIT and has_placeholder:
+    while len("\n".join(kept)) + len(_PATH_PLACEHOLDER_NOTE) + 1 > _STOP_LIMIT and has_placeholder:
         # The placeholder note is budgeted: if it does not fit, shed a command or prose line (never the
         # heading, the count line or the closing line) so the note itself can stay.
         commands = [index for index, line in enumerate(kept)
@@ -2052,8 +2055,14 @@ def _stop_commands(lines, windows):
             omitted += 1
             continue
         break
+    if omitted:
+        # _stop_commands sheds lines in two passes; keep the inserted omitted-lines note accurate.
+        kept = [_note(omitted) if "left out to fit" in line else line for line in kept]
     text = "\n".join(kept)
-    if has_placeholder and len(text) + len(_PATH_PLACEHOLDER_NOTE) + 1 <= _STOP_LIMIT:
+    # The note belongs only to a placeholder that survived trimming; if every placeholder
+    # line was shed, there is nothing for it to explain.
+    survives = bool(windows) and any(placeholder in line for line in kept for placeholder in _PATH_PLACEHOLDERS)
+    if survives and len(text) + len(_PATH_PLACEHOLDER_NOTE) + 1 <= _STOP_LIMIT:
         text = text + "\n" + _PATH_PLACEHOLDER_NOTE if text else _PATH_PLACEHOLDER_NOTE
     return text
 
