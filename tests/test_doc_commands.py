@@ -1356,6 +1356,17 @@ class ChangelogFixRoundDocTests(DocTestCase):
         self.assertDocHasAll(text, ('the `design` tier exists from v5 onward, including v7',), "the newest CHANGELOG section")
 
 
+class ChangelogRound2DocTests(DocTestCase):
+    """0.7.6 round 2: each user-visible fix is a plain sentence in the newest CHANGELOG section."""
+
+    def newest(self):
+        return normal(ChangelogDocTests().section())
+
+    def test_guard_and_hooks_accept_an_exact_windows_device_word(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ("the dispatch guard and the hooks now accept a user id that is exactly a windows device word",), "the newest CHANGELOG section")
+
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
