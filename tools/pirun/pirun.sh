@@ -600,6 +600,7 @@ while :; do
   rec running $k "" "" "$HOLDS" "$HELD"
   pool_wait
   slot_take
+  rec running $k "" "$SLOT" "$HOLDS" "$HELD"
   if [ -n "$RETRY" ] || [ -n "$HOLDX" ]; then echo "slot $SLOT try $k $(now)" >> "$OUT.model"; else echo "slot $SLOT $(now)" >> "$OUT.model"; fi
   if [ "${PIRESUME:-1}" != 0 ]; then
     if [ $NEXT = resume ] && [ "$(fp)" != "$FPEND" ]; then echo "worktree changed since try $((k-1)); fresh rerun of the brief $(now)" >> "$OUT.model"; NEXT=fresh; fi
