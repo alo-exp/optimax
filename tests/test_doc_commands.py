@@ -1492,6 +1492,10 @@ class ChangelogRound3DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('a fresh `project_files` opt-in is kept when the post-install re-wire writes the `.gitignore` block, finds it already correct, or builds the graphify index', 'it is withdrawn only when none of that gated project work happened'), "the newest CHANGELOG section")
 
+    def test_install_keeps_project_files_when_the_index_ran_after_a_refused_plan(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('when the `.gitignore` plan was refused but the graphify index ran in the post-install rewire', 'the planning failure is now reported without withdrawing the fresh root grant'), "the newest CHANGELOG section")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
