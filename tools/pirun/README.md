@@ -73,9 +73,9 @@ The `.stop` record is JSON. Fields: `state` (`running` or `ended`), `pid`, `star
 | `cut-off-aborted` | Assistant stopped on `aborted`. | pi's exit code |
 | `model-error` | Assistant stopped on `error`. | pi's exit code |
 | `error` | Pi failed with no model stop reason above. | pi's exit code |
-| `timeout` | The timeout expired. | 124, or 137 if killed at the bound |
-| `launch-failed` | The profile, pi binary or work directory could not be used. | 125, 126 or 127 |
-| `killed` | A signal ended the run. The signal name is in `signal`. | 128 plus the signal number, or 137 for `SIGKILL` |
+| `timeout` | The timeout fired: 124 or 137 once the bound is reached (elapsed at least the timeout). | 124, or 137 if killed at the bound |
+| `launch-failed` | Pi never started: 65, 71, 125, 126 or 127 with no events written. The same codes after pi wrote events are `error`. | 65, 71, 125, 126 or 127 |
+| `killed` | A signal ended the run: 128 plus a signal number (129 to 159). The signal name is in `signal`. Other codes give `error`. | 128 plus the signal number, or 137 for `SIGKILL` |
 | `quota-exhausted` | A quota reset is beyond the hold budget. | 75 |
 | `capacity-exhausted` | The hold budget is used up. | 75 |
 
@@ -89,6 +89,8 @@ The `.stop` record is JSON. Fields: `state` (`running` or `ended`), `pid`, `star
 | 2 | Usage error. A required option is missing, an option is unknown, or a number is not a whole number. |
 | 75 | Hold budget exhausted (`quota-exhausted` or `capacity-exhausted`). The piheavy queue also uses 75. |
 | 124 | Timeout. |
+| 65 | Launch failed (`sandbox-exec` bad profile), with no events written. |
+| 71 | Launch failed (`sandbox-exec` nested or denied), with no events written. |
 | 125 | Launch failed (including an unusable `PISLOTS` or `PISTATE` that cannot be created), or another `pirun` already uses this `--out`. The second run exits at once and touches none of the first run's files. |
 | 126 | Launch failed (the command exists but cannot run). |
 | 127 | Pi not found. This is also `launch-failed`. |
