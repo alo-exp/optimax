@@ -438,6 +438,53 @@ PYEOF
   check "term during report: reason killed signal TERM exit 143" '[ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = TERM ] && [ "$(field $C/out exit)" = 143 ]' "$C/out"
 }
 
+t_signal_timing_group_int_during_report() {
+  local bg ppid rc i ex1
+  cat > "$C/slow.py" <<PYEOF
+import time
+open("$C/rep.started", "w").write("started\n")
+time.sleep(6)
+print("done")
+PYEOF
+  set -m
+  runp --report "$C/slow.py" --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/rep.started" ]; do sleep 0.2; i=$((i+1)); done
+  ppid=
+  i=0
+  while [ $i -lt 100 ]; do
+    ppid=$(field $C/out pid)
+    [ -n "$ppid" ] && [ "$ppid" != 0 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  # The harness wraps pirun in a subshell, so pirun is in the subshell's group,
+  # not its own: signal that group (pgid recorded by waiting for the .stop pid).
+  # (kill -INT -- -$bg would also hit this test shell if it shared our group.)
+  [ -n "$ppid" ] && kill -INT -- -"$bg" 2>/dev/null
+  wait "$bg" 2>/dev/null; rc=$?
+  set +m
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  ex1=$(cat "$C/out.exit" 2>/dev/null)
+  i=0
+  while [ $i -lt 50 ] && { [ "$(field $C/out state)" != ended ] || [ ! -s "$C/out.report.md" ]; }; do sleep 0.2; i=$((i+1)); done
+  echo "$bg" >> "$C/pids"; [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "group int during report: pirun rc 130" '[ $rc = 130 ]' "$C/out"
+  check "group int during report: .exit 130" '[ "$(cat $C/out.exit 2>/dev/null)" = 130 ]' "$C/out"
+  check "group int during report: state ended reason killed signal INT exit 130" '[ "$(field $C/out state)" = ended ] && [ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = INT ] && [ "$(field $C/out exit)" = 130 ]' "$C/out"
+  check "group int during report: report written" 'grep -q "^done$" "$C/out.report.md" 2>/dev/null' "$C/out"
+  sleep 3
+  check "group int during report: .exit still 130 after 3s (watcher did not rewrite)" '[ "$(cat $C/out.exit 2>/dev/null)" = 130 ] && [ "$ex1" = 130 ]' "$C/out"
+}
+
+t_doc_exit_matches_records() {
+  local readme=$HERE/README.md
+  [ -f "$readme" ] || { check "doc exit matches: readme exists" 'false' ""; return; }
+  check "doc exit matches: .exit, stop exit and pirun exit always agree" 'grep -qiE "\\.exit.*always agree|always agree" "$readme"' ""
+  check "doc exit matches: also when a signal arrives while the report is written" 'grep -qiE "signal arrives while the report|while the report is being written" "$readme"' ""
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
