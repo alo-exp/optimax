@@ -129,6 +129,7 @@ case $m in
          if [ $n = 1 ]; then echo '{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse"}}'; echo '{"type":"auto_retry_end","success":false,"finalError":"503: overloaded"}'; exit 1; fi
          echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}';;
   alwaysmid) echo '{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse"}}'; echo '{"type":"auto_retry_end","success":false,"finalError":"503: overloaded"}'; exit 1;;
+  exit65ev) echo '{"type":"agent_start"}'; exit 65;;
   noise) echo '{"type":"auto_retry_start","attempt":1,"errorMessage":"503 ALL_TARGETS_SKIPPED 429 resets at 2099-01-01T00:00:00Z"}'
          echo '{"type":"tool_execution_end","result":{"content":[{"type":"text","text":"grep 503 ALL_TARGETS_SKIPPED finalError 429"}]}}'
          echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}';;

@@ -1604,6 +1604,24 @@ t_retry_timing_slot_free_during_backoff() {
 }
 
 
+t_exit_sandbox_codes_launch_failed() {
+  local rc code
+  mkdir -p "$C/sbshim"
+  for code in 65 71; do
+    printf '#!/bin/bash\nexit %s\n' "$code" > "$C/sbshim/sandbox-exec"; chmod +x "$C/sbshim/sandbox-exec"
+    PATH="$C/sbshim:$PATH" "$PIRUN" --out "$C/o_$code" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/fakepi.sh" --agent-dir "$C/agent" --model omniroute/codex/m1 --thinking high --prompt finish >"$C/run_$code.log" 2>&1; rc=$?
+    check "sandbox $code: pirun exit $code" '[ "$rc" = "$code" ]' "$C/o_$code"
+    check "sandbox $code: .exit $code" '[ "$(cat $C/o_${code}.exit 2>/dev/null)" = "$code" ]' "$C/o_$code"
+    check "sandbox $code: record exit $code" '[ "$(field $C/o_$code exit)" = "$code" ]' "$C/o_$code"
+    check "sandbox $code: reason launch-failed" '[ "$(field $C/o_$code reason)" = launch-failed ]' "$C/o_$code"
+    check "sandbox $code: signal null or empty" '[ -z "$(field $C/o_$code signal)" ]' "$C/o_$code"
+    check "sandbox $code: events missing or empty" '[ ! -s "$C/o_${code}.events.jsonl" ]' "$C/o_$code"
+  done
+  runp --out "$C/o_ev" --prompt exit65ev; rc=$?
+  check "sandbox 65ev guard: .exit 65 reason error" '[ "$rc" = 65 ] && [ "$(cat $C/o_ev.exit 2>/dev/null)" = 65 ] && [ "$(field $C/o_ev reason)" = error ]' "$C/o_ev"
+}
+
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
