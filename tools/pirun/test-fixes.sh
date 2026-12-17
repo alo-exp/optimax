@@ -1911,16 +1911,17 @@ t_signal_timing_term_stubborn_child() {
 # _stubborn_child_pids OUTPREFIX BG PIDSFILE LOOPS
 # Poll .stop for pirun child/pid and the pids file for the fake pid; set
 # globals childpid, ppid, fakepid. BG is the runp background pid.
+# The fake pid comes from what the fake wrote to PIDSFILE (skipping BG,
+# ppid and childpid); never take the last pids line as the child.
 _stubborn_child_pids() {
-  local _out=$1 _bg=$2 _pids=$3 _loops=$4 _i _lastp _q
+  local _out=$1 _bg=$2 _pids=$3 _loops=$4 _i _q
   childpid=; _i=0
-  while [ $_i -lt 100 ]; do childpid=$(field "$_out" child); [ -n "$childpid" ] && break; _lastp=$(tail -1 "$_pids" 2>/dev/null); [ -n "$_lastp" ] && [ "$_lastp" != "$_bg" ] && childpid=$_lastp; [ -n "$childpid" ] && break; sleep 0.2; _i=$((_i+1)); done
+  while [ $_i -lt "$_loops" ]; do childpid=$(field "$_out" child); [ -n "$childpid" ] && [ "$childpid" != 0 ] && break; sleep 0.2; _i=$((_i+1)); done
   [ -n "$childpid" ] && echo "$childpid" >> "$_pids"
   ppid=$(field "$_out" pid); [ -n "$ppid" ] && echo "$ppid" >> "$_pids"
   fakepid=
-  _i=0; while [ $_i -lt "$_loops" ]; do fakepid=$(while read -r _q; do [ -n "$_q" ] || continue; [ "$_q" = "$_bg" ] && continue; [ "$_q" = "$ppid" ] && continue; [ "$_q" = "$childpid" ] && continue; printf '%s' "$_q"; break; done < "$_pids" 2>/dev/null); [ -n "$fakepid" ] && break; sleep 0.2; _i=$((_i+1)); done
+  _i=0; while [ $_i -lt 100 ]; do fakepid=$(while read -r _q; do [ -n "$_q" ] || continue; [ "$_q" = "$_bg" ] && continue; [ "$_q" = "$ppid" ] && continue; [ "$_q" = "$childpid" ] && continue; printf '%s' "$_q"; break; done < "$_pids" 2>/dev/null); [ -n "$fakepid" ] && break; sleep 0.2; _i=$((_i+1)); done
   [ -n "$fakepid" ] && echo "$fakepid" >> "$_pids"
-  [ -z "$childpid" ] && childpid=$fakepid
 }
 
 t_timeout_timing_stubborn_child_killed() {
