@@ -206,6 +206,13 @@ EOF2
   check "heavyabs: PIHEAVYDIR is caller relheavy" '[ "$(cat "$C/pi.heavy" 2>/dev/null)" = "$want" ] || [ "$(cat "$C/pi.heavy" 2>/dev/null)" = "$C/relheavy" ]' "$C/out"
 }
 
+t_doc_relative_env_dirs() {
+  local readme=$HERE/README.md
+  check "doc reldirs: README caller-dir rule" 'grep -qiE "relative.*(PISLOTS|PISTATE)" "$readme" && grep -qi "caller" "$readme"' ""
+  check "doc reldirs: names all five vars" 'for v in PISLOTS PISTATE PIHOLDS PISESSROOT PIHEAVYDIR; do grep -q "$v" "$readme" || exit 1; done' ""
+  check "doc reldirs: PICPUCMD runs in --cwd" 'grep -q "PICPUCMD" "$readme" && grep -qiE "PICPUCMD.*--cwd|--cwd.*PICPUCMD" "$readme"' ""
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
