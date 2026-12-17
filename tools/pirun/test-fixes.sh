@@ -1429,6 +1429,99 @@ t_doc_reap_eperm() {
   return 0
 }
 
+
+t_signal_timing_term_between_slot_mkdir_and_pid() {
+  local real bg rc i ppid
+  real=$(command -v mkdir)
+  mkdir -p "$C/shim"
+  cat > "$C/shim/mkdir" <<EOSM6
+#!/bin/bash
+_real="$real"
+"\$_real" "\$@"; _rc=\$?
+for _a in "\$@"; do
+  case \$_a in
+    */slots/s[0-9]*)
+      if [ ! -e "$C/mkgate.done" ]; then
+        : > "$C/mkgate.done"
+        _n=0
+        while [ ! -e "$C/mkgate.go" ] && [ \$_n -lt 100 ]; do sleep 0.2; _n=\$((_n+1)); done
+      fi
+      ;;
+  esac
+done
+exit \$_rc
+EOSM6
+  chmod +x "$C/shim/mkdir"
+  rm -f "$C/mkgate.done" "$C/mkgate.go"
+  set -m
+  PATH="$C/shim:$PATH" runp --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  i=0; while [ $i -lt 100 ] && [ ! -e "$C/mkgate.done" ]; do sleep 0.2; i=$((i+1)); done
+  check "term in slot mkdir: mkdir gate hit" '[ -e "$C/mkgate.done" ]' "$C/out"
+  ppid=$(field "$C/out" pid)
+  [ -z "$ppid" ] && ppid=$bg
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "term in slot mkdir: pirun pid known" '[ -n "$ppid" ] && [ "$ppid" != 0 ]' "$C/out"
+  [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  : > "$C/mkgate.go"
+  set +m
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=$?; fi
+  check "term in slot mkdir: .exit 143 (rc 143)" '[ "$rc" = 143 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 143 ]' "$C/out"
+  check "term in slot mkdir: no s* left before second run" '_no_slots "$PISLOTS"' "$C/out"
+  i=0; while [ $i -lt 10 ]; do sleep 0.2; i=$((i+1)); done
+  PISLOTGRACE=1 PIHARDCAP=1 runp --out "$C/o2" --prompt finish >"$C/run2.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/o2" "$bg"; rc=$?; fi
+  check "term in slot mkdir: second run exit 0 and no s* left" '[ "$rc" = 0 ] && [ "$(cat $C/o2.exit 2>/dev/null)" = 0 ] && _no_slots "$PISLOTS"' "$C/o2"
+}
+
+t_signal_timing_term_in_failed_slot_mkdir_keeps_owner() {
+  local real bg rc i ppid holder exited nos2 d
+  real=$(command -v mkdir)
+  sleep 60 & holder=$!; echo "$holder" >> "$C/pids"
+  mkdir -p "$PISLOTS/s1"; printf '%s\n' "$holder" > "$PISLOTS/s1/pid"; printf 'codex_m1\n' > "$PISLOTS/s1/pool"
+  mkdir -p "$C/shim"
+  cat > "$C/shim/mkdir" <<EOSMG
+#!/bin/bash
+_real="$real"
+"\$_real" "\$@"; _rc=\$?
+for _a in "\$@"; do
+  case \$_a in
+    */slots/s[0-9]*)
+      if [ ! -e "$C/mkgate.done" ]; then
+        : > "$C/mkgate.done"
+        _n=0
+        while [ ! -e "$C/mkgate.go" ] && [ \$_n -lt 100 ]; do sleep 0.2; _n=\$((_n+1)); done
+      fi
+      ;;
+  esac
+done
+exit \$_rc
+EOSMG
+  chmod +x "$C/shim/mkdir"
+  rm -f "$C/mkgate.done" "$C/mkgate.go"
+  set -m
+  PATH="$C/shim:$PATH" runp --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  i=0; while [ $i -lt 100 ] && [ ! -e "$C/mkgate.done" ]; do sleep 0.2; i=$((i+1)); done
+  check "guard failed mkdir: mkdir gate hit" '[ -e "$C/mkgate.done" ]' "$C/out"
+  ppid=$(field "$C/out" pid)
+  [ -z "$ppid" ] && ppid=$bg
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "guard failed mkdir: pirun pid known" '[ -n "$ppid" ] && [ "$ppid" != 0 ]' "$C/out"
+  [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  : > "$C/mkgate.go"
+  set +m
+  exited=0
+  if _wait_bg "$bg" 75; then exited=1; wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=$?; fi
+  check "guard failed mkdir: pirun exits 143 within 15s" '[ "$exited" = 1 ] && [ "$rc" = 143 ]' "$C/out"
+  check "guard failed mkdir: .exit 143 reason killed signal TERM" '[ "$(cat $C/out.exit 2>/dev/null)" = 143 ] && [ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = TERM ]' "$C/out"
+  check "guard failed mkdir: held s1 kept with live holder pid" '[ -d "$PISLOTS/s1" ] && [ "$(cat "$PISLOTS/s1/pid" 2>/dev/null)" = "$holder" ] && kill -0 "$holder" 2>/dev/null' "$C/out"
+  nos2=1; for d in "$PISLOTS"/s[2-9]* "$PISLOTS"/s[0-9][0-9]*; do [ -e "$d" ] && nos2=0; done
+  check "guard failed mkdir: no s2 or later dir" '[ "$nos2" = 1 ]' "$C/out"
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; :
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
