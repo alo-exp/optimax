@@ -1508,6 +1508,10 @@ class ChangelogRound3DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('matches the effective model and effort by meaning rather than exact spelling', 'without a vendor prefix', 'the requested model and effort must still match exactly'), "the newest CHANGELOG section")
 
+    def test_abandon_keeps_the_owner_check_refusal_and_names_the_stray_ledger(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('whose owner scan could not finish now keeps that refusal and names the stray ledger and the `--exact-root` rerun',), "the newest CHANGELOG section")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
