@@ -108,6 +108,16 @@ t_prompt_dash_leading_finishes() {
   check "prompt dash: no args line is the prompt or starts with dash-space" '[ -f "$FAKELOG.args" ] && ! grep -qxF -- "- [ ] finish" "$FAKELOG.args" && ! grep -qE "^- " "$FAKELOG.args"' "$C/out"
 }
 
+t_prompt_empty_no_positional() {
+  # retrospective guard (after cycle 1 green): empty prompt -> one newline on stdin, argv ends at --thinking high
+  local rc
+  printf '\n' > "$C/expected-stdin"
+  runp --prompt ''; rc=$?
+  check "prompt empty: FAKELOG.stdin exactly one newline" 'cmp -s "$C/expected-stdin" "$FAKELOG.stdin"' "$C/out"
+  check "prompt empty: FAKELOG.args last line high" '[ -f "$FAKELOG.args" ] && [ "$(tail -1 "$FAKELOG.args")" = high ]' "$C/out"
+  check "prompt empty: exit matches pre-green empty-prompt run (0/finished on RED-1 scratch)" '[ $rc = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ] && [ "$(field $C/out reason)" = finished ]' "$C/out"
+}
+
 t_harness_timing_slow_timeout() {
   local rc s e took pid alive last
   s=$(date +%s)
