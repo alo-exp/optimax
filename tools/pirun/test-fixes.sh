@@ -143,6 +143,18 @@ t_doc_usage_timeout_min() {
   check "doc timeout: README states minimum" 'grep -- "--timeout" "$readme" | grep -qE -- ">= 1|at least 1"' ""
 }
 
+t_validate_leading_zero_is_base10() {
+  local rc err1 err2
+  err1=$(runp --out "$C/out1" --model omniroute/lz/m1 --prompt down --retry-on '"finalError":"503' --tries 2 --backoff 01 --hold-on 'never-matches-xyz' 2>&1 >/dev/null); rc=$?
+  check "lz01: rc is down final code (1)" '[ $rc = 1 ]' "$C/out1"
+  check "lz01: tries 2" '[ "$(field $C/out1 tries)" = 2 ]' "$C/out1"
+  check "lz01: no base error" '! printf "%s" "$err1" | grep -q "value too great for base"' ""
+  err2=$(runp --out "$C/out2" --model omniroute/lz/m1 --prompt down --retry-on '"finalError":"503' --tries 02 --backoff 08 --hold-on 'never-matches-xyz' 2>&1 >/dev/null); rc=$?
+  check "lz08: rc is down final code (1)" '[ $rc = 1 ]' "$C/out2"
+  check "lz08: tries 2" '[ "$(field $C/out2 tries)" = 2 ]' "$C/out2"
+  check "lz08: no base error" '! printf "%s" "$err2" | grep -q "value too great for base"' ""
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
