@@ -321,6 +321,11 @@ class ContextStackPlatformDocTests(unittest.TestCase):
         for phrase in ("removes only overlap `disabled_tools` names recorded in optimax's ownership receipt",
                        "names without a receipt stay hidden"):
             self.assertIn(phrase, paragraph)
+        self.assertIn("`wire` or `repair` under `repair_tool_config`", paragraph)
+        self.assertNotIn("the `wire` step removes only", paragraph)
+        full = normal(read("site/content/docs/context-stack.md"))
+        self.assertNotIn("the `wire` step removes only", full)
+        self.assertEqual(full.count("`wire` or `repair` under `repair_tool_config` removes only overlap `disabled_tools` names recorded in optimax's ownership receipt"), 2)
 
     def test_codex_plugin_trust_covers_installed_file_edits(self):
         for path in ("skills/context-stack/SKILL.md", "skills/context-stack/references/routing.md"):
