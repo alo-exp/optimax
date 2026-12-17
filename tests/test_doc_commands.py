@@ -3321,6 +3321,22 @@ class ReviewGraphDestinationDocTests(unittest.TestCase):
                        'do not use a stale graph'):
             self.assertIn(phrase, text)
 
+    def test_unavailable_is_offered_only_for_a_tool_the_guard_does_not_require(self):
+        # r2e0b/F-C3-2 (+ r2sl/F-C3-4): both unavailable offers in the Context-stack paragraph
+        # must carry calculator.md's rule -- a tool is required when its command is installed
+        # and, when wire consent is recorded, it is wired; `unavailable` is only for a tool
+        # the guard does not require. An unqualified "not wired" offer denies a brief for a
+        # manifest-listed Graphify whose command is installed with consent recorded.
+        text = normal(read('skills/review-ladder/SKILL.md').split('**Context stack for reviewers.**', 1)[1].split('What enforces it:', 1)[0])
+        for phrase in ('is denied while the manifest lists graphify and graphify is required',
+                       'its command is installed and, when wire consent is recorded, it is wired',
+                       'a tool the guard does not require says `unavailable`',
+                       '`graphify=unavailable`, `leanctx=unavailable`',
+                       'a required tool never says `unavailable`'):
+            self.assertIn(phrase, text)
+        self.assertNotIn('a tool that is not wired says `unavailable`', text)
+        self.assertNotIn('is denied while the manifest lists graphify)', text)
+
 
     def test_every_printed_build_command_pins_the_destination(self):
         # C36 mirror of hh/F-P4a2-1 (Db01): the guard now prints the pinned build command, so each page that
