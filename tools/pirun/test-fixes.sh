@@ -958,7 +958,7 @@ t_signal_timing_sigkill_before_child_record() {
   mkdir -p "$C/shim"
   cat > "$C/shim/python3" <<EOS4
 #!/bin/bash
-if [ "\$5" = running ] && [ -n "\$10" ]; then
+if [ "\$5" = running ] && [ -n "\${10}" ]; then
   : > "$C/rec.started"
   sleep 5
 fi
@@ -1167,12 +1167,13 @@ t_signal_timing_watcher_terms_before_kill() {
 
 t_doc_watcher_grace() {
   local readme=$HERE/README.md pirun=$HERE/pirun.sh rline hline
-  rline=$(grep "watcher" "$readme" 2>/dev/null | head -1)
+  rline=$(grep "are trapped" "$readme" 2>/dev/null | head -1)
   hline=$(grep "watcher" "$pirun" 2>/dev/null | head -1)
   check "doc watcher grace: README paragraph says TERM then kill after 10 seconds" 'printf "%s" "$rline" | grep -qi "TERM" && printf "%s" "$rline" | grep -q "10 seconds"' ""
   check "doc watcher grace: pirun.sh header watcher line says TERM/kill after 10 seconds" 'printf "%s" "$hline" | grep -qi "TERM" && printf "%s" "$hline" | grep -q "10 seconds"' ""
   return 0
 }
+
 
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc

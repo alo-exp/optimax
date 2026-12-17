@@ -18,7 +18,7 @@
 # Reasons: finished, cut-off-length, cut-off-aborted, model-error, error, timeout, launch-failed, killed,
 # quota-exhausted (exit 75), capacity-exhausted (exit 75).
 # .exit and .stop are written on every ending: TERM INT HUP QUIT USR1 USR2 ALRM PIPE are trapped (pi is stopped, then killed after 10 s),
-# and a detached watcher writes them (exit 137, killed, KILL) and stops pi if pirun itself is killed with SIGKILL.
+# and a detached watcher writes them (exit 137, killed, KILL) and stops pi (TERM, then kill after 10 seconds) if pirun itself is killed with SIGKILL.
 #
 # --retry-on ERE: when the events of a try match ERE (e.g. '"finalError":"503') and tries are left, the try's events
 # are kept as PREFIX.try<k>.events.jsonl and pirun retries after a backoff (default 4 tries, 120 s, doubling).
@@ -226,6 +226,13 @@ elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: detach, wait for piru
             if len(_cp) == 2 and _cp[0] == str(pid) and _cp[1].isdigit(): _child = int(_cp[1])
         except (OSError, ValueError): pass
     if _child:
+        try: os.killpg(_child, signal.SIGTERM)
+        except OSError: pass
+        _dl = time.time() + 10
+        while time.time() < _dl:
+            try: os.kill(_child, 0)
+            except OSError: break
+            time.sleep(0.2)
         try: os.killpg(_child, signal.SIGKILL)
         except OSError: pass
     if rec.get("slot"):
