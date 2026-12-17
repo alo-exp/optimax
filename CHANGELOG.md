@@ -353,6 +353,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - The LeanCTX language opt-in recognizes escaped TOML keys, preserves existing languages with commas or non-ASCII characters, and validates the edit before writing.
 - `wire --dry-run` and `repair --dry-run` fail when a granted LeanCTX config repair is blocked, just as apply does.
 - Human previews show the full redacted diff before asking for approval.
+- Plan and wiring previews show a non-UTF-8 line in a managed `.env` or `.gitignore` block as its visible escape instead of a character that cannot be written as UTF-8, so the diff can be read and copied as text.
 - `verify` checks for overlapping tool names across every selected MCP server that answered, including Graphify.
 - The agentmemory `.env` edit updates a BOM-prefixed managed block in place and preserves the BOM and CRLF line endings.
 - The context-stack re-trust instructions list all four Codex plugin hooks, including the `UserPromptSubmit` review prompt check.
