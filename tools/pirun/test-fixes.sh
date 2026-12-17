@@ -359,11 +359,32 @@ PYEOF
   check "report timeout: extract child sleep killed" '[ $alive = 0 ] && [ -n "$childpid" ]' "$C/out"
 }
 
+
+t_report_default_limit_300() {
+  local rc
+  cat > "$C/env.py" <<PYEOF
+import os
+print(os.environ.get("PIREPORTTO", ""))
+PYEOF
+  ( unset PIREPORTTO; runp --out "$C/out1" --report "$C/env.py" --prompt finish >/dev/null 2>&1 ); rc=$?
+  check "report default unset: rc 0" '[ $rc = 0 ]' "$C/out1"
+  check "report default unset: 300" '[ "$(cat $C/out1.report.md 2>/dev/null)" = 300 ]' "$C/out1"
+  PIREPORTTO=abc runp --out "$C/out2" --report "$C/env.py" --prompt finish >/dev/null 2>&1; rc=$?
+  check "report default abc: rc 0" '[ $rc = 0 ]' "$C/out2"
+  check "report default abc: 300" '[ "$(cat $C/out2.report.md 2>/dev/null)" = 300 ]' "$C/out2"
+  PIREPORTTO=0 runp --out "$C/out3" --report "$C/env.py" --prompt finish >/dev/null 2>&1; rc=$?
+  check "report default 0: rc 0" '[ $rc = 0 ]' "$C/out3"
+  check "report default 0: 300" '[ "$(cat $C/out3.report.md 2>/dev/null)" = 300 ]' "$C/out3"
+  PIREPORTTO=08 runp --out "$C/out4" --report "$C/env.py" --prompt finish >/dev/null 2>&1; rc=$?
+  check "report limit 08: rc 0" '[ $rc = 0 ]' "$C/out4"
+  check "report limit 08: 8" '[ "$(cat $C/out4.report.md 2>/dev/null)" = 8 ]' "$C/out4"
+}
+
 t_doc_report_timeout() {
   local readme=$HERE/README.md
   [ -f "$readme" ] || { check "doc report timeout: readme exists" 'false' ""; return; }
   check "doc report timeout: readme names PIREPORTTO" 'grep -q "PIREPORTTO" "$readme"' ""
-  check "doc report timeout: PIREPORTTO default 60" 'grep "PIREPORTTO" "$readme" | grep -q "60"' ""
+  check "doc report timeout: PIREPORTTO default 300" 'grep "PIREPORTTO" "$readme" | grep -q "300"' ""
   check "doc report timeout: extract killed with its process group" 'grep -qiE "extract.*killed.*process group|killed with its process group" "$readme"' ""
 }
 
