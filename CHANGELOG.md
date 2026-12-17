@@ -558,6 +558,7 @@ Docs.
 - The review graph instructions say that a read-only graph directory passes and that `graphify=unavailable` is denied while the manifest lists Graphify; the skill no longer offers `unavailable` for a listed tool.
 - The headless controller guidance names the Advisor one-line template beside the Executor and assess templates, as `on` and `status` print them.
 - The headless Claude and auto-mode guidance says that under a standing default of on, a denied controller command leaves the session unset and helper dispatch is denied; the allow rule or `OPTIMAX_AUTOACTIVATE=0` is the way out.
+- The install guide now states that the unset-session denial after a denied `on` needs a standing default ON with a recorded user id, matching the guard.
 - The context-stack guidance explains that `verify` withholds unstructured agentmemory server-log text and keeps only a safe `EADDRINUSE` diagnostic.
 - The site's `prepare` sample lists the six v7 Codex Executor rung indices.
 - The site routing policy page states that the `design` tier exists from v5 onward, including v7, as the controller policy has it.
