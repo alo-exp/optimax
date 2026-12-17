@@ -60,14 +60,19 @@ dir_old() { # dir_old DIR SECS: true when DIR mtime is older than SECS (Linux st
   local _mt _now; _mt=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null); _now=$(date +%s)
   case $_mt in ''|*[!0-9-]*) return 1;; esac; [ $((_now-_mt)) -gt "$2" ]
 }
-reap() { # reap DIR: read DIR/pid once and remove only if stale (no guard)
-  local _d=$1 _p
+reap() { # reap DIR: under guard DIR/.reap.<name>, read DIR/pid once and remove only if stale
+  local _d=$1 _g _p
   [ -d "$_d" ] || return 0
+  _g="$(dirname "$_d")/.reap.$(basename "$_d")"
+  if ! mkdir "$_g" 2>/dev/null; then
+    return 0
+  fi
   _p=$(cat "$_d/pid" 2>/dev/null)
   case $_p in
     ''|*[!0-9]*) dir_old "$_d" "$PISLOTGRACE" && rm -rf "$_d" ;;
     *) pid_gone "$_p" && rm -rf "$_d" ;;
   esac
+  rmdir "$_g" 2>/dev/null
   return 0
 }
 HDIR=${PIHEAVYDIR:-$HOME/.local/state/pirun/heavy}

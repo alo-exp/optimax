@@ -236,10 +236,21 @@ elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: detach, wait for piru
         try: os.killpg(_child, signal.SIGKILL)
         except OSError: pass
     if rec.get("slot"):
+        _slot = rec["slot"]; _g = os.path.join(os.path.dirname(_slot), ".reap." + os.path.basename(_slot)); _held = False
         try:
-            with open(os.path.join(rec["slot"], "pid")) as f: owner = f.read().strip()
-            if owner == str(pid): shutil.rmtree(rec["slot"], ignore_errors=True)
-        except OSError: pass
+            try: os.mkdir(_g); _held = True
+            except FileExistsError:
+                pass
+            except OSError: pass
+            if _held:
+                try:
+                    with open(os.path.join(_slot, "pid")) as f: owner = f.read().strip()
+                    if owner == str(pid): shutil.rmtree(_slot, ignore_errors=True)
+                except OSError: pass
+        finally:
+            if _held:
+                try: os.rmdir(_g)
+                except OSError: pass
     _rerr = report(p, extract); ended(p, pid, started, 137, "killed", "KILL", rec.get("try") or 1, rec.get("holds") or 0, rec.get("held_secs") or 0, _rerr)
     put(p + ".exit", "137\n")
 '
@@ -314,14 +325,19 @@ dir_old() { # dir_old DIR SECS: true when DIR mtime is older than SECS (Linux st
   local _mt _now; _mt=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null); _now=$(date +%s)
   case $_mt in ''|*[!0-9-]*) return 1;; esac; [ $((_now-_mt)) -gt "$2" ]
 }
-reap() { # reap DIR: read DIR/pid once and remove only if stale (no guard)
-  local _d=$1 _p
+reap() { # reap DIR: under guard DIR/.reap.<name>, read DIR/pid once and remove only if stale
+  local _d=$1 _g _p
   [ -d "$_d" ] || return 0
+  _g="$(dirname "$_d")/.reap.$(basename "$_d")"
+  if ! mkdir "$_g" 2>/dev/null; then
+    return 0
+  fi
   _p=$(cat "$_d/pid" 2>/dev/null)
   case $_p in
     ''|*[!0-9]*) dir_old "$_d" "$PISLOTGRACE" && rm -rf "$_d" ;;
     *) pid_gone "$_p" && rm -rf "$_d" ;;
   esac
+  rmdir "$_g" 2>/dev/null
   return 0
 }
 lk() {  # lk DIR: a mkdir lock; a lock whose owner is gone is taken over (via reap)
