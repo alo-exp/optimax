@@ -86,6 +86,36 @@ class LadderTests(unittest.TestCase):
         base["advice_level"] = "super_high"
         self.assertEqual(ladder.recommend(base)["selected_step"], 2)
 
+    def test_executor_template_offers_only_the_tiers_the_latest_models_can_fill(self):
+        def run(platform, tier, models, steps, policy_version=ladder.POLICY_VERSION):
+            return dict(platform=platform, role="executor", tier=tier, models=models,
+                        available_steps=steps, policy_version=policy_version)
+
+        placeholder = {"<family>": "<model id>"}
+        # (1) A current-policy ordinary run wins over a later design run: its models and steps,
+        # with the ordinary tiers only.
+        ordinary = run("codex", "low", {"terra": "terra-v1", "sol": "sol-v1"}, [0, 5])
+        design = run("codex", "design", {"astra": "astra-v1", "sol": "sol-v1"}, [0, 1, 2])
+        self.assertEqual(ladder.executor_template([ordinary, design], "codex"),
+                         ({"terra": "terra-v1", "sol": "sol-v1"}, [0, 5], "<low|medium|high>"))
+        # (2) No current ordinary run: the latest run's models, exactly the tiers whose full
+        # current-policy ladder they cover, with placeholder steps (None).
+        self.assertEqual(ladder.executor_template([design], "codex"),
+                         ({"astra": "astra-v1", "sol": "sol-v1"}, None, "<design>"))
+        older = run("codex", "low", {"terra": "terra-v1", "sol": "sol-v1"}, list(range(7)),
+                    policy_version=ladder.SIXTH_POLICY_VERSION)
+        self.assertEqual(ladder.executor_template([older], "codex"),
+                         ({"terra": "terra-v1", "sol": "sol-v1"}, None, "<low|medium|high>"))
+        claude_design = run("claude", "design", {"opus": "opus-v1", "fable": "fable-v1"}, [0, 1, 2, 3])
+        self.assertEqual(ladder.executor_template([claude_design], "claude"),
+                         ({"opus": "opus-v1", "fable": "fable-v1"}, None, "<design>"))
+        # (3) Models covering no tier, and no runs at all: placeholder models with all four tiers.
+        partial = run("codex", "design", {"sol": "sol-v1"}, [0])
+        self.assertEqual(ladder.executor_template([partial], "codex"),
+                         (placeholder, None, "<low|medium|high|design>"))
+        self.assertEqual(ladder.executor_template([], "codex"),
+                         (placeholder, None, "<low|medium|high|design>"))
+
     def test_latest_executor_ladders_are_exact(self):
         expected = {
             "claude": [("haiku", "high"), ("haiku", "xhigh"), ("haiku", "max"), ("sonnet", "high"),

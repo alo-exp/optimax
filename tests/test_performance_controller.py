@@ -2125,6 +2125,40 @@ class TemplateTests(ControllerCase):
         self.assertIn(json.dumps(CODEX_MODELS, sort_keys=True, separators=(",", ":")), text)
         self.assertIn('"available_steps":[0,1,2,3,4,5]', text)
 
+    def test_design_only_models_offer_only_design_in_the_executor_template(self):
+        """r4ehi/F-P1-2: a Codex design-only run's models (astra, sol) must not be paired with the
+        ordinary tiers, whose ladders need terra; the template offers design only, and filling it
+        as printed runs."""
+        design_models = {"astra": "astra-v1", "sol": "sol-v1"}
+        self.ok(self.root, "u1", "s1", "on", "--platform", "codex")
+        self.ok(self.root, "u1", "s1", "prepare", request=dict(
+            platform="codex", role="executor", tier="design", models=design_models,
+            available_steps=[0, 1, 2]))
+        template = self.ok(self.root, "u1", "s1", "status", "--platform", "codex")["prepare_template"]
+        _, text = self.body(template)
+        self.assertIn('"tier":"<design>"', text)
+        self.assertNotIn('"tier":"<low|medium|high|design>"', text)
+        self.assertIn(json.dumps(design_models, sort_keys=True, separators=(",", ":")), text)
+        self.assertIn('"available_steps":[<supported rung indices>]', text)
+        filled = json.loads(text.replace('"<design>"', '"design"')
+                            .replace("[<supported rung indices>]", "[0,1,2]"))
+        result = self.ok(self.root, "u1", "s1", "prepare", request=filled)
+        self.assertEqual(result["tier"], "design")
+
+    def test_executor_template_falls_back_to_placeholders_when_latest_models_cover_no_tier(self):
+        """A latest run whose models cover no tier's full ladder (here sol alone) must not be
+        prefilled as a partial fill; the template falls back to placeholder models with all tiers."""
+        self.ok(self.root, "u1", "s1", "on", "--platform", "codex")
+        self.ok(self.root, "u1", "s1", "prepare", request=dict(
+            platform="codex", role="executor", tier="design", models={"sol": "sol-v1"},
+            available_steps=[0]))
+        template = self.ok(self.root, "u1", "s1", "status", "--platform", "codex")["prepare_template"]
+        _, text = self.body(template)
+        self.assertIn('"tier":"<low|medium|high|design>"', text)
+        self.assertIn('"models":{"<family>":"<model id>"}', text)
+        self.assertNotIn('"sol":"sol-v1"', text)
+        self.assertIn('"available_steps":[<supported rung indices>]', text)
+
     @_hostcase.needs_posix_shell
     def test_a_filled_template_runs_as_written_in_a_shell(self):
         self.ok(self.root, "u1", "s1", "on")

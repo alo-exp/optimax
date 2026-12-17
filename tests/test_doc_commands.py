@@ -4335,3 +4335,33 @@ class Round5CalculatorDocTests(unittest.TestCase):
         source = read("skills/optimax/scripts/performance.py")
         self.assertIn("excluded = [] if latest is False else None", source)
         self.assertIn("pending_runs_excluded_by_off=excluded", source)
+
+
+class Round5ExecutorTemplateDocTests(unittest.TestCase):
+    def test_calculator_templates_paragraph_states_the_executor_tier_models_rule(self):
+        # F3 (r4ehi/F-P1-2): the Executor template is ready to fill because its tier offers only
+        # the tiers its filled-in models can resolve under the current policy; design-run or
+        # older-policy models that cannot fill an ordinary tier must not be paired with one.
+        paragraph = next(
+            line for line in read("skills/optimax/references/calculator.md").splitlines()
+            if line.startswith("- **Templates and pending runs.**")
+        )
+        text = normal(paragraph)
+        for phrase in (
+            "copy a template and fill the placeholders",
+            "offers only the tiers the filled-in `models` can resolve",
+            "newest current-policy ordinary run",
+            "latest run's models for exactly the tiers whose full ladder they cover",
+            "when they cover none",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_performance_code_anchors_executor_template_in_the_shared_ladder_helper(self):
+        # `status`/`on` build the Executor template through ladder.executor_template (shared with
+        # the dispatch guard's example), so design or older-policy models are never offered for a
+        # tier whose full current ladder they do not cover.
+        source = read("skills/optimax/scripts/performance.py")
+        self.assertIn("executor_template(executor_runs, platform, POLICY_VERSION)", source)
+        helper = read("skills/optimax/scripts/ladder.py")
+        self.assertIn("def executor_template(runs, platform=None, policy_version=POLICY_VERSION):", helper)
