@@ -58,7 +58,7 @@ Lean launch is on by default (`PILEAN` default 1). It adds `--no-skills`, `--off
 | `PREFIX.lock` | Lock directory. One `pirun` runs per `--out`. |
 | `PREFIX.child`, if present | Not a file `pirun` writes. The child pid is in the running `.stop` record. |
 
-`.exit` and `.stop` are written on every ending. `TERM` `INT` `HUP` `QUIT` `USR1` `USR2` `ALRM` `PIPE` are trapped. Pi is stopped, then killed after 10 seconds. A detached watcher writes `.exit` and `.stop` if `pirun` itself is killed with `SIGKILL`. It also stops pi in that case.
+`.exit` and `.stop` are written on every ending. `TERM` `INT` `HUP` `QUIT` `USR1` `USR2` `ALRM` `PIPE` are trapped. Pi is stopped, then killed after 10 seconds. `pirun` handles `INT` even when it was started with `INT` ignored (for example from `&`): it re-execs once with `INT` reset. A detached watcher writes `.exit` and `.stop` if `pirun` itself is killed with `SIGKILL`. It also stops pi in that case.
 
 `.exit`, the `.stop` `exit` field and `pirun`'s own exit code always agree, also when a signal arrives while the report is being written.
 

@@ -78,6 +78,13 @@
 # PIREPORTTO (default 300) is the most seconds the --report extract may run; past it the extract and its
 # process group are killed and .stop gets report_error.
 
+if [ "${PIRUN_REEXEC:-}" != 1 ]; then
+  PIRUN_REEXEC=1 exec python3 -I -B -c 'import os,signal,sys
+for s in (signal.SIGINT, signal.SIGQUIT, signal.SIGPIPE, getattr(signal, "SIGXFSZ", None)):
+    if s is not None: signal.signal(s, signal.SIG_DFL)
+os.execv(sys.argv[1], sys.argv[1:])' "$BASH" "$0" "$@"
+fi
+unset PIRUN_REEXEC
 usage() { [ -n "$1" ] && echo "pirun: $1" >&2; sed -n '4,6p' "$0" | sed 's/^# //' >&2; if [ "${QUEUED:-}" = 1 ] && [ -n "$1" ]; then usage_failed "$1"; fi; exit 2; }
 now() { date -u +%FT%TZ; }
 abs() { case $1 in /*|'') printf '%s' "$1";; *) printf '%s' "$PWD/$1";; esac; }
