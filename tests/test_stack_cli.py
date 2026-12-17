@@ -6489,6 +6489,53 @@ class DiffRedactionUnitTests(unittest.TestCase):
         self.assertEqual(stack.unified('X=1\n', 'X=2\n', path),
                          "--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n-X=1\n+X=2\n" % (label, label))
 
+    def test_env_managed_block_with_non_utf8_line_encodes_as_strict_utf8_in_diff(self):
+        # r2el/F-C2-2: a non-UTF-8 byte inside the .env managed block is read
+        # losslessly (surrogateescape); the replaced line must not carry a lone
+        # surrogate into the human or --json diff.
+        bad = "\udcff"
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            env_file = home / ".agentmemory" / ".env"
+            env_file.parent.mkdir(parents=True)
+            env_file.write_bytes(b"# === optimax context-stack managed block ===\nBAD=\xff\n# === end optimax context-stack managed block ===\n")
+            ctx = stack.si.Context(home=home, env={}, platform="linux", machine="x86_64")
+            plan = stack.si.plan_agentmemory_env(ctx)
+            self.assertEqual(plan["action"], "replace", plan)
+            before = stack._read_text_lossless(env_file)
+            self.assertIn(bad, before)
+            diff = stack.unified(before, plan["text"], plan["path"])
+        self.assertNotIn(bad, diff)
+        self.assertIn("\\udcff", diff)
+        diff.encode("utf-8")
+        json.dumps({"diff": diff}, ensure_ascii=False).encode("utf-8")
+        json.dumps({"diff": diff}).encode("utf-8")
+
+    def test_gitignore_managed_block_with_non_utf8_line_encodes_as_strict_utf8_in_diff(self):
+        # r2exh/F-C2-2: same root via plan_gitignore_block's lossless "before".
+        bad = "\udcff"
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "proj"
+            project.mkdir()
+            (project / ".gitignore").write_bytes(
+                b"# === agentmemory managed block ===\nBAD=\xff\n# === end agentmemory managed block ===\n")
+            plan = stack.si.plan_gitignore_block(project)
+            self.assertEqual(plan["action"], "repair", plan)
+            self.assertIn(bad, plan["before"])
+            diff = stack.unified(plan["before"], plan["text"], plan["path"])
+        self.assertNotIn(bad, diff)
+        self.assertIn("\\udcff", diff)
+        diff.encode("utf-8")
+        json.dumps({"diff": diff}, ensure_ascii=False).encode("utf-8")
+        json.dumps({"diff": diff}).encode("utf-8")
+
+    def test_unified_diff_escapes_non_surrogateescape_lone_surrogates_too(self):
+        # Advisor S1: every lone surrogate U+D800-U+DFFF, not only \\udc80-\\udcff.
+        diff = stack.unified("A=\ud800\n", "A=1\n", Path("/home/u/.agentmemory/.env"))
+        self.assertNotIn("\ud800", diff)
+        self.assertIn("\\ud800", diff)
+        diff.encode("utf-8")
+
 
 class ChildEnvScratchTests(unittest.TestCase):
     def _controller(self, env):
