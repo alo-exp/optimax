@@ -96,6 +96,16 @@ t_harness_timing_slow_timeout() {
   check "timing slow: fake pi gone" '[ $alive = 0 ]' "$C/out"
 }
 
+t_harness_stubborn_pids_child_late() {
+  local bgpid fakepid_expected childpid ppid
+  bgpid=999990; fakepid_expected=999991
+  printf '%s\n%s\n' "$bgpid" "$fakepid_expected" > "$C/pids.stubborn"
+  childpid=; ppid=; fakepid=
+  _stubborn_child_pids "$C/out" "$bgpid" "$C/pids.stubborn" 2
+  check "stubborn pids: fakepid is fake pid line" '[ "$fakepid" = "$fakepid_expected" ]' ""
+  check "stubborn pids: childpid is not fake pid" '[ "$childpid" != "$fakepid_expected" ]' ""
+}
+
 # --- doc cases: README must match live pirun.sh (lists derived from pirun.sh by grep) ---
 
 _docdir() { printf '%s' "$HERE"; }
