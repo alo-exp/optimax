@@ -895,6 +895,28 @@ class InstallTests(StackCase):
         self.assertNotIn("project_files", result.get("opt_ins_not_kept", []), result)
         self.assertNotIn("project_files", result.get("rewire", {}).get("failed_opt_ins", []), result)
 
+    def test_update_unplanned_preexisting_gitignore_does_not_keep_project_files_opt_in(self):
+        # r3emd/F-C2-1 (update path): leanctx is the only wired tool, so the
+        # post-update rewire plans neither gated project change. A correct
+        # .gitignore block that merely pre-exists must not keep the fresh
+        # project_files root grant: the already-correct excuse counts only
+        # when this command planned the .gitignore.
+        self.fake_tools(("lean-ctx",))
+        self.hosts(codex=False)
+        (self.proj / ".git").mkdir()
+        code, result = self.js("wire", "--tools", "leanctx", "--platform", "claude", "--yes")
+        self.assertEqual(code, 0, result)
+        (self.proj / ".gitignore").write_text(stack.si.GITIGNORE_BLOCK)
+        code, result = self.js("update", "--tools", "leanctx", "--yes", "--platform", "claude",
+                               "--opt-in", "project_files", "--project", str(self.proj))
+        self.assertEqual(code, 0, result)
+        self.assertIn("rewire", result, result)
+        self.assertIn("project_files", result["rewire"].get("failed_opt_ins", []), result)
+        self.assertIn("project_files", result.get("opt_ins_not_kept", []), result)
+        self.assertFalse(stack.si.opted_in_for(self.proj, self.home, self.env), result)
+        self.assertFalse(stack.si.opted_in("project_files", self.home, self.env), result)
+        self.assertEqual(stack.si.project_roots(self.home, self.env), [], result)
+
     def test_rewire_keeps_fresh_project_files_opt_in_when_gitignore_written(self):
         # r2emx/F-C2-1 (written branch): agentmemory is the only wired tool
         # and the post-update rewire writes the .gitignore managed block in
@@ -5878,6 +5900,31 @@ class FailedGateWithdrawsOptInTests(StackCase):
         self.assertFalse(stack.si.opted_in("project_files", self.home, self.env), result)
         self.assertEqual(stack.si.project_roots(self.home, self.env), [], result)
         self.assertFalse((self.proj / ".gitignore").exists())
+
+    def test_preexisting_correct_gitignore_does_not_keep_unplanned_project_files_opt_in(self):
+        # r3emd/F-C2-1: a leanctx-only wire plans neither gated project change
+        # (no agentmemory .gitignore, no Graphify index), so a fresh
+        # project_files opt-in must be withdrawn even when the project
+        # .gitignore already happens to hold the correct block. The excuse
+        # for an already-correct .gitignore only counts when this command
+        # planned that .gitignore; pre-existing correctness alone does not
+        # keep the root grant the CHANGELOG promises is withdrawn.
+        for ci in (False, True):
+            with self.subTest(ci=ci):
+                self.setUp()
+                self.full_stack()
+                (self.proj / ".git").mkdir()
+                (self.proj / ".gitignore").write_text(stack.si.GITIGNORE_BLOCK)
+                env = {"CI": "true"} if ci else None
+                code, result = self.js("wire", "--tools", "leanctx", "--yes", "--platform", "claude",
+                                       "--opt-in", "project_files", "--project", str(self.proj), env=env)
+                self.assertEqual(code, 0, result)
+                self.assertTrue(result["ok"], result)
+                self.assertIn("project_files", result.get("failed_opt_ins", []), result)
+                self.assertIn("project_files", result.get("opt_ins_not_kept", []), result)
+                self.assertFalse(stack.si.opted_in_for(self.proj, self.home, self.env), result)
+                self.assertFalse(stack.si.opted_in("project_files", self.home, self.env), result)
+                self.assertEqual(stack.si.project_roots(self.home, self.env), [], result)
 
     def test_no_wire_tools_does_not_keep_project_files_opt_in(self):
         # om/F-P3-4 (early return): build_wire returns before the project section when
