@@ -1858,6 +1858,14 @@ t_doc_exit_map() {
   check "doc exit map: Other codes pass through stays" 'grep -q "Other codes pass through from pi" "$readme"' ""
 }
 
+t_doc_signal_forward_term() {
+  local readme=$HERE/README.md
+  [ -f "$readme" ] || { check "doc sigfwd: readme exists" 'false' ""; return; }
+  check "doc sigfwd: README says TERM to pi for any trapped signal" 'grep -qE "sends? .?TERM.? to pi.*(any|each|whichever) of these|any of these signals.*TERM.? to pi" "$readme"' ""
+  check "doc sigfwd: README still says pi killed after 10 seconds for trapped signals" 'grep -q "killed after 10 seconds" "$readme" && grep -qE "TERM.*process group.*killed after 10 seconds|sends? .?TERM.? to pi" "$readme"' ""
+  return 0
+}
+
 t_slot_mkdir_error_fails_fast() {
   local real bg rc i exited early noslots lockheld
   real=$(command -v mkdir)
