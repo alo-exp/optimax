@@ -1,0 +1,79 @@
+#!/bin/bash
+# test-fixes.sh: focused regression cases for pirun.sh, one function per case (t_<id>_<behaviour>).
+# Usage: test-fixes.sh [-k GLOB] [-l]
+#   -k GLOB   run only cases whose name matches GLOB
+#   -l        list case names, run none
+# Each case runs in its own subshell with its own newcase (see testlib.sh).
+# Prints "pass=N fail=M"; exits non-zero on any failure, or if -k matched nothing.
+# Timing cases carry _timing_ in their name. Light only: use a fake pi, never real pi.
+HERE=$(cd "$(dirname "$0")" && pwd -P)
+. "$HERE/testlib.sh"
+
+t_harness_guard_aborts_on_real_state() {
+  local out rc
+  PISTATE=$HOME/.local/state/piruntest-$RANDOM
+  out=$({ guard; } 2>&1); rc=$?
+  check "guard aborts, exit 99" '[ $rc = 99 ]' ""
+  check "guard names PISTATE" 'case $out in *"isolation guard: PISTATE"*) true;; *) false;; esac' ""
+  check "guard touched nothing under HOME" '[ ! -e "$PISTATE" ]' ""
+}
+
+t_harness_guard_passes_case_dir() {
+  local rc
+  guard; rc=$?
+  check "guard passes case dir" '[ $rc = 0 ]' ""
+}
+
+t_harness_smoke_finish() {
+  local rc
+  runp --prompt finish; rc=$?
+  check "smoke finish: exit 0" '[ $rc = 0 ]' "$C/out"
+  check "smoke finish: reason finished" '[ "$(field $C/out reason)" = finished ]' "$C/out"
+}
+
+t_harness_timing_slow_timeout() {
+  local rc s e took pid alive last
+  s=$(date +%s)
+  runp --timeout 2 --prompt slow; rc=$?
+  e=$(date +%s); took=$((e-s))
+  check "timing slow: exit 124" '[ $rc = 124 ]' "$C/out"
+  check "timing slow: reason timeout" '[ "$(field $C/out reason)" = timeout ]' "$C/out"
+  check "timing slow: within 6s" '[ $took -lt 6 ]' "$C/out"
+  check "timing slow: fake pi pid recorded" '[ -s "$C/pids" ]' "$C/out"
+  last=$(tail -1 "$C/pids" 2>/dev/null); pid=$last; alive=0
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && alive=1
+  check "timing slow: fake pi gone" '[ $alive = 0 ]' "$C/out"
+}
+
+main() {
+  local filter= list_only= t names="" matched=0 out line cp cf rc
+  while [ $# -gt 0 ]; do
+    case $1 in
+      -k) filter=$2; shift 2;;
+      -l) list_only=1; shift;;
+      *) echo "test-fixes.sh: unknown arg $1" >&2; exit 2;;
+    esac
+  done
+  names=$(declare -F | awk '{print $3}' | grep '^t_' | sort)
+  if [ -n "$list_only" ]; then printf '%s\n' "$names"; return 0; fi
+  pass=0; fail=0
+  for t in $names; do
+    if [ -n "$filter" ]; then case $t in $filter) :;; *) continue;; esac; fi
+    matched=$((matched+1))
+    out=$( ( trap - EXIT; pass=0; fail=0; newcase; "$t"; rc=$?; if [ $rc -ne 0 ]; then fail=$((fail+1)); echo "FAIL $t :: case exited $rc"; fi; printf 'CASE\t%s\t%s\t%s\n' "$t" "$pass" "$fail" ) 2>&1 )
+    printf '%s\n' "$out"
+    line=$(printf '%s\n' "$out" | grep '^CASE' | tail -1)
+    if [ -n "$line" ]; then
+      cp=$(printf '%s' "$line" | cut -f3); cf=$(printf '%s' "$line" | cut -f4)
+      pass=$((pass+${cp:-0})); fail=$((fail+${cf:-0}))
+    else
+      fail=$((fail+1)); echo "FAIL $t :: no result (crashed?)"
+    fi
+  done
+  if [ -n "$filter" ] && [ $matched = 0 ]; then echo "FAIL -k $filter matched nothing"; fail=$((fail+1)); fi
+  echo "pass=$pass fail=$fail"
+  [ $fail = 0 ]
+}
+
+pass=0; fail=0
+main "$@"
