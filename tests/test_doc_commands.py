@@ -1553,6 +1553,16 @@ class ChangelogRound3DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('now names only a root spawn as denied', 'a nested or inherited-cwd dispatch is not judged against the standing default'), "the newest CHANGELOG section")
 
+class ChangelogRound4DocTests(DocTestCase):
+    """0.7.6 round 4: each user-visible fix is a plain sentence in the newest CHANGELOG section."""
+
+    def newest(self):
+        return normal(ChangelogDocTests().section())
+
+    def test_codex_dispatch_denial_names_up_to_four_pending_runs_and_points_to_status(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('the codex dispatch denial that lists pending runs names the task name for up to four of them', 'says how many more it left out', "points to `status`, which lists every pending run's task name"), "the newest CHANGELOG section")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
