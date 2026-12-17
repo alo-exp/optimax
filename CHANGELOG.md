@@ -456,6 +456,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - LeanCTX config repair refuses paths outside the authorized home or XDG config directory before backing up or invoking LeanCTX.
 - LeanCTX config repair restores the original file or its absence if the update cannot be validated, and reports any rollback failure.
 - Wiring does not keep a new LeanCTX execute-languages opt-in when LeanCTX is not installed or not selected.
+- `install`/`update` no longer withdraw a fresh `leanctx_execute_languages` opt-in when lean-ctx is wired and both languages are already allowed, so the post-install re-wire keeps it as `wire` does.
 - Retirement treats a whitespace-only Codex config as empty, so it can remove retired hooks on Python 3.9 and 3.10 without editing the TOML.
 - Agentmemory registrations with a missing absolute `npx` path are no longer accepted as native registrations.
 - Claude MCP adoption replaces conflicting HTTP transport fields with the intended stdio registration, and verification flags unconverted entries.
