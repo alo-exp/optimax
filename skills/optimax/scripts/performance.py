@@ -192,11 +192,16 @@ def _shell_word(value):
     return activation._shell_path(value, "<path>", windows=sys.platform == "win32")
 
 
+def _dispatch_compatible(session):
+    """Whether `session` passes the session-id grammar `prepare`, the guard and `receipt.py` accept."""
+    return isinstance(session, str) and _SESSION_ID.fullmatch(session) is not None and set(session) != {"."}
+
+
 def _session_id(value):
     """A session id the dispatch guard and the receipt command also accept; anything else would be switched on
     here and never guarded there."""
     _string(value, "session")
-    if not _SESSION_ID.fullmatch(value) or set(value) == {"."}:
+    if not _dispatch_compatible(value):
         raise ValueError("session must be 1 to 128 characters: letters, digits and . _ : - (not only dots)")
 
 def _validate_mode(platform, mode):
@@ -1966,6 +1971,11 @@ class Engine:
                          ("effective_model_id", '"<model id from the receipt>"'),
                          ("effective_effort", '"<effort from the receipt>"'),
                          ("execution_id", '"<agent or thread id>"'), ("verified", "<true|false>")]
+        # A recorded legacy id that is not dispatch-compatible would be refused by `prepare` and
+        # `receipt.py`, so status prints no prepare or receipt template for it; `assess` only labels
+        # the session, so its stdin template stays.
+        if not _dispatch_compatible(session):
+            return dict(assess_template=command("assess", assess_fields))
         platforms = [platform] if platform in ("claude", "codex") else ["claude", "codex"]
         receipt = " or ".join(_receipt_commands(platforms, session, None, windows))
         return dict(
