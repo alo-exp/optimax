@@ -428,7 +428,11 @@ def unified(before, after, path):
             return shown
         if shown.startswith(("+", "-")):
             shown = stack_redact.mask_url(shown)
-        return mask_secrets(shown)
+        shown = mask_secrets(shown)
+        # A line read losslessly (surrogateescape) may carry a lone surrogate; it cannot be
+        # encoded as UTF-8 by a human or --json consumer. Show it as its visible escape,
+        # as stack_hosts._dump_json does.
+        return re.sub("[\ud800-\udfff]", lambda m: "\\u{:04x}".format(ord(m.group())), shown)
     # Only the first two lines difflib emits are the ``--- a/...`` / ``+++ b/...`` file headers; every later
     # ``+``/``-`` line is content, even when the changed line itself starts with ``++`` or ``--``.
     return "".join(_shown(line, index < 2) for index, line in enumerate(diff + extra))
