@@ -1655,6 +1655,17 @@ t_exit_segv_killed() {
 }
 
 
+t_doc_exit_map() {
+  local readme=$HERE/README.md
+  [ -f "$readme" ] || { check "doc exit map: readme exists" 'false' ""; return; }
+  check "doc exit map: timeout is 124 or 137 once bound reached" 'grep -qE "timeout.*124 or 137.*bound|124 or 137.*bound.*reached|124.*137.*elapsed.*TO|timeout.*124.*137.*once the bound" "$readme"' ""
+  check "doc exit map: launch-failed 65 71 125 126 127 with no events" 'grep -qE "launch-failed.*65.*71.*125.*126.*127.*no events|65, 71, 125, 126 or 127 with no events" "$readme"' ""
+  check "doc exit map: killed is 128 plus signal 129 to 159" 'grep -qE "killed.*128 plus.*129 to 159|128 plus the signal number \\(129 to 159\\)" "$readme"' ""
+  check "doc exit map: other codes give error" 'grep -qE "other codes.*error|Other.*codes.*error" "$readme"' ""
+  check "doc exit map: Other codes pass through stays" 'grep -q "Other codes pass through from pi" "$readme"' ""
+}
+
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
