@@ -190,6 +190,7 @@ if cmd == "running":   # running PREFIX PID STARTED TRY CHILD SLOT HOLDS HELD
         "child": int(child) if child else None, "slot": slot or None,
         "holds": int(holds or 0), "held_secs": int(held or 0)}) + "\n")
 elif cmd == "ended":   # ended PREFIX PID STARTED RC REASON SIGNAL TRIES HOLDS HELD EXTRACT
+    signal.signal(signal.SIGINT, signal.SIG_IGN); signal.signal(signal.SIGTERM, signal.SIG_IGN); signal.signal(signal.SIGHUP, signal.SIG_IGN)
     pid, started, rc, reason, sig, tries, holds, held, extract = sys.argv[3:12]
     _rerr = report(p, extract); ended(p, pid, started, rc, reason, sig, tries, holds, held, _rerr)
 elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: detach, wait for pirun to go, finish its records if it was killed
