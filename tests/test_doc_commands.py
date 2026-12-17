@@ -1378,6 +1378,11 @@ class ChangelogRound2DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ("a fresh `project_files` opt-in is withdrawn when the `.gitignore` plan is refused", "the graphify index then fails or never runs", "it is kept only when a gated project change demonstrably happened in that command"), "the newest CHANGELOG section")
 
+    def test_rewire_judges_a_fresh_opt_in_by_work_that_completed(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ("a blocked lean-ctx rules block no longer keeps `repair_tool_config`", "a successful graphify index keeps `project_files`"), "the newest CHANGELOG section")
+
+
 
 
 
