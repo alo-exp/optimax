@@ -91,7 +91,7 @@ The `.stop` record is JSON. Fields: `state` (`running` or `ended`), `pid`, `star
 | 65 | Launch failed (`sandbox-exec` bad profile), with no events written. |
 | 71 | Launch failed (`sandbox-exec` nested or denied), with no events written. |
 | 124 | Timeout. |
-| 125 | Launch failed (including an unusable `PISLOTS` or `PISTATE` that cannot be created), or another `pirun` already uses this `--out`. The second run exits at once and touches none of the first run's files. |
+| 125 | Launch failed (including an unusable `PISLOTS` or `PISTATE` that cannot be created, or a lock that cannot be taken at all because its dir cannot be made), or another `pirun` already uses this `--out`. The second run exits at once and touches none of the first run's files. |
 | 126 | Launch failed (the command exists but cannot run). |
 | 127 | Pi not found. This is also `launch-failed`. |
 | 137 | Killed with `SIGKILL`, or killed at the timeout bound. |
@@ -106,7 +106,7 @@ An optional hard cap is `PIHARDCAP`. If set, it limits all live slots in `PISLOT
 
 Pools come from the model. The `omniroute/` prefix is dropped. The Ember aliases (`ember-1.1-free`, `muse-code/muse-ember*`) share pool `ember`. A `PIPOOLS` file of `GLOB POOL` lines can add more pools. Any other model is its own pool, with each non `[A-Za-z0-9._-]` character replaced by `_`.
 
-Each pool has an AIMD-t limit in `PISTATE/pools/<pool>`. A pool starts at `PIPOOLSTART` (default 3) runs at once. It gains 1 per `PIPOOLSTEP` (default 300) seconds while it has a running lane and no recent error. The most is `PIPOOLMAX` (default 12). A `--retry-on` error halves the limit, to at least 1. A hold freezes growth. A pool unused for `PIPOOLIDLE` (default 3600) seconds starts again at `PIPOOLSTART`. A wait for room logs `pool wait <pool> cap=<n>` in `PREFIX.model`.
+Each pool has an AIMD-t limit in `PISTATE/pools/<pool>`. A pool starts at `PIPOOLSTART` (default 3) runs at once. It gains 1 per `PIPOOLSTEP` (default 300) seconds while it has a running lane and no recent error. The most is `PIPOOLMAX` (default 12). A `--retry-on` error halves the limit, to at least 1. A hold freezes growth. A pool unused for `PIPOOLIDLE` (default 3600) seconds starts again at `PIPOOLSTART`. A wait for room logs `pool wait <pool> cap=<n>` in `PREFIX.model`. When the pool's lock cannot be taken after an error, the limit is not changed and `pool state not updated: cannot take lock <dir> <time>` is logged in `PREFIX.model`; the run goes on.
 
 Slots are lock directories `PISLOTS/s<n>` with `n` from 1 up, so `s1`, `s2`, and so on. Each holds the owner's pid and pool. They are polled every `PIWAIT` (default 20) seconds. A slot whose owner is gone is reclaimed. The default `PISLOTS` is `~/.local/state/pirun/slots`.
 
