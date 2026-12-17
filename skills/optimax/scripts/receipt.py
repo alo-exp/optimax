@@ -318,7 +318,7 @@ def _claude_transcripts_for_run(run_id, session_id, projects_dir=None, *, explic
 
     _claude_lookup_time(expired)
     root = _claude_projects(projects_dir)
-    if root.is_symlink() or not root.is_dir():
+    if not root.is_dir():
         return []
     remaining, matches = 4096, []
     with os.scandir(root) as projects:

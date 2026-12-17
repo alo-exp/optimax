@@ -285,6 +285,50 @@ class ClaudeReceiptTests(ReceiptTestCase):
         self.assertEqual(out["execution_id"], LIVE_AGENT)
         self.assertEqual(out["source_path"], str(link / (LIVE_AGENT_REL + ".jsonl")))
 
+    @_hostcase.needs_symlinks
+    def test_run_lookup_skips_a_symlinked_project_dir_inside_the_root(self):
+        run = "c" * 32
+        marker = "optimax-run: " + run
+        path = self.live_path()
+        lines = path.read_bytes().split(b"\n")
+        first = json.loads(lines[0])
+        first["message"]["content"] = marker
+        lines[0] = json.dumps(first).encode()
+        path.write_bytes(b"\n".join(lines))
+        project = self.projects / "-fixture-live-r2"
+        self.assertTrue(project.is_dir())
+        link = self.projects / "-fixture-linked-project"
+        link.symlink_to(project, target_is_directory=True)
+        # The real project dir still resolves; the linked alias must not
+        # add a second match (that would be ambiguous) or replace the real one.
+        code, out, err = self.run_script("claude", "--session-id", LIVE_SESSION, "--run-id", run,
+                                         "--projects-dir", str(self.projects))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["execution_id"], LIVE_AGENT)
+        self.assertEqual(out["source_path"], str(path))
+
+    @_hostcase.needs_symlinks
+    def test_run_lookup_skips_a_symlinked_session_dir_inside_the_root(self):
+        run = "d" * 32
+        marker = "optimax-run: " + run
+        path = self.live_path()
+        lines = path.read_bytes().split(b"\n")
+        first = json.loads(lines[0])
+        first["message"]["content"] = marker
+        lines[0] = json.dumps(first).encode()
+        path.write_bytes(b"\n".join(lines))
+        real_session = self.projects / "-fixture-live-r2" / LIVE_SESSION
+        self.assertTrue(real_session.is_dir())
+        holder = self.projects / "-fixture-linked-session"
+        holder.mkdir()
+        link = holder / LIVE_SESSION
+        link.symlink_to(real_session, target_is_directory=True)
+        code, out, err = self.run_script("claude", "--session-id", LIVE_SESSION, "--run-id", run,
+                                         "--projects-dir", str(self.projects))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["execution_id"], LIVE_AGENT)
+        self.assertEqual(out["source_path"], str(path))
+
     def test_session_id_narrows_and_wrong_session_is_not_found(self):
         code, out, err = self.claude(LIVE_AGENT, "--session-id", LIVE_SESSION)
         self.assertEqual(code, 0, err)
