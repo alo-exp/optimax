@@ -2187,6 +2187,14 @@ def execute_wire(c, view, w, post_install=True):
         # A CI skip below is a reported skip, not a failure, so it never withdraws; and when
         # leanctx is wired and telemetry is already "off" the gated state already holds.
         failed.add("telemetry_off")
+    if view.opt("telemetry_off") and "leanctx" in w.wire_tools and w.telemetry == "off" and not ci \
+            and "telemetry_off" not in failed:
+        # r2el/F-C2-3: telemetry is already off, so the gated state already
+        # holds (as the project_files comment puts it) and no command need run.
+        # Record completion so a leanctx-only rewire with no other work keeps
+        # the fresh opt-in instead of withdrawing it as if nothing ran.
+        # None (an unknown status) never counts, and never under CI.
+        w.completed_gates.add("telemetry_off")
     if view.opt("telemetry_off") and "leanctx" in w.wire_tools and w.telemetry != "off":
         if ci:
             result["notes"].append("lean-ctx telemetry not changed (CI)")
