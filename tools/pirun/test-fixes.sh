@@ -646,6 +646,40 @@ PYEOF
   check "term after exit: stop finished exit 0" '[ "$(field $C/out reason)" = finished ] && [ "$(field $C/out exit)" = 0 ]' "$C/out"
 }
 
+t_signal_timing_group_int_report_no_traceback() {
+  local bg ppid rc i ex1
+  cat > "$C/slow.py" <<PYEOF
+import time
+open("$C/rep.started", "w").write("started\n")
+time.sleep(6)
+print("done")
+PYEOF
+  set -m
+  runp --report "$C/slow.py" --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/rep.started" ]; do sleep 0.2; i=$((i+1)); done
+  ppid=
+  i=0
+  while [ $i -lt 100 ]; do
+    ppid=$(field $C/out pid)
+    [ -n "$ppid" ] && [ "$ppid" != 0 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  [ -n "$ppid" ] && kill -INT -- -"$bg" 2>/dev/null
+  wait "$bg" 2>/dev/null; rc=$?
+  set +m
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  ex1=$(cat "$C/out.exit" 2>/dev/null)
+  echo "$bg" >> "$C/pids"; [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "group int report no traceback: pirun rc 130" '[ $rc = 130 ]' "$C/out"
+  check "group int report no traceback: .exit 130" '[ "$(cat $C/out.exit 2>/dev/null)" = 130 ]' "$C/out"
+  check "group int report no traceback: no Traceback in run.log" '! grep -q Traceback "$C/run.log" 2>/dev/null' "$C/out"
+  check "group int report no traceback: no KeyboardInterrupt in run.log" '! grep -q KeyboardInterrupt "$C/run.log" 2>/dev/null' "$C/out"
+  if grep -q Traceback "$C/run.log" 2>/dev/null; then echo "     run.log traceback lines:"; grep -A3 -B1 Traceback "$C/run.log" 2>/dev/null | head -20; fi
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
