@@ -166,6 +166,23 @@ t_validate_env_leading_zero_is_base10() {
   check "envlz retry: no base error" '! printf "%s" "$err" | grep -q "value too great for base"' ""
 }
 
+t_paths_cwd_ignores_cdpath() {
+  local rc out want
+  mkdir -p "$C/wd2" "$C/else/wd2"
+  cat > "$C/cwdpi.sh" <<'EOF2'
+#!/bin/bash
+for m; do :; done
+pwd -P > "$CWDLOG"
+echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}'
+EOF2
+  chmod +x "$C/cwdpi.sh"
+  want=$(cd "$C/wd2" && pwd -P)
+  out=$({ cd "$C" && CWDLOG="$C/pi.cwd" CDPATH="$C/else" runp --cwd wd2 --pi "$C/cwdpi.sh" --prompt finish; } 2>&1); rc=$?
+  check "cdpath: rc 0" '[ $rc = 0 ]' "$C/out"
+  check "cdpath: pi pwd is C/wd2" '[ "$(cat "$C/pi.cwd" 2>/dev/null)" = "$want" ]' "$C/out"
+  check "cdpath: pirun stdout empty" '[ -z "$out" ]' ""
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
