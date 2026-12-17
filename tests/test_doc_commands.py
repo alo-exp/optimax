@@ -1592,7 +1592,8 @@ class InstallDocTests(DocTestCase):
         self.assertDocHas(normal(text), "claude -p", "INSTALL.md")
         # r2sl/F-C4-3: the unset-session denial needs a standing default ON with a recorded user id
         # (dispatch_guard._unset_default); an env-only ON without an id allows dispatch and Stop.
-        for name in ("site/content/help/install.md", "INSTALL.md"):
+        # r3e0/F-C3-1: platforms.md carries the same non-interactive Claude paragraph, so it is pinned here too.
+        for name in ("site/content/help/install.md", "INSTALL.md", "skills/optimax/references/platforms.md"):
             with self.subTest(doc=name):
                 doc_text = normal(read(name))
                 self.assertDocHas(doc_text, "under a standing default on with a recorded user id a denied `on` leaves the session unset", name)
