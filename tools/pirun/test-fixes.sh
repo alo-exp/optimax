@@ -367,6 +367,48 @@ t_doc_report_timeout() {
   check "doc report timeout: extract killed with its process group" 'grep -qiE "extract.*killed.*process group|killed with its process group" "$readme"' ""
 }
 
+t_report_unwritable_still_records() {
+  local rc
+  cat > "$C/ok.py" <<PYEOF
+print("ok")
+PYEOF
+  mkdir "$C/out.report.md"
+  runp --report "$C/ok.py" --prompt finish >/dev/null 2>&1; rc=$?
+  check "unwritable: rc 0" '[ $rc = 0 ]' "$C/out"
+  check "unwritable: state ended" '[ "$(field $C/out state)" = ended ]' "$C/out"
+  check "unwritable: reason finished exit 0" '[ "$(field $C/out reason)" = finished ] && [ "$(field $C/out exit)" = 0 ]' "$C/out"
+  check "unwritable: .exit 0" '[ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+  check "unwritable: report_error not empty" '[ -n "$(field $C/out report_error)" ]' "$C/out"
+}
+
+t_report_extract_failure_sets_report_error() {
+  local rc
+  cat > "$C/bad.py" <<PYEOF
+print("half")
+import sys; sys.exit(3)
+PYEOF
+  runp --report "$C/bad.py" --prompt finish >/dev/null 2>&1; rc=$?
+  check "extract fail: rc 0" '[ $rc = 0 ]' "$C/out"
+  check "extract fail: reason finished" '[ "$(field $C/out reason)" = finished ]' "$C/out"
+  check "extract fail: report_error is extract exit 3" '[ "$(field $C/out report_error)" = "extract exit 3" ]' "$C/out"
+  check "extract fail: report holds half" 'grep -q "^half$" "$C/out.report.md" 2>/dev/null' "$C/out"
+  cat > "$C/good.py" <<PYEOF
+print("good")
+PYEOF
+  runp --out "$C/out2" --report "$C/good.py" --prompt finish >/dev/null 2>&1; rc=$?
+  check "extract good: rc 0" '[ $rc = 0 ]' "$C/out2"
+  check "extract good: report_error empty" '[ -z "$(field $C/out2 report_error)" ]' "$C/out2"
+  check "extract good: report holds good" 'grep -q "^good$" "$C/out2.report.md" 2>/dev/null' "$C/out2"
+}
+
+t_doc_report_error() {
+  local readme=$HERE/README.md
+  [ -f "$readme" ] || { check "doc report_error: readme exists" 'false' ""; return; }
+  check "doc report_error: .stop fields list report_error" 'grep -q "report_error" "$readme"' ""
+  check "doc report_error: set only on timeout/fail/non-zero" 'grep -qiE "report_error.*(only|when).*timed out|only when the report timed out" "$readme"' ""
+  check "doc report_error: stop and exit written either way" 'grep -qiE "report_error.*either way|\\.stop.*and.*\\.exit.*either way|written either way" "$readme"' ""
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
