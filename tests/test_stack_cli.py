@@ -750,6 +750,32 @@ class InstallTests(StackCase):
         self.assertNotIn("telemetry_off", result.get("rewire", {}).get("failed_opt_ins", []), result)
 
     @needs_toml
+    def test_rewire_keeps_fresh_execute_languages_opt_in_when_already_allowed(self):
+        # r2emd/F-C2-1 (execute-languages half): leanctx is the only wired
+        # tool and both gated languages are already allowed, so the
+        # post-install rewire plans no execute-languages write. The gated
+        # state already holds (plan_leanctx_execute_languages returns None,
+        # as wire accepts), so the fresh opt-in counts as completed and
+        # must be kept, not withdrawn as if no gated work had run.
+        self.fake_tools(("lean-ctx",))
+        self.hosts(codex=False)
+        code, result = self.js("wire", "--tools", "leanctx", "--platform", "claude", "--yes",
+                               "--opt-in", "leanctx_execute_languages")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(tomllib.loads(self.leanctx_toml.read_text())["execute_allowed_languages"],
+                         ["python", "javascript"], result)
+        self.assertTrue(stack.si.opted_in("leanctx_execute_languages", self.home, self.env), result)
+        stack.si.opt_out(["leanctx_execute_languages"], "test fixture", self.home, self.env)
+        self.assertFalse(stack.si.opted_in("leanctx_execute_languages", self.home, self.env))
+        code, result = self.js("update", "--tools", "leanctx", "--yes", "--platform", "claude",
+                               "--opt-in", "leanctx_execute_languages")
+        self.assertEqual(code, 0, result)
+        self.assertIn("rewire", result, result)
+        self.assertTrue(stack.si.opted_in("leanctx_execute_languages", self.home, self.env), result)
+        self.assertNotIn("leanctx_execute_languages", result.get("opt_ins_not_kept", []), result)
+        self.assertNotIn("leanctx_execute_languages", result.get("rewire", {}).get("failed_opt_ins", []), result)
+
+    @needs_toml
     def test_rewire_keeps_fresh_telemetry_off_when_already_off(self):
         # r2el/F-C2-3: leanctx is the only wired tool and its telemetry is
         # already off, so the post-install rewire runs no leanctx config
