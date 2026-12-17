@@ -2145,6 +2145,29 @@ def execute_wire(c, view, w, post_install=True):
                 result["drift"].append(change.description)
             elif change.kind == "blocked":
                 result["errors"].append(change.description)
+        blocked_paths = {str(change.path) for change in changes if change.kind == "blocked"}
+        # r2ehi/F-C2-1: judge each host gate on its own paths, mapped the way
+        # build_wire maps them (the finals enabling that gate alone change
+        # over the ungated plan), plus the gate's own files when they are
+        # blocked outright (no write is planned for them to diff). A gate
+        # whose file applied is completed even if a sibling gate's file
+        # failed; a skipped (CI) apply completes and fails no gate.
+        gate_paths = {}
+        if any(gate_flags.values()):
+            settings_key = str(hosts_mod.claude_settings_path(c.home, c.env))
+            static_owned = {
+                "disable_cm_plugin": {settings_key},
+                "remove_conflicting_hooks": {settings_key,
+                                             str(hosts_mod.codex_hooks_path(c.home, c.env))},
+            }
+            base_finals = _finals(plan_hosts(c, view, w, {}))
+            for gate, on in gate_flags.items():
+                if not on:
+                    continue
+                gate_finals = _finals(plan_hosts(c, view, w, {gate: True}))
+                gate_paths[gate] = {path for path, (before, after) in gate_finals.items()
+                                    if after != base_finals.get(path, [before, before])[1]}
+                gate_paths[gate] |= blocked_paths & static_owned.get(gate, set())
         applied = hosts_mod.apply(changes, c.env, c.home)
         if applied.skipped:
             result["host_writes_skipped"] = True
@@ -2153,15 +2176,23 @@ def execute_wire(c, view, w, post_install=True):
         result["backups"].extend(applied.backups)
         result["errors"].extend(applied.errors)
         result["notes"].extend(n for n in applied.notes if n not in result["notes"])
-        if applied.errors or any(ch.kind == "blocked" for ch in changes):
-            failed.update(g for g, on in gate_flags.items() if on)
-        elif not applied.skipped:
-            w.completed_gates.update(g for g, on in gate_flags.items() if on)
+        if not applied.skipped:
+            failed_paths = set(getattr(applied, "failed_paths", ()) or ())
+            # An error with no path (recording receipts) cannot be assigned
+            # to a gate, so it fails every opted-in host gate as before.
+            unpathable = bool(applied.errors) and not failed_paths
+            for gate, on in gate_flags.items():
+                if not on:
+                    continue
+                if unpathable or gate_paths.get(gate, set()) & (failed_paths | blocked_paths):
+                    failed.add(gate)
+                else:
+                    w.completed_gates.add(gate)
             # fh/F-P3-7: a drifting shared 'leanctx' entry yields an "info" not-disabling change,
             # neither an error nor blocked, yet the plugin stays enabled: the gated change did not
             # happen, so a fresh disable_cm_plugin opt-in must not be kept. A CI skip is above:
             # applied.skipped keeps the grant, as at 4b.
-            if gate_flags.get("disable_cm_plugin") and any(
+            if gate_flags.get("disable_cm_plugin") and "disable_cm_plugin" not in failed and any(
                     ch.kind == "info" and "not disabling" in ch.description for ch in changes):
                 failed.add("disable_cm_plugin")
                 w.completed_gates.discard("disable_cm_plugin")
