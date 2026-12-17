@@ -155,6 +155,17 @@ t_validate_leading_zero_is_base10() {
   check "lz08: no base error" '! printf "%s" "$err2" | grep -q "value too great for base"' ""
 }
 
+t_validate_env_leading_zero_is_base10() {
+  local rc err
+  err=$(PIPOOLSTART=03 PICPUHI=080 runp --prompt finish 2>&1 >/dev/null); rc=$?
+  check "envlz: finish rc 0" '[ $rc = 0 ] && [ "$(field $C/out reason)" = finished ]' "$C/out"
+  check "envlz: no base error" '! printf "%s" "$err" | grep -q "value too great for base"' ""
+  # arithmetic paths that use these values: retry halves PCAP (initialised from PIPOOLSTART)
+  err=$(PIPOOLSTART=08 PICPUHI=080 runp --out "$C/out2" --model omniroute/lz/m2 --prompt down --retry-on '"finalError":"503' --tries 2 --backoff 0 --hold-on 'never-matches-xyz' 2>&1 >/dev/null); rc=$?
+  check "envlz retry: rc 1 tries 2" '[ $rc = 1 ] && [ "$(field $C/out2 tries)" = 2 ]' "$C/out2"
+  check "envlz retry: no base error" '! printf "%s" "$err" | grep -q "value too great for base"' ""
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
