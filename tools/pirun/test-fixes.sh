@@ -1866,6 +1866,14 @@ t_doc_signal_forward_term() {
   return 0
 }
 
+t_doc_sweep_leftover() {
+  local readme=$HERE/README.md
+  [ -f "$readme" ] || { check "doc sweep: readme exists" 'false' ""; return; }
+  check "doc sweep: README says pi left in its process group is swept" 'grep -qE "pi left .*process group" "$readme"' ""
+  check "doc sweep: README says KILL 2 seconds after TERM" 'grep -qE "KILL.{0,40}2 seconds" "$readme"' ""
+  return 0
+}
+
 t_slot_mkdir_error_fails_fast() {
   local real bg rc i exited early noslots lockheld
   real=$(command -v mkdir)
