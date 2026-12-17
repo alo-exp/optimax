@@ -1088,6 +1088,13 @@ EOSLOW
   [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
   check "ignint: child seen" '[ -n "$childpid" ]' "$C/out"
   check "ignint: .stop pid equals bg pid (exec kept pid)" '[ "$ppid" = "$bg" ]' "$C/out"
+  # `child` appears as soon as pirun spawns timeout/sandbox-exec, long before
+  # the (slow) pi writes its log; only signal once pi has really started.
+  i=0
+  while [ $i -lt 75 ]; do
+    [ -f "$FAKELOG.all" ] && grep -q "m with spaces" "$FAKELOG.all" 2>/dev/null && break
+    sleep 0.2; i=$((i+1))
+  done
   [ -n "$ppid" ] && kill -INT "$ppid" 2>/dev/null
   i=0
   while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
@@ -1128,6 +1135,13 @@ EOSLOW
   i=0
   while [ $i -lt 100 ]; do childpid=$(field $C/out2 child); [ -n "$childpid" ] && break; sleep 0.2; i=$((i+1)); done
   [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+  # `child` appears as soon as pirun spawns timeout/sandbox-exec, long before
+  # the (slow) pi writes its log; only signal once pi has really started.
+  i=0
+  while [ $i -lt 75 ]; do
+    [ -f "$FAKELOG.all" ] && grep -q "line2" "$FAKELOG.all" 2>/dev/null && break
+    sleep 0.2; i=$((i+1))
+  done
   [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
   i=0
   while [ $i -lt 100 ] && [ ! -e "$C/out2.exit" ]; do sleep 0.2; i=$((i+1)); done
