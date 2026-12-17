@@ -1209,7 +1209,6 @@ _dead_pid() { local d; sleep 60 & d=$!; echo "$d" >> "$C/pids"; kill "$d" 2>/dev
 _no_slots() { local d; for d in "$1"/s*; do [ -e "$d" ] && return 1; done; return 0; }
 _stop_bg() { local pfx=$1 bg=$2 pp; pp=$(field "$pfx" pid 2>/dev/null); if [ -n "$pp" ]; then echo "$pp" >> "$C/pids"; kill -TERM "$pp" 2>/dev/null; else kill -TERM "$bg" 2>/dev/null; fi; _wait_bg "$bg" 25 || kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; }
 
-
 t_slot_timing_pidless_old_slot_reclaimed() {
   local bg rc ppid
   mkdir -p "$PISLOTS/s1"; : > "$PISLOTS/s1/pid"; printf 'codex_m1\n' > "$PISLOTS/s1/pool"
@@ -1227,7 +1226,6 @@ t_slot_timing_pidless_old_slot_reclaimed() {
   check "pidless old (no pid file): no s* left" '_no_slots "$PISLOTS"' "$C/o2"
 }
 
-
 t_slot_timing_pidless_young_slot_kept() {
   local bg rc i kept
   mkdir -p "$PISLOTS/s1"; : > "$PISLOTS/s1/pid"; printf 'codex_m1\n' > "$PISLOTS/s1/pool"
@@ -1241,7 +1239,6 @@ t_slot_timing_pidless_young_slot_kept() {
   if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/out" "$bg"; rc=$?; fi
   check "pidless young: completes exit 0 after s1 removed" '[ "$rc" = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
 }
-
 
 t_heavy_timing_pidless_old_slot_reclaimed() {
   local bg rc shim="$HERE/piheavy.sh"
@@ -1259,7 +1256,6 @@ EOSH1
   check "heavy pidless old: wrapped command exits 0 not 75" '[ "$rc" = 0 ]' ""
   check "heavy pidless old: wrapped command ran" '[ -e "$C/heavy.ran" ]' ""
 }
-
 
 t_doc_pislotgrace() {
   local readme=$HERE/README.md pirun=$HERE/pirun.sh row usage_txt
@@ -1322,7 +1318,6 @@ t_slot_timing_reap_honours_guard() {
   check "guard (3) watcher: slot dir still exists (watcher honoured guard)" '[ -d "$slot" ]' "$C/o3"
   rmdir "$(dirname "$slot")/.reap.$slotname" 2>/dev/null || rm -rf "$(dirname "$slot")/.reap.$slotname"
 }
-
 
 t_doc_reap_guard() {
   local readme=$HERE/README.md row
@@ -1421,7 +1416,6 @@ EOSE5
   if _wait_bg "$bg" 50; then wait "$bg" 2>/dev/null; hrc=$?; else kill -TERM "$bg" 2>/dev/null; _wait_bg "$bg" 25; wait "$bg" 2>/dev/null; hrc=$?; fi
   check "eperm owner heavy: exit 75 and slot kept, command not run" '[ "$hrc" = 75 ] && [ -d "$PIHEAVYDIR/h1" ] && [ "$(cat $PIHEAVYDIR/h1/pid 2>/dev/null)" = 1 ] && [ ! -e "$C/heavy.ran" ]' ""
 }
-
 
 t_doc_reap_eperm() {
   local readme=$HERE/README.md
@@ -1578,13 +1572,37 @@ t_validate_pislots_unusable_fails_fast() {
   check "unusable PISTATE: .stderr names the dir" 'grep -q "$C/file/state" "$C/o2.stderr" 2>/dev/null' "$C/o2"
 }
 
-
 t_doc_unusable_dirs() {
   local readme=$HERE/README.md row
   row=$(grep "125" "$readme" 2>/dev/null | grep -i "unusable" | head -1)
   check "doc unusable: README 125 row names unusable PISLOTS or PISTATE" '[ -n "$row" ] && { printf "%s" "$row" | grep -q "PISLOTS" || printf "%s" "$row" | grep -q "PISTATE"; }' ""
   return 0
 }
+
+
+t_slot_timing_dead_owner_reclaimed() {
+  local bg rc
+  _dead_pid
+  mkdir -p "$PISLOTS/s1"; printf '%s\n' "$DEADPID" > "$PISLOTS/s1/pid"; printf 'codex_m1\n' > "$PISLOTS/s1/pool"
+  PIPOOLSTART=1 runp --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/out" "$bg"; rc=$?; fi
+  check "dead owner: exit 0" '[ "$rc" = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+  check "dead owner: no s* left" '_no_slots "$PISLOTS"' "$C/out"
+}
+
+t_retry_timing_slot_free_during_backoff() {
+  local bg rc i seen
+  runp --retry-on 503 --backoff 6 --prompt flaky >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  seen=0; i=0
+  while [ $i -lt 100 ]; do grep -q "retry in 6s" "$C/out.model" 2>/dev/null && { seen=1; break; }; sleep 0.2; i=$((i+1)); done
+  check "slot free during backoff: backoff line seen" '[ "$seen" = 1 ]' "$C/out"
+  check "slot free during backoff: no s* dir during backoff" '_no_slots "$PISLOTS"' "$C/out"
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/out" "$bg"; rc=$?; fi
+  check "slot free during backoff: completes exit 0" '[ "$rc" = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+}
+
 
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
