@@ -1622,6 +1622,17 @@ t_exit_sandbox_codes_launch_failed() {
 }
 
 
+t_exit_126_127_after_events_error() {
+  local rc
+  runp --out "$C/o126ev" --prompt exit126ev; rc=$?
+  check "126ev: exit 126 reason error" '[ "$rc" = 126 ] && [ "$(cat $C/o126ev.exit 2>/dev/null)" = 126 ] && [ "$(field $C/o126ev reason)" = error ]' "$C/o126ev"
+  runp --out "$C/o127ev" --prompt exit127ev; rc=$?
+  check "127ev: exit 127 reason error" '[ "$rc" = 127 ] && [ "$(cat $C/o127ev.exit 2>/dev/null)" = 127 ] && [ "$(field $C/o127ev reason)" = error ]' "$C/o127ev"
+  runp --out "$C/o126" --prompt exit126; rc=$?
+  check "126 guard no events: launch-failed" '[ "$rc" = 126 ] && [ "$(field $C/o126 reason)" = launch-failed ]' "$C/o126"
+}
+
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
