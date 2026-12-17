@@ -2521,8 +2521,20 @@ class Engine:
                 backup = self._write_backup(access, original)
             self._replace_ledger_bytes(access, written)
         healthy = checker._inspect(written)["first_bad"] is None
+        # The pending runs this off ends, replayed from the retained rows (F2a; F2b/F2c extend this builder).
+        excluded = []
+        if latest is not False:
+            if found["keep_bytes"] is not None:
+                kept_rows, _bound = checker._parse_ledger_bytes(found["keep_bytes"])
+                excluded_state = checker._state(kept_rows)
+                excluded = self._pending_runs(session, excluded_state, excluded_state["sessions"].get(session))
+            elif bad is None and rows:
+                full_rows, _bound = checker._validate_rows_raw(header, [dict(row) for row in rows])
+                excluded_state = checker._state(full_rows)
+                excluded = self._pending_runs(session, excluded_state, excluded_state["sessions"].get(session))
         result = dict(enabled=False, session_state="off", session=session, user_id=self.user, root=str(self.root),
                       ledger=str(self.path), changed=changed, ledger_damaged=not healthy, ledger_repaired=repair,
+                      pending_runs_excluded_by_off=excluded,
                       ledger_error=str(error), hint="the session is off, but this ledger is damaged and other commands "
                       "still fail: see the doctor command at the end of ledger_error")
         if healthy:
