@@ -620,7 +620,7 @@ while :; do
   t0=$(date +%s)
   if [ -n "$FH" ]; then export PI_FREEHAND=1; fi
   PATH=$LPATH timeout -k 30 "$TO" sandbox-exec -f "$SB" "$PIBIN" -p "${LEAN[@]}" "${PIARGS[@]}" --mode json --agent-dir "$AD" "${SARGS[@]}" \
-    --model "$MODEL" --thinking "$TH" "$P" < /dev/null > "$OUT.events.jsonl" 2> "$OUT.stderr" &
+    --model "$MODEL" --thinking "$TH" <<< "$P" > "$OUT.events.jsonl" 2> "$OUT.stderr" &
   CHILD=$!; echo "$$ $!" > "$OUT.child"; rec running $k $CHILD "$SLOT" "$HOLDS" "$HELD"
   wait $CHILD; rc=$?; : > "$OUT.child"; CHILD=
   slot_free
