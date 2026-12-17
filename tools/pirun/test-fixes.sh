@@ -1666,6 +1666,63 @@ t_doc_exit_map() {
 }
 
 
+t_slot_mkdir_error_fails_fast() {
+  local real bg rc i exited early noslots lockheld
+  real=$(command -v mkdir)
+  mkdir -p "$C/shim"
+  cat > "$C/shim/mkdir" <<EOSM8
+#!/bin/bash
+_real="$real"
+for _a in "\$@"; do
+  case \$_a in
+    "$PISLOTS"/s[0-9]*)
+      _base=\${_a##*/}
+      case \$_base in s[0-9]*)
+        case \${_base#s} in ''|*[!0-9]*) :;; *) echo "mkdir: cannot create directory \$_a: Permission denied" >&2; exit 1;; esac;;
+      esac
+      ;;
+  esac
+done
+exec "\$_real" "\$@"
+EOSM8
+  chmod +x "$C/shim/mkdir"
+  set -m
+  PATH="$C/shim:$PATH" runp --out "$C/o1" --timeout 30 --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  exited=0; early=0; i=0
+  while [ $i -lt 50 ]; do
+    if ! kill -0 "$bg" 2>/dev/null; then exited=1; early=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  if [ $exited = 0 ]; then
+    i=0
+    while [ $i -lt 50 ]; do
+      if ! kill -0 "$bg" 2>/dev/null; then exited=1; break; fi
+      sleep 0.2; i=$((i+1))
+    done
+  fi
+  if kill -0 "$bg" 2>/dev/null; then
+    exited=0
+    kill -KILL "$bg" 2>/dev/null
+  fi
+  set +m
+  wait "$bg" 2>/dev/null; rc=$?
+  # ppid from records for lock/cleanup checks (read from own case records only)
+  i=0
+  while [ $i -lt 25 ] && [ -z "$(field $C/o1 pid 2>/dev/null)" ]; do sleep 0.2; i=$((i+1)); done
+  noslots=1; for _d in "$PISLOTS"/s*; do [ -e "$_d" ] && noslots=0; done
+  lockheld=0; [ -e "$PISTATE/pools/codex_m1.lock" ] && lockheld=1
+  # pool lock name is $PSF.lock = $PISTATE/pools/<pool>.lock ; check that dir absent
+  check "slot mkdir error: pirun exited by itself within 10s (not looping at 20s)" '[ "$early" = 1 ]' "$C/o1"
+  check "slot mkdir error: exit 125 .exit 125 record 125" '[ "$rc" = 125 ] && [ "$(cat $C/o1.exit 2>/dev/null)" = 125 ] && [ "$(field $C/o1 exit)" = 125 ]' "$C/o1"
+  check "slot mkdir error: reason launch-failed" '[ "$(field $C/o1 reason)" = launch-failed ]' "$C/o1"
+  check "slot mkdir error: no s* under PISLOTS" '[ "$noslots" = 1 ]' "$C/o1"
+  check "slot mkdir error: pool lock not left held" '[ "$lockheld" = 0 ]' "$C/o1"
+  check "slot mkdir error: pi never started (FAKELOG missing)" '[ ! -e "$FAKELOG" ]' "$C/o1"
+  check "slot mkdir error: stderr names the dir" 'grep -q "$PISLOTS" "$C/o1.stderr" 2>/dev/null' "$C/o1"
+}
+
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
