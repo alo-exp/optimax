@@ -1529,6 +1529,10 @@ class ChangelogRound3DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('the windows toml re-run case where the arguments cannot be safely pasted into `cmd.exe`', 'the command is the `rerun_argv` array with `--json`, with `rerun` null'), "the newest CHANGELOG section")
 
+    def test_windows_rerun_falls_back_to_a_bare_python311(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('if neither a `python3.x` name nor `py` is found, the toml re-run command falls back to a bare `python3.11`', 'now say so instead of implying the `py` launcher is always used'), "the newest CHANGELOG section")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
