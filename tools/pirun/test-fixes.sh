@@ -1560,6 +1560,32 @@ EOSD7
   check "sigkill after slot_take: no s* left in slots" '_no_slots "$PISLOTS"' "$C/out"
 }
 
+
+t_validate_pislots_unusable_fails_fast() {
+  local bg rc
+  printf 'x' > "$C/file"
+  PISLOTS=$C/file/slots runp --out "$C/o1" --prompt finish >"$C/run1.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  if _wait_bg "$bg" 50; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/o1" "$bg"; rc=$?; fi
+  check "unusable PISLOTS: exit 125 and .exit 125" '[ "$rc" = 125 ] && [ "$(cat $C/o1.exit 2>/dev/null)" = 125 ]' "$C/o1"
+  check "unusable PISLOTS: reason launch-failed" '[ "$(field $C/o1 reason)" = launch-failed ]' "$C/o1"
+  check "unusable PISLOTS: .stderr names the dir" 'grep -q "$C/file/slots" "$C/o1.stderr" 2>/dev/null' "$C/o1"
+  PISLOTS=$C/slots2 PISTATE=$C/file/state runp --out "$C/o2" --prompt finish >"$C/run2.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  if _wait_bg "$bg" 50; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/o2" "$bg"; rc=$?; fi
+  check "unusable PISTATE: exit 125 and .exit 125" '[ "$rc" = 125 ] && [ "$(cat $C/o2.exit 2>/dev/null)" = 125 ]' "$C/o2"
+  check "unusable PISTATE: reason launch-failed" '[ "$(field $C/o2 reason)" = launch-failed ]' "$C/o2"
+  check "unusable PISTATE: .stderr names the dir" 'grep -q "$C/file/state" "$C/o2.stderr" 2>/dev/null' "$C/o2"
+}
+
+
+t_doc_unusable_dirs() {
+  local readme=$HERE/README.md row
+  row=$(grep "125" "$readme" 2>/dev/null | grep -i "unusable" | head -1)
+  check "doc unusable: README 125 row names unusable PISLOTS or PISTATE" '[ -n "$row" ] && { printf "%s" "$row" | grep -q "PISLOTS" || printf "%s" "$row" | grep -q "PISTATE"; }' ""
+  return 0
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
