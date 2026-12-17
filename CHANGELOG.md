@@ -384,6 +384,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - MCP handshakes run with a scratch home folder, so a tool cannot write into your real home before you consent. Every Python child that the context stack starts runs with `-B`, so it writes no bytecode.
 - When no Python 3.11 or newer is on PATH, the message says to install one first, then re-run the command.
 - The Python re-run line is quoted for `cmd.exe` on Windows when it can be safely pasted. Otherwise it shows an argv array for a launcher without a shell (`rerun_argv` with `--json`, and `rerun` is `null`).
+- The install guide now states the Windows TOML re-run case where the arguments cannot be safely pasted into `cmd.exe`: the command is the `rerun_argv` array with `--json`, with `rerun` null.
 - Quoted TOML keys and table names are matched in place. A table header or key look-alike inside a multi-line TOML string or array is not read as a header or a key.
 - The note about an unreadable config stays beside the user and project findings instead of replacing them.
 - In CI, or with `OPTIMAX_STACK_SKIP_HOST` set, the output says the lean-ctx config was not changed and to re-run outside CI.
