@@ -1858,7 +1858,6 @@ t_doc_exit_map() {
   check "doc exit map: Other codes pass through stays" 'grep -q "Other codes pass through from pi" "$readme"' ""
 }
 
-
 t_slot_mkdir_error_fails_fast() {
   local real bg rc i exited early noslots lockheld
   real=$(command -v mkdir)
@@ -2166,6 +2165,33 @@ t_signal_timing_int_hup_exit_gone_free() {
     check "inthup $sig: reason killed signal $sig" '[ "$(field $C/o_$sig reason)" = killed ] && [ "$(field $C/o_$sig signal)" = "$sig" ]' "$C/o_$sig"
     check "inthup $sig: fake gone within 15s" '[ "$gone" = 1 ]' "$C/o_$sig"
     check "inthup $sig: no slot left within 15s" '[ "$noslots" = 1 ]' "$C/o_$sig"
+  done
+  set +m
+}
+
+t_signal_timing_forward_term() {
+  local sig num want bg ppid childpid rc i
+  set -m
+  for sig in INT USR1; do
+    num=$(kill -l $sig); want=$((128+num))
+    rm -f "${FAKECOUNT:?}.sig"
+    runp --out "$C/o_$sig" --prompt slow >"$C/run_$sig.log" 2>&1 &
+    bg=$!; echo "$bg" >> "$C/pids"
+    childpid=; i=0
+    while [ $i -lt 100 ]; do childpid=$(field "$C/o_$sig" child); [ -n "$childpid" ] && [ "$childpid" != 0 ] && break; sleep 0.2; i=$((i+1)); done
+    ppid=$(field "$C/o_$sig" pid)
+    [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+    [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+    check "fwdterm $sig: child and pirun pid seen" '[ -n "$childpid" ] && [ -n "$ppid" ]' "$C/o_$sig"
+    [ -n "$ppid" ] && kill -$sig "$ppid" 2>/dev/null
+    i=0; while [ $i -lt 100 ] && [ ! -e "$C/o_$sig.exit" ]; do sleep 0.2; i=$((i+1)); done
+    if [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null; then kill -TERM "$ppid" 2>/dev/null; fi
+    i=0; while [ $i -lt 25 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+    if kill -0 "$bg" 2>/dev/null; then kill -KILL "$bg" 2>/dev/null; fi
+    wait "$bg" 2>/dev/null; rc=$?
+    check "fwdterm $sig: pi got TERM (sig file has term)" 'grep -qx term "$FAKECOUNT.sig" 2>/dev/null' "$C/o_$sig"
+    check "fwdterm $sig: .exit $want rc $want record exit equal" '[ "$(cat $C/o_${sig}.exit 2>/dev/null)" = "$want" ] && [ "$rc" = "$want" ] && [ "$(field $C/o_$sig exit)" = "$want" ]' "$C/o_$sig"
+    check "fwdterm $sig: reason killed signal $sig" '[ "$(field $C/o_$sig reason)" = killed ] && [ "$(field $C/o_$sig signal)" = "$sig" ]' "$C/o_$sig"
   done
   set +m
 }
