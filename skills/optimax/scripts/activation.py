@@ -67,7 +67,9 @@ _SYNC_ON_VALUES = ("1", "true", "yes", "on")
 _SYNC_OFF_VALUES = ("0", "false", "no", "off")
 
 _SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")  # same rule as performance.py user IDs
-# Windows opens these as devices whatever follows the first dot (aux.smith, com1.5): a ledger named for one is unusable.
+# Windows opens a ledger as a device only when the id has a dot and the part before it is one of these
+# (aux.smith, com1.5): a bare device word names aux-model-perf.csv, which is not a device, so the
+# controller accepts it and so does _safe_id.
 _DEVICE_NAMES = frozenset(("con", "prn", "aux", "nul") + tuple("com%d" % n for n in range(10))
                           + tuple("lpt%d" % n for n in range(10)))
 _SESSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
@@ -136,8 +138,9 @@ _CONTRACT_LINE = (
 # ---------------------------------------------------------------- small helpers
 
 def _safe_id(value):
+    # The controller's rule (performance.py Engine): refuse a device stem only in a dotted id.
     return (isinstance(value, str) and _SAFE_ID.fullmatch(value) is not None
-            and value.partition(".")[0].lower() not in _DEVICE_NAMES)
+            and ("." not in value or value.partition(".")[0].lower() not in _DEVICE_NAMES))
 
 
 def _is_auto(value):

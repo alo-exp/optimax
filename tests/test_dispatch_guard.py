@@ -1622,32 +1622,61 @@ class LedgerSelectionTests(GuardCase):
                 self.assertIn("--user alice", text, text)
                 self.assertNotIn("--user Alice", text, text)
 
-    def test_a_device_name_ledger_from_0_7_5_does_not_block_a_dispatch(self):
-        # F-PXa-1: 0.7.5 accepted a device-name user id, so `con-model-perf.csv` may hold an enabled
-        # session. The 0.7.6 controller refuses `--user con`, so a deny built from it could never be
-        # acted on; like activation and the controller scan, the guard must not consider the ledger.
-        self.write_ledger("con", [self.session_entry(enabled=True)])
+    def test_a_dotted_device_name_ledger_from_0_7_5_does_not_block_a_dispatch(self):
+        # A 0.7.5 ledger for a dotted device id (`con.smith-model-perf.csv`) names a device on Windows,
+        # so the controller refuses that id and a deny built from it could never be acted on; like
+        # activation and the controller scan, the guard must not consider the ledger. A bare device
+        # word is different: `aux-model-perf.csv` is not a device and the controller accepts `aux`.
+        if os.name == "nt":
+            self.skipTest("Windows reserves a dotted device stem, so no such ledger file can be created")
+        self.write_ledger("con.smith", [self.session_entry(enabled=True)])
         self.assertAllowed(self.payload(), env=self.env_without_user())
 
-    def test_a_device_name_ledger_with_a_pending_run_does_not_block_a_stop(self):
+    def test_a_dotted_device_name_ledger_with_a_pending_run_does_not_block_a_stop(self):
+        if os.name == "nt":
+            self.skipTest("Windows reserves a dotted device stem, so no such ledger file can be created")
         run_id = "ab" * 16
-        self.write_ledger("con", [self.session_entry(enabled=True),
-                                  ("launch", dict(session=SESSION, session_generation="g" * 32, platform="claude",
-                                                  role="executor", tier="low", model_id="m", effort="high"), run_id)])
+        self.write_ledger("con.smith", [self.session_entry(enabled=True),
+                                        ("launch", dict(session=SESSION, session_generation="g" * 32, platform="claude",
+                                                        role="executor", tier="low", model_id="m", effort="high"), run_id)])
         stop = {"session_id": SESSION, "cwd": str(self.root), "hook_event_name": "Stop",
                 "stop_hook_active": False, "permission_mode": "auto",
                 "transcript_path": "/home/x/.claude/projects/p/%s.jsonl" % SESSION}
         self.assertAllowed(stop, env=self.env_without_user())
+
+    def test_a_bare_device_word_ledger_blocks_an_unmarked_dispatch(self):
+        # r2sl/F-C1-1: the controller accepts a bare device word (`aux-model-perf.csv` is not a
+        # device), so an on session under it must be guarded like any other: an unmarked dispatch
+        # is denied and the denial names that ledger's user.
+        self.write_ledger("aux", [self.session_entry(enabled=True)])
+        reason = self.denial(self.payload(), env=self.env_without_user())
+        self.assertIn("--user aux", reason, reason)
+
+    def test_a_bare_device_word_ledger_with_a_pending_run_blocks_a_stop(self):
+        engine = self.engine("aux")
+        engine.set_enabled(SESSION, True, platform="claude")
+        run = self.prepare(engine)
+        stop = {"session_id": SESSION, "cwd": str(self.root), "hook_event_name": "Stop",
+                "stop_hook_active": False, "permission_mode": "auto",
+                "transcript_path": "/home/x/.claude/projects/p/%s.jsonl" % SESSION}
+        result = self.run_guard(stop, env=self.env_without_user())
+        self.assertEqual((result.returncode, result.stderr), (0, ""), result.stderr)
+        self.assertTrue(result.stdout.strip(), "expected a Stop block for the aux ledger's pending run")
+        output = json.loads(result.stdout)
+        self.assertEqual(output["decision"], "block")
+        self.assertIn(run["run_id"], output["reason"])
+        self.assertIn("--user aux", output["reason"], output["reason"])
 
     def test_device_name_ledgers_are_not_candidates_but_safe_lookalikes_are(self):
         import dispatch_guard
 
         directory = self.root / "model-perf"
         directory.mkdir(exist_ok=True)
-        # A dotted device stem cannot be created on Windows (the OS reserves it), so the plain
-        # hyphenated stems carry the check there; the named-user pin covers the dotted forms.
-        bad = ("con", "aux", "nul", "com1", "lpt1") + (() if os.name == "nt" else ("con.smith", "CON.x"))
-        good = ("alice", "auxiliary", "console.x", "alice.con", "com10", "a.com1")
+        # A dotted device stem cannot be created on Windows (the OS reserves it), so only the
+        # dotted forms carry the check there; everywhere a bare device word (`aux-model-perf.csv`)
+        # is not a device and its ledger is a candidate like any other.
+        bad = () if os.name == "nt" else ("con.smith", "CON.x")
+        good = ("alice", "aux", "con", "auxiliary", "console.x", "alice.con", "com10", "a.com1")
         for user in bad + good:
             (directory / (user + "-model-perf.csv")).touch()
         try:
@@ -4130,11 +4159,12 @@ class BatchThreeGuardTests(GuardCase):
     # ------------------------------------------------------------ P1-R1-01
     def test_user_ids_whose_part_before_the_first_dot_is_a_device_name_are_refused(self):
         import dispatch_guard
-        for bad in ("aux.smith", "con.x", "nul.tar", "com1.5", "lpt1.2", "com0", "lpt0", "COM0.x", "Prn.a.b", "AUX",
+        for bad in ("aux.smith", "con.x", "nul.tar", "com1.5", "lpt1.2", "COM0.x", "Prn.a.b",
                     "auto", "AUTO", "Auto"):
             with self.subTest(user=bad):
                 self.assertEqual(dispatch_guard._ledger_paths(str(self.root), [bad]), [])
-        for good in ("alice", "auxiliary", "console.x", "alice.con", "com10", "a.com1", "bob.smith"):
+        for good in ("alice", "aux", "con", "com0", "lpt0", "AUX", "auxiliary", "console.x", "alice.con", "com10",
+                     "a.com1", "bob.smith"):
             with self.subTest(user=good):
                 self.assertEqual([path for path, _ in dispatch_guard._ledger_paths(str(self.root), [good])],
                                  [str(self.root / "model-perf" / (good + "-model-perf.csv"))])

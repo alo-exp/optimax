@@ -170,6 +170,27 @@ class PrecedenceTests(Sandbox):
                 if bad:
                     self.assertIn("unsafe_user_id", result["reasons"])
 
+    def test_a_bare_device_word_is_a_safe_user_id_but_a_dotted_one_is_not(self):
+        # r2em/F-C3-1: the controller accepts a bare device word (`aux-model-perf.csv` is not a
+        # device) and refuses only a dotted id whose part before the first dot is a device name,
+        # so the resolver must do the same for the flag and for OPTIMAX_USER.
+        for good in ("aux", "con", "com0"):
+            with self.subTest(user=good):
+                self.assertTrue(activation._safe_id(good))
+                flagged = activation.resolve_user(self.root, env={}, home=self.home, explicit=good,
+                                                  allow_git=False)
+                self.assertEqual((flagged["user_id"], flagged["source"]), (good, "flag"))
+                from_env = activation.resolve_user(self.root, env={"OPTIMAX_USER": good}, home=self.home,
+                                                   allow_git=False)
+                self.assertEqual((from_env["user_id"], from_env["source"]), (good, "env"))
+        for bad in ("aux.smith", "con.x", "com0.x"):
+            with self.subTest(user=bad):
+                self.assertFalse(activation._safe_id(bad))
+                flagged = activation.resolve_user(self.root, env={}, home=self.home, explicit=bad,
+                                                  allow_git=False)
+                self.assertIsNone(flagged["user_id"])
+                self.assertIn("unsafe_user_id", flagged["reasons"])
+
 
 class LocationTests(Sandbox):
     def test_user_file_default_location(self):

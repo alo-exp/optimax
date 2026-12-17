@@ -2087,18 +2087,21 @@ class HostFromTurnIdTests(unittest.TestCase):
 
 
 class ReservedDeviceNameTests(UserSandbox):
-    """P1-R1-01: an id whose part before the first dot is a Windows device name is refused."""
+    """P1-R1-01: an id with a dot whose part before the first dot is a Windows device name is refused.
 
-    NAMES = ("aux.smith", "AUX.smith", "con.x", "nul.tar", "com1.5", "lpt1.2", "com0", "lpt0", "com0.x",
-             "prn", "NUL", "Com9.a.b")
+    A bare device word (prn, com0) names prn-model-perf.csv, which is not a device, so the controller accepts it
+    and so does the id check (r2sl/F-C1-1)."""
 
-    def test_p1_r1_01_the_id_check_refuses_device_names_with_or_without_a_suffix(self):
+    NAMES = ("aux.smith", "AUX.smith", "con.x", "nul.tar", "com1.5", "lpt1.2", "com0.x", "Com9.a.b")
+
+    def test_p1_r1_01_the_id_check_refuses_dotted_device_names(self):
         for name in self.NAMES:
             with self.subTest(name=name):
                 self.assertFalse(activation._safe_id(name))
 
-    def test_p1_r1_01_ordinary_ids_that_only_contain_a_device_name_stay_valid(self):
-        for name in ("smith.aux", "auxiliary", "console", "com10", "lpt10.x", "a.con", "com", "nully", "alice"):
+    def test_p1_r1_01_ordinary_ids_and_bare_device_words_stay_valid(self):
+        for name in ("smith.aux", "auxiliary", "console", "com10", "lpt10.x", "a.con", "com", "nully", "alice",
+                     "com0", "lpt0", "prn", "NUL"):
             with self.subTest(name=name):
                 self.assertTrue(activation._safe_id(name))
 

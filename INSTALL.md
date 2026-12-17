@@ -56,7 +56,7 @@ After the host discovers the bundled review skill, invoke `/optimax:review-ladde
 
 ### Headless runs and auto mode
 
-In `claude -p` and in auto mode, the host can deny the controller command. Without a standing default ON, Optimax then stays off without a prompt; under a standing default ON a denied `on` leaves the session unset, the guard denies every helper dispatch (escapes included) and Stop blocks once, and the deny's `on`/`off` commands are the denied ones. The way out is the allow rule below or `OPTIMAX_AUTOACTIVATE=0` (or `OPTIMAX_GUARD=0`) in the hook environment. Allow the controller scripts with a permission rule such as:
+In `claude -p` and in auto mode, the host can deny the controller command. Without a standing default ON, Optimax then stays off without a prompt; under a standing default ON with a recorded user id a denied `on` leaves the session unset, the guard denies every helper dispatch (escapes included) and Stop blocks once, and the deny's `on`/`off` commands are the denied ones. The way out is the allow rule below or `OPTIMAX_AUTOACTIVATE=0` (or `OPTIMAX_GUARD=0`) in the hook environment. Allow the controller scripts with a permission rule such as:
 
 ```text
 Bash(python3 -I -B <plugin>/skills/optimax/scripts/*)
