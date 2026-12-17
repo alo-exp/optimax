@@ -1271,6 +1271,66 @@ t_doc_pislotgrace() {
   return 0
 }
 
+
+t_slot_timing_reap_honours_guard() {
+  local bg rc i kept ppid child slot
+  # (1) slots_count site
+  _dead_pid
+  mkdir -p "$PISLOTS/s1"; printf '%s\n' "$DEADPID" > "$PISLOTS/s1/pid"; printf 'codex_m1\n' > "$PISLOTS/s1/pool"
+  _backdate "$PISLOTS/s1/pid" 60; _backdate "$PISLOTS/s1" 60
+  mkdir -p "$PISLOTS/.reap.s1"
+  rm -f "$FAKELOG"
+  PIHARDCAP=1 runp --timeout 30 --prompt finish >"$C/run1.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  kept=1; i=0
+  while [ $i -lt 15 ]; do if [ ! -d "$PISLOTS/s1" ] || [ -e "$FAKELOG" ] || ! kill -0 "$bg" 2>/dev/null; then kept=0; break; fi; sleep 0.2; i=$((i+1)); done
+  check "guard (1) slots: s1 kept and pi not started while guard held" '[ "$kept" = 1 ] && [ -d "$PISLOTS/s1" ] && [ ! -e "$FAKELOG" ]' "$C/out"
+  rmdir "$PISLOTS/.reap.s1" 2>/dev/null || rm -rf "$PISLOTS/.reap.s1"
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/out" "$bg"; rc=$?; fi
+  check "guard (1) slots: completes exit 0 after guard removed" '[ "$rc" = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+  # (2) lk() site: $PISTATE/cpu.lock pre-made dead pid backdated + fresh guard
+  _dead_pid
+  mkdir -p "$PISTATE/cpu.lock"; printf '%s\n' "$DEADPID" > "$PISTATE/cpu.lock/pid"
+  _backdate "$PISTATE/cpu.lock/pid" 60; _backdate "$PISTATE/cpu.lock" 60
+  mkdir -p "$PISTATE/.reap.cpu.lock"
+  rm -f "$FAKELOG"
+  runp --timeout 30 --out "$C/o2" --prompt finish >"$C/run2.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  kept=1; i=0
+  while [ $i -lt 15 ]; do if [ ! -d "$PISTATE/cpu.lock" ] || [ -e "$FAKELOG" ] || ! kill -0 "$bg" 2>/dev/null; then kept=0; break; fi; sleep 0.2; i=$((i+1)); done
+  check "guard (2) lk: cpu.lock kept and pi not started while guard held" '[ "$kept" = 1 ] && [ -d "$PISTATE/cpu.lock" ] && [ ! -e "$FAKELOG" ]' "$C/o2"
+  # the run may be stuck on cpu.lock; removing guard lets next lk pass reap it (50 tries ~5s, poll pid file change or exit)
+  rmdir "$PISTATE/.reap.cpu.lock" 2>/dev/null || rm -rf "$PISTATE/.reap.cpu.lock"
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/o2" "$bg"; rc=$?; fi
+  check "guard (2) lk: completes exit 0 after guard removed" '[ "$rc" = 0 ] && [ "$(cat $C/o2.exit 2>/dev/null)" = 0 ]' "$C/o2"
+  # (3) watcher site
+  runp --timeout 30 --out "$C/o3" --prompt slow >"$C/run3.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  # need set -m? background child pid from .stop; poll field child and slot
+  child=; slot=; ppid=
+  i=0
+  while [ $i -lt 100 ]; do child=$(field "$C/o3" child); slot=$(field "$C/o3" slot); ppid=$(field "$C/o3" pid); [ -n "$child" ] && [ -n "$slot" ] && [ -n "$ppid" ] && break; sleep 0.2; i=$((i+1)); done
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"; [ -n "$child" ] && echo "$child" >> "$C/pids"
+  check "guard (3) watcher: child, slot, pirun pid seen" '[ -n "$child" ] && [ -n "$slot" ] && [ -n "$ppid" ]' "$C/o3"
+  slotname=$(basename "$slot")
+  mkdir -p "$(dirname "$slot")/.reap.$slotname"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  _wait_bg "$bg" 25; wait "$bg" 2>/dev/null
+  _wait_exit "$C/o3.exit" 100
+  i=0; while [ $i -lt 15 ]; do sleep 0.2; i=$((i+1)); done
+  check "guard (3) watcher: .exit 137" '[ "$(cat $C/o3.exit 2>/dev/null)" = 137 ]' "$C/o3"
+  check "guard (3) watcher: slot dir still exists (watcher honoured guard)" '[ -d "$slot" ]' "$C/o3"
+  rmdir "$(dirname "$slot")/.reap.$slotname" 2>/dev/null || rm -rf "$(dirname "$slot")/.reap.$slotname"
+}
+
+
+t_doc_reap_guard() {
+  local readme=$HERE/README.md row
+  row=$(grep -i "reap" "$readme" 2>/dev/null | head -3)
+  check "doc reap guard: README names .reap.<name> guard dir next to removed dir" 'printf "%s" "$row" | grep -q ".reap"' ""
+  return 0
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
