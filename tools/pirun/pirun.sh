@@ -76,7 +76,7 @@
 # PIWAIT (default 20) s; a slot whose owner is gone is reclaimed.
 # PIBIN is the default for --pi (else "pi" on PATH). Exits with the run's exit code; 2 on a usage error.
 
-usage() { [ -n "$1" ] && echo "pirun: $1" >&2; sed -n '4,6p' "$0" | sed 's/^# //' >&2; exit 2; }
+usage() { [ -n "$1" ] && echo "pirun: $1" >&2; sed -n '4,6p' "$0" | sed 's/^# //' >&2; if [ "${QUEUED:-}" = 1 ] && [ -n "$1" ]; then usage_failed "$1"; fi; exit 2; }
 now() { date -u +%FT%TZ; }
 abs() { case $1 in /*|'') printf '%s' "$1";; *) printf '%s' "$PWD/$1";; esac; }
 
@@ -93,24 +93,6 @@ while [ $# -gt 0 ]; do
   esac
   shift 2
 done
-for v in OUT TO SB WD AD MODEL TH; do [ -n "${!v}" ] || usage "missing a required option ($v)"; done
-[ -n "$HAVEPROMPT" ] || usage "missing --prompt"
-for v in TO TRIES WAIT HOLD HOLDPAD MAXHOLD; do case ${!v} in ''|*[!0-9]*) usage "$v must be a whole number";; esac; done
-for v in TO TRIES WAIT HOLD HOLDPAD MAXHOLD; do eval "$v=\$((10#\$$v))"; done
-[ "$TO" -ge 1 ] || usage "--timeout must be at least 1"
-[ "$TRIES" -ge 1 ] || usage "--tries must be at least 1"
-OUT=$(abs "$OUT"); SB=$(abs "$SB"); WD=$(abs "$WD"); AD=$(abs "$AD"); REPORT=$(abs "$REPORT"); case $PIBIN in */*) PIBIN=$(abs "$PIBIN");; esac
-EXTRA=("$@")
-HOLDX=$HOLDON   # an explicit --hold-on (the .model "try K" format depends on it)
-[ -z "$HOLDON" ] && [ "${PIHOLDDEFAULT:-1}" != 0 ] && HOLDON='"finalError":"(429.*resets at|503.*all targets were skipped)'
-FH= PIARGS=() LEAN=()
-for a in "${EXTRA[@]}"; do if [ "$a" = --freehand ]; then FH=1; else PIARGS+=("$a"); fi; done
-if [ "${PILEAN:-1}" != 0 ]; then
-  for f in --no-skills --offline --no-context-files; do
-    have=0; for a in "${PIARGS[@]}"; do [ "$a" = "$f" ] && have=1; done; [ $have = 0 ] && LEAN+=("$f")
-  done
-fi
-
 # The stop record, the report and the SIGKILL watcher, in one small Python program.
 PY='
 import datetime, json, os, shutil, signal, subprocess, sys, time
@@ -139,6 +121,12 @@ def report(p, extract):
             subprocess.run([sys.executable, "-I", "-B", extract, p + ".events.jsonl"], stdout=out)
 def ended(p, pid, started, rc, reason, sig, tries, holds=0, held=0):
     le, ls, fe = scan(p)
+    if reason == "launch-failed" and not fe:
+        try:
+            with open(p + ".stderr") as _f: _t = _f.read().strip()
+            fe = _t[7:] if _t.startswith("pirun: ") else _t
+            fe = fe[:300] or fe
+        except OSError: fe = None
     if reason == "auto":
         reason = {"length": "cut-off-length", "aborted": "cut-off-aborted", "error": "model-error"}.get(ls, "finished")
     put(p + ".stop", json.dumps(dict(state="ended", pid=int(pid), started=started, ended=now(), exit=int(rc),
@@ -186,6 +174,42 @@ elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: detach, wait for piru
 '
 STARTED=$(now); CHILD= BG= SLOT= DONE= k=1 USED=0 HOLDS=0 HELD=0 HSTART= HCAP=0
 rec() { python3 -I -B -c "$PY" "$1" "$OUT" $$ "$STARTED" "${@:2}"; }
+usage_failed() { echo "pirun: $1" > "$OUT.stderr"; DONE=1; rec ended 2 launch-failed "" "$k" "$HOLDS" "$HELD" "$REPORT"; echo 2 > "$OUT.exit"; [ "$(cat "$OUT.lock/pid" 2>/dev/null)" = $$ ] && rm -rf "$OUT.lock"; trap - EXIT; exit 2; }
+
+# Reused --out (D5): make OUT absolute, check its directory, take the lock, clear the earlier run's per-run
+# outputs, and only then validate. A validation failure with the lock held writes .stderr/.stop/.exit 2 and
+# removes the lock; a usage failure with no --out stays on stderr only, and --help writes nothing.
+QUEUED=
+if [ -n "$OUT" ]; then
+  OUT=$(abs "$OUT")
+  QUEUED=1
+  [ -d "$(dirname "$OUT")" ] || { echo "pirun: --out directory does not exist: $(dirname "$OUT")" >&2; QUEUED=; trap - EXIT; exit 125; }
+  if ! mkdir "$OUT.lock" 2>/dev/null; then
+    _p=$(cat "$OUT.lock/pid" 2>/dev/null)
+    if [ -n "$_p" ] && kill -0 "$_p" 2>/dev/null; then echo "pirun: another pirun (pid $_p) is using --out $OUT" >&2; QUEUED=; trap - EXIT; exit 125; fi
+    rm -rf "$OUT.lock"; mkdir "$OUT.lock" 2>/dev/null || { echo "pirun: cannot lock $OUT.lock" >&2; QUEUED=; trap - EXIT; exit 125; }
+  fi
+  echo $$ > "$OUT.lock/pid"
+  rm -f "$OUT.exit" "$OUT.stop" "$OUT.report.md" "$OUT.events.jsonl" "$OUT".try*.events.jsonl "$OUT.stderr" "$OUT.child"
+fi
+for v in OUT TO SB WD AD MODEL TH; do [ -n "${!v}" ] || usage "missing a required option ($v)"; done
+[ -n "$HAVEPROMPT" ] || usage "missing --prompt"
+for v in TO TRIES WAIT HOLD HOLDPAD MAXHOLD; do case ${!v} in ''|*[!0-9]*) usage "$v must be a whole number";; esac; done
+for v in TO TRIES WAIT HOLD HOLDPAD MAXHOLD; do eval "$v=\$((10#\$$v))"; done
+[ "$TO" -ge 1 ] || usage "--timeout must be at least 1"
+[ "$TRIES" -ge 1 ] || usage "--tries must be at least 1"
+SB=$(abs "$SB"); WD=$(abs "$WD"); AD=$(abs "$AD"); REPORT=$(abs "$REPORT"); case $PIBIN in */*) PIBIN=$(abs "$PIBIN");; esac
+EXTRA=("$@")
+HOLDX=$HOLDON   # an explicit --hold-on (the .model "try K" format depends on it)
+[ -z "$HOLDON" ] && [ "${PIHOLDDEFAULT:-1}" != 0 ] && HOLDON='"finalError":"(429.*resets at|503.*all targets were skipped)'
+FH= PIARGS=() LEAN=()
+for a in "${EXTRA[@]}"; do if [ "$a" = --freehand ]; then FH=1; else PIARGS+=("$a"); fi; done
+if [ "${PILEAN:-1}" != 0 ]; then
+  for f in --no-skills --offline --no-context-files; do
+    have=0; for a in "${PIARGS[@]}"; do [ "$a" = "$f" ] && have=1; done; [ $have = 0 ] && LEAN+=("$f")
+  done
+fi
+
 
 PISLOTS=$(abs "${PISLOTS:-$HOME/.local/state/pirun/slots}")
 PISTATE=$(abs "${PISTATE:-$HOME/.local/state/pirun}")
@@ -429,15 +453,7 @@ onsig() {  # onsig NAME NUMBER: stop pi (its whole process group), wait up to 10
 trap 'onsig TERM 15' TERM; trap 'onsig INT 2' INT; trap 'onsig HUP 1' HUP
 trap 'rc=$?; [ -z "$DONE" ] && finish $rc error ""' EXIT
 
-# one pirun per --out (a driver restart must not append to a live run's session); refused before any record is touched
-[ -d "$(dirname "$OUT")" ] || { echo "pirun: --out directory does not exist: $(dirname "$OUT")" >&2; trap - EXIT; exit 125; }
-if ! mkdir "$OUT.lock" 2>/dev/null; then
-  _p=$(cat "$OUT.lock/pid" 2>/dev/null)
-  if [ -n "$_p" ] && kill -0 "$_p" 2>/dev/null; then echo "pirun: another pirun (pid $_p) is using --out $OUT" >&2; trap - EXIT; exit 125; fi
-  rm -rf "$OUT.lock"; mkdir "$OUT.lock" 2>/dev/null || { echo "pirun: cannot lock $OUT.lock" >&2; trap - EXIT; exit 125; }
-fi
-echo $$ > "$OUT.lock/pid"
-rm -f "$OUT.exit"; rec running 1 "" "" "$HOLDS" "$HELD"
+rec running 1 "" "" "$HOLDS" "$HELD"
 [ -n "${PICAP:-}" ] && echo "PICAP=$PICAP ignored: admission is per model pool and by CPU use (PIHARDCAP sets a hard cap) $(now)" >> "$OUT.model"
 python3 -I -B -c "$PY" watch "$OUT" $$ "$STARTED" "$REPORT" < /dev/null > /dev/null 2>&1
 launch_failed() { echo "pirun: $2" > "$OUT.stderr"; finish $1 launch-failed ""; exit $1; }
