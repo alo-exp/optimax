@@ -1533,6 +1533,10 @@ class ChangelogRound3DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('if neither a `python3.x` name nor `py` is found, the toml re-run command falls back to a bare `python3.11`', 'now say so instead of implying the `py` launcher is always used'), "the newest CHANGELOG section")
 
+    def test_context_stack_guidance_explains_the_withheld_server_log_text(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('keeps only a safe `eaddrinuse` diagnostic reduced from the `server.log` tail', 'withholds other log text as `<redacted>`'), "the newest CHANGELOG section")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
