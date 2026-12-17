@@ -1390,6 +1390,11 @@ class ChangelogRound2DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ("mask url passwords and secret values even on a changed line whose own text starts with `--` or `++`", "so no credential is shown in `plan`, `doctor` or `wire` diffs for such a line"), "the newest CHANGELOG section")
 
+    def test_hidden_tools_warning_names_the_unreadable_host_config(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ("the context-stack `leanctx-hidden-tools` warning now names the unreadable host config", "advises python 3.11+ only when a toml config cannot be read for lack of `tomllib`"), "the newest CHANGELOG section")
+
+
 
 
 
