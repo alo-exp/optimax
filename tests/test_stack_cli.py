@@ -802,6 +802,33 @@ class InstallTests(StackCase):
         self.assertNotIn("telemetry_off", result.get("rewire", {}).get("failed_opt_ins", []), result)
 
     @needs_toml
+    def test_rewire_keeps_fresh_repair_tool_config_opt_in_when_already_correct(self):
+        # r2emd/F-C2-1 (repair_tool_config half): leanctx is the only wired
+        # tool, the lean-ctx config already matches what repair would set
+        # and no rules-block write is planned, so the post-install rewire
+        # has no cfg command and no instruction write to run. The gated
+        # state already holds with the handshake verified (w.disabled set),
+        # so the fresh opt-in counts as completed and must be kept, not
+        # withdrawn as if no gated work had run.
+        self.fake_tools(("lean-ctx",))
+        self.hosts(codex=False)
+        code, result = self.js("wire", "--tools", "leanctx", "--platform", "claude", "--yes",
+                               "--opt-in", "repair_tool_config")
+        self.assertEqual(code, 0, result)
+        self.assertTrue(stack.si.opted_in("repair_tool_config", self.home, self.env), result)
+        config_before = self.leanctx_toml.read_text()
+        stack.si.opt_out(["repair_tool_config"], "test fixture", self.home, self.env)
+        self.assertFalse(stack.si.opted_in("repair_tool_config", self.home, self.env))
+        code, result = self.js("update", "--tools", "leanctx", "--yes", "--platform", "claude",
+                               "--opt-in", "repair_tool_config")
+        self.assertEqual(code, 0, result)
+        self.assertIn("rewire", result, result)
+        self.assertTrue(stack.si.opted_in("repair_tool_config", self.home, self.env), result)
+        self.assertNotIn("repair_tool_config", result.get("opt_ins_not_kept", []), result)
+        self.assertNotIn("repair_tool_config", result.get("rewire", {}).get("failed_opt_ins", []), result)
+        self.assertEqual(self.leanctx_toml.read_text(), config_before)
+
+    @needs_toml
     def test_blocked_instruction_plan_does_not_keep_repair_tool_config_opt_in(self):
         # r2em/F-C2-3: a blocked (unbalanced) lean-ctx rules block is a note
         # only; it is never written. With the lean-ctx config already correct
