@@ -1060,11 +1060,19 @@ exec $real -I -B -c 'import os,signal,sys; signal.signal(signal.SIGINT, signal.S
 EOS3
   chmod +x "$C/ignint.sh"
   nlarg=$(printf 'line1\nline2')
+  # slowpi sleeps before becoming the fake pi, so pirun records `child` long
+  # before any fake-pi log exists (the CI race this guards against).
+  cat > "$C/slowpi.sh" <<EOSLOW
+#!/bin/bash
+sleep 1
+exec "$C/fakepi.sh" "\$@"
+EOSLOW
+  chmod +x "$C/slowpi.sh"
   _sandbox_ok && _sb=() || _sb=()
   if _sandbox_ok; then
-    "$C/ignint.sh" --out "$C/out" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/fakepi.sh" --agent-dir "$C/agent" --model "m with spaces" --thinking high --prompt slow >"$C/run.log" 2>&1 &
+    "$C/ignint.sh" --out "$C/out" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/slowpi.sh" --agent-dir "$C/agent" --model "m with spaces" --thinking high --prompt slow >"$C/run.log" 2>&1 &
   else
-    PATH="$_libdir/testbin:$PATH" "$C/ignint.sh" --out "$C/out" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/fakepi.sh" --agent-dir "$C/agent" --model "m with spaces" --thinking high --prompt slow >"$C/run.log" 2>&1 &
+    PATH="$_libdir/testbin:$PATH" "$C/ignint.sh" --out "$C/out" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/slowpi.sh" --agent-dir "$C/agent" --model "m with spaces" --thinking high --prompt slow >"$C/run.log" 2>&1 &
   fi
   bg=$!
   echo "$bg" >> "$C/pids"
@@ -1102,9 +1110,9 @@ EOS3
   check "ignint: model arg with spaces intact" 'grep -q -- "--model m with spaces" "$FAKELOG" 2>/dev/null || grep -q "m with spaces" "$FAKELOG.all" 2>/dev/null' "$C/out"
   # extra: argument holding a newline survives re-exec byte for byte
   if _sandbox_ok; then
-    "$C/ignint.sh" --out "$C/out2" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/fakepi.sh" --agent-dir "$C/agent" --model "$nlarg" --thinking high --prompt slow >"$C/run2.log" 2>&1 &
+    "$C/ignint.sh" --out "$C/out2" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/slowpi.sh" --agent-dir "$C/agent" --model "$nlarg" --thinking high --prompt slow >"$C/run2.log" 2>&1 &
   else
-    PATH="$_libdir/testbin:$PATH" "$C/ignint.sh" --out "$C/out2" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/fakepi.sh" --agent-dir "$C/agent" --model "$nlarg" --thinking high --prompt slow >"$C/run2.log" 2>&1 &
+    PATH="$_libdir/testbin:$PATH" "$C/ignint.sh" --out "$C/out2" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/slowpi.sh" --agent-dir "$C/agent" --model "$nlarg" --thinking high --prompt slow >"$C/run2.log" 2>&1 &
   fi
   bg=$!
   echo "$bg" >> "$C/pids"
