@@ -409,6 +409,35 @@ t_doc_report_error() {
   check "doc report_error: stop and exit written either way" 'grep -qiE "report_error.*either way|\\.stop.*and.*\\.exit.*either way|written either way" "$readme"' ""
 }
 
+t_signal_timing_term_during_report_matches_exit() {
+  local bg ppid rc i
+  cat > "$C/slow.py" <<PYEOF
+import time
+open("$C/rep.started", "w").write("started\n")
+time.sleep(6)
+print("done")
+PYEOF
+  runp --report "$C/slow.py" --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!
+  ppid=
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/rep.started" ]; do sleep 0.2; i=$((i+1)); done
+  i=0
+  while [ $i -lt 100 ]; do
+    ppid=$(field $C/out pid)
+    [ -n "$ppid" ] && [ "$ppid" != 0 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  wait "$bg" 2>/dev/null; rc=$?
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  echo "$bg" >> "$C/pids"; [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "term during report: pirun rc 143" '[ $rc = 143 ]' "$C/out"
+  check "term during report: .exit 143" '[ "$(cat $C/out.exit 2>/dev/null)" = 143 ]' "$C/out"
+  check "term during report: reason killed signal TERM exit 143" '[ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = TERM ] && [ "$(field $C/out exit)" = 143 ]' "$C/out"
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
