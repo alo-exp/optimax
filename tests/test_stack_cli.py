@@ -706,6 +706,19 @@ class InstallTests(StackCase):
         self.assertFalse(stack.si.opted_in("telemetry_off", self.home, self.env), result)
         self.assertIn("telemetry_off", result.get("opt_ins_not_kept", []), result)
 
+    def test_snapshot_failure_after_consent_withdraws_fresh_opt_in(self):
+        # r2exh/F-C2-1: record_consent runs before snapshot_files, which was outside
+        # any withdrawing try. An OSError there (an unreadable file, or a snapshot
+        # that cannot be written) must withdraw the fresh opt-in it just recorded:
+        # no gated step ran, so nothing it gates may stay granted.
+        with mock.patch.object(stack, "snapshot_files",
+                               side_effect=OSError("could not snapshot CLAUDE.md: permission denied")):
+            code, result = self.js("install", "--tools", "graphify", "--yes", "--opt-in", "telemetry_off")
+        self.assertEqual(code, 1, result)
+        self.assertIn("could not snapshot CLAUDE.md: permission denied", str(result.get("error")), result)
+        self.assertFalse(stack.si.opted_in("telemetry_off", self.home, self.env), result)
+        self.assertEqual(self.calls(), [])
+
     def test_failed_rewire_gate_withdraws_fresh_opt_in(self):
         # sh/F-P3-1: when the post-install rewire runs but its gated step fails (here
         # leanctx is not among the wired tools, so `telemetry off` cannot run), the
