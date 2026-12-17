@@ -2470,6 +2470,57 @@ class LenientOffRepairTests(DamagedLedgerCase):
             self.assertEqual(engine.path.read_bytes(), damaged, "nothing was written")
             self.assertEqual(os.listdir(other / "model-perf"), [engine.path.name], "no backup was written")
 
+    def test_off_accepts_a_legacy_session_id_recorded_only_outside_the_valid_prefix(self):
+        """A recorded legacy id counts for `off` even when its row is outside the valid prefix: with no
+        valid prefix at all, and when its own row is the first bad row that a repair would cut."""
+        def legacy_ledger(name):
+            root = self.base / name
+            root.mkdir()
+            engine = Engine(root, "u1")
+            engine.set_enabled("legacy-session", True)
+            records = read_records(engine.path)
+            event_type_index = records[0].index("event_type")
+            timestamp_index = records[0].index("timestamp")
+            expected = [list(row) for row in records]
+            for row in expected:
+                if row[event_type_index] == "session":
+                    row[-1] = row[-1].replace('"session":"legacy-session"', '"session":"sess/123"')
+                    self.assertIn('"session":"sess/123"', row[-1])
+            tier = records[0].index("tier")
+            legacy = [row[:tier] + row[tier + 1:] for row in expected]
+            for row in legacy[1:]:
+                row[0] = "1"
+            write_records(engine.path, legacy)
+            return root, engine, legacy, timestamp_index
+
+        with self.subTest(case="no-valid-prefix"):
+            root, engine, legacy, timestamp_index = legacy_ledger("legacy-no-valid-prefix")
+            legacy[1][timestamp_index] = "not-a-time"  # the metadata row (sequence 1) is bad
+            write_records(engine.path, legacy)
+            self.assertEqual(self.ok(root, "u1", "sA", "doctor")["valid_prefix_rows"], 0)
+            done = self.cli(root, "u1", "sess/123", "off")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            result = json.loads(done.stdout)
+            self.assertEqual((result["session_state"], result["enabled"]), ("off", False))
+            repaired = read_records(engine.path)
+            self.assertEqual(len(repaired), len(legacy) + 1)
+            self.assertEqual(repaired[-1][repaired[0].index("event_type")], "session")
+            off_data = json.loads(repaired[-1][-1])
+            self.assertEqual((off_data["session"], off_data["enabled"]), ("sess/123", False))
+        with self.subTest(case="own-row-is-the-bad-row"):
+            root, engine, legacy, timestamp_index = legacy_ledger("legacy-own-row-bad")
+            legacy[2][timestamp_index] = "not-a-time"  # sess/123's own session row (sequence 2) is bad
+            write_records(engine.path, legacy)
+            self.assertEqual(self.ok(root, "u1", "sA", "doctor")["valid_prefix_rows"], 1)
+            done = self.cli(root, "u1", "sess/123", "off")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            result = json.loads(done.stdout)
+            self.assertEqual((result["session_state"], result["enabled"]), ("off", False))
+            repaired = read_records(engine.path)
+            self.assertEqual(repaired[-1][repaired[0].index("event_type")], "session")
+            off_data = json.loads(repaired[-1][-1])
+            self.assertEqual((off_data["session"], off_data["enabled"]), ("sess/123", False))
+
     def test_an_empty_file_or_a_cut_header_starts_a_fresh_ledger_with_off_recorded(self):
         for content in (b"", b"\r\n", self.good[:20], self.good.split(b"\r\n")[0][:-1]):
             with self.subTest(content=content[:20]):
