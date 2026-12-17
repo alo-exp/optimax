@@ -2523,17 +2523,27 @@ class Engine:
                 backup = self._write_backup(access, original)
             self._replace_ledger_bytes(access, written)
         healthy = checker._inspect(written)["first_bad"] is None
-        # The pending runs this off ends, replayed from the retained rows (F2a; F2b adds the documented off keys below).
-        excluded = []
+        # The pending runs this off ends, replayed from the retained rows. With no replayable
+        # prefix (first row bad), or when _state raises on the kept prefix, report null (None),
+        # never []: [] would claim nothing was excluded when off cannot know (F2c).
+        excluded = [] if latest is False else None
         if latest is not False:
             if found["keep_bytes"] is not None:
-                kept_rows, _bound = checker._parse_ledger_bytes(found["keep_bytes"])
-                excluded_state = checker._state(kept_rows)
-                excluded = self._pending_runs(session, excluded_state, excluded_state["sessions"].get(session))
+                try:
+                    kept_rows, _bound = checker._parse_ledger_bytes(found["keep_bytes"])
+                    excluded_state = checker._state(kept_rows)
+                except ValueError:
+                    excluded = None
+                else:
+                    excluded = self._pending_runs(session, excluded_state, excluded_state["sessions"].get(session))
             elif bad is None and rows:
-                full_rows, _bound = checker._validate_rows_raw(header, [dict(row) for row in rows])
-                excluded_state = checker._state(full_rows)
-                excluded = self._pending_runs(session, excluded_state, excluded_state["sessions"].get(session))
+                try:
+                    full_rows, _bound = checker._validate_rows_raw(header, [dict(row) for row in rows])
+                    excluded_state = checker._state(full_rows)
+                except ValueError:
+                    excluded = None
+                else:
+                    excluded = self._pending_runs(session, excluded_state, excluded_state["sessions"].get(session))
         result = dict(enabled=False, session_state="off", session=session, user_id=self.user, root=str(self.root),
                       ledger=str(self.path), changed=changed, ledger_damaged=not healthy, ledger_repaired=repair,
                       pending_runs_excluded_by_off=excluded,
