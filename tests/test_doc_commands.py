@@ -4281,3 +4281,33 @@ class SiteKillSwitchInputCapDocTests(unittest.TestCase):
         overflow = source.split("def _overflow_output", 1)[1].split("def main", 1)[0]
         self.assertIn("_guard_off(env)", overflow)
         self.assertNotIn("_switched_off", overflow)
+
+
+class Round5CalculatorDocTests(unittest.TestCase):
+    def test_calculator_templates_paragraph_documents_legacy_session_ids(self):
+        # F1c: `prepare` and the guard do not accept a legacy session id, so `status`
+        # prints no prepare or receipt template for one; `assess` only labels the
+        # session, so its template stays. The scoped paragraph keeps that exception
+        # next to the ready-to-fill promise at calculator.md:64.
+        paragraph = next(
+            line for line in read("skills/optimax/references/calculator.md").splitlines()
+            if line.startswith("- **Templates and pending runs.**")
+        )
+        text = normal(paragraph)
+        for phrase in (
+            "a legacy session id",
+            "`status` prints no `prepare_template` or `receipt_command` for a legacy session id",
+            "because `prepare` and the guard do not accept one",
+            "`assess` still works for one, so its template stays",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_performance_code_anchors_withhold_prepare_and_receipt_templates_for_legacy_ids(self):
+        # _templates returns only assess_template for a non-dispatch-compatible id,
+        # so `status` and `on` (both via _status) withhold the prepare templates,
+        # their one-line forms, receipt_command and assess_instruction for it.
+        source = read("skills/optimax/scripts/performance.py")
+        self.assertIn("def _dispatch_compatible(session):", source)
+        self.assertIn("if not _dispatch_compatible(session):\n            return dict(assess_template=command(\"assess\", assess_fields))", source)
+        self.assertIn("if not _dispatch_compatible(value):", source)
