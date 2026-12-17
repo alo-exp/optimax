@@ -213,6 +213,25 @@ t_doc_relative_env_dirs() {
   check "doc reldirs: PICPUCMD runs in --cwd" 'grep -q "PICPUCMD" "$readme" && grep -qiE "PICPUCMD.*--cwd|--cwd.*PICPUCMD" "$readme"' ""
 }
 
+t_validate_out_dir_missing() {
+  local rc err n
+  err=$(runp --out "$C/nodir/x" --prompt finish 2>&1 >/dev/null); rc=$?
+  n=$(printf '%s\n' "$err" | wc -l | tr -d ' ')
+  check "outdir missing: rc 125" '[ $rc = 125 ]' ""
+  check "outdir missing: one line" '[ "$n" = 1 ]' ""
+  check "outdir missing: message" 'printf "%s" "$err" | grep -qx "pirun: --out directory does not exist: $C/nodir"' ""
+  check "outdir missing: no traceback" '! printf "%s" "$err" | grep -q Traceback' ""
+  check "outdir missing: no slot" '[ -z "$(ls -A "$PISLOTS" 2>/dev/null)" ]' ""
+  : > "$C/afile"
+  err=$(runp --out "$C/afile/x" --prompt finish 2>&1 >/dev/null); rc=$?
+  n=$(printf '%s\n' "$err" | wc -l | tr -d ' ')
+  check "outdir file: rc 125" '[ $rc = 125 ]' ""
+  check "outdir file: one line" '[ "$n" = 1 ]' ""
+  check "outdir file: message" 'printf "%s" "$err" | grep -qx "pirun: --out directory does not exist: $C/afile"' ""
+  check "outdir file: no traceback" '! printf "%s" "$err" | grep -q Traceback' ""
+  check "outdir file: no slot" '[ -z "$(ls -A "$PISLOTS" 2>/dev/null)" ]' ""
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
