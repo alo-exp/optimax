@@ -3473,6 +3473,14 @@ class ReviewGraphDestinationDocTests(unittest.TestCase):
             self.assertIn(phrase, text)
         self.assertNotIn('a tool that is not wired says `unavailable`', text)
         self.assertNotIn('is denied while the manifest lists graphify)', text)
+        # r3el/F-C3-2: the site page must carry the same rule, not the unqualified
+        # "not wired" offer a required (installed, consent-recorded) tool denies.
+        site = normal(read('site/content/docs/review-ladder.md'))
+        for phrase in ('a tool the guard does not require says `unavailable`',
+                       '`graphify=unavailable`, `leanctx=unavailable`',
+                       'a required tool never says `unavailable`'):
+            self.assertIn(phrase, site)
+        self.assertNotIn('a tool that is not wired says `unavailable`', site)
 
 
     def test_every_printed_build_command_pins_the_destination(self):
