@@ -1374,6 +1374,11 @@ class ChangelogRound2DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ("keeps the placeholder substitution note within the 3,000-character limit", "instead of leaving a bare placeholder when the trimmed text is near the limit"), "the newest CHANGELOG section")
 
+    def test_project_files_opt_in_kept_only_when_a_gated_change_happened(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ("a fresh `project_files` opt-in is withdrawn when the `.gitignore` plan is refused", "the graphify index then fails or never runs", "it is kept only when a gated project change demonstrably happened in that command"), "the newest CHANGELOG section")
+
+
 
 
 
