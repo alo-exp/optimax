@@ -1,15 +1,20 @@
 """Behavioral qualification for the durable per-user performance controller."""
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import _hostcase
 import csv
 from concurrent.futures import ProcessPoolExecutor
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/optimax/scripts"))
+import performance
 from performance import Engine, recommend
 from session_policy import advisor_context
 
@@ -20,7 +25,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "skills/optimax/scripts" / "perfo
 
 def parallel_prepare(arguments):
     root, user, session = arguments
-    return Engine(root, user).prepare(session, "codex", "executor", "low", MODELS, list(range(7)))
+    return Engine(root, user).prepare(session, "codex", "executor", "low", MODELS, list(range(6)))
 
 
 def parallel_assess(arguments):
@@ -111,6 +116,44 @@ def write_policy_two_fixture(engine, session):
 
 
 class PerformanceTests(unittest.TestCase):
+
+    def assert_damaged_ledger_handling(self, operation, corrupted, valid_prefix=None):
+        """Replay rejects a damaged ledger and writes nothing; `off` is the one exception: it always works. It saves the
+        damaged file, cuts it before the first row that does not validate and appends one well-formed row, so the
+        ledger loads again and says off (a damaged first row has nothing to cut back to: the row is appended)."""
+        if operation == "status":
+            with self.assertRaises(ValueError):
+                self.engine.status(self.session)
+            self.assertEqual(self.engine.path.read_bytes(), corrupted)
+            return
+        earlier = set(self.engine.directory.glob("*.corrupt-*"))
+        result = self.engine.set_enabled(self.session, False)
+        after = self.engine.path.read_bytes()
+        backups = sorted(set(self.engine.directory.glob("*.corrupt-*")) - earlier)
+        if valid_prefix is not None:
+            self.assertEqual([item.read_bytes() for item in backups], [corrupted], "the longer original is saved")
+            self.assertIs(result["ledger_damaged"], False)
+            self.assertTrue(after.startswith(valid_prefix), "valid history must be preserved")
+            rows = self.events()
+            self.assertEqual(len(after.splitlines()), len(valid_prefix.splitlines()) + 1)
+            self.assertEqual(rows[-1]["event_type"], "session")
+            self.assertEqual(rows[-1]["data"]["session"], self.session)
+            self.assertIs(rows[-1]["data"]["enabled"], False)
+            self.assertFalse(Engine(self.root, "actual-user").status(self.session)["enabled"])
+            self.engine.set_enabled(self.session, False)
+            self.assertEqual(self.engine.path.read_bytes(), after, "repeated off must not write")
+            return
+        if backups:
+            self.assertEqual([item.read_bytes() for item in backups], [corrupted], "the longer original is saved")
+            self.assertIs(result["ledger_damaged"], False)
+            self.assertLess(len(after), len(corrupted) + 400)
+            self.assertFalse(self.engine.status(self.session)["enabled"])  # the ledger loads again
+            return
+        self.assertIs(result["ledger_damaged"], True)
+        self.assertTrue(after.startswith(corrupted), "a damaged first row: off only appends")
+        self.assertLessEqual(after.count(b"\r\n") - corrupted.count(b"\r\n"), 1)
+        with self.assertRaises(ValueError):
+            self.engine.status(self.session)  # the ledger itself is still damaged
 
     def test_legacy_import_rejects_nonstring_keys_at_every_depth_without_mutation(self):
         invalid = {
@@ -277,6 +320,9 @@ import tempfile
 import threading
 from unittest.mock import patch
 import performance
+# A runner started from a background shell inherits SIGINT as ignored, and so does this child: restore Python's own
+# handler so the interrupt this program sends itself raises KeyboardInterrupt whatever the parent set.
+signal.signal(signal.SIGINT, signal.default_int_handler)
 with tempfile.TemporaryDirectory() as root:
     engine = performance.Engine(root, "actual-user")
     engine.import_history([{"notes": "x" * 140000}])
@@ -575,7 +621,7 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
                             if first_publication:
                                 engine.set_enabled(self.session, True)
                             else:
-                                engine.prepare(self.session, "codex", "executor", "low", MODELS, list(range(7)))
+                                engine.prepare(self.session, "codex", "executor", "low", MODELS, list(range(6)))
                         except (ValueError, OSError) as caught:
                             error = caught
                     self.assertTrue(moved)
@@ -678,7 +724,7 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
                 self.assertIsInstance(error, ValueError, "mutation success missed a final identity change")
                 self.assertRegex(str(error), "ledger directory")
 
-    def test_v4_adoption_preserves_unchanged_windows_and_retires_only_claude_advisor(self):
+    def test_legacy_csv_adoption_preserves_history_but_v7_retires_surviving_tracks(self):
         write_policy_two_fixture(self.engine, self.session)
         rows = self.events()
         self.engine._append(rows, "policy_adoption", {"from_policy_version": "optimal-ultra-ladder-v2", "to_policy_version": "optimal-ultra-ladder-v3"})
@@ -740,13 +786,12 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
                              {key: value for key, value in current.items() if key != "schema_version"})
         self.assertFalse(self.engine.adopt_policy()["changed"])
         status = Engine(self.root, "actual-user").status(self.session)
-        self.assertEqual(status["policy_version"], "optimal-ultra-ladder-v6")
-        tracks = {(t["platform"], t["role"]): t for t in status["tracks"]}
-        self.assertEqual((tracks[("codex", "executor")]["epoch"], tracks[("codex", "executor")]["eligible_count"]), ("executor-v1", 3))
-        self.assertEqual((tracks[("codex", "advisor")]["epoch"], tracks[("codex", "advisor")]["eligible_count"]), ("codex-v3-epoch", 1))
-        self.assertNotIn(("claude", "advisor"), tracks)
-        self.assertTrue(self.assess(old_runs["codex"])["eligible"])
-        self.assertIn("policy_changed", self.assess(old_runs["claude"])["exclusions"])
+        self.assertEqual(status["policy_version"], "optimal-ultra-ladder-v7")
+        self.assertEqual(status["tracks"], [])
+        self.assertEqual({(m["platform"], m["role"], m["from_epoch"]) for m in status["pending_migrations"]},
+                         {("codex", "executor", "executor-v1"), ("codex", "advisor", "codex-v3-epoch")})
+        for run in old_runs.values():
+            self.assertEqual(self.assess(run)["exclusions"], ["policy_changed"])
         fresh = self.engine.prepare(self.session, "claude", "advisor", models={"opus": "opus-old", "fable": "fable-new"},
                                     available_steps=[0, 1, 2, 3], advice_level="super_high")
         self.assertEqual((fresh["step"], fresh["context_floor"]), (2, 2))
@@ -764,7 +809,7 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
 
     def prepare(self, **overrides):
         arguments = dict(session=self.session, platform="codex", role="executor",
-                         tier="low", models=MODELS, available_steps=list(range(7)))
+                         tier="low", models=MODELS, available_steps=list(range(6)))
         arguments.update(overrides)
         return self.engine.prepare(**arguments)
 
@@ -1077,7 +1122,7 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
         track = fresh.status(self.session)["tracks"][0]
         self.assertEqual((track["step"], track["model_id"], track["effort"]), (1, "terra-v1", "medium"))
         self.assertNotEqual(track["epoch"], runs[0]["epoch"])
-        launched = fresh.prepare(self.session, "codex", "executor", "low", MODELS, list(range(7)))
+        launched = fresh.prepare(self.session, "codex", "executor", "low", MODELS, list(range(6)))
         self.assertEqual(launched["epoch"], track["epoch"])
 
     def test_forged_assessment_transition_is_rejected_on_status_and_retry(self):
@@ -1120,9 +1165,9 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
         self.write_events(rows)
         before = self.engine.path.read_bytes()
         visits = []
-        def counted(request):
+        def counted(request, **options):
             visits.append(len(request["assessments"]))
-            return recommend(request)
+            return recommend(request, **options)
         with patch("performance.recommend", side_effect=counted):
             track = Engine(self.root, "actual-user").status(self.session)["tracks"][0]
         self.assertEqual(track["eligible_count"], count)
@@ -1279,9 +1324,9 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
 
     def test_replay_accepts_initial_capability_fallback_to_last_step(self):
         self.enable()
-        run = self.prepare(available_steps=[6])
-        self.assertEqual(run["step"], 6)
-        self.assertEqual(Engine(self.root, "actual-user").status(self.session)["tracks"][0]["step"], 6)
+        run = self.prepare(available_steps=[5])
+        self.assertEqual(run["step"], 5)
+        self.assertEqual(Engine(self.root, "actual-user").status(self.session)["tracks"][0]["step"], 5)
 
     def test_replay_rejects_boolean_launch_step_without_mutation(self):
         self.enable()
@@ -1349,21 +1394,16 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
                             launch["run_id"] = value
                     self.write_events(rows)
                     corrupted = self.engine.path.read_bytes()
-                    with self.assertRaises(ValueError):
-                        if operation == "status":
-                            Engine(self.root, "actual-user").status(self.session)
-                        else:
-                            self.engine.set_enabled(self.session, False)
-                    self.assertEqual(self.engine.path.read_bytes(), corrupted)
+                    self.assert_damaged_ledger_handling(operation, corrupted)
 
     def test_replay_accepts_changed_launch_capabilities_at_same_rung(self):
         self.enable()
         first = self.prepare()
         second = self.prepare(models={"terra": "terra-v1", "sol": "sol-v2"},
-                              available_steps=[0, 3, 6])
+                              available_steps=[0, 3, 5])
         self.assertEqual(first["epoch"], second["epoch"])
         self.assertEqual(Engine(self.root, "actual-user").status(self.session)["tracks"][0]["available_steps"],
-                         [0, 3, 6])
+                         [0, 3, 5])
 
     def test_valid_transition_retries_survive_restart_and_later_advances(self):
         self.enable()
@@ -1420,19 +1460,19 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
             self.prepare(),
             self.prepare(tier="medium"),
             self.prepare(tier="high"),
-            self.prepare(tier="design"),
+            self.prepare(tier="design", available_steps=[0, 1]),
             self.prepare(role="advisor", tier=None, available_steps=[0, 1]),
             self.prepare(platform="claude", models=CLAUDE_MODELS, available_steps=list(range(6))),
             self.prepare(platform="claude", role="advisor", tier=None, models=CLAUDE_MODELS, available_steps=[0, 1]),
         ]
-        self.assertEqual([run["step"] for run in reservations], [0, 1, 2, 4, 0, 0, 0])
+        self.assertEqual([run["step"] for run in reservations], [0, 1, 2, 0, 0, 0, 0])
         self.assertEqual(len(self.engine.status(self.session)["tracks"]), 7)
         self.assertEqual(len({run["epoch"] for run in reservations}), 7)
 
     def test_capability_fallback_transitions_immediately_and_uses_new_family(self):
         self.enable()
         first = self.prepare()
-        fallback = self.prepare(available_steps=[3, 6])
+        fallback = self.prepare(available_steps=[3, 5])
         self.assertEqual((fallback["step"], fallback["family"], fallback["model_id"]),
                          (3, "sol", "sol-v1"))
         self.assertNotEqual(first["epoch"], fallback["epoch"])
@@ -1460,13 +1500,31 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
         track = self.engine.status(self.session)["tracks"][0]
         self.assertEqual((track["step"], track["eligible_count"]), (0, 0))
 
+    def test_gateway_attested_assessment_is_excluded_unverified(self):
+        # The `receipt.py pi` output mapped onto assess as the platforms.md Gateways section says:
+        # verified false, effective_* copied from attested_*, the real score. Never learning-eligible.
+        self.enable()
+        pi_output = dict(attested_model_id=MODELS["terra"], attested_effort="low")
+        for number in range(5):
+            run = self.prepare()
+            result = self.assess(run, score=4, effective_model_id=pi_output["attested_model_id"],
+                                 effective_effort=pi_output["attested_effort"],
+                                 execution_id="pi-0b1c2d3e-%d" % number, verified=False)
+            self.assertFalse(result["eligible"])
+            self.assertEqual(result["exclusions"], ["unverified"])
+        track = self.engine.status(self.session)["tracks"][0]
+        self.assertEqual((track["step"], track["eligible_count"]), (0, 0))
+        # A gateway lane whose attested effort differs from the reservation is also a receipt mismatch.
+        mismatch = self.assess(self.prepare(), effective_effort="high", execution_id="pi-0b1c2d3e-m", verified=False)
+        self.assertEqual(sorted(mismatch["exclusions"]), ["receipt_mismatch", "unverified"])
+
     def test_assess_requires_explicit_verified_attestation_before_mutation(self):
         self.enable()
         run = self.prepare()
         request = dict(run_id=run["run_id"], score=4, effective_model_id=run["model_id"],
                        effective_effort=run["effort"], execution_id="reviewed-execution")
         before = self.engine.path.read_bytes()
-        with self.assertRaisesRegex(TypeError, "verified"):
+        with self.assertRaisesRegex(ValueError, "assess needs verified"):  # 0.7.6: a clean ValueError, not a TypeError
             self.engine.assess(**request)
         self.assertEqual(self.engine.path.read_bytes(), before)
         self.assertEqual(self.engine.status(self.session)["tracks"][0]["eligible_count"], 0)
@@ -1538,6 +1596,7 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
         other_root.mkdir()
         self.assertFalse(Engine(other_root, "actual-user").status(self.session)["enabled"])
 
+    @_hostcase.needs_symlinks
     def test_unsafe_user_and_symlink_paths_rejected_without_external_writes(self):
         for user in ("", "../escape", "/tmp/user", "a/b", ".", "..", "a\\b", "with space"):
             with self.subTest(user=user), self.assertRaises(ValueError):
@@ -1549,6 +1608,7 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
             self.enable()
         self.assertEqual(list(external.iterdir()), [])
 
+    @_hostcase.needs_symlinks
     def test_ledger_symlink_rejected(self):
         directory = self.root / "model-perf"
         directory.mkdir()
@@ -1583,6 +1643,7 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
         self.assertEqual(list(self.engine.directory.iterdir()), [self.engine.path])
         self.assertIsNotNone(error, 'unexpected initial ledger must reject mutation')
 
+    @_hostcase.needs_symlinks
     def test_first_publication_preserves_competing_regular_file_and_symlink(self):
         import os
         for competing_symlink in (False, True):
@@ -1726,7 +1787,7 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
                     engine.set_enabled(self.session, True)
                     count = 5 if operation == "assessment_transition" else 1
                     runs = [engine.prepare(self.session, "codex", "executor", "low",
-                                           MODELS, list(range(7))) for _ in range(count)]
+                                           MODELS, list(range(6))) for _ in range(count)]
                     def assess(run):
                         return engine.assess(run["run_id"], 4, run["model_id"], run["effort"],
                                              "exec-" + run["run_id"], verified=True)
@@ -1912,6 +1973,7 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
                 if swapped:
                     retained.rename(self.root)
 
+    @_hostcase.needs_symlinks
     @unittest.skipUnless(__import__('os').name == 'posix', 'requires POSIX directory symlinks')
     def test_project_root_swapped_after_pending_sync_preserves_ledgers_and_cleans_temp(self):
         import os
@@ -1950,6 +2012,7 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
                     self.root.unlink()
                     retained.rename(self.root)
 
+    @_hostcase.needs_symlinks
     @unittest.skipUnless(__import__('os').name == 'posix', 'requires POSIX directory symlinks')
     def test_project_root_swapped_after_lock_validation_cannot_write_outside_project(self):
         self.enable()
@@ -1997,6 +2060,7 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
                     self.root.unlink()
                     retained.rename(self.root)
 
+    @_hostcase.needs_symlinks
     @unittest.skipUnless(__import__('os').name == 'posix', 'requires POSIX directory symlinks')
     def test_directory_swapped_after_commit_validation_cannot_write_outside_project(self):
         self.enable()
@@ -2034,6 +2098,7 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
             self.assertEqual((retained / self.engine.path.name).read_bytes(), original_ledger)
             self.assertIsNotNone(error, 'directory substitution must reject the mutation')
 
+    @_hostcase.needs_symlinks
     @unittest.skipUnless(__import__('os').name == 'posix', 'requires POSIX directory symlinks')
     def test_directory_swapped_after_pending_write_aborts_and_cleans_anchored_temp(self):
         import os
@@ -2064,6 +2129,7 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
                              'failed publication left a pending file in the pinned directory')
             self.assertIsNotNone(error, 'directory substitution must reject the mutation')
 
+    @_hostcase.needs_symlinks
     @unittest.skipUnless(__import__('os').name == 'posix', 'requires POSIX directory symlinks')
     def test_status_rejects_parent_directory_swapped_after_validation(self):
         self.enable()
@@ -2390,9 +2456,9 @@ else:
         self.assertEqual(self.engine.path.read_bytes(), legacy_bytes)
         with patch("performance.os.replace", side_effect=PermissionError("upgrade denied")):
             with self.assertRaises(PermissionError):
-                restarted.prepare(self.session, "codex", "executor", "medium", MODELS, list(range(7)))
+                restarted.prepare(self.session, "codex", "executor", "medium", MODELS, list(range(6)))
         self.assertEqual(self.engine.path.read_bytes(), legacy_bytes)
-        launched = restarted.prepare(self.session, "codex", "executor", "medium", MODELS, list(range(7)))
+        launched = restarted.prepare(self.session, "codex", "executor", "medium", MODELS, list(range(6)))
         upgraded = self.events()
         for old, current in zip(original_events, upgraded):
             self.assertEqual({key: value for key, value in old.items() if key not in ("schema_version", "tier")},
@@ -2417,7 +2483,7 @@ else:
             self.prepare()
         self.assertEqual(self.engine.path.read_bytes(), before)
 
-    def test_sequential_v1_to_v6_adoption_preserves_history_and_retires_changed_roles(self):
+    def test_sequential_v1_to_v7_adoption_preserves_history_and_retires_changed_roles(self):
         old_executor = write_policy_one_fixture(self.engine, self.session)
         before = self.engine.path.read_bytes()
         historical = self.events()
@@ -2426,11 +2492,11 @@ else:
         self.assertEqual(self.engine.path.read_bytes(), before)
         adopted = self.engine.adopt_policy()
         self.assertTrue(adopted["changed"])
-        self.assertEqual(adopted["policy_version"], "optimal-ultra-ladder-v6")
+        self.assertEqual(adopted["policy_version"], "optimal-ultra-ladder-v7")
         self.assertEqual([row["data"]["to_policy_version"] for row in self.events()
                           if row["event_type"] == "policy_adoption"],
                          ["optimal-ultra-ladder-v2", "optimal-ultra-ladder-v3", "optimal-ultra-ladder-v4",
-                          "optimal-ultra-ladder-v5", "optimal-ultra-ladder-v6"])
+                          "optimal-ultra-ladder-v5", "optimal-ultra-ladder-v6", "optimal-ultra-ladder-v7"])
         self.assertEqual(self.events()[:len(historical)], historical)
         after = self.engine.path.read_bytes()
         self.assertFalse(self.engine.adopt_policy()["changed"])
@@ -2438,7 +2504,7 @@ else:
         tracks = self.engine.status(self.session)["tracks"]
         self.assertEqual(tracks, [])
         fresh = self.engine.prepare(self.session, "codex", "executor", "medium",
-                                    {"terra": "terra-new", "sol": "sol-new"}, list(range(7)))
+                                    {"terra": "terra-new", "sol": "sol-new"}, list(range(6)))
         self.assertEqual((fresh["step"], fresh["family"], fresh["effort"]), (1, "terra", "medium"))
         self.assertNotEqual(fresh["epoch"], old_executor["epoch"])
         late = self.assess(old_executor)
@@ -2459,11 +2525,11 @@ else:
         with patch("performance.os.replace", side_effect=PermissionError("adoption denied")):
             with self.assertRaises(PermissionError):
                 self.engine.prepare(self.session, "codex", "executor", "medium",
-                                    {"terra": "terra-new", "sol": "sol-new"}, list(range(7)))
+                                    {"terra": "terra-new", "sol": "sol-new"}, list(range(6)))
         self.assertEqual(self.engine.path.read_bytes(), before)
         self.engine.prepare(self.session, "codex", "executor", "medium",
-                            {"terra": "terra-new", "sol": "sol-new"}, list(range(7)))
-        self.assertEqual(sum(row["event_type"] == "policy_adoption" for row in self.events()), 5)
+                            {"terra": "terra-new", "sol": "sol-new"}, list(range(6)))
+        self.assertEqual(sum(row["event_type"] == "policy_adoption" for row in self.events()), 6)
         events = self.events()
         events[0]["data"]["policy_version"] = "unknown-policy"
         self.write_events(events)
@@ -2489,8 +2555,9 @@ else:
                    "actual-user", "--session", self.session, "adopt-policy"]
         first = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(first.returncode, 0, first.stderr)
-        self.assertEqual(json.loads(first.stdout),
-                         {"changed": True, "policy_version": "optimal-ultra-ladder-v6"})
+        self.assertEqual(json.loads(first.stdout),  # 0.7.6: every result echoes root, user and where it came from
+                         {"changed": True, "policy_version": "optimal-ultra-ladder-v7",
+                          "root": str(self.engine.root), "user": "actual-user", "user_source": "flag"})
         before = self.engine.path.read_bytes()
         second = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(second.returncode, 0, second.stderr)
@@ -2504,7 +2571,7 @@ else:
                                     available_steps=[0, 1, 2])
         raised = self.engine.prepare(self.session, "codex", "advisor", models={"sol": "sol-v1", "astra": "astra-v1"},
                                      available_steps=[0, 1, 2], advice_level="super_high")
-        self.assertEqual((raised["step"], raised["family"], raised["effort"]), (2, "astra", "max"))
+        self.assertEqual((raised["step"], raised["family"], raised["effort"]), (2, "astra", "xhigh"))
         self.assertNotEqual(first["epoch"], raised["epoch"])
         lowered = self.engine.prepare(self.session, "codex", "advisor", models={"sol": "sol-v1", "astra": "astra-v1"},
                                       available_steps=[0, 1, 2], advice_level="medium")
@@ -2580,10 +2647,11 @@ else:
         self.assertIn("policy_changed", self.assess(old_advisor)["exclusions"])
         self.assertTrue(self.assess(outstanding)["eligible"])
         launched = self.engine.prepare(self.session, "codex", "executor", "medium",
-                                        {"terra": "terra-old", "sol": "sol-old"}, list(range(7)))
-        self.assertEqual(launched["epoch"], "executor-v1")
-        self.assertEqual(launched["policy_version"], "optimal-ultra-ladder-v6")
-        self.assertEqual(self.assess(launched)["transition"]["step"], 2)
+                                        {"terra": "terra-old", "sol": "sol-old"}, list(range(6)))
+        self.assertEqual((launched["previous_epoch"], launched["reason"]), ("executor-v1", "policy_migrated"))
+        self.assertNotEqual(launched["epoch"], "executor-v1")
+        self.assertEqual(launched["policy_version"], "optimal-ultra-ladder-v7")
+        self.assertIsNone(self.assess(launched)["transition"])
         advisor = self.engine.prepare(self.session, "codex", "advisor",
                                       models={"sol": "sol-old", "astra": "astra-new"},
                                       available_steps=[0, 1, 2], advice_level="high")
@@ -2657,38 +2725,55 @@ else:
         self.assertEqual(run["context_floor"], 1)
         self.assertEqual(Engine(self.root, "actual-user").status(self.session)["tracks"][0]["step"], 1)
 
+    def test_damaged_ledger_oracle_rejects_append_only_bad_tail(self):
+        self.enable()
+        run = self.engine.prepare(self.session, "codex", "advisor",
+                                  models={"sol": "sol-v1", "astra": "astra-v1"},
+                                  available_steps=[0, 1, 2])
+        rows = self.events()
+        self.write_events(rows)
+        valid_prefix = self.engine.path.read_bytes()
+        self.engine._append(rows, "advisor_context", dict(platform="codex", role="advisor",
+                            tier=None, epoch=run["epoch"], advice_level="medium", context_floor=0))
+        self.write_events(rows)
+        corrupted = self.engine.path.read_bytes()
+
+        def append_only(session, enabled):
+            with self.engine.path.open("ab") as stream:
+                stream.write(b"fake off\r\n")
+            return {"ledger_damaged": True}
+
+        with patch.object(self.engine, "set_enabled", side_effect=append_only):
+            with self.assertRaises(AssertionError):
+                self.assert_damaged_ledger_handling("disable", corrupted, valid_prefix)
+
     def test_replay_rejects_noop_advisor_context_event(self):
         self.enable()
         run = self.engine.prepare(self.session, "codex", "advisor",
                                   models={"sol": "sol-v1", "astra": "astra-v1"},
                                   available_steps=[0, 1, 2])
         rows = self.events()
+        self.write_events(rows)
+        valid_prefix = self.engine.path.read_bytes()
         self.engine._append(rows, "advisor_context", dict(platform="codex", role="advisor",
                             tier=None, epoch=run["epoch"], advice_level="medium", context_floor=0))
         self.write_events(rows)
         corrupted = self.engine.path.read_bytes()
         for operation in ("status", "disable"):
-            with self.subTest(operation=operation), self.assertRaises(ValueError):
-                if operation == "status":
-                    self.engine.status(self.session)
-                else:
-                    self.engine.set_enabled(self.session, False)
-            self.assertEqual(self.engine.path.read_bytes(), corrupted)
+            with self.subTest(operation=operation):
+                self.assert_damaged_ledger_handling(operation, corrupted, valid_prefix)
 
     def test_replay_rejects_advisor_context_before_v3(self):
         write_policy_two_fixture(self.engine, self.session)
+        valid_prefix = self.engine.path.read_bytes()
         rows = self.events()
         self.engine._append(rows, "advisor_context", dict(platform="codex", role="advisor",
                             tier=None, epoch="advisor-v1", advice_level="medium", context_floor=0))
         self.write_events(rows)
         corrupted = self.engine.path.read_bytes()
         for operation in ("status", "disable"):
-            with self.subTest(operation=operation), self.assertRaises(ValueError):
-                if operation == "status":
-                    self.engine.status(self.session)
-                else:
-                    self.engine.set_enabled(self.session, False)
-            self.assertEqual(self.engine.path.read_bytes(), corrupted)
+            with self.subTest(operation=operation):
+                self.assert_damaged_ledger_handling(operation, corrupted, valid_prefix)
 
     def test_medium_receipt_can_descend_after_high_prepare_and_stale_high_cannot_move(self):
         self.enable()
@@ -2751,7 +2836,7 @@ else:
 
     def test_policy_version_is_explicit(self):
         self.enable()
-        self.assertEqual(self.events()[0]["data"]["policy_version"], "optimal-ultra-ladder-v6")
+        self.assertEqual(self.events()[0]["data"]["policy_version"], "optimal-ultra-ladder-v7")
 
     def test_cli_json_success_and_clean_errors(self):
         common = [sys.executable, str(SCRIPT), "--root", str(self.root),
@@ -2764,7 +2849,7 @@ else:
                          "medium")
         request = self.root / "request.json"
         request.write_text(json.dumps(dict(platform="codex", role="executor", tier="low",
-                                           models=MODELS, available_steps=list(range(7)))))
+                                           models=MODELS, available_steps=list(range(6)))))
         launched = subprocess.run(common + ["prepare", str(request)], capture_output=True, text=True)
         self.assertEqual(launched.returncode, 0, launched.stderr)
         self.assertEqual(json.loads(launched.stdout)["model_id"], "terra-v1")
@@ -2778,7 +2863,7 @@ else:
 
 class ModelRevertGuardTests(unittest.TestCase):
     """A track never flips back to an exact model id it already left; a first change still starts an epoch."""
-    SOL_RUNGS = [3, 4, 5, 6]  # Codex Executor Sol Medium through Max: the rungs that use the Sol id
+    SOL_RUNGS = [3, 4, 5]  # Codex Executor Sol Medium through Max: the rungs that use the Sol id
     GPT_61 = {"terra": "gpt-6.1-terra", "sol": "gpt-6.1-sol"}
     GPT_62 = {"terra": "gpt-6.1-terra", "sol": "gpt-6.2-sol"}
     GPT_63 = {"terra": "gpt-6.1-terra", "sol": "gpt-6.3-sol"}
@@ -2928,6 +3013,377 @@ class ModelRevertGuardTests(unittest.TestCase):
         status = subprocess.run(common + ["status"], capture_output=True, text=True)
         self.assertEqual(status.returncode, 0, status.stderr)
         self.assertEqual(json.loads(status.stdout)["tracks"][0]["model_id"], "gpt-6.1-sol")
+
+
+def git(cwd, *arguments):
+    from test_performance_controller import fixture_git_env
+    done = subprocess.run(["git", "-C", str(cwd), "-c", "user.name=Optimax Test",
+                           "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", *arguments],
+                          capture_output=True, text=True, env=fixture_git_env())
+    if done.returncode:
+        raise AssertionError("git %s failed: %s" % (" ".join(arguments), done.stderr))
+    return done.stdout.strip()
+
+
+class RootLockAndLedgerErrorTests(unittest.TestCase):
+    """CLI root normalization, cross-session assessment, bounded lock wait, damaged rows and request parsing."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name).resolve()
+        self.root = self.base / "project"
+        self.root.mkdir()
+        self.env = {key: value for key, value in os.environ.items() if not key.startswith("OPTIMAX_")}
+        self.env.update(HOME=str(self.base / "home"), OPTIMAX_PREFS_PATH=str(self.base / "prefs.json"))
+
+    def cli(self, root, *arguments, session="session-a", extra_env=None, timeout=60):
+        env = dict(self.env, **(extra_env or {}))
+        return subprocess.run([sys.executable, str(SCRIPT), "--root", str(root), "--user", "actual-user",
+                               "--session", session, *arguments],
+                              capture_output=True, text=True, env=env, timeout=timeout)
+
+    def cli_json(self, root, *arguments, **options):
+        result = self.cli(root, *arguments, **options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def ledger(self, root):
+        return root / "model-perf" / "actual-user-model-perf.csv"
+
+    def write_json(self, name, value):
+        path = self.base / name
+        path.write_text(json.dumps(value), encoding="utf-8")
+        return path
+
+    def prepare_request(self):
+        return self.write_json("prepare.json", {"platform": "codex", "role": "executor", "tier": "low",
+                                                "models": MODELS, "available_steps": list(range(6))})
+
+    def test_cli_subdirectory_root_writes_the_primary_checkout_ledger(self):
+        primary = self.base / "repo"
+        primary.mkdir()
+        git(primary, "init", "-q")
+        deep = primary / "src" / "deep"
+        deep.mkdir(parents=True)
+        payload = self.cli_json(deep, "on", "--platform", "codex")
+        self.assertEqual(payload["root"], str(primary))
+        self.assertEqual(payload["root_normalized_from"], str(deep))
+        self.assertTrue(self.ledger(primary).is_file())
+        self.assertFalse((deep / "model-perf").exists(), "a subdirectory must not create a second ledger")
+        self.assertEqual(self.cli_json(deep, "status")["root_normalized_from"], str(deep))
+
+    def test_cli_linked_worktree_root_writes_the_primary_checkout_ledger(self):
+        primary = self.base / "repo"
+        primary.mkdir()
+        git(primary, "init", "-q")
+        git(primary, "commit", "-q", "--allow-empty", "-m", "initial")
+        worktree = self.base / "thread"
+        git(primary, "worktree", "add", "-q", "-b", "thread-x", str(worktree))
+        payload = self.cli_json(worktree, "on", "--platform", "codex")
+        self.assertEqual(payload["root"], str(primary))
+        self.assertEqual(payload["root_normalized_from"], str(worktree))
+        self.assertTrue(self.ledger(primary).is_file())
+        self.assertFalse((worktree / "model-perf").exists(), "a worktree must not create a second ledger")
+
+    def test_cli_file_root_inside_a_checkout_is_still_rejected(self):
+        primary = self.base / "repo"
+        primary.mkdir()
+        git(primary, "init", "-q")
+        note = primary / "notes.txt"
+        note.write_text("not a directory", encoding="utf-8")
+        result = self.cli(note, "status")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("root must be an existing project directory", result.stderr)
+        self.assertFalse((primary / "model-perf").exists())
+
+    def test_cli_plain_directory_root_is_not_annotated(self):
+        plain = self.base / "plain"
+        plain.mkdir()
+        payload = self.cli_json(plain, "on", "--platform", "codex")
+        self.assertNotIn("root_normalized_from", payload)
+        self.assertTrue(self.ledger(plain).is_file())
+
+    def test_sync_from_a_subdirectory_is_refused_without_committing(self):
+        primary = self.base / "repo"
+        primary.mkdir()
+        git(primary, "init", "-q")
+        git(primary, "symbolic-ref", "HEAD", "refs/heads/thread-x")
+        (primary / ".optimax").mkdir()
+        (primary / ".optimax" / "team.json").write_text('{"schema":1,"sync":"on"}\n', encoding="utf-8")
+        git(primary, "add", ".optimax/team.json")
+        git(primary, "commit", "-q", "-m", "enable sync")
+        deep = primary / "src"
+        deep.mkdir()
+        self.cli_json(deep, "on", "--platform", "codex")
+        head = git(primary, "rev-parse", "HEAD")
+        result = self.cli(deep, "sync")
+        payload = json.loads(result.stdout)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(payload["status"], "refused")
+        self.assertEqual(payload["reasons"], ["root_not_primary_checkout"])
+        self.assertEqual(payload["root_normalized_from"], str(deep))
+        self.assertEqual(git(primary, "rev-parse", "HEAD"), head)
+        reconciled = json.loads(self.cli(deep, "reconcile").stdout)
+        self.assertEqual(reconciled["status"], "refused")
+        self.assertEqual(reconciled["reasons"], ["root_not_primary_checkout"])
+
+    def test_cli_assess_from_another_session_is_recorded_and_flagged(self):
+        self.cli_json(self.root, "on", "--platform", "codex")
+        run = self.cli_json(self.root, "prepare", str(self.prepare_request()))
+        request = self.write_json("assess.json", {"run_id": run["run_id"], "score": 4,
+                                                  "effective_model_id": run["model_id"],
+                                                  "effective_effort": run["effort"],
+                                                  "execution_id": "exec-after-clear", "verified": True})
+        assessed = self.cli_json(self.root, "assess", str(request), session="session-b")
+        self.assertTrue(assessed["eligible"])
+        self.assertEqual(assessed["exclusions"], [])
+        self.assertIs(assessed["cross_session"], True)
+        self.assertEqual(assessed["run_session"], "session-a")
+        self.assertEqual(self.cli_json(self.root, "status")["tracks"][0]["eligible_count"], 1)
+        second = self.cli_json(self.root, "prepare", str(self.prepare_request()))
+        request = self.write_json("assess-same.json", {"run_id": second["run_id"], "score": 3,
+                                                       "effective_model_id": second["model_id"],
+                                                       "effective_effort": second["effort"],
+                                                       "execution_id": "exec-same", "verified": True})
+        same = self.cli_json(self.root, "assess", str(request))
+        self.assertIs(same["cross_session"], False)
+        self.assertEqual(same["run_session"], "session-a")
+
+    def test_engine_assess_without_a_session_keeps_the_original_result_shape(self):
+        engine = Engine(self.root, "actual-user")
+        engine.set_enabled("session-a", True)
+        run = engine.prepare("session-a", "codex", "executor", "low", MODELS, list(range(6)))
+        result = engine.assess(run["run_id"], 4, run["model_id"], run["effort"], "exec-api", True)
+        self.assertEqual(set(result), {"run_id", "eligible", "exclusions", "transition"})
+
+    @unittest.skipUnless(os.name == "posix", "flock is the POSIX lock")
+    def test_held_ledger_lock_fails_within_a_bounded_wait_with_a_clear_error(self):
+        import fcntl
+        self.cli_json(self.root, "on", "--platform", "codex")
+        holder = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, holder)
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        started = time.monotonic()
+        result = self.cli(self.root, "status", extra_env={"OPTIMAX_LOCK_TIMEOUT": "0.5"}, timeout=20)
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        # Merge: the controller keeps its own wording (naming the project) for the bounded lock failure.
+        self.assertIn("project lock busy for 1s: another Optimax controller command is running", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        fcntl.flock(holder, fcntl.LOCK_UN)
+        self.assertEqual(self.cli(self.root, "status").returncode, 0)
+
+    def test_lock_timeout_defaults_to_fifteen_seconds_clamps_and_ignores_garbage(self):
+        # Adapted: the cloud branch defaulted to 60 s and raised on a bad value. The merge keeps the controller's
+        # 15 s default (a stuck controller must not hold a model for a minute), clamps a number to 1-120 s, and
+        # falls back to the default for text, NaN and infinity, so a typo in the environment never breaks `off`.
+        with patch.dict(os.environ, {}):
+            os.environ.pop("OPTIMAX_LOCK_TIMEOUT", None)
+            self.assertEqual(performance._lock_timeout(), 15)
+            os.environ["OPTIMAX_LOCK_TIMEOUT"] = "2.5"
+            self.assertEqual(performance._lock_timeout(), 2.5)
+            for value, expected in (("0.5", 1), ("-1", 1), ("0", 1), ("500", 120), ("30", 30)):
+                with self.subTest(value=value):
+                    os.environ["OPTIMAX_LOCK_TIMEOUT"] = value
+                    self.assertEqual(performance._lock_timeout(), expected)
+            for bad in ("soon", "nan", "inf", ""):
+                with self.subTest(value=bad):
+                    os.environ["OPTIMAX_LOCK_TIMEOUT"] = bad
+                    self.assertEqual(performance._lock_timeout(), 15)
+
+    def test_damaged_row_names_its_line_when_another_field_is_over_the_csv_limit(self):
+        self.cli_json(self.root, "on", "--platform", "codex")
+        self.cli_json(self.root, "prepare", str(self.prepare_request()))
+        ledger = self.ledger(self.root)
+        with ledger.open(newline="", encoding="utf-8") as stream:
+            reader = csv.DictReader(stream)
+            header = list(reader.fieldnames)
+            rows = [dict(row) for row in reader]
+        rows[1]["timestamp"] = "not-a-time"
+        rows[3]["data"] = "x" * 140000
+        with ledger.open("w", newline="", encoding="utf-8") as stream:
+            writer = csv.DictWriter(stream, fieldnames=header)
+            writer.writeheader()
+            writer.writerows(rows)
+        result = self.cli(self.root, "status")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("sequence 2, line 3", result.stderr)
+
+    def test_damaged_row_fails_every_command_with_path_line_and_remedy(self):
+        self.cli_json(self.root, "on", "--platform", "codex")
+        self.cli_json(self.root, "prepare", str(self.prepare_request()))
+        ledger = self.ledger(self.root)
+        with ledger.open(newline="", encoding="utf-8") as stream:
+            reader = csv.DictReader(stream)
+            header = list(reader.fieldnames)
+            rows = [dict(row) for row in reader]
+        self.assertEqual([row["event_type"] for row in rows], ["metadata", "session", "transition", "launch"])
+
+        def damage(change):
+            damaged_rows = [dict(row) for row in rows]
+            change(damaged_rows)
+            with ledger.open("w", newline="", encoding="utf-8") as stream:
+                writer = csv.DictWriter(stream, fieldnames=header)
+                writer.writeheader()
+                writer.writerows(damaged_rows)
+            return ledger.read_bytes()
+
+        def bad_timestamp(damaged_rows):  # physical line 3, caught while validating rows
+            damaged_rows[1]["timestamp"] = "yesterday"
+
+        def bad_rung(damaged_rows):  # physical line 4, caught while replaying the transition
+            data = json.loads(damaged_rows[2]["data"])
+            data["family"] = "bogus"
+            damaged_rows[2]["data"] = performance._json(data)
+
+        cases = {3: bad_timestamp, 4: bad_rung}
+        requests = {
+            "status": ["status"],
+            "on": ["on", "--platform", "codex"],
+            "adopt-policy": ["adopt-policy"],
+            "prepare": ["prepare", str(self.prepare_request())],
+            "assess": ["assess", str(self.write_json("assess.json", {
+                "run_id": "unknown", "score": 4, "effective_model_id": "m", "effective_effort": "e",
+                "execution_id": "x", "verified": True}))],
+            "import-history": ["import-history", str(self.write_json("import.json", {"rows": [{"note": "x"}]}))],
+        }
+        for line, change in cases.items():
+            with self.subTest(line=line):
+                damaged = damage(change)
+                for name, arguments in requests.items():
+                    result = self.cli(self.root, *arguments)
+                    self.assertEqual(result.returncode, 1, name + ": " + result.stdout)
+                    self.assertNotIn("Traceback", result.stderr, name)
+                    self.assertIn(str(ledger), result.stderr, name)
+                    self.assertIn("line %d" % line, result.stderr, name)
+                    self.assertIn("restore", result.stderr.lower(), name)
+                    self.assertEqual(ledger.read_bytes(), damaged, name + " changed a damaged ledger")
+                # Adapted: `off` is deliberately not in the list above. A stuck guard must be stoppable, so `off`
+                # works on a damaged ledger (it appends one well-formed session-off row) and says so.
+                result = self.cli(self.root, "off")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["session_state"], "off")
+                # off cut the file before the damaged row (the original is saved), so the ledger loads again
+                self.assertIs(report["ledger_damaged"], False)
+                self.assertIn(".corrupt-", report["ledger_backup"])
+                self.assertEqual(self.cli(self.root, "status").returncode, 0)
+        # relocate replays only after its origin matches the bound root, so exercise it on a moved project.
+        damage(bad_rung)  # the `off` calls above cut the damage away
+        moved = self.base / "moved"
+        self.root.rename(moved)
+        relocation = self.write_json("relocate.json", {"from_root": str(self.root)})
+        damaged = self.ledger(moved).read_bytes()
+        result = self.cli(moved, "relocate", str(relocation))
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn(str(self.ledger(moved)), result.stderr)
+        self.assertIn("line 4", result.stderr)
+        self.assertEqual(self.ledger(moved).read_bytes(), damaged, "relocate changed a damaged ledger")
+
+    def test_non_utf8_ledger_names_the_path_line_and_remedy_and_keeps_its_type(self):
+        self.cli_json(self.root, "on", "--platform", "codex")
+        self.cli_json(self.root, "prepare", str(self.prepare_request()))
+        ledger = self.ledger(self.root)
+        original = ledger.read_bytes()
+        undecodable = original + b"caf\xe9,a spreadsheet save left a Latin-1 byte here\n"
+        ledger.write_bytes(undecodable)
+        line = original.count(b"\n") + 1
+        result = self.cli(self.root, "status")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn(str(ledger), result.stderr)
+        self.assertIn("line %d" % line, result.stderr)
+        self.assertIn("restore", result.stderr.lower())
+        self.assertEqual(ledger.read_bytes(), undecodable, "status changed an undecodable ledger")
+        with patch.dict(os.environ, self.env, clear=True):
+            with self.assertRaises(UnicodeDecodeError) as caught:
+                Engine(self.root, "actual-user").status("session-a")
+        self.assertIn(str(ledger), str(caught.exception))
+        self.assertIn("line %d" % line, str(caught.exception))
+
+    def test_deeply_nested_request_file_is_an_error_not_a_traceback(self):
+        request = self.base / "deep.json"
+        request.write_text('{"rows": ' + "[" * 100000 + "]" * 100000 + "}", encoding="utf-8")
+        result = self.cli(self.root, "import-history", str(request))
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertTrue(result.stderr.startswith("error: "), result.stderr)
+
+
+class IncompleteHolderScanTests(unittest.TestCase):
+    """An unfinished second-user scan must not read as "no other holder"."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
+    def decoys(self, count=257):
+        directory = self.root / "model-perf"
+        directory.mkdir(exist_ok=True)
+        for number in range(count):
+            (directory / ("d%03d-model-perf.csv" % number)).write_text("x\n", encoding="utf-8")
+
+    def test_on_and_off_refuse_when_the_scan_hit_the_file_cap(self):
+        Engine(self.root, "zzz").set_enabled("S1", True)  # sorted after 257 decoys
+        self.decoys()
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled):
+                with self.assertRaisesRegex(ValueError, r"second-user check could not finish.*256.*--allow-second-user"):
+                    Engine(self.root, "bob").set_enabled("S1", enabled)
+        self.assertFalse((self.root / "model-perf" / "bob-model-perf.csv").exists())
+        result = Engine(self.root, "bob").set_enabled("S1", True, allow_second_user=True)
+        self.assertEqual(result["session_state"], "on")
+
+    def test_on_refuses_when_the_scan_budget_ran_out(self):
+        Engine(self.root, "zzz").set_enabled("S1", True)
+        with patch.object(performance, "_HOLDER_BUDGET", -1):
+            with self.assertRaisesRegex(ValueError, r"second-user check could not finish.*--allow-second-user"):
+                Engine(self.root, "bob").set_enabled("S1", True)
+
+    def test_a_session_already_in_this_ledger_is_not_refused_on_an_incomplete_scan(self):
+        Engine(self.root, "bob").set_enabled("S1", True)
+        self.decoys()
+        self.assertEqual(Engine(self.root, "bob").set_enabled("S1", False)["session_state"], "off")
+
+    def test_a_complete_scan_is_unchanged(self):
+        Engine(self.root, "aaa").set_enabled("other", True)
+        self.assertEqual(Engine(self.root, "bob").set_enabled("S1", True)["session_state"], "on")
+
+    def test_user_resolution_does_not_pick_an_id_from_a_partial_holder_list(self):
+        Engine(self.root, "aaa").set_enabled("S1", True)
+        self.decoys()
+        Engine(self.root, "zzz").set_enabled("S1", True, allow_second_user=True)  # unseen holder beyond the cap
+        seen = {}
+        real = performance.activation.resolve_user
+
+        def spy(root, **keywords):
+            seen.update(keywords)
+            return real(root, **keywords)
+        with patch.object(performance.activation, "resolve_user", spy), \
+                patch.dict(os.environ, {"OPTIMAX_USER": "carol"}):
+            user, info = performance._resolve_user("auto", self.root, "S1")
+        self.assertIsNone(seen["session_user"])
+        self.assertEqual(user, "carol")
+        self.assertIn("scan was incomplete", info["note"])
+
+
+class LegacySessionAccessTests(unittest.TestCase):
+    def test_status_accepts_recorded_legacy_id(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Engine(root, "legacy-user")
+            write_policy_one_fixture(engine, "review/legacy")
+            self.assertTrue(engine.status("review/legacy")["enabled"])
+
+    def test_off_accepts_recorded_legacy_id_but_on_remains_strict(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Engine(root, "legacy-user")
+            write_policy_one_fixture(engine, "custom session")
+            self.assertFalse(engine.set_enabled("custom session", False)["enabled"])
+            with self.assertRaises(ValueError):
+                engine.set_enabled("custom session", True)
 
 
 if __name__ == "__main__":

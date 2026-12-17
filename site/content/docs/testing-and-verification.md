@@ -1,6 +1,6 @@
 ---
 title: Testing and verification
-summary: The automated test suites, the dated live acceptance records, and an honest account of what is and is not verified for Optimax 0.7.5.
+summary: The automated test suites, the dated live acceptance records, and an honest account of what is and is not verified for Optimax 0.7.6.
 order: 41
 group: Contributing
 keywords: [testing, verification, acceptance, unittest, live acceptance, claude code, codex, coverage, limits, tests]
@@ -10,45 +10,75 @@ Optimax separates four kinds of evidence, and so should every claim about it: a 
 
 ## The Python suite
 
-Run it from the repository root with `python3 -m unittest discover -s tests`. A run on macOS with Python 3.15.0, made while these pages were written, reported 982 tests, all passing, with 5 skipped. A Linux run of the 0.7.5 tree with Python 3.13 and pytest reported 1178 tests passing. The suite uses temporary directories, fake binaries, fake MCP servers and real temporary git repositories, and its stack tests run against temporary homes.
+Run it from the repository root with `python3 -B -m unittest discover -s tests`. On 4 December 2026, a run of the full suite on Linux with Python 3.13.18 ran 2,774 tests with none failing, skipped tests included, against the 0.7.6 source tree. The current source tree collects 3,550 tests; the table below is a collection count, not a new full-suite run. The suite uses temporary directories, fake binaries, fake MCP servers and real temporary git repositories, and its stack tests run against temporary homes.
 
 | File | Tests | What it covers |
 | --- | --- | --- |
-| `test_performance.py` | 122 | The durable controller: ledger validation and replay, locking and directory pinning, schema upgrade, binding and its error messages, durability, identity, assessment rules and the model-revert guard |
-| `test_performance_activation.py` | 39 | Activation-aware controller behaviour: `--scope` defaults, `--source`, `session_state`, old-reader compatibility |
-| `test_activation.py` | 142 | The read-only preference resolver and `SessionStart` hook: precedence, consent records, ownership and root binding, the team file |
-| `test_dispatch_guard.py` | 37 | The read-only `PreToolUse` dispatch guard: denials and allowances, marker parsing, fail-open paths, and that it writes nothing |
+| `test_path_identity.py` | 18 | One rule for project paths: a case-respelled path to the same directory is the same project wherever a root is compared, pinned, listed or keyed, while two distinct directories stay two projects |
+| `test_performance.py` | 144 | The durable controller: ledger validation and replay, locking and directory pinning, schema upgrade, binding and its error messages, durability, identity, assessment rules and the model-revert guard |
+| `test_performance_activation.py` | 40 | Activation-aware controller behaviour: `--scope` defaults, `--source`, `session_state`, old-reader compatibility |
+| `test_performance_controller.py` | 340 | 0.7.6 controller behaviour: root normalisation, user selection, damaged ledgers, lock timeout, model-id canonicalisation, assess and off notices, and the Codex guard-trust probe |
+| `test_performance_crossversion.py` | 13 | 0.7.6 ledgers replayed by the frozen 0.7.5 controller, and the reverse, including a mixed ledger written by both; new abandon rows also replay under 0.7.4 |
+| `test_performance_pending.py` | 6 | Pending reservations: status, prepare and off report this session's unassessed launches, derived from existing rows with no new event type |
+| `test_performance_ledger_parse.py` | 3 | Lenient ledger parsing: an alternate origin spelling reloads, the lenient CSV parse never changes the parent field limit, and later damage reports its own location and reason |
+| `test_identity.py` | 73 | The automatic user id detector: GitHub CLI, global git `github.user` and GitLab CLI config files read from fixtures, host choice, hostile and oversized files, the scrubbed git child process and its timeout, and the shared safe-id pattern |
+| `test_activation_user.py` | 190 | The user id resolution in the activation module: precedence, the project pin file, matching against existing ledgers, the one-time question, the `SessionStart` hook text and the guard's read-only hint |
+| `test_performance_user.py` | 77 | The controller's automatic user id: `--user` optional, `user` and `user_source` output, pin writing and `--pin-user`, the ask errors, and that no id is stored in the ledger |
+| `test_platform_guards.py` | 48 | That each test needing a POSIX shell, a symbolic link or a POSIX-only name skips or adapts on a Windows-like host, and that a "nothing ran" check has a positive control |
+| `test_activation.py` | 183 | The read-only preference resolver and `SessionStart` hook: precedence, consent records, ownership and root binding, the team file |
+| `test_activation_session.py` | 3 | Activation edge cases: legacy `Auto` consent needs reconfirmation, the active payload's project beats an inherited default, and directory probes stop when their time budget runs out |
+| `test_dispatch_guard.py` | 481 | The read-only `PreToolUse` dispatch guard: denials and allowances, marker parsing, fail-open paths, and that it writes nothing |
+| `test_doc_commands.py` | 322 | Doc contracts: controller commands and their flags, dispatch-guard text, the changelog, the skill and references, the mirrored messages, and this page's counts. They read documents only, so they show what the docs say, not that a host follows it |
 | `test_policy_v5.py` | 23 | Policy v5 ledgers: v4-to-v5 adoption, Claude track migration, the Design tier, and frozen v4 and v5 replay |
 | `test_policy_v6.py` | 26 | Policy v6 ledgers: `business_doc` merging into `design`, adoption, migration, replay and routing |
-| `test_ladder.py` | 49 | The pure calculator and its CLI: windows, thresholds, floors, capability fallback |
-| `test_ledger_sync.py` | 31 | Team sync and reconcile using real temporary git repositories |
-| `test_instruction_audit.py` | 13 | The activation instruction audit and its safety boundaries |
-| `test_session_policy.py` | 11 | Orchestrator recommendation, consultation gate and execution contract helpers |
-| `test_work_breakdown.py` | 52 | The readiness and execution-checkpoint validator |
-| `test_native_dispatch.py` | 19 | Dispatch argument preparation, fail-closed capability checks and receipt validation |
-| `test_receipt.py` | 30 | The receipt finder, tested against sanitised copies of real Claude Code and Codex host records |
-| `test_receipt_docs.py` | 7 | Packaged instruction contracts for receipts and trusted ids; the module says these do not prove host compliance |
-| `test_review_contracts.py` | 7 | Packaged instruction-contract regressions; the module says these do not prove host compliance |
+| `test_policy_v7.py` | 18 | Policy v7 routing: the ladder registry with frozen v6, composed migration and staged adoption, template indices, track-bound Design limits, capability fallback, and frozen 0.7.5 replay |
+| `test_ladder.py` | 56 | The pure calculator and its CLI: windows, thresholds, floors, capability fallback |
+| `test_ledger_sync.py` | 38 | Team sync and reconcile using real temporary git repositories |
+| `test_instruction_audit.py` | 37 | The activation instruction audit and its safety boundaries |
+| `test_session_policy.py` | 14 | Orchestrator recommendation, consultation gate and execution contract helpers |
+| `test_work_breakdown.py` | 63 | The readiness and execution-checkpoint validator |
+| `test_native_dispatch.py` | 35 | Dispatch argument preparation, fail-closed capability checks and receipt validation |
+| `test_receipt.py` | 118 | The receipt finder, tested against sanitised copies of real Claude Code and Codex host records, plus the Pi `pi-preflight` check and the gateway-attested `pi` report against synthetic Pi sessions, `models.json` files and gateway logs |
+| `test_receipt_docs.py` | 14 | Packaged instruction contracts for receipts, the Pi gateway section and trusted ids; the module says these do not prove host compliance |
+| `test_repair_docs.py` | 1 | Documentation contracts for stack command consent and repair descriptions |
+| `test_review_contracts.py` | 30 | Packaged instruction-contract regressions; the module says these do not prove host compliance |
 | `test_isolated_mode.py` | 5 | Scripts run under `-I`, `-P` and `PYTHONSAFEPATH=1` from any working directory |
-| `test_windows_locking.py` | 14 | Portable regressions for Windows lock selection, errors and cleanup |
-| `test_optimax_packaging.py` | 25 | Archive contents, manifests, versions against the changelog, both hooks, no root `plugin.json`, determinism |
-| `test_release_safety.py` | 21 | Failure safety for archive building and promotion: rollback, interruption, symlinks, foreign files |
-| `test_stack_cli.py` | 159 | The `stack.py` CLI against temporary homes, fake binaries and fake MCP servers |
-| `test_stack_hosts.py` | 123 | Claude and Codex host planners and the atomic applier |
-| `test_stack_install.py` | 91 | The consent store, install plans, services and project files |
-| `test_stack_probe.py` | 42 | MCP handshakes, health, identity, versions and duplicate detection |
-| `test_stack_runtime.py` | 51 | The manifest runtime |
-| `test_stack_toml.py` | 39 | The structural, text-preserving Codex `config.toml` editor |
+| `test_0_bootstrap.py` | 2 | The shared no-bytecode bootstrap: its flags are set, and a plain unittest run of a copy of `skills/` writes no bytecode |
+| `test_no_bytecode.py` | 3 | Entry scripts never write bytecode into the plugin directory: each sets `sys.dont_write_bytecode` before importing a sibling module |
+| `test_python_floor.py` | 11 | The kernel scripts parse and run on the Python 3.9 floor: a feature-version parse, an AST deny-list of 3.10-only library calls and syntax, and a smoke run under a real 3.9 interpreter when one is present |
+| `test_windows_locking.py` | 18 | Portable regressions for Windows lock selection, errors and cleanup |
+| `test_optimax_packaging.py` | 35 | Archive contents, manifests, versions against the changelog, four hooks, no root `plugin.json`, determinism |
+| `test_release_safety.py` | 22 | Failure safety for archive building and promotion: rollback, interruption, symlinks, foreign files |
+| `test_stack_cli.py` | 451 | The `stack.py` CLI against temporary homes, fake binaries and fake MCP servers |
+| `test_stack_hosts.py` | 211 | Claude and Codex host planners and the atomic applier |
+| `test_stack_install.py` | 168 | The consent store, install plans, services and project files |
+| `test_bom_marker_scan.py` | 1 | Managed marker and header byte order mark audit |
+| `test_bom_docs.py` | 2 | BOM documentation and context-stack writer contracts |
+| `test_stack_probe.py` | 69 | MCP handshakes, health, identity, versions and duplicate detection |
+| `test_stack_runtime.py` | 83 | The manifest runtime |
+| `test_stack_toml.py` | 55 | The structural, text-preserving Codex `config.toml` editor |
 
-The counts are the tests that passed in one per-file run for 0.7.5 (`python3 -B -m pytest -q -p no:cacheprovider tests/<file>`) on Linux with Python 3.13. Subtests are not counted. Together the files give 1178 passing tests.
+Each count is the number of tests that `unittest.TestLoader` collects from that file in the current source tree. Skipped tests are included, subtests are not, and the rows sum to the total above. The table lists every `test_*.py` file in `tests/`.
 
-The module docstrings of the stack tests still use the older "five-tool" wording. The suites also cover the current three-tool behaviour and the retirement of the other two. A compatibility fixture, `tests/fixtures/manifest-v0.6.1.json`, pins the manifest's bytes.
+The suites also cover the current three-tool behaviour and the retirement of the other two. A compatibility fixture, `tests/fixtures/legacy-manifest-v0.6.1.json`, is the 0.6.1 legacy manifest that the migration tests read.
 
 Limits of this suite:
 
 - It qualifies the code paths it exercises, not a host's behaviour. Static instruction tests do not prove a host follows the skill.
 - Windows is covered only by portable regression tests run on POSIX. Native Windows installation and execution are untested.
 - Passing tests on one machine do not establish published catalog resolution or a persistent host installation.
+
+### Skipped tests
+
+A skipped test is not counted as passing. Some tests skip, rather than fail, when the host lacks something they need. The reasons are the ones the test files give:
+
+- Python version: the `-P` flag and `PYTHONSAFEPATH` tests need Python 3.11 or newer. The tests that run the frozen 0.7.5 controller need Python 3.10 or newer, because that controller calls `Path.stat(follow_symlinks=)`. The test that runs the controller under `/usr/bin/python3` skips when that interpreter is absent.
+- Windows: tests that need POSIX permission bits, owner ids, `/bin/sh` or a fake `git` shell script skip where `os.name == "nt"`. File locks (`flock`), directory fsync, hard-link publication, moves of a pinned directory, directory symlinks, FIFOs and `O_NONBLOCK` are POSIX only, so they skip on Windows as well.
+- Tools: tests that need `git` skip when it is not on `PATH`. A test that needs a FIFO or `os.getuid` skips where the platform lacks it.
+- Symlinks: tests that need a symlink skip when the account cannot create one.
+- Filesystem case: the case-sensitive and case-insensitive checks skip the case test that does not apply to the disk they run on.
+- Checkout: the 0.7.5 comparisons use the hash-pinned controller fixture in `tests/fixtures/controller/v075/` and need no git history. Only the additional abandon replay comparison with 0.7.4 reads a release tag. It skips with an explicit message when the local `v0.7.4` tag is absent; that skip is not 0.7.4 coverage.
+- Speed: the guard's timing test skips on a machine that is too slow to time a tiny ledger run.
 
 ## The website suites
 
@@ -68,14 +98,14 @@ Live host runs are recorded, dated and scoped to one build and host in [`docs/VE
 | 30 Nov 2026 | Released v0.4.0; Codex CLI 0.172.0, macOS | Hook discovery, trust, standing-default activation, and a sync smoke test, installed from the catalog. |
 | 30 Nov 2026 | v0.6.0 candidate; Claude Code 2.1.332, Linux | The team gate and its refusals, `team.json` alone not activating, and a fresh clone loading the ledger. |
 
-There is no dated live acceptance record in this repository for 0.7.1 to 0.7.5, including the v5 and v6 ladders, the Design Ladder, the receipt finder, the `ctx_execute` opt-in, the 0.7.3 manifest migration and the 0.7.5 dispatch guard. Live runs on Claude Code and Codex motivated the 0.7.2 fixes, but their results are described in the changelog, not recorded here as acceptance. For the 0.7.0 context-stack retirement flow, which has no dated live record either, the evidence is the automated suite and the red and green development log at [`docs/dev/three-tool-tdd-log.md`](https://github.com/alo-exp/optimax/blob/main/docs/dev/three-tool-tdd-log.md).
+There is no dated live acceptance record in this repository for 0.7.1 to 0.7.6, including the v5 and v6 ladders, the Design Ladder, the receipt finder, the `ctx_execute` opt-in, the 0.7.3 manifest migration, the 0.7.5 dispatch guard and the 0.7.6 hooks. Live runs on Claude Code and Codex motivated the 0.7.2 fixes, but their results are described in the changelog, not recorded here as acceptance. For the 0.7.0 context-stack retirement flow, which has no dated live record either, the evidence is the automated suite and the red and green development log at [`docs/dev/three-tool-tdd-log.md`](https://github.com/alo-exp/optimax/blob/main/docs/dev/three-tool-tdd-log.md).
 
 ## What is not verified
 
-The README and the records state these limits, and they apply to 0.7.5:
+The README and the records state these limits, and they apply to 0.7.6:
 
 - Full Ultra and Ultracode orchestration, parallel Executor scheduling, authenticated helper effort, adaptive learning and complete ladder execution are outside live coverage.
-- A realistic live test on Claude Code and Codex drove the 0.7.5 guard changes. The changed guard has unit tests that run it with fake hook input, and its live re-check on both hosts is not recorded yet.
+- A realistic live test of 0.7.5 on Claude Code and Codex drove the 0.7.6 guard changes. The changed guard and the `Stop` hook have unit tests that run the script with fake hook input, and their live re-check on both hosts is not recorded yet. The December 2026 live re-test of the 0.7.6 candidate confirmed that Codex honours a `Stop` block, that `claude plugin validate` accepts the `Stop` entry, and that the headless permission rule lets a single script command through; it did not cover a call that joins commands or uses a heredoc. The `statusMessage` display in Codex `/hooks` was not confirmed, and the repairs made after that re-test have unit tests only.
 - The Claude runs used session-only plugin loading, which does not qualify a persistent main-profile marketplace installation.
 - Native Windows execution is untested.
 - Whether account-synced plugin hooks fire in cloud sessions is unverified.

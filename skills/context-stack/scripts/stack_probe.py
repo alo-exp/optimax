@@ -14,11 +14,19 @@ import subprocess
 import sys
 import threading
 import time
+import tempfile
 import urllib.error
 import urllib.request
+from pathlib import Path
+
+try:  # works as a package member and as a top-level script module
+    from . import stack_runtime, stack_redact
+except ImportError:  # pragma: no cover - exercised when scripts/ is on sys.path
+    import stack_runtime
+    import stack_redact
 
 PROTOCOL_VERSION = "2025-06-18"
-CLIENT_INFO = {"name": "optimax", "version": "0.7.5"}
+CLIENT_INFO = {"name": "optimax", "version": "0.7.6"}
 MAX_PAGES = 50
 TOOL_KEYS = ("graphify", "agentmemory", "context_mode", "leanctx", "rtk")
 VERSION_RE = re.compile(r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.\-+]+)?")
@@ -78,6 +86,10 @@ def _pump(stream, sink, tail=None):
     finally:
         if sink is not None:
             sink.put(None)
+        try:  # only this thread reads the stream, so only it may close it (a blocked read would deadlock a closer)
+            stream.close()
+        except Exception:
+            pass
 
 
 class _Session:
@@ -118,7 +130,7 @@ class _Session:
                         rc = self.proc.wait(timeout=1)
                     except Exception:
                         rc = "?"
-                detail = self.stderr_text()
+                detail = stack_redact.safe_diagnostic(self.stderr_text())
                 raise _Failure("server exited (rc=%s) before answering id %s%s"
                                % (rc, request_id, ": " + detail if detail else ""))
             text = line.strip()
@@ -142,11 +154,11 @@ class _Failure(Exception):
 def mcp_handshake(argv, env=None, timeout=20):
     """initialize -> notifications/initialized -> tools/list (paged) over newline-delimited stdio JSON-RPC.
 
-    ``env`` overlays os.environ. Returns {ok, server_info, tools, error}; never raises.
+    ``env`` is the server's complete environment; None means this process's own. Returns
+    {ok, server_info, tools, error}; never raises.
     """
     result = {"ok": False, "server_info": None, "tools": [], "error": None}
-    full_env = dict(os.environ)
-    full_env.update({str(k): str(v) for k, v in (env or {}).items()})
+    full_env = _complete_env(env)
     kwargs = {}
     if hasattr(os, "setsid"):
         kwargs["start_new_session"] = True
@@ -190,18 +202,15 @@ def mcp_handshake(argv, env=None, timeout=20):
         result["tools"] = []
     finally:
         _terminate_group(proc)
-        for stream in (proc.stdin, proc.stdout, proc.stderr):
-            try:
-                stream.close()
-            except Exception:
-                pass
+        try:  # stdout and stderr are closed by their reader threads: a detached descendant may still hold them
+            proc.stdin.close()
+        except Exception:
+            pass
     return result
 
 
 def _error_text(error):
-    if isinstance(error, dict):
-        return str(error.get("message") or error)
-    return str(error)
+    return stack_redact.safe_diagnostic(error)
 
 
 # --------------------------------------------------------------------- agentmemory health
@@ -263,25 +272,87 @@ def agentmemory_health(base_url="http://localhost:3111", timeout=3, opener=None)
 
 # --------------------------------------------------------------------- command probes
 
+def scratch_env(base, scratch, extra=None):
+    """``base`` (a complete environment) with HOME and every config/data/state/cache directory moved under ``scratch``.
+
+    For a tool started only to be asked something (version, status, help, list): whatever it writes on start-up
+    lands in the scratch directory, never in the user's home."""
+    merged = {str(k): str(v) for k, v in (base or {}).items()}
+    merged.update(extra or {})
+    merged["PYTHONDONTWRITEBYTECODE"] = "1"
+    scratch = str(scratch)
+    merged.update(HOME=scratch, USERPROFILE=scratch, APPDATA=os.path.join(scratch, "AppData", "Roaming"),
+                  LOCALAPPDATA=os.path.join(scratch, "AppData", "Local"),
+                  XDG_CONFIG_HOME=os.path.join(scratch, ".config"), XDG_DATA_HOME=os.path.join(scratch, ".local", "share"),
+                  XDG_CACHE_HOME=os.path.join(scratch, ".cache"), XDG_STATE_HOME=os.path.join(scratch, ".local", "state"),
+                  CODEX_HOME=os.path.join(scratch, ".codex"), CLAUDE_CONFIG_DIR=os.path.join(scratch, ".claude"))
+    drive, tail = os.path.splitdrive(scratch)
+    if "HOMEDRIVE" in merged or "HOMEPATH" in merged:
+        merged.update(HOMEDRIVE=drive, HOMEPATH=tail)
+    return merged
+
+
+def _base_env(env):
+    return os.environ if env is None else env
+
+
+def ask(runner, base_env, argv, timeout=None, cwd=None, seed=None, scratch=None, strict_seed=False):
+    """Run ``argv`` through ``runner`` in a throw-away HOME (see scratch_env); the directory is removed afterwards.
+
+    ``seed`` maps a path relative to the scratch HOME to a file copied there first (read-only use of the user's
+    own settings, so the tool answers from them without being able to write back)."""
+    owned_scratch = scratch is None
+    scratch = scratch or tempfile.mkdtemp(prefix="optimax-ask-")
+    try:
+        for rel, source in (seed or {}).items():
+            try:
+                data = Path(source).read_bytes()
+            except OSError:
+                if strict_seed:
+                    raise
+                continue
+            stack_runtime.atomic_write(Path(scratch) / rel, data, root=scratch)
+        return runner(list(argv), env=scratch_env(base_env, scratch), timeout=timeout, cwd=cwd)
+    finally:
+        if owned_scratch:
+            shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _complete_env(env):
+    """The environment a child gets: ``env`` as given (complete), or this process's own when None."""
+    if env is None:
+        return dict(os.environ)
+    return {str(k): str(v) for k, v in env.items()}
+
+
+def _read_back(handle):
+    handle.seek(0)
+    return handle.read().decode("utf-8", "replace")
+
+
 def _default_runner(argv, env=None, timeout=None, cwd=None):
-    full_env = dict(os.environ)
-    full_env.update(env or {})
+    """Run argv; ``env`` is the child's complete environment (None: this process's own).
+
+    Output goes to temporary files, not pipes, so a detached descendant that keeps the pipes open can neither
+    delay the return nor turn a finished command into a timeout: the result is always the main process's."""
+    full_env = _complete_env(env)
     kwargs = {"start_new_session": True} if hasattr(os, "setsid") else {}
-    try:
-        proc = subprocess.Popen(list(argv), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, env=full_env, cwd=cwd, **kwargs)
-    except OSError as exc:
-        return 127, "", str(exc)
-    try:
-        out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        _signal_group(proc, getattr(signal, "SIGKILL", signal.SIGTERM))
+    with tempfile.TemporaryFile() as out_file, tempfile.TemporaryFile() as err_file:
         try:
-            out, err = proc.communicate(timeout=5)
-        except Exception:
-            out, err = b"", b""
-        return 124, out.decode("utf-8", "replace"), "timed out after %ss" % timeout
-    return proc.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+            proc = subprocess.Popen(list(argv), stdin=subprocess.DEVNULL, stdout=out_file, stderr=err_file,
+                                    env=full_env, cwd=cwd, **kwargs)
+        except OSError as exc:
+            return 127, "", str(exc)
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _signal_group(proc, getattr(signal, "SIGKILL", signal.SIGTERM))
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                pass
+            return 124, _read_back(out_file), "timed out after %ss" % timeout
+        return proc.returncode, _read_back(out_file), _read_back(err_file)
 
 
 def _parse_version(text):
@@ -294,15 +365,15 @@ def rtk_identity(cmd, runner=None, env=None):
     run = runner or _default_runner
     base = list(cmd) if isinstance(cmd, (list, tuple)) else [cmd]
     result = {"ok": False, "version": None, "is_rtk_ai": False, "error": None}
-    rc, out, err = run(base + ["--version"], env=env, timeout=10)
+    rc, out, err = ask(run, _base_env(env), base + ["--version"], timeout=10)
     if rc != 0:
-        result["error"] = "`%s --version` failed (rc=%s): %s" % (" ".join(base), rc, (err or out).strip()[:200])
+        result["error"] = "`%s --version` failed (rc=%s): %s" % (" ".join(base), rc, stack_redact.safe_diagnostic(err or out))
         return result
     result["version"] = _parse_version(out + " " + err)
-    rc, out, err = run(base + ["gain", "--help"], env=env, timeout=10)
+    rc, out, err = ask(run, _base_env(env), base + ["gain", "--help"], timeout=10)
     if rc != 0:
         result["error"] = ("`rtk gain --help` failed (rc=%s): not rtk-ai/rtk (a namesake binary?): %s"
-                           % (rc, (err or out).strip()[:200]))
+                           % (rc, stack_redact.safe_diagnostic(err or out)))
         return result
     result["is_rtk_ai"] = True
     result["ok"] = True
@@ -321,7 +392,7 @@ def _resolve_entry(path):
             head = handle.read(2048).decode("utf-8", "replace")
     except OSError:
         return real
-    match = re.search(r"optimax-wrapper entry=(\S+)", head)
+    match = re.search(r"^#\s*optimax-wrapper entry=(.+?)\s*$", head, re.M)  # the path may hold spaces
     if match:
         return os.path.realpath(match.group(1))
     return real
@@ -333,8 +404,11 @@ def _package_version_near(entry, package="context-mode"):
         candidate = os.path.join(directory, "package.json")
         if os.path.isfile(candidate):
             try:
-                with open(candidate, encoding="utf-8") as handle:
-                    data = json.load(handle)
+                try:
+                    from . import stack_toml
+                except ImportError:
+                    import stack_toml
+                data = json.loads(stack_toml.read_utf8(Path(candidate)))
             except (OSError, ValueError):
                 data = {}
             if data.get("name") == package and isinstance(data.get("version"), str):
@@ -352,10 +426,10 @@ def tool_versions(commands=None, env=None, runner=None, tools=None):
     ``tools`` limits the probe to a subset. Returns {tool: {ok, version, path, error}}. context-mode reads package.json beside its entrypoint.
     """
     run = runner or _default_runner
-    search_path = (env or os.environ).get("PATH", "")
+    search_path = (os.environ if env is None else env).get("PATH", "")
     out = {}
     for tool in (tools or TOOL_KEYS):
-        path = (commands or {}).get(tool) or shutil.which(TOOL_EXECUTABLES[tool], path=search_path)
+        path = (commands or {}).get(tool) or stack_runtime.find_on_path(TOOL_EXECUTABLES[tool], search_path)
         entry = {"ok": False, "version": None, "path": path, "error": None}
         out[tool] = entry
         if not path:
@@ -368,12 +442,12 @@ def tool_versions(commands=None, env=None, runner=None, tools=None):
                 continue
             entry["error"] = "no context-mode package.json beside %s" % path
             continue
-        rc, text, err = run([path, "--version"], env=env, timeout=10)
+        rc, text, err = ask(run, _base_env(env), [path, "--version"], timeout=10)
         version = _parse_version(text + " " + err) if rc == 0 else None
         if version:
             entry.update(ok=True, version=version)
         else:
-            entry["error"] = "`--version` failed (rc=%s): %s" % (rc, (err or text).strip()[:200])
+            entry["error"] = "`--version` failed (rc=%s): %s" % (rc, stack_redact.safe_diagnostic(err or text))
     return out
 
 
@@ -390,24 +464,10 @@ def _servers(doc):
     return servers if isinstance(servers, dict) else {}
 
 
-_TOML_HEADER = re.compile(r'^\s*\[\s*mcp_servers\s*\.\s*(?:"([^"]+)"|\'([^\']+)\'|([A-Za-z0-9_\-]+))\s*(?:\.[^\]]*)?\]\s*(?:#.*)?$')
-
-
-def _codex_names(toml_text):
-    names = []
-    for line in (toml_text or "").splitlines():
-        match = _TOML_HEADER.match(line)
-        if match:
-            name = match.group(1) or match.group(2) or match.group(3)
-            if name not in names:
-                names.append(name)
-    return names
-
-
-def duplicate_registrations(claude_json, settings_json, project_mcp_json, codex_toml_text):
+def duplicate_registrations(claude_json, settings_json, project_mcp_json, codex_servers):
     """Find tools registered more than once on one host.
 
-    Inputs are parsed JSON dicts (or None) and Codex config.toml text. Returns a list of
+    Inputs are parsed Claude documents and a parsed map of Codex registrations. Returns a list of
     {tool, kind, host, names, locations} where kind is `alias` (lean-ctx + leanctx),
     `scope` (user/project/.mcp.json copies) or `plugin` (Context Mode plugin + MCP entry).
     """
@@ -422,7 +482,7 @@ def duplicate_registrations(claude_json, settings_json, project_mcp_json, codex_
     for name in _servers(claude_json):
         note(claude_hits, "~/.claude.json mcpServers", name)
     projects = (claude_json or {}).get("projects") if isinstance(claude_json, dict) else None
-    for root, body in sorted((projects or {}).items()):
+    for root, body in sorted(projects.items()) if isinstance(projects, dict) else []:
         for name in _servers(body):
             note(claude_hits, "~/.claude.json projects[%s]" % root, name)
     for name in _servers(settings_json):
@@ -458,8 +518,9 @@ def duplicate_registrations(claude_json, settings_json, project_mcp_json, codex_
     emit("claude", claude_hits, plugin=plugin_on, lean_plugin=lean_plugin_on)
 
     codex_hits = {}
-    for name in _codex_names(codex_toml_text):
-        note(codex_hits, "~/.codex/config.toml", name)
+    for name, entry in (codex_servers or {}).items():
+        if isinstance(entry, dict) and entry.get("enabled") is not False:
+            note(codex_hits, "~/.codex/config.toml", name)
     emit("codex", codex_hits)
     return found
 

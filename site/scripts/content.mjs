@@ -1,7 +1,7 @@
 // Docs and Help content: reads the Markdown under a content folder, checks it against
 // site/content/CONTRACT.md and renders each page's article, headings and search record.
 // build.js wraps the result in the page layout. Build time only; nothing here ships.
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Marked } from 'marked';
@@ -41,14 +41,15 @@ const LAYOUT_IDS = ['content', 'site-nav', 'theme-toggle', 'menu-toggle', 'doc-s
 export const escapeHtml = (text) => String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const escapeAttr = (text) => escapeHtml(text).replace(/\n/g, '&#10;');
 
-// The ids GitHub gives headings, so an anchor that works in the repository works on the site:
-// lowercase, punctuation dropped, each space a hyphen, repeats numbered -1, -2.
-function slugger() {
-  const seen = new Map(LAYOUT_IDS.map((id) => [id, 0]));
+// Lowercase, drop punctuation, replace each space with a hyphen, and suffix
+// collisions with the first available number. Site layout ids are reserved;
+// the empty reserved list is used separately for GitHub repository links.
+function slugger(reserved = LAYOUT_IDS) {
+  const seen = new Map(reserved.map((id) => [id, 0]));
   return (text) => {
     const slug = text.trim().toLowerCase().replace(/[^\p{L}\p{N}\p{M}\s_-]/gu, '').replace(/\s/g, '-') || 'section';
     let id = slug;
-    while (seen.has(id)) {
+    while (seen.has(id) || (reserved === LAYOUT_IDS && /^doc-group-\d+$/.test(id))) {
       seen.set(slug, (seen.get(slug) ?? 0) + 1);
       id = `${slug}-${seen.get(slug)}`;
     }
@@ -92,6 +93,7 @@ function clip(text, limit) {
 }
 
 function frontmatter(source, file, errors) {
+  source = source.replace(/^\uFEFF/, '');
   const match = source.match(/^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/);
   if (!match) { errors.push(`${file}: no frontmatter. The page must start with a "---" block (see site/content/CONTRACT.md)`); return null; }
   let data;
@@ -233,9 +235,19 @@ export async function loadContent({ contentDir, base, externalRoot = null, exter
     }
     const found = byRepoFile.get(wanted);
     if (found) return onSite(page, found, href, anchor);
-    if (!existsSync(path.join(externalRoot, wanted))) {
+    const filename = path.join(externalRoot, wanted);
+    if (!existsSync(filename)) {
       errors.push(`${page.source}: link "${href}" points at no such file (${wanted} does not exist in the repository)`);
       return { href: '#' };
+    }
+    if (anchor && /\.md$/i.test(wanted)) {
+      const id = decodeURIComponent(anchor);
+      const slug = slugger([]); // GitHub does not reserve the site's layout ids.
+      const headings = new Set();
+      marked.walkTokens(marked.lexer(readFileSync(filename, 'utf8')), (token) => {
+        if (token.type === 'heading') headings.add(slug(plain(token.tokens)));
+      });
+      if (!headings.has(id)) errors.push(`${page.source}: link "${href}": ${wanted} has no heading with the id "${id}"`);
     }
     return { href: `${REPO_BLOB}${encodeURI(wanted)}${anchor ? `#${anchor}` : ''}`, external: true };
   }

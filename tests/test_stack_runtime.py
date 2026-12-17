@@ -1,4 +1,6 @@
 """Qualification for the Optimax context-stack manifest runtime (stack_runtime)."""
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import _hostcase
 import json
 import os
 from pathlib import Path
@@ -6,6 +8,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/context-stack/scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -30,6 +33,8 @@ class Sandbox:
         self.env = {"PATH": str(self.bin), "HOME": str(self.home)}
 
     def fake(self, name, directory=None):
+        if _hostcase.is_windows():
+            raise unittest.SkipTest("the fake tool is a POSIX shell script")
         directory = Path(directory or self.bin)
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / name
@@ -194,6 +199,7 @@ class PlanManifestTests(SandboxCase):
         payload, _ = rt.plan_manifest(env, self.home)
         self.assertEqual(payload["tools"]["graphify"]["command"], "graphify-mcp")
 
+    @_hostcase.needs_symlinks
     def test_symlinked_entrypoint_alias_is_accepted(self):
         pkg = self.sb.root / "node" / "agentmemory"
         pkg.mkdir(parents=True)
@@ -403,6 +409,7 @@ class WriteManifestTests(SandboxCase):
         path = rt.write_manifest(payload, rt.manifest_hash(self.env, self.home), env=self.env, home=self.home)
         return payload, path
 
+    @_hostcase.posix_only('POSIX permission bits')
     def test_written_bytes_modes_and_roundtrip(self):
         payload, path = self.write()
         self.assertEqual(path, rt.manifest_path(self.env, self.home))
@@ -438,6 +445,19 @@ class WriteManifestTests(SandboxCase):
     def test_invalid_payload_is_refused(self):
         with self.assertRaises(ValueError):
             rt.write_manifest({"schema": "nope"}, None, env=self.env, home=self.home)
+
+    @_hostcase.needs_symlinks
+    def test_manifest_refuses_external_symlink(self):
+        target = rt.manifest_path(self.env, self.home)
+        target.parent.mkdir(parents=True)
+        outside = self.home / ".." / "outside-manifest"
+        outside.write_bytes(b"original")
+        target.symlink_to(outside)
+        payload, _ = rt.plan_manifest(self.env, self.home)
+        with self.assertRaisesRegex(OSError, "outside"):
+            rt.write_manifest(payload, rt.manifest_hash(self.env, self.home), self.env, self.home)
+        self.assertTrue(target.is_symlink())
+        self.assertEqual(outside.read_bytes(), b"original")
 
     def test_manifest_hash_of_missing_file_is_none(self):
         self.assertIsNone(rt.manifest_hash(self.env, self.home))
@@ -541,6 +561,313 @@ class StateDirTests(SandboxCase):
         self.assertEqual(rt.consent_path(env, self.home), self.sb.root / "st" / "consent.json")
         self.assertEqual(rt.receipts_path(env, self.home), self.sb.root / "st" / "receipts.json")
         self.assertEqual(rt.backups_dir(env, self.home), self.sb.root / "st" / "backups")
+
+
+class CwdExecutableTests(SandboxCase):
+    """P4-01: a bare tool name resolves through PATH only; only absolute paths count as paths."""
+    tools = ()
+
+    def setUp(self):
+        super().setUp()
+        self.work = self.sb.root / "work"
+        self.work.mkdir()
+        for name in ("agentmemory", "lean-ctx", "graphify-mcp"):
+            self.sb.fake(name, self.work)
+        self._cwd = os.getcwd()
+        os.chdir(str(self.work))
+        self.addCleanup(os.chdir, self._cwd)
+
+    def assert_never_cwd(self, env):
+        payload, _ = rt.plan_manifest(env, self.home)
+        for tool in rt.ACTIVE_TOOLS:
+            command = payload["tools"][tool]["command"]
+            self.assertNotIn(str(self.work), command, tool)
+            self.assertEqual(command, rt.TOOL_DEFINITIONS[tool]["executable"], tool)
+
+    def test_bare_names_are_not_taken_from_the_current_directory(self):
+        self.assert_never_cwd(dict(self.env, PATH=str(self.sb.root / "empty")))
+
+    def test_relative_and_empty_path_entries_do_not_reach_the_current_directory(self):
+        for path in ("", os.pathsep, os.curdir, os.curdir + os.pathsep + str(self.sb.root / "empty")):
+            self.assert_never_cwd(dict(self.env, PATH=path))
+
+    def test_a_relative_override_is_neither_selected_nor_recorded(self):
+        env = dict(self.env, PATH=str(self.sb.root / "empty"))
+        for tool in ("agentmemory", "leanctx", "graphify"):
+            env[rt.command_override_name(tool)] = "./" + rt.TOOL_DEFINITIONS[tool]["executable"]
+        self.assert_never_cwd(env)
+
+    def test_a_recorded_relative_command_is_never_launched_or_projected(self):
+        payload, _ = rt.plan_manifest(dict(self.env, PATH=str(self.sb.root / "empty")), self.home)
+        payload["tools"]["agentmemory"]["command"] = "./agentmemory"
+        self.assertEqual(rt.launch_spec(payload, "agentmemory")["command"], "agentmemory")
+        self.assertEqual(rt.mcp_entries(payload)["agentmemory"]["command"], "agentmemory")
+        verdict = rt.validate(payload)
+        self.assertFalse(verdict["valid"])
+
+    def test_absolute_paths_are_still_accepted(self):
+        absolute = self.sb.fake("agentmemory", self.sb.root / "elsewhere")
+        env = dict(self.env, PATH=str(self.sb.root / "empty"))
+        env[rt.command_override_name("agentmemory")] = str(absolute)
+        payload, _ = rt.plan_manifest(env, self.home)
+        self.assertEqual(payload["tools"]["agentmemory"]["command"], str(absolute.resolve()))
+
+    def test_resolve_executable_is_path_only_for_bare_names(self):
+        env = dict(self.env, PATH=str(self.sb.root / "empty"))
+        self.assertIsNone(rt.resolve_executable("agentmemory", env))
+        self.assertIsNone(rt.resolve_executable("./agentmemory", env))
+        self.assertIsNone(rt.resolve_executable("work/agentmemory", env))
+        self.assertEqual(rt.resolve_executable(str(self.work / "agentmemory"), env), str(self.work / "agentmemory"))
+        found = self.sb.fake("agentmemory", self.sb.root / "onpath")
+        self.assertEqual(rt.resolve_executable("agentmemory", dict(env, PATH=str(found.parent))), str(found))
+
+
+class StateDirResolverTests(SandboxCase):
+    """P4-19: one resolver for OPTIMAX_STACK_HOME (strip + expanduser), shared by every module."""
+
+    def test_stack_install_and_runtime_resolve_the_same_directory(self):
+        import stack_install as si
+        for raw in ("~/stk", "  ~/stk  ", str(self.sb.root / "plain"), " " + str(self.sb.root / "padded") + " "):
+            env = dict(self.env, OPTIMAX_STACK_HOME=raw)
+            self.assertEqual(si.stack_home(self.home, env), rt.state_dir(env, self.home), raw)
+            self.assertEqual(si.consent_path(self.home, env), rt.consent_path(env, self.home), raw)
+        env = dict(self.env, OPTIMAX_STACK_HOME="~/stk")
+        self.assertEqual(rt.state_dir(env, self.home), Path("~/stk").expanduser())
+
+
+class ShapeGuardTests(SandboxCase):
+    """R9a: a manifest entry of the wrong type never raises; the built-in definition fills the gap."""
+
+    def test_launch_spec_falls_back_for_wrongly_typed_parts(self):
+        definition = rt.TOOL_DEFINITIONS["graphify"]
+        for bad in ({"args": 5}, {"args": "x"}, {"args": None}, {"args": [1, None]}, {"env": 5}, {"identity": []},
+                    {"identity": "x"}, {"capabilities": 5}, {"capabilities": None}):
+            entry = {"command": "graphify-mcp"}
+            entry.update(bad)
+            spec = rt.launch_spec({"tools": {"graphify": entry}}, "graphify")
+            self.assertEqual(spec["command"], "graphify-mcp", bad)
+            self.assertIsInstance(spec["args"], list, bad)
+            self.assertTrue(all(isinstance(a, str) for a in spec["args"]), bad)
+            self.assertIsInstance(spec["env"], dict, bad)
+            self.assertIsInstance(spec["identity"], dict, bad)
+            self.assertIsInstance(spec["capabilities"], list, bad)
+            if "args" in bad:
+                self.assertEqual(spec["args"], list(definition["args"]), bad)
+
+    def test_mcp_entries_survive_wrongly_typed_entries(self):
+        payload = {"tools": {"graphify": {"command": "graphify-mcp", "args": 5, "env": []},
+                             "agentmemory": [], "leanctx": "x"},
+                   "retired": {"context_mode": {"command": "context-mode", "args": "x"}, "rtk": 5}}
+        entries = rt.mcp_entries(payload, host="claude")
+        self.assertIn("graphify", entries)
+        self.assertIsInstance(entries["graphify"]["args"], list)
+
+    def test_validate_reports_instead_of_raising_for_a_non_object_payload(self):
+        for payload in ([], "x", 5, None):
+            report = rt.validate(payload)
+            self.assertFalse(report["valid"], payload)
+            self.assertTrue(report["errors"], payload)
+
+    def test_validate_reports_wrongly_typed_tool_parts(self):
+        payload, _ = rt.plan_manifest(self.env, self.home)
+        payload["tools"]["graphify"]["identity"] = []
+        payload["tools"]["agentmemory"]["capabilities"] = 5
+        payload["tools"]["leanctx"] = []
+        payload["hosts"] = []
+        payload["coordination"] = 5
+        report = rt.validate(payload)
+        self.assertFalse(report["valid"])
+        self.assertIn("graphify identity is missing", report["errors"])
+        self.assertIn("missing tool: leanctx", report["errors"])
+
+    def test_plan_manifest_tolerates_wrongly_typed_existing_entries(self):
+        path = rt.manifest_path(self.env, self.home)
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"tools": {"graphify": {"command": 5, "env": 5, "identity": 5, "version": []},
+                                              "agentmemory": []},
+                                    "retired": {"rtk": 5}, "migration": []}))
+        payload, changed = rt.plan_manifest(self.env, self.home)
+        self.assertTrue(changed)
+        self.assertTrue(rt.validate(payload)["valid"], rt.validate(payload))
+
+
+def same_file(found, expected):
+    """True when `found` is `expected` under either spelling. A case-insensitive disk (APFS, NTFS) can return the PATHEXT
+    spelling (rtk.EXE) of rtk.exe, and os.path.normcase changes no case on POSIX, so the two paths are compared as files."""
+    return found is not None and os.path.samefile(found, expected)
+
+
+class WindowsPathLookupTests(SandboxCase):
+    """CL-029: a tool on PATH is found on Windows even when the current directory also holds a copy."""
+
+    def test_cl029_windows_lookup_uses_pathext_and_ignores_the_current_directory(self):
+        exe = self.sb.fake("rtk.exe", self.sb.root / "winbin")
+        with mock.patch.object(rt, "_windows_host", return_value=True), \
+                mock.patch.dict(os.environ, {"PATHEXT": ".COM;.EXE;.BAT;.CMD"}), \
+                mock.patch("shutil.which", return_value=".\\rtk.exe"):  # what Windows returns for a cwd copy
+            found = rt.find_on_path("rtk", str(self.sb.root / "winbin"))
+            self.assertTrue(same_file(found, str(exe)), found)  # either spelling of the one file
+            self.assertEqual(rt.find_on_path("rtk.exe", str(self.sb.root / "winbin")), str(exe))
+            self.assertIsNone(rt.find_on_path("graphify", str(self.sb.root / "winbin")))
+
+    def test_cl029_a_case_insensitive_disk_finds_the_file_under_its_pathext_spelling(self):
+        # MAC-C2-F2: on a case-insensitive disk (APFS) "rtk.EXE" names the same file as "rtk.exe", so the PATHEXT loop
+        # returns the PATHEXT spelling. Simulated here with a symbolic link that both spellings resolve to.
+        exe = self.sb.fake("rtk.exe", self.sb.root / "winbin")
+        try:
+            (exe.parent / "rtk.EXE").symlink_to(exe)
+        except (OSError, NotImplementedError):
+            self.skipTest("this account cannot create a symbolic link")
+        with mock.patch.object(rt, "_windows_host", return_value=True), \
+                mock.patch.dict(os.environ, {"PATHEXT": ".COM;.EXE;.BAT;.CMD"}):
+            found = rt.find_on_path("rtk", str(self.sb.root / "winbin"))
+            self.assertTrue(same_file(found, str(exe)), found)
+
+    def test_cl029_posix_lookup_is_unchanged(self):
+        exe = self.sb.fake("rtk", self.sb.root / "pbin")
+        self.assertEqual(rt.find_on_path("rtk", str(self.sb.root / "pbin")), str(exe))
+
+
+class PathIdentityTests(SandboxCase):
+    """The one rule for "same project path" in the context-stack scripts (same semantics as activation.same_path)."""
+
+    def test_a_case_respelled_directory_is_the_same_path_and_has_one_key(self):
+        real, other = _hostcase.respelled_dir(self, self.sb.root)
+        self.assertTrue(rt.same_path(real, other))
+        self.assertEqual(rt.path_key(real), rt.path_key(other))
+
+    def test_two_different_directories_are_not_the_same_path(self):
+        (self.sb.root / "one").mkdir()
+        (self.sb.root / "two").mkdir()
+        self.assertFalse(rt.same_path(self.sb.root / "one", self.sb.root / "two"))
+        self.assertNotEqual(rt.path_key(self.sb.root / "one"), rt.path_key(self.sb.root / "two"))
+
+    def test_missing_paths_compare_after_normpath_and_never_raise(self):
+        self.assertTrue(rt.same_path(self.sb.root / "a" / ".." / "gone", self.sb.root / "gone"))
+        self.assertFalse(rt.same_path(self.sb.root / "gone", self.sb.root / "other"))
+        self.assertFalse(rt.same_path(None, "x"))
+        self.assertEqual(rt.path_key(self.sb.root / "a" / ".." / "gone"), rt.path_key(self.sb.root / "gone"))
+
+    def test_the_forbidden_legacy_directory_is_forbidden_under_a_case_respelled_home(self):
+        real, other = _hostcase.respelled_dir(self, self.sb.root, "Hm")
+        target = other / ".local" / "state" / "optimax" / "toolstack" / "manifest.json"
+        with self.assertRaises(rt.ForbiddenPath):
+            rt._check_not_forbidden(target, real, {})
+
+
+class BatchFiveRuntimeTests(SandboxCase):
+    """P4b-C3R1-08: corrupt receipts copies are bounded like corrupt consent copies."""
+
+    def test_p4b_c3r1_08_old_corrupt_receipts_copies_are_pruned_and_the_newest_kept(self):
+        state = rt.state_dir(self.env, self.home)
+        state.mkdir(parents=True, exist_ok=True)
+        stamps = ["2026010100000%d" % i for i in range(8)]
+        for stamp in stamps:
+            (state / ("receipts.json.corrupt-" + stamp)).write_text("{}")
+            (state / ("consent.json.corrupt-" + stamp)).write_text("{}")
+        (state / "receipts.json").write_text("{}")
+        removed = rt.prune_backups(self.env, self.home)
+        left = sorted(p.name for p in state.glob("receipts.json.corrupt-*"))
+        self.assertEqual(left, ["receipts.json.corrupt-" + s for s in stamps[-rt.CORRUPT_KEEP:]])
+        self.assertEqual(len(sorted(state.glob("consent.json.corrupt-*"))), rt.CORRUPT_KEEP)
+        self.assertEqual(len(removed), 6)
+        self.assertTrue((state / "receipts.json").exists())
+
+
+class BatchThreeRuntimeTests(SandboxCase):
+    """P4b-R1-02, -03, -11 and -13 (ladder rung 1 pass 1)."""
+
+    def write_recorded(self, command):
+        payload, _ = rt.plan_manifest(self.env, self.home)
+        payload["tools"]["leanctx"]["command"] = str(command)
+        rt.write_manifest(payload, rt.manifest_hash(self.env, self.home), env=self.env, home=self.home)
+
+    def test_p4b_r1_02_an_override_replaces_the_recorded_command(self):
+        recorded = self.sb.fake("lean-ctx", self.sb.root / "old")
+        alt = self.sb.fake("lean-ctx", self.sb.root / "alt")
+        self.write_recorded(recorded)
+        env = dict(self.env, OPTIMAX_LEANCTX_COMMAND=str(alt))
+        payload, changed = rt.plan_manifest(env, self.home)
+        self.assertEqual(payload["tools"]["leanctx"]["command"], str(alt))
+        self.assertTrue(changed)
+
+    def test_p4b_r1_02_without_an_override_the_recorded_command_still_wins(self):
+        recorded = self.sb.fake("lean-ctx", self.sb.root / "old")
+        self.write_recorded(recorded)
+        payload, changed = rt.plan_manifest(self.env, self.home)
+        self.assertEqual(payload["tools"]["leanctx"]["command"], str(recorded))
+        self.assertFalse(changed)
+
+    def test_p4b_r1_02_an_override_that_cannot_be_used_keeps_the_recorded_command(self):
+        recorded = self.sb.fake("lean-ctx", self.sb.root / "old")
+        self.write_recorded(recorded)
+        env = dict(self.env, OPTIMAX_LEANCTX_COMMAND=str(self.sb.root / "gone" / "lean-ctx"))
+        payload, _ = rt.plan_manifest(env, self.home)
+        self.assertEqual(payload["tools"]["leanctx"]["command"], str(recorded))
+
+    def test_p4b_r1_03_a_non_canonical_override_is_reported_not_silently_dropped(self):
+        odd = self.sb.fake("my-leanctx-wrapper", self.sb.root / "alt")
+        env = dict(self.env, OPTIMAX_LEANCTX_COMMAND=str(odd))
+        payload, _ = rt.plan_manifest(env, self.home)
+        self.assertEqual(payload["tools"]["leanctx"]["command"], str(self.sb.bin / "lean-ctx"))
+        warnings = rt.validate(payload, env=env)["warnings"]
+        self.assertTrue(any("OPTIMAX_LEANCTX_COMMAND" in w and "lean-ctx" in w for w in warnings), warnings)
+
+    def test_p4b_r1_03_an_override_that_does_not_exist_is_reported(self):
+        env = dict(self.env, OPTIMAX_LEANCTX_COMMAND=str(self.sb.root / "gone" / "lean-ctx"))
+        payload, _ = rt.plan_manifest(env, self.home)
+        warnings = rt.validate(payload, env=env)["warnings"]
+        self.assertTrue(any("OPTIMAX_LEANCTX_COMMAND" in w for w in warnings), warnings)
+
+    def test_p4b_r1_03_a_usable_override_or_none_gives_no_warning(self):
+        alt = self.sb.fake("lean-ctx", self.sb.root / "alt")
+        payload, _ = rt.plan_manifest(self.env, self.home)
+        self.assertEqual(rt.validate(payload, env=self.env)["warnings"], [])
+        env = dict(self.env, OPTIMAX_LEANCTX_COMMAND=str(alt))
+        payload, _ = rt.plan_manifest(env, self.home)
+        self.assertEqual(rt.validate(payload, env=env)["warnings"], [])
+
+    @_hostcase.posix_only('POSIX permission bits')
+    def test_p4b_r1_11_writing_the_manifest_leaves_a_shared_state_folder_mode_alone(self):
+        shared = self.sb.root / "shared-state"
+        shared.mkdir()
+        shared.chmod(0o755)
+        env = dict(self.env, OPTIMAX_STACK_HOME=str(shared))
+        payload, _ = rt.plan_manifest(env, self.home)
+        rt.write_manifest(payload, None, env=env, home=self.home)
+        self.assertEqual(stat.S_IMODE(shared.stat().st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE((shared / "manifest.json").stat().st_mode), 0o600)
+
+    @_hostcase.posix_only('POSIX permission bits')
+    def test_p4b_r1_11_a_state_folder_created_by_the_write_is_private(self):
+        fresh = self.sb.root / "fresh" / "state"
+        env = dict(self.env, OPTIMAX_STACK_HOME=str(fresh))
+        payload, _ = rt.plan_manifest(env, self.home)
+        rt.write_manifest(payload, None, env=env, home=self.home)
+        self.assertEqual(stat.S_IMODE(fresh.stat().st_mode), 0o700)
+
+    def test_p4b_r1_13_non_string_env_values_fall_back_to_the_built_in_env(self):
+        payload, _ = rt.plan_manifest(self.env, self.home)
+        payload["tools"]["agentmemory"]["env"] = {"AGENTMEMORY_URL": 3111, "FLAG": True}
+        spec = rt.launch_spec(payload, "agentmemory")
+        self.assertEqual(spec["env"], {"AGENTMEMORY_URL": "http://localhost:3111"})
+        self.assertTrue(all(isinstance(k, str) and isinstance(v, str) for k, v in spec["env"].items()))
+        entry = rt.mcp_entries(payload)["agentmemory"]
+        self.assertEqual(entry["env"], {"AGENTMEMORY_URL": "http://localhost:3111"})
+
+    def test_p4b_r1_13_string_env_values_are_kept(self):
+        payload, _ = rt.plan_manifest(self.env, self.home)
+        payload["tools"]["agentmemory"]["env"] = {"AGENTMEMORY_URL": "http://localhost:9", "X": "1"}
+        self.assertEqual(rt.launch_spec(payload, "agentmemory")["env"],
+                         {"AGENTMEMORY_URL": "http://localhost:9", "X": "1"})
+
+
+class Utf8BomManifestTests(unittest.TestCase):
+    def test_a_hand_edited_manifest_with_a_bom_loads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "manifest.json"
+            path.write_bytes(b"\xef\xbb\xbf" + b'{"schema": "x", "tools": {}}\n')
+            self.assertEqual(rt._read_json(path), {"schema": "x", "tools": {}})
 
 
 if __name__ == "__main__":

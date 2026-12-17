@@ -1,5 +1,8 @@
 """Observable policy and read-only CLI contracts for the ladder calculator."""
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+from _deepjson import run_unlimited_depth
 import copy
+from datetime import datetime, timedelta, timezone
 import importlib.util
 import json
 from pathlib import Path
@@ -22,7 +25,7 @@ def request(platform="codex", role="executor", tier=DEFAULT_TIER, step=0, scores
         tier = None if role == "advisor" else "low"
     track = dict(platform=platform, role=role, tier=tier, step=step,
                  model_id="actual-model-v1", epoch="initial")
-    sizes = {("claude", "executor"): 8, ("codex", "executor"): 7,
+    sizes = {("claude", "executor"): 9, ("codex", "executor"): 6,
              ("claude", "advisor"): 4, ("codex", "advisor"): 3}
     records = [dict(track, run_id=f"run-{i}", timestamp=f"2026-11-01T00:00:0{i}+00:00",
                     score=score, verified=True) for i, score in enumerate(scores)]
@@ -86,9 +89,9 @@ class LadderTests(unittest.TestCase):
     def test_latest_executor_ladders_are_exact(self):
         expected = {
             "claude": [("haiku", "high"), ("haiku", "xhigh"), ("haiku", "max"), ("sonnet", "high"),
-                       ("opus", "medium"), ("fable", "medium"), ("opus", "xhigh"), ("fable", "high")],
+                       ("opus", "medium"), ("opus", "high"), ("fable", "medium"), ("opus", "xhigh"), ("fable", "high")],
             "codex": [("terra", "low"), ("terra", "medium"), ("terra", "high"),
-                      ("sol", "medium"), ("sol", "high"), ("sol", "xhigh"), ("sol", "max")],
+                      ("sol", "medium"), ("sol", "high"), ("sol", "max")],
         }
         for platform, rungs in expected.items():
             for step, pair in enumerate(rungs):
@@ -157,19 +160,19 @@ class LadderTests(unittest.TestCase):
         self.assertEqual(result["reason"], "floor_reached")
 
     def test_bad_at_ceiling_stays(self):
-        result = ladder.recommend(request(step=6, scores=[0] * 5))
-        self.assertEqual(result["selected_step"], 6)
+        result = ladder.recommend(request(step=5, scores=[0] * 5))
+        self.assertEqual(result["selected_step"], 5)
         self.assertEqual(result["reason"], "ceiling_reached")
         self.assertFalse(result["reset_required"])
 
     def test_every_ladder_mapping(self):
         ladders = {
             ("claude", "executor"): [("haiku", "high"), ("haiku", "xhigh"), ("haiku", "max"),
-                ("sonnet", "high"), ("opus", "medium"), ("fable", "medium"), ("opus", "xhigh"), ("fable", "high")],
+                ("sonnet", "high"), ("opus", "medium"), ("opus", "high"), ("fable", "medium"), ("opus", "xhigh"), ("fable", "high")],
             ("codex", "executor"): [("terra", "low"), ("terra", "medium"), ("terra", "high"),
-                ("sol", "medium"), ("sol", "high"), ("sol", "xhigh"), ("sol", "max")],
-            ("claude", "advisor"): [("opus", "medium"), ("fable", "medium"), ("opus", "xhigh"), ("fable", "high")],
-            ("codex", "advisor"): [("sol", "xhigh"), ("sol", "max"), ("astra", "max")],
+                ("sol", "medium"), ("sol", "high"), ("sol", "max")],
+            ("claude", "advisor"): [("opus", "high"), ("fable", "medium"), ("opus", "xhigh"), ("fable", "high")],
+            ("codex", "advisor"): [("sol", "high"), ("sol", "max"), ("astra", "xhigh")],
         }
         for (platform, role), steps in ladders.items():
             for step, expected in enumerate(steps):
@@ -182,12 +185,14 @@ class LadderTests(unittest.TestCase):
             for tier, floor in zip(["low", "medium", "high", "business_doc"], floors):
                 with self.subTest(platform=platform, tier=tier):
                     result = ladder.recommend(dict(request(platform, tier=tier, step=floor, scores=[5] * 5),
-                                                   policy_version="optimal-ultra-ladder-v5"))
+                                                   policy_version="optimal-ultra-ladder-v5",
+                                                   available_steps=list(range(8 if platform == "claude" else 7))))
                     self.assertEqual(result["selected_step"], floor)
                     if floor:
                         with self.assertRaises(ValueError):
                             ladder.recommend(dict(request(platform, tier=tier, step=floor - 1),
-                                                  policy_version="optimal-ultra-ladder-v5"))
+                                                  policy_version="optimal-ultra-ladder-v5",
+                                                   available_steps=list(range(8 if platform == "claude" else 7))))
 
     def test_advisor_has_one_track_without_complexity_and_rejects_supplied_tier(self):
         for platform in ["claude", "codex"]:
@@ -218,12 +223,24 @@ class LadderTests(unittest.TestCase):
         self.assertEqual(result["window_run_ids"], ["run-1", "run-2", "run-3", "run-4", "run-5"])
         self.assertEqual(result["eligible_count"], 6)
         self.assertEqual(result["average"], 5)
+        with self.subTest(precision="submicrosecond"):
+            self._submicrosecond_timestamps_keep_the_strictly_newest_score()
+
+    def _submicrosecond_timestamps_keep_the_strictly_newest_score(self):
+        base = request(scores=[2, 5, 5, 5, 5, 5])
+        base["assessments"][0]["timestamp"] = "2026-11-01T01:00:00.0000002+01:00"
+        for item in base["assessments"][1:]:
+            item["timestamp"] = "2026-11-01T00:00:00.0000001Z"
+        result = ladder.recommend(base)
+        self.assertEqual(result["window_run_ids"], ["run-2", "run-3", "run-4", "run-5", "run-0"])
+        self.assertEqual(result["average"], 4.4)
+        self.assertEqual(result["selected_step"], 1)
 
     def test_timestamp_offsets_normalized_and_ties_preserve_order(self):
         base = request(scores=[0, 1, 2, 3, 4, 5])
-        base["assessments"][0]["timestamp"] = "2026-11-01T01:00:00+01:00"
+        base["assessments"][0]["timestamp"] = "2026-11-01T01:00:00.000000200+01:00"
         for item in base["assessments"][1:]:
-            item["timestamp"] = "2026-11-01T00:00:00Z"
+            item["timestamp"] = "2026-11-01T00:00:00,0000002Z"
         result = ladder.recommend(base)
         self.assertEqual(result["window_run_ids"], ["run-1", "run-2", "run-3", "run-4", "run-5"])
 
@@ -280,7 +297,7 @@ class LadderTests(unittest.TestCase):
             ladder.recommend(base)
 
     def test_invalid_record_types_and_indices_rejected(self):
-        for field, value in [("verified", 1), ("step", True), ("step", -1), ("step", 7),
+        for field, value in [("verified", 1), ("step", True), ("step", -1), ("step", 6),
                              ("platform", "other"), ("role", "other"), ("tier", "other"),
                              ("model_id", ""), ("epoch", ""), ("run_id", 1)]:
             with self.subTest(field=field, value=value):
@@ -300,7 +317,7 @@ class LadderTests(unittest.TestCase):
             with self.subTest(base=base), self.assertRaises(ValueError):
                 ladder.recommend(base)
         for field, value in [("platform", "other"), ("role", "other"), ("tier", "other"),
-                             ("step", True), ("step", -1), ("step", 7),
+                             ("step", True), ("step", -1), ("step", 6),
                              ("model_id", ""), ("epoch", None)]:
             base = request()
             base["track"][field] = value
@@ -313,7 +330,7 @@ class LadderTests(unittest.TestCase):
                 ladder.recommend(base)
 
     def test_invalid_availability_rejected(self):
-        for available in [None, [], [0, 0], [True], [0.0], [-1], [7], "0"]:
+        for available in [None, [], [0, 0], [True], [0.0], [-1], [6], "0"]:
             base = request()
             base["available_steps"] = available
             with self.subTest(available=available), self.assertRaises(ValueError):
@@ -372,6 +389,15 @@ class LadderTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), before)
             self.assertEqual(list(Path(directory).iterdir()), [path])
 
+    def test_cli_request_file_with_a_utf8_bom_is_read(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "request.json"
+            path.write_bytes(b"\xef\xbb\xbf" + json.dumps(request(scores=[4] * 5)).encode("utf-8"))
+            result = subprocess.run([sys.executable, str(ROOT / "scripts" / "ladder.py"), str(path)],
+                                    capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["selected_step"], 1)
+
     def test_cli_compact_failure(self):
         for content in ["{", "{}", json.dumps(request(scores=[True]))]:
             with self.subTest(content=content), tempfile.TemporaryDirectory() as directory:
@@ -392,6 +418,77 @@ class LadderTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, "")
                 self.assertEqual(len(result.stderr.strip().splitlines()), 1)
+
+    def test_cli_deeply_nested_request_fails_with_one_error_line(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "deep.json"
+            path.write_text("[" * 100000 + "]" * 100000, encoding="utf-8")
+            result = subprocess.run([sys.executable, str(ROOT / "scripts" / "ladder.py"), str(path)],
+                                    capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(len(result.stderr.strip().splitlines()), 1)
+            self.assertNotIn("Traceback", result.stderr)
+
+    def test_cl_003_cli_deep_nesting_fails_with_one_error_line_when_the_parser_has_no_depth_limit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "deep.json"
+            path.write_text("[" * 100000 + "]" * 100000, encoding="utf-8")
+            result = run_unlimited_depth(ROOT / "scripts" / "ladder.py", [path])
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(len(result.stderr.strip().splitlines()), 1)
+            self.assertTrue(result.stderr.startswith("error: "), result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+
+    def test_module_documents_the_frozen_registry_through_v6(self):
+        doc = ladder.__doc__
+        self.assertRegex(doc, r"frozen\s+v1-v6\s+registry")
+        self.assertRegex(doc, r"Registry\.\s+v1-v6 are frozen for replay")
+        self.assertRegex(doc, r"default is\s+optimal-ultra-ladder-v7")
+        self.assertIn("default is " + ladder.POLICY_VERSION, doc)
+        self.assertNotRegex(doc, r"default is\s+optimal-ultra-ladder-v6\b")
+        self.assertNotRegex(doc, r"v6 \(current\)")
+        self.assertRegex(doc, r"v3-v7 Advisors")
+        self.assertNotRegex(doc, r"v3-v6 Advisors")
+        self.assertRegex(doc, r"CONTEXTUAL_ADVISOR_POLICIES:\s+v3, v4, v5, v6, v7")
+        self.assertNotRegex(doc, r"CONTEXTUAL_ADVISOR_POLICIES:\s+v3, v4, v5, v6\)")
+        self.assertNotRegex(doc, r"frozen\s+v1-v5\s+registry")
+        self.assertNotRegex(doc, r"frozen\s+v1-v4")
+
+    def test_timestamp_forms_normalise_to_one_instant_on_every_python(self):
+        # fromisoformat differs between Python 3.9 and 3.11+ (offsets without colons, short fractions, comma
+        # separators), so the accepted forms are parsed by the module itself and must agree everywhere.
+        expected = datetime(2026, 11, 1, 0, 0, 0, tzinfo=timezone.utc)
+        for text in ("2026-11-01T00:00:00Z", "2026-11-01T00:00:00+00:00", "2026-11-01T00:00:00+0000",
+                     "2026-11-01T00:00:00+00", "2026-11-01 00:00:00Z", "2026-11-01T00:00Z",
+                     "2026-11-01T00:00:00,000Z", "2026-11-01T00:00:00.0Z", "2026-11-01T00:00:00.000000Z",
+                     "2026-11-01T01:00:00+0100", "2026-11-01T01:00:00+01", "2026-11-01T01:00:00+01:00"):
+            with self.subTest(text=text):
+                self.assertEqual(ladder._timestamp(text), expected)
+        for text, microseconds in (("2026-11-01T00:00:00.5Z", 500000), ("2026-11-01T00:00:00.123Z", 123000),
+                                   ("2026-11-01T00:00:00.1234567Z", 123456),
+                                   ("2026-11-01T00:00:00.123456789Z", 123456)):
+            with self.subTest(text=text):
+                self.assertEqual(ladder._timestamp(text), expected.replace(microsecond=microseconds))
+        self.assertEqual(ladder._timestamp("2026-11-01T01:00:00+0100").utcoffset(), timedelta(0))
+
+    def test_parse_timestamp_is_the_shared_grammar_and_keeps_the_written_offset(self):
+        # performance.py reads its ledger timestamps with this function (R9c): one grammar for both modules.
+        parsed = ladder.parse_timestamp("2026-11-01 01:00:00,5+0100")
+        self.assertEqual(parsed.isoformat(), "2026-11-01T01:00:00.500000+01:00")
+        self.assertEqual(ladder._timestamp("2026-11-01 01:00:00,5+0100"), parsed.astimezone(timezone.utc))
+        for text in ("0001-01-01T00:00:00+23:59", "2026-11-01T00:00:00.1234567890Z", "2026-11-01T00:00:00+0175"):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "timezone-aware ISO8601"):
+                ladder.parse_timestamp(text)
+
+    def test_timestamp_outside_the_accepted_forms_is_rejected_on_every_python(self):
+        for text in ("2026-11-01T00:00:00", "2026-11-01", "20261101T000000Z", "2026-11-01T00:00:00z",
+                     "2026-11-01T24:00:00Z", "2026-11-01T00:00:00+24:00", "2026-11-01T00:00:00+0160",
+                     " 2026-11-01T00:00:00Z", "2026-13-01T00:00:00Z", "2026-11-01T00:00:60Z",
+                     "2026-11-01T00:00:00.Z", "2026-11-01T00:00:00+01:00:30", "٢٠٢٦-١١-٠١T00:00:00Z"):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "timezone-aware ISO8601"):
+                ladder._timestamp(text)
 
 
 V4 = "optimal-ultra-ladder-v4"
@@ -417,19 +514,20 @@ def v5_request(platform="claude", role="executor", tier="high", step=3, scores=(
 
 class PolicyV5LadderTests(unittest.TestCase):
     def test_policy_identifiers_and_default(self):
-        self.assertEqual(ladder.POLICY_VERSION, V6)
+        self.assertEqual(ladder.POLICY_VERSION, "optimal-ultra-ladder-v7")
         self.assertEqual(ladder.FIFTH_POLICY_VERSION, V5)
         self.assertEqual(ladder.FOURTH_POLICY_VERSION, V4)
         result = ladder.recommend(v5_request("claude", step=5))
         self.assertEqual((result["selected_family"], result["selected_effort"]), ("fable", "medium"))
         default = v5_request("claude", step=5)
         del default["policy_version"]
-        self.assertEqual(ladder.recommend(default), result)
+        current = ladder.recommend(default)
+        self.assertEqual((current["selected_family"], current["selected_effort"]), ("opus", "high"))
         self.assertEqual(ladder.NEXT_POLICY, {
             "optimal-ultra-ladder-v1": "optimal-ultra-ladder-v2", "optimal-ultra-ladder-v2": "optimal-ultra-ladder-v3",
-            "optimal-ultra-ladder-v3": V4, V4: V5, V5: V6})
+            "optimal-ultra-ladder-v3": V4, V4: V5, V5: V6, V6: "optimal-ultra-ladder-v7"})
         self.assertEqual(ladder.CONTEXTUAL_ADVISOR_POLICIES,
-                         {"optimal-ultra-ladder-v3", V4, V5, V6})
+                         {"optimal-ultra-ladder-v3", V4, V5, V6, "optimal-ultra-ladder-v7"})
 
     def test_v5_ladders_are_exact(self):
         expected = {("claude", "executor"): CLAUDE_V5_EXECUTOR, ("codex", "executor"): CODEX_EXECUTOR,
@@ -440,7 +538,7 @@ class PolicyV5LadderTests(unittest.TestCase):
             for step, pair in enumerate(rungs):
                 result = ladder.recommend(v5_request(*key, tier=None if key[1] == "advisor" else "low", step=step))
                 self.assertEqual((result["selected_family"], result["selected_effort"]), pair)
-        self.assertIs(ladders, ladder._LADDERS)
+        self.assertIs(ladders, ladder.policy(V6)[0])
 
     def test_v5_floors_include_design_and_old_floor_tables_do_not(self):
         _, floors = ladder.policy(V5)
@@ -561,9 +659,9 @@ class PolicyV5LadderTests(unittest.TestCase):
                     ladder.recommend(good)
         with self.assertRaises(ValueError):
             ladder._validate_fields(dict(platform="claude", role="executor", tier="design"),
-                                    ladder.policy(V4)[0], ladder.policy(V4)[1])
+                                    V4)
         ladder._validate_fields(dict(platform="claude", role="executor", tier="design"),
-                                ladder.policy(V5)[0], ladder.policy(V5)[1])
+                                V5)
 
     def test_migration_step_tables(self):
         self.assertEqual(ladder.V4_TO_V5_STEPS[("claude", "executor")], {0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 6})

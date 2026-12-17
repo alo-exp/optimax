@@ -61,7 +61,10 @@ keywords: [glossary, terms, definitions, orchestrator, executor, advisor, rung, 
 | Instruction audit | A bounded read of conventional instruction files at activation, reporting possible conflicts for review |
 | Recommendation | The model Optimax suggests for the Orchestrator at activation. Advice only |
 | SessionStart hook | A read-only startup hook that gives the model context about a default. It cannot enable anything |
-| Dispatch guard | A read-only hook, added in 0.7.5, that denies a helper dispatch in a session that is on, unless the helper has a run marker from `prepare` (a brief line on Claude Code, a task name on Codex) or an explicit unscored escape. It cannot enable anything |
+| Dispatch guard | A read-only hook, added in 0.7.5, that denies a helper dispatch in a session that is on, unless the helper has a run marker from `prepare` (a line that reads exactly `optimax-run: <run_id>` in a Claude Code brief, a task name on Codex) or an explicit unscored escape. Since 0.7.6 it also denies a follow-up to an assessed helper. It cannot enable anything |
+| Stop hook | A read-only hook, added in 0.7.6, that blocks a stop once while prepared runs are neither assessed nor abandoned |
+| Abandon | Closes a prepared run that will never be assessed. It scores 0 and never enters a window |
+| Guard self-test | A Codex helper named `ox_guard_selftest`. In a guarded on session, the expected denial confirms only that `PreToolUse` call. Admission alone does not diagnose trust |
 | Checkpoint | A visible statement before each substantive phase naming who owns the work, or the blocker |
 
 ## Data and sync
@@ -70,7 +73,7 @@ keywords: [glossary, terms, definitions, orchestrator, executor, advisor, rung, 
 | --- | --- |
 | Ledger | The append-only CSV of events and scores at `model-perf/<user>-model-perf.csv` |
 | Controller | The script (`performance.py`) that reads, validates and updates the ledger one writer at a time |
-| User ID | The stable identity your ledger is named for |
+| User ID | The identity your ledger is named for, found from your GitHub or GitLab login unless you set one |
 | Project root | The canonical primary checkout of your project |
 | `team.json` | A committed `.optimax/team.json`. It can suggest a default and enable ledger sync. It never turns Optimax on |
 | Ledger git sync | Committing and pushing the ledger to a thread branch so learning survives across containers and teammates |
@@ -90,6 +93,7 @@ keywords: [glossary, terms, definitions, orchestrator, executor, advisor, rung, 
 | Consent | Your recorded yes for a tool or opt-in, stored per user and never read from a repository |
 | Opt-in | A separate yes for extra work, such as `repair_tool_config` or `telemetry_off` |
 | Manifest | Optimax's record of the stack's tools and their versions: `optimax-context-stack/v1` at `~/.optimax/stack/manifest.json` since 0.7.3 |
+| `migrate` | The context-stack command that writes the context-stack manifest from a legacy manifest, from Optimax 0.5 to 0.7.2. `migrate --dry-run` previews the result, and the legacy file is never changed |
 | Migration (manifest) | The one-time, read-only carry-over of an older `five-tool-stack/v1` manifest into the Optimax manifest. The old file is never changed |
 | Retire | Unwire a tool without uninstalling it. RTK and Context Mode are retired in 0.7.0 |
 
@@ -99,7 +103,9 @@ keywords: [glossary, terms, definitions, orchestrator, executor, advisor, rung, 
 | --- | --- |
 | Candidate | The exact code or artifact revision under review: a commit plus working-tree changes |
 | Pass | One full fresh review of the whole scope at one rung |
-| Clean pass | A complete pass with no confirmed issue left and no unresolved findings or check gaps |
-| Clean streak | Consecutive clean passes at a rung. Two advance the review to the next rung |
+| Clean pass | A complete pass with no unresolved finding, no check gap and no accepted fix for a blocking finding. A pass whose only confirmed findings are S4 is clean |
+| Clean streak | Consecutive clean passes at a rung. A blocking finding resets it to 0/2; only S4 does not. Two advance the review to the next rung |
+| Blocking finding | A confirmed S1, S2 or S3 finding. It stops a pass from being clean until it is repaired |
+| Severity (S1 to S4) | S1 Critical, S2 High, S3 Medium or S4 Low. A finding with no severity is S3 until triage says otherwise |
 | Finding | A reported issue, tracked with a stable ID and marked confirmed, dismissed or unresolved |
 | Report-only review | A fixed review with no matching adaptive reservation. It is documented in its review report and adds nothing to learned scores |

@@ -1,7 +1,7 @@
 """Recommend a supported logical model/effort rung without changing files.
 
 API: recommend(request: dict) -> dict. CLI:
-    python3 scripts/ladder.py REQUEST.json
+    python3 -I -B scripts/ladder.py REQUEST.json
 
 Request schema:
     {"track": {"platform": "claude"|"codex", "role": "executor"|"advisor",
@@ -18,17 +18,17 @@ are executor-only. The design tier (visual design work and, from v6, final
 business-document generation) exists only from v5: v1-v4 reject it with
 ValueError. The business_doc tier exists only in v1-v5: v6 merged it into design
 and rejects it with ValueError. Indices are zero-based. Executor steps must meet
-the tier floor. For v3-v6 Advisors, supply the actual recorded step even below a newly raised
+the tier floor. For v3-v7 Advisors, supply the actual recorded step even below a newly raised
 consultation floor; the lowest supported rung at or above the floor is selected
 with context_floor_raised and reset_required. Both track.step and assessment.step describe
 the independently established effective model/effort rung, rather than only a
 requested rung. The caller supplies verified exact model IDs; this helper does
 not verify provider identity or resolve aliases. Logical families below contain
-no fixed versions. Optional request.policy_version selects a frozen v1-v4
-registry for historical replay; the default is optimal-ultra-ladder-v6. Unknown
+no fixed versions. Optional request.policy_version selects a frozen v1-v6
+registry for historical replay; the default is optimal-ultra-ladder-v7. Unknown
 policy versions are rejected.
 
-Registry. v1-v5 are frozen for replay. v5 keeps the Codex ladders and
+Registry. v1-v6 are frozen for replay. v5 keeps the Codex ladders and
 replaces only the two Claude ladders, adding the logical family fable (current
 target Claude Fable 5.2; no version is fixed here). Claude Executor: haiku high,
 haiku xhigh, haiku max, sonnet high, opus medium, fable medium, opus xhigh, fable
@@ -38,12 +38,13 @@ High), so its ladder is the suffix of the Executor ladder from that floor and it
 performance track is separate from every other tier. V4_TO_V5_STEPS maps a
 retired v4 Claude step to its v5 step, never lower in quality.
 
-v6 (current) keeps all four ladders identical to v5 and merges the business_doc
+v6 (historical) keeps all four ladders identical to v5 and merges the business_doc
 Executor tier into design: the floors are claude low 0, medium 2, high 3, design 4
 and codex low 0, medium 1, high 2, design 4, so final PDF, Word and deck generation
 runs on design (Claude Opus Medium, Codex Sol High). The v5 floors, which still
 define business_doc, stay frozen for replay. Lineages are unchanged from v5, so
-only business_doc tracks are retired at adoption. Contextual Advisor requests (CONTEXTUAL_ADVISOR_POLICIES: v3, v4, v5, v6) accept advice_level
+only business_doc tracks are retired at adoption. Contextual Advisor requests
+(CONTEXTUAL_ADVISOR_POLICIES: v3, v4, v5, v6, v7) accept advice_level
 medium/high/super_high (default medium), constraining the minimum supported rung
 to 0/1/2 without creating separate performance tracks.
 
@@ -68,10 +69,12 @@ epoch; this helper never creates an epoch or writes files. Invalid inputs raise
 ValueError. CLI failures exit nonzero with one compact stderr error line.
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+import re
 import sys
+sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
 
 LEGACY_POLICY_VERSION = "optimal-ultra-ladder-v1"
@@ -79,16 +82,18 @@ SECOND_POLICY_VERSION = "optimal-ultra-ladder-v2"
 THIRD_POLICY_VERSION = "optimal-ultra-ladder-v3"
 FOURTH_POLICY_VERSION = "optimal-ultra-ladder-v4"
 FIFTH_POLICY_VERSION = "optimal-ultra-ladder-v5"
-POLICY_VERSION = "optimal-ultra-ladder-v6"
+SIXTH_POLICY_VERSION = "optimal-ultra-ladder-v6"
+POLICY_VERSION = "optimal-ultra-ladder-v7"
 NEXT_POLICY = {
     LEGACY_POLICY_VERSION: SECOND_POLICY_VERSION,
     SECOND_POLICY_VERSION: THIRD_POLICY_VERSION,
     THIRD_POLICY_VERSION: FOURTH_POLICY_VERSION,
     FOURTH_POLICY_VERSION: FIFTH_POLICY_VERSION,
-    FIFTH_POLICY_VERSION: POLICY_VERSION,
+    FIFTH_POLICY_VERSION: SIXTH_POLICY_VERSION,
+    SIXTH_POLICY_VERSION: POLICY_VERSION,
 }
 CONTEXTUAL_ADVISOR_POLICIES = frozenset({THIRD_POLICY_VERSION, FOURTH_POLICY_VERSION,
-                                         FIFTH_POLICY_VERSION, POLICY_VERSION})
+                                         FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION, POLICY_VERSION})
 ADVICE_FLOORS = {"medium": 0, "high": 1, "super_high": 2}
 _LEGACY_LADDERS = {
     ("claude", "executor"): (
@@ -150,6 +155,25 @@ _V5_FLOORS = {platform: dict(tiers, design=4) for platform, tiers in _V2_FLOORS.
 # v6 merges business_doc into design: its floor table has no business_doc tier.
 _FLOORS = {platform: {tier: floor for tier, floor in tiers.items() if tier != "business_doc"}
            for platform, tiers in _V5_FLOORS.items()}
+_V6_LADDERS, _V6_FLOORS = _LADDERS, _FLOORS
+_LADDERS = {
+    ("claude", "executor"): _V6_LADDERS[("claude", "executor")][:5] + (("opus", "high"),) + _V6_LADDERS[("claude", "executor")][5:],
+    ("codex", "executor"): _V6_LADDERS[("codex", "executor")][:5] + (("sol", "max"),),
+    ("claude", "advisor"): (("opus", "high"), ("fable", "medium"), ("opus", "xhigh"), ("fable", "high")),
+    ("codex", "advisor"): (("sol", "high"), ("sol", "max"), ("astra", "xhigh")),
+}
+_DESIGN_LADDERS = {"claude": _LADDERS[("claude", "advisor")],
+                   "codex": (("sol", "high"), ("sol", "max"), ("astra", "max"))}
+_FLOORS = {host: dict(tiers, design=0) for host, tiers in _V6_FLOORS.items()}
+
+
+def track_ladder(version, platform, role, tier=None):
+    ladders, _ = policy(version)
+    if version == POLICY_VERSION and role == "executor" and tier == "design":
+        return _DESIGN_LADDERS[platform]
+    return ladders[(platform, role)]
+
+
 # Retired v4 Claude step -> v5 step: the rung nearest at or above its quality.
 V4_TO_V5_STEPS = {
     ("claude", "executor"): {0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 6},
@@ -164,7 +188,9 @@ def policy_lineage(version, role, platform=None):
         raise ValueError("invalid role")
     if platform is not None and platform not in ("claude", "codex"):
         raise ValueError("invalid platform")
-    if version in (FIFTH_POLICY_VERSION, POLICY_VERSION):
+    if version == POLICY_VERSION:
+        return role + "-v7"
+    if version in (FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION):
         if platform is None:
             raise ValueError("platform required for current lineage")
         if role == "executor":
@@ -190,7 +216,9 @@ def policy(version=POLICY_VERSION):
     if version == FOURTH_POLICY_VERSION:
         return _V4_LADDERS, _V2_FLOORS
     if version == FIFTH_POLICY_VERSION:
-        return _LADDERS, _V5_FLOORS
+        return _V6_LADDERS, _V5_FLOORS
+    if version == SIXTH_POLICY_VERSION:
+        return _V6_LADDERS, _V6_FLOORS
     if version == POLICY_VERSION:
         return _LADDERS, _FLOORS
     raise ValueError("unsupported policy version")
@@ -201,23 +229,56 @@ def _nonempty_string(value, label):
         raise ValueError(f"{label} must be a nonempty string")
 
 
-def _timestamp(value):
+# Parsed by this module, not datetime.fromisoformat, which differs between Python 3.9 and 3.11+.
+_TIMESTAMP = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2})(?::([0-9]{2})(?:[.,]([0-9]{1,9}))?)?"
+                        r"(Z|[+-][0-9]{2}(?::?[0-9]{2})?)")
+_TIMESTAMP_ERROR = "timestamp must be a timezone-aware ISO8601 string"
+
+
+def parse_timestamp(value):
+    """The timezone-aware datetime of an ISO 8601 timestamp that carries a zone, in the offset it was written in.
+
+    This is the one timestamp grammar of Optimax (the ladder and the controller's ledger both read it), identical on
+    Python 3.9 to 3.15 because it does not use fromisoformat. Accepted: a date, T or a space, HH:MM with optional :SS
+    and a fraction of 1 to 9 digits after a dot or comma (read to microseconds), then Z or an offset of +HH, +HHMM or
+    +HH:MM (hours up to 23, minutes up to 59). Anything else is a ValueError, as is an instant that cannot be
+    expressed in UTC.
+    """
     if not isinstance(value, str):
-        raise ValueError("timestamp must be a timezone-aware ISO8601 string")
+        raise ValueError(_TIMESTAMP_ERROR)
+    match = _TIMESTAMP.fullmatch(value)
+    if match is None:
+        raise ValueError(_TIMESTAMP_ERROR)
+    day, clock, seconds, fraction, zone = match.groups()
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        if parsed.tzinfo is None or parsed.utcoffset() is None:
-            raise ValueError("timezone required")
-        return parsed.astimezone(timezone.utc)
+        year, month, day_of_month = (int(part) for part in day.split("-"))
+        hour, minute = (int(part) for part in clock.split(":"))
+        offset = timedelta(0)
+        if zone != "Z":
+            digits = zone[1:].replace(":", "")
+            offset_hours, offset_minutes = int(digits[:2]), int(digits[2:] or 0)
+            if offset_hours > 23 or offset_minutes > 59:
+                raise ValueError(_TIMESTAMP_ERROR)
+            offset = timedelta(hours=offset_hours, minutes=offset_minutes) * (-1 if zone[0] == "-" else 1)
+        microsecond = int((fraction or "0")[:6].ljust(6, "0"))
+        parsed = datetime(year, month, day_of_month, hour, minute, int(seconds or 0), microsecond,
+                          tzinfo=timezone(offset))
+        parsed.astimezone(timezone.utc)  # an instant outside the representable range is refused here, not later
+        return parsed
     except (ValueError, OverflowError):
-        raise ValueError("timestamp must be a timezone-aware ISO8601 string") from None
+        raise ValueError(_TIMESTAMP_ERROR) from None
 
 
-def _validate_fields(record, ladders, floors=None):
+def _timestamp(value):
+    """The UTC instant of `value` (see parse_timestamp for the accepted forms)."""
+    return parse_timestamp(value).astimezone(timezone.utc)
+
+
+def _validate_fields(record, version):
     """Validate present fields; absent assessment attribution remains excludable.
 
-    When floors (the policy's tier floors) are supplied, an executor tier that policy
-    does not define, such as design before v5 or business_doc from v6, is rejected."""
+    Reject executor tiers that the policy does not define."""
+    _, floors = policy(version)
     for key in ("platform", "role", "model_id", "epoch", "run_id"):
         if key in record:
             _nonempty_string(record[key], key)
@@ -232,7 +293,7 @@ def _validate_fields(record, ladders, floors=None):
         elif (record["tier"] not in ("low", "medium", "high", "business_doc", "design")
               and not ("role" not in record and record["tier"] is None)):
             raise ValueError("invalid executor tier")
-        elif (floors is not None and record["tier"] is not None
+        elif (record["tier"] is not None
               and any(record["tier"] not in tiers for tiers in floors.values())):
             raise ValueError("tier is not defined by this policy version")
     if "step" in record:
@@ -240,7 +301,7 @@ def _validate_fields(record, ladders, floors=None):
         if type(step) is not int or step < 0:
             raise ValueError("step must be a nonnegative integer index")
         if "platform" in record and "role" in record:
-            if step >= len(ladders[(record["platform"], record["role"])]):
+            if step >= len(track_ladder(version, record["platform"], record["role"], record.get("tier"))):
                 raise ValueError("step is outside its ladder")
     if "score" in record and (type(record["score"]) is not int or not 0 <= record["score"] <= 5):
         raise ValueError("score must be an integer from 0 to 5")
@@ -249,18 +310,23 @@ def _validate_fields(record, ladders, floors=None):
     return _timestamp(record["timestamp"]) if "timestamp" in record else None
 
 
-def recommend(request):
-    """Return a deterministic, read-only recommendation; invalid inputs raise ValueError."""
+def recommend(request, *, ledger_replay=False):
+    """Return a deterministic, read-only recommendation; invalid inputs raise ValueError.
+
+    The controller keeps historical microsecond ordering when it derives or replays ledger transitions.
+    The standalone calculator compares all accepted fractional digits.
+    """
     if not isinstance(request, dict):
         raise ValueError("request must be an object")
-    ladders, floors = policy(request.get("policy_version", POLICY_VERSION))
+    version = request.get("policy_version", POLICY_VERSION)
+    _, floors = policy(version)
     track = request.get("track")
     if not isinstance(track, dict) or any(key not in track for key in _TRACK_FIELDS):
         raise ValueError("track must include platform, role, tier, step, model_id, and epoch")
-    _validate_fields(track, ladders, floors)
-    ladder = ladders[(track["platform"], track["role"])]
+    _validate_fields(track, version)
+    ladder = track_ladder(version, track["platform"], track["role"], track["tier"])
     floor = 0 if track["role"] == "advisor" else floors[track["platform"]][track["tier"]]
-    contextual = track["role"] == "advisor" and request.get("policy_version", POLICY_VERSION) in CONTEXTUAL_ADVISOR_POLICIES
+    contextual = track["role"] == "advisor" and version in CONTEXTUAL_ADVISOR_POLICIES
     if contextual:
         level = request.get("advice_level", "medium")
         if not isinstance(level, str) or level not in ADVICE_FLOORS:
@@ -288,7 +354,7 @@ def recommend(request):
     for record in records:
         if not isinstance(record, dict):
             raise ValueError("each assessment must be an object")
-        timestamp = _validate_fields(record, ladders, floors)
+        timestamp = _validate_fields(record, version)
         if "run_id" in record:
             run_id = record["run_id"]
             if run_id in seen:
@@ -297,8 +363,11 @@ def recommend(request):
         if (all(key in record for key in _ASSESSMENT_FIELDS)
                 and record["verified"]
                 and all(record[key] == track[key] for key in _TRACK_FIELDS)):
-            eligible.append((timestamp, record))
-    # Stable sort preserves input array order for timestamp ties.
+            # UTC offsets are whole minutes, so they cannot change the submicrosecond remainder.
+            fraction = None if ledger_replay else _TIMESTAMP.fullmatch(record["timestamp"])[4]
+            remainder = (fraction or "").ljust(9, "0")[6:]
+            eligible.append(((timestamp, remainder), record))
+    # Stable sort preserves input array order for equal UTC instants.
     eligible.sort(key=lambda item: item[0])
     window = [record for _, record in eligible[-5:]]
     average = sum(record["score"] for record in window) / 5 if len(window) == 5 else None
@@ -337,13 +406,16 @@ def main(argv=None):
     """Read one JSON request and print one JSON recommendation."""
     arguments = sys.argv[1:] if argv is None else argv
     if "-h" in arguments or "--help" in arguments:
-        print("usage: python3 scripts/ladder.py REQUEST.json")
+        print("usage: python3 -I -B scripts/ladder.py REQUEST.json")
         return 0
     try:
         if len(arguments) != 1:
-            raise ValueError("usage: python3 scripts/ladder.py REQUEST.json")
-        request = json.loads(Path(arguments[0]).read_text(encoding="utf-8"))
+            raise ValueError("usage: python3 -I -B scripts/ladder.py REQUEST.json")
+        request = json.loads(Path(arguments[0]).read_text(encoding="utf-8-sig"))
         result = recommend(request)
+    except RecursionError:
+        print("error: request is nested too deeply", file=sys.stderr)
+        return 1
     except (OSError, UnicodeError, ValueError) as error:
         print("error: " + " ".join(str(error).splitlines()), file=sys.stderr)
         return 1

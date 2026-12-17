@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { before, describe, test } from 'node:test';
@@ -22,6 +22,19 @@ const INSTALL_COMMANDS = [
   'codex plugin add optimax@alo-labs-codex',
   '$optimax on',
 ];
+
+test('cloud Help explains the source recorded for a Codex startup environment default', async () => {
+  const cloud = await readFile(path.join(siteDir, 'content/help/cloud-and-projects.md'), 'utf8');
+  assert.match(cloud, /On Codex[^\n]+hook identifies `OPTIMAX_DEFAULT`[^\n]+records `source: "explicit"`/);
+  assert.match(cloud, /Run the printed `on` command without adding `--source`/);
+});
+
+test('LeanCTX shell troubleshooting names the tool and requires approval for wiring', async () => {
+  const help = await readFile(path.join(siteDir, 'content/help/troubleshooting.md'), 'utf8');
+  const row = help.split('\n').find((line) => line.startsWith('| `leanctx-no-shell`'));
+  assert.match(row, /After reviewing the plan and approving the change, run `wire --tools leanctx --yes --opt-in repair_tool_config`/);
+  assert.doesNotMatch(row, /`repair`/);
+});
 
 for (const target of TARGETS) {
   describe(`build for ${target.name}`, () => {
@@ -100,6 +113,40 @@ for (const target of TARGETS) {
           assert.ok(ids.includes(decodeURIComponent(url.hash.slice(1))), `${where} points at a missing anchor in ${local}`);
         }
       }
+    });
+
+    test('every link to a file or folder of this repository on GitHub names one that exists', async () => {
+      // Pages link repository sources by their GitHub blob or tree URL. Each must name a path in this checkout, in the
+      // right form, and a Markdown anchor must name a heading in that file (GitHub's slug rules, simplified).
+      const base = 'https://github.com/alo-exp/optimax/';
+      const slug = (heading) => heading.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
+      const linked = [];
+      for (const page of pages) {
+        for (const { tag, attrs } of tags(page.html)) {
+          if (tag !== 'a' || !attrs.href?.startsWith(base)) continue;
+          const match = attrs.href.slice(base.length).match(/^(blob|tree)\/main\/([^#]*)(?:#(.*))?$/);
+          if (!match) continue; // issues, releases and the Actions page are not checked against the tree
+          linked.push({ from: page.file, href: attrs.href, form: match[1], rel: decodeURIComponent(match[2]),
+            anchor: match[3] === undefined ? '' : decodeURIComponent(match[3]) });
+        }
+      }
+      assert.ok(linked.length > 10, 'expected the pages to link repository sources');
+      const broken = [];
+      for (const link of linked) {
+        const where = `${link.from}: ${link.href}`;
+        const target = path.join(repoDir, link.rel);
+        if (link.rel === '' || !existsSync(target)) {
+          broken.push(`${where} names a path that is not in the repository`);
+          continue;
+        }
+        if (statSync(target).isDirectory() !== (link.form === 'tree')) broken.push(`${where} uses the wrong blob or tree form`);
+        if (link.anchor && link.rel.endsWith('.md')) {
+          const headings = (await readFile(target, 'utf8')).split('\n').filter((l) => /^#{1,6}\s/.test(l))
+            .map((l) => slug(l.replace(/^#+\s+/, '')));
+          if (!headings.includes(link.anchor)) broken.push(`${where} names an anchor that is not a heading in ${link.rel}`);
+        }
+      }
+      assert.deepEqual(broken, [], 'repository links that do not resolve');
     });
 
     test('makes no external runtime requests', async () => {
@@ -235,8 +282,9 @@ for (const target of TARGETS) {
       const lead = textOf(index.match(/<section class="hero"[\s\S]*?<p class="lead[^"]*"[^>]*>([\s\S]*?)<\/p>/)?.[1] ?? '');
       assert.match(lead, /^\s*Keep the model you chose in charge\./, `hero lead does not open with the model in charge: ${lead}`);
       assert.match(lead, /lightest model and effort that scores well on your own/, `hero lead does not name the routing: ${lead}`);
+      const hyphenated = new RegExp(['exo', '-kernel'].join(''), 'i');
       for (const file of files.filter((f) => /\.(html|css|js|txt|xml|svg)$/.test(f))) {
-        assert.doesNotMatch(await read(dist, file), /exo-kernel/i, `${file} spells it exo-kernel`);
+        assert.doesNotMatch(await read(dist, file), hyphenated, `${file} spells it with a hyphen`);
       }
     });
 
@@ -333,7 +381,7 @@ for (const target of TARGETS) {
       const limits = await read(dist, 'help/limits/index.html');
       assert.equal(canonical(limits), `${target.root}help/limits/`);
       const body = textOf(limits.match(/<main\b[\s\S]*?<\/main>/)?.[0] ?? '');
-      for (const phrase of [/cannot force a host to follow instructions/i, /cannot guarantee model availability/i, /cannot verify hidden native workers/i, /prerelease/i, /not covered by live testing/i]) {
+      for (const phrase of [/cannot force a host to follow instructions/i, /cannot guarantee model availability/i, /cannot verify hidden native workers/i, /early release/i, /not covered by live testing/i]) {
         assert.match(body, phrase, `help/limits/ lacks ${phrase}`);
       }
       const helpIndex = await read(dist, 'help/index.html');
@@ -365,7 +413,8 @@ for (const target of TARGETS) {
       const migrate = elementsText(index, 'data-stack-note', 'migrate');
       assert.equal(migrate.length, 1, 'expected one migration note');
       assert.match(migrate[0], /0\.6\.x/);
-      assert.match(migrate[0], /stack\.py retire --tools rtk,context_mode/);
+      assert.match(migrate[0], /stack\.py retire --tools rtk,context_mode --yes/);
+      assert.match(migrate[0], /wire --tools all --yes/);
       assert.match(migrate[0], /wire/);
       assert.match(migrate[0], /verify/);
 
@@ -422,14 +471,17 @@ for (const target of TARGETS) {
       }
     });
 
-    test('the site makes no reference to Silver Bullet', async () => {
+    test('the site names no other product, in any page, search index or file name', async () => {
       // Optimax stands alone: no page, search index or sitemap may name another product it neither
       // depends on nor coordinates with, and the page that once described coexistence is not built.
-      const forbidden = /silver[\s_-]?bullet|\bSB\b/i;
-      assert.ok(!files.some((f) => /silver-bullet/i.test(f)), 'a Silver Bullet page is still built');
-      assert.ok(!files.includes('help/silver-bullet/index.html'), '/help/silver-bullet/ is still built');
+      // The patterns are assembled from fragments so that this file does not spell them out.
+      const otherProduct = new RegExp(['sil', 'ver[\\s_-]?bul', 'let'].join(''), 'i');
+      const acronym = /\bSB\b/i;
+      assert.deepEqual(files.filter((f) => otherProduct.test(f)), [], 'a page for another product is still built');
       for (const file of files.filter((f) => /\.(html|js|xml|txt|svg)$/.test(f))) {
-        assert.doesNotMatch(await read(dist, file), forbidden, `${file} mentions Silver Bullet`);
+        const text = await read(dist, file);
+        assert.doesNotMatch(text, otherProduct, `${file} names another product`);
+        assert.doesNotMatch(text, acronym, `${file} uses the acronym of another product`);
       }
     });
 
@@ -529,6 +581,15 @@ describe('routing simulator copy', () => {
     const start = script.match(/const START = '([^']+)';/)?.[1];
     assert.ok(start, 'app.js no longer defines the START prompt');
     assert.equal(shown, start, 'the simulator prompt differs with and without JavaScript');
+  });
+
+  test('the window rolls: a sixth score drops the oldest run, and a move starts a new window', async () => {
+    // 0.7.6 MAC-C1 CL-019: the site says the newest five decide the next rung, so a full window must roll.
+    const script = await readFile(path.join(siteDir, 'src/app.js'), 'utf8');
+    const handler = script.slice(script.indexOf("getElementById('sim-scores')"), script.indexOf('sim.addEventListener'));
+    assert.match(handler, /state\.runs\.shift\(\)/, 'a full window should drop its oldest run');
+    assert.doesNotMatch(handler, /state\.runs\.length >= 5\) state\.runs = \[\]/, 'a full window must not be cleared');
+    assert.equal((handler.match(/state\.runs = \[\];/g) ?? []).length, 2, 'each move (up and down) must start a new window');
   });
 
   test('every verdict names the next task and avoids a cost claim', async () => {

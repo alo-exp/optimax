@@ -25,10 +25,10 @@ An evidence review found that shell-output compression gives no net billed-cost 
 Set the path to the stack tool first, replacing `<plugin dir>` with the folder your host installed the plugin into (or ask your agent to run these with `/optimax:context-stack` or `$context-stack`):
 
 ```sh
-S=<plugin dir>/skills/context-stack/scripts/stack.py
+S="<plugin dir>/skills/context-stack/scripts/stack.py"
 ```
 
-1. **Update the plugin** to 0.7.0 and [check the version](install.md#check-the-installed-version).
+1. **Update the plugin** to 0.7.6 and [check the version](install.md#check-the-installed-version).
 
 2. **Preview.** See every host file difference before anything changes:
 
@@ -47,7 +47,7 @@ S=<plugin dir>/skills/context-stack/scripts/stack.py
 
    Add `--opt-in disable_cm_plugin` if a Context Mode Claude plugin is enabled. Without it, an enabled plugin stays enabled and is only reported.
 
-4. **Re-wire the three tools.** This lets LeanCTX serve execution, search and fetch again, by removing the tool names the old policy had hidden only to avoid overlapping with Context Mode. Names you hid yourself for other reasons are kept.
+4. **Re-wire the three tools.** Once Context Mode is no longer registered anywhere, rewiring removes only the overlap names Optimax recorded in its ownership receipt, allowing those LeanCTX tools to serve execution, search and fetch again. Names hidden by older wiring without a receipt or by the user are kept; `verify` warns about remaining overlap names for manual review. To restore those tools, review and remove the names by hand in lean-ctx `config.toml` `disabled_tools`.
 
    ```sh
    python3 -I "$S" wire --tools all --yes --opt-in remove_conflicting_hooks,repair_tool_config
@@ -63,7 +63,7 @@ S=<plugin dir>/skills/context-stack/scripts/stack.py
 
    Expected result: it exits 0 and reports no retired wiring.
 
-6. **Trust the hooks and restart.** In Codex, open `/hooks` and trust the changed `~/.codex/hooks.json` (`retire` removes RTK's Codex hook and Context Mode's six Codex hooks, and `wire` removes LeanCTX's Codex hooks). Codex skips changed hooks silently until you trust them. Then start a new Claude Code or Codex session. Optimax's own hook file is unchanged in 0.7.0, so its earlier trust stays valid.
+6. **Trust the hooks and restart.** In Codex, open `/hooks` and trust the changed `~/.codex/hooks.json` (`retire` removes RTK's Codex hook and Context Mode's six Codex hooks, and `wire` removes LeanCTX's Codex hooks). Codex skips changed hooks silently until you trust them. Then start a new Claude Code or Codex session. Codex resets hook trust when the plugin version changes. After upgrading Optimax, trust all four plugin hooks at the "Hooks need review" prompt and start a new session ([install guide](install.md)).
 
 7. **Optional: remove the leftovers.** `retire` prints how. Typically: `npm uninstall -g context-mode`, and `brew uninstall rtk` or `cargo uninstall rtk` (or delete the binary), plus the `~/.context-mode` data folder and RTK's data folder if you no longer want them. `~/.claude/RTK.md` and an `@RTK.md` line in `CLAUDE.md`, written by `rtk init`, are reported and left alone, so remove them yourself if you wish.
 

@@ -7,10 +7,15 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import sys
 import tempfile
 import zipfile
 
-from release_validation import READ_CHUNK_BYTES, _validate_skill_frontmatter, validate_entries
+# The documented form is `python3 -I -B build_release.py`. -I leaves this folder off sys.path, and a plain run would write
+# bytecode for release_validation next to the source, so set both before the sibling import (as the other entry scripts do).
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from release_validation import MAX_MEMBER_BYTES, READ_CHUNK_BYTES, _validate_skill_frontmatter, validate_entries  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent
 RUNTIME = ROOT / 'skills' / 'optimax'
@@ -20,13 +25,15 @@ FILES = (
     'references/platforms.md', 'references/policy.md', 'references/parallel-execution.md',
     'scripts/ladder.py', 'scripts/performance.py',
     'scripts/session_policy.py', 'scripts/native_dispatch.py', 'scripts/work_breakdown.py',
-    'scripts/instruction_audit.py', 'scripts/activation.py', 'scripts/dispatch_guard.py', 'scripts/receipt.py',
+    'scripts/instruction_audit.py', 'scripts/activation.py', 'scripts/identity.py', 'scripts/dispatch_guard.py',
+    'scripts/receipt.py', 'scripts/run_identity.py',
 )
 REVIEW_LADDER_FILES = ('SKILL.md', 'agents/openai.yaml', 'references/report-template.md')
 CONTEXT_STACK_FILES = (
     'SKILL.md', 'agents/openai.yaml', 'references/routing.md',
     'scripts/__init__.py', 'scripts/stack.py', 'scripts/stack_runtime.py', 'scripts/stack_toml.py',
-    'scripts/stack_hosts.py', 'scripts/stack_probe.py', 'scripts/stack_install.py',
+    'scripts/stack_hosts.py', 'scripts/stack_probe.py', 'scripts/stack_install.py', 'scripts/stack_redact.py',
+    'scripts/stack_write.py',
 )
 # Never add a root `plugin.json` (the agent-plugins.org portable manifest). Codex prefers a root
 # plugin.json over `.codex-plugin/plugin.json` and then ignores both hooks/hooks.json and the hooks
@@ -42,7 +49,11 @@ def read_safe(root, relative):
         raise ValueError(f'symlink in release path: {relative}')
     if not path.is_file():
         raise ValueError(f'missing release file: {relative}')
-    return path.read_bytes()
+    with path.open('rb') as stream:
+        data = stream.read(MAX_MEMBER_BYTES + 1)
+    if len(data) > MAX_MEMBER_BYTES:
+        raise ValueError('archive byte limit exceeded')
+    return data
 
 
 def validate_staged_archive(path, expected):

@@ -17,7 +17,7 @@ Your scores live in a CSV file inside the project:
 ```
 
 - There is one ledger per user and project. The project root is the canonical primary checkout, even when work is launched from a linked git worktree.
-- The user ID must be a stable identity: a trusted authenticated host identity, or an ID you supply for this repository. A guessed name or a display name is not enough, and two different people are never merged into one file.
+- The user ID is found for you: your GitHub or GitLab login (read from local `gh`, git `github.user` or `glab` settings, never the network or a token), or the ID you give once. It is saved for the project in `identity.json`, in the same private folder as the project default (`.git/optimax/`, or `.optimax/` outside a git checkout), and never committed. Optimax never uses your git `user.email`, `user.name` or OS user name, and never takes an ID from another person's ledger file. Two different people are never merged into one file.
 - It is an append-only event ledger. It records session on and off events, the contract for each delegated run, the host, role and tier, the requested model and effort, the rung and epoch, which rungs were available, each assessment and any effective-settings receipt, and each ladder move. Those are its documented contents.
 - Never edit it by hand, delete failures or keep a second score file. The controller validates and replays it, and a hand edit can make it invalid.
 - It is bound to the project. A ledger copied to a different path fails closed. The exception is a git-tracked ledger, which is bound to its repository, so a fresh clone elsewhere loads fine.
@@ -56,9 +56,9 @@ On Windows, controllers lock a per-project file under `~/.optimax/locks/`. Leave
 
 ## What the hooks read
 
-The read-only startup hook never opens your ledger. It checks whether the `model-perf/` folder exists and reads your standing default and `team.json`. It writes nothing.
+The read-only startup hook checks for the `model-perf/` folder and reads your standing default and `team.json`. When resolving identity, the hook may search candidate ledger bytes for the session ID. It does not replay or modify the ledger or follow symbolic links. A status-only hint on startup or clear does not resolve identity or read ledger contents. It writes nothing.
 
-The read-only dispatch guard (added in 0.7.5) runs before each helper dispatch. In a session that is on, it reads the session and run rows of your ledger, without a lock, to check the run marker in the brief (on Claude Code) or in the task name (on Codex). It writes nothing.
+The read-only dispatch guard (added in 0.7.5) runs before each helper dispatch and, since 0.7.6, before each follow-up message to a helper. The read-only `Stop` hook (added in 0.7.6) uses the same script when the host is about to stop. In a session that is on, they read the session, run and assessment rows of the ledgers under `model-perf/` that hold the session, without a lock, to check the run marker in the brief (on Claude Code) or in the task name (on Codex), and to see which runs are still open. They scan at most 256 files and 1.5 seconds, and they write nothing.
 
 ## What leaves your machine
 

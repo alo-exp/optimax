@@ -1,0 +1,122 @@
+"""Host-aware helpers so a test never assumes a POSIX host.
+
+Every check reads `is_windows()` when it is called, so tests/test_platform_guards.py can simulate a Windows host by patching it.
+"""
+import functools
+import os
+import shlex
+import tempfile
+from pathlib import Path
+
+
+def is_windows():
+    return os.name == "nt"
+
+
+def quote(text):
+    """One path as the printed command text spells it on this host: double quotes on Windows, shlex.quote elsewhere."""
+    text = str(text)
+    return '"' + text + '"' if is_windows() else shlex.quote(text)
+
+
+def expected_root(root):
+    """The guard's platform-aware root word, before shell quoting."""
+    import dispatch_guard
+    return split(dispatch_guard._quote(str(root), "<project-root>", windows=is_windows()))[0]
+
+
+def split(line):
+    """The words of a printed command line, undoing `quote` (Windows keeps backslashes, drops the double quotes)."""
+    if not is_windows():
+        return shlex.split(line)
+    # Windows C runtime rules: backslashes only escape quotes when immediately
+    # before one; an even run toggles quoting, an odd run yields a literal quote.
+    words = []
+    i = 0
+    while i < len(line):
+        while i < len(line) and line[i] in " \t":
+            i += 1
+        if i == len(line):
+            break
+        word = []
+        quoted = False
+        while i < len(line) and (quoted or line[i] not in " \t"):
+            start = i
+            while i < len(line) and line[i] == "\\":
+                i += 1
+            slashes = i - start
+            if i < len(line) and line[i] == '"':
+                word.append("\\" * (slashes // 2))
+                if slashes % 2:
+                    word.append('"')
+                else:
+                    quoted = not quoted
+                i += 1
+            else:
+                word.append("\\" * slashes)
+                if i < len(line) and (quoted or line[i] not in " \t"):
+                    word.append(line[i])
+                    i += 1
+        words.append("".join(word))
+    return words
+
+
+def require_posix_shell(testcase, what="the fake git is a POSIX shell script"):
+    """Skip on a host that cannot run an extensionless `#!/bin/sh` file (Windows)."""
+    if is_windows():
+        testcase.skipTest(what)
+
+
+def require_symlinks(testcase):
+    """Skip when this host cannot create a symbolic link (Windows without the privilege, some file systems)."""
+    with tempfile.TemporaryDirectory() as directory:
+        target = Path(directory) / "target"
+        target.write_text("x", encoding="utf-8")
+        try:
+            os.symlink(str(target), str(Path(directory) / "link"))
+        except (OSError, NotImplementedError):
+            testcase.skipTest("symlinks unavailable")
+
+
+def needs_symlinks(function):
+    """Decorator: skip the test when this host cannot make a symbolic link."""
+    @functools.wraps(function)
+    def wrapper(self, *args, **kwargs):
+        require_symlinks(self)
+        return function(self, *args, **kwargs)
+    return wrapper
+
+
+def needs_posix_shell(function):
+    """Decorator: skip the test on a host that cannot run a `#!/bin/sh` file or `bash` (Windows)."""
+    @functools.wraps(function)
+    def wrapper(self, *args, **kwargs):
+        require_posix_shell(self, "the test runs a POSIX shell")
+        return function(self, *args, **kwargs)
+    return wrapper
+
+
+def posix_only(reason):
+    """Decorator: skip the test on Windows (a name, a permission bit or a quoting rule Windows does not have)."""
+    def decorate(function):
+        @functools.wraps(function)
+        def wrapper(self, *args, **kwargs):
+            if is_windows():
+                self.skipTest(reason)
+            return function(self, *args, **kwargs)
+        return wrapper
+    return decorate
+
+
+def respelled_dir(testcase, parent, name="Proj"):
+    """Make `parent/name` and return (it, the same directory spelled in another case). Skips where the volume is case-sensitive."""
+    real = Path(parent) / name
+    real.mkdir(parents=True, exist_ok=True)
+    other = Path(parent) / name.swapcase()
+    try:
+        same = other.exists() and os.path.samefile(str(real), str(other))
+    except OSError:
+        same = False
+    if not same:
+        testcase.skipTest("the volume is case-sensitive: %s and %s are different directories" % (name, name.swapcase()))
+    return real, other
