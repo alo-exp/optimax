@@ -1095,6 +1095,81 @@ class WireTests(StackCase):
         self.assertEqual(self.jread(receipt)["disabled_tools"], ["ctx_graph"])
 
     @needs_toml
+    def test_unverified_leanctx_handshake_withdraws_fresh_repair_tool_config(self):
+        # r3emx/F-C2-1: the lean-ctx setup keys are already correct, so no
+        # config command is planned, but the handshake fails, so
+        # disabled_tools cannot be verified (w.disabled stays None). The
+        # already-correct completion is correctly refused; that refusal
+        # must also record the gate as failed, so the fresh opt-in is
+        # withdrawn instead of kept on an unverified handshake.
+        self.hosts(codex=False)
+        self.fake_tools(("lean-ctx",))
+        self.put(self.leanctx_toml,
+                 'rules_injection = "off"\n'
+                 'disabled_tools = ["ctx_read"]\n'
+                 '[setup]\nmanage_hooks = false\nauto_inject_rules = false\n'
+                 '[telemetry]\npreference = "disabled"\n')
+        before = self.leanctx_toml.read_text()
+        with mock.patch.object(stack, "probe_mcp", return_value={
+                "leanctx": {"ok": False, "error": "handshake unavailable", "tools": []}}):
+            code, result = self.js("wire", "--tools", "leanctx", "--platform", "claude", "--yes",
+                                   "--opt-in", "repair_tool_config")
+        self.assertEqual(code, 0, result)
+        self.assertTrue(result["ok"], result)
+        self.assertIn("handshake unavailable", " ".join(result["notes"]), result)
+        self.assertIsNone(result["disabled_tools"], result)
+        self.assertIn("repair_tool_config", result.get("failed_opt_ins", []), result)
+        self.assertIn("repair_tool_config", result.get("opt_ins_not_kept", []), result)
+        self.assertFalse(stack.si.opted_in("repair_tool_config", self.home, self.env), result)
+        self.assertEqual(self.leanctx_toml.read_text(), before, result)
+
+    @needs_toml
+    def test_update_unverified_handshake_withdraws_fresh_repair_tool_config(self):
+        # r3emx/F-C2-1 (update path): stored telemetry_off already holds, so
+        # it completes in the post-update rewire. That unrelated completion
+        # must not keep a fresh repair_tool_config opt-in whose handshake
+        # was never verified (setup keys correct, no config command planned,
+        # w.disabled None): the rewire must report it in failed_opt_ins.
+        self.fake_installers()
+        self.fake_tools(("lean-ctx",))
+        self.hosts(codex=False)
+        self.put(self.leanctx_toml,
+                 'rules_injection = "off"\n'
+                 'disabled_tools = ["ctx_read"]\n'
+                 '[setup]\nmanage_hooks = false\nauto_inject_rules = false\n'
+                 '[telemetry]\npreference = "disabled"\n')
+        code, result = self.js("wire", "--tools", "leanctx", "--platform", "claude", "--yes",
+                               "--opt-in", "telemetry_off")
+        self.assertEqual(code, 0, result)
+        self.assertTrue(stack.si.opted_in("telemetry_off", self.home, self.env), result)
+        stack.si.opt_out(["repair_tool_config"], "test fixture", self.home, self.env)
+        self.assertFalse(stack.si.opted_in("repair_tool_config", self.home, self.env))
+        # `update` replaces the lean-ctx binary from the stash; keep that
+        # copy a scratch-home handshake failure (same `mcp` shape), so the
+        # post-update rewire also runs with an unverified handshake, while
+        # `--version`/`telemetry` (its other verbs) stay real fake behaviour.
+        before = self.leanctx_toml.read_text()
+        real = stack.probe_mcp
+        def failing(c, payload, tools, cm_major=None):
+            out = dict(real(c, payload, tools, cm_major))
+            if "leanctx" in out:
+                out["leanctx"] = {"ok": False, "error": "handshake unavailable", "tools": []}
+            return out
+        with mock.patch.object(stack, "probe_mcp", side_effect=failing):
+            code, result = self.js("update", "--tools", "leanctx", "--yes", "--platform", "claude",
+                                   "--opt-in", "repair_tool_config,telemetry_off")
+        self.assertEqual(code, 0, result)
+        self.assertTrue(result["ok"], result)
+        self.assertIn("rewire", result, result)
+        self.assertIn("handshake unavailable", " ".join(result["rewire"].get("notes", [])), result)
+        self.assertIn("repair_tool_config", result["rewire"].get("failed_opt_ins", []), result)
+        self.assertIn("repair_tool_config", result.get("opt_ins_not_kept", []), result)
+        self.assertFalse(stack.si.opted_in("repair_tool_config", self.home, self.env), result)
+        self.assertTrue(stack.si.opted_in("telemetry_off", self.home, self.env), result)
+        self.assertNotIn("telemetry_off", result.get("opt_ins_not_kept", []), result)
+        self.assertEqual(self.leanctx_toml.read_text(), before, result)
+
+    @needs_toml
     def test_disabled_tools_receipt_lives_under_stack_home(self):
         # The disabled-tools ownership receipt is Optimax's own state: it belongs under
         # $OPTIMAX_STACK_HOME (default ~/.optimax/stack/), not next to lean-ctx's config,
