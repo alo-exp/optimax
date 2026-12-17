@@ -1404,6 +1404,11 @@ class ChangelogRound2DocTests(DocTestCase):
         self.assertDocHasAll(text, ("the context-stack page no longer promises leanctx's execute, search and fetch tools stay available once context mode is unregistered", "only overlap names recorded in optimax's ownership receipt are removed by `wire`", "names without a receipt stay hidden"), "the newest CHANGELOG section")
         self.assertDocLacks(text, "once context mode is not registered anywhere, leanctx's execute, search and fetch tools stay available", "the newest CHANGELOG section")
 
+    def test_controller_reference_no_longer_offers_relocate_for_a_cross_os_ledger(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ("no longer offers `relocate` as a way to make a cross-os ledger readable by 0.7.4 or 0.7.5", "relocation appends a row without rewriting the metadata root", "update the reader instead"), "the newest CHANGELOG section")
+
+
 
 
 
