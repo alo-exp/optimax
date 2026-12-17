@@ -1563,6 +1563,10 @@ class ChangelogRound4DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('the codex dispatch denial that lists pending runs names the task name for up to four of them', 'says how many more it left out', "points to `status`, which lists every pending run's task name"), "the newest CHANGELOG section")
 
+    def test_run_id_receipt_lookup_finds_the_run_through_a_symlinked_projects_directory(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('`--run-id` receipt lookup now finds the run when the claude projects directory is a symlink',), "the newest CHANGELOG section")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
