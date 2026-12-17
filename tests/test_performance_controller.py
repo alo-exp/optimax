@@ -2419,6 +2419,57 @@ class LenientOffRepairTests(DamagedLedgerCase):
                 self.assertEqual(repaired[-1][0], "2")
                 self.assertEqual(self.ok(repo, "u1", "legacy-session", "status")["session_state"], "off")
 
+    def test_off_accepts_a_recorded_legacy_session_id_on_a_damaged_ledger_only(self):
+        """A legacy session id recorded in the valid prefix can be turned off on a damaged ledger (as on a
+        healthy one); the same id, unrecorded there, is still refused by the session grammar."""
+        with self.subTest(case="recorded"):
+            root = self.base / "recorded-legacy-id"
+            root.mkdir()
+            engine = Engine(root, "u1")
+            engine.set_enabled("legacy-session", True)
+            records = read_records(engine.path)
+            event_type_index = records[0].index("event_type")
+            expected = [list(row) for row in records]
+            for row in expected:
+                if row[event_type_index] == "session":
+                    row[-1] = row[-1].replace('"session":"legacy-session"', '"session":"sess/123"')
+                    self.assertIn('"session":"sess/123"', row[-1])
+            tier = records[0].index("tier")
+            legacy = [row[:tier] + row[tier + 1:] for row in expected]
+            for row in legacy[1:]:
+                row[0] = "1"
+            write_records(engine.path, legacy)
+            healthy = engine.path.read_bytes()
+            self.assertEqual(self.ok(root, "u1", "sess/123", "status")["session_state"], "on")
+            self.assertEqual(engine.path.read_bytes(), healthy)
+            damaged = healthy + b'1,3,"torn'
+            engine.path.write_bytes(damaged)
+            self.assertEqual(self.ok(root, "u1", "sA", "doctor")["valid_prefix_rows"], 2)
+            result = self.ok(root, "u1", "sess/123", "off")
+            self.assertEqual((result["session_state"], result["enabled"]), ("off", False))
+            self.assertFalse(result["ledger_damaged"])
+            self.assertTrue(result["ledger_repaired"])
+            self.assertEqual(Path(result["ledger_backup"]).read_bytes(), damaged)
+            repaired = read_records(engine.path)
+            self.assertEqual(repaired[:-1], expected)
+            self.assertEqual((repaired[-1][0], repaired[-1][1], repaired[-1][event_type_index]),
+                             ("2", "3", "session"))
+            off_data = json.loads(repaired[-1][-1])
+            self.assertEqual((off_data["session"], off_data["enabled"]), ("sess/123", False))
+            self.assertEqual(self.ok(root, "u1", "sess/123", "status")["session_state"], "off")
+        with self.subTest(case="unrecorded"):
+            other = self.base / "unrecorded-legacy-id"
+            other.mkdir()
+            engine = Engine(other, "u1")
+            engine.set_enabled("sA", True)
+            damaged = engine.path.read_bytes() + b'1,3,"torn'
+            engine.path.write_bytes(damaged)
+            done = self.cli(other, "u1", "sess/123", "off")
+            self.assertEqual(done.returncode, 1, done.stdout)
+            self.assertIn("session must be 1 to 128 characters", done.stderr)
+            self.assertEqual(engine.path.read_bytes(), damaged, "nothing was written")
+            self.assertEqual(os.listdir(other / "model-perf"), [engine.path.name], "no backup was written")
+
     def test_an_empty_file_or_a_cut_header_starts_a_fresh_ledger_with_off_recorded(self):
         for content in (b"", b"\r\n", self.good[:20], self.good.split(b"\r\n")[0][:-1]):
             with self.subTest(content=content[:20]):
