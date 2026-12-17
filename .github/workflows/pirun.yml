@@ -1,0 +1,76 @@
+name: pirun tests
+
+on:
+  push:
+    paths:
+      - 'tools/pirun/**'
+      - '.github/workflows/pirun.yml'
+  pull_request:
+    paths:
+      - 'tools/pirun/**'
+      - '.github/workflows/pirun.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pirun-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  pirun:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Check out source
+        timeout-minutes: 10
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Preflight tools
+        timeout-minutes: 10
+        env:
+          PIRUN_KEEP: ${{ github.workspace }}/pirun-kept-cases
+        run: |
+          sw_vers
+          echo "ImageOS=$ImageOS ImageVersion=$ImageVersion"
+          if command -v timeout >/dev/null 2>&1; then
+            :
+          else
+            brew install coreutils
+            echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+            export PATH="$(brew --prefix coreutils)/libexec/gnubin:$PATH"
+          fi
+          command -v timeout
+          command -v sandbox-exec
+          command -v python3
+          v=$(date +%s.%N)
+          case $v in *[!0-9.]*|'') echo "date +%s.%N not numeric: $v" >&2; exit 1;; esac
+          case $v in *.*) :;; *) echo "date +%s.%N missing dot: $v" >&2; exit 1;; esac
+          echo "date +%s.%N=$v"
+      - name: Test workflow contract
+        timeout-minutes: 5
+        run: tools/pirun/test-workflow.sh
+      - name: Run focused fixes
+        timeout-minutes: 20
+        env:
+          PIRUN_KEEP: ${{ github.workspace }}/pirun-kept-cases
+        run: tools/pirun/test-fixes.sh
+      - name: Run focused fixes timing three times
+        timeout-minutes: 20
+        env:
+          PIRUN_KEEP: ${{ github.workspace }}/pirun-kept-cases
+        run: tools/pirun/test-fixes.sh -k '*_timing_*' && tools/pirun/test-fixes.sh -k '*_timing_*' && tools/pirun/test-fixes.sh -k '*_timing_*'
+      - name: Run pirun test suite
+        timeout-minutes: 30
+        run: tools/pirun/test-pirun.sh
+      - name: Upload kept case dirs on failure
+        if: failure()
+        timeout-minutes: 5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pirun-kept-cases
+          path: pirun-kept-cases/
+          retention-days: 1
+          if-no-files-found: ignore
