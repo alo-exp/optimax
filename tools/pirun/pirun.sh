@@ -212,6 +212,13 @@ elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: detach, wait for piru
     if rec.get("state") == "ended":
         if not os.path.exists(p + ".exit"): put(p + ".exit", "%s\n" % rec.get("exit"))
         sys.exit()
+    _rp = rec.get("pid")
+    if _rp is not None and int(_rp) != pid: sys.exit()
+    if _rp is None:
+        try:
+            with open(p + ".lock/pid") as _f: _lp = _f.read().strip()
+            if _lp.isdigit() and int(_lp) != pid and alive(int(_lp), 1): sys.exit()
+        except OSError: pass
     _child = rec.get("child")
     if not _child:
         try:
