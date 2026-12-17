@@ -1020,6 +1020,13 @@ class DispatchGuardDocTests(DocTestCase):
             self.assertDocLacks(text, "ox_unscored_controller_error", name)
             # 0.7.6: no model-and-effort fallback on Codex either.
             self.assertDocLacks(text, "match a pending prepared codex reservation", name)
+        # The Codex deny names up to four pending runs, says how many more, and `status` lists the rest.
+        for name in ("skills/optimax/references/platforms.md", "skills/optimax/references/calculator.md",
+                     "skills/optimax/scripts/dispatch_guard.py"):
+            text = normal(read(name))
+            with self.subTest(doc=name):
+                self.assertDocLacks(text, "names the task name to use for each pending run", name)
+                self.assertDocHas(text, "names the task name to use for up to four pending runs, says how many more, and `status` lists the rest", name)
         self.assertDocHas(normal(read("skills/optimax/references/platforms.md")), "encrypt", "platforms.md")
         guide = "site/content/docs/ledger-and-controller.md"
         self.assertDocHasAll(read(guide), (
