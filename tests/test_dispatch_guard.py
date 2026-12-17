@@ -3072,7 +3072,7 @@ class StopHookTests(GuardCase):
         self.assertLessEqual(len(text), 3000, text)
         self.assertEqual(text.count("use the actual paths in your command"), 1, text)
         lines = ["Heading", "python3 -I -B <project-root>/performance.py status"]
-        lines.append("x" * (2969 - len("\n".join(lines)) - 1 - 1 - len("Closing.")))
+        lines.append("x" * 2901)  # a constant pad: the exact-length check below pins the 2969 total
         lines.append("Closing.")
         self.assertEqual(len("\n".join(lines)), 2969)
         direct = dispatch_guard._stop_commands(lines, True)
