@@ -195,6 +195,7 @@ Controller (`performance.py`):
   - The controller's `--user` help explains that an unsynced ledger can prompt a choice even when a login is detected, and that a git timeout rules out GitLab candidates.
   - A user id whose part before the first dot is a Windows device name (`con`, `aux`, `nul`, `com1`, `lpt1` and the like) is refused by the controller, the guard and the hooks, because Windows would open the ledger file as a device. The controller accepts an id that is exactly a device word, such as `aux`: its ledger file `aux-model-perf.csv` is not a device. When an older ledger already uses a dotted device-name id, the guard skips that ledger, so its deny text never prints a command the controller would refuse.
   - The dispatch guard and the hooks now accept a user id that is exactly a Windows device word, such as `aux`, like the controller: `aux-model-perf.csv` is not a device, so an on session under that id is guarded and its pending runs block Stop.
+- The user id resolver now accepts a bare Windows device word such as `aux` as a detected login, like the controller does.
   - A symlinked `model-perf` folder or ledger is reported as a symlink, not as a raw open error. On a system without `O_NOFOLLOW` (Windows) the controller checks for a symlink with an explicit `lstat` before it opens a file.
   - A ledger that holds the user id in another letter case says so and names the spelling to rerun with.
   - A model list that misses a family fails and names the missing family.
