@@ -5,9 +5,9 @@
 #              --prompt TEXT [--report EXTRACT.py] [--retry-on ERE [--tries N] [--backoff SECS]] [--pi BIN]
 #              [--hold-on ERE [--hold SECS] [--hold-pad SECS] [--max-hold SECS]] [-- EXTRA PI FLAGS...]  # PISLOTGRACE (default 5): a slot with no pid is reclaimed only once older than that.
 #
-# It takes a Pi slot, then runs, from DIR, with stdin /dev/null:
+# It takes a Pi slot, then runs, from DIR; the prompt is sent on pi's stdin:
 #   timeout -k 30 SECS sandbox-exec -f PROFILE BIN -p EXTRA... --mode json --agent-dir DIR --no-session
-#           --model SPEC --thinking LEVEL TEXT
+#           --model SPEC --thinking LEVEL   (prompt on stdin, from "$P")
 # and writes:
 #   PREFIX.events.jsonl  pi's stdout          PREFIX.stderr     pi's stderr
 #   PREFIX.model         one "slot ..." line per try is appended (the launcher writes the header line first)

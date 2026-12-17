@@ -21,7 +21,7 @@ pirun --out PREFIX --timeout SECS --sandbox PROFILE --cwd DIR --agent-dir DIR --
 | `--agent-dir DIR` | Pi agent directory. |
 | `--model SPEC` | Model spec passed to pi. |
 | `--thinking LEVEL` | Thinking level passed to pi. |
-| `--prompt TEXT` | The prompt text. It is the last argument to pi. |
+| `--prompt TEXT` | The prompt text. It is sent on pi's stdin. Pi trims it, so leading and trailing whitespace does not reach the model. |
 | `--report EXTRACT.py` | Run this script on the events file to make the report. |
 | `--retry-on ERE` | Retry a try when its final lines match this pattern. |
 | `--tries N` | Number of tries for `--retry-on`. Default is 4. |
@@ -33,11 +33,11 @@ pirun --out PREFIX --timeout SECS --sandbox PROFILE --cwd DIR --agent-dir DIR --
 | `--max-hold SECS` | Total hold budget for this run. Default is 7200. |
 | `-- EXTRA...` | Extra flags passed through to pi. |
 
-`pirun` then runs, from the working directory and with stdin from `/dev/null`:
+`pirun` then runs, from the working directory, with the prompt sent on pi's stdin:
 
 ```
 timeout -k 30 SECS sandbox-exec -f PROFILE BIN -p EXTRA... --mode json --agent-dir DIR --no-session
-        --model SPEC --thinking LEVEL TEXT
+        --model SPEC --thinking LEVEL   (prompt on stdin)
 ```
 
 `PIREPORTTO` (default 300) bounds the `--report` extract: past the limit the extract and its children are killed with its process group.
