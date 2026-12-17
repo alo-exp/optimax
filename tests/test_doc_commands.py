@@ -1484,6 +1484,10 @@ class ChangelogRound3DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('no longer withdraw a fresh `leanctx_execute_languages` opt-in when lean-ctx is wired and both languages are already allowed', 'so the post-install re-wire keeps it as `wire` does'), "the newest CHANGELOG section")
 
+    def test_install_keeps_repair_tool_config_when_the_config_already_matches(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('now keep a fresh `repair_tool_config` opt-in when the lean-ctx config already matches what repair would set and no rules-block write is planned', 'instead of withdrawing it as if no gated work had run', 'a blocked config or rules-block plan, or an unverified lean-ctx handshake, still withdraws it'), "the newest CHANGELOG section")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
