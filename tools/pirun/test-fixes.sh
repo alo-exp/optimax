@@ -1522,6 +1522,44 @@ EOSMG
   kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; :
 }
 
+
+t_signal_timing_sigkill_after_slot_take() {
+  local real bg rc i ppid
+  real=$(command -v date)
+  mkdir -p "$C/shim"
+  cat > "$C/shim/date" <<EOSD7
+#!/bin/bash
+_real="$real"
+if [ -e "$C/dategate" ]; then
+  _has=0
+  for _d in "$PISLOTS"/s*; do [ -e "\$_d" ] && _has=1; done
+  if [ "\$_has" = 1 ]; then
+    : > "$C/dategate.hit"
+    _n=0
+    while [ -e "$C/dategate" ] && [ \$_n -lt 100 ]; do sleep 0.2; _n=\$((_n+1)); done
+  fi
+fi
+exec "\$_real" "\$@"
+EOSD7
+  chmod +x "$C/shim/date"
+  : > "$C/dategate"; rm -f "$C/dategate.hit"
+  set -m
+  PATH="$C/shim:$PATH" runp --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  i=0; while [ $i -lt 100 ] && [ ! -e "$C/dategate.hit" ]; do sleep 0.2; i=$((i+1)); done
+  check "sigkill after slot_take: date gate hit (t0 after slot_take, before spawn)" '[ -e "$C/dategate.hit" ]' "$C/out"
+  ppid=$(field "$C/out" pid)
+  [ -z "$ppid" ] && ppid=$bg
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  rm -f "$C/dategate"
+  set +m
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=$?; fi
+  _wait_exit "$C/out.exit" 100
+  check "sigkill after slot_take: .exit 137" '[ "$(cat $C/out.exit 2>/dev/null)" = 137 ]' "$C/out"
+  check "sigkill after slot_take: no s* left in slots" '_no_slots "$PISLOTS"' "$C/out"
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
