@@ -2455,6 +2455,7 @@ class Engine:
             kept = "".join(parsed["lines"][:end]).encode("utf-8", "surrogateescape")
             fresh = not rows
         latest = None
+        latest_event = None
         # A legacy id counts as recorded for this user when any parseable row recorded before the cut
         # names it (the owner check above already made those rows this user's), even when its own row
         # is the first bad row or beyond a valid prefix of none. `latest` below stays over the retained
@@ -2481,6 +2482,7 @@ class Engine:
                 continue
             if isinstance(data, dict) and data.get("session") == session and type(data.get("enabled")) is bool:
                 latest = data["enabled"]
+                latest_event = data
         if not holds_session:
             self._check_unrecorded_off(session, allow_second_user)
         changed = latest is not False
@@ -2521,7 +2523,7 @@ class Engine:
                 backup = self._write_backup(access, original)
             self._replace_ledger_bytes(access, written)
         healthy = checker._inspect(written)["first_bad"] is None
-        # The pending runs this off ends, replayed from the retained rows (F2a; F2b/F2c extend this builder).
+        # The pending runs this off ends, replayed from the retained rows (F2a; F2b adds the documented off keys below).
         excluded = []
         if latest is not False:
             if found["keep_bytes"] is not None:
@@ -2535,6 +2537,9 @@ class Engine:
         result = dict(enabled=False, session_state="off", session=session, user_id=self.user, root=str(self.root),
                       ledger=str(self.path), changed=changed, ledger_damaged=not healthy, ledger_repaired=repair,
                       pending_runs_excluded_by_off=excluded,
+                      source="explicit" if changed else self._reported_source(latest_event),
+                      activation=activation.resolve(self.root, team_check=team_committed),
+                      execution_contract=execution_contract(False),
                       ledger_error=str(error), hint="the session is off, but this ledger is damaged and other commands "
                       "still fail: see the doctor command at the end of ledger_error")
         if healthy:
