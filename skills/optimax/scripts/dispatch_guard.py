@@ -1653,6 +1653,9 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
             for index, (run_id, data) in enumerate(usable[:_PENDING_SHOWN]):
                 lines.append("{} ox_{} (pending: {}).".format(
                     "Name this task" if index == 0 else "Or", run_id[:12], _describe(data)))
+            if len(usable) > _PENDING_SHOWN:
+                lines.append("({} more pending; `status` lists every pending run's task_name_marker.)".format(
+                    len(usable) - _PENDING_SHOWN))
             return _finish(host, lines + [escape] + tail, windows)
     if nested:
         lines.append("You are a helper inside an Optimax session. Use the `optimax-run:` line (Codex: task name) your "
