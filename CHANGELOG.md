@@ -463,6 +463,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - Wiring does not keep new `repair_tool_config` or `disable_cm_plugin` opt-ins when LeanCTX is not wired (not installed or not selected).
 - A drifting lean-ctx MCP entry no longer keeps a fresh `disable_cm_plugin` opt-in when the plugin is left enabled.
 - `project_files` given to a wire that plans no project change (neither the agentmemory `.gitignore` block nor a Graphify index, including a blocked index plan) is withdrawn again instead of keeping the root grant.
+- A fresh `project_files` opt-in is withdrawn when the `.gitignore` plan is refused and the Graphify index then fails or never runs; it is kept only when a gated project change demonstrably happened in that command (a successful index, a written or already-correct `.gitignore` block, or a reported CI skip of planned work).
 - `install` and `update` no longer keep a fresh `--opt-in` when no gated change ran (a skipped tool, a failed install, or no re-wire after installing), and a failed gated step in that re-wire withdraws its opt-in too.
 - Unified diffs mask URL passwords and secret query values on every changed line, so a compact one-line JSON host file no longer prints credentials in `plan`, `doctor` or `wire` diffs.
 - `.env` plan and wire diffs no longer show an unchanged first or last line as changed when the file has a UTF-8 BOM or no final newline, so a URL password under a name that does not look secret is neither shown as a false change nor exposed.
