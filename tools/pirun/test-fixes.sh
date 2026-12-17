@@ -136,6 +136,13 @@ t_validate_timeout_zero_is_usage_error() {
   check "timeout0: nothing ran" '[ ! -s "$C/pids" ]' ""
 }
 
+t_doc_usage_timeout_min() {
+  local help readme=$HERE/README.md
+  help=$( "$PIRUN" --help 2>&1 >/dev/null; true )
+  check "doc timeout: help shows timeout >= 1" 'printf "%s" "$help" | grep -qE -- "--timeout SECS \\(>= 1\\)"' ""
+  check "doc timeout: README states minimum" 'grep -- "--timeout" "$readme" | grep -qE -- ">= 1|at least 1"' ""
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
