@@ -1476,6 +1476,10 @@ class ChangelogRound3DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('when taking the pre-install snapshot, restoring instruction files, or re-wiring fails after consent was recorded', 'the fresh opt-in is withdrawn instead of staying granted although no gated change ran'), "the newest CHANGELOG section")
 
+    def test_install_keeps_a_fresh_telemetry_off_opt_in_when_already_off(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('no longer withdraw a fresh `telemetry_off` opt-in when leanctx telemetry is already off', 'the already-off state counts as done, so a leanctx-only update keeps it'), "the newest CHANGELOG section")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
