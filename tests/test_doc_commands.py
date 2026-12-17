@@ -1399,6 +1399,12 @@ class ChangelogRound2DocTests(DocTestCase):
         self.assertDocHasAll(text, ("name the leanctx overlap tools kept hidden while the context mode state is unknown, including tools an earlier wire already hid",), "the newest CHANGELOG section")
         self.assertDocLacks(text, "`plan` and `wire` name the overlap tools kept hidden while the state is unknown, including", "the newest CHANGELOG section")
 
+    def test_context_stack_doc_limits_removal_to_receipt_recorded_names(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ("the context-stack page no longer promises leanctx's execute, search and fetch tools stay available once context mode is unregistered", "only overlap names recorded in optimax's ownership receipt are removed by `wire`", "names without a receipt stay hidden"), "the newest CHANGELOG section")
+        self.assertDocLacks(text, "once context mode is not registered anywhere, leanctx's execute, search and fetch tools stay available", "the newest CHANGELOG section")
+
+
 
 
 
