@@ -281,6 +281,13 @@ t_reuse_timing_locked_usage_touches_nothing() {
   check "locked usage: first pirun terminated" '[ $rc = 143 ]' "$C/out"
 }
 
+t_doc_usage_failure_records() {
+  local readme=$HERE/README.md
+  check "doc reuse: usage failure writes stop launch-failed" 'grep -qiE "usage failure.*launch-failed|launch-failed.*usage" "$readme"' ""
+  check "doc reuse: usage failure writes exit 2" 'grep -qiE "usage failure.*exit 2|exit 2.*usage" "$readme"' ""
+  check "doc reuse: reused out starts clean" 'grep -qiE "reused --out|reuse.*--out" "$readme" && grep -qiE "no earlier|starts with no|earlier.*\\.exit" "$readme"' ""
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
