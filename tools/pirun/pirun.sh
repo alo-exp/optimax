@@ -353,9 +353,10 @@ reap() { # reap DIR: decide maybe-stale from DIR/pid, then under guard DIR/.reap
   rmdir "$_g" 2>/dev/null
   return 0
 }
-lk() {  # lk DIR: a mkdir lock; a lock whose owner is gone is taken over (via reap)
-  local i=0
+lk() {  # lk DIR: a mkdir lock; a lock whose owner is gone is taken over (via reap); 1 when DIR cannot be made on 20 tries with DIR absent
+  local i=0 miss=0
   while ! mkdir "$1" 2>/dev/null; do
+    if [ -d "$1" ]; then miss=0; else miss=$((miss+1)); [ $miss -ge 20 ] && return 1; fi
     i=$((i+1))
     if [ $i -ge 50 ]; then reap "$1"; i=0; fi
     sleep 0.1
@@ -372,11 +373,15 @@ pstate_read() {  # sets PCAP PINC PERR PSEEN from the pool's AIMD-t state ("cap 
 }
 pstate_write() { printf '%s %s %s %s\n' "$PCAP" "$PINC" "$PERR" "$PSEEN" > "$PSF.tmp.$$" && mv -f "$PSF.tmp.$$" "$PSF"; }
 pool_halve() {  # a retry-class error (overload): halve the pool's limit, and no growth for PIPOOLSTEP
-  mkdir -p "$PISTATE/pools"; lk "$PSF.lock"; pstate_read
+  mkdir -p "$PISTATE/pools"
+  if ! lk "$PSF.lock"; then echo "pool state not updated: cannot take lock $PSF.lock $(now)" >> "$OUT.model"; return 0; fi
+  pstate_read
   PCAP=$((PCAP/2)); [ "$PCAP" -ge 1 ] || PCAP=1; PERR=$(date +%s); pstate_write; ulk "$PSF.lock"
 }
 pool_err() {  # a quota or capacity hold: no growth for PIPOOLSTEP (holds, not the limit, handle quota)
-  mkdir -p "$PISTATE/pools"; lk "$PSF.lock"; pstate_read; PERR=$(date +%s); pstate_write; ulk "$PSF.lock"
+  mkdir -p "$PISTATE/pools"
+  if ! lk "$PSF.lock"; then echo "pool state not updated: cannot take lock $PSF.lock $(now)" >> "$OUT.model"; return 0; fi
+  pstate_read; PERR=$(date +%s); pstate_write; ulk "$PSF.lock"
 }
 slots_count() {  # prints "in_pool total" live slots in PISLOTS (a slot whose owner is gone is reclaimed)
   local d n=0 t=0
@@ -401,25 +406,26 @@ a, ai = r(); time.sleep(1); b, bi = r()
 print("%.1f" % (100.0 * (1 - (bi - ai) / max(1, b - a))))' 2>/dev/null || echo 0;;
   esac
 }
-cpu_avg() {  # cpu_avg: refresh the shared samples when the newest is PICPUSTEP old, print the PICPUWIN average
+cpu_avg() {  # cpu_avg: refresh the shared samples when the newest is PICPUSTEP old, print the PICPUWIN average; 1 and no output when cpu.lock cannot be taken
   local f=$PISTATE/cpu.samples t last v
-  mkdir -p "$PISTATE"; lk "$PISTATE/cpu.lock"; t=$(date +%s)
+  mkdir -p "$PISTATE"; lk "$PISTATE/cpu.lock" || return 1; t=$(date +%s)
   last=$(tail -1 "$f" 2>/dev/null | cut -d' ' -f1); case $last in ''|*[!0-9]*) last=0;; esac
   if [ $((t-last)) -ge "$PICPUSTEP" ]; then v=$(cpu_sample); case $v in ''|*[!0-9.]*) v=0;; esac; echo "$t $v" >> "$f"; fi
   [ -f "$f" ] && { awk -v t="$t" '$1 > t-600' "$f" > "$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f" || rm -f "$f.tmp.$$"; }
   awk -v t="$t" -v w="$PICPUWIN" '$1 > t-w {s+=$2; n++} END{if(n) printf "%.0f\n", s/n; else print 0}' "$f"
   ulk "$PISTATE/cpu.lock"
 }
-cpu_open() {  # cpu_open: 0 when new runs may start; closes at >= PICPUHI, reopens below PICPULO (state in PISTATE/cpu.gate)
-  local a g; a=$(cpu_avg); CPUAVG=$a
+cpu_open() {  # cpu_open: 0 when new runs may start; closes at >= PICPUHI, reopens below PICPULO (state in PISTATE/cpu.gate); 2 when cpu.lock cannot be taken
+  local a g; a=$(cpu_avg); [ $? = 0 ] || return 2; CPUAVG=$a
   g=$(cat "$PISTATE/cpu.gate" 2>/dev/null); [ -n "$g" ] || g=open
   if [ "$a" -ge "$PICPUHI" ]; then g=closed; elif [ "$a" -lt "$PICPULO" ]; then g=open; fi
   echo $g > "$PISTATE/cpu.gate.tmp.$$" && mv -f "$PISTATE/cpu.gate.tmp.$$" "$PISTATE/cpu.gate"
   [ $g = open ]
 }
-start_ok() {  # start_ok: at most PISTARTS new runs per PICPUSTEP seconds Mac-wide; records this start
+start_ok() {  # start_ok: at most PISTARTS new runs per PICPUSTEP seconds Mac-wide; records this start; 2 when starts.lock cannot be taken (PSF.lock released)
   local f=$PISTATE/starts t n
-  lk "$PISTATE/starts.lock"; t=$(date +%s)
+  if ! lk "$PISTATE/starts.lock"; then ulk "$PSF.lock"; return 2; fi
+  t=$(date +%s)
   [ -f "$f" ] && { awk -v t="$t" '$1 > t-600' "$f" > "$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f" || rm -f "$f.tmp.$$"; }
   n=$(awk -v t="$t" -v s="$PICPUSTEP" '$1 > t-s {n++} END{print n+0}' "$f" 2>/dev/null); case $n in ''|*[!0-9]*) n=0;; esac
   if [ "$n" -lt "$PISTARTS" ]; then echo "$t" >> "$f"; ulk "$PISTATE/starts.lock"; return 0; fi
@@ -431,12 +437,15 @@ slot_take() {  # wait for the CPU gate and room in the pool (AIMD-t), then take 
   mkdir -p "$PISLOTS" 2>/dev/null || launch_failed 125 "cannot create slot dir $PISLOTS"
   mkdir -p "$PISTATE/pools" 2>/dev/null || launch_failed 125 "cannot create state dir $PISTATE/pools"
   while :; do
-    if ! cpu_open; then
+    _gaterc=0; cpu_open; _gaterc=$?
+    if [ $_gaterc = 2 ]; then launch_failed 125 "cannot take lock $PISTATE/cpu.lock"; fi
+    if [ $_gaterc != 0 ]; then
       [ $cpulog = 0 ] && { echo "cpu hold busy=${CPUAVG}% hi=$PICPUHI lo=$PICPULO $(now)" >> "$OUT.model"; cpulog=1; }
       sleep "$PIWAIT" & BG=$!; wait $BG; BG=; continue
     fi
     ok=0
-    lk "$PSF.lock"; pstate_read; t=$(date +%s)
+    lk "$PSF.lock" || launch_failed 125 "cannot take lock $PSF.lock"
+    pstate_read; t=$(date +%s)
     [ $((t-PSEEN)) -gt "$PIPOOLIDLE" ] && { PCAP=$PIPOOLSTART; PINC=$t; }
     c=$(slots_count); n=${c% *}; tot=${c#* }
     if [ "$n" -gt 0 ] && [ $((t-PINC)) -ge "$PIPOOLSTEP" ] && [ $((t-PERR)) -ge "$PIPOOLSTEP" ] && [ "$PCAP" -lt "$PIPOOLMAX" ]; then
@@ -445,7 +454,9 @@ slot_take() {  # wait for the CPU gate and room in the pool (AIMD-t), then take 
     [ "$PCAP" -gt "$PIPOOLMAX" ] && PCAP=$PIPOOLMAX
     PSEEN=$t; pstate_write
     if [ "$n" -lt "$PCAP" ] && { [ -z "${PIHARDCAP:-}" ] || [ "$tot" -lt "$PIHARDCAP" ]; }; then
-      if start_ok; then
+      start_ok; _startrc=$?
+      if [ $_startrc = 2 ]; then launch_failed 125 "cannot take lock $PISTATE/starts.lock"; fi
+      if [ $_startrc = 0 ]; then
         i=1; while :; do d=$PISLOTS/s$i; SIGQ=1; if mkdir "$d" 2>/dev/null; then SLOT=$d; echo $$ > "$d/pid"; sig_replay; echo "$POOL" > "$d/pool"; break; fi; if [ ! -e "$d" ]; then sig_replay; ulk "$PSF.lock"; launch_failed 125 "cannot create slot dir $d"; fi; sig_replay; i=$((i+1)); done
         ok=1
       fi
