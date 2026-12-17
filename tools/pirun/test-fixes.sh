@@ -716,6 +716,97 @@ PYEOF
   if [ "$nlines" != 1 ]; then echo "     runs file:"; cat "$C/runs" 2>/dev/null; fi
 }
 
+t_hold_timing_sigkill_after_capacity_hold_counts_try() {
+  local bg ppid rc i dummy alive
+  PIHARDCAP=1 runp --hold-on ALL_TARGETS_SKIPPED --hold 3 --max-hold 60 --tries 3 --prompt cap >"$C/run.log" 2>&1 &
+  bg=$!
+  i=0
+  while [ $i -lt 100 ] && ! grep -q "hold until" "$C/out.model" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  check "sigkill after capacity hold: hold line seen" 'grep -q "hold until" "$C/out.model" 2>/dev/null' "$C/out"
+  ppid=$(field $C/out pid)
+  sleep 600 &
+  dummy=$!
+  echo "$dummy" > "$C/dummy.pid"
+  if [ -e "$PISLOTS/s1" ]; then
+    check "sigkill after capacity hold: s1 free for dummy" 'false' "$C/out"
+    echo "     s1 already exists: $(cat $PISLOTS/s1/pid 2>/dev/null)"
+  else
+    mkdir "$PISLOTS/s1"
+    printf '%s\n' "$dummy" > "$PISLOTS/s1/pid"
+    printf 'ember\n' > "$PISLOTS/s1/pool"
+    check "sigkill after capacity hold: dummy filled the only slot" '[ -d "$PISLOTS/s1" ]' "$C/out"
+  fi
+  # hold is 3 s; bounded poll 5 s for aliveness (pirun should be past hold, waiting for slot)
+  alive=0
+  i=0
+  while [ $i -lt 25 ]; do
+    alive=0; [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null && alive=1
+    [ $alive = 1 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  # keep waiting a bit so pirun is definitely in slot_wait: total window from hold-line ~5s
+  i=0
+  while [ $i -lt 15 ] && kill -0 "$ppid" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  alive=0; [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null && alive=1
+  check "sigkill after capacity hold: pirun alive waiting for slot" '[ $alive = 1 ]' "$C/out"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  wait "$bg" 2>/dev/null; rc=$?
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  kill "$dummy" 2>/dev/null; wait "$dummy" 2>/dev/null
+  rm -rf "$PISLOTS/s1"
+  echo "$bg" >> "$C/pids"; [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"; echo "$dummy" >> "$C/pids"
+  check "sigkill after capacity hold: .exit 137" '[ "$(cat $C/out.exit 2>/dev/null)" = 137 ]' "$C/out"
+  check "sigkill after capacity hold: reason killed" '[ "$(field $C/out reason)" = killed ]' "$C/out"
+  check "sigkill after capacity hold: tries 2" '[ "$(field $C/out tries)" = 2 ]' "$C/out"
+}
+
+t_hold_timing_sigkill_after_quota_hold_counts_try() {
+  local bg ppid rc i dummy alive
+  export FAKEOFFSET=5 PIHOLDDEFAULT=0
+  PIHEAVYPATH=0 PIHARDCAP=1 runp --hold-on 429 --hold-pad 0 --hold 5 --max-hold 30 --tries 3 --prompt quota --model omniroute/quota/m1 >"$C/run.log" 2>&1 &
+  bg=$!
+  i=0
+  while [ $i -lt 100 ] && ! grep -q "(quota)" "$C/out.model" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  check "sigkill after quota hold: quota line seen" 'grep -q "(quota)" "$C/out.model" 2>/dev/null' "$C/out"
+  ppid=$(field $C/out pid)
+  sleep 600 &
+  dummy=$!
+  echo "$dummy" > "$C/dummy.pid"
+  if [ -e "$PISLOTS/s1" ]; then
+    check "sigkill after quota hold: s1 free for dummy" 'false' "$C/out"
+    echo "     s1 already exists: $(cat $PISLOTS/s1/pid 2>/dev/null)"
+  else
+    mkdir "$PISLOTS/s1"
+    printf '%s\n' "$dummy" > "$PISLOTS/s1/pid"
+    printf 'ember\n' > "$PISLOTS/s1/pool"
+    check "sigkill after quota hold: dummy filled the only slot" '[ -d "$PISLOTS/s1" ]' "$C/out"
+  fi
+  # remove the pool hold file so the loop-top pool_wait returns at once and pirun reaches slot_take;
+  # the loop-top running record (try 2) is already written before pool_wait
+  rm -f "$PIHOLDS"/quota_m1
+  # hold is 5 s: poll aliveness for up to ~8 s in 0.2 s steps, killing only after the hold should be over
+  alive=0
+  i=0
+  while [ $i -lt 40 ]; do
+    alive=0; [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null && alive=1
+    [ $alive = 1 ] || break
+    sleep 0.2; i=$((i+1))
+  done
+  alive=0; [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null && alive=1
+  check "sigkill after quota hold: pirun alive waiting for slot" '[ $alive = 1 ]' "$C/out"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  wait "$bg" 2>/dev/null; rc=$?
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  kill "$dummy" 2>/dev/null; wait "$dummy" 2>/dev/null
+  rm -rf "$PISLOTS/s1"
+  echo "$bg" >> "$C/pids"; [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"; echo "$dummy" >> "$C/pids"
+  check "sigkill after quota hold: .exit 137" '[ "$(cat $C/out.exit 2>/dev/null)" = 137 ]' "$C/out"
+  check "sigkill after quota hold: reason killed" '[ "$(field $C/out reason)" = killed ]' "$C/out"
+  check "sigkill after quota hold: tries 2" '[ "$(field $C/out tries)" = 2 ]' "$C/out"
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
