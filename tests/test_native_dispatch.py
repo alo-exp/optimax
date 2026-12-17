@@ -122,6 +122,20 @@ class DispatchTests(unittest.TestCase):
                                     "effective_model_id": "gpt-6.1-terra-2026-02-01"}
         with self.assertRaisesRegex(ValueError, "requested model"):
             adapter.prepare_dispatch(dated, "Work.", "codex-spawn", c_dated)
+        # A receipt reporting the model prepare emitted (same model_key) and an
+        # equivalent effort spelling (extra-high == xhigh) validates; requested_* stay exact.
+        receipt = dict(run_id=r["run_id"], epoch=r["epoch"], requested_model_id=r["model_id"],
+                       requested_effort=r["effort"], effective_model_id=result["arguments"]["model"],
+                       effective_effort="extra-high", execution_id="native-spelling")
+        self.assertEqual(adapter.validate_receipt(r, receipt), receipt)
+        for field, value in (("effective_model_id", "gpt-6.1-sol"),
+                             ("effective_model_id", "gpt-6.1-terra-2026-02-01"),
+                             ("effective_effort", "high"),
+                             ("requested_model_id", "gpt-6.1-terra"),
+                             ("requested_effort", "extra-high")):
+            with self.subTest(field=field, value=value), \
+                    self.assertRaisesRegex(ValueError, field + " does not match reservation"):
+                adapter.validate_receipt(r, receipt | {field: value})
 
     def test_codex_effective_assertions_match_reservation_by_model_and_effort_keys(self):
         r = reservation() | {"model_id": "OpenAI/GPT-6.1-Terra"}
