@@ -1480,6 +1480,10 @@ class ChangelogRound3DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('no longer withdraw a fresh `telemetry_off` opt-in when leanctx telemetry is already off', 'the already-off state counts as done, so a leanctx-only update keeps it'), "the newest CHANGELOG section")
 
+    def test_install_keeps_execute_languages_when_both_languages_are_allowed(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('no longer withdraw a fresh `leanctx_execute_languages` opt-in when lean-ctx is wired and both languages are already allowed', 'so the post-install re-wire keeps it as `wire` does'), "the newest CHANGELOG section")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
