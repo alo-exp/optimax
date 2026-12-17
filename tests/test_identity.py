@@ -50,23 +50,57 @@ class NormalizeTests(unittest.TestCase):
         self.assertEqual(identity.normalize("alice_corp"), "alice_corp")
 
     def test_unsafe_or_reserved_ids_are_rejected(self):
-        for bad in ("auto", "AUTO", "con", "NUL", "aux", "prn", "com1", "lpt9", "alice.", "a" * 129, "a b", "é",
+        for bad in ("auto", "AUTO", "alice.", "a" * 129, "a b", "é",
                     "-alice", ".alice", "alice/bob", "x-model-perf", "", "   ", None, 5, ["a"]):
             with self.subTest(value=bad):
                 self.assertIsNone(identity.normalize(bad))
 
     def test_a_reserved_device_name_before_the_first_dot_is_rejected(self):
         # P1-R1-01: Windows opens <id>-model-perf.csv as a device when the part before the first dot is a device name.
-        for bad in ("aux.smith", "con.x", "nul.tar", "com1.5", "lpt1.2", "com0", "lpt0", "COM0.x", "Lpt0.a", "PRN.b.c",
+        for bad in ("aux.smith", "con.x", "nul.tar", "com1.5", "lpt1.2", "COM0.x", "Lpt0.a", "PRN.b.c",
                     "com9.x.y"):
             with self.subTest(value=bad):
                 self.assertIsNone(identity.normalize(bad))
 
     def test_names_that_only_contain_or_end_in_a_device_name_are_kept(self):
+        # A bare device word (`aux`) names `aux-model-perf.csv`, which is not a device, so it is kept like
+        # the lookalikes below; only a dotted id with a device stem is refused (test above).
         for good in ("auxiliary", "console.x", "alice.con", "smith.aux", "com10", "lpt10.x", "nullable", "a.com1",
-                     "com-1"):
+                     "com-1", "aux", "con", "nul", "prn", "com0", "com1", "com9", "lpt0", "lpt9"):
             with self.subTest(value=good):
                 self.assertEqual(identity.normalize(good), good)
+
+    def test_device_and_safe_id_rules_agree_across_identity_activation_guard_and_controller(self):
+        # r2ehi/F-C1-1 parity: identity.normalize, activation._safe_id, dispatch_guard._safe_user and
+        # performance.Engine must agree on the shared SAFE_ID + dotted-device rule. A bare device word
+        # (`aux`) names `aux-model-perf.csv`, not a device, so it is kept everywhere; only a dotted id
+        # whose part before the first dot is a device name (`aux.smith`) is refused. `auto`, a trailing
+        # dot and a `-model-perf` suffix are identity-only extras (auto is also refused by the guard and
+        # by activation._eligible_ledger_id, not by Engine/_safe_id alone), so they are not in this set;
+        # identity's stricter pins live in test_unsafe_or_reserved_ids_are_rejected above.
+        import activation
+        import dispatch_guard
+        import performance
+
+        accepted = ("alice", "bob-smith", "aux", "con", "nul", "prn", "com0", "com1", "com9", "lpt0", "lpt9",
+                    "AUX", "COM0", "auxiliary", "console.x", "alice.con", "smith.aux", "com10", "lpt10.x",
+                    "nullable", "a.com1", "com-1", "bob.smith")
+        refused = ("aux.smith", "con.x", "nul.tar", "com1.5", "lpt1.2", "com0.x", "lpt0.a", "prn.b.c",
+                   "com9.x.y", "AUX.smith", "CoM1.5", "a b", "-alice", ".alice", "alice/bob", "é", "", "a" * 129)
+        with tempfile.TemporaryDirectory() as directory:
+            for value in accepted:
+                with self.subTest(value=value):
+                    self.assertEqual(identity.normalize(value), value.lower())
+                    self.assertTrue(activation._safe_id(value), value)
+                    self.assertTrue(dispatch_guard._safe_user(value), value)
+                    self.assertEqual(performance.Engine(directory, value).user, value)
+            for value in refused:
+                with self.subTest(value=value):
+                    self.assertIsNone(identity.normalize(value), value)
+                    self.assertFalse(activation._safe_id(value), value)
+                    self.assertFalse(dispatch_guard._safe_user(value), value)
+                    with self.assertRaises(ValueError):
+                        performance.Engine(directory, value)
 
     def test_the_longest_safe_id_is_kept(self):
         self.assertEqual(identity.normalize("a" * 128), "a" * 128)
@@ -548,10 +582,11 @@ class DetectTests(Sandbox):
         self.assertNotIn(TOKEN, repr(result))
 
     def test_unsafe_detected_ids_are_skipped_with_a_reason(self):
+        # A bare device word (`con`) is a valid detected id: `con-model-perf.csv` is not a device.
         self.put(self.gh / "hosts.yml", "github.com:\n    user: con\n")
         self.put(self.glab / "config.yml", "hosts:\n    gitlab.com:\n        user: has space\n")
         result = self.detect()
-        self.assertEqual(result["candidates"], [])
+        self.assertEqual(result["candidates"], [("con", "gh")])
         self.assertIn("unsafe_detected_id", result["reasons"])
 
     def test_source_problems_are_reasons_not_exceptions(self):
