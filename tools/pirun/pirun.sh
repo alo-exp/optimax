@@ -515,9 +515,9 @@ trap 'onsig QUIT 3' QUIT; trap 'onsig USR1 30' USR1; trap 'onsig USR2 31' USR2
 trap 'onsig ALRM 14' ALRM; trap 'onsig PIPE 13' PIPE
 trap 'rc=$?; [ -z "$DONE" ] && finish $rc error ""' EXIT
 
+python3 -I -B -c "$PY" watch "$OUT" $$ "$STARTED" "$REPORT" < /dev/null > /dev/null 2>&1
 rec running 1 "" "" "$HOLDS" "$HELD"
 [ -n "${PICAP:-}" ] && echo "PICAP=$PICAP ignored: admission is per model pool and by CPU use (PIHARDCAP sets a hard cap) $(now)" >> "$OUT.model"
-python3 -I -B -c "$PY" watch "$OUT" $$ "$STARTED" "$REPORT" < /dev/null > /dev/null 2>&1
 launch_failed() { echo "pirun: $2" > "$OUT.stderr"; finish $1 launch-failed ""; exit $1; }
 [ -r "$SB" ] || launch_failed 125 "cannot read sandbox profile $SB"
 command -v "$PIBIN" > /dev/null 2>&1 && [ -x "$(command -v "$PIBIN")" ] || launch_failed 127 "pi not found: $PIBIN"
