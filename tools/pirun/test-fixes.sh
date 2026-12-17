@@ -232,6 +232,33 @@ t_validate_out_dir_missing() {
   check "outdir file: no slot" '[ -z "$(ls -A "$PISLOTS" 2>/dev/null)" ]' ""
 }
 
+t_reuse_usage_failure_writes_exit_2() {
+  local rc
+  runp --prompt finish >/dev/null 2>&1; rc=$?
+  check "reuse usage: run1 rc 0" '[ $rc = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+  runp --tries 0 --prompt finish >/dev/null 2>&1; rc=$?
+  check "reuse usage: rc 2" '[ $rc = 2 ]' "$C/out"
+  check "reuse usage: exit file 2" '[ "$(cat $C/out.exit 2>/dev/null)" = 2 ]' "$C/out"
+  check "reuse usage: reason launch-failed" '[ "$(field $C/out reason)" = launch-failed ]' "$C/out"
+  check "reuse usage: final_error names tries" 'field $C/out final_error | grep -q -- "--tries"' "$C/out"
+  check "reuse usage: no lock left" '[ ! -e "$C/out.lock" ]' "$C/out"
+}
+
+t_reuse_launch_failure_clears_old_outputs() {
+  local rc le1 ls1 fe1
+  printf 'import sys\nprint("report of", sum(1 for _ in open(sys.argv[1])), "events")\n' > "$C/extract.py"
+  runp --report "$C/extract.py" --prompt finish >/dev/null 2>&1; rc=$?
+  check "reuse launch: run1 rc 0" '[ $rc = 0 ] && [ -f "$C/out.report.md" ] && [ -f "$C/out.events.jsonl" ]' "$C/out"
+  le1=$(field $C/out last_event); ls1=$(field $C/out last_stop_reason)
+  runp --report "$C/extract.py" --pi "$C/nope-pi" --prompt finish >/dev/null 2>&1; rc=$?
+  check "reuse launch: rc 127" '[ $rc = 127 ]' "$C/out"
+  check "reuse launch: last_event not run1" '[ "$(field $C/out last_event)" != "$le1" ]' "$C/out"
+  check "reuse launch: last_stop_reason not run1" '[ "$(field $C/out last_stop_reason)" != "$ls1" ]' "$C/out"
+  check "reuse launch: final_error not run1 finished" '[ "$(field $C/out reason)" = launch-failed ]' "$C/out"
+  check "reuse launch: report not run1" '[ ! -f "$C/out.report.md" ] || ! grep -q "report of" "$C/out.report.md"' "$C/out"
+  check "reuse launch: events not run1" '[ ! -f "$C/out.events.jsonl" ] || ! grep -q message_end "$C/out.events.jsonl"' "$C/out"
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
