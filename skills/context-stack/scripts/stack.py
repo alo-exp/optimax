@@ -2254,13 +2254,15 @@ def execute_wire(c, view, w, post_install=True):
         # Wire that predates leanctx_cfg_blocked.
         w.completed_gates.add("repair_tool_config")
     if not ci and view.opt("repair_tool_config") and "leanctx" in w.wire_tools \
-            and w.disabled is None \
             and "repair_tool_config" not in w.completed_gates | failed | w.failed_gates:
-        # r3emx/F-C2-1: the handshake was unverified, so the disabled-tools
-        # state repair gates was never verified here and no config command
-        # or rules-block write completed it above. Record the failure so
-        # the fresh opt-in is withdrawn, as CHANGELOG.md promises, instead
-        # of being kept merely because nothing failed outright.
+        # r3emx/F-C2-1 + r4el/F-C2-1: neither completion above landed -- the
+        # config commands and rules-block writes either ran (and so already
+        # completed or failed the gate), were blocked at planning (already
+        # in failed_gates), or nothing ran because the handshake was
+        # unverified (w.disabled is None) or a rules-block plan is blocked.
+        # Record the failure so the fresh opt-in is withdrawn, as
+        # CHANGELOG.md promises, instead of being kept merely because
+        # nothing failed outright.
         failed.add("repair_tool_config")
     # 5c. lean-ctx telemetry off (opt-in)
     if view.opt("telemetry_off") and "leanctx" not in w.wire_tools and not ci:
