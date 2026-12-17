@@ -1516,6 +1516,10 @@ class ChangelogRound3DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ("now qualifies the identical-replay claim for ledgers whose recorded roots are in the other system's path syntax", 'matching the cross-os limit for 0.7.4 and 0.7.5 readers'), "the newest CHANGELOG section")
 
+    def test_testing_page_qualifies_its_cross_version_row(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('only pre-v7-adoption ledgers replay under the frozen 0.7.5 controller', 'a v7-adopted ledger is refused by controllers before 0.7.6'), "the newest CHANGELOG section")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
