@@ -1500,6 +1500,10 @@ class ChangelogRound3DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ("no longer withdraws both host gate opt-ins when only one gate's file fails", 'a gate whose change actually applied is kept, and only the failing gate is withdrawn'), "the newest CHANGELOG section")
 
+    def test_user_id_resolver_accepts_a_bare_windows_device_word(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('the user id resolver now accepts a bare windows device word such as `aux` as a detected login', 'like the controller does'), "the newest CHANGELOG section")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
