@@ -1,0 +1,90 @@
+#!/bin/bash
+# test-workflow.sh: text checks that .github/workflows/pirun.yml meets its contract.
+# Plain bash plus python3; no pip installs. Exits non-zero on any failure.
+HERE=$(cd "$(dirname "$0")" && pwd -P)
+WF="$HERE/../../.github/workflows/pirun.yml"
+pass=0; fail=0
+check() { if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)); echo "FAIL $1 :: $2"; fi; }
+
+check "workflow exists" '[ -f "$WF" ]'
+if [ ! -f "$WF" ]; then echo "pass=$pass fail=$fail"; exit 1; fi
+
+py() { python3 -I -B -c "$1" "$WF" 2>/dev/null; }
+
+check "push trigger" "py 'import sys; t=open(sys.argv[1]).read(); print(1 if \"push:\" in t else 0)' | grep -qx 1"
+check "pull_request trigger" "grep -q '^  pull_request:' \"\$WF\""
+check "workflow_dispatch trigger" "grep -q 'workflow_dispatch' \"\$WF\""
+check "push paths include tools/pirun" "python3 -I -B -c 'import sys,re; t=open(sys.argv[1]).read(); m=re.search(r\"(?ms)^  push:.*?^  pull_request:\", t); print(1 if m and \"tools/pirun/**\" in m.group(0) else 0)' \"\$WF\" | grep -qx 1"
+check "push paths include workflow file" "python3 -I -B -c 'import sys,re; t=open(sys.argv[1]).read(); m=re.search(r\"(?ms)^  push:.*?^  pull_request:\", t); print(1 if m and \".github/workflows/pirun.yml\" in m.group(0) else 0)' \"\$WF\" | grep -qx 1"
+check "pull_request paths include tools/pirun" "python3 -I -B -c 'import sys,re; t=open(sys.argv[1]).read(); m=re.search(r\"(?ms)^  pull_request:.*?^\S\", t); print(1 if m and \"tools/pirun/**\" in m.group(0) else 0)' \"\$WF\" | grep -qx 1"
+check "pull_request paths include workflow file" "python3 -I -B -c 'import sys,re; t=open(sys.argv[1]).read(); m=re.search(r\"(?ms)^  pull_request:.*?^\S\", t); print(1 if m and \".github/workflows/pirun.yml\" in m.group(0) else 0)' \"\$WF\" | grep -qx 1"
+check "top-level permissions contents read" "python3 -I -B -c 'import sys; lines=open(sys.argv[1]).read().splitlines(); idx=[i for i,l in enumerate(lines) if l.startswith(\"permissions:\")]; ok=any(lines[i+1].strip()==\"contents: read\" for i in idx if i+1<len(lines)); print(1 if ok else 0)' \"\$WF\" | grep -qx 1"
+check "concurrency cancel-in-progress false" "grep -q 'cancel-in-progress: false' \"\$WF\""
+check "concurrency group present" "grep -q '^concurrency:' \"\$WF\" && grep -q 'group:' \"\$WF\""
+check "runs-on macos-15 pinned" "grep -q 'runs-on: macos-15' \"\$WF\""
+check "never macos-latest" "! grep -q 'macos-latest' \"\$WF\""
+check "job timeout-minutes" "grep -q 'timeout-minutes:' \"\$WF\""
+check "checkout pinned v6" "grep -q 'uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6' \"\$WF\""
+check "checkout persist-credentials false" "grep -q 'persist-credentials: false' \"\$WF\""
+check "every step has timeout-minutes" "python3 -I -B -c '
+import sys,re
+t=open(sys.argv[1]).read()
+# split steps blocks: each \"      - name:\" starts a step (6-space indent in this workflow)
+parts=re.split(r\"(?m)^(?=      - name:)\", t)
+steps=[p for p in parts if p.startswith(\"      - name:\")]
+ok = len(steps)>=5 and all(\"timeout-minutes:\" in s.split(\"      - name:\")[0]+s[:s.find(\"      - name:\",1) if s.find(\"      - name:\",1)>0 else len(s)] or \"timeout-minutes:\" in s for s in steps)
+# stricter: timeout must appear before next step / end within this block and before run/uses completes is hard; require presence in block
+ok = len(steps)>=5 and all(\"timeout-minutes:\" in s for s in steps)
+print(1 if ok else 0)
+' \"\$WF\" | grep -qx 1"
+check "preflight logs sw_vers" "grep -q 'sw_vers' \"\$WF\""
+check "preflight logs ImageOS ImageVersion" "grep -q 'ImageOS' \"\$WF\" && grep -q 'ImageVersion' \"\$WF\""
+check "preflight checks timeout sandbox-exec python3" "grep -q 'command -v timeout' \"\$WF\" && grep -q 'sandbox-exec' \"\$WF\" && grep -q 'command -v python3' \"\$WF\""
+check "preflight checks date +%s.%N digits dot" "grep -q 'date +%s.%N' \"\$WF\""
+check "preflight installs coreutils before check when timeout missing" "python3 -I -B -c '
+import sys,re
+t=open(sys.argv[1]).read()
+bi=t.find(\"brew install coreutils\"); ci=t.find(\"command -v timeout\")
+guard = bool(re.search(r\"if[^|]*command -v timeout\", t))
+# the bare fail-if-missing checks must come after the conditional install block
+bare = t.rfind(\"command -v sandbox-exec\")
+print(1 if bi>=0 and ci>=0 and guard and bi<bare else 0)
+' \"\$WF\" | grep -qx 1"
+check "preflight prepends gnubin to GITHUB_PATH" "grep -q 'libexec/gnubin' \"\$WF\" && grep -q 'GITHUB_PATH' \"\$WF\""
+check "nothing else installed" "python3 -I -B -c '
+import sys,re
+t=open(sys.argv[1]).read()
+bad=[l for l in t.splitlines() if re.search(r\"brew install (?!coreutils)|pip install|pip3 install|npm install|apt-get install\", l)]
+print(1 if not bad else 0)
+' \"\$WF\" | grep -qx 1"
+check "step runs test-workflow.sh" "grep -q 'tools/pirun/test-workflow.sh' \"\$WF\""
+check "separate step runs test-fixes.sh" "python3 -I -B -c '
+import sys,re
+t=open(sys.argv[1]).read(); parts=re.split(r\"(?m)^(?=      - name:)\", t)
+print(1 if any(\"tools/pirun/test-fixes.sh\" in p and \"test-pirun.sh\" not in p and \"test-workflow.sh\" not in p for p in parts if p.startswith(\"      - name:\")) else 0)
+' \"\$WF\" | grep -qx 1"
+check "separate step runs test-pirun.sh" "python3 -I -B -c '
+import sys,re
+t=open(sys.argv[1]).read(); parts=re.split(r\"(?m)^(?=      - name:)\", t)
+print(1 if any(\"tools/pirun/test-pirun.sh\" in p and \"test-fixes.sh\" not in p and \"test-workflow.sh\" not in p for p in parts if p.startswith(\"      - name:\")) else 0)
+' \"\$WF\" | grep -qx 1"
+check "timing x3 step needs all three" "python3 -I -B -c '
+import sys
+t=open(sys.argv[1]).read()
+n=t.count(\"test-fixes.sh -k \x27*_timing_*\x27\")
+print(1 if n==3 else 0)
+' \"\$WF\" | grep -qx 1"
+check "timing three joined with &&" "python3 -I -B -c '
+import sys,re
+t=open(sys.argv[1]).read()
+m=[l for l in t.splitlines() if \"*_timing_*\" in l]
+print(1 if m and m[0].count(\"&&\")>=2 else 0)
+' \"\$WF\" | grep -qx 1"
+check "upload on failure" "grep -q 'if: failure()' \"\$WF\""
+check "upload-artifact pinned v7.0.2" "grep -q 'uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2' \"\$WF\""
+check "PIRUN_KEEP set for case dirs" "grep -q 'PIRUN_KEEP' \"\$WF\""
+check "no continue-on-error" "! grep -q 'continue-on-error' \"\$WF\""
+check "no secrets" "! grep -q 'secrets\\.' \"\$WF\""
+
+echo "pass=$pass fail=$fail"
+[ $fail = 0 ]
