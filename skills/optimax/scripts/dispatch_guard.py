@@ -148,11 +148,11 @@ import time
 sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
 try:
-    from .ladder import POLICY_VERSION
+    from .ladder import POLICY_VERSION, executor_template
     from .run_identity import RUN_ID as _RUN_ID, TASK_TOKEN as _TASK_TOKEN, abandoned_target, model_key, normalize_effort
 except ImportError:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from ladder import POLICY_VERSION
+    from ladder import POLICY_VERSION, executor_template
     from run_identity import RUN_ID as _RUN_ID, TASK_TOKEN as _TASK_TOKEN, abandoned_target, model_key, normalize_effort
 
 _VERSION = "0.7.6"
@@ -1459,24 +1459,15 @@ def _codex_problem(fields, mine, assessed, generation, launches=None):
 
 
 def _example(host, mine):
-    """The request.json for the prepare command, from this session's latest Executor launch on this host."""
-    latest = next((data for _, data in reversed(mine)
-                   if data.get("platform") == host and data.get("role") == "executor"), None)
-    # prepare always adopts to the current policy; its ordinary Executor template cannot use indices from a
-    # Design run or an older policy (the controller's template guard in performance.py). Copying such indices
-    # would print a command the controller rejects, or silently caps an ordinary tier to a design ladder.
-    if (latest is not None and isinstance(latest.get("models"), dict)
-            and isinstance(latest.get("available_steps"), list)
-            and latest.get("policy_version") == POLICY_VERSION and latest.get("tier") != "design"):
-        # Ordinary current-policy indices are only valid for the ordinary tiers: design has its own ladder.
-        request = {"platform": host, "role": "executor", "tier": "<low|medium|high>",
-                   "models": latest["models"], "available_steps": latest["available_steps"]}
-    elif latest is not None and isinstance(latest.get("models"), dict):
-        request = {"platform": host, "role": "executor", "tier": "<low|medium|high|design>",
-                   "models": latest["models"], "available_steps": _PLACEHOLDER_STEPS}
-    else:
-        request = {"platform": host, "role": "executor", "tier": "<low|medium|high|design>",
-                   "models": {"<family>": "<model id>"}, "available_steps": _PLACEHOLDER_STEPS}
+    """The request.json for the prepare command, from this session's Executor launches on this host."""
+    # One rule with the controller's status template (ladder.executor_template): prepare always adopts to
+    # the current policy, so its Executor example cannot use models or indices from a Design run or an
+    # older policy. The newest current ordinary run wins; otherwise the latest run's models are offered
+    # only for the tiers whose full ladder they cover, so no ordinary tier is paired with design models.
+    runs = [data for _, data in mine if data.get("platform") == host and data.get("role") == "executor"]
+    models, steps, tiers = executor_template(runs, host, POLICY_VERSION)
+    request = {"platform": host, "role": "executor", "tier": tiers, "models": models,
+               "available_steps": steps if steps is not None else _PLACEHOLDER_STEPS}
     return json.dumps(request, separators=(",", ":"))
 
 
