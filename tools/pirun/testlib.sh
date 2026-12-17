@@ -134,6 +134,9 @@ case $m in
   exit126) exit 126;;
   exit126ev) echo '{"type":"agent_start"}'; exit 126;;
   exit127ev) echo '{"type":"agent_start"}'; exit 127;;
+  exit200) echo '{"type":"agent_start"}'; exit 200;;
+  exit255) echo '{"type":"agent_start"}'; exit 255;;
+  segv) echo '{"type":"agent_start"}'; kill -SEGV $$;;
   noise) echo '{"type":"auto_retry_start","attempt":1,"errorMessage":"503 ALL_TARGETS_SKIPPED 429 resets at 2099-01-01T00:00:00Z"}'
          echo '{"type":"tool_execution_end","result":{"content":[{"type":"text","text":"grep 503 ALL_TARGETS_SKIPPED finalError 429"}]}}'
          echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}';;

@@ -1640,6 +1640,21 @@ t_exit_fast_124_error() {
 }
 
 
+t_exit_big_codes_error() {
+  local rc
+  runp --out "$C/o200" --prompt exit200; rc=$?
+  check "big200: exit 200 reason error signal empty" '[ "$rc" = 200 ] && [ "$(cat $C/o200.exit 2>/dev/null)" = 200 ] && [ "$(field $C/o200 reason)" = error ] && [ -z "$(field $C/o200 signal)" ]' "$C/o200"
+  runp --out "$C/o255" --prompt exit255; rc=$?
+  check "big255: exit 255 reason error signal empty" '[ "$rc" = 255 ] && [ "$(cat $C/o255.exit 2>/dev/null)" = 255 ] && [ "$(field $C/o255 reason)" = error ] && [ -z "$(field $C/o255 signal)" ]' "$C/o255"
+}
+
+t_exit_segv_killed() {
+  local rc
+  runp --out "$C/osegv" --prompt segv; rc=$?
+  check "segv retrospective: exit 139 reason killed signal SEGV" '[ "$rc" = 139 ] && [ "$(cat $C/osegv.exit 2>/dev/null)" = 139 ] && [ "$(field $C/osegv reason)" = killed ] && [ "$(field $C/osegv signal)" = SEGV ]' "$C/osegv"
+}
+
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
