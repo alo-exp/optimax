@@ -2654,8 +2654,8 @@ class OffNamesAnotherUsersLegacyHolder(ControllerCase):
 
     def test_legacy_id_matrix_status_off_and_second_user(self):
         """One pass over `sess/123`: bob's status/off and alice's off, healthy and in each damaged form.
-        A holder-row the bounded holder scan cannot reach (no valid prefix: its first row is bad, so the
-        scan bails) stays a grammar refusal for alice; that scan limit is not this fix's to widen."""
+        The holder scan is positional, not validating: even with no valid prefix it still reaches bob's
+        session row, so alice's `off` names bob there too."""
         for damage in ("healthy", "torn-tail", "bad-own-row", "no-valid-prefix"):
             with self.subTest(damage=damage):
                 root = self.bob_legacy_ledger("legacy-matrix-" + damage, damage)
@@ -2666,12 +2666,6 @@ class OffNamesAnotherUsersLegacyHolder(ControllerCase):
                                         r"rerun with --user bob \(or --allow-second-user\)"):
                         Engine(root, "alice").set_enabled("sess/123", False)
                     self.assertFalse(self.ledger(root, "alice").exists(), "no phantom ledger")
-                elif damage == "no-valid-prefix":
-                    alice = self.torn_alice_ledger(root)
-                    before = alice.path.read_bytes()
-                    with self.assertRaisesRegex(ValueError, "session must be 1 to 128 characters"):
-                        Engine(root, "alice").set_enabled("sess/123", False)
-                    self.assertEqual(alice.path.read_bytes(), before, "nothing was written")
                 else:
                     alice = self.torn_alice_ledger(root)
                     before = alice.path.read_bytes()

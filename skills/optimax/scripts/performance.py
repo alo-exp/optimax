@@ -2472,9 +2472,7 @@ class Engine:
             if isinstance(data, dict) and data.get("session") == session and type(data.get("enabled")) is bool:
                 latest = data["enabled"]
         if not holds_session:
-            _session_id(session)
-        if not holds_session and not allow_second_user:
-            self._refuse_second_user(session)
+            self._check_unrecorded_off(session, allow_second_user)
         changed = latest is not False
         repair = cut or bom or fresh or kept != payload
         backup = None
@@ -2536,8 +2534,12 @@ class Engine:
         """Users whose ledger in this project already records `session` (best effort, read-only)."""
         return _ledger_holders(self.directory, session, exclude=self.path.name)
 
+    def _second_user_holders(self, session):
+        """(holders, incomplete): whose ledgers here record `session`, and whether the scan finished."""
+        return _ledger_scan(self.directory, session, exclude=self.path.name)
+
     def _refuse_second_user(self, session):
-        holders, incomplete = _ledger_scan(self.directory, session, exclude=self.path.name)
+        holders, incomplete = self._second_user_holders(session)
         if not holders and incomplete:
             raise ValueError("session %s is not in this user's ledger and the second-user check could not finish "
                              "(more than %d ledgers here, a byte limit, or the %s s scan budget ran out); rerun with "
@@ -2547,6 +2549,28 @@ class Engine:
                              "(or --allow-second-user)"
                              % (session, "user" if len(holders) == 1 else "users",
                                 ", ".join(holders), holders[0]))
+
+    def _check_unrecorded_off(self, session, allow_second_user):
+        """Gate `off` for a session this user's ledger does not record.
+
+        Another user's holder is named first (``calculator.md``'s second-user rule is unconditional),
+        the id grammar next -- so an unrecorded legacy or otherwise unsafe id is still refused even
+        with ``--allow-second-user`` -- and the incomplete-scan refusal last, so an id that would be
+        refused anyway never gets the ``--allow-second-user`` advice. `on` keeps the grammar first.
+        """
+        holders, incomplete = ([], False)
+        if not allow_second_user:
+            holders, incomplete = self._second_user_holders(session)
+            if holders:
+                raise ValueError("session %s is recorded under %s %s here; rerun with --user %s "
+                                 "(or --allow-second-user)"
+                                 % (session, "user" if len(holders) == 1 else "users",
+                                    ", ".join(holders), holders[0]))
+        _session_id(session)
+        if not allow_second_user and incomplete:
+            raise ValueError("session %s is not in this user's ledger and the second-user check could not finish "
+                             "(more than %d ledgers here, a byte limit, or the %s s scan budget ran out); rerun with "
+                             "--allow-second-user to record it anyway" % (session, _HOLDER_FILES, _HOLDER_BUDGET))
 
     def _require_backed_source(self, source, session):
         """Refuse an auto:* activation unless a standing default of exactly that source applies."""
@@ -2639,9 +2663,12 @@ class Engine:
                     raise ValueError("session %s already has an explicit state; an auto:* activation is refused "
                                      "(check session_state with status)" % session)
                 if session not in state["sessions"]:
-                    _session_id(session)
-                    if not allow_second_user:
-                        self._refuse_second_user(session)
+                    if enabled:
+                        _session_id(session)
+                        if not allow_second_user:
+                            self._refuse_second_user(session)
+                    else:
+                        self._check_unrecorded_off(session, allow_second_user)
                 ending = []
                 if state["sessions"].get(session, {}).get("enabled") != enabled:
                     # Off ends the generation, so its unassessed reservations become ineligible (output only).
