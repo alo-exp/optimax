@@ -680,7 +680,7 @@ done
 case $rc in
   0) finish 0 auto "";;
   124) finish 124 timeout "";;
-  125|126|127) finish $rc launch-failed "";;
+  65|71|125|126|127) if [ ! -s "$OUT.events.jsonl" ]; then finish $rc launch-failed ""; else finish $rc error ""; fi;;
   137) if [ $(($(date +%s)-t0)) -ge "$TO" ]; then finish 137 timeout ""; else finish 137 killed KILL; fi;;
   *) if [ $rc -gt 128 ]; then finish $rc killed "$(kill -l $((rc-128)) 2>/dev/null)"; else finish $rc error ""; fi;;
 esac
