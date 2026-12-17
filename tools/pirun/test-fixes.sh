@@ -864,7 +864,91 @@ t_doc_signals_trapped() {
   return 0
 }
 
+t_signal_timing_int_when_started_ignored() {
+  local real bg rc i ppid childpid gone nlarg
+  real=
+  for _cand in /opt/homebrew/bin/python3 /usr/bin/python3; do [ -x "$_cand" ] && { real=$_cand; break; }; done
+  [ -n "$real" ] || real=$(type -P python3)
+  cat > "$C/ignint.sh" <<EOS3
+#!/bin/bash
+exec $real -I -B -c 'import os,signal,sys; signal.signal(signal.SIGINT, signal.SIG_IGN); os.execv(sys.argv[1], sys.argv[1:])' "$PIRUN" "\$@"
+EOS3
+  chmod +x "$C/ignint.sh"
+  nlarg=$(printf 'line1\nline2')
+  _sandbox_ok && _sb=() || _sb=()
+  if _sandbox_ok; then
+    "$C/ignint.sh" --out "$C/out" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/fakepi.sh" --agent-dir "$C/agent" --model "m with spaces" --thinking high --prompt slow >"$C/run.log" 2>&1 &
+  else
+    PATH="$_libdir/testbin:$PATH" "$C/ignint.sh" --out "$C/out" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/fakepi.sh" --agent-dir "$C/agent" --model "m with spaces" --thinking high --prompt slow >"$C/run.log" 2>&1 &
+  fi
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  childpid=
+  i=0
+  while [ $i -lt 100 ]; do
+    childpid=$(field $C/out child)
+    [ -n "$childpid" ] && [ "$childpid" != 0 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  ppid=$(field $C/out pid)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+  check "ignint: child seen" '[ -n "$childpid" ]' "$C/out"
+  check "ignint: .stop pid equals bg pid (exec kept pid)" '[ "$ppid" = "$bg" ]' "$C/out"
+  [ -n "$ppid" ] && kill -INT "$ppid" 2>/dev/null
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  if [ ! -e "$C/out.exit" ] && [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null; then kill -TERM "$ppid" 2>/dev/null; fi
+  i=0
+  while [ $i -lt 25 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  if kill -0 "$bg" 2>/dev/null; then kill -KILL "$bg" 2>/dev/null; fi
+  wait "$bg" 2>/dev/null; rc=$?
+  gone=0
+  i=0
+  while [ $i -lt 75 ]; do
+    if [ -z "$childpid" ] || ! kill -0 "$childpid" 2>/dev/null; then gone=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  check "ignint: pirun rc 130" '[ "$rc" = 130 ]' "$C/out"
+  check "ignint: .exit 130" '[ "$(cat $C/out.exit 2>/dev/null)" = 130 ]' "$C/out"
+  check "ignint: record exit 130 reason killed signal INT" '[ "$(field $C/out exit)" = 130 ] && [ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = INT ]' "$C/out"
+  check "ignint: child gone within 15s" '[ "$gone" = 1 ]' "$C/out"
+  check "ignint: no PIRUN_REEXEC leak to pi" '[ ! -s "$FAKELOG.reexec" ]' "$C/out"
+  check "ignint: model arg with spaces intact" 'grep -q -- "--model m with spaces" "$FAKELOG" 2>/dev/null || grep -q "m with spaces" "$FAKELOG.all" 2>/dev/null' "$C/out"
+  # extra: argument holding a newline survives re-exec byte for byte
+  if _sandbox_ok; then
+    "$C/ignint.sh" --out "$C/out2" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/fakepi.sh" --agent-dir "$C/agent" --model "$nlarg" --thinking high --prompt slow >"$C/run2.log" 2>&1 &
+  else
+    PATH="$_libdir/testbin:$PATH" "$C/ignint.sh" --out "$C/out2" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/fakepi.sh" --agent-dir "$C/agent" --model "$nlarg" --thinking high --prompt slow >"$C/run2.log" 2>&1 &
+  fi
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  ppid=
+  i=0
+  while [ $i -lt 100 ]; do
+    ppid=$(field $C/out2 pid); [ -n "$ppid" ] && [ "$ppid" != 0 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "ignint nl: second pirun pid equals bg" '[ -n "$ppid" ] && [ "$ppid" = "$bg" ]' "$C/out2"
+  childpid=
+  i=0
+  while [ $i -lt 100 ]; do childpid=$(field $C/out2 child); [ -n "$childpid" ] && break; sleep 0.2; i=$((i+1)); done
+  [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+  [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/out2.exit" ]; do sleep 0.2; i=$((i+1)); done
+  wait "$bg" 2>/dev/null; rc=$?
+  check "ignint nl: second run ended 143" '[ "$rc" = 143 ] && [ "$(cat $C/out2.exit 2>/dev/null)" = 143 ]' "$C/out2"
+  check "ignint nl: newline arg reached pi intact" '[ -f "$FAKELOG.all" ] && grep -q "line1" "$FAKELOG.all" && grep -q "line2" "$FAKELOG.all"' "$C/out2"
+}
 
+t_doc_int_when_started_ignored() {
+  local readme=$HERE/README.md
+  [ -f "$readme" ] || { check "doc ignint: readme exists" 'false' ""; return; }
+  check "doc ignint: README says INT handled when started ignored (from &)" 'grep -qiE "INT.*(ignored|started.*ignored)|started with INT ignored" "$readme" && grep -q "&" "$readme"' ""
+  return 0
+}
 
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
