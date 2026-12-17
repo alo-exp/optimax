@@ -258,6 +258,33 @@ class ClaudeReceiptTests(ReceiptTestCase):
         alternate.write_text(json.dumps(first) + "\n", encoding="utf-8")
         self.assertError(lookup(), 3, "ambiguous")
 
+    @_hostcase.needs_symlinks
+    def test_run_lookup_follows_a_symlinked_projects_root(self):
+        run = "b" * 32
+        marker = "optimax-run: " + run
+        path = self.live_path()
+        lines = path.read_bytes().split(b"\n")
+        first = json.loads(lines[0])
+        first["message"]["content"] = marker
+        lines[0] = json.dumps(first).encode()
+        path.write_bytes(b"\n".join(lines))
+
+        def lookup(projects_dir):
+            return self.run_script("claude", "--session-id", LIVE_SESSION, "--run-id", run,
+                                   "--projects-dir", str(projects_dir))
+
+        code, out, err = lookup(self.projects)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["execution_id"], LIVE_AGENT)
+        self.assertEqual(out["source_path"], str(path))
+
+        link = self.tmp / "projects-link"
+        link.symlink_to(self.projects, target_is_directory=True)
+        code, out, err = lookup(link)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["execution_id"], LIVE_AGENT)
+        self.assertEqual(out["source_path"], str(link / (LIVE_AGENT_REL + ".jsonl")))
+
     def test_session_id_narrows_and_wrong_session_is_not_found(self):
         code, out, err = self.claude(LIVE_AGENT, "--session-id", LIVE_SESSION)
         self.assertEqual(code, 0, err)
