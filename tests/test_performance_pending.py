@@ -7,6 +7,7 @@ Codex Executor prepares use the six-rung v7 ladder (list(range(6))).
 """
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import csv
+import io
 import json
 import os
 from pathlib import Path
@@ -103,6 +104,24 @@ class PendingRunTests(unittest.TestCase):
         again = self.engine.set_enabled(self.session, False)
         self.assertTrue(again["ledger_repaired"], "the second torn tail took the damaged-ledger path")
         self.assertEqual(again["pending_runs_excluded_by_off"], [], "a repeat damaged off ends no generation")
+
+    def test_damaged_off_with_no_valid_prefix_reports_null_pending_runs_excluded_by_off(self):
+        # F2c: damaging the first (metadata) row leaves no replayable prefix, so
+        # off cannot know which pending runs it ended. It must report null,
+        # never [] (which would claim nothing was excluded). The key is present
+        # since F2a; only the value is wrong today.
+        self.prepare("2026-12-04T10:00:00+00:00")
+        with self.engine.path.open(newline="", encoding="utf-8") as stream:
+            records = list(csv.reader(stream))
+        records[1][2] = "not-a-time"
+        buffer = io.StringIO(newline="")
+        csv.writer(buffer).writerows(records)
+        self.engine.path.write_bytes(buffer.getvalue().encode("utf-8"))
+        off = self.engine.set_enabled(self.session, False)
+        self.assertIn("pending_runs_excluded_by_off", off)
+        self.assertTrue(off["ledger_damaged"], off)
+        self.assertTrue(off["changed"], off)
+        self.assertIsNone(off["pending_runs_excluded_by_off"])
 
     def test_reenabled_session_does_not_list_runs_from_the_ended_generation(self):
         self.prepare("2026-12-04T10:00:00+00:00")
