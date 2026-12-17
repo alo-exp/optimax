@@ -485,6 +485,19 @@ t_doc_exit_matches_records() {
   check "doc exit matches: also when a signal arrives while the report is written" 'grep -qiE "signal arrives while the report|while the report is being written" "$readme"' ""
 }
 
+t_report_runs_before_exit_written() {
+  local rc
+  cat > "$C/seen.py" <<PYEOF
+import os, sys
+prefix = sys.argv[1][:-len(".events.jsonl")]
+open("$C/exit.seen", "w").write("yes\n" if os.path.exists(prefix + ".exit") else "no\n")
+print("r")
+PYEOF
+  runp --report "$C/seen.py" --prompt finish >/dev/null 2>&1; rc=$?
+  check "exit order: rc 0" '[ $rc = 0 ]' "$C/out"
+  check "exit order: .exit absent while report runs" '[ "$(cat $C/exit.seen 2>/dev/null)" = no ]' "$C/out"
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
