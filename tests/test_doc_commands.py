@@ -1537,6 +1537,10 @@ class ChangelogRound3DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('keeps only a safe `eaddrinuse` diagnostic reduced from the `server.log` tail', 'withholds other log text as `<redacted>`'), "the newest CHANGELOG section")
 
+    def test_standing_default_wording_names_only_a_root_spawn_as_denied(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('now names only a root spawn as denied', 'a nested or inherited-cwd dispatch is not judged against the standing default'), "the newest CHANGELOG section")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
