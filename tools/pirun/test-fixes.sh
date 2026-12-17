@@ -1898,18 +1898,26 @@ t_signal_timing_term_stubborn_child() {
   check "term stubborn: fake gone" '[ "$gone" = 1 ]' "$C/out"
 }
 
+# _stubborn_child_pids OUTPREFIX BG PIDSFILE LOOPS
+# Poll .stop for pirun child/pid and the pids file for the fake pid; set
+# globals childpid, ppid, fakepid. BG is the runp background pid.
+_stubborn_child_pids() {
+  local _out=$1 _bg=$2 _pids=$3 _loops=$4 _i _lastp _q
+  childpid=; _i=0
+  while [ $_i -lt 100 ]; do childpid=$(field "$_out" child); [ -n "$childpid" ] && break; _lastp=$(tail -1 "$_pids" 2>/dev/null); [ -n "$_lastp" ] && [ "$_lastp" != "$_bg" ] && childpid=$_lastp; [ -n "$childpid" ] && break; sleep 0.2; _i=$((_i+1)); done
+  [ -n "$childpid" ] && echo "$childpid" >> "$_pids"
+  ppid=$(field "$_out" pid); [ -n "$ppid" ] && echo "$ppid" >> "$_pids"
+  fakepid=
+  _i=0; while [ $_i -lt "$_loops" ]; do fakepid=$(while read -r _q; do [ -n "$_q" ] || continue; [ "$_q" = "$_bg" ] && continue; [ "$_q" = "$ppid" ] && continue; [ "$_q" = "$childpid" ] && continue; printf '%s' "$_q"; break; done < "$_pids" 2>/dev/null); [ -n "$fakepid" ] && break; sleep 0.2; _i=$((_i+1)); done
+  [ -n "$fakepid" ] && echo "$fakepid" >> "$_pids"
+  [ -z "$childpid" ] && childpid=$fakepid
+}
+
 t_timeout_timing_stubborn_child_killed() {
   local bg rc i childpid fakepid gone ppid exited
   runp --out "$C/out" --timeout 2 --prompt termignore >"$C/run.log" 2>&1 &
   bg=$!; echo "$bg" >> "$C/pids"
-  childpid=; i=0
-  while [ $i -lt 100 ]; do childpid=$(field "$C/out" child); [ -n "$childpid" ] && break; lastp=$(tail -1 "$C/pids" 2>/dev/null); [ -n "$lastp" ] && [ "$lastp" != "$bg" ] && childpid=$lastp; [ -n "$childpid" ] && break; sleep 0.2; i=$((i+1)); done
-  [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
-  ppid=$(field "$C/out" pid); [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
-  fakepid=
-  i=0; while [ $i -lt 50 ]; do fakepid=$(while read -r _q; do [ -n "$_q" ] || continue; [ "$_q" = "$bg" ] && continue; [ "$_q" = "$ppid" ] && continue; [ "$_q" = "$childpid" ] && continue; printf '%s' "$_q"; break; done < "$C/pids" 2>/dev/null); [ -n "$fakepid" ] && break; sleep 0.2; i=$((i+1)); done
-  [ -n "$fakepid" ] && echo "$fakepid" >> "$C/pids"
-  [ -z "$childpid" ] && childpid=$fakepid
+  _stubborn_child_pids "$C/out" "$bg" "$C/pids" 50
   exited=0; i=0
   while [ $i -lt 250 ]; do if [ -e "$C/out.exit" ] && ! kill -0 "$bg" 2>/dev/null; then exited=1; break; fi; sleep 0.2; i=$((i+1)); done
   if [ $exited = 0 ]; then
