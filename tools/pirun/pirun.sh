@@ -463,8 +463,8 @@ for line in lines:
 }
 
 finish() {  # finish RC REASON SIGNAL: free the slot, then report, .stop and .exit, in that order
-  [ -n "$DONE" ] && return; DONE=1
-  slot_free; rec ended "$1" "$2" "$3" "$k" "$HOLDS" "$HELD" "$REPORT"; echo "$1" > "$OUT.exit"
+  [ -n "$DONE" ] && return
+  slot_free; rec ended "$1" "$2" "$3" "$k" "$HOLDS" "$HELD" "$REPORT"; echo "$1" > "$OUT.exit"; DONE=1
   [ "$(cat "$OUT.lock/pid" 2>/dev/null)" = $$ ] && rm -rf "$OUT.lock"
 }
 onsig() {  # onsig NAME NUMBER: stop pi (its whole process group), wait up to 10 s, then kill it
