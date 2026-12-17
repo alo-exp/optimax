@@ -106,10 +106,26 @@ def put(path, text):
     except OSError:
         try: os.remove(path + ".tmp")
         except OSError: pass
+def events_file(p):
+    main = p + ".events.jsonl"
+    try:
+        if os.path.getsize(main) > 0: return main
+    except OSError: pass
+    best = None; bestk = -1
+    d = os.path.dirname(p) or "."
+    base = os.path.basename(p) + ".try"
+    try:
+        for name in os.listdir(d):
+            if name.startswith(base) and name.endswith(".events.jsonl"):
+                mid = name[len(base):-len(".events.jsonl")]
+                if mid.isdigit() and int(mid) > bestk:
+                    bestk = int(mid); best = os.path.join(d, name)
+    except OSError: pass
+    return best if best is not None else main
 def scan(p):
     last_event = last_stop = final_error = None
     try:
-        with open(p + ".events.jsonl", errors="replace") as f:
+        with open(events_file(p), errors="replace") as f:
             for line in f:
                 try: e = json.loads(line)
                 except ValueError: continue
@@ -123,14 +139,15 @@ def scan(p):
     return last_event, last_stop, final_error
 def report(p, extract):
     if not extract: return None
-    if not os.path.exists(p + ".events.jsonl"): return None
+    ev = events_file(p)
+    if not os.path.exists(ev): return None
     try:
         limit = int(os.environ.get("PIREPORTTO", "60"))
         if limit < 1: limit = 60
     except (ValueError, TypeError): limit = 60
     try:
         with open(p + ".report.md", "w") as out:
-            proc = subprocess.Popen([sys.executable, "-I", "-B", extract, p + ".events.jsonl"], stdout=out, start_new_session=True)
+            proc = subprocess.Popen([sys.executable, "-I", "-B", extract, ev], stdout=out, start_new_session=True)
             try:
                 rc = proc.wait(timeout=limit)
             except subprocess.TimeoutExpired:
