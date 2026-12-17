@@ -809,6 +809,7 @@ t_hold_timing_sigkill_after_quota_hold_counts_try() {
 
 t_signal_timing_other_signals_recorded() {
   local sig num want bg ppid childpid rc i gone
+  set -m
   for sig in QUIT USR1 USR2 ALRM PIPE; do
     num=$(kill -l $sig); want=$((128+num))
     runp --out "$C/o_$sig" --prompt slow >"$C/run_$sig.log" 2>&1 &
@@ -846,6 +847,7 @@ t_signal_timing_other_signals_recorded() {
     check "other $sig: record exit equals .exit" '[ "$(field $C/o_$sig exit)" = "$(cat $C/o_$sig.exit 2>/dev/null)" ] && [ -n "$(field $C/o_$sig exit)" ]' "$C/o_$sig"
     check "other $sig: child gone within 15s" '[ "$gone" = 1 ]' "$C/o_$sig"
   done
+  set +m
 }
 
 t_doc_signals_trapped() {
@@ -861,6 +863,8 @@ t_doc_signals_trapped() {
   [ -n "$missing" ] && echo "     missing:$missing"
   return 0
 }
+
+
 
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc

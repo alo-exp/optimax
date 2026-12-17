@@ -17,7 +17,7 @@
 #   PREFIX.exit          the exit code, written last, so its presence means everything else is in place
 # Reasons: finished, cut-off-length, cut-off-aborted, model-error, error, timeout, launch-failed, killed,
 # quota-exhausted (exit 75), capacity-exhausted (exit 75).
-# .exit and .stop are written on every ending: TERM, INT and HUP are trapped (pi is stopped, then killed after 10 s),
+# .exit and .stop are written on every ending: TERM INT HUP QUIT USR1 USR2 ALRM PIPE are trapped (pi is stopped, then killed after 10 s),
 # and a detached watcher writes them (exit 137, killed, KILL) and stops pi if pirun itself is killed with SIGKILL.
 #
 # --retry-on ERE: when the events of a try match ERE (e.g. '"finalError":"503') and tries are left, the try's events
@@ -487,7 +487,7 @@ finish() {  # finish RC REASON SIGNAL: free the slot, then report, .stop and .ex
   [ "$(cat "$OUT.lock/pid" 2>/dev/null)" = $$ ] && rm -rf "$OUT.lock"
 }
 onsig() {  # onsig NAME NUMBER: stop pi (its whole process group), wait up to 10 s, then kill it
-  trap '' TERM INT HUP
+  trap '' TERM INT HUP QUIT USR1 USR2 ALRM PIPE
   [ -n "$HSTART" ] && held_add
   [ -n "$BG" ] && kill $BG 2>/dev/null
   if [ -n "$CHILD" ]; then
@@ -498,6 +498,8 @@ onsig() {  # onsig NAME NUMBER: stop pi (its whole process group), wait up to 10
   finish $((128+$2)) killed "$1"; exit ${FINRC:-$((128+$2))}
 }
 trap 'onsig TERM 15' TERM; trap 'onsig INT 2' INT; trap 'onsig HUP 1' HUP
+trap 'onsig QUIT 3' QUIT; trap 'onsig USR1 30' USR1; trap 'onsig USR2 31' USR2
+trap 'onsig ALRM 14' ALRM; trap 'onsig PIPE 13' PIPE
 trap 'rc=$?; [ -z "$DONE" ] && finish $rc error ""' EXIT
 
 rec running 1 "" "" "$HOLDS" "$HELD"

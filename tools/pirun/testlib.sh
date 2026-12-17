@@ -103,7 +103,7 @@ newcase() {
 pids_file=${FAKEPIDS:-}
 if [ -n "$pids_file" ]; then echo $$ >> "$pids_file"; fi
 for m; do :; done
-if [ -n "${FAKELOG:-}" ]; then printf '%s\n' "$*" > "$FAKELOG"; printf '%s\n' "$*" >> "$FAKELOG.all"; printf '%s\n' "$PATH" > "$FAKELOG.path"; pwd > "$FAKELOG.cwd"; env | grep '^PI_FREEHAND=' > "$FAKELOG.env" 2>/dev/null; fi
+if [ -n "${FAKELOG:-}" ]; then printf '%s\n' "$*" > "$FAKELOG"; printf '%s\n' "$*" >> "$FAKELOG.all"; printf '%s\n' "$PATH" > "$FAKELOG.path"; pwd > "$FAKELOG.cwd"; env | grep '^PI_FREEHAND=' > "$FAKELOG.env" 2>/dev/null; env | grep '^PIRUN_REEXEC=' > "$FAKELOG.reexec" 2>/dev/null; fi
 n=1
 if [ -n "${FAKECOUNT:-}" ]; then n=$(($(cat $FAKECOUNT 2>/dev/null || echo 0)+1)); echo $n > $FAKECOUNT; fi
 case $m in "You were interrupted"*) m=$(cat $FAKECOUNT.mode 2>/dev/null);; *) [ -n "${FAKECOUNT:-}" ] && echo "$m" > $FAKECOUNT.mode;; esac
