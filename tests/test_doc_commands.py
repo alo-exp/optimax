@@ -1488,6 +1488,10 @@ class ChangelogRound3DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('now keep a fresh `repair_tool_config` opt-in when the lean-ctx config already matches what repair would set and no rules-block write is planned', 'instead of withdrawing it as if no gated work had run', 'a blocked config or rules-block plan, or an unverified lean-ctx handshake, still withdraws it'), "the newest CHANGELOG section")
 
+    def test_install_keeps_project_files_when_the_rewire_did_gated_work(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('a fresh `project_files` opt-in is kept when the post-install re-wire writes the `.gitignore` block, finds it already correct, or builds the graphify index', 'it is withdrawn only when none of that gated project work happened'), "the newest CHANGELOG section")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
