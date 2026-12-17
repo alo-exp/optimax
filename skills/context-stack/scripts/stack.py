@@ -1563,6 +1563,7 @@ class Wire:
         self.eff_changes = []
         self.leanctx_cmd = None
         self.leanctx_cfg = []     # command Changes (effective, gated)
+        self.leanctx_cfg_blocked = False  # a blocked lean-ctx config change was planned (repair cannot apply)
         self.instruction_plans = []  # lean-ctx rules block removals in CLAUDE.md / AGENTS.md (opt-in)
         self.post_plans = []
         self.env_plan = None
@@ -1749,6 +1750,7 @@ def build_wire(c, view, post_install=True):
                 w.leanctx_cfg.append(change)
                 w.items.append(_command_item(change.argv, change.description, "repair_tool_config", granted))
             elif change.kind == "blocked":
+                w.leanctx_cfg_blocked = True
                 if granted:
                     w.errors.append(change.description)
                     w.failed_gates.add("repair_tool_config")
@@ -2179,6 +2181,22 @@ def execute_wire(c, view, w, post_install=True):
         if applied.errors:
             failed.add("repair_tool_config")
     if not ci and view.opt("repair_tool_config") and (w.leanctx_cfg or writes) and "repair_tool_config" not in failed:
+        w.completed_gates.add("repair_tool_config")
+    if not ci and view.opt("repair_tool_config") and "leanctx" in w.wire_tools \
+            and "repair_tool_config" not in w.failed_gates and "repair_tool_config" not in failed \
+            and not w.leanctx_cfg and not getattr(w, "leanctx_cfg_blocked", False) \
+            and w.disabled is not None \
+            and not any(ch.kind == "blocked" or ch.changes_file for ch in w.instruction_plans):
+        # r2emd/F-C2-1 (repair_tool_config half): the config already matches
+        # what repair would set and no rules-block write is planned, and the
+        # disabled-tools handshake succeeded (w.disabled set, so the config
+        # plan verified disabled_tools rather than skipping the check). No
+        # command or write need run, so the gated state already holds (as
+        # wire accepts) and a leanctx-only rewire with no other work keeps
+        # the fresh opt-in instead of withdrawing it as if nothing ran.
+        # A blocked config change, a blocked or pending instruction plan, an
+        # unverified handshake, or CI never counts. This also covers a
+        # Wire that predates leanctx_cfg_blocked.
         w.completed_gates.add("repair_tool_config")
     # 5c. lean-ctx telemetry off (opt-in)
     if view.opt("telemetry_off") and "leanctx" not in w.wire_tools and not ci:
