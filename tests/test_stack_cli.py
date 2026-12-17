@@ -916,6 +916,32 @@ class InstallTests(StackCase):
         self.assertNotIn("project_files", result.get("opt_ins_not_kept", []), result)
         self.assertNotIn("project_files", result.get("rewire", {}).get("failed_opt_ins", []), result)
 
+    def test_update_keeps_fresh_project_files_opt_in_when_gitignore_refused_but_index_runs(self):
+        # r2el/F-C2-1 (install/update path): agentmemory+graphify are wired, a
+        # fresh project_files opt-in is given for this root, the .gitignore
+        # plan is refused at planning (project_files in the rewire's failed
+        # gates), and the Graphify index runs successfully in the
+        # post-update rewire. A gated project change demonstrably happened
+        # in this command, so the planning failure is reported without
+        # withdrawing the fresh root grant (as on the wire path). The
+        # refusal still fails the command.
+        self.fake_installers()
+        self.fake_tools(("agentmemory", "graphify", "graphify-mcp"))
+        self.hosts(codex=False)
+        (self.proj / ".git").mkdir()
+        code, result = self.js("wire", "--tools", "agentmemory,graphify", "--yes", "--platform", "claude")
+        self.assertEqual(code, 0, result)
+        (self.proj / ".gitignore").write_text("# === agentmemory managed block ===\n.agentmemory/*\n")  # no end marker
+        code, result = self.js("update", "--tools", "graphify", "--yes", "--platform", "claude",
+                               "--opt-in", "project_files", "--project", str(self.proj))
+        self.assertEqual(code, 1, result)
+        self.assertFalse(result["ok"], result)
+        self.assertIn("rewire", result, result)
+        self.assertTrue(any(".gitignore" in e and "end marker" in e for e in result["rewire"].get("errors", [])), result)
+        self.assertTrue((self.proj / "graphify-index-built").exists(), result)
+        self.assertTrue(stack.si.opted_in_for(self.proj, self.home, self.env), result)
+        self.assertNotIn("project_files", result.get("opt_ins_not_kept", []), result)
+
     def test_version_probe_and_installer_use_absolute_path_entries_only(self):
         shadow = self.base / "shadow"
         shadow.mkdir()
