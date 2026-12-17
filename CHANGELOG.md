@@ -549,6 +549,7 @@ Docs.
 - Docs and Help pages saved with a UTF-8 byte-order mark now build normally.
 - The install guide explains the Windows vendor-install workaround, and the homepage upgrade command includes the opt-ins needed to restore LeanCTX tools.
 - Verify distinguishes receipted LeanCTX disabled tools from names needing manual review, and the parallel execution reference explains the review prompt's missing-manifest exception.
+- Docs: the context-stack page no longer promises LeanCTX's execute, search and fetch tools stay available once Context Mode is unregistered; only overlap names recorded in Optimax's ownership receipt are removed by `wire`, and names without a receipt stay hidden.
 - The team-sync guide distinguishes byte-preserving schema-2 reconciliation from the schema-1 upgrade on write.
 - Help clarifies where linked-worktree learning is synced and distinguishes the Codex sync smoke test from untested team-gate and Windows coverage.
 - Test fixtures for long graph and project paths now accommodate long temporary-directory paths.
