@@ -1390,6 +1390,45 @@ EOSC4
   check "recheck: completes exit 0 after sleeper killed" '[ "$rc" = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
 }
 
+
+t_slot_timing_eperm_owner_is_alive() {
+  local bg rc i kept shim="$HERE/piheavy.sh" hrc
+  if kill -0 1 2>/dev/null; then
+    check "eperm owner: skip (kill -0 1 succeeds, root)" 'true' ""
+    return 0
+  fi
+  mkdir -p "$PISLOTS/s1"; printf '1\n' > "$PISLOTS/s1/pid"; printf 'codex_m1\n' > "$PISLOTS/s1/pool"
+  _backdate "$PISLOTS/s1/pid" 60; _backdate "$PISLOTS/s1" 60
+  rm -f "$FAKELOG"
+  PIHARDCAP=1 runp --timeout 30 --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  kept=1; i=0
+  while [ $i -lt 15 ]; do if [ ! -d "$PISLOTS/s1" ] || [ "$(cat $PISLOTS/s1/pid 2>/dev/null)" != 1 ] || [ -e "$FAKELOG" ]; then kept=0; break; fi; sleep 0.2; i=$((i+1)); done
+  check "eperm owner: s1 kept with pid 1 and pi not started after 3s" '[ "$kept" = 1 ] && [ -d "$PISLOTS/s1" ] && [ "$(cat $PISLOTS/s1/pid)" = 1 ] && [ ! -e "$FAKELOG" ]' "$C/out"
+  rm -rf "$PISLOTS/s1"
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/out" "$bg"; rc=$?; fi
+  check "eperm owner: completes exit 0 after s1 removed" '[ "$rc" = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+  # piheavy same check
+  cat > "$C/fakeheavy" <<EOSE5
+#!/bin/bash
+echo ran >> "$C/heavy.ran"
+exit 0
+EOSE5
+  chmod +x "$C/fakeheavy"; rm -f "$C/heavy.ran"
+  mkdir -p "$PIHEAVYDIR/h1"; printf '1\n' > "$PIHEAVYDIR/h1/pid"; _backdate "$PIHEAVYDIR/h1/pid" 60; _backdate "$PIHEAVYDIR/h1" 60
+  PIHEAVY=1 PIHEAVYWAIT=3 PIHEAVYREAL="$C/fakeheavy" "$shim" python3 -m unittest >"$C/heavy.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  if _wait_bg "$bg" 50; then wait "$bg" 2>/dev/null; hrc=$?; else kill -TERM "$bg" 2>/dev/null; _wait_bg "$bg" 25; wait "$bg" 2>/dev/null; hrc=$?; fi
+  check "eperm owner heavy: exit 75 and slot kept, command not run" '[ "$hrc" = 75 ] && [ -d "$PIHEAVYDIR/h1" ] && [ "$(cat $PIHEAVYDIR/h1/pid 2>/dev/null)" = 1 ] && [ ! -e "$C/heavy.ran" ]' ""
+}
+
+
+t_doc_reap_eperm() {
+  local readme=$HERE/README.md
+  check "doc reap eperm: README says pid cannot be signalled for lack of permission is treated as live" 'grep -qi "permission" "$readme" && grep -qi "treated as live" "$readme"' ""
+  return 0
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
