@@ -131,6 +131,15 @@ t_doc_prompt_on_stdin() {
   check "doc stdin: pirun.sh header says sent on pi stdin" 'grep -qF "sent on pi'\''s stdin" "$pirun"' ""
 }
 
+t_doc_lock_unmakeable() {
+  local readme=$HERE/README.md erow apara
+  erow=$(grep -F -- '| 125 |' "$readme" 2>/dev/null | head -1)
+  apara=$(grep -F -- 'Each pool has an AIMD-t limit' "$readme" 2>/dev/null | head -1)
+  check "doc lock: README 125 row mentions lock" 'printf "%s" "$erow" | grep -qF "lock"' ""
+  check "doc lock: README AIMD-t paragraph logs pool state not updated" 'printf "%s" "$apara" | grep -qF "pool state not updated: cannot take lock"' ""
+  check "doc lock: README 125 row keeps another pirun uses this --out" 'printf "%s" "$erow" | grep -qF "another \`pirun\` already uses this \`--out\`"' ""
+}
+
 t_stdin_timing_prompt_then_eof() {
   local sp bg rc i seen ppid
   printf 'finish\n' > "$C/expected-stdin"
