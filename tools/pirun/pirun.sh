@@ -582,7 +582,7 @@ onsig() {  # onsig NAME NUMBER: stop pi (its whole process group), wait up to 10
   [ -n "$HSTART" ] && held_add
   [ -n "$BG" ] && kill $BG 2>/dev/null
   if [ -n "$CHILD" ]; then
-    kill -"$1" -- -"$CHILD" 2>/dev/null
+    kill -TERM -- -"$CHILD" 2>/dev/null
     local i=0; while kill -0 "$CHILD" 2>/dev/null && [ $i -lt 20 ]; do sleep 0.5; i=$((i+1)); done
     kill -KILL -- -"$CHILD" 2>/dev/null; wait "$CHILD" 2>/dev/null
   fi
