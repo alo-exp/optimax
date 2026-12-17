@@ -365,6 +365,19 @@ class ContextStackPlatformDocTests(unittest.TestCase):
                 for needle in ("the `py` launcher", "py -3.13", "py -3.12", "py -3.11"):
                     self.assertIn(needle, text, f"{name} lacks {needle!r}")
 
+    def test_toml_rerun_states_bare_python311_fallback_when_no_python_or_py_found(self):
+        # r2el/F-C4-1: on Windows with no python3.x name and no py on PATH, stack.py
+        # falls back to a bare python3.11 rerun; every doc describing the py-launcher
+        # rerun must state that fallback instead of implying py is always used.
+        for name in ("INSTALL.md", "site/content/docs/context-stack.md",
+                     "site/content/help/context-stack.md", "skills/context-stack/SKILL.md"):
+            with self.subTest(doc=name):
+                text = normal(read(name))
+                self.assertIn("if neither a `python3.x` name nor `py` is found", text,
+                              f"{name} lacks the no-python3.x-no-py fallback condition")
+                self.assertIn("falls back to a bare `python3.11`", text,
+                              f"{name} lacks the bare python3.11 fallback")
+
     def test_install_toml_rerun_names_rerun_argv_for_unsafe_windows_paste(self):
         # r2el/F-C3-1: INSTALL.md's TOML rerun paragraph must name the Windows case where
         # stack.py sets `rerun` to None and carries the command in `rerun_argv`, as
