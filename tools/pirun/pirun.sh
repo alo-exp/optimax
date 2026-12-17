@@ -544,7 +544,7 @@ while :; do
   if [ -n "$WASRESUME" ] && [ $rc != 0 ] && printf '%s\n' "$FL" | grep -Eq '"finalError":"4(0[0-9]|1[0-9]|2[0-8]|[3-9][0-9])'; then
     mv "$OUT.events.jsonl" "$OUT.try$k.events.jsonl"
     echo "try $k: resume-rejected ($(final_code "$OUT.try$k.events.jsonl")); fresh rerun of the brief $(now)" >> "$OUT.model"
-    NEXT=fresh; k=$((k+1)); continue
+    NEXT=fresh; k=$((k+1)); rec running $k "" "" "$HOLDS" "$HELD"; continue
   fi
   NEXT=fresh
   if [ "${PIRESUME:-1}" != 0 ] && [ $rc != 0 ] && [ $rc != 124 ] && [ "$RESUMES" -lt "$PIMAXRESUME" ] && \
@@ -564,7 +564,7 @@ while :; do
       echo "try $k ended on ${code:-a hold}; hold until $(iso_of_epoch $end_e) (quota) $(now)" >> "$OUT.model"
       rec running $k "" "" "$HOLDS" "$HELD"
       hold_sleep $wait_e $end_e
-      k=$((k+1)); continue
+      k=$((k+1)); rec running $k "" "" "$HOLDS" "$HELD"; continue
     fi
     now_e=$(date +%s); left=$((MAXHOLD-HELD))
     if [ $left -le 0 ]; then finish 75 capacity-exhausted ""; exit 75; fi
@@ -577,7 +577,7 @@ while :; do
     echo "try $k ended on ${code:-a hold}; hold until $(iso_of_epoch $end_e) (capacity) $(now)" >> "$OUT.model"
     rec running $k "" "" "$HOLDS" "$HELD"
     hold_sleep $wait_e $end_e
-    k=$((k+1)); continue
+    k=$((k+1)); rec running $k "" "" "$HOLDS" "$HELD"; continue
   fi
   USED=$((USED+1))
   if [ -n "$RETRY" ] && [ $USED -lt "$TRIES" ] && [ -n "$FL" ] && m=$(printf '%s\n' "$FL" | grep -Eo -m1 -e "$RETRY" | head -1) && [ -n "$m" ]; then
@@ -587,7 +587,7 @@ while :; do
     echo "try $k ended on ${code:-a retryable error}; retry in ${WAIT}s $(now)" >> "$OUT.model"
     rec running $k "" "" "$HOLDS" "$HELD"
     sleep "$WAIT" & BG=$!; wait $BG; BG=
-    WAIT=$((WAIT*2)); k=$((k+1)); continue
+    WAIT=$((WAIT*2)); k=$((k+1)); rec running $k "" "" "$HOLDS" "$HELD"; continue
   fi
   break
 done
