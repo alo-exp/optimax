@@ -1,0 +1,5 @@
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -468,1 +468,1 @@
+-  slot_free; rec ended "$1" "$2" "$3" "$k" "$HOLDS" "$HELD" "$REPORT"; echo "$1" > "$OUT.exit"; DONE=1
++  slot_free; echo "$1" > "$OUT.exit"; rec ended "$1" "$2" "$3" "$k" "$HOLDS" "$HELD" "$REPORT"; DONE=1

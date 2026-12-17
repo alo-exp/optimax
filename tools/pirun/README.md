@@ -60,6 +60,8 @@ Lean launch is on by default (`PILEAN` default 1). It adds `--no-skills`, `--off
 
 `.exit` and `.stop` are written on every ending. `TERM`, `INT` and `HUP` are trapped. Pi is stopped, then killed after 10 seconds. A detached watcher writes `.exit` and `.stop` if `pirun` itself is killed with `SIGKILL`. It also stops pi in that case.
 
+`.exit`, the `.stop` `exit` field and `pirun`'s own exit code always agree, also when a signal arrives while the report is being written.
+
 The `.stop` record is JSON. Fields: `state` (`running` or `ended`), `pid`, `started`, `ended`, `exit`, `reason`, `signal`, `tries`, `holds`, `held_secs`, `last_event`, `last_stop_reason`, `final_error`, `report_error`. `report_error` is set only when the report timed out, failed to run or exited non-zero; `.stop` and `.exit` are written either way. A running record also has `try`, `child` and `slot`.
 
 ## Stop reasons
