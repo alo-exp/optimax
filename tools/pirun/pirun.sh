@@ -1,7 +1,7 @@
 #!/bin/bash
 # pirun: the one Pi launcher. Every harness launcher sets up its model, profile and sandbox, then hands the run to pirun.
 #
-# usage: pirun --out PREFIX --timeout SECS --sandbox PROFILE --cwd DIR --agent-dir DIR --model SPEC --thinking LEVEL
+# usage: pirun --out PREFIX --timeout SECS (>= 1) --sandbox PROFILE --cwd DIR --agent-dir DIR --model SPEC --thinking LEVEL
 #              --prompt TEXT [--report EXTRACT.py] [--retry-on ERE [--tries N] [--backoff SECS]] [--pi BIN]
 #              [--hold-on ERE [--hold SECS] [--hold-pad SECS] [--max-hold SECS]] [-- EXTRA PI FLAGS...]
 #

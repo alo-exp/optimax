@@ -15,7 +15,7 @@ pirun --out PREFIX --timeout SECS --sandbox PROFILE --cwd DIR --agent-dir DIR --
 | Option | Meaning |
 | --- | --- |
 | `--out PREFIX` | Prefix for every output file. |
-| `--timeout SECS` | Kill the run after this many seconds. |
+| `--timeout SECS` | Kill the run after this many seconds. Must be at least 1 (`>= 1`). |
 | `--sandbox PROFILE` | Sandbox profile file passed to `sandbox-exec`. |
 | `--cwd DIR` | Work directory for the run. |
 | `--agent-dir DIR` | Pi agent directory. |
