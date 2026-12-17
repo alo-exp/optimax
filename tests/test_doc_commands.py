@@ -4311,3 +4311,27 @@ class Round5CalculatorDocTests(unittest.TestCase):
         self.assertIn("def _dispatch_compatible(session):", source)
         self.assertIn("if not _dispatch_compatible(session):\n            return dict(assess_template=command(\"assess\", assess_fields))", source)
         self.assertIn("if not _dispatch_compatible(value):", source)
+
+    def test_calculator_pending_paragraph_documents_null_when_no_valid_prefix_can_be_replayed(self):
+        # F2c-doc: with no replayable prefix, a damaged-ledger `off` cannot know
+        # which pending runs it ended, so `pending_runs_excluded_by_off` is `null`,
+        # never `[]` (which would claim nothing was excluded). Scoped to the
+        # pending paragraph that promises the key, so the clause stays beside it.
+        paragraph = next(
+            line for line in read("skills/optimax/references/calculator.md").splitlines()
+            if line.startswith("- **Pending and stale notices.**")
+        )
+        text = normal(paragraph)
+        for phrase in (
+            "`off` reports `pending_runs_excluded_by_off` for the runs it just ended",
+            "`pending_runs_excluded_by_off` is `null`",
+            "no valid prefix",
+            "can be replayed",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        # Code anchor: the lenient-off builder defaults to null when there is no
+        # replayable prefix (and on a _state failure), never silently to [].
+        source = read("skills/optimax/scripts/performance.py")
+        self.assertIn("excluded = [] if latest is False else None", source)
+        self.assertIn("pending_runs_excluded_by_off=excluded", source)
