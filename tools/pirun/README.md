@@ -88,9 +88,9 @@ The `.stop` record is JSON. Fields: `state` (`running` or `ended`), `pid`, `star
 | 0 | Finished. |
 | 2 | Usage error. A required option is missing, an option is unknown, or a number is not a whole number. |
 | 75 | Hold budget exhausted (`quota-exhausted` or `capacity-exhausted`). The piheavy queue also uses 75. |
-| 124 | Timeout. |
 | 65 | Launch failed (`sandbox-exec` bad profile), with no events written. |
 | 71 | Launch failed (`sandbox-exec` nested or denied), with no events written. |
+| 124 | Timeout. |
 | 125 | Launch failed (including an unusable `PISLOTS` or `PISTATE` that cannot be created), or another `pirun` already uses this `--out`. The second run exits at once and touches none of the first run's files. |
 | 126 | Launch failed (the command exists but cannot run). |
 | 127 | Pi not found. This is also `launch-failed`. |
