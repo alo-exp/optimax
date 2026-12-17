@@ -259,7 +259,7 @@ elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: detach, wait for piru
     _rerr = report(p, extract); ended(p, pid, started, 137, "killed", "KILL", rec.get("try") or 1, rec.get("holds") or 0, rec.get("held_secs") or 0, _rerr)
     put(p + ".exit", "137\n")
 '
-STARTED=$(now); CHILD= BG= SLOT= SIGQ= SIGP= DONE= FINRC= REPORTRIED= k=1 USED=0 HOLDS=0 HELD=0 HSTART= HCAP=0
+STARTED=$(now); CHILD= INGAP= SPAWNPREV= BG= SLOT= SIGQ= SIGP= DONE= FINRC= REPORTRIED= k=1 USED=0 HOLDS=0 HELD=0 HSTART= HCAP=0
 rec() { python3 -I -B -c "$PY" "$1" "$OUT" $$ "$STARTED" "${@:2}"; }
 usage_failed() { echo "pirun: $1" > "$OUT.stderr"; DONE=1; rec ended 2 launch-failed "" "$k" "$HOLDS" "$HELD" "$REPORT"; echo 2 > "$OUT.exit"; [ "$(cat "$OUT.lock/pid" 2>/dev/null)" = $$ ] && rm -rf "$OUT.lock"; trap - EXIT; exit 2; }
 
@@ -581,6 +581,7 @@ onsig() {  # onsig NAME NUMBER: stop pi (its whole process group), wait up to 10
   trap '' TERM INT HUP QUIT USR1 USR2 ALRM PIPE
   [ -n "$HSTART" ] && held_add
   [ -n "$BG" ] && kill $BG 2>/dev/null
+  if [ -z "$CHILD" ] && [ -n "$INGAP" ] && [ "$!" != "$SPAWNPREV" ]; then CHILD=$!; fi
   if [ -n "$CHILD" ]; then
     kill -TERM -- -"$CHILD" 2>/dev/null
     local i=0; while kill -0 "$CHILD" 2>/dev/null && [ $i -lt 20 ]; do sleep 0.5; i=$((i+1)); done
@@ -630,9 +631,10 @@ while :; do
   WASRESUME=; [ $NEXT = resume ] && WASRESUME=1
   t0=$(date +%s)
   if [ -n "$FH" ]; then export PI_FREEHAND=1; fi
+  SPAWNPREV=$!; INGAP=1
   PATH=$LPATH timeout -k 30 "$TO" sandbox-exec -f "$SB" "$PIBIN" -p "${LEAN[@]}" "${PIARGS[@]}" --mode json --agent-dir "$AD" "${SARGS[@]}" \
     --model "$MODEL" --thinking "$TH" <<< "$P" > "$OUT.events.jsonl" 2> "$OUT.stderr" &
-  CHILD=$!; echo "$$ $!" > "$OUT.child"; rec running $k $CHILD "$SLOT" "$HOLDS" "$HELD"
+  CHILD=$!; INGAP=; echo "$$ $!" > "$OUT.child"; rec running $k $CHILD "$SLOT" "$HOLDS" "$HELD"
   wait $CHILD; rc=$?; : > "$OUT.child"
   if kill -0 -- -"$CHILD" 2>/dev/null; then
     kill -TERM -- -"$CHILD" 2>/dev/null
