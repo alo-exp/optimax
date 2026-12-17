@@ -1588,6 +1588,10 @@ class ChangelogRound5DocTests(DocTestCase):
         self.assertDocHasAll(text, ("an ordinary tier with the models or steps of a design run or an older-policy run", "the `status` executor template"), "the newest CHANGELOG section")
         self.assertDocLacks(text, 'an ordinary tier with the steps of a design run', "the newest CHANGELOG section")
 
+    def test_off_and_status_clauses_for_recorded_legacy_session_ids(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ("`off` names another user's ledger holding the id before checking its form", "`status` prints no prepare or receipt template for a legacy id, which `prepare` and the guard do not accept"), "the newest CHANGELOG section")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
