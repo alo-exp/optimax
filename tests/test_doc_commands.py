@@ -3194,6 +3194,19 @@ class CrossOsReplayClaimDocTests(unittest.TestCase):
         self.assertNotIn(legacy, joined)
         self.assertNotIn('that have not adopted v7, the 0.7.4 and 0.7.5 controllers replay',
                          joined)
+        # Relocate appends a row and leaves row 1 unchanged, so it cannot make a
+        # foreign-syntax metadata root readable by 0.7.4/0.7.5, which reject row 1
+        # before reading relocation rows. Updating the reader is the remedy.
+        self.assertNotIn('or relocate the ledger on the host that will read it', joined)
+        self.assertIn('update it first', joined)
+        self.assertIn('does not rewrite the metadata root', joined)
+        self.assertIn('before they read any relocation row', joined)
+        for path in ('site/content/docs/ledger-and-controller.md',
+                     'site/content/help/troubleshooting.md'):
+            with self.subTest(path=path):
+                site = read(path)
+                self.assertNotIn('relocate the ledger on the host that will read it', site)
+                self.assertIn('cannot read a relocated ledger', site)
         changelog = read('CHANGELOG.md')
         section = changelog.split('\n## 0.7.5', 1)[0]
         self.assertNotIn('Controllers 0.7.4 and 0.7.5 replay a ledger that 0.7.6 wrote', section)
