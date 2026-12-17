@@ -1394,6 +1394,12 @@ class ChangelogRound2DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ("the context-stack `leanctx-hidden-tools` warning now names the unreadable host config", "advises python 3.11+ only when a toml config cannot be read for lack of `tomllib`"), "the newest CHANGELOG section")
 
+    def test_plan_and_wire_name_tools_an_earlier_wire_already_hid(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ("name the leanctx overlap tools kept hidden while the context mode state is unknown, including tools an earlier wire already hid",), "the newest CHANGELOG section")
+        self.assertDocLacks(text, "`plan` and `wire` name the overlap tools kept hidden while the state is unknown, including", "the newest CHANGELOG section")
+
+
 
 
 
