@@ -110,7 +110,7 @@ Slots are lock directories `PISLOTS/s<n>` with `n` from 1 up, so `s1`, `s2`, and
 
 `PISLOTGRACE` (default 5) is the grace in seconds before a stale slot is reclaimed: a slot with no pid is reclaimed only once older than `PISLOTGRACE` seconds, and a slot whose pid is gone is reclaimed at once.
 
-A reclaim takes a `.reap.<name>` guard dir next to the dir it removes (`$(dirname DIR)/.reap.$(basename DIR)`), and removes the guard when done. If the guard is held, the pass gives up and counts the dir as live.
+A reclaim takes a `.reap.<name>` guard dir next to the dir it removes (`$(dirname DIR)/.reap.$(basename DIR)`), re-checks the owner under the guard (it re-reads `DIR/pid` under the guard), and removes the guard when done. If the guard is held, the pass gives up and counts the dir as live.
 
 
 `pislot.sh` interop: `pislot.sh` shares the `PISLOTS` slot names `s1..sN` but uses its own admission rule. `pirun` counts a pislot-held slot as a live slot. It counts it in the pool total for `PIHARDCAP`, and it takes the next free name.
