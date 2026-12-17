@@ -288,6 +288,24 @@ t_doc_usage_failure_records() {
   check "doc reuse: reused out starts clean" 'grep -qiE "reused --out|reuse.*--out" "$readme" && grep -qiE "no earlier|starts with no|earlier.*\\.exit" "$readme"' ""
 }
 
+t_paths_pibin_env_default() {
+  local rc
+  if _sandbox_ok; then
+    PIBIN="$C/fakepi.sh" "$PIRUN" --out "$C/out" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --agent-dir "$C/agent" --model omniroute/codex/m1 --thinking high --prompt finish >/dev/null 2>&1; rc=$?
+  else
+    PIBIN="$C/fakepi.sh" PATH="$_libdir/testbin:$PATH" "$PIRUN" --out "$C/out" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --agent-dir "$C/agent" --model omniroute/codex/m1 --thinking high --prompt finish >/dev/null 2>&1; rc=$?
+  fi
+  check "pibin: rc 0 with PIBIN env and no --pi" '[ $rc = 0 ] && [ "$(field $C/out reason)" = finished ]' "$C/out"
+}
+
+t_paths_relative_out_sandbox_agent_report_pi() {
+  local rc
+  { cd "$C" && mkdir -p agent && printf 'import sys\nprint("report of", sum(1 for _ in open(sys.argv[1])), "events")\n' > "$C/extract.py" && runp --out rel --sandbox all.sb --agent-dir agent --report extract.py --pi ./fakepi.sh --cwd wd --prompt finish >/dev/null 2>&1; }; rc=$?
+  check "relpaths: rc 0" '[ $rc = 0 ]' "$C/rel"
+  check "relpaths: rel.exit 0" '[ "$(cat $C/rel.exit 2>/dev/null)" = 0 ]' "$C/rel"
+  check "relpaths: rel.report.md exists" '[ -f "$C/rel.report.md" ]' "$C/rel"
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
