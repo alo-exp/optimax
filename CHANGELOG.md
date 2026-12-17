@@ -488,6 +488,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - `retire` records `disable_cm_plugin` only when it disables an enabled Context Mode plugin; a retire with nothing to retire leaves the opt-in unrecorded.
 - The receipt of the lean-ctx disabled tools that Optimax owns lives under the stack home (`$OPTIMAX_STACK_HOME`, default `~/.optimax/stack/`) instead of beside lean-ctx's `config.toml`, so clearing that folder resets what Optimax owns. A receipt that an older version wrote beside the config is still read.
 - On Windows, when no `python3.x` name is on PATH, the TOML re-run command probes the `py` launcher (`py -3.13`, `py -3.12`, `py -3.11`), so it names an interpreter that a python.org install has.
+- On Windows, if neither a `python3.x` name nor `py` is found, the TOML re-run command falls back to a bare `python3.11`; the install guide and context-stack pages now say so instead of implying the `py` launcher is always used.
 - The human `plan` output prints wire errors, such as a refused `project_files` root, as `ERROR:` lines, as `--json` does, instead of leaving them out.
 - The agentmemory launchd service steps find `launchctl` through absolute `PATH` entries only, use that absolute path in every step, and block the plan with a clear message when it cannot be found.
 - On Windows the agentmemory service resolves the npm `.cmd` or `.ps1` shim to its JavaScript entry under `node_modules` and starts that with node, blocking the plan when the entry cannot be found, instead of launching the batch shim.
