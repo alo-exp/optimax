@@ -156,6 +156,8 @@ One `pirun` per `--out`. A second one exits 125 at once. It uses `PREFIX.lock` a
 
 A command is heavy when it matches `PIHEAVYCMDS`. The default matches `python3 -m unittest`, `pytest`, `npm test`, `go test` and `cargo test`. Heavy slots come from `PIHEAVYDIR` (default `~/.local/state/pirun/heavy`). Lock dirs are `h<n>` holding the owner's pid. The wait is bounded by `PIHEAVYWAIT` (default 600) seconds. Then it exits 75.
 
+A usage failure with `--out` writes `.stop` with reason `launch-failed` and `.exit` 2 (usage failure exit 2). A reused `--out` starts with no earlier `.exit`, `.stop`, report or events: pirun clears those per-run outputs after taking the lock, keeping `.model`.
+
 Relative `PISLOTS`, `PISTATE`, `PIHOLDS`, `PISESSROOT` and `PIHEAVYDIR` are taken from the caller's directory (the directory `pirun` was started in), not from `--cwd`. `PICPUCMD` runs in `--cwd`.
 
 ## Install and test
