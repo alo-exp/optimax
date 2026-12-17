@@ -1512,6 +1512,10 @@ class ChangelogRound3DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('whose owner scan could not finish now keeps that refusal and names the stray ledger and the `--exact-root` rerun',), "the newest CHANGELOG section")
 
+    def test_help_qualifies_the_replay_claim_for_the_other_path_syntax(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ("now qualifies the identical-replay claim for ledgers whose recorded roots are in the other system's path syntax", 'matching the cross-os limit for 0.7.4 and 0.7.5 readers'), "the newest CHANGELOG section")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
