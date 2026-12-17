@@ -1328,6 +1328,7 @@ t_doc_reap_guard() {
   local readme=$HERE/README.md row
   row=$(grep -i "reap" "$readme" 2>/dev/null | head -3)
   check "doc reap guard: README names .reap.<name> guard dir next to removed dir" 'printf "%s" "$row" | grep -q ".reap"' ""
+  check "doc reap guard: README says reclaim re-checks owner under guard" 'grep -qi "re-check" "$readme" && grep -qi "guard" "$readme"' ""
   return 0
 }
 
@@ -1344,6 +1345,49 @@ t_slot_timing_stale_guard_cleared() {
   check "stale guard: exit 0 within 20s" '[ "$rc" = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
   check "stale guard: no .reap.* left in slots" '[ -z "$(ls -d $PISLOTS/.reap.* 2>/dev/null)" ]' "$C/out"
   check "stale guard: no s* left" '_no_slots "$PISLOTS"' "$C/out"
+}
+
+
+t_slot_timing_reap_rechecks_owner() {
+  local real bg rc i sleeper kept
+  real=$(command -v cat)
+  mkdir -p "$C/shim"
+  cat > "$C/shim/cat" <<EOSC4
+#!/bin/bash
+_real="$real"
+for _a in "\$@"; do
+  case \$_a in
+    */slots/s1/pid)
+      if [ ! -e "$C/catgate.done" ]; then
+        "\$_real" "\$@"
+        : > "$C/catgate.done"
+        _n=0
+        while [ ! -e "$C/catgate.go" ] && [ \$_n -lt 100 ]; do sleep 0.2; _n=\$((_n+1)); done
+        exit 0
+      fi
+      ;;
+  esac
+done
+exec "\$_real" "\$@"
+EOSC4
+  chmod +x "$C/shim/cat"
+  _dead_pid
+  mkdir -p "$PISLOTS/s1"; printf '%s\n' "$DEADPID" > "$PISLOTS/s1/pid"; printf 'codex_m1\n' > "$PISLOTS/s1/pool"
+  _backdate "$PISLOTS/s1/pid" 60; _backdate "$PISLOTS/s1" 60
+  rm -f "$FAKELOG" "$C/catgate.done" "$C/catgate.go"
+  PATH="$C/shim:$PATH" PIHARDCAP=1 runp --timeout 30 --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  i=0; while [ $i -lt 100 ] && [ ! -e "$C/catgate.done" ]; do sleep 0.2; i=$((i+1)); done
+  check "recheck: cat gate hit (first pid read)" '[ -e "$C/catgate.done" ]' "$C/out"
+  sleep 600 & sleeper=$!; echo "$sleeper" >> "$C/pids"
+  rm -rf "$PISLOTS/s1"; mkdir "$PISLOTS/s1"; printf '%s\n' "$sleeper" > "$PISLOTS/s1/pid"; printf 'codex_m1\n' > "$PISLOTS/s1/pool"
+  : > "$C/catgate.go"
+  kept=1; i=0
+  while [ $i -lt 15 ]; do if [ "$(cat $PISLOTS/s1/pid 2>/dev/null)" != "$sleeper" ] || [ -e "$FAKELOG" ]; then kept=0; break; fi; sleep 0.2; i=$((i+1)); done
+  check "recheck: re-made s1 kept (sleeper pid) and pi not started after 3s" '[ "$kept" = 1 ] && [ "$(cat $PISLOTS/s1/pid 2>/dev/null)" = "$sleeper" ] && [ ! -e "$FAKELOG" ]' "$C/out"
+  kill "$sleeper" 2>/dev/null; wait "$sleeper" 2>/dev/null
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/out" "$bg"; rc=$?; fi
+  check "recheck: completes exit 0 after sleeper killed" '[ "$rc" = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
 }
 
 main() {
