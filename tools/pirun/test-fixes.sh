@@ -1202,6 +1202,75 @@ t_resume_timing_sigkill_after_rejected_counts_try() {
   check "sigkill after rejected resume: tries 3" '[ "$(field $C/out tries)" = 3 ]' "$C/out"
 }
 
+_backdate() { local old; old=$(python3 -I -B -c 'import datetime,sys; print((datetime.datetime.now()-datetime.timedelta(seconds=int(sys.argv[1]))).strftime("%Y%m%d%H%M.%S"))' "${2:-60}"); touch -t "$old" "$1"; }
+_wait_bg() { local bg=$1 n=${2:-100} i=0; while [ $i -lt $n ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done; ! kill -0 "$bg" 2>/dev/null; }
+_wait_exit() { local f=$1 n=${2:-100} i=0; while [ $i -lt $n ] && [ ! -f "$f" ]; do sleep 0.2; i=$((i+1)); done; [ -f "$f" ]; }
+_dead_pid() { local d; sleep 60 & d=$!; echo "$d" >> "$C/pids"; kill "$d" 2>/dev/null; wait "$d" 2>/dev/null; DEADPID=$d; }
+_no_slots() { local d; for d in "$1"/s*; do [ -e "$d" ] && return 1; done; return 0; }
+_stop_bg() { local pfx=$1 bg=$2 pp; pp=$(field "$pfx" pid 2>/dev/null); if [ -n "$pp" ]; then echo "$pp" >> "$C/pids"; kill -TERM "$pp" 2>/dev/null; else kill -TERM "$bg" 2>/dev/null; fi; _wait_bg "$bg" 25 || kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; }
+
+
+t_slot_timing_pidless_old_slot_reclaimed() {
+  local bg rc ppid
+  mkdir -p "$PISLOTS/s1"; : > "$PISLOTS/s1/pid"; printf 'codex_m1\n' > "$PISLOTS/s1/pool"
+  _backdate "$PISLOTS/s1/pid" 60; _backdate "$PISLOTS/s1" 60
+  PIHARDCAP=1 runp --prompt finish >"$C/run1.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/out" "$bg"; rc=$?; fi
+  check "pidless old (empty pid): exit 0" '[ "$rc" = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+  check "pidless old (empty pid): no s* left" '_no_slots "$PISLOTS"' "$C/out"
+  mkdir -p "$PISLOTS/s1"; printf 'codex_m1\n' > "$PISLOTS/s1/pool"; _backdate "$PISLOTS/s1" 60
+  PIHARDCAP=1 runp --out "$C/o2" --prompt finish >"$C/run2.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/o2" "$bg"; rc=$?; fi
+  check "pidless old (no pid file): exit 0" '[ "$rc" = 0 ] && [ "$(cat $C/o2.exit 2>/dev/null)" = 0 ]' "$C/o2"
+  check "pidless old (no pid file): no s* left" '_no_slots "$PISLOTS"' "$C/o2"
+}
+
+
+t_slot_timing_pidless_young_slot_kept() {
+  local bg rc i kept
+  mkdir -p "$PISLOTS/s1"; : > "$PISLOTS/s1/pid"; printf 'codex_m1\n' > "$PISLOTS/s1/pool"
+  rm -f "$FAKELOG" "$FAKELOG.all"
+  PISLOTGRACE=30 PIHARDCAP=1 runp --timeout 30 --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  kept=1; i=0
+  while [ $i -lt 15 ]; do if [ ! -d "$PISLOTS/s1" ] || [ -e "$FAKELOG" ] || ! kill -0 "$bg" 2>/dev/null; then kept=0; break; fi; sleep 0.2; i=$((i+1)); done
+  check "pidless young: s1 kept and pi not started after 3s" '[ "$kept" = 1 ] && [ -d "$PISLOTS/s1" ] && [ ! -e "$FAKELOG" ]' "$C/out"
+  rm -rf "$PISLOTS/s1"
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/out" "$bg"; rc=$?; fi
+  check "pidless young: completes exit 0 after s1 removed" '[ "$rc" = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+}
+
+
+t_heavy_timing_pidless_old_slot_reclaimed() {
+  local bg rc shim="$HERE/piheavy.sh"
+  cat > "$C/fakeheavy" <<EOSH1
+#!/bin/bash
+echo ran >> "$C/heavy.ran"
+exit 0
+EOSH1
+  chmod +x "$C/fakeheavy"; rm -f "$C/heavy.ran"
+  mkdir -p "$PIHEAVYDIR/h1" "$PIHEAVYDIR/h2"; : > "$PIHEAVYDIR/h1/pid"; : > "$PIHEAVYDIR/h2/pid"
+  _backdate "$PIHEAVYDIR/h1/pid" 60; _backdate "$PIHEAVYDIR/h1" 60; _backdate "$PIHEAVYDIR/h2/pid" 60; _backdate "$PIHEAVYDIR/h2" 60
+  PIHEAVY=2 PIHEAVYWAIT=3 PIHEAVYREAL="$C/fakeheavy" "$shim" python3 -m unittest >"$C/heavy.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else kill -TERM "$bg" 2>/dev/null; _wait_bg "$bg" 25; wait "$bg" 2>/dev/null; rc=$?; fi
+  check "heavy pidless old: wrapped command exits 0 not 75" '[ "$rc" = 0 ]' ""
+  check "heavy pidless old: wrapped command ran" '[ -e "$C/heavy.ran" ]' ""
+}
+
+
+t_doc_pislotgrace() {
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh row usage_txt
+  row=$(grep "PISLOTGRACE" "$readme" 2>/dev/null | head -1)
+  usage_txt=$(sed -n '4,6p' "$pirun" 2>/dev/null)
+  check "doc pislotgrace: README names PISLOTGRACE with default 5" '[ -n "$row" ] && printf "%s" "$row" | grep -q "PISLOTGRACE" && printf "%s" "$row" | grep -q "default 5"' ""
+  check "doc pislotgrace: README no-pid slot reclaimed only once older than PISLOTGRACE" 'printf "%s" "$row" | grep -qi "no pid" && printf "%s" "$row" | grep -q "older than" && printf "%s" "$row" | grep -q "PISLOTGRACE"' ""
+  check "doc pislotgrace: pirun.sh usage text names PISLOTGRACE" 'printf "%s" "$usage_txt" | grep -q "PISLOTGRACE"' ""
+  return 0
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
