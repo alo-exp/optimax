@@ -600,6 +600,52 @@ t_retry_timing_sigkill_in_slot_wait_counts_try() {
   check "sigkill in slot wait: tries is 2" '[ "$(field $C/out tries)" = 2 ]' "$C/out"
 }
 
+t_signal_timing_term_after_exit_keeps_code() {
+  local bg ppid rc i
+  mkdir -p "$C/shim"
+  cat > "$C/shim/rm" <<'SHEOF'
+#!/bin/bash
+for a in "$@"; do
+  if [ "$a" = "$C/out.lock" ] && [ -e "$C/out.exit" ]; then
+    : > "$C/rm.started"
+    sleep 4
+  fi
+done
+/bin/rm "$@"
+SHEOF
+  chmod +x "$C/shim/rm"
+  # bake case dir into shim (env $C is not passed through to pirun's PATH shim reliably as a var in script? use literal)
+  # Rewrite with literal paths for reliability inside sandbox? rm shim runs in pirun shell (not sandbox), env inherits.
+  # Keep $C expansion at creation time by using unquoted heredoc above would expand; we used quoted, so sed replace.
+  python3 - "$C/shim/rm" "$C" <<'PYEOF'
+import sys
+path, cdir = sys.argv[1], sys.argv[2]
+t = open(path).read().replace("$C/", cdir + "/")
+open(path, "w").write(t)
+PYEOF
+  chmod +x "$C/shim/rm"
+  PATH="$C/shim:$PATH" runp --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/rm.started" ]; do sleep 0.2; i=$((i+1)); done
+  check "term after exit: rm.started seen" '[ -e "$C/rm.started" ]' "$C/out"
+  ppid=
+  i=0
+  while [ $i -lt 100 ]; do
+    ppid=$(field $C/out pid)
+    [ -n "$ppid" ] && [ "$ppid" != 0 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  i=0
+  while [ $i -lt 100 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  wait "$bg" 2>/dev/null; rc=$?
+  echo "$bg" >> "$C/pids"; [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "term after exit: pirun rc 0" '[ $rc = 0 ]' "$C/out"
+  check "term after exit: .exit 0" '[ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+  check "term after exit: stop finished exit 0" '[ "$(field $C/out reason)" = finished ] && [ "$(field $C/out exit)" = 0 ]' "$C/out"
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
