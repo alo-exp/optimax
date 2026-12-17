@@ -212,8 +212,14 @@ elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: detach, wait for piru
     if rec.get("state") == "ended":
         if not os.path.exists(p + ".exit"): put(p + ".exit", "%s\n" % rec.get("exit"))
         sys.exit()
-    if rec.get("child"):
-        try: os.killpg(rec["child"], signal.SIGKILL)
+    _child = rec.get("child")
+    if not _child:
+        try:
+            with open(p + ".child") as _f: _cp = _f.read().split()
+            if len(_cp) == 2 and _cp[0] == str(pid) and _cp[1].isdigit(): _child = int(_cp[1])
+        except (OSError, ValueError): pass
+    if _child:
+        try: os.killpg(_child, signal.SIGKILL)
         except OSError: pass
     if rec.get("slot"):
         try:
@@ -548,8 +554,8 @@ while :; do
   if [ -n "$FH" ]; then export PI_FREEHAND=1; fi
   PATH=$LPATH timeout -k 30 "$TO" sandbox-exec -f "$SB" "$PIBIN" -p "${LEAN[@]}" "${PIARGS[@]}" --mode json --agent-dir "$AD" "${SARGS[@]}" \
     --model "$MODEL" --thinking "$TH" "$P" < /dev/null > "$OUT.events.jsonl" 2> "$OUT.stderr" &
-  CHILD=$!; rec running $k $CHILD "$SLOT" "$HOLDS" "$HELD"
-  wait $CHILD; rc=$?; CHILD=
+  CHILD=$!; echo "$$ $!" > "$OUT.child"; rec running $k $CHILD "$SLOT" "$HOLDS" "$HELD"
+  wait $CHILD; rc=$?; : > "$OUT.child"; CHILD=
   slot_free
   FL=$(final_lines "$OUT.events.jsonl" $rc)
   FPEND=$(fp)
