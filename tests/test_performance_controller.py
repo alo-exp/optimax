@@ -2580,6 +2580,109 @@ class LenientOffRepairTests(DamagedLedgerCase):
         self.assertNotIn("--repair", done.stderr.split("Or diagnose")[0])
 
 
+class OffNamesAnotherUsersLegacyHolder(ControllerCase):
+    """r4emx/F-C1-1: `off` names another user's ledger holding a legacy id before its form is checked
+    (calculator.md:71); the owner's own legacy `off` still works, and `--allow-second-user` never
+    lets an unrecorded legacy id be written."""
+
+    def bob_legacy_ledger(self, name, damage="healthy"):
+        root = self.base / name
+        root.mkdir()
+        engine = Engine(root, "bob")
+        engine.set_enabled("legacy-session", True)
+        records = read_records(engine.path)
+        event_type_index = records[0].index("event_type")
+        timestamp_index = records[0].index("timestamp")
+        expected = [list(row) for row in records]
+        for row in expected:
+            if row[event_type_index] == "session":
+                row[-1] = row[-1].replace('"session":"legacy-session"', '"session":"sess/123"')
+                self.assertIn('"session":"sess/123"', row[-1])
+        tier = records[0].index("tier")
+        legacy = [row[:tier] + row[tier + 1:] for row in expected]
+        for row in legacy[1:]:
+            row[0] = "1"
+        if damage == "bad-own-row":
+            legacy[2][timestamp_index] = "not-a-time"  # sess/123's own session row is the first bad row
+        elif damage == "no-valid-prefix":
+            legacy[1][timestamp_index] = "not-a-time"  # the metadata row is bad: no valid prefix at all
+        write_records(engine.path, legacy)
+        if damage == "torn-tail":
+            engine.path.write_bytes(engine.path.read_bytes() + b'1,3,"torn')
+        self.assertIn(damage, ("healthy", "torn-tail", "bad-own-row", "no-valid-prefix"))
+        return root
+
+    def torn_alice_ledger(self, root):
+        alice = Engine(root, "alice")
+        alice.set_enabled("sA", True)
+        alice.path.write_bytes(alice.path.read_bytes() + b'1,3,"torn')
+        return alice
+
+    def test_off_names_bob_for_alices_legacy_id_on_healthy_and_damaged_ledgers(self):
+        for case in ("healthy", "damaged"):
+            with self.subTest(case=case):
+                root = self.bob_legacy_ledger("second-user-" + case)
+                bob_before = self.ledger(root, "bob").read_bytes()
+                if case == "healthy":
+                    done = self.cli(root, "alice", "sess/123", "off")
+                    self.assertEqual(done.returncode, 1, done.stdout)
+                    self.assertIn("session sess/123 is recorded under user bob here; "
+                                  "rerun with --user bob (or --allow-second-user)", done.stderr)
+                    self.assertNotIn("session must be 1 to 128 characters", done.stderr)
+                    self.assertFalse(self.ledger(root, "alice").exists(), "no phantom ledger")
+                    refused = self.cli(root, "alice", "sess/123", "--allow-second-user", "off")
+                    self.assertEqual(refused.returncode, 1, refused.stdout)
+                    self.assertIn("session must be 1 to 128 characters", refused.stderr)
+                    self.assertFalse(self.ledger(root, "alice").exists(), "no phantom ledger")
+                else:
+                    alice = self.torn_alice_ledger(root)
+                    before = alice.path.read_bytes()
+                    names_before = sorted(os.listdir(root / "model-perf"))
+                    done = self.cli(root, "alice", "sess/123", "off")
+                    self.assertEqual(done.returncode, 1, done.stdout)
+                    self.assertIn("session sess/123 is recorded under user bob here; "
+                                  "rerun with --user bob (or --allow-second-user)", done.stderr)
+                    self.assertNotIn("session must be 1 to 128 characters", done.stderr)
+                    self.assertEqual(alice.path.read_bytes(), before, "nothing was written")
+                    self.assertEqual(sorted(os.listdir(root / "model-perf")), names_before, "no backup was written")
+                    with self.assertRaisesRegex(ValueError, "session must be 1 to 128 characters"):
+                        Engine(root, "alice").set_enabled("sess/123", False, allow_second_user=True)
+                    self.assertEqual(alice.path.read_bytes(), before, "nothing was written")
+                self.assertEqual(self.ledger(root, "bob").read_bytes(), bob_before)
+                # The holder himself can still turn the legacy id off.
+                self.assertEqual(Engine(root, "bob").set_enabled("sess/123", False)["session_state"], "off")
+
+    def test_legacy_id_matrix_status_off_and_second_user(self):
+        """One pass over `sess/123`: bob's status/off and alice's off, healthy and in each damaged form.
+        A holder-row the bounded holder scan cannot reach (no valid prefix: its first row is bad, so the
+        scan bails) stays a grammar refusal for alice; that scan limit is not this fix's to widen."""
+        for damage in ("healthy", "torn-tail", "bad-own-row", "no-valid-prefix"):
+            with self.subTest(damage=damage):
+                root = self.bob_legacy_ledger("legacy-matrix-" + damage, damage)
+                if damage == "healthy":
+                    self.assertEqual(Engine(root, "bob").status("sess/123")["session_state"], "on")
+                    with self.assertRaisesRegex(
+                            ValueError, r"session sess/123 is recorded under user bob here; "
+                                        r"rerun with --user bob \(or --allow-second-user\)"):
+                        Engine(root, "alice").set_enabled("sess/123", False)
+                    self.assertFalse(self.ledger(root, "alice").exists(), "no phantom ledger")
+                elif damage == "no-valid-prefix":
+                    alice = self.torn_alice_ledger(root)
+                    before = alice.path.read_bytes()
+                    with self.assertRaisesRegex(ValueError, "session must be 1 to 128 characters"):
+                        Engine(root, "alice").set_enabled("sess/123", False)
+                    self.assertEqual(alice.path.read_bytes(), before, "nothing was written")
+                else:
+                    alice = self.torn_alice_ledger(root)
+                    before = alice.path.read_bytes()
+                    with self.assertRaisesRegex(
+                            ValueError, r"session sess/123 is recorded under user bob here; "
+                                        r"rerun with --user bob \(or --allow-second-user\)"):
+                        Engine(root, "alice").set_enabled("sess/123", False)
+                    self.assertEqual(alice.path.read_bytes(), before, "nothing was written")
+                self.assertEqual(Engine(root, "bob").set_enabled("sess/123", False)["session_state"], "off")
+
+
 class CsvDamageNamesTheLine(DamagedLedgerCase):
     """P2-02: a ledger the CSV reader cannot parse is reported with its file and line."""
 
