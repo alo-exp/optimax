@@ -874,6 +874,48 @@ class InstallTests(StackCase):
         self.assertNotIn("project_files", result.get("opt_ins_not_kept", []), result)
         self.assertTrue(stack.si.opted_in_for(self.proj, self.home, self.env), result)
 
+    def test_rewire_keeps_fresh_project_files_opt_in_when_gitignore_already_correct(self):
+        # r2emx/F-C2-1: agentmemory is the only wired tool and the project's
+        # .gitignore already contains the correct managed block, so the
+        # post-update rewire plans no .gitignore write and runs no index.
+        # The gated state already holds (as on the wire path), so the fresh
+        # root opt-in counts as completed and must be kept, not withdrawn
+        # as if no gated work had run.
+        self.fake_tools(("agentmemory",))
+        self.hosts(codex=False)
+        (self.proj / ".git").mkdir()
+        code, result = self.js("wire", "--tools", "agentmemory", "--platform", "claude", "--yes")
+        self.assertEqual(code, 0, result)
+        (self.proj / ".gitignore").write_text(stack.si.GITIGNORE_BLOCK)
+        code, result = self.js("update", "--tools", "agentmemory", "--yes", "--platform", "claude",
+                               "--opt-in", "project_files", "--project", str(self.proj))
+        self.assertEqual(code, 0, result)
+        self.assertIn("rewire", result, result)
+        self.assertTrue(stack.si.opted_in_for(self.proj, self.home, self.env), result)
+        self.assertNotIn("project_files", result.get("opt_ins_not_kept", []), result)
+        self.assertNotIn("project_files", result.get("rewire", {}).get("failed_opt_ins", []), result)
+
+    def test_rewire_keeps_fresh_project_files_opt_in_when_gitignore_written(self):
+        # r2emx/F-C2-1 (written branch): agentmemory is the only wired tool
+        # and the post-update rewire writes the .gitignore managed block in
+        # this command. That gated change happened here, so the fresh root
+        # opt-in must be kept, not withdrawn as if no gated work had run.
+        self.fake_tools(("agentmemory",))
+        self.hosts(codex=False)
+        (self.proj / ".git").mkdir()
+        code, result = self.js("wire", "--tools", "agentmemory", "--platform", "claude", "--yes")
+        self.assertEqual(code, 0, result)
+        self.put(self.proj / ".gitignore", "keep-me\n")
+        code, result = self.js("update", "--tools", "agentmemory", "--yes", "--platform", "claude",
+                               "--opt-in", "project_files", "--project", str(self.proj))
+        self.assertEqual(code, 0, result)
+        self.assertIn("rewire", result, result)
+        self.assertIn("keep-me\n", (self.proj / ".gitignore").read_text(), result)
+        self.assertIn("agentmemory managed block", (self.proj / ".gitignore").read_text(), result)
+        self.assertTrue(stack.si.opted_in_for(self.proj, self.home, self.env), result)
+        self.assertNotIn("project_files", result.get("opt_ins_not_kept", []), result)
+        self.assertNotIn("project_files", result.get("rewire", {}).get("failed_opt_ins", []), result)
+
     def test_version_probe_and_installer_use_absolute_path_entries_only(self):
         shadow = self.base / "shadow"
         shadow.mkdir()
