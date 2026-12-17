@@ -1572,6 +1572,17 @@ class ChangelogRound4DocTests(DocTestCase):
         self.assertDocHasAll(text, ("only overlap names recorded in optimax's ownership receipt are removed by `wire` or `repair` under `repair_tool_config`",), "the newest CHANGELOG section")
         self.assertDocLacks(text, "are removed by `wire`, and", "the newest CHANGELOG section")
 
+class ChangelogRound5DocTests(DocTestCase):
+    """0.7.6 round 5: each user-visible fix is a plain sentence in the newest CHANGELOG section."""
+
+    def newest(self):
+        return normal(ChangelogDocTests().section())
+
+    def test_review_hooks_accept_unavailable_for_a_tool_the_guard_does_not_require(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('for a tool the guard does not require', 'accept `unavailable` for a tool the guard does not require in a partial context-stack setup', 'a launch definition alone no longer makes a tool required'), "the newest CHANGELOG section")
+        self.assertDocLacks(text, 'for uninstalled or unwired tools', "the newest CHANGELOG section")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
