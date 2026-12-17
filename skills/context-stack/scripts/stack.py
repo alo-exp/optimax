@@ -428,7 +428,11 @@ def unified(before, after, path):
             return shown
         if shown.startswith(("+", "-")):
             shown = stack_redact.mask_url(shown)
-        return mask_secrets(shown)
+        shown = mask_secrets(shown)
+        # A line read losslessly (surrogateescape) may carry a lone surrogate; it cannot be
+        # encoded as UTF-8 by a human or --json consumer. Show it as its visible escape,
+        # as stack_hosts._dump_json does.
+        return re.sub("[\ud800-\udfff]", lambda m: "\\u{:04x}".format(ord(m.group())), shown)
     # Only the first two lines difflib emits are the ``--- a/...`` / ``+++ b/...`` file headers; every later
     # ``+``/``-`` line is content, even when the changed line itself starts with ``++`` or ``--``.
     return "".join(_shown(line, index < 2) for index, line in enumerate(diff + extra))
@@ -831,14 +835,13 @@ def _project_change_happened(c, view, w, failed):
     execute_wire actually did: a .gitignore whose block is now present and
     correct (written by this command, or already correct) counts, as does an
     index plan that ran successfully in this command. A CI skip of planned
-    project work is a reported skip, not a failure, so it still counts (as
-    before); an index that failed at execute, or never ran because
-    execute_wire returned before step 7, does not."""
+    project work does not count here: under CI neither gated change runs, so
+    a planned-but-not-run index cannot excuse a planning failure; only an
+    unchanged .gitignore does. An index that failed at execute, or never
+    ran because execute_wire returned before step 7, does not."""
     if "project_files" not in w.failed_gates:
         return False
     if getattr(w, "index_ran_ok", False):
-        return True
-    if w.index_plan is not None and not w.index_plan.blocked and hosts_mod.ci_active(c.env):
         return True
     root = view.new_project_root or str(c.project_dir())
     try:
@@ -1410,10 +1413,25 @@ def rewire_after_tool_change(c):
         return None
     saved = c.tools
     c.tools = wired
+    w = None
     try:
         view = c.view(())
         w = build_wire(c, view, post_install=False)
         outcome = execute_wire(c, view, w, post_install=False)
+    except Exception as exc:
+        # cmd_install withdraws fresh opt-ins on this path (as cmd_wire does for
+        # execute_wire), but only for gates that have not completed yet, so
+        # surface the gates the rewire reached before it raised, and the wire
+        # state itself: a planning-time project_files failure is excused when
+        # a gated project change demonstrably happened before the raise
+        # (r2el/F-C2-1), judged by _project_change_happened on that state.
+        try:
+            exc.completed_gates = set(w.completed_gates) if w is not None else set()
+            exc.failed_gates = set(w.failed_gates) if w is not None else set()
+            exc.wire_state = w
+        except Exception:
+            pass
+        raise
     finally:
         c.tools = saved
     outcome["ok"] = not outcome["errors"] and not outcome["drift"]
@@ -1424,6 +1442,10 @@ def rewire_after_tool_change(c):
     # successfully did finish gated work even with no completed gate.
     outcome["finished_work"] = bool(w.completed_gates or w.index_ran_ok
                                     or any(ch.changes_file for ch in w.instruction_plans))
+    # r2el/F-C2-1: surface the rewire's wire state so cmd_install can judge a
+    # planning-time project_files failure from what its execute_wire actually
+    # did (completed gates and the index evidence), as the wire path does.
+    outcome["wire_state"] = w
     return outcome
 
 
@@ -1446,43 +1468,56 @@ def cmd_install(c, action):
     record_consent(c, view, "stack.py %s %s" % (action, "--yes" if c.args.yes else "(interactive)"))
     result["consent_recorded"], result["consent_needed"] = result["consent_needed"], []
     ok = True
-    snapshot = snapshot_files(c)
-    ran = False
-    restored = []
-    try:
-        for entry, shown in zip(entries, result["results"]):
-            if entry["status"] == "skipped":
-                continue
-            ran = True
-            plan = entry["plan"]
-            res = run_plan_preserving_instructions(c, plan, restored=restored)
-            si.record_install(res, c.ctx)
-            shown["steps"] = [{"desc": s["desc"], "argv": s["argv"], "status": s["status"], "message": s["message"],
-                               "hint": s["hint"]} for s in res["steps"]]
-            shown["version"], shown["path"] = res["version"], res["path"]
-            if res["ok"]:
-                shown["status"] = "installed"
-            else:
-                ok = False
-                shown["status"] = "blocked" if plan.blocked else "failed"
-                shown["error"] = res["error"]
-    finally:
-        if ran:
-            restored.extend(path for path in restore_instruction_files(c, snapshot) if path not in restored)
     rewired = None
-    if ran:
-        result["instruction_files_restored"] = restored
-        result["host_files_changed_by_installer"] = [
-            key for key in map(str, host_config_files(c))
-            if (Path(key).read_bytes() if Path(key).is_file() else None) != snapshot.get(key)]
-        if result["instruction_files_restored"]:
-            result["notes"] = ["an installer rewrote %s; restored byte for byte" % ", ".join(result["instruction_files_restored"])]
-        if ok:
-            rewired = rewire_after_tool_change(c)
-            if rewired is not None:
-                result["rewire"] = {k: rewired.get(k) for k in ("ok", "applied", "errors", "drift", "notes", "skipped",
-                                                                "failed_opt_ins")}
-                ok = ok and bool(rewired["ok"])
+    try:
+        # r2exh/F-C2-1: record_consent has already run, so anything that raises
+        # from here (the snapshot, the restore in the finally below, or the
+        # rewire) must withdraw the fresh opt-ins before propagating, mirroring
+        # cmd_wire. The snapshot stays after record_consent: save_tool_snapshot
+        # must run after the consent save prunes old backups.
+        snapshot = snapshot_files(c)
+        ran = False
+        restored = []
+        try:
+            for entry, shown in zip(entries, result["results"]):
+                if entry["status"] == "skipped":
+                    continue
+                ran = True
+                plan = entry["plan"]
+                res = run_plan_preserving_instructions(c, plan, restored=restored)
+                si.record_install(res, c.ctx)
+                shown["steps"] = [{"desc": s["desc"], "argv": s["argv"], "status": s["status"], "message": s["message"],
+                                   "hint": s["hint"]} for s in res["steps"]]
+                shown["version"], shown["path"] = res["version"], res["path"]
+                if res["ok"]:
+                    shown["status"] = "installed"
+                else:
+                    ok = False
+                    shown["status"] = "blocked" if plan.blocked else "failed"
+                    shown["error"] = res["error"]
+        finally:
+            if ran:
+                restored.extend(path for path in restore_instruction_files(c, snapshot) if path not in restored)
+        if ran:
+            result["instruction_files_restored"] = restored
+            result["host_files_changed_by_installer"] = [
+                key for key in map(str, host_config_files(c))
+                if (Path(key).read_bytes() if Path(key).is_file() else None) != snapshot.get(key)]
+            if result["instruction_files_restored"]:
+                result["notes"] = ["an installer rewrote %s; restored byte for byte" % ", ".join(result["instruction_files_restored"])]
+            if ok:
+                rewired = rewire_after_tool_change(c)
+                if rewired is not None:
+                    result["rewire"] = {k: rewired.get(k) for k in ("ok", "applied", "errors", "drift", "notes", "skipped",
+                                                                    "failed_opt_ins")}
+                    ok = ok and bool(rewired["ok"])
+    except Exception as exc:
+        forget_failed_opt_ins(c, view, result,
+                              (set(si.OPT_INS) - set(getattr(exc, "completed_gates", ()) or ()))
+                              | set(getattr(exc, "failed_gates", ()) or ()),
+                              "stack.py %s: the gated change failed" % action,
+                              getattr(exc, "wire_state", None))
+        raise
     # sh/F-P3-1: `install`/`update` record every --opt-in up front, but an opt-in is
     # kept only when the gated change happened in this command. A skipped (already
     # installed) tool, a failed installer, and a run with no rewire ran no gated
@@ -1499,8 +1534,16 @@ def cmd_install(c, action):
             failed_opt_ins = si.OPT_INS
     else:
         failed_opt_ins = si.OPT_INS
+    # r2el/F-C2-1: pass the rewire's wire state so _project_change_happened
+    # can excuse a planning-time project_files failure (a refused .gitignore)
+    # when the rewire's Graphify index ran. The helper already refuses to
+    # excuse a failure execute_wire itself recorded (not in failed_gates),
+    # so an execute failure still withdraws; and S2P's completed_gates mark
+    # means a refusing rewire that completed no project work reports the
+    # gate in failed_opt_ins via failed|failed_gates, not via the excuse.
+    rewire_w = rewired.get("wire_state") if rewired is not None else None
     forget_failed_opt_ins(c, view, result, failed_opt_ins,
-                          "stack.py %s: the gated change failed" % action)
+                          "stack.py %s: the gated change failed" % action, rewire_w)
     result["ok"] = ok
     if ok:
         migrate_as_side_effect(c, result)
@@ -1536,6 +1579,7 @@ class Wire:
         self.eff_changes = []
         self.leanctx_cmd = None
         self.leanctx_cfg = []     # command Changes (effective, gated)
+        self.leanctx_cfg_blocked = False  # a blocked lean-ctx config change was planned (repair cannot apply)
         self.instruction_plans = []  # lean-ctx rules block removals in CLAUDE.md / AGENTS.md (opt-in)
         self.post_plans = []
         self.env_plan = None
@@ -1722,6 +1766,7 @@ def build_wire(c, view, post_install=True):
                 w.leanctx_cfg.append(change)
                 w.items.append(_command_item(change.argv, change.description, "repair_tool_config", granted))
             elif change.kind == "blocked":
+                w.leanctx_cfg_blocked = True
                 if granted:
                     w.errors.append(change.description)
                     w.failed_gates.add("repair_tool_config")
@@ -2099,6 +2144,29 @@ def execute_wire(c, view, w, post_install=True):
                 result["drift"].append(change.description)
             elif change.kind == "blocked":
                 result["errors"].append(change.description)
+        blocked_paths = {str(change.path) for change in changes if change.kind == "blocked"}
+        # r2ehi/F-C2-1: judge each host gate on its own paths, mapped the way
+        # build_wire maps them (the finals enabling that gate alone change
+        # over the ungated plan), plus the gate's own files when they are
+        # blocked outright (no write is planned for them to diff). A gate
+        # whose file applied is completed even if a sibling gate's file
+        # failed; a skipped (CI) apply completes and fails no gate.
+        gate_paths = {}
+        if any(gate_flags.values()):
+            settings_key = str(hosts_mod.claude_settings_path(c.home, c.env))
+            static_owned = {
+                "disable_cm_plugin": {settings_key},
+                "remove_conflicting_hooks": {settings_key,
+                                             str(hosts_mod.codex_hooks_path(c.home, c.env))},
+            }
+            base_finals = _finals(plan_hosts(c, view, w, {}))
+            for gate, on in gate_flags.items():
+                if not on:
+                    continue
+                gate_finals = _finals(plan_hosts(c, view, w, {gate: True}))
+                gate_paths[gate] = {path for path, (before, after) in gate_finals.items()
+                                    if after != base_finals.get(path, [before, before])[1]}
+                gate_paths[gate] |= blocked_paths & static_owned.get(gate, set())
         applied = hosts_mod.apply(changes, c.env, c.home)
         if applied.skipped:
             result["host_writes_skipped"] = True
@@ -2107,15 +2175,23 @@ def execute_wire(c, view, w, post_install=True):
         result["backups"].extend(applied.backups)
         result["errors"].extend(applied.errors)
         result["notes"].extend(n for n in applied.notes if n not in result["notes"])
-        if applied.errors or any(ch.kind == "blocked" for ch in changes):
-            failed.update(g for g, on in gate_flags.items() if on)
-        elif not applied.skipped:
-            w.completed_gates.update(g for g, on in gate_flags.items() if on)
+        if not applied.skipped:
+            failed_paths = set(getattr(applied, "failed_paths", ()) or ())
+            # An error with no path (recording receipts) cannot be assigned
+            # to a gate, so it fails every opted-in host gate as before.
+            unpathable = bool(applied.errors) and not failed_paths
+            for gate, on in gate_flags.items():
+                if not on:
+                    continue
+                if unpathable or gate_paths.get(gate, set()) & (failed_paths | blocked_paths):
+                    failed.add(gate)
+                else:
+                    w.completed_gates.add(gate)
             # fh/F-P3-7: a drifting shared 'leanctx' entry yields an "info" not-disabling change,
             # neither an error nor blocked, yet the plugin stays enabled: the gated change did not
             # happen, so a fresh disable_cm_plugin opt-in must not be kept. A CI skip is above:
             # applied.skipped keeps the grant, as at 4b.
-            if gate_flags.get("disable_cm_plugin") and any(
+            if gate_flags.get("disable_cm_plugin") and "disable_cm_plugin" not in failed and any(
                     ch.kind == "info" and "not disabling" in ch.description for ch in changes):
                 failed.add("disable_cm_plugin")
                 w.completed_gates.discard("disable_cm_plugin")
@@ -2153,6 +2229,22 @@ def execute_wire(c, view, w, post_install=True):
             failed.add("repair_tool_config")
     if not ci and view.opt("repair_tool_config") and (w.leanctx_cfg or writes) and "repair_tool_config" not in failed:
         w.completed_gates.add("repair_tool_config")
+    if not ci and view.opt("repair_tool_config") and "leanctx" in w.wire_tools \
+            and "repair_tool_config" not in w.failed_gates and "repair_tool_config" not in failed \
+            and not w.leanctx_cfg and not getattr(w, "leanctx_cfg_blocked", False) \
+            and w.disabled is not None \
+            and not any(ch.kind == "blocked" or ch.changes_file for ch in w.instruction_plans):
+        # r2emd/F-C2-1 (repair_tool_config half): the config already matches
+        # what repair would set and no rules-block write is planned, and the
+        # disabled-tools handshake succeeded (w.disabled set, so the config
+        # plan verified disabled_tools rather than skipping the check). No
+        # command or write need run, so the gated state already holds (as
+        # wire accepts) and a leanctx-only rewire with no other work keeps
+        # the fresh opt-in instead of withdrawing it as if nothing ran.
+        # A blocked config change, a blocked or pending instruction plan, an
+        # unverified handshake, or CI never counts. This also covers a
+        # Wire that predates leanctx_cfg_blocked.
+        w.completed_gates.add("repair_tool_config")
     # 5c. lean-ctx telemetry off (opt-in)
     if view.opt("telemetry_off") and "leanctx" not in w.wire_tools and not ci:
         # leanctx is not wired in this command (not selected, or named but not installed), so the
@@ -2160,6 +2252,14 @@ def execute_wire(c, view, w, post_install=True):
         # A CI skip below is a reported skip, not a failure, so it never withdraws; and when
         # leanctx is wired and telemetry is already "off" the gated state already holds.
         failed.add("telemetry_off")
+    if view.opt("telemetry_off") and "leanctx" in w.wire_tools and w.telemetry == "off" and not ci \
+            and "telemetry_off" not in failed:
+        # r2el/F-C2-3: telemetry is already off, so the gated state already
+        # holds (as the project_files comment puts it) and no command need run.
+        # Record completion so a leanctx-only rewire with no other work keeps
+        # the fresh opt-in instead of withdrawing it as if nothing ran.
+        # None (an unknown status) never counts, and never under CI.
+        w.completed_gates.add("telemetry_off")
     if view.opt("telemetry_off") and "leanctx" in w.wire_tools and w.telemetry != "off":
         if ci:
             result["notes"].append("lean-ctx telemetry not changed (CI)")
@@ -2176,7 +2276,15 @@ def execute_wire(c, view, w, post_install=True):
         failed.add(LEANCTX_EXECUTE_GATE)
     if view.opt(LEANCTX_EXECUTE_GATE) and "leanctx" in w.wire_tools:
         change = plan_leanctx_execute_languages(c)
-        if change is not None and change.kind == "blocked":
+        if change is None and not ci and LEANCTX_EXECUTE_GATE not in failed:
+            # r2emd/F-C2-1: both languages are already allowed, so the gated
+            # state already holds (plan returns None only when the config
+            # parsed and both languages are present) and no write need run.
+            # Record completion so a leanctx-only rewire with no other work
+            # keeps the fresh opt-in instead of withdrawing it as if nothing
+            # ran. Never under CI.
+            w.completed_gates.add(LEANCTX_EXECUTE_GATE)
+        elif change is not None and change.kind == "blocked":
             failed.add(LEANCTX_EXECUTE_GATE)
             result["errors"].append(change.description)
         elif change is not None:
@@ -2232,6 +2340,7 @@ def execute_wire(c, view, w, post_install=True):
                 result["errors"].append("project .gitignore not changed: %s" % g["reason"])
             elif g is not None and g["written"]:
                 result["applied"].append(g["path"])
+                w.completed_gates.add("project_files")
         if w.index_plan is not None and not w.index_plan.blocked:
             res = run_plan_preserving_instructions(c, w.index_plan)
             result["notes"].extend(w.index_plan.disclosures)
@@ -2240,6 +2349,24 @@ def execute_wire(c, view, w, post_install=True):
                 result["errors"].append("graphify index: %s" % res["error"])
             else:
                 w.index_ran_ok = True
+        if not ci and "project_files" not in failed:
+            # r2emx/F-C2-1: record completion for the gated project change
+            # step 7 actually reached, so a post-install rewire whose only
+            # gated work is project_files (a .gitignore written here, one
+            # that was already correct, or a successful index) keeps a
+            # fresh root opt-in instead of withdrawing it as if nothing
+            # ran. An index that failed at execute stays in `failed` and
+            # still withdraws (K301). Never under CI: this is the non-CI
+            # branch, and a CI skip is a reported skip, not a completion.
+            if "project_files" in w.completed_gates or w.index_ran_ok:
+                w.completed_gates.add("project_files")
+            else:
+                try:
+                    fresh = si.plan_gitignore_block(c.project_dir())
+                except OSError:
+                    fresh = None
+                if fresh is not None and fresh.get("action") == "unchanged":
+                    w.completed_gates.add("project_files")
     result["failed_opt_ins"] = sorted(failed | w.failed_gates)
     result["errors"] = list(dict.fromkeys(result["errors"]))  # a problem seen at planning and again at apply is one problem
     return result

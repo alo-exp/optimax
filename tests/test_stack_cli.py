@@ -706,6 +706,19 @@ class InstallTests(StackCase):
         self.assertFalse(stack.si.opted_in("telemetry_off", self.home, self.env), result)
         self.assertIn("telemetry_off", result.get("opt_ins_not_kept", []), result)
 
+    def test_snapshot_failure_after_consent_withdraws_fresh_opt_in(self):
+        # r2exh/F-C2-1: record_consent runs before snapshot_files, which was outside
+        # any withdrawing try. An OSError there (an unreadable file, or a snapshot
+        # that cannot be written) must withdraw the fresh opt-in it just recorded:
+        # no gated step ran, so nothing it gates may stay granted.
+        with mock.patch.object(stack, "snapshot_files",
+                               side_effect=OSError("could not snapshot CLAUDE.md: permission denied")):
+            code, result = self.js("install", "--tools", "graphify", "--yes", "--opt-in", "telemetry_off")
+        self.assertEqual(code, 1, result)
+        self.assertIn("could not snapshot CLAUDE.md: permission denied", str(result.get("error")), result)
+        self.assertFalse(stack.si.opted_in("telemetry_off", self.home, self.env), result)
+        self.assertEqual(self.calls(), [])
+
     def test_failed_rewire_gate_withdraws_fresh_opt_in(self):
         # sh/F-P3-1: when the post-install rewire runs but its gated step fails (here
         # leanctx is not among the wired tools, so `telemetry off` cannot run), the
@@ -735,6 +748,85 @@ class InstallTests(StackCase):
         self.assertTrue(stack.si.opted_in("telemetry_off", self.home, self.env), result)
         self.assertNotIn("telemetry_off", result.get("opt_ins_not_kept", []), result)
         self.assertNotIn("telemetry_off", result.get("rewire", {}).get("failed_opt_ins", []), result)
+
+    @needs_toml
+    def test_rewire_keeps_fresh_execute_languages_opt_in_when_already_allowed(self):
+        # r2emd/F-C2-1 (execute-languages half): leanctx is the only wired
+        # tool and both gated languages are already allowed, so the
+        # post-install rewire plans no execute-languages write. The gated
+        # state already holds (plan_leanctx_execute_languages returns None,
+        # as wire accepts), so the fresh opt-in counts as completed and
+        # must be kept, not withdrawn as if no gated work had run.
+        self.fake_tools(("lean-ctx",))
+        self.hosts(codex=False)
+        code, result = self.js("wire", "--tools", "leanctx", "--platform", "claude", "--yes",
+                               "--opt-in", "leanctx_execute_languages")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(tomllib.loads(self.leanctx_toml.read_text())["execute_allowed_languages"],
+                         ["python", "javascript"], result)
+        self.assertTrue(stack.si.opted_in("leanctx_execute_languages", self.home, self.env), result)
+        stack.si.opt_out(["leanctx_execute_languages"], "test fixture", self.home, self.env)
+        self.assertFalse(stack.si.opted_in("leanctx_execute_languages", self.home, self.env))
+        code, result = self.js("update", "--tools", "leanctx", "--yes", "--platform", "claude",
+                               "--opt-in", "leanctx_execute_languages")
+        self.assertEqual(code, 0, result)
+        self.assertIn("rewire", result, result)
+        self.assertTrue(stack.si.opted_in("leanctx_execute_languages", self.home, self.env), result)
+        self.assertNotIn("leanctx_execute_languages", result.get("opt_ins_not_kept", []), result)
+        self.assertNotIn("leanctx_execute_languages", result.get("rewire", {}).get("failed_opt_ins", []), result)
+
+    @needs_toml
+    def test_rewire_keeps_fresh_telemetry_off_when_already_off(self):
+        # r2el/F-C2-3: leanctx is the only wired tool and its telemetry is
+        # already off, so the post-install rewire runs no leanctx config
+        # command and writes no instruction file. The gated state already
+        # holds (as the project_files comment puts it), so telemetry_off
+        # counts as completed and the fresh opt-in must be kept, not
+        # withdrawn as if no gated work had run.
+        self.fake_tools(("lean-ctx",))
+        self.hosts(codex=False)
+        code, result = self.js("wire", "--tools", "leanctx", "--platform", "claude", "--yes",
+                               "--opt-in", "repair_tool_config,telemetry_off")
+        self.assertEqual(code, 0, result)
+        self.assertIn('[telemetry]', self.leanctx_toml.read_text(), result)
+        self.assertIn('preference = "disabled"', self.leanctx_toml.read_text(), result)
+        self.assertTrue(stack.si.opted_in("telemetry_off", self.home, self.env), result)
+        stack.si.opt_out(["telemetry_off"], "test fixture", self.home, self.env)
+        self.assertFalse(stack.si.opted_in("telemetry_off", self.home, self.env))
+        code, result = self.js("update", "--tools", "leanctx", "--yes", "--platform", "claude",
+                               "--opt-in", "telemetry_off")
+        self.assertEqual(code, 0, result)
+        self.assertIn("rewire", result, result)
+        self.assertTrue(stack.si.opted_in("telemetry_off", self.home, self.env), result)
+        self.assertNotIn("telemetry_off", result.get("opt_ins_not_kept", []), result)
+        self.assertNotIn("telemetry_off", result.get("rewire", {}).get("failed_opt_ins", []), result)
+
+    @needs_toml
+    def test_rewire_keeps_fresh_repair_tool_config_opt_in_when_already_correct(self):
+        # r2emd/F-C2-1 (repair_tool_config half): leanctx is the only wired
+        # tool, the lean-ctx config already matches what repair would set
+        # and no rules-block write is planned, so the post-install rewire
+        # has no cfg command and no instruction write to run. The gated
+        # state already holds with the handshake verified (w.disabled set),
+        # so the fresh opt-in counts as completed and must be kept, not
+        # withdrawn as if no gated work had run.
+        self.fake_tools(("lean-ctx",))
+        self.hosts(codex=False)
+        code, result = self.js("wire", "--tools", "leanctx", "--platform", "claude", "--yes",
+                               "--opt-in", "repair_tool_config")
+        self.assertEqual(code, 0, result)
+        self.assertTrue(stack.si.opted_in("repair_tool_config", self.home, self.env), result)
+        config_before = self.leanctx_toml.read_text()
+        stack.si.opt_out(["repair_tool_config"], "test fixture", self.home, self.env)
+        self.assertFalse(stack.si.opted_in("repair_tool_config", self.home, self.env))
+        code, result = self.js("update", "--tools", "leanctx", "--yes", "--platform", "claude",
+                               "--opt-in", "repair_tool_config")
+        self.assertEqual(code, 0, result)
+        self.assertIn("rewire", result, result)
+        self.assertTrue(stack.si.opted_in("repair_tool_config", self.home, self.env), result)
+        self.assertNotIn("repair_tool_config", result.get("opt_ins_not_kept", []), result)
+        self.assertNotIn("repair_tool_config", result.get("rewire", {}).get("failed_opt_ins", []), result)
+        self.assertEqual(self.leanctx_toml.read_text(), config_before)
 
     @needs_toml
     def test_blocked_instruction_plan_does_not_keep_repair_tool_config_opt_in(self):
@@ -781,6 +873,74 @@ class InstallTests(StackCase):
         self.assertNotIn("project_files", result.get("rewire", {}).get("failed_opt_ins", []), result)
         self.assertNotIn("project_files", result.get("opt_ins_not_kept", []), result)
         self.assertTrue(stack.si.opted_in_for(self.proj, self.home, self.env), result)
+
+    def test_rewire_keeps_fresh_project_files_opt_in_when_gitignore_already_correct(self):
+        # r2emx/F-C2-1: agentmemory is the only wired tool and the project's
+        # .gitignore already contains the correct managed block, so the
+        # post-update rewire plans no .gitignore write and runs no index.
+        # The gated state already holds (as on the wire path), so the fresh
+        # root opt-in counts as completed and must be kept, not withdrawn
+        # as if no gated work had run.
+        self.fake_tools(("agentmemory",))
+        self.hosts(codex=False)
+        (self.proj / ".git").mkdir()
+        code, result = self.js("wire", "--tools", "agentmemory", "--platform", "claude", "--yes")
+        self.assertEqual(code, 0, result)
+        (self.proj / ".gitignore").write_text(stack.si.GITIGNORE_BLOCK)
+        code, result = self.js("update", "--tools", "agentmemory", "--yes", "--platform", "claude",
+                               "--opt-in", "project_files", "--project", str(self.proj))
+        self.assertEqual(code, 0, result)
+        self.assertIn("rewire", result, result)
+        self.assertTrue(stack.si.opted_in_for(self.proj, self.home, self.env), result)
+        self.assertNotIn("project_files", result.get("opt_ins_not_kept", []), result)
+        self.assertNotIn("project_files", result.get("rewire", {}).get("failed_opt_ins", []), result)
+
+    def test_rewire_keeps_fresh_project_files_opt_in_when_gitignore_written(self):
+        # r2emx/F-C2-1 (written branch): agentmemory is the only wired tool
+        # and the post-update rewire writes the .gitignore managed block in
+        # this command. That gated change happened here, so the fresh root
+        # opt-in must be kept, not withdrawn as if no gated work had run.
+        self.fake_tools(("agentmemory",))
+        self.hosts(codex=False)
+        (self.proj / ".git").mkdir()
+        code, result = self.js("wire", "--tools", "agentmemory", "--platform", "claude", "--yes")
+        self.assertEqual(code, 0, result)
+        self.put(self.proj / ".gitignore", "keep-me\n")
+        code, result = self.js("update", "--tools", "agentmemory", "--yes", "--platform", "claude",
+                               "--opt-in", "project_files", "--project", str(self.proj))
+        self.assertEqual(code, 0, result)
+        self.assertIn("rewire", result, result)
+        self.assertIn("keep-me\n", (self.proj / ".gitignore").read_text(), result)
+        self.assertIn("agentmemory managed block", (self.proj / ".gitignore").read_text(), result)
+        self.assertTrue(stack.si.opted_in_for(self.proj, self.home, self.env), result)
+        self.assertNotIn("project_files", result.get("opt_ins_not_kept", []), result)
+        self.assertNotIn("project_files", result.get("rewire", {}).get("failed_opt_ins", []), result)
+
+    def test_update_keeps_fresh_project_files_opt_in_when_gitignore_refused_but_index_runs(self):
+        # r2el/F-C2-1 (install/update path): agentmemory+graphify are wired, a
+        # fresh project_files opt-in is given for this root, the .gitignore
+        # plan is refused at planning (project_files in the rewire's failed
+        # gates), and the Graphify index runs successfully in the
+        # post-update rewire. A gated project change demonstrably happened
+        # in this command, so the planning failure is reported without
+        # withdrawing the fresh root grant (as on the wire path). The
+        # refusal still fails the command.
+        self.fake_installers()
+        self.fake_tools(("agentmemory", "graphify", "graphify-mcp"))
+        self.hosts(codex=False)
+        (self.proj / ".git").mkdir()
+        code, result = self.js("wire", "--tools", "agentmemory,graphify", "--yes", "--platform", "claude")
+        self.assertEqual(code, 0, result)
+        (self.proj / ".gitignore").write_text("# === agentmemory managed block ===\n.agentmemory/*\n")  # no end marker
+        code, result = self.js("update", "--tools", "graphify", "--yes", "--platform", "claude",
+                               "--opt-in", "project_files", "--project", str(self.proj))
+        self.assertEqual(code, 1, result)
+        self.assertFalse(result["ok"], result)
+        self.assertIn("rewire", result, result)
+        self.assertTrue(any(".gitignore" in e and "end marker" in e for e in result["rewire"].get("errors", [])), result)
+        self.assertTrue((self.proj / "graphify-index-built").exists(), result)
+        self.assertTrue(stack.si.opted_in_for(self.proj, self.home, self.env), result)
+        self.assertNotIn("project_files", result.get("opt_ins_not_kept", []), result)
 
     def test_version_probe_and_installer_use_absolute_path_entries_only(self):
         shadow = self.base / "shadow"
@@ -5487,6 +5647,39 @@ class FailedGateWithdrawsOptInTests(StackCase):
         self.assertFalse(stack.si.opted_in("disable_cm_plugin", self.home, self.env))
         self.assertFalse(stack.si.opted_in("remove_conflicting_hooks", self.home, self.env))
 
+    @needs_toml
+    def test_only_the_failing_host_gate_is_withdrawn_when_the_other_gate_applies(self):
+        # r2ehi/F-C2-1: step 4 must judge each host gate on its own paths.
+        # The Claude plugin-disable write succeeds while the Codex hooks
+        # file is blocked (invalid JSON), so only remove_conflicting_hooks
+        # is withdrawn; disable_cm_plugin is completed and kept.
+        self.full_stack()
+        # Claude: valid shared leanctx wiring + enabled plugin + removable hooks.
+        self.put(self.claude_json, {"numStartups": 3})
+        settings = {
+            "enabledPlugins": {"lean-ctx@lean-ctx": True},
+            "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+                {"type": "command", "command": "lean-ctx hook rewrite"}]}],
+                      "PostToolUse": [{"matcher": "Bash", "hooks": [
+                {"type": "command", "command": "lean-ctx hook observe"}]}]},
+        }
+        self.put(self.settings, settings)
+        # Codex: hooks file is invalid JSON -> blocked change for that gate only.
+        self.put(self.codex_hooks, "{ not json")
+        code, result = self.js("wire", "--tools", "leanctx", "--yes", "--platform", "both",
+                               "--opt-in", "disable_cm_plugin,remove_conflicting_hooks")
+        self.assertEqual(code, 1, result)
+        # The plugin gate's own file actually applied.
+        self.assertIs(self.jread(self.settings)["enabledPlugins"]["lean-ctx@lean-ctx"], False, result)
+        self.assertTrue(stack.si.opted_in("disable_cm_plugin", self.home, self.env), result)
+        self.assertFalse(stack.si.opted_in("remove_conflicting_hooks", self.home, self.env), result)
+        self.assertNotIn("disable_cm_plugin", result.get("failed_opt_ins", []), result)
+        self.assertNotIn("disable_cm_plugin", result.get("opt_ins_not_kept", []), result)
+        self.assertIn("remove_conflicting_hooks", result.get("failed_opt_ins", []), result)
+        self.assertIn("remove_conflicting_hooks", result.get("opt_ins_not_kept", []), result)
+        # And the Claude conflicting hooks were removed by this command.
+        self.assertNotIn("lean-ctx hook rewrite", json.dumps(self.jread(self.settings)), result)
+
     def test_a_failed_project_index_does_not_keep_the_project_files_opt_in(self):
         self.full_stack()
         (self.proj / ".git").mkdir()
@@ -5530,18 +5723,24 @@ class FailedGateWithdrawsOptInTests(StackCase):
         self.assertTrue(stack.si.opted_in_for(self.proj, self.home, self.env), result)
         self.assertTrue((self.proj / "graphify-index-built").exists(), result)
 
-    def test_a_refused_gitignore_never_reaches_a_ci_skipped_index_keeps_the_project_files_opt_in(self):
-        # r2em/F-C2-1 (CI companion): a CI skip is a reported skip, not a
-        # failure. A refused .gitignore alongside planned index work that CI
-        # skips keeps the fresh root grant; only an execute failure or an
-        # index that never ran for another reason withdraws it.
+    def test_a_refused_gitignore_with_a_ci_skipped_index_does_not_keep_the_project_files_opt_in(self):
+        # r2e0b/F-C2-1 (S6, option a; flips the K301 CI companion): the
+        # .gitignore plan is refused at planning (a failure path), and the
+        # planned Graphify index is skipped under CI, so neither gated
+        # project change ran (.gitignore not written, index not run). A
+        # planned-but-never-run index cannot excuse the planning failure:
+        # the fresh root grant is withdrawn and project_files is in
+        # opt_ins_not_kept, as on every failure path. Under CI only an
+        # unchanged .gitignore excuses a failed project_files gate.
         self.refused_gitignore()
         code, result = self.js("wire", "--tools", "agentmemory,graphify", "--yes", "--platform", "claude",
                                "--opt-in", "project_files", "--project", str(self.proj), env={"CI": "true"})
         self.assertEqual(code, 1, result)  # the refused .gitignore is still a planning error
         self.assertIn("project_files", result.get("failed_opt_ins", []), result)
-        self.assertTrue(stack.si.opted_in_for(self.proj, self.home, self.env), result)
-        self.assertNotIn("project_files", result.get("opt_ins_not_kept", []), result)
+        self.assertIn("project_files", result.get("opt_ins_not_kept", []), result)
+        self.assertFalse(stack.si.opted_in_for(self.proj, self.home, self.env), result)
+        self.assertFalse(stack.si.opted_in("project_files", self.home, self.env), result)
+        self.assertFalse((self.proj / "graphify-index-built").exists(), result)
 
     def test_a_refused_gitignore_with_an_index_that_never_ran_does_not_keep_the_project_files_opt_in(self):
         # r2em/F-C2-1 (never-ran path): execute_wire returns on a manifest-write
@@ -6488,6 +6687,53 @@ class DiffRedactionUnitTests(unittest.TestCase):
         label = str(path).lstrip("/\\")
         self.assertEqual(stack.unified('X=1\n', 'X=2\n', path),
                          "--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n-X=1\n+X=2\n" % (label, label))
+
+    def test_env_managed_block_with_non_utf8_line_encodes_as_strict_utf8_in_diff(self):
+        # r2el/F-C2-2: a non-UTF-8 byte inside the .env managed block is read
+        # losslessly (surrogateescape); the replaced line must not carry a lone
+        # surrogate into the human or --json diff.
+        bad = "\udcff"
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            env_file = home / ".agentmemory" / ".env"
+            env_file.parent.mkdir(parents=True)
+            env_file.write_bytes(b"# === optimax context-stack managed block ===\nBAD=\xff\n# === end optimax context-stack managed block ===\n")
+            ctx = stack.si.Context(home=home, env={}, platform="linux", machine="x86_64")
+            plan = stack.si.plan_agentmemory_env(ctx)
+            self.assertEqual(plan["action"], "replace", plan)
+            before = stack._read_text_lossless(env_file)
+            self.assertIn(bad, before)
+            diff = stack.unified(before, plan["text"], plan["path"])
+        self.assertNotIn(bad, diff)
+        self.assertIn("\\udcff", diff)
+        diff.encode("utf-8")
+        json.dumps({"diff": diff}, ensure_ascii=False).encode("utf-8")
+        json.dumps({"diff": diff}).encode("utf-8")
+
+    def test_gitignore_managed_block_with_non_utf8_line_encodes_as_strict_utf8_in_diff(self):
+        # r2exh/F-C2-2: same root via plan_gitignore_block's lossless "before".
+        bad = "\udcff"
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "proj"
+            project.mkdir()
+            (project / ".gitignore").write_bytes(
+                b"# === agentmemory managed block ===\nBAD=\xff\n# === end agentmemory managed block ===\n")
+            plan = stack.si.plan_gitignore_block(project)
+            self.assertEqual(plan["action"], "repair", plan)
+            self.assertIn(bad, plan["before"])
+            diff = stack.unified(plan["before"], plan["text"], plan["path"])
+        self.assertNotIn(bad, diff)
+        self.assertIn("\\udcff", diff)
+        diff.encode("utf-8")
+        json.dumps({"diff": diff}, ensure_ascii=False).encode("utf-8")
+        json.dumps({"diff": diff}).encode("utf-8")
+
+    def test_unified_diff_escapes_non_surrogateescape_lone_surrogates_too(self):
+        # Advisor S1: every lone surrogate U+D800-U+DFFF, not only \\udc80-\\udcff.
+        diff = stack.unified("A=\ud800\n", "A=1\n", Path("/home/u/.agentmemory/.env"))
+        self.assertNotIn("\ud800", diff)
+        self.assertIn("\\ud800", diff)
+        diff.encode("utf-8")
 
 
 class ChildEnvScratchTests(unittest.TestCase):

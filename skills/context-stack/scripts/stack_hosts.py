@@ -105,6 +105,7 @@ class ApplyResult:
     applied: List[str] = field(default_factory=list)
     backups: List[str] = field(default_factory=list)
     errors: List[str] = field(default_factory=list)
+    failed_paths: List[str] = field(default_factory=list)
     skipped: bool = False
     reason: Optional[str] = None
     notes: List[str] = field(default_factory=list)
@@ -1466,6 +1467,7 @@ def apply(changes: Iterable[Change], env: Optional[Mapping[str, str]] = None, ho
                      if _under_root(str(target), os.path.realpath(str(r)))), None)
         if root is None:
             result.errors.append("{} resolves outside its host root; refusing to write".format(path))
+            result.failed_paths.append(key)
             continue
         try:
             try:
@@ -1475,6 +1477,7 @@ def apply(changes: Iterable[Change], env: Optional[Mapping[str, str]] = None, ho
             current = original.decode("utf-8-sig") if original is not None else None
         except (OSError, UnicodeDecodeError) as exc:
             result.errors.append("cannot read {}: {}".format(path, exc))
+            result.failed_paths.append(key)
             continue
         expected = current
         stale = False
@@ -1485,6 +1488,7 @@ def apply(changes: Iterable[Change], env: Optional[Mapping[str, str]] = None, ho
             expected = change.after
         if stale:
             result.errors.append("{} changed since it was planned; refusing to overwrite (re-run plan)".format(path))
+            result.failed_paths.append(key)
             continue
         final = chain[-1].after
         replacements = {key: replacement for change in chain for key, replacement in change.plugin_replacements.items()}
@@ -1496,6 +1500,8 @@ def apply(changes: Iterable[Change], env: Optional[Mapping[str, str]] = None, ho
                        if blocked or not isinstance(entry, dict) or not isinstance(servers, dict)
                        or servers.get(name) != entry]
             if missing:
+                if key not in result.failed_paths:
+                    result.failed_paths.append(key)
                 settings = json.loads(final)
                 for plugin in missing:
                     settings["enabledPlugins"][plugin] = True
@@ -1516,6 +1522,7 @@ def apply(changes: Iterable[Change], env: Optional[Mapping[str, str]] = None, ho
                     _atomic_write(backup, original, root=state_root, private_dir=True)
                 except OSError as exc:
                     result.errors.append("could not back up {} before writing ({}); left it unchanged".format(path, exc))
+                    result.failed_paths.append(key)
                     continue
                 result.backups.append(str(backup))
             try:
@@ -1524,6 +1531,7 @@ def apply(changes: Iterable[Change], env: Optional[Mapping[str, str]] = None, ho
                 _atomic_write(target, stack_write.preserve_bom(final, original), root=root)
             except OSError as exc:
                 result.errors.append("could not write {}: {}".format(path, exc))
+                result.failed_paths.append(key)
                 continue
             try:
                 _validate_written(target, written)
@@ -1538,6 +1546,7 @@ def apply(changes: Iterable[Change], env: Optional[Mapping[str, str]] = None, ho
                 except OSError as inner:
                     restored = "COULD NOT restore {} ({}); backup is {}".format(path, inner, backup)
                 result.errors.append("post-write validation failed for {} ({}); {}".format(path, exc, restored))
+                result.failed_paths.append(key)
                 continue
             result.applied.append(key)
         for change in chain:
