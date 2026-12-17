@@ -16,8 +16,8 @@ Severity is the triaged severity: S1 Critical, S2 High, S3 Medium, S4 Low. Line 
 |---|---|---|---|---|
 | S1 Critical | 0 | 0 | 0 | 0 |
 | S2 High | 1 | 0 | 0 | 1 |
-| S3 Medium | 11 | 0 | 0 | 11 |
-| S4 Low | 11 | 61 | 5 | 77 |
+| S3 Medium | 13 | 0 | 0 | 13 |
+| S4 Low | 17 | 109 | 5 | 131 |
 
 The review reported four of the five "could do later" items as Medium. They are listed as Low here because they are hardening, not live defects.
 
@@ -210,6 +210,70 @@ The review reported four of the five "could do later" items as Medium. They are 
 - **Problem:** The build passes all four, though `CONTRACT.md` states each rule as mandatory and `website.md:39` says contract breaks fail the build.
 - **Why deferred:** The checks and the claim are unchanged from 0.7.5.
 - **Fix:** Enforce the four rules in `content.mjs`, or say which rules the build checks. Add four must-fail fixtures to the contract test group in `content.test.js`.
+
+### D24. Ledger docs present purpose as optional beside complexity and needed (S3)
+
+- **Source:** `r2exh/F-C4-2`
+- **Where:** `site/content/docs/ledger-and-controller.md:35`; `skills/optimax/scripts/performance.py:2744`
+- **Problem:** The when-known wording presents purpose, complexity and needed as independently optional. The code refuses complexity or needed without purpose, which the site wording permits.
+- **Why deferred:** The wording and the refusal are both unchanged from 0.7.5, and 0.7.6 does not claim to address them.
+- **Fix:** State that complexity or needed true requires purpose. Add a doc test asserting line 35 states the requirement.
+
+### D25. Site docs overstate that older controllers cannot read a relocated ledger (S4)
+
+- **Source:** `r3emd/F-C3-1`
+- **Where:** `site/content/docs/ledger-and-controller.md:78`; `tests/fixtures/controller/v075/performance.py:751`
+- **Problem:** The sentence at line 78 says older controllers cannot read a relocated ledger. The 0.7.5 fixture follows same-syntax relocations, so the claim overstates the limit and only makes users more cautious.
+- **Why deferred:** The sentence is unchanged from 0.7.5, and overstating the limit leads nobody to a harmful action.
+- **Fix:** Qualify the claim to other-system path syntax roots, as calculator.md:61 does. Extend the doc test to assert the qualification on both site pages.
+
+### D26. Verification docs show bare python commands without the -B flags (S4)
+
+- **Source:** `r3ehi/F-P4a1-3`
+- **Where:** `docs/VERIFICATION.md:177`
+- **Problem:** Lines 177 and 178 omit the -B and -I -B flags. The build script and the test bootstrap disable bytecode, so the bare commands work and write nothing.
+- **Why deferred:** The lines are unchanged from 0.7.5, and the bare commands work due to the in-process flags.
+- **Fix:** Show the -B test form and the -I -B build form. Extend the owned-docs test to include docs markdown or assert the flags in this file.
+
+### D27. README stack example omits the -I and -B flags (S4)
+
+- **Source:** `r3ehi/F-P4a1-4`
+- **Where:** `README.md:140`; `skills/context-stack/scripts/stack.py:35`
+- **Problem:** Line 140 omits both flags. stack.py sets sys.dont_write_bytecode itself, so nothing wrong happens on that path.
+- **Why deferred:** The line is unchanged from 0.7.5 and stack.py sets sys.dont_write_bytecode itself.
+- **Fix:** Change the example to the -I -B form. Add a doc test requiring -I -B for stack.py calls in README.md.
+
+### D28. Context-stack skill command form omits the -B flag (S4)
+
+- **Source:** `r3ehi/F-P5-3`
+- **Where:** `skills/context-stack/SKILL.md:32`; `skills/optimax/SKILL.md:129`
+- **Problem:** Line 32 shows python3 -I without -B. stack.py sets sys.dont_write_bytecode itself, so the mismatch with the optimax SKILL.md:129 form causes no wrong behaviour.
+- **Why deferred:** The form is unchanged from 0.7.5 and stack.py sets sys.dont_write_bytecode itself.
+- **Fix:** Add -B to the documented command form. Add a docs test asserting every documented python3 -I command also carries -B.
+
+### D29. Install stack examples omit the -B flag (S4)
+
+- **Source:** `r3exh/F-P4a1-2`
+- **Where:** `INSTALL.md:88`; `skills/context-stack/scripts/stack.py:35`
+- **Problem:** The INSTALL.md:88 to 93 block uses python3 -I without -B. stack.py sets sys.dont_write_bytecode itself, so nothing goes wrong.
+- **Why deferred:** The lines match 0.7.5 and stack.py sets sys.dont_write_bytecode itself, the same handling as the deferred README omission.
+- **Fix:** Change the block to the -I -B form. Add a doc check for variable-form stack calls requiring -I -B.
+
+### D30. Diff headers keep a raw surrogate from a non-UTF-8 path (S3)
+
+- **Source:** `r3exh/F-C2-1`
+- **Where:** `skills/context-stack/scripts/stack.py:420`; `skills/context-stack/scripts/stack.py:427`
+- **Problem:** Replay showed a raw surrogate path in the diff headers, which then fail UTF-8 encoding despite the escape promise at stack.py:432. Content lines are escaped, but the path label is not.
+- **Why deferred:** 0.7.5 unified also built its label from the raw path, so this predates 0.7.6.
+- **Fix:** Apply the surrogate escape to the label and headers too. Extend the unified tests with a surrogate path asserting an escaped, encodable diff.
+
+### D31. Contributing setup omits the Python 3.9 floor (S4)
+
+- **Source:** `r3emx/F-P5-2`
+- **Where:** `site/content/docs/contributing.md:30`; `skills/optimax/scripts/work_breakdown.py:6`
+- **Problem:** Line 30 says the code needs Python 3, omitting the 3.9 floor. The graphlib import already needed 3.9, so this is a pre-existing wording gap with no supported-path impact.
+- **Why deferred:** The sentence is identical in 0.7.5 and graphlib already needed Python 3.9 there.
+- **Fix:** Say Python 3.9 or newer in the setup section. Add a docs test asserting the floor is stated.
 
 ## 0.7.6 Lows (fix in 0.7.7)
 
@@ -609,6 +673,343 @@ Each was found by the 0.7.6 review in code or docs that 0.7.6 changed, and triag
 - **Where:** `site/content/docs/testing-and-verification.md:31`; `tests/test_doc_commands.py:882-885,1605-1609,1951-1964`
 - **Problem:** Some doc tests run subprocesses, so "reads documents only" is not exact. The page's disclaimer about host compliance stays true.
 - **Fix:** Say the doc tests read documents and run a few bundled commands.
+
+### L62. Install page overstates standing-default denial without recorded user id (S4)
+
+- **Source:** `r2sl/F-C4-3`
+- **Where:** `skills/optimax/scripts/dispatch_guard.py:1163`; `site/content/help/install.md:107`
+- **Problem:** The install page says a standing default ON denies every helper dispatch and blocks Stop. The code denies only on ON plus a safe recorded user ID, so the sentence overstates enforcement. Troubleshooting states the qualifier correctly.
+- **Fix:** Qualify the install sentence to a standing default ON with a recorded user id. Add a doc test for the qualifier and a guard test with no recorded id.
+
+### L63. Unknown Context Mode note is skipped once overlap tools are already hidden (S4)
+
+- **Source:** `r2sl/F-C4-5`
+- **Where:** `skills/context-stack/scripts/stack.py:1694`; `site/content/docs/context-stack.md:32`
+- **Problem:** stack.py gates the unknown-state note on overlap names in the live list, so plan and wire print nothing once the tools are already hidden. This is contrary to the docs promise to name the unreadable config and the tools kept hidden. Behaviour stays correct and verify warns.
+- **Fix:** Name the unreadable config and kept tools even when the live overlap list is empty, or qualify the website promise. Add a planning test with an unreadable host config and all overlap tools already hidden.
+
+### L64. SYSTEMROOT substring skip can mask a scrubbed child env (S4)
+
+- **Source:** `r2e0/F-C1-1`
+- **Where:** `tests/test_platform_guards.py:1553`
+- **Problem:** The scan skips a whole function if the substring SYSTEMROOT appears anywhere in its source, even in a comment or assigned to a different env dict. A scrubbed env lacking SYSTEMROOT passed to a child on Windows would be missed. Every current suite function passes SYSTEMROOT today, so no behaviour is broken.
+- **Fix:** Check that SYSTEMROOT is carried into the specific env passed to the child call. Add cases for a comment-only mention and for assignment to a different dict, both of which must be flagged.
+
+### L65. Request-file doc test passes from unrelated occurrences in the file (S4)
+
+- **Source:** `r2e0/F-C3-1`
+- **Where:** `tests/test_doc_commands.py:3346`; `skills/optimax/references/calculator.md:104`
+- **Problem:** The test asserts the phrases across the whole calculator.md file. Deleting the request-file clause from the denial paragraph at line 104 still passes via occurrences elsewhere. The doc itself is correct today.
+- **Fix:** Scope the test to the denial paragraph and assert both phrases there.
+
+### L66. Lenient off backup is named from the requested spelling, not the owner (S4)
+
+- **Source:** `r2el/F-C1-1`
+- **Where:** `skills/optimax/scripts/performance.py:2498`; `skills/optimax/references/calculator.md:69`
+- **Problem:** The new lenient-off path writes the backup through the requested-spelling engine instead of the owner engine, as doctor repair does. The backup name differs from the ledger name in calculator.md:69 only in letter case. ledger_backup still reports the true path.
+- **Fix:** Route the lenient-off backup through checker as repair does. Add a case-variant damaged-ledger off test asserting the backup name uses the owner ledger spelling.
+
+### L67. Py launcher doc test never checks the when-no-python3 condition (S4)
+
+- **Source:** `r2el/F-C3-2`
+- **Where:** `tests/test_doc_commands.py:353`; `skills/context-stack/SKILL.md:35`
+- **Problem:** The new test asserts the launcher names file-wide and never checks the when-no-python3.x condition at SKILL.md:35. Removing that condition would still pass and leave an unconditional Windows direction.
+- **Fix:** Scope the test to that sentence and assert the condition together with the launcher names.
+
+### L68. Shell-safe doc test allows phrases detached from the shell-safe claim (S4)
+
+- **Source:** `r2el/F-C3-3`
+- **Where:** `tests/test_doc_commands.py:3354`; `skills/optimax/references/calculator.md:104`
+- **Problem:** The test asserts the placeholder phrases independently over the whole file. Moving them away from the shell-safe claim in calculator.md or platforms.md would still pass.
+- **Fix:** Assert both phrases occur in the same sentence or paragraph as shell-safe in each file.
+
+### L69. Stop placeholder note can follow text with no placeholder left (S4)
+
+- **Source:** `r2emd/F-C1-1`
+- **Also found by:** round 2 XHigh rung (`r2exh/F-C3-2`).
+- **Where:** `skills/optimax/scripts/dispatch_guard.py:1967`; `CHANGELOG.md:154`
+- **Problem:** has_placeholder is computed from the untrimmed lines, and the note is appended after the drop loops may have removed every placeholder line. This contradicts the note semantics in CHANGELOG.md:154, where no placeholder means no substitution note.
+- **Fix:** Recompute has_placeholder on the kept lines before appending the note. Add a test where placeholder lines are dropped and the note count is zero, and a case where one survives and the count is one.
+
+### L70. Testing page credits test_session_policy with execution contract coverage (S4)
+
+- **Source:** `r2emd/F-C4-2`
+- **Where:** `site/content/docs/testing-and-verification.md:38`; `tests/test_performance.py:1049`
+- **Problem:** The row edited in 0.7.6 credits test_session_policy.py with execution contract helpers it does not test. Those assertions are in test_performance.py. This is a cosmetic doc mismatch.
+- **Fix:** Remove the execution contract claim from the test_session_policy.py row. Add a doc test asserting the row does not claim that coverage.
+
+### L71. Doctor repair note names the backup from the requested spelling (S4)
+
+- **Source:** `r2ehi/F-C1-2`
+- **Where:** `skills/optimax/scripts/performance.py:2318`; `skills/optimax/scripts/performance.py:2353`
+- **Problem:** Case-variant repair writes the backup under the owner spelling through checker, while the note names self.path.name, the requested spelling. The mismatch is letter case only on a case-insensitive disk, but the note names the wrong-case file.
+- **Fix:** Build the note from the checker ledger name. Add a case-variant doctor repair test asserting the backup name appears in the note.
+
+### L72. TOML rerun fallback differs from the found-on-PATH docs claim (S4)
+
+- **Source:** `r2ehi/F-C3-1`
+- **Where:** `INSTALL.md:84`; `skills/context-stack/scripts/stack.py:164`
+- **Problem:** The fallback python3.11 at stack.py:164 differs from the INSTALL.md:84 claim that the rerun interpreter is found on PATH. The same refusal says to install Python 3.11 first, and running the fallback fails visibly with no side effect.
+- **Fix:** Qualify the docs so the fallback is described as a name to install or probe when none is found. Add a test with an empty PATH asserting the rerun claim holds.
+
+### L73. Ledger docs omit the abandoned exclusion from unverified_runs (S4)
+
+- **Source:** `r2exh/F-C4-1`
+- **Where:** `site/content/docs/ledger-and-controller.md:108`; `skills/optimax/scripts/performance.py:1879`
+- **Problem:** Line 108, the 0.7.6 text for the new unverified_runs, omits the abandoned-run exclusion stated in performance.py:1879. It is an incomplete description that leads nobody to a wrong action.
+- **Fix:** Add that an abandoned run is not listed, mirroring calculator.md:65. Add a doc test for the exclusion on this page.
+
+### L74. Ladder docstring describes only v5 and v6 ladders, never the v7 default (S4)
+
+- **Source:** `r2emx/F-C1-2`
+- **Where:** `skills/optimax/scripts/ladder.py:36`; `skills/optimax/references/policy.md:97`
+- **Problem:** The 0.7.6-edited docstring names v7 as the default, but its registry text describes only v5 and v6 ladders with design at index 4. It never describes the v7 ladders. This is incomplete docs with no wrong behaviour.
+- **Fix:** Describe the v7 ladders and the design floor 0 in the docstring. Extend the ladder docstring test to assert the v7 design start.
+
+### L75. Troubleshooting omits the abandoned exclusion from unverified_runs (S4)
+
+- **Source:** `r2emx/F-C4-1`
+- **Where:** `site/content/help/troubleshooting.md:122`; `skills/optimax/scripts/performance.py:1879`
+- **Problem:** The 0.7.6-edited line 122 says every verified-false assessment is listed in unverified_runs, but abandoned runs are excluded. This is incomplete wording with no wrong behaviour.
+- **Fix:** Add the abandoned-run exclusion, mirroring calculator.md:65. Add a doc test asserting the troubleshooting sentence carries it.
+
+### L76. Escaped quote in a secret query value ends redaction and shows the tail (S4)
+
+- **Source:** `r3e0/F-C2-1`
+- **Where:** `skills/context-stack/scripts/stack_redact.py:29`; `skills/context-stack/SKILL.md:93`
+- **Problem:** The quote stop at line 29 shows the tail after an escaped quote in a query value. The trigger needs a raw double quote, which is illegal unencoded in a URL query, so it is a malformed-input edge with no likely user path.
+- **Fix:** Do not stop the hidden span at an escaped quote. Add a stack CLI test with an escaped-quote token asserting the tail is absent from the diff.
+
+### L77. Plus-prefixed secret env line is left unmasked in diffs (S4)
+
+- **Source:** `r3e0/F-C2-2`
+- **Where:** `skills/context-stack/scripts/stack.py:245`; `skills/context-stack/SKILL.md:93`
+- **Problem:** The secret env line pattern leaves a plus-prefixed TOKEN assignment unmasked despite the claim at stack.py:250 that no line is exempted by prefix. A plus-plus content line is not a valid dotenv assignment, so the consequence on a supported path is negligible.
+- **Fix:** Allow repeated leading diff signs and a space before the secret name in the pattern. Extend the header-like content test with plus-plus and minus-space forms asserting the secret is absent.
+
+### L78. Changelog headless bullet states denial without the root and user id limits (S4)
+
+- **Source:** `r3e0/F-C3-2`
+- **Where:** `CHANGELOG.md:583`; `skills/optimax/scripts/dispatch_guard.py:1210`
+- **Problem:** CHANGELOG.md:583 says helper dispatch is denied without qualification. The next bullets at lines 584 and 585 state the recorded-user-id and root-only limits, so no reader is led to a wrong action.
+- **Fix:** Qualify line 583 with from the root and with a recorded user id. Add a changelog doc test mirroring the line 585 test.
+
+### L79. Both host gates are withdrawn when the shared settings file fails for one gate (S4)
+
+- **Source:** `r3el/F-C2-1`
+- **Where:** `skills/context-stack/scripts/stack.py:2186`; `CHANGELOG.md:475`
+- **Problem:** Both gates claim settings.json and are withdrawn when apply adds it to failed_paths for a replacement missing at apply time. This needs the shared config to change mid-command. Hook removal applied, but both gates are withdrawn, contrary to CHANGELOG.md:475.
+- **Fix:** Withdraw a gate on its own change outcome, not shared file membership alone. Extend the failing-gate test with a stale replacement case asserting the hook-removal gate is kept.
+
+### L80. Triple-quoted disabled tool keeps stray quotes in the kept-tools note (S4)
+
+- **Source:** `r3el/F-C2-2`
+- **Where:** `skills/context-stack/scripts/stack.py:1189`
+- **Problem:** The slice at line 1189 keeps two stray quotes on each side for a triple-quoted disabled_tools entry in the fallback added in 0.7.6. The result only feeds a note, which then lists a polluted tool name.
+- **Fix:** Strip the triple quotes when slicing a multi-line string body. Add a no-tomllib test with a triple-quoted entry asserting the clean name appears in the note.
+
+### L81. Placeholder reserve test cannot catch removal of the reserve (S4)
+
+- **Source:** `r3emd/F-C1-1`
+- **Where:** `tests/test_dispatch_guard.py:3075`; `skills/optimax/scripts/dispatch_guard.py:1979`
+- **Problem:** The second shedding pass keeps the placeholder note even if the reserve at line 1979 is removed, so the assertions cannot catch that mutation. The case loses a line silently and no assertion checks it. This is static trace only.
+- **Fix:** Assert the omitted-lines note in the direct case, or assert the surviving line set equals the reserved computation.
+
+### L82. TOML literal URL secret tail leaks through the re-encoded basic string (S4)
+
+- **Source:** `r3emd/F-C2-2`
+- **Where:** `skills/context-stack/scripts/stack.py:312`; `skills/context-stack/scripts/stack_redact.py:29`
+- **Problem:** The TOML view re-encodes a literal URL as a basic string, and the redactor stops the hidden value at the escaped quote, leaking the tail. This is contrary to the redactor comment and the SKILL.md:93 promise. A raw quote in a query secret is rare.
+- **Fix:** Make URL masking handle the escaped quote in the re-encoded value. Add a diff redaction test with a literal-string URL containing a quote asserting the tail is absent.
+
+### L83. Site install page omits the Windows py and bare fallback reruns (S4)
+
+- **Source:** `r3emd/F-C3-2`
+- **Where:** `site/content/help/install.md:14`; `skills/context-stack/scripts/stack.py:155`
+- **Problem:** The page changed in 0.7.6 omits the Windows py launcher and bare python3.11 reruns that stack.py:155 produces. The exact rerun command is printed, so nobody is misled.
+- **Fix:** Add the Windows py launcher and bare fallback sentences. Add this page to the doc test tuples for the rerun forms.
+
+### L84. Detected login ending in -model-perf is rejected as unsafe (S4)
+
+- **Source:** `r3ehi/F-P1-1`
+- **Where:** `skills/optimax/scripts/identity.py:30`; `skills/optimax/references/calculator.md:72`
+- **Problem:** identity.py:30 rejects a detected id ending in -model-perf. The result is the documented ask-for-the-id stop in calculator.md:72, and the identity test pins it as intended, so nobody is led to a wrong action. The same id works when passed explicitly.
+- **Fix:** Accept the -model-perf ending in normalize, matching the explicit-id path. Add an identity test asserting detection of such a login yields a candidate.
+
+### L85. Abandon stray-ledger message joins texts with doubled punctuation (S4)
+
+- **Source:** `r3ehi/F-P1-2`
+- **Where:** `skills/optimax/scripts/performance.py:3856`; `CHANGELOG.md:252`
+- **Problem:** Line 3856 joins its text onto the abandon refusal that already ends in a full stop, giving a doubled-punctuation splice. It is a cosmetic flaw in the text CHANGELOG.md:252 claims is kept cleanly.
+- **Fix:** Strip the trailing full stop from the base text before joining, or join with a full stop and space. Extend the subdirectory abandon test to assert no doubled punctuation.
+
+### L86. Codex stack-tool and overflow denials end with a period (S4)
+
+- **Source:** `r3ehi/F-P2a-1`
+- **Where:** `skills/optimax/scripts/dispatch_guard.py:2324`; `skills/optimax/scripts/dispatch_guard.py:2401`
+- **Problem:** The stack-tool denial and the overflow output, both new in 0.7.6, skip the Codex period strip in the finish helper. The text ends in a full stop that a copied last line would carry into a name.
+- **Fix:** Route both outputs through the Codex period strip. Add a regression test asserting Codex PreToolUse deny reasons do not end with a full stop.
+
+### L87. Wire dry-run refuses on an old Python before showing a plan (S4)
+
+- **Source:** `r3ehi/F-P3-2`
+- **Where:** `skills/context-stack/scripts/stack.py:2402`; `skills/context-stack/SKILL.md:53`
+- **Problem:** cmd_wire calls require_toml before the dry-run branch, unlike install, so a Python 3.9 wire dry-run exits 2 with a rerun message and no plan. No wrong change is made.
+- **Fix:** Skip require_toml when dry_run is set, as install does. Add a no-tomllib test asserting wire dry-run returns a plan result with items.
+
+### L88. Bare unscored denial omits the native category (S4)
+
+- **Source:** `r3ehi/F-P4a2-2`
+- **Where:** `skills/optimax/scripts/dispatch_guard.py:1494`
+- **Problem:** Line 1494 says a bare unscored marker needs a category of review or research, while the accepted pattern also allows native. Research still works for the same types, so nobody is misled.
+- **Fix:** Add native to the bare-category denial text. Extend the bare-category test to require native in the deny text.
+
+### L89. Follow-up summaries omit abandoned helpers beside assessed (S4)
+
+- **Source:** `r3ehi/F-P4a2-3`
+- **Where:** `skills/optimax/references/parallel-execution.md:39`; `skills/optimax/SKILL.md:112`; `skills/optimax/scripts/dispatch_guard.py:879`
+- **Problem:** parallel-execution.md:39 changed in 0.7.6 and SKILL.md:112 say only an assessed helper, while the guard also denies abandoned targets as SKILL.md:127 states. The summary is incomplete but not misleading.
+- **Fix:** Say assessed or abandoned in both summaries. Add a doc test asserting abandoned appears alongside assessed.
+
+### L90. Native dispatch usage error drops the python3 -I -B prefix (S4)
+
+- **Source:** `r3ehi/F-P5-2`
+- **Where:** `skills/optimax/scripts/native_dispatch.py:257`
+- **Problem:** Line 257 still raises a usage message without the prefix, while the help at line 253 prints the python3 -I -B form. It is a cosmetic inconsistency with no wrong behaviour.
+- **Fix:** Use the same python3 -I -B usage string in the error. Add a main test asserting the no-argument stderr contains python3 -I -B.
+
+### L91. File I/O inventory guard omits touch, rename and unlink (S4)
+
+- **Source:** `r3ehi/F-PXb-1`
+- **Where:** `tests/test_stack_hosts.py:764`
+- **Problem:** The test says it inventories all file I/O sites, but the 0.7.6-added set omits unlink, rename and touch. It is a review tripwire, not a guard on product behaviour, so no wrong behaviour results.
+- **Fix:** Add touch, rename and unlink to the operations set and update the expected hash. Add a mutation check proving a new such site changes the hash.
+
+### L92. README rerun sentence omits the Windows py and bare fallback (S4)
+
+- **Source:** `r3ehi/F-C3-2`
+- **Where:** `README.md:142`; `skills/context-stack/scripts/stack.py:155`
+- **Problem:** README.md:142, new in 0.7.6, gives the rerun only under python3.13, 3.12 or 3.11. It omits the Windows py launcher and bare fallback that stack.py:155 and SKILL.md:35 describe.
+- **Fix:** Add the Windows py and bare fallback clauses to the README sentence. Add README.md to the doc test asserting those sentences.
+
+### L93. Calculator user-id list omits the Windows APPDATA gh directory (S4)
+
+- **Source:** `r3exh/F-P1-2`
+- **Where:** `skills/optimax/references/calculator.md:72`; `skills/optimax/scripts/identity.py:56`
+- **Problem:** calculator.md:72 lists only GH_CONFIG_DIR, XDG_CONFIG_HOME/gh, or ~/.config/gh. identity.py:56 also tries the Windows APPDATA GitHub CLI directory. Detection works, so no wrong action follows.
+- **Fix:** Add the Windows APPDATA step to the calculator list in order. Add a doc test asserting it is named.
+
+### L94. Lock timeout hint recommends ps aux on Windows too (S4)
+
+- **Source:** `r3exh/F-P1-3`
+- **Where:** `skills/optimax/scripts/performance.py:1078`
+- **Problem:** The timeout text in the shared lock poll recommends a POSIX ps pipeline, which the Windows locker also uses, so the hint fails on Windows. The main remedy to retry still works.
+- **Fix:** Name a platform-appropriate diagnostic, or drop the Unix command on Windows. Add a Windows lock-timeout test asserting no ps recommendation.
+
+### L95. Planned instruction write under CI counts as finished gated work (S4)
+
+- **Source:** `r3exh/F-P3-2`
+- **Where:** `skills/context-stack/scripts/stack.py:1443`; `skills/context-stack/SKILL.md:41`
+- **Problem:** Lines 1443 and 1444 count a planned instruction write as finished work even under CI, where step 5b writes nothing and completion is never recorded. A fresh opt-in is kept although no gated change ran. This is static trace only.
+- **Fix:** Count only completed instruction writes as finished work. Add a CI test with a balanced rules block asserting the fresh opt-in is withdrawn.
+
+### L96. README omits the Advisor templates from the on and status summary (S4)
+
+- **Source:** `r3exh/F-P4a1-1`
+- **Where:** `README.md:89`; `skills/optimax/scripts/performance.py:1973`
+- **Problem:** README.md:89, new 0.7.6 text, names only the executor templates and their two JSON forms. The code also prints the Advisor templates, and INSTALL.md names them, so this is an omission in a summary only.
+- **Fix:** Name prepare_advisor_template and prepare_advisor_json_template in the README summary. Extend the doc test expectation to all three templates.
+
+### L97. Platforms follow-up summary omits abandoned helpers (S4)
+
+- **Source:** `r3exh/F-P4a2-1`
+- **Where:** `skills/optimax/references/platforms.md:34`; `skills/optimax/scripts/dispatch_guard.py:1683`
+- **Problem:** platforms.md:34 says the guard denies a SendMessage only to an already assessed helper, while the guard also denies an abandoned one. No wrong action follows.
+- **Fix:** Say assessed or abandoned in the platforms summary. Add a doc test asserting abandoned appears alongside assessed.
+
+### L98. Escape pointers omit the native category they accept (S4)
+
+- **Source:** `r3exh/F-P4a2-2`
+- **Where:** `skills/optimax/scripts/dispatch_guard.py:1631`; `skills/optimax/scripts/dispatch_guard.py:1665`
+- **Problem:** The escape pointers list review or research only, although native is accepted for read-only types. Research works for the same types, so no wrong action follows. These are different strings from the bare-category line and need their own edit.
+- **Fix:** Add native to both escape pointer strings. Extend the guard tests to require native in the escape pointers.
+
+### L99. Session controls define unverified runs by no receipt alone (S4)
+
+- **Source:** `r3exh/F-P4b-2`
+- **Where:** `site/content/help/session-controls.md:104`; `skills/optimax/references/calculator.md:65`
+- **Problem:** Line 104, new in 0.7.6, defines unverified_runs as runs assessed without a receipt. calculator.md:65 requires verified false and excludes abandoned runs. This is static trace only.
+- **Fix:** Define the list by verified false and state that an abandoned run is not listed. Add a doc test mirroring calculator.md:65.
+
+### L100. Abandon doc test passes via a phrase elsewhere in the calculator file (S4)
+
+- **Source:** `r3exh/F-PXb-1`
+- **Where:** `tests/test_doc_commands.py:3392`; `skills/optimax/references/calculator.md:61`
+- **Problem:** The assertion is also satisfied by binding mismatch at calculator.md:68, so the test passes when the abandon paragraph at line 61 loses the qualifier. A mutation replay observed this.
+- **Fix:** Assert each phrase in the abandon paragraph only, dropping the whole-file operand.
+
+### L101. Relocated ledger doc test passes from a later occurrence in the same file (S4)
+
+- **Source:** `r3exh/F-PXb-2`
+- **Where:** `tests/test_doc_commands.py:3417`; `site/content/help/troubleshooting.md:252`
+- **Problem:** The test checks the whole file, and troubleshooting.md:283 also contains the relocated ledger phrase. Removing it from the relocate paragraph at line 252 would still pass.
+- **Fix:** Scope the assertion to the relocate paragraph. Deleting the phrase there must then fail the test.
+
+### L102. Changelog says project_files is withdrawn only when no gated work happened (S4)
+
+- **Source:** `r3exh/F-C3-1`
+- **Where:** `CHANGELOG.md:478`; `skills/context-stack/scripts/stack.py:842`
+- **Problem:** CHANGELOG.md:478 says the fresh grant is withdrawn only when none of the gated project work happened. After a written .gitignore, an execute-time index failure is never excused, so the grant is withdrawn. The impact is a re-opt-in.
+- **Fix:** Excuse an execute-time index failure when the .gitignore was written, matching the changelog claim. Add a stack test with a written .gitignore plus a failing index asserting the grant is kept.
+
+### L103. Abandon validates the session grammar for a legacy session label (S4)
+
+- **Source:** `r3emx/F-P1-2`
+- **Where:** `skills/optimax/scripts/performance.py:3080`; `skills/optimax/references/calculator.md:67`
+- **Problem:** Line 3080 refuses a legacy session label on abandon, new in 0.7.6, but the session is only an output label and a substitute session closes the run with a mislabelled note. Nobody is led to a wrong ledger state.
+- **Fix:** Do not grammar-validate the session on abandon, letting the run's own legacy session close it. Add a test seeding a legacy session run asserting abandon succeeds without the other-session note.
+
+### L104. Changelog credits INSTALL with a plugin validate statement it lacks (S4)
+
+- **Source:** `r3emx/F-P4a1-1`
+- **Where:** `CHANGELOG.md:522`; `INSTALL.md:59`
+- **Problem:** CHANGELOG.md:522 says INSTALL.md states that claude plugin validate accepts the Stop entry, but only platforms.md says so and INSTALL.md:59 to 65 has no such sentence. This is a doc nit.
+- **Fix:** Add the validate sentence to the INSTALL headless section, or correct the changelog attribution. Add a doc test requiring the phrase in INSTALL.md.
+
+### L105. Hook matcher test passes with no PreToolUse entry exercised (S4)
+
+- **Source:** `r3emx/F-PXb-2`
+- **Where:** `tests/test_dispatch_guard.py:5186`
+- **Problem:** The new HookMatcherTests never asserts that cases or entries are non-empty, so it passes with no PreToolUse matcher, or with no node for the cross-check. This is static trace only.
+- **Fix:** Assert cases are non-empty and skip explicitly when node is missing. Deleting the PreToolUse entry must then fail the test.
+
+### L106. Hook matcher names omit plain send_message (S4)
+
+- **Source:** `r3emx/F-C1-2`
+- **Where:** `tests/test_dispatch_guard.py:5189`; `hooks/hooks.json:19`
+- **Problem:** The names list has only host_send_message and not the plain send_message the matcher must reach. A prefixed-only matcher regression would pass. This is static trace only.
+- **Fix:** Add plain send_message to the names list, so a prefixed-only matcher fails the reachability assertion.
+
+### L107. Space in a secret query value ends redaction early (S4)
+
+- **Source:** `r3emx/F-C2-2`
+- **Where:** `skills/context-stack/scripts/stack_redact.py:29`; `CHANGELOG.md:485`
+- **Problem:** The whitespace stop in the query value pattern contradicts CHANGELOG.md:485, which says only a double quote ends a hidden query value. The trigger needs a literal space inside a URL, and no evidence line was given.
+- **Fix:** Remove the whitespace stop so only structural terminators end the hidden value, matching the changelog claim. Extend the redaction test with a space token asserting the tail is absent.
+
+### L108. Changelog lists the same verify guidance fix twice (S4)
+
+- **Source:** `r3emx/F-C3-1`
+- **Where:** `CHANGELOG.md:587`; `CHANGELOG.md:586`
+- **Problem:** Lines 586 and 587 list the same context-stack verify guidance fix twice, with line 587 a fuller superset of line 586. This is cosmetic redundancy only.
+- **Fix:** Delete line 586 or merge it into line 587. Add a doc test asserting no two 0.7.6 bullets share the same opening clause.
+
+### L109. Design reuse steps omit removing the release stage badge (S4)
+
+- **Source:** `r3emx/F-C4-2`
+- **Where:** `site/src/styles.css:143`; `site/DESIGN-SYSTEM.md:10`
+- **Problem:** DESIGN-SYSTEM.md:10 says nothing else changes, omitting the badge that DESIGN-SYSTEM.md:89 says to remove when the stage ends. It is a wording gap with no wrong behaviour in Optimax.
+- **Fix:** List the badge and its stage wording as a per-project change to remove or rename. Add a doc test asserting the reuse list mentions badge-alpha.
 
 ## Could do later (hardening and test coverage)
 
