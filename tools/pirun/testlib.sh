@@ -130,6 +130,7 @@ case $m in
          echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}';;
   alwaysmid) echo '{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse"}}'; echo '{"type":"auto_retry_end","success":false,"finalError":"503: overloaded"}'; exit 1;;
   exit65ev) echo '{"type":"agent_start"}'; exit 65;;
+  exit124) exit 124;;
   exit126) exit 126;;
   exit126ev) echo '{"type":"agent_start"}'; exit 126;;
   exit127ev) echo '{"type":"agent_start"}'; exit 127;;

@@ -1633,6 +1633,13 @@ t_exit_126_127_after_events_error() {
 }
 
 
+t_exit_fast_124_error() {
+  local rc
+  runp --out "$C/o124" --timeout 30 --prompt exit124; rc=$?
+  check "fast124: exit 124 reason error signal empty" '[ "$rc" = 124 ] && [ "$(cat $C/o124.exit 2>/dev/null)" = 124 ] && [ "$(field $C/o124 reason)" = error ] && [ -z "$(field $C/o124 signal)" ]' "$C/o124"
+}
+
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
