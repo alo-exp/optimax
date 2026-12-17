@@ -526,6 +526,7 @@ Docs.
 - Troubleshooting distinguishes the ledger's `session_state` from the standing default in `activation.default`.
 - The public enforcement summary includes the review checks and clarifies that `OPTIMAX_AUTOACTIVATE=0` does not disable them.
 - The testing guide distinguishes the bundled 0.7.5 replay fixture from the local 0.7.4 tag check and explains the Python requirement.
+- The testing page now qualifies its cross-version row: only pre-v7-adoption ledgers replay under the frozen 0.7.5 controller, and a v7-adopted ledger is refused by controllers before 0.7.6.
 - The Pages guides include changes to `.claude-plugin/plugin.json` as a build trigger.
 - The upgrade walkthrough for 0.5 and 0.6 users points to 0.7.6, not the release that first retired the old stack tools.
 - Pi troubleshooting separates preflight configuration from gateway evidence and explains when an effort mapping is required.
