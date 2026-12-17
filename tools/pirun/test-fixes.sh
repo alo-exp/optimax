@@ -82,6 +82,32 @@ t_harness_fake_resume_whole_prompt() {
   check "fake resume: glob prompt did not execute" '[ ! -e "$C/PWNED" ]' ""
 }
 
+# rec FILE N: print record N (1-based) of a --end---separated log ($FAKELOG.stdin.all / .args.all)
+rec() { awk -v n="$2" 'BEGIN { r=1 } /^--end--$/ { r++; next } r==n' "$1"; }
+
+t_prompt_at_leading_finishes() {
+  local rc
+  printf '@x finish\n' > "$C/expected-stdin"
+  runp --prompt '@x finish'; rc=$?
+  check "prompt @: exit 0" '[ $rc = 0 ]' "$C/out"
+  check "prompt @: .exit 0" '[ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+  check "prompt @: reason finished" '[ "$(field $C/out reason)" = finished ]' "$C/out"
+  check "prompt @: last_stop_reason stop" '[ "$(field $C/out last_stop_reason)" = stop ]' "$C/out"
+  check "prompt @: FAKELOG.stdin exact" 'cmp -s "$C/expected-stdin" "$FAKELOG.stdin"' "$C/out"
+}
+
+t_prompt_dash_leading_finishes() {
+  local rc
+  printf '%s\n' '- [ ] finish' > "$C/expected-stdin"
+  runp --prompt '- [ ] finish'; rc=$?
+  check "prompt dash: exit 0" '[ $rc = 0 ]' "$C/out"
+  check "prompt dash: .exit 0" '[ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+  check "prompt dash: reason finished" '[ "$(field $C/out reason)" = finished ]' "$C/out"
+  check "prompt dash: last_stop_reason stop" '[ "$(field $C/out last_stop_reason)" = stop ]' "$C/out"
+  check "prompt dash: FAKELOG.stdin exact" 'cmp -s "$C/expected-stdin" "$FAKELOG.stdin"' "$C/out"
+  check "prompt dash: no args line is the prompt or starts with dash-space" '[ -f "$FAKELOG.args" ] && ! grep -qxF -- "- [ ] finish" "$FAKELOG.args" && ! grep -qE "^- " "$FAKELOG.args"' "$C/out"
+}
+
 t_harness_timing_slow_timeout() {
   local rc s e took pid alive last
   s=$(date +%s)
