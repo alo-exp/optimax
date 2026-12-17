@@ -1034,6 +1034,40 @@ t_doc_readme_child() {
   return 0
 }
 
+t_signal_timing_sigkill_before_watcher() {
+  local real bg rc i ppid
+  real=
+  for _cand in /opt/homebrew/bin/python3 /usr/bin/python3; do [ -x "$_cand" ] && { real=$_cand; break; }; done
+  [ -n "$real" ] || real=$(type -P python3)
+  mkdir -p "$C/shim"
+  cat > "$C/shim/python3" <<EOS5
+#!/bin/bash
+if [ "\$5" = running ] && [ ! -e "$C/first.mark" ]; then
+  : > "$C/first.mark"
+  : > "$C/first.started"
+  sleep 5
+fi
+exec "$real" "\$@"
+EOS5
+  chmod +x "$C/shim/python3"
+  set -m
+  PATH="$C/shim:$PATH" runp --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/first.started" ]; do sleep 0.2; i=$((i+1)); done
+  check "sigkill before watcher: first running call seen (first.started)" '[ -e "$C/first.started" ]' "$C/out"
+  kill -KILL -- -"$bg" 2>/dev/null
+  set +m
+  wait "$bg" 2>/dev/null; rc=$?
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  ppid=$(field $C/out pid)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "sigkill before watcher: .exit 137" '[ "$(cat $C/out.exit 2>/dev/null)" = 137 ]' "$C/out"
+  check "sigkill before watcher: .stop state ended" '[ "$(field $C/out state)" = ended ]' "$C/out"
+  check "sigkill before watcher: reason killed signal KILL" '[ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = KILL ]' "$C/out"
+}
 
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
