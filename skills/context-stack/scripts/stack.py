@@ -1422,10 +1422,14 @@ def rewire_after_tool_change(c):
     except Exception as exc:
         # cmd_install withdraws fresh opt-ins on this path (as cmd_wire does for
         # execute_wire), but only for gates that have not completed yet, so
-        # surface the gates the rewire reached before it raised.
+        # surface the gates the rewire reached before it raised, and the wire
+        # state itself: a planning-time project_files failure is excused when
+        # a gated project change demonstrably happened before the raise
+        # (r2el/F-C2-1), judged by _project_change_happened on that state.
         try:
             exc.completed_gates = set(w.completed_gates) if w is not None else set()
             exc.failed_gates = set(w.failed_gates) if w is not None else set()
+            exc.wire_state = w
         except Exception:
             pass
         raise
@@ -1439,6 +1443,10 @@ def rewire_after_tool_change(c):
     # successfully did finish gated work even with no completed gate.
     outcome["finished_work"] = bool(w.completed_gates or w.index_ran_ok
                                     or any(ch.changes_file for ch in w.instruction_plans))
+    # r2el/F-C2-1: surface the rewire's wire state so cmd_install can judge a
+    # planning-time project_files failure from what its execute_wire actually
+    # did (completed gates and the index evidence), as the wire path does.
+    outcome["wire_state"] = w
     return outcome
 
 
@@ -1508,7 +1516,8 @@ def cmd_install(c, action):
         forget_failed_opt_ins(c, view, result,
                               (set(si.OPT_INS) - set(getattr(exc, "completed_gates", ()) or ()))
                               | set(getattr(exc, "failed_gates", ()) or ()),
-                              "stack.py %s: the gated change failed" % action)
+                              "stack.py %s: the gated change failed" % action,
+                              getattr(exc, "wire_state", None))
         raise
     # sh/F-P3-1: `install`/`update` record every --opt-in up front, but an opt-in is
     # kept only when the gated change happened in this command. A skipped (already
@@ -1526,8 +1535,16 @@ def cmd_install(c, action):
             failed_opt_ins = si.OPT_INS
     else:
         failed_opt_ins = si.OPT_INS
+    # r2el/F-C2-1: pass the rewire's wire state so _project_change_happened
+    # can excuse a planning-time project_files failure (a refused .gitignore)
+    # when the rewire's Graphify index ran. The helper already refuses to
+    # excuse a failure execute_wire itself recorded (not in failed_gates),
+    # so an execute failure still withdraws; and S2P's completed_gates mark
+    # means a refusing rewire that completed no project work reports the
+    # gate in failed_opt_ins via failed|failed_gates, not via the excuse.
+    rewire_w = rewired.get("wire_state") if rewired is not None else None
     forget_failed_opt_ins(c, view, result, failed_opt_ins,
-                          "stack.py %s: the gated change failed" % action)
+                          "stack.py %s: the gated change failed" % action, rewire_w)
     result["ok"] = ok
     if ok:
         migrate_as_side_effect(c, result)
