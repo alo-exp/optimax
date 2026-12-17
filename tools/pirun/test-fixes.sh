@@ -1331,6 +1331,21 @@ t_doc_reap_guard() {
   return 0
 }
 
+
+t_slot_timing_stale_guard_cleared() {
+  local bg rc
+  _dead_pid
+  mkdir -p "$PISLOTS/s1"; printf '%s\n' "$DEADPID" > "$PISLOTS/s1/pid"; printf 'codex_m1\n' > "$PISLOTS/s1/pool"
+  _backdate "$PISLOTS/s1/pid" 60; _backdate "$PISLOTS/s1" 60
+  mkdir -p "$PISLOTS/.reap.s1"; _backdate "$PISLOTS/.reap.s1" 60
+  PIHARDCAP=1 runp --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/out" "$bg"; rc=$?; fi
+  check "stale guard: exit 0 within 20s" '[ "$rc" = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+  check "stale guard: no .reap.* left in slots" '[ -z "$(ls -d $PISLOTS/.reap.* 2>/dev/null)" ]' "$C/out"
+  check "stale guard: no s* left" '_no_slots "$PISLOTS"' "$C/out"
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
