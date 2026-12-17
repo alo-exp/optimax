@@ -81,7 +81,7 @@ cleanup() {
 _sandbox_ok() {
   # probe once: real sandbox-exec must actually be able to apply the profile
   command -v sandbox-exec >/dev/null 2>&1 || return 1
-  sandbox-exec -f "$C/all.sb" /bin/true >/dev/null 2>&1
+  sandbox-exec -f "$C/all.sb" /usr/bin/true >/dev/null 2>&1
 }
 
 newcase() {
