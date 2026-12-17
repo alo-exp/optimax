@@ -1,0 +1,78 @@
+#!/bin/bash
+# piheavy.sh CMD [ARGS...]: run CMD through the heavy-command semaphore, then exec-equivalent.
+# Usage inside the sandbox: put this shim's dir first on PATH and call heavy commands by name, e.g.
+#   piheavy.sh python3 -m unittest [ARGS...]
+# A command is "heavy" when it matches PIHEAVYCMDS (default: "python3 -m unittest", "pytest",
+# "npm test", "go test", "cargo test" as argv prefixes/substrings); any other command, and any
+# command when PIHEAVY is unset/0, runs at once via the real binary.
+# PIHEAVY slots (default clamp(floor(PINCPU/4),1,3); PINCPU defaults to the real core count) are taken
+# from PIHEAVYDIR (default ~/.local/state/pirun/heavy, lock dirs h<n> holding the owner's pid) before
+# the real command runs; the slot is freed when it exits. The real command is found via PIHEAVYREAL
+# for testing (a fake), else the first matching binary on PATH excluding this shim's own dir.
+# The shim waits for the child, returns its exact exit code, and forwards SIGTERM/SIGINT/SIGHUP
+# to the child (its process group is not used; the child's pid is signalled directly).
+# As a PATH shim (A19): called through a link named python3, pytest, npm, go or cargo in pirun's shim dir, the command
+# is "<that name> ARGS...", and the real binary is the first one on PATH outside the shim dir. PIHEAVY_HELD=1 (set for
+# the child) lets a nested heavy command run inside its parent's slot. The wait is bounded by PIHEAVYWAIT (default
+# 600) s, then exit 75 "heavy queue full: push the branch for CI". A slot dir that cannot be created runs the command
+# at once (a sandbox that denies it must never block a lane's focused test).
+ME=$(basename "$0"); DIR=$(cd "$(dirname "$0")" && pwd)
+if [ "$ME" != piheavy.sh ]; then
+  REAL=
+  IFS=: read -r -a _pp <<< "$PATH"
+  for _d in "${_pp[@]}"; do
+    [ -n "$_d" ] || continue; _dd=$(cd "$_d" 2>/dev/null && pwd) || continue
+    [ "$_dd" = "$DIR" ] && continue
+    [ -x "$_d/$ME" ] && [ ! -d "$_d/$ME" ] && { REAL=$_d/$ME; break; }
+  done
+  [ -n "$REAL" ] || { echo "piheavy: $ME not found on PATH" >&2; exit 127; }
+  set -- "$REAL" "$@"; NAME=$ME
+else
+  case $1 in ''|-*) exec "$@";; esac
+  NAME=$(basename "$1")
+fi
+PINCPU=${PINCPU:-$(sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}
+case $PINCPU in ''|*[!0-9]*|0) PINCPU=4;; esac
+HEAVY_N=${PIHEAVY:-}
+if [ -z "$HEAVY_N" ]; then HEAVY_N=$((PINCPU/4)); [ "$HEAVY_N" -lt 1 ] && HEAVY_N=1; [ "$HEAVY_N" -gt 3 ] && HEAVY_N=3; fi
+case $HEAVY_N in ''|*[!0-9-]*) HEAVY_N=1;; esac
+[ "$HEAVY_N" -ge 1 ] || HEAVY_N=1
+line="$NAME ${*:2}"
+heavy=0
+case ${PIHEAVYCMDS:-} in
+  '') case $line in
+        *python3*-m\ unittest*|*pytest*|*"npm test"*|*"go test"*|*"cargo test"*) heavy=1;;
+      esac;;
+  *) for _p in $PIHEAVYCMDS; do case $line in *"$_p"*) heavy=1;; esac; done;;
+esac
+[ "$heavy" = 1 ] || { if [ -n "$PIHEAVYREAL" ] && [ "$1" = python3 ]; then exec "$PIHEAVYREAL" "${@:2}"; fi; exec "$@"; }
+[ "${PIHEAVY:-1}" != 0 ] || exec "$@"
+[ "${PIHEAVY_HELD:-}" = 1 ] && exec "$@"
+HDIR=${PIHEAVYDIR:-$HOME/.local/state/pirun/heavy}
+mkdir -p "$HDIR" 2>/dev/null && [ -d "$HDIR" ] && [ -w "$HDIR" ] || exec "$@"
+SLOT= WAITED=0 MAXW=${PIHEAVYWAIT:-600}
+case $MAXW in ''|*[!0-9]*) MAXW=600;; esac
+while [ -z "$SLOT" ]; do
+  _i=1
+  while [ $_i -le "$HEAVY_N" ]; do
+    _d=$HDIR/h$_i
+    if mkdir "$_d" 2>/dev/null; then echo $$ > "$_d/pid"; SLOT=$_d; break; fi
+    _p=$(cat "$_d/pid" 2>/dev/null); if [ -n "$_p" ] && ! ps -p "$_p" > /dev/null 2>&1; then rm -rf "$_d"; fi
+    _i=$((_i+1))
+  done
+  [ -n "$SLOT" ] && break
+  if [ "$WAITED" -ge "$MAXW" ]; then echo "heavy queue full after ${WAITED}s: run only the focused tests for your change, and push the branch for CI to run the full suite" >&2; exit 75; fi
+  sleep "${PIWAIT:-1}"; WAITED=$((WAITED+${PIWAIT:-1}))
+done
+export PIHEAVY_HELD=1
+CHILD=
+onsig() { [ -n "$CHILD" ] && kill -"$1" "$CHILD" 2>/dev/null; exit $((128+$2)); }
+trap 'onsig TERM 15' TERM; trap 'onsig INT 2' INT; trap 'onsig HUP 1' HUP
+free_slot() { [ -n "$SLOT" ] && [ "$(cat "$SLOT/pid" 2>/dev/null)" = $$ ] && rm -rf "$SLOT"; }
+if [ -n "$PIHEAVYREAL" ]; then "$PIHEAVYREAL" "${@:2}" & else "$@" & fi
+CHILD=$!
+wait $CHILD; rc=$?
+CHILD=
+trap '' TERM INT HUP
+free_slot
+exit $rc
