@@ -391,6 +391,22 @@ class ContextStackPlatformDocTests(unittest.TestCase):
                        "with `rerun` set to `null`"):
             self.assertIn(phrase, text)
 
+    def test_verify_withholds_unstructured_server_log_text_in_skill(self):
+        # r2emd/F-C3-1: stack.py/stack_redact.py reduce every server.log line to
+        # EADDRINUSE or <redacted>; the context-stack SKILL.md must not promise
+        # that verify prints the log tail, and must state that only a safe
+        # EADDRINUSE diagnostic survives (other log text is <redacted>), as
+        # site/content/docs/context-stack.md and CHANGELOG already say.
+        paragraph = next(p for p in read("skills/context-stack/SKILL.md").split("\n\n")
+                         if "warns when the agentmemory bridge lacks `watchdog`" in p)
+        text = normal(paragraph)
+        self.assertNotIn("prints the tail of the agentmemory", text)
+        for phrase in ("withholds unstructured agentmemory server-log text and keeps only a safe `eaddrinuse` diagnostic",
+                       "reduced from the `server.log` tail",
+                       "other log text is withheld as `<redacted>`"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
     def test_install_recipe_windows_workaround(self):
         text = normal(read("INSTALL.md").split("S=\"<plugin dir>/skills/context-stack/scripts/stack.py\"", 1)[1].split("- Upgrading", 1)[0])
         for phrase in ("windows", "macos and linux only", "vendor instructions", "doctor", "wire"):
