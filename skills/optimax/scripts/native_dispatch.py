@@ -231,11 +231,18 @@ def validate_receipt(reservation, receipt):
     expected = {
         "run_id": identity["run_id"], "epoch": identity["epoch"],
         "requested_model_id": identity["model_id"], "requested_effort": identity["effort"],
-        "effective_model_id": identity["model_id"], "effective_effort": identity["effort"],
     }
     for key, value in expected.items():
         if receipt.get(key) != value:
             raise _error("receipt " + key + " does not match reservation")
+    effective_model = receipt.get("effective_model_id")
+    if not (isinstance(effective_model, str)
+            and model_key(effective_model) == model_key(identity["model_id"])):
+        raise _error("receipt effective_model_id does not match reservation")
+    effective_effort = receipt.get("effective_effort")
+    if not (isinstance(effective_effort, str)
+            and normalize_effort(effective_effort) == normalize_effort(identity["effort"])):
+        raise _error("receipt effective_effort does not match reservation")
     _string(receipt.get("execution_id"), "receipt execution_id")
     return copy.deepcopy(receipt)
 
