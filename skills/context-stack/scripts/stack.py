@@ -2293,6 +2293,7 @@ def execute_wire(c, view, w, post_install=True):
                 result["errors"].append("project .gitignore not changed: %s" % g["reason"])
             elif g is not None and g["written"]:
                 result["applied"].append(g["path"])
+                w.completed_gates.add("project_files")
         if w.index_plan is not None and not w.index_plan.blocked:
             res = run_plan_preserving_instructions(c, w.index_plan)
             result["notes"].extend(w.index_plan.disclosures)
@@ -2301,6 +2302,24 @@ def execute_wire(c, view, w, post_install=True):
                 result["errors"].append("graphify index: %s" % res["error"])
             else:
                 w.index_ran_ok = True
+        if not ci and "project_files" not in failed:
+            # r2emx/F-C2-1: record completion for the gated project change
+            # step 7 actually reached, so a post-install rewire whose only
+            # gated work is project_files (a .gitignore written here, one
+            # that was already correct, or a successful index) keeps a
+            # fresh root opt-in instead of withdrawing it as if nothing
+            # ran. An index that failed at execute stays in `failed` and
+            # still withdraws (K301). Never under CI: this is the non-CI
+            # branch, and a CI skip is a reported skip, not a completion.
+            if "project_files" in w.completed_gates or w.index_ran_ok:
+                w.completed_gates.add("project_files")
+            else:
+                try:
+                    fresh = si.plan_gitignore_block(c.project_dir())
+                except OSError:
+                    fresh = None
+                if fresh is not None and fresh.get("action") == "unchanged":
+                    w.completed_gates.add("project_files")
     result["failed_opt_ins"] = sorted(failed | w.failed_gates)
     result["errors"] = list(dict.fromkeys(result["errors"]))  # a problem seen at planning and again at apply is one problem
     return result
