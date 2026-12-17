@@ -44,9 +44,10 @@ Assessments apply each prepared run's context floor.
 Status never adopts. Explicit on returns unapplied orchestrator suggestions.
 
 0.7.6 changes input handling, refusals and output only; it adds no stored ledger key and changes no stored
-meaning, so on a ledger that has not adopted v7 and does not start on v7, 0.7.4 and 0.7.5 controllers
-replay its ledgers identically; versions before 0.7.6 cannot read a ledger that has adopted v7 or starts
-on v7. The controller works on the primary checkout (like the guard), so --root at a subdirectory or
+meaning, so on a ledger that has not adopted v7 and does not start on v7 and whose recorded roots
+are in the reading host's own path syntax, 0.7.4 and 0.7.5 controllers replay its ledgers
+identically; versions before 0.7.6 cannot read a ledger that has adopted v7 or starts on v7. The
+controller works on the primary checkout (like the guard), so --root at a subdirectory or
 linked worktree is normalized and reported as root_normalized_from (sync and reconcile keep following
 the checkout they are given; --exact-root uses --root verbatim, refused for on and prepare away from the
 primary). Lock waits give up after
@@ -3839,13 +3840,17 @@ def _stray_ledger(directory, user, primary=None):
                 hint="not migrated; to assess runs recorded there rerun with --exact-root --root %s" % directory)
 
 
-def _unknown_run_text(root, given, user, verb="assess", run_id=None):
+def _unknown_run_text(root, given, user, verb="assess", run_id=None, base=None):
     """`unknown run_id` for an assess given a subdirectory root: it looked in the primary checkout's ledger, where an
-    older version's run (recorded under the subdirectory) is not. Names the stray ledger and --exact-root."""
+    older version's run (recorded under the subdirectory) is not. Names the stray ledger and --exact-root.
+
+    `base` keeps the caller's own refusal text (the incomplete owner scan) and only appends the stray-ledger
+    hint, as CHANGELOG.md promises both texts for a run left in a subdirectory ledger."""
     stray = _stray_ledger(given, user, root)
-    text = ("run %s is not in this ledger: unknown run_id in the ledger at the project root %s "
-            "(--root %s was normalized to it)" % (run_id, root, given) if run_id is not None else
-            "unknown run_id in the ledger at the project root %s (--root %s was normalized to it)" % (root, given))
+    text = base if base is not None else (
+        "run %s is not in this ledger: unknown run_id in the ledger at the project root %s "
+        "(--root %s was normalized to it)" % (run_id, root, given) if run_id is not None else
+        "unknown run_id in the ledger at the project root %s (--root %s was normalized to it)" % (root, given))
     if stray is not None:
         pending = "?" if stray["pending_runs"] is None else stray["pending_runs"]
         return ("%s; a ledger left at %s holds %s pending run(s): to %s runs recorded there rerun with "
@@ -4137,9 +4142,13 @@ def main(argv=None):
                                         agent_id=arguments.agent_id, task_name=arguments.task_name,
                                         no_helper_id=arguments.no_helper_id)
             except ValueError as error:
-                if root == given or "belongs to another project" not in str(error):
+                message = str(error)
+                if root == given or ("belongs to another project" not in message
+                                     and "the owner check could not finish" not in message):
                     raise
-                raise ValueError(_unknown_run_text(root, given, user, "abandon", arguments.request)) from None
+                if "belongs to another project" in message:
+                    raise ValueError(_unknown_run_text(root, given, user, "abandon", arguments.request)) from None
+                raise ValueError(_unknown_run_text(root, given, user, "abandon", arguments.request, base=message)) from None
         else:
             request = _request_object(arguments)
             if command == "relocate":
