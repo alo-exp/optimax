@@ -259,7 +259,7 @@ elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: detach, wait for piru
     _rerr = report(p, extract); ended(p, pid, started, 137, "killed", "KILL", rec.get("try") or 1, rec.get("holds") or 0, rec.get("held_secs") or 0, _rerr)
     put(p + ".exit", "137\n")
 '
-STARTED=$(now); CHILD= BG= SLOT= DONE= FINRC= REPORTRIED= k=1 USED=0 HOLDS=0 HELD=0 HSTART= HCAP=0
+STARTED=$(now); CHILD= BG= SLOT= SIGQ= SIGP= DONE= FINRC= REPORTRIED= k=1 USED=0 HOLDS=0 HELD=0 HSTART= HCAP=0
 rec() { python3 -I -B -c "$PY" "$1" "$OUT" $$ "$STARTED" "${@:2}"; }
 usage_failed() { echo "pirun: $1" > "$OUT.stderr"; DONE=1; rec ended 2 launch-failed "" "$k" "$HOLDS" "$HELD" "$REPORT"; echo 2 > "$OUT.exit"; [ "$(cat "$OUT.lock/pid" 2>/dev/null)" = $$ ] && rm -rf "$OUT.lock"; trap - EXIT; exit 2; }
 
@@ -443,7 +443,7 @@ slot_take() {  # wait for the CPU gate and room in the pool (AIMD-t), then take 
     PSEEN=$t; pstate_write
     if [ "$n" -lt "$PCAP" ] && { [ -z "${PIHARDCAP:-}" ] || [ "$tot" -lt "$PIHARDCAP" ]; }; then
       if start_ok; then
-        i=1; while :; do d=$PISLOTS/s$i; if mkdir "$d" 2>/dev/null; then echo $$ > "$d/pid"; echo "$POOL" > "$d/pool"; SLOT=$d; break; fi; i=$((i+1)); done
+        i=1; while :; do d=$PISLOTS/s$i; SIGQ=1; if mkdir "$d" 2>/dev/null; then SLOT=$d; echo $$ > "$d/pid"; sig_replay; echo "$POOL" > "$d/pool"; break; fi; sig_replay; i=$((i+1)); done
         ok=1
       fi
     elif [ $poollog = 0 ] && [ "$n" -ge "$PCAP" ]; then
@@ -561,7 +561,9 @@ finish() {  # finish RC REASON SIGNAL: free the slot, then report, .stop and .ex
   slot_free; rec ended "$1" "$2" "$3" "$k" "$HOLDS" "$HELD" "$_rep"; echo "$1" > "$OUT.exit"; FINRC=$1; DONE=1
   [ "$(cat "$OUT.lock/pid" 2>/dev/null)" = $$ ] && rm -rf "$OUT.lock"
 }
+sig_replay() { SIGQ=; if [ -n "$SIGP" ]; then set -- $SIGP; SIGP=; onsig "$1" "$2"; fi; }
 onsig() {  # onsig NAME NUMBER: stop pi (its whole process group), wait up to 10 s, then kill it
+  if [ -n "$SIGQ" ]; then [ -n "$SIGP" ] || SIGP="$1 $2"; return 0; fi
   trap '' TERM INT HUP QUIT USR1 USR2 ALRM PIPE
   [ -n "$HSTART" ] && held_add
   [ -n "$BG" ] && kill $BG 2>/dev/null
