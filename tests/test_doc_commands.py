@@ -1366,6 +1366,11 @@ class ChangelogRound2DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ("the dispatch guard and the hooks now accept a user id that is exactly a windows device word",), "the newest CHANGELOG section")
 
+    def test_install_guide_states_the_unset_session_denial_needs_a_recorded_user_id(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ("the unset-session denial after a denied `on` needs a standing default on with a recorded user id",), "the newest CHANGELOG section")
+
+
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
