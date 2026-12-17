@@ -1504,6 +1504,10 @@ class ChangelogRound3DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('the user id resolver now accepts a bare windows device word such as `aux` as a detected login', 'like the controller does'), "the newest CHANGELOG section")
 
+    def test_receipt_validation_matches_the_effective_model_by_meaning(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('matches the effective model and effort by meaning rather than exact spelling', 'without a vendor prefix', 'the requested model and effort must still match exactly'), "the newest CHANGELOG section")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
