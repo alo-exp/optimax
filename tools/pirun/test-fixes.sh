@@ -45,6 +45,76 @@ t_harness_timing_slow_timeout() {
   check "timing slow: fake pi gone" '[ $alive = 0 ]' "$C/out"
 }
 
+# --- doc cases: README must match live pirun.sh (lists derived from pirun.sh by grep) ---
+
+_docdir() { printf '%s' "$HERE"; }
+
+t_doc_readme_usage() {
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh missing="" opt
+  [ -f "$readme" ] || { check "readme exists" 'false' ""; return; }
+  for opt in $(sed -n '4,6p' "$pirun" | grep -oE '\--[a-z][a-z-]*' | sort -u); do
+    grep -q -- "$opt" "$readme" || missing="$missing $opt"
+  done
+  # every --option the argument parser accepts (case arms in the while loop)
+  for opt in $(sed -n '/while \[ $# -gt 0 \]; do/,/^done/p' "$pirun" | grep -oE '\--[a-z][a-z-]*' | sort -u); do
+    grep -q -- "$opt" "$readme" || missing="$missing $opt"
+  done
+  check "readme names every usage and parser option" '[ -z "$missing" ]' ""
+  [ -n "$missing" ] && echo "     missing:$missing"
+  return 0
+}
+
+t_doc_readme_exit_codes() {
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh missing="" code
+  [ -f "$readme" ] || { check "readme exists" 'false' ""; return; }
+  for code in 0 2 75 124 125 137; do
+    grep -qw -- "$code" "$readme" || missing="$missing $code"
+  done
+  for code in $(grep -oE '(finish|exit|launch_failed) [0-9]+' "$pirun" | awk '{print $2}' | sort -u); do
+    grep -qw -- "$code" "$readme" || missing="$missing $code"
+  done
+  for code in 126 127; do grep -qw -- "$code" "$readme" || missing="$missing $code"; done
+  check "readme names every exit code" '[ -z "$missing" ]' ""
+  [ -n "$missing" ] && echo "     missing:$missing"
+  return 0
+}
+
+t_doc_readme_stop_reasons() {
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh missing="" extra="" r known
+  [ -f "$readme" ] || { check "readme exists" 'false' ""; return; }
+  known=$( { sed -n '18,19p' "$pirun" | tr ',' ' ' | grep -oE '[a-z]+(-[a-z]+)+' | sort -u; grep -oE '"(length|aborted|error)": "[a-z-]+"' "$pirun" | sed 's/.*: "//;s/"//' | sort -u; grep -oE 'finish [^ ]+ [a-z][a-z-]*' "$pirun" | awk '{print $3}' | grep -v '^auto$' | grep -v '^records$' | sort -u; printf 'finished\nerror\ntimeout\nlaunch-failed\nkilled\n'; } | sort -u | tr '\n' ' ' )
+  for r in $known; do grep -q -- "$r" "$readme" || missing="$missing $r"; done
+  # no invented reason: hyphenated backticked words in the Stop reasons section must be known
+  sec=$(awk '/^## Stop reasons/{f=1;next} /^## /{f=0} f' "$readme")
+  for r in $(printf '%s' "$sec" | grep -oE '`[a-z][a-z-]*`' | tr -d '`' | grep -E '^[a-z]+(-[a-z]+)+$' | sort -u); do
+    case " $known " in *" $r "*) :;; *) extra="$extra $r";; esac
+  done
+  check "readme names every stop reason" '[ -z "$missing" ]' ""
+  [ -n "$missing" ] && echo "     missing:$missing"
+  check "readme invents no stop reason" '[ -z "$extra" ]' ""
+  [ -n "$extra" ] && echo "     extra:$extra"
+  return 0
+}
+
+t_doc_readme_slots() {
+  local readme=$HERE/README.md
+  [ -f "$readme" ] || { check "readme exists" 'false' ""; return; }
+  check "readme: PICAP is ignored" 'grep -q "\`PICAP\` is ignored" "$readme"' ""
+  check "readme: admission per model pool" 'grep -qi "per model pool" "$readme"' ""
+  check "readme: CPU gate decides admission" 'grep -q "CPU gate" "$readme"' ""
+  check "readme: optional PIHARDCAP" 'grep -q "PIHARDCAP" "$readme"' ""
+  check "readme: pislot.sh shares PISLOTS names s1..sN own rule" 'grep -q "pislot.sh" "$readme" && grep -q "s1" "$readme" && grep -qi "own admission" "$readme"' ""
+  check "readme: pirun counts pislot-held slot as live" 'grep -qi "counts a pislot-held slot as a live slot" "$readme"' ""
+}
+
+t_doc_readme_no_stale() {
+  local readme=$HERE/README.md
+  [ -f "$readme" ] || { check "readme exists" 'false' ""; return; }
+  check "readme: no stale default 4" '! grep -q "default 4" "$readme"' ""
+  check "readme: no stale At most PICAP" '! grep -q "At most .PICAP." "$readme"' ""
+  return 0
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
