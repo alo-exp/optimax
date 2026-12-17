@@ -448,6 +448,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - Migration guidance now explains that only receipted overlap names are removed and unreceipted names need manual review.
 - Existing agentmemory `.gitignore` blocks and LeanCTX instruction markers are recognized with a UTF-8 byte order mark, which is retained when rewriting.
 - The `telemetry_off` opt-in now runs the off command when telemetry status is unknown, and reports failures without retaining a new failed opt-in.
+- `install`/`update` no longer withdraw a fresh `telemetry_off` opt-in when LeanCTX telemetry is already off: the already-off state counts as done, so a leanctx-only update keeps it.
 - Repair guidance now explains that approval records wire consent and, for missing tools, install consent before re-converging.
 - LeanCTX verification probes an isolated copy of its configuration and reports the tools actually exposed instead of assuming configured disables were enforced.
 - Systemd service previews redact stop commands and withhold continued commands that cannot be safely redacted.
