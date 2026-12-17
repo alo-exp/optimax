@@ -75,7 +75,7 @@
 # Slots: lock dirs PISLOTS/s<n> (default ~/.local/state/pirun/slots) hold the owner's pid and pool, polled every
 # PIWAIT (default 20) s; a slot whose owner is gone is reclaimed.
 # PIBIN is the default for --pi (else "pi" on PATH). Exits with the run's exit code; 2 on a usage error.
-# PIREPORTTO (default 60) is the most seconds the --report extract may run; past it the extract and its
+# PIREPORTTO (default 300) is the most seconds the --report extract may run; past it the extract and its
 # process group are killed and .stop gets report_error.
 
 usage() { [ -n "$1" ] && echo "pirun: $1" >&2; sed -n '4,6p' "$0" | sed 's/^# //' >&2; if [ "${QUEUED:-}" = 1 ] && [ -n "$1" ]; then usage_failed "$1"; fi; exit 2; }
@@ -142,9 +142,9 @@ def report(p, extract):
     ev = events_file(p)
     if not os.path.exists(ev): return None
     try:
-        limit = int(os.environ.get("PIREPORTTO", "60"))
-        if limit < 1: limit = 60
-    except (ValueError, TypeError): limit = 60
+        limit = int(os.environ.get("PIREPORTTO", "300"))
+        if limit < 1: limit = 300
+    except (ValueError, TypeError): limit = 300
     try:
         with open(p + ".report.md", "w") as out:
             proc = subprocess.Popen([sys.executable, "-I", "-B", extract, ev], stdout=out, start_new_session=True)
@@ -263,8 +263,8 @@ for v in PIPOOLSTART PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PICPUHI PICPULO PICPUWIN PI
 for v in PIPOOLSTART PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PICPUHI PICPULO PICPUWIN PICPUSTEP PISTARTS; do eval "$v=\$((10#\$$v))"; done
 [ "$PIPOOLSTART" -ge 1 ] || PIPOOLSTART=1; [ "$PIPOOLMAX" -ge "$PIPOOLSTART" ] || PIPOOLMAX=$PIPOOLSTART
 PIWAIT=${PIWAIT:-20}; case $PIWAIT in ''|*[!0-9]*) usage "PIWAIT must be a whole number";; esac; eval "PIWAIT=\$((10#\$PIWAIT))"
-case ${PIREPORTTO:-60} in ''|*[!0-9]*) PIREPORTTO=60;; *) eval "PIREPORTTO=\$((10#\$PIREPORTTO))";; esac
-[ "$PIREPORTTO" -ge 1 ] || PIREPORTTO=60; export PIREPORTTO
+case ${PIREPORTTO:-300} in ''|*[!0-9]*) PIREPORTTO=300;; *) eval "PIREPORTTO=\$((10#\$PIREPORTTO))";; esac
+[ "$PIREPORTTO" -ge 1 ] || PIREPORTTO=300; export PIREPORTTO
 case ${PIHARDCAP:-} in *[!0-9]*) PIHARDCAP=;; esac
 [ -n "${PIHARDCAP:-}" ] && eval "PIHARDCAP=\$((10#\$PIHARDCAP))"
 pool_of() {  # pool_of MODEL: the quota pool a model belongs to (PIPOOLS file "GLOB POOL" lines first)

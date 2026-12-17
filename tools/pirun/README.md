@@ -40,7 +40,7 @@ timeout -k 30 SECS sandbox-exec -f PROFILE BIN -p EXTRA... --mode json --agent-d
         --model SPEC --thinking LEVEL TEXT
 ```
 
-`PIREPORTTO` (default 60) bounds the `--report` extract: past the limit the extract and its children are killed with its process group.
+`PIREPORTTO` (default 300) bounds the `--report` extract: past the limit the extract and its children are killed with its process group.
 
 Lean launch is on by default (`PILEAN` default 1). It adds `--no-skills`, `--offline` and `--no-context-files` unless already passed. `--freehand` in the extra flags is not put on argv. It is passed to pi as `PI_FREEHAND=1` in the environment instead.
 
