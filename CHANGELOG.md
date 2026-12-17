@@ -576,7 +576,7 @@ Docs.
 - The Pages guides document reserved layout IDs and heading collision suffixes.
 - The README upgrade walkthrough explains the Context Mode plugin opt-in and manual review of project-scoped registrations.
 - Controller summaries distinguish checkout-specific sync and reconcile from primary-checkout normalization and qualify the linked-worktree note.
-- The review graph instructions say that a read-only graph directory passes and that `graphify=unavailable` is denied while the manifest lists Graphify; the skill no longer offers `unavailable` for a listed tool.
+- The review graph instructions say that a read-only graph directory passes and that `graphify=unavailable` is denied while Graphify is required (its command is installed and, when wire consent is recorded, it is wired); the skill offers `unavailable` only for a tool the guard does not require.
 - The headless controller guidance names the Advisor one-line template beside the Executor and assess templates, as `on` and `status` print them.
 - The headless Claude and auto-mode guidance says that under a standing default of on, a denied controller command leaves the session unset and helper dispatch is denied; the allow rule or `OPTIMAX_AUTOACTIVATE=0` is the way out.
 - The install guide now states that the unset-session denial after a denied `on` needs a standing default ON with a recorded user id, matching the guard.

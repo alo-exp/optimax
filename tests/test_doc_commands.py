@@ -1375,7 +1375,7 @@ class ChangelogFixRoundDocTests(DocTestCase):
 
     def test_review_graph_docs_cover_read_only_and_unavailable(self):
         text = self.newest()
-        self.assertDocHasAll(text, ('a read-only graph directory passes', 'no longer offers `unavailable` for a listed tool'), "the newest CHANGELOG section")
+        self.assertDocHasAll(text, ('a read-only graph directory passes', 'offers `unavailable` only for a tool the guard does not require'), "the newest CHANGELOG section")
 
     def test_headless_guidance_names_the_advisor_template(self):
         text = self.newest()
