@@ -1596,6 +1596,10 @@ class ChangelogRound5DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ("damaged-ledger `off` returns `source`, `activation`, `execution_contract` and `pending_runs_excluded_by_off` like a healthy `off`", "`null` when no valid prefix can be replayed"), "the newest CHANGELOG section")
 
+    def test_wire_withdraws_a_fresh_repair_when_a_blocked_rules_block_was_its_only_repair_work(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ("`wire` now also withdraws a fresh `repair_tool_config` when a blocked rules block was its only repair work",), "the newest CHANGELOG section")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
