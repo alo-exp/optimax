@@ -118,6 +118,19 @@ t_prompt_empty_no_positional() {
   check "prompt empty: exit matches pre-green empty-prompt run (0/finished on RED-1 scratch)" '[ $rc = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ] && [ "$(field $C/out reason)" = finished ]' "$C/out"
 }
 
+t_doc_prompt_on_stdin() {
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh prow
+  prow=$(grep -F -- '--prompt TEXT' "$readme" 2>/dev/null | sed -n '/^|/p' | head -1)
+  check "doc stdin: README prompt row says sent on pi stdin" 'printf "%s" "$prow" | grep -qF "sent on pi'\''s stdin"' ""
+  check "doc stdin: README prompt row says pi trims it" 'printf "%s" "$prow" | grep -q "trims"' ""
+  check "doc stdin: README no last argument to pi" '! grep -q "last argument to pi" "$readme"' ""
+  check "doc stdin: README no --thinking LEVEL TEXT" '! grep -qE -- "--thinking LEVEL TEXT" "$readme"' ""
+  check "doc stdin: pirun.sh no --thinking LEVEL TEXT" '! grep -qE -- "--thinking LEVEL TEXT" "$pirun"' ""
+  check "doc stdin: README no stdin from /dev/null" '! grep -qF "stdin from \`/dev/null\`" "$readme"' ""
+  check "doc stdin: pirun.sh no with stdin /dev/null" '! grep -qF "with stdin /dev/null" "$pirun"' ""
+  check "doc stdin: pirun.sh header says sent on pi stdin" 'grep -qF "sent on pi'\''s stdin" "$pirun"' ""
+}
+
 t_harness_timing_slow_timeout() {
   local rc s e took pid alive last
   s=$(date +%s)
