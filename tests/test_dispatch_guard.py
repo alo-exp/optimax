@@ -5148,6 +5148,11 @@ class ReviewPromptTests(StackCase):
         self.assertEqual(self.tree(), before)
 
 
+# Hang guard for the batched node cross-check in HookMatcherTests: it bounds a wedged node
+# process on a loaded CI runner, it is not a speed assertion (the check itself takes <1s).
+NODE_HANG_GUARD_SECONDS = 60
+
+
 class HookMatcherTests(unittest.TestCase):
     def test_guard_normalized_tool_families_reach_each_pretooluse_hook(self):
         import dispatch_guard
@@ -5182,6 +5187,48 @@ class HookMatcherTests(unittest.TestCase):
                     result = subprocess.run([node, "-e", script, json.dumps([pattern, names, negatives])],
                                             capture_output=True, text=True, timeout=5)
                     self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_js_regex_crosscheck_is_one_batched_node_process(self):
+        # The JavaScript cross-check must start node once for every (pattern, names, negatives) case:
+        # one process, one batched JSON payload, timeout = the named hang guard, failures named.
+        node = shutil.which("node")
+        real_run = subprocess.run
+        node_calls = []
+
+        def counting_run(*args, **kwargs):
+            command = args[0] if args else kwargs.get("args", [])
+            if command and command[0] == node:
+                node_calls.append((list(command), kwargs.get("timeout")))
+            return real_run(*args, **kwargs)
+
+        result = unittest.TestResult()
+        case = HookMatcherTests("test_guard_normalized_tool_families_reach_each_pretooluse_hook")
+        with patch.object(subprocess, "run", counting_run):
+            case.run(result)
+        self.assertTrue(result.wasSuccessful(),
+                        "matcher test failed inside the counting wrapper: %r %r" % (result.failures, result.errors))
+        if not node:
+            self.skipTest("node not available: the cross-check is skipped, as in the matcher test")
+        self.assertEqual(len(node_calls), 1,
+                         "expected exactly one batched node process, got %d" % len(node_calls))
+        command, timeout = node_calls[0]
+        self.assertEqual(timeout, NODE_HANG_GUARD_SECONDS,
+                         "node cross-check must use the named hang guard, not a bare speed budget")
+        payload = json.loads(command[-1])
+        paths = [ROOT / "hooks/hooks.json"] + list(ROOT.glob("**/*codex*hooks*.json"))
+        expected = []
+        for path in paths:
+            for entry in json.loads(path.read_text(encoding="utf-8"))["hooks"].get("PreToolUse", []):
+                expected.append(entry.get("matcher", ".*"))
+        self.assertTrue(payload and all(isinstance(item, list) and len(item) == 3 for item in payload),
+                        "node payload must be one batched list of [pattern, names, negatives] cases: %r" % (payload,))
+        self.assertEqual([item[0] for item in payload], expected)
+        helper = globals().get("_js_regex_failures")
+        self.assertIsNotNone(helper, "the batched cross-check helper _js_regex_failures is missing")
+        good = ["^Agent$", ["Agent"], ["Task"]]
+        bad = ["^Task$", ["Agent"], []]
+        self.assertEqual(helper(node, [good, bad]), ["^Task$"],
+                         "the helper must name each pattern the JavaScript RegExp rejects")
 
 
 class ReviewToolTests(StackCase):
