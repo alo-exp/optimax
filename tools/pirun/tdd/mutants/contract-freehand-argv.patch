@@ -1,0 +1,5 @@
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -293,1 +293,1 @@
+-for a in "${EXTRA[@]}"; do if [ "$a" = --freehand ]; then FH=1; else PIARGS+=("$a"); fi; done
++for a in "${EXTRA[@]}"; do PIARGS+=("$a"); done

@@ -2438,6 +2438,38 @@ t_retry_nonmatching_not_retried() {
   check "nonmatching: events non-empty" '[ -s "$C/out.events.jsonl" ]' "$C/out"
 }
 
+t_contract_lane_style_args() {
+  # Characterization case (retrospective coverage, not a red/green cycle):
+  # the lane launchers call pirun with the whole argument shape at once
+  # (multi-line --prompt "$(cat BRIEF)", --report, --retry-on/--tries/
+  # --backoff together and `-- --freehand`). This pins that contract
+  # against the fake pi; the behaviour already exists in pirun.sh, so
+  # load-bearing proof is by mutant (see tdd/mutants/contract-*.patch),
+  # not by a failing run on unmodified pirun.
+  local rc
+  # Brief: first line starts with -, second with @, contains a double
+  # quote, a single quote and a literal $HOME, a blank line before the
+  # last line and a trailing blank line at EOF; last word is flaky.
+  printf '%s\n' '- lane "brief" with $HOME literal and a single'\''quote' '@second line' 'third body line' '' 'closing word flaky' '' > "$C/brief.md"
+  printf 'import sys\nprint("contract-report", sum(1 for _ in open(sys.argv[1])), "events")\n' > "$C/extract.py"
+  # Expected stdin, byte for byte: "$(cat brief.md)" strips the trailing
+  # blank line (all trailing newlines), pirun's <<< "$P" adds exactly one
+  # newline, and the fake stores stdin verbatim in $FAKELOG.stdin (its
+  # one-trailing-newline strip applies only to its internal mode word).
+  printf '%s' "$(cat "$C/brief.md")" > "$C/expected-stdin"
+  printf '\n' >> "$C/expected-stdin"
+  grep -v '^$' "$C/brief.md" > "$C/brief-nonblank.txt"
+  # unset ambient PI_FREEHAND so the env check proves pirun sets it (lane shells export it)
+  ( unset PI_FREEHAND; FAKELOG="$C/argv" FAKECOUNT="$C/count" runp --out "$C/L" --report "$C/extract.py" --retry-on '"finalError":"503' --tries 4 --backoff 1 --prompt "$(cat "$C/brief.md")" -- --freehand >/dev/null 2>&1 ); rc=$?
+  check "contract lane: rc 0 .exit 0 record exit 0" '[ $rc = 0 ] && [ "$(cat $C/L.exit 2>/dev/null)" = 0 ] && [ "$(field $C/L exit)" = 0 ]' "$C/L"
+  check "contract lane: tries 2 after fake 503" '[ "$(field $C/L tries)" = 2 ]' "$C/L"
+  check "contract lane: last try stdin byte-exact brief" 'cmp -s "$C/expected-stdin" "$FAKELOG.stdin"' "$C/L"
+  check "contract lane: no --freehand or brief line in argv" '[ -f "$FAKELOG.args" ] && ! grep -qxF -- "--freehand" "$FAKELOG.args" && ! grep -qF -f "$C/brief-nonblank.txt" -- "$FAKELOG.args"' "$C/L"
+  check "contract lane: env exactly PI_FREEHAND=1" '[ "$(cat $FAKELOG.env 2>/dev/null)" = PI_FREEHAND=1 ]' "$C/L"
+  check "contract lane: report marker in L.report.md" 'grep -Eq "^contract-report [0-9]+ events$" "$C/L.report.md" 2>/dev/null' "$C/L"
+  check "contract lane: try1 events archived" '[ -s "$C/L.try1.events.jsonl" ] && grep -q "503" "$C/L.try1.events.jsonl"' "$C/L"
+}
+
 
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
