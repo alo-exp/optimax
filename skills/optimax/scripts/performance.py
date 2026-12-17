@@ -2458,6 +2458,8 @@ class Engine:
                 latest = data["enabled"]
                 if index < found["valid_rows"]:
                     holds_session = True
+        if not holds_session:
+            _session_id(session)
         if not holds_session and not allow_second_user:
             self._refuse_second_user(session)
         changed = latest is not False
@@ -2618,7 +2620,6 @@ class Engine:
                     raise
                 damage = error  # off must work on a damaged ledger: a stuck guard has to be stoppable
             if damage is not None:
-                _session_id(session)
                 result = self._lenient_off(root_fd, session, damage, allow_second_user)
             else:
                 if source != "explicit" and session in state["sessions"]:
