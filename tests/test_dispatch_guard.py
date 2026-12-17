@@ -827,9 +827,12 @@ class ClaudeUnscoredTests(GuardCase):
 
         self.prepare(self.engine_, tier="design")
         example = request_from_reason(self.denial(self.claude_payload()))
-        self.assertEqual(example["tier"], "<low|medium|high|design>")
+        # The shared rule (ladder.executor_template, as in performance.py): the newest
+        # current-policy ordinary run wins over a later design run, so its models and
+        # steps are offered for the ordinary tiers only -- never the design run's steps.
+        self.assertEqual(example["tier"], "<low|medium|high>")
         self.assertEqual(example["models"], MODELS)
-        self.assertEqual(example["available_steps"], "<ladder step indices available>")
+        self.assertEqual(example["available_steps"], _steps("claude"))
 
         run_id = "cd" * 16
         self.write_ledger("alice", [self.session_entry(),
@@ -1319,6 +1322,29 @@ class CodexAllowDenyTests(GuardCase):
         filled = request_from_reason(self.denial(self.codex_payload()))
         self.assertEqual((filled["platform"], filled["models"], filled["available_steps"]),
                          ("codex", CODEX_MODELS, _steps("codex")))
+
+    def test_example_from_a_codex_design_only_run_offers_no_ordinary_tier(self):
+        # r4emx/F-C1-3: a Codex design run's models (astra, sol) cannot fill an ordinary
+        # tier, whose ladder needs terra, so the guard's printed example must not offer
+        # low alongside them. Filling the example as printed (design) must prepare;
+        # filling it with low and ordinary steps must not be invited by the placeholder.
+        design_models = {"astra": "astra-test", "sol": "sol-test"}
+        run = self.engine_.prepare(SESSION, "codex", "executor", "design", design_models, [0, 1, 2])
+        self.assess(run, self.engine_)
+        example = request_from_reason(self.denial(self.codex_payload(task_name=self.name_for(run))))
+        self.assertEqual(example["models"], design_models)
+        self.assertEqual(example["available_steps"], "<ladder step indices available>")
+        offered = example["tier"].strip("<>").split("|")
+        if "low" in offered:
+            filled = dict(example, tier="low", available_steps=[0, 1, 2, 3, 4, 5])
+            prepared = self.engine_.prepare(SESSION, filled["platform"], "executor", filled["tier"],
+                                             filled["models"], filled["available_steps"])
+            self.assertEqual(prepared["tier"], "low")
+        self.assertEqual(example["tier"], "<design>")
+        filled = dict(example, tier="design", available_steps=[0, 1, 2])
+        prepared = self.engine_.prepare(SESSION, filled["platform"], "executor", filled["tier"],
+                                         filled["models"], filled["available_steps"])
+        self.assertEqual(prepared["tier"], "design")
 
     def test_codex_zero_writes(self):
         run = self.prepare_codex(self.engine_)
