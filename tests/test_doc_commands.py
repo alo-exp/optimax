@@ -3524,6 +3524,24 @@ class ReviewGraphDestinationDocTests(unittest.TestCase):
             self.assertIn(phrase, skill_bullet)
         self.assertNotIn('absent or unwired', skill_bullet)
         self.assertNotIn('uninstalled or unwired', skill_bullet)
+        # r4emd/F-C3-2: the platforms.md "Review stack line and review sessions"
+        # paragraph must carry the same rule, scoped to that paragraph (not the
+        # whole file, so calculator.md:91 -- which defines "required" in its
+        # preceding sentence -- is untouched). The guard denies `unavailable`
+        # for an installed tool with no consent file (dispatch_guard.py
+        # _wire_granted treats a missing map as granted, then _stack_problems
+        # requires the graph), so "absent or unwired" would get a brief denied;
+        # `unavailable` is only for a tool the guard does not require.
+        platforms_paragraph = normal(next(
+            para for para in read('skills/optimax/references/platforms.md').split('\n\n')
+            if para.startswith('Review stack line and review sessions.')))
+        for phrase in ('agentmemory=off` for available tools; a tool the guard does not require says `unavailable`',
+                       'a tool the guard does not require says `unavailable`',
+                       'a required tool never says `unavailable`',
+                       'a tool is required when its command is installed and, when wire consent is recorded, it is wired'):
+            self.assertIn(phrase, platforms_paragraph)
+        self.assertNotIn('absent or unwired', platforms_paragraph)
+        self.assertNotIn('uninstalled or unwired', platforms_paragraph)
 
 
     def test_every_printed_build_command_pins_the_destination(self):
