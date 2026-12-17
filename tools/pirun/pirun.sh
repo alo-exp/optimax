@@ -633,7 +633,13 @@ while :; do
   PATH=$LPATH timeout -k 30 "$TO" sandbox-exec -f "$SB" "$PIBIN" -p "${LEAN[@]}" "${PIARGS[@]}" --mode json --agent-dir "$AD" "${SARGS[@]}" \
     --model "$MODEL" --thinking "$TH" <<< "$P" > "$OUT.events.jsonl" 2> "$OUT.stderr" &
   CHILD=$!; echo "$$ $!" > "$OUT.child"; rec running $k $CHILD "$SLOT" "$HOLDS" "$HELD"
-  wait $CHILD; rc=$?; : > "$OUT.child"; CHILD=
+  wait $CHILD; rc=$?; : > "$OUT.child"
+  if kill -0 -- -"$CHILD" 2>/dev/null; then
+    kill -TERM -- -"$CHILD" 2>/dev/null
+    SWP=0; while kill -0 -- -"$CHILD" 2>/dev/null && [ $SWP -lt 10 ]; do sleep 0.2; SWP=$((SWP+1)); done
+    kill -KILL -- -"$CHILD" 2>/dev/null
+  fi
+  CHILD=
   slot_free
   FL=$(final_lines "$OUT.events.jsonl" $rc)
   FPEND=$(fp)
