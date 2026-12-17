@@ -2204,6 +2204,21 @@ t_signal_timing_forward_term() {
   set +m
 }
 
+t_sweep_leftover_descendants() {
+  local rc orphan i gone noslots
+  runp --out "$C/o" --prompt orphan; rc=$?
+  orphan=$(cat "$FAKECOUNT.orphan" 2>/dev/null)
+  [ -n "$orphan" ] && echo "$orphan" >> "$C/pids"
+  check "sweep: orphan pid recorded" '[ -n "$orphan" ]' "$C/o"
+  gone=0; i=0
+  while [ $i -lt 10 ]; do if [ -z "$orphan" ] || ! kill -0 "$orphan" 2>/dev/null; then gone=1; break; fi; sleep 0.2; i=$((i+1)); done
+  if [ "$gone" = 0 ] && [ -n "$orphan" ]; then kill -KILL "$orphan" 2>/dev/null; fi
+  noslots=0; if _no_slots "$PISLOTS"; then noslots=1; fi
+  check "sweep: orphan gone within 2s after pirun returned" '[ "$gone" = 1 ]' "$C/o"
+  check "sweep: rc .exit and record exit 0 reason finished" '[ "$rc" = 0 ] && [ "$(cat $C/o.exit 2>/dev/null)" = 0 ] && [ "$(field $C/o exit)" = 0 ] && [ "$(field $C/o reason)" = finished ]' "$C/o"
+  check "sweep: no slot dirs left" '[ "$noslots" = 1 ]' "$C/o"
+}
+
 t_sandbox_deny_profile_applied() {
   local rc
   if ! _sandbox_ok; then

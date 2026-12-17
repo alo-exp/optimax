@@ -135,6 +135,7 @@ case $m in
   length) echo '{"type":"message_end","message":{"role":"assistant","stopReason":"length"}}';;
   fail) echo boom >&2; exit 3;;
   slow) trap '[ -n "${FAKECOUNT:-}" ] && echo term >> $FAKECOUNT.sig; exit 143' TERM; echo '{"type":"tool_execution_start"}'; for i in $(seq 1 300); do sleep 0.2; done;;
+  orphan) (sleep 1234) </dev/null >/dev/null 2>&1 & [ -n "${FAKECOUNT:-}" ] && echo $! > "$FAKECOUNT.orphan"; echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}';;
   flaky) if [ $n = 1 ]; then echo '{"type":"auto_retry_end","success":false,"finalError":"503: overloaded"}'; exit 1; fi
          echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}';;
   quota) if [ $n = 1 ]; then epoch=$(($(date +%s)+${FAKEOFFSET:-3})); [ -n "${FAKECOUNT:-}" ] && echo $epoch > ${FAKECOUNT}.reset; iso=$(python3 -I -c 'import datetime,sys; print(datetime.datetime.fromtimestamp(int(sys.argv[1]),datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$epoch"); echo "{\"type\":\"auto_retry_end\",\"success\":false,\"finalError\":\"429: [429]: Subscription quota exhausted. Your usage window resets at ${iso}.\"}"; exit 1; fi
