@@ -5153,6 +5153,32 @@ class ReviewPromptTests(StackCase):
 NODE_HANG_GUARD_SECONDS = 60
 
 
+def _js_regex_failures(node, cases):
+    """Check every (pattern, names, negatives) case in ONE node process.
+
+    Returns the patterns the JavaScript RegExp rejects (a required name missing, a
+    forbidden name matched, or the pattern uncompilable). One cold node start total,
+    whatever the case count; NODE_HANG_GUARD_SECONDS bounds a wedged process.
+    """
+    script = ("const cases=JSON.parse(process.argv[1]); const bad=[];"
+              "for (const [p,yes,no] of cases) { let r; try { r=new RegExp(p); }"
+              " catch (e) { bad.push(p); continue; }"
+              " if (!yes.every(x=>r.test(x)) || !no.every(x=>!r.test(x))) bad.push(p); }"
+              "console.log(JSON.stringify(bad));")
+    try:
+        result = subprocess.run([node, "-e", script, json.dumps(cases)],
+                                capture_output=True, text=True, timeout=NODE_HANG_GUARD_SECONDS)
+    except subprocess.TimeoutExpired:
+        # A hang is a failure naming the cases, never a skip: which case wedged is unknowable.
+        return [case[0] for case in cases]
+    if result.returncode != 0:
+        return [case[0] for case in cases]
+    try:
+        return json.loads(result.stdout)
+    except ValueError:
+        return [case[0] for case in cases]
+
+
 class HookMatcherTests(unittest.TestCase):
     def test_guard_normalized_tool_families_reach_each_pretooluse_hook(self):
         import dispatch_guard
@@ -5166,10 +5192,12 @@ class HookMatcherTests(unittest.TestCase):
                    "agent_memory", "leanctx", "LeanCtx", "lEaNcTx", "Lean_CTX", "lean.ctx")
         names += ["mcp__%s__ctx_read" % server for server in servers]
         negatives = ["mcp__github__get_issue", "mcp__other__ctx_read"]
+        cases = []
         for path in paths:
             entries = json.loads(path.read_text(encoding="utf-8"))["hooks"].get("PreToolUse", [])
             for entry in entries:
                 pattern = entry.get("matcher", ".*")
+                cases.append([pattern, names, negatives])
                 regex = re.compile(pattern)
                 for name in names:
                     with self.subTest(path=str(path), name=name):
@@ -5181,12 +5209,10 @@ class HookMatcherTests(unittest.TestCase):
                             self.assertIsNotNone(regex.search(name), name)
                 for name in negatives:
                     self.assertIsNone(regex.search(name), name)
-                node = shutil.which("node")
-                if node:
-                    script = "const [p,yes,no]=JSON.parse(process.argv[1]); const r=new RegExp(p); process.exit(yes.every(x=>r.test(x)) && no.every(x=>!r.test(x)) ? 0 : 1)"
-                    result = subprocess.run([node, "-e", script, json.dumps([pattern, names, negatives])],
-                                            capture_output=True, text=True, timeout=5)
-                    self.assertEqual(result.returncode, 0, result.stderr)
+        node = shutil.which("node")
+        if node:
+            self.assertEqual(_js_regex_failures(node, cases), [],
+                             "JavaScript RegExp rejected these PreToolUse matchers: %r" % (cases,))
 
     def test_js_regex_crosscheck_is_one_batched_node_process(self):
         # The JavaScript cross-check must start node once for every (pattern, names, negatives) case:
