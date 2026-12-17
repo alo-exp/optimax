@@ -682,6 +682,6 @@ case $rc in
   124) if [ $(($(date +%s)-t0)) -ge "$TO" ]; then finish 124 timeout ""; else finish 124 error ""; fi;;
   65|71|125|126|127) if [ ! -s "$OUT.events.jsonl" ]; then finish $rc launch-failed ""; else finish $rc error ""; fi;;
   137) if [ $(($(date +%s)-t0)) -ge "$TO" ]; then finish 137 timeout ""; else finish 137 killed KILL; fi;;
-  *) if [ $rc -gt 128 ]; then finish $rc killed "$(kill -l $((rc-128)) 2>/dev/null)"; else finish $rc error ""; fi;;
+  *) _sig=""; if [ $rc -ge 129 ] && [ $rc -le 159 ]; then _sig=$(kill -l $((rc-128)) 2>/dev/null); fi; case $_sig in ''|*[!A-Z]*) finish $rc error "";; *) finish $rc killed "$_sig";; esac;;
 esac
 exit $rc
