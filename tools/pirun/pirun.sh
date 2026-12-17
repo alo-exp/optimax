@@ -322,9 +322,10 @@ pool_of() {  # pool_of MODEL: the quota pool a model belongs to (PIPOOLS file "G
   printf '%s' "$m" | tr -c 'A-Za-z0-9._-' '_'
 }
 POOL=$(pool_of "$MODEL")
-pid_gone() { # pid_gone PID: true when kill -0 fails for any reason (ESRCH, EPERM, ...)
-  case $1 in ''|*[!0-9]*) return 0;; esac
-  ! kill -0 "$1" 2>/dev/null
+pid_gone() { # pid_gone PID: true only on ESRCH ("No such process"); EPERM etc means alive
+  local _m; case $1 in ''|*[!0-9]*) return 0;; esac
+  _m=$(LC_ALL=C kill -0 "$1" 2>&1) && return 1
+  case $_m in *"No such process"*) return 0;; *) return 1;; esac
 }
 dir_old() { # dir_old DIR SECS: true when DIR mtime is older than SECS (Linux stat -c %Y, macOS stat -f %m)
   local _mt _now; _mt=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null); _now=$(date +%s)

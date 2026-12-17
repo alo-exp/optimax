@@ -112,6 +112,7 @@ Slots are lock directories `PISLOTS/s<n>` with `n` from 1 up, so `s1`, `s2`, and
 
 A reclaim takes a `.reap.<name>` guard dir next to the dir it removes (`$(dirname DIR)/.reap.$(basename DIR)`), re-checks the owner under the guard (it re-reads `DIR/pid` under the guard), and removes the guard when done. If the guard is held, the pass gives up and counts the dir as live.
 
+A slot whose pid cannot be signalled for lack of permission (EPERM, "Operation not permitted") is treated as live; only "No such process" (ESRCH) means the owner is gone.
 
 `pislot.sh` interop: `pislot.sh` shares the `PISLOTS` slot names `s1..sN` but uses its own admission rule. `pirun` counts a pislot-held slot as a live slot. It counts it in the pool total for `PIHARDCAP`, and it takes the next free name.
 
