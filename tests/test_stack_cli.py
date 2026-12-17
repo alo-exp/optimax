@@ -5647,6 +5647,39 @@ class FailedGateWithdrawsOptInTests(StackCase):
         self.assertFalse(stack.si.opted_in("disable_cm_plugin", self.home, self.env))
         self.assertFalse(stack.si.opted_in("remove_conflicting_hooks", self.home, self.env))
 
+    @needs_toml
+    def test_only_the_failing_host_gate_is_withdrawn_when_the_other_gate_applies(self):
+        # r2ehi/F-C2-1: step 4 must judge each host gate on its own paths.
+        # The Claude plugin-disable write succeeds while the Codex hooks
+        # file is blocked (invalid JSON), so only remove_conflicting_hooks
+        # is withdrawn; disable_cm_plugin is completed and kept.
+        self.full_stack()
+        # Claude: valid shared leanctx wiring + enabled plugin + removable hooks.
+        self.put(self.claude_json, {"numStartups": 3})
+        settings = {
+            "enabledPlugins": {"lean-ctx@lean-ctx": True},
+            "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+                {"type": "command", "command": "lean-ctx hook rewrite"}]}],
+                      "PostToolUse": [{"matcher": "Bash", "hooks": [
+                {"type": "command", "command": "lean-ctx hook observe"}]}]},
+        }
+        self.put(self.settings, settings)
+        # Codex: hooks file is invalid JSON -> blocked change for that gate only.
+        self.put(self.codex_hooks, "{ not json")
+        code, result = self.js("wire", "--tools", "leanctx", "--yes", "--platform", "both",
+                               "--opt-in", "disable_cm_plugin,remove_conflicting_hooks")
+        self.assertEqual(code, 1, result)
+        # The plugin gate's own file actually applied.
+        self.assertIs(self.jread(self.settings)["enabledPlugins"]["lean-ctx@lean-ctx"], False, result)
+        self.assertTrue(stack.si.opted_in("disable_cm_plugin", self.home, self.env), result)
+        self.assertFalse(stack.si.opted_in("remove_conflicting_hooks", self.home, self.env), result)
+        self.assertNotIn("disable_cm_plugin", result.get("failed_opt_ins", []), result)
+        self.assertNotIn("disable_cm_plugin", result.get("opt_ins_not_kept", []), result)
+        self.assertIn("remove_conflicting_hooks", result.get("failed_opt_ins", []), result)
+        self.assertIn("remove_conflicting_hooks", result.get("opt_ins_not_kept", []), result)
+        # And the Claude conflicting hooks were removed by this command.
+        self.assertNotIn("lean-ctx hook rewrite", json.dumps(self.jread(self.settings)), result)
+
     def test_a_failed_project_index_does_not_keep_the_project_files_opt_in(self):
         self.full_stack()
         (self.proj / ".git").mkdir()
