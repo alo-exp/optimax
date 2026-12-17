@@ -1382,6 +1382,11 @@ class ChangelogRound2DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ("a blocked lean-ctx rules block no longer keeps `repair_tool_config`", "a successful graphify index keeps `project_files`"), "the newest CHANGELOG section")
 
+    def test_approval_diffs_keep_changes_after_a_secret_query_value(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ("approval diffs for compact one-line host files no longer hide every change after a secret url query value", "only a double quote ends a hidden query value", "the diff still masks the secret and shows the later change"), "the newest CHANGELOG section")
+
+
 
 
 
