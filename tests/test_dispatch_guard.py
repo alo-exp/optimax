@@ -1290,6 +1290,17 @@ class CodexAllowDenyTests(GuardCase):
         self.assertTrue(lines[2].startswith("Name this task ox_%s (pending:" % first["run_id"][:12]), lines[2])
         self.assertTrue(lines[3].startswith("Or ox_%s (pending:" % second["run_id"][:12]), lines[3])
 
+    def test_codex_deny_counts_pending_runs_not_named(self):
+        runs = [self.prepare_codex(self.engine_) for _ in range(6)]
+        reason = self.denial(self.codex_payload(task_name="goodbye"))
+        lines = reason.splitlines()
+        self.assertTrue(lines[2].startswith("Name this task ox_%s (pending:" % runs[0]["run_id"][:12]), lines[2])
+        self.assertTrue(lines[5].startswith("Or ox_%s (pending:" % runs[3]["run_id"][:12]), lines[5])
+        self.assertEqual(lines[6], "(2 more pending; `status` lists every pending run's task_name_marker.)", reason)
+        self.assertEqual(lines[7], "Read-only review and research helpers are documented in the optimax skill", reason)
+        self.assertNotIn("ox_%s" % runs[4]["run_id"][:12], reason)
+        self.assertNotIn("ox_%s" % runs[5]["run_id"][:12], reason)
+
     def test_codex_deny_with_problem_line_has_no_brief_marker_text(self):
         run = self.prepare_codex(self.engine_)
         self.assess(run, self.engine_)
