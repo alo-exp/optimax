@@ -1414,10 +1414,21 @@ def rewire_after_tool_change(c):
         return None
     saved = c.tools
     c.tools = wired
+    w = None
     try:
         view = c.view(())
         w = build_wire(c, view, post_install=False)
         outcome = execute_wire(c, view, w, post_install=False)
+    except Exception as exc:
+        # cmd_install withdraws fresh opt-ins on this path (as cmd_wire does for
+        # execute_wire), but only for gates that have not completed yet, so
+        # surface the gates the rewire reached before it raised.
+        try:
+            exc.completed_gates = set(w.completed_gates) if w is not None else set()
+            exc.failed_gates = set(w.failed_gates) if w is not None else set()
+        except Exception:
+            pass
+        raise
     finally:
         c.tools = saved
     outcome["ok"] = not outcome["errors"] and not outcome["drift"]
@@ -1450,43 +1461,55 @@ def cmd_install(c, action):
     record_consent(c, view, "stack.py %s %s" % (action, "--yes" if c.args.yes else "(interactive)"))
     result["consent_recorded"], result["consent_needed"] = result["consent_needed"], []
     ok = True
-    snapshot = snapshot_files(c)
-    ran = False
-    restored = []
-    try:
-        for entry, shown in zip(entries, result["results"]):
-            if entry["status"] == "skipped":
-                continue
-            ran = True
-            plan = entry["plan"]
-            res = run_plan_preserving_instructions(c, plan, restored=restored)
-            si.record_install(res, c.ctx)
-            shown["steps"] = [{"desc": s["desc"], "argv": s["argv"], "status": s["status"], "message": s["message"],
-                               "hint": s["hint"]} for s in res["steps"]]
-            shown["version"], shown["path"] = res["version"], res["path"]
-            if res["ok"]:
-                shown["status"] = "installed"
-            else:
-                ok = False
-                shown["status"] = "blocked" if plan.blocked else "failed"
-                shown["error"] = res["error"]
-    finally:
-        if ran:
-            restored.extend(path for path in restore_instruction_files(c, snapshot) if path not in restored)
     rewired = None
-    if ran:
-        result["instruction_files_restored"] = restored
-        result["host_files_changed_by_installer"] = [
-            key for key in map(str, host_config_files(c))
-            if (Path(key).read_bytes() if Path(key).is_file() else None) != snapshot.get(key)]
-        if result["instruction_files_restored"]:
-            result["notes"] = ["an installer rewrote %s; restored byte for byte" % ", ".join(result["instruction_files_restored"])]
-        if ok:
-            rewired = rewire_after_tool_change(c)
-            if rewired is not None:
-                result["rewire"] = {k: rewired.get(k) for k in ("ok", "applied", "errors", "drift", "notes", "skipped",
-                                                                "failed_opt_ins")}
-                ok = ok and bool(rewired["ok"])
+    try:
+        # r2exh/F-C2-1: record_consent has already run, so anything that raises
+        # from here (the snapshot, the restore in the finally below, or the
+        # rewire) must withdraw the fresh opt-ins before propagating, mirroring
+        # cmd_wire. The snapshot stays after record_consent: save_tool_snapshot
+        # must run after the consent save prunes old backups.
+        snapshot = snapshot_files(c)
+        ran = False
+        restored = []
+        try:
+            for entry, shown in zip(entries, result["results"]):
+                if entry["status"] == "skipped":
+                    continue
+                ran = True
+                plan = entry["plan"]
+                res = run_plan_preserving_instructions(c, plan, restored=restored)
+                si.record_install(res, c.ctx)
+                shown["steps"] = [{"desc": s["desc"], "argv": s["argv"], "status": s["status"], "message": s["message"],
+                                   "hint": s["hint"]} for s in res["steps"]]
+                shown["version"], shown["path"] = res["version"], res["path"]
+                if res["ok"]:
+                    shown["status"] = "installed"
+                else:
+                    ok = False
+                    shown["status"] = "blocked" if plan.blocked else "failed"
+                    shown["error"] = res["error"]
+        finally:
+            if ran:
+                restored.extend(path for path in restore_instruction_files(c, snapshot) if path not in restored)
+        if ran:
+            result["instruction_files_restored"] = restored
+            result["host_files_changed_by_installer"] = [
+                key for key in map(str, host_config_files(c))
+                if (Path(key).read_bytes() if Path(key).is_file() else None) != snapshot.get(key)]
+            if result["instruction_files_restored"]:
+                result["notes"] = ["an installer rewrote %s; restored byte for byte" % ", ".join(result["instruction_files_restored"])]
+            if ok:
+                rewired = rewire_after_tool_change(c)
+                if rewired is not None:
+                    result["rewire"] = {k: rewired.get(k) for k in ("ok", "applied", "errors", "drift", "notes", "skipped",
+                                                                    "failed_opt_ins")}
+                    ok = ok and bool(rewired["ok"])
+    except Exception as exc:
+        forget_failed_opt_ins(c, view, result,
+                              (set(si.OPT_INS) - set(getattr(exc, "completed_gates", ()) or ()))
+                              | set(getattr(exc, "failed_gates", ()) or ()),
+                              "stack.py %s: the gated change failed" % action)
+        raise
     # sh/F-P3-1: `install`/`update` record every --opt-in up front, but an opt-in is
     # kept only when the gated change happened in this command. A skipped (already
     # installed) tool, a failed installer, and a run with no rewire ran no gated
