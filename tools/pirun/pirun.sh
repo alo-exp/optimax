@@ -215,7 +215,7 @@ elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: detach, wait for piru
     _rerr = report(p, extract); ended(p, pid, started, 137, "killed", "KILL", rec.get("try") or 1, rec.get("holds") or 0, rec.get("held_secs") or 0, _rerr)
     put(p + ".exit", "137\n")
 '
-STARTED=$(now); CHILD= BG= SLOT= DONE= k=1 USED=0 HOLDS=0 HELD=0 HSTART= HCAP=0
+STARTED=$(now); CHILD= BG= SLOT= DONE= FINRC= k=1 USED=0 HOLDS=0 HELD=0 HSTART= HCAP=0
 rec() { python3 -I -B -c "$PY" "$1" "$OUT" $$ "$STARTED" "${@:2}"; }
 usage_failed() { echo "pirun: $1" > "$OUT.stderr"; DONE=1; rec ended 2 launch-failed "" "$k" "$HOLDS" "$HELD" "$REPORT"; echo 2 > "$OUT.exit"; [ "$(cat "$OUT.lock/pid" 2>/dev/null)" = $$ ] && rm -rf "$OUT.lock"; trap - EXIT; exit 2; }
 
@@ -481,7 +481,7 @@ for line in lines:
 
 finish() {  # finish RC REASON SIGNAL: free the slot, then report, .stop and .exit, in that order
   [ -n "$DONE" ] && return
-  slot_free; rec ended "$1" "$2" "$3" "$k" "$HOLDS" "$HELD" "$REPORT"; echo "$1" > "$OUT.exit"; DONE=1
+  slot_free; rec ended "$1" "$2" "$3" "$k" "$HOLDS" "$HELD" "$REPORT"; echo "$1" > "$OUT.exit"; FINRC=$1; DONE=1
   [ "$(cat "$OUT.lock/pid" 2>/dev/null)" = $$ ] && rm -rf "$OUT.lock"
 }
 onsig() {  # onsig NAME NUMBER: stop pi (its whole process group), wait up to 10 s, then kill it
@@ -493,7 +493,7 @@ onsig() {  # onsig NAME NUMBER: stop pi (its whole process group), wait up to 10
     local i=0; while kill -0 "$CHILD" 2>/dev/null && [ $i -lt 20 ]; do sleep 0.5; i=$((i+1)); done
     kill -KILL -- -"$CHILD" 2>/dev/null; wait "$CHILD" 2>/dev/null
   fi
-  finish $((128+$2)) killed "$1"; exit $((128+$2))
+  finish $((128+$2)) killed "$1"; exit ${FINRC:-$((128+$2))}
 }
 trap 'onsig TERM 15' TERM; trap 'onsig INT 2' INT; trap 'onsig HUP 1' HUP
 trap 'rc=$?; [ -z "$DONE" ] && finish $rc error ""' EXIT
