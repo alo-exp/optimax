@@ -65,6 +65,7 @@ reap() { # reap DIR: under guard DIR/.reap.<name>, read DIR/pid once and remove 
   [ -d "$_d" ] || return 0
   _g="$(dirname "$_d")/.reap.$(basename "$_d")"
   if ! mkdir "$_g" 2>/dev/null; then
+    dir_old "$_g" "$PISLOTGRACE" && rmdir "$_g" 2>/dev/null
     return 0
   fi
   _p=$(cat "$_d/pid" 2>/dev/null)

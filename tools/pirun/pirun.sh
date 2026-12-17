@@ -240,7 +240,12 @@ elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: detach, wait for piru
         try:
             try: os.mkdir(_g); _held = True
             except FileExistsError:
-                pass
+                try:
+                    _grace = int(os.environ.get("PISLOTGRACE", "5"))
+                except ValueError: _grace = 5
+                try:
+                    if time.time() - os.path.getmtime(_g) > _grace: os.rmdir(_g)
+                except OSError: pass
             except OSError: pass
             if _held:
                 try:
@@ -330,6 +335,7 @@ reap() { # reap DIR: under guard DIR/.reap.<name>, read DIR/pid once and remove 
   [ -d "$_d" ] || return 0
   _g="$(dirname "$_d")/.reap.$(basename "$_d")"
   if ! mkdir "$_g" 2>/dev/null; then
+    dir_old "$_g" "$PISLOTGRACE" && rmdir "$_g" 2>/dev/null
     return 0
   fi
   _p=$(cat "$_d/pid" 2>/dev/null)
