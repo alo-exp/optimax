@@ -187,8 +187,8 @@ elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: detach, wait for piru
 STARTED=$(now); CHILD= BG= SLOT= DONE= k=1 USED=0 HOLDS=0 HELD=0 HSTART= HCAP=0
 rec() { python3 -I -B -c "$PY" "$1" "$OUT" $$ "$STARTED" "${@:2}"; }
 
-PISLOTS=${PISLOTS:-$HOME/.local/state/pirun/slots}
-PISTATE=${PISTATE:-$HOME/.local/state/pirun}
+PISLOTS=$(abs "${PISLOTS:-$HOME/.local/state/pirun/slots}")
+PISTATE=$(abs "${PISTATE:-$HOME/.local/state/pirun}")
 PIPOOLSTART=${PIPOOLSTART:-3}; PIPOOLMAX=${PIPOOLMAX:-12}; PIPOOLSTEP=${PIPOOLSTEP:-300}; PIPOOLIDLE=${PIPOOLIDLE:-3600}
 PICPUHI=${PICPUHI:-80}; PICPULO=${PICPULO:-70}; PICPUWIN=${PICPUWIN:-180}; PICPUSTEP=${PICPUSTEP:-15}; PISTARTS=${PISTARTS:-2}
 for v in PIPOOLSTART PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PICPUHI PICPULO PICPUWIN PICPUSTEP PISTARTS; do
@@ -357,7 +357,8 @@ except OSError: pass
 print(code)
 ' "$1" 2>/dev/null
 }
-PIHOLDS=${PIHOLDS:-$HOME/.local/state/pirun/holds}
+PIHOLDS=$(abs "${PIHOLDS:-$HOME/.local/state/pirun/holds}")
+[ -n "${PIHEAVYDIR:-}" ] && { PIHEAVYDIR=$(abs "$PIHEAVYDIR"); export PIHEAVYDIR; }
 POOLFILE=$PIHOLDS/$POOL
 pool_write() {  # pool_write EPOCH: move the pool hold to EPOCH if later, atomically; never earlier
   [ -n "$HOLDON" ] || return 0
@@ -441,6 +442,7 @@ python3 -I -B -c "$PY" watch "$OUT" $$ "$STARTED" "$REPORT" < /dev/null > /dev/n
 launch_failed() { echo "pirun: $2" > "$OUT.stderr"; finish $1 launch-failed ""; exit $1; }
 [ -r "$SB" ] || launch_failed 125 "cannot read sandbox profile $SB"
 command -v "$PIBIN" > /dev/null 2>&1 && [ -x "$(command -v "$PIBIN")" ] || launch_failed 127 "pi not found: $PIBIN"
+[ -n "${PISESSROOT:-}" ] && PISESSROOT=$(abs "$PISESSROOT")
 cd "$WD" 2>/dev/null || launch_failed 125 "cannot cd to $WD"
 SELF=$0; while [ -L "$SELF" ]; do _l=$(readlink "$SELF"); case $_l in /*) SELF=$_l;; *) SELF=$(dirname "$SELF")/$_l;; esac; done
 RDIR=$(cd "$(dirname "$SELF")" && pwd); LPATH=$PATH
