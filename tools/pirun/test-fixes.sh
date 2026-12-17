@@ -543,6 +543,42 @@ t_doc_report_last_try() {
   check "doc last try: during backoff or hold" 'grep -qiE "during a backoff or a hold" "$readme"' ""
 }
 
+t_retry_timing_sigkill_in_slot_wait_counts_try() {
+  local bg ppid rc i dummy
+  PIHARDCAP=1 runp --retry-on '"finalError":"503' --tries 3 --backoff 3 --prompt flaky >"$C/run.log" 2>&1 &
+  bg=$!
+  i=0
+  while [ $i -lt 100 ] && ! grep -q "retry in" "$C/out.model" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  ppid=$(field $C/out pid)
+  sleep 600 &
+  dummy=$!
+  echo "$dummy" > "$C/dummy.pid"
+  if [ -e "$PISLOTS/s1" ]; then
+    check "sigkill in slot wait: s1 free for dummy" 'false' "$C/out"
+    echo "     s1 already exists: $(cat $PISLOTS/s1/pid 2>/dev/null)"; echo "     pirun slot still held"
+  else
+    mkdir "$PISLOTS/s1"
+    printf '%s\n' "$dummy" > "$PISLOTS/s1/pid"
+    printf 'ember\n' > "$PISLOTS/s1/pool"
+    check "sigkill in slot wait: dummy filled the only slot" '[ -d "$PISLOTS/s1" ]' "$C/out"
+  fi
+  # backoff 3 s plus margin (bounded poll for aliveness over a 5 s window)
+  i=0
+  while [ $i -lt 25 ]; do sleep 0.2; i=$((i+1)); done
+  alive=0; [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null && alive=1
+  check "sigkill in slot wait: pirun still alive waiting for a slot" '[ $alive = 1 ]' "$C/out"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  wait "$bg" 2>/dev/null; rc=$?
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  kill "$dummy" 2>/dev/null; wait "$dummy" 2>/dev/null
+  rm -rf "$PISLOTS/s1"
+  echo "$bg" >> "$C/pids"; [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"; echo "$dummy" >> "$C/pids"
+  check "sigkill in slot wait: .exit 137" '[ "$(cat $C/out.exit 2>/dev/null)" = 137 ]' "$C/out"
+  check "sigkill in slot wait: reason killed" '[ "$(field $C/out reason)" = killed ]' "$C/out"
+  check "sigkill in slot wait: tries is 2" '[ "$(field $C/out tries)" = 2 ]' "$C/out"
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
