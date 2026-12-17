@@ -2211,7 +2211,15 @@ def execute_wire(c, view, w, post_install=True):
         failed.add(LEANCTX_EXECUTE_GATE)
     if view.opt(LEANCTX_EXECUTE_GATE) and "leanctx" in w.wire_tools:
         change = plan_leanctx_execute_languages(c)
-        if change is not None and change.kind == "blocked":
+        if change is None and not ci and LEANCTX_EXECUTE_GATE not in failed:
+            # r2emd/F-C2-1: both languages are already allowed, so the gated
+            # state already holds (plan returns None only when the config
+            # parsed and both languages are present) and no write need run.
+            # Record completion so a leanctx-only rewire with no other work
+            # keeps the fresh opt-in instead of withdrawing it as if nothing
+            # ran. Never under CI.
+            w.completed_gates.add(LEANCTX_EXECUTE_GATE)
+        elif change is not None and change.kind == "blocked":
             failed.add(LEANCTX_EXECUTE_GATE)
             result["errors"].append(change.description)
         elif change is not None:
