@@ -1520,6 +1520,11 @@ class ChangelogRound3DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('only pre-v7-adoption ledgers replay under the frozen 0.7.5 controller', 'a v7-adopted ledger is refused by controllers before 0.7.6'), "the newest CHANGELOG section")
 
+    def test_review_graph_instructions_state_when_graphify_is_required(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('is denied while graphify is required (its command is installed and, when wire consent is recorded, it is wired)', 'the skill offers `unavailable` only for a tool the guard does not require'), "the newest CHANGELOG section")
+        self.assertDocLacks(text, 'for a listed tool', "the newest CHANGELOG section")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
