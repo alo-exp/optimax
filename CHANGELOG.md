@@ -154,6 +154,7 @@ Dispatch guard (`dispatch_guard.py`):
 - The guard's denial, follow-up and standing-default corrections explain Windows path placeholders, so a command that could not be safely quoted says to use the actual paths instead of showing a bare placeholder.
 - When a Windows path cannot be safely quoted, the Stop hook keeps the placeholder substitution note within the 3,000-character limit instead of leaving a bare placeholder when the trimmed text is near the limit.
 - Review-stack deny text pins the graph build output with `GRAPHIFY_OUT=graphify-out`, so an inherited override cannot send the graph anywhere but the path the stack line must name.
+- The Codex dispatch denial that lists pending runs names the task name for up to four of them, says how many more it left out, and points to `status`, which lists every pending run's task name.
 
 Controller (`performance.py`):
 
