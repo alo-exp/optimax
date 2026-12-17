@@ -127,6 +127,15 @@ t_hold_timing_held_secs_counts_scheduled_hold() {
   check "held: held_secs is the scheduled 1 s" '[ "$(field $C/out held_secs)" = 1 ]' "$C/out"
 }
 
+t_validate_timeout_zero_is_usage_error() {
+  local rc err
+  err=$(runp --timeout 0 --prompt finish 2>&1 >/dev/null); rc=$?
+  check "timeout0: rc 2" '[ $rc = 2 ]' "$C/out"
+  check "timeout0: stderr names minimum" 'printf "%s" "$err" | grep -q -- "--timeout must be at least 1"' ""
+  check "timeout0: no slot dir under PISLOTS" '[ -z "$(ls -A "$PISLOTS" 2>/dev/null)" ]' ""
+  check "timeout0: nothing ran" '[ ! -s "$C/pids" ]' ""
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
