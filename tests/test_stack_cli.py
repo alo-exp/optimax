@@ -6340,6 +6340,30 @@ class DiffRedactionUnitTests(unittest.TestCase):
             case.run(result)
         self.assertTrue(result.wasSuccessful(), result.failures + result.errors)
 
+    def test_a_compact_json_change_after_a_secret_query_value_is_shown(self):
+        # r2em/F-C2-2: masking the whole compact one-line diff line must stop the secret
+        # query value at the end of its JSON string, so a later change stays visible.
+        secret = "oldsecret-token-value"
+        before = json.dumps({"mcpServers": {"s": {"url": "https://h/x?token=" + secret,
+                                                   "command": "oldcmd"}}}, separators=(",", ":")) + "\n"
+        after = before.replace('"command":"oldcmd"', '"command":"newcmd"')
+        diff = stack.unified(before, after, Path("/home/u/.claude.json"))
+        self.assertNotIn(secret, diff)
+        self.assertIn('"command":"oldcmd"', diff)
+        self.assertIn('"command":"newcmd"', diff)
+        self.assertIn("token=<redacted>", diff)
+
+    def test_a_secret_query_value_with_an_apostrophe_stays_hidden_in_full(self):
+        # An apostrophe is legal unencoded in a URL query, so it must not end the hidden
+        # value: only the JSON/TOML double quote that closes the string may.
+        tail = "cdS3cretTail"
+        before = json.dumps({"mcpServers": {"s": {"url": "https://h/x?token=ab'" + tail + "&m=1"}}},
+                            separators=(",", ":")) + "\n"
+        after = before.replace("&m=1", "&m=2")
+        diff = stack.unified(before, after, Path("/home/u/.claude.json"))
+        self.assertNotIn(tail, diff)
+        self.assertIn("token=<redacted>", diff)
+
     def test_a_compact_one_line_json_diff_hides_url_passwords(self):
         db_password = "Sup3rS3cret"
         proxy_password = "Pr0xyPw"
@@ -6356,6 +6380,39 @@ class DiffRedactionUnitTests(unittest.TestCase):
         self.assertIn("<redacted>", diff)
         self.assertIn("db.internal", diff)
         self.assertIn("proxy:8080", diff)
+
+    def test_content_lines_that_look_like_diff_headers_have_their_secrets_masked(self):
+        # r2sl/F-C2-3: a removed line whose text starts with "--" shows in a diff as "--- ...", and an
+        # added line whose text starts with "++" as "+++ ..."; neither is a file header, so a URL
+        # password (or a secret assignment) on it must be masked while the host stays visible.
+        secret = "synthetic"
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            env_file = home / ".agentmemory" / ".env"
+            env_file.parent.mkdir(parents=True)
+            before = ("# === optimax context-stack managed block ===\n"
+                      "-- https://u:%s@host/x\n"
+                      "# === end optimax context-stack managed block ===\n" % secret)
+            env_file.write_text(before)
+            ctx = stack.si.Context(home=home, env={}, platform="linux", machine="x86_64")
+            plan = stack.si.plan_agentmemory_env(ctx)
+            self.assertEqual(plan["action"], "replace", plan)
+            removed_diff = stack.unified(before, plan["text"], plan["path"])
+        self.assertNotIn(secret, removed_diff)
+        self.assertIn("https://u:<redacted>@host/x", removed_diff)
+        header_lines = removed_diff.splitlines()[:2]
+        self.assertTrue(header_lines[0].startswith("--- a/"), removed_diff)
+        self.assertTrue(header_lines[1].startswith("+++ b/"), removed_diff)
+
+        added_diff = stack.unified("A=1\n", "A=1\n++ https://u:%s@host/x\n" % secret,
+                                   Path("/home/u/.agentmemory/.env"))
+        self.assertNotIn(secret, added_diff)
+        self.assertIn("https://u:<redacted>@host/x", added_diff)
+
+        assignment_diff = stack.unified("--TOKEN=%s\n" % secret, "B=2\n",
+                                        Path("/home/u/.agentmemory/.env"))
+        self.assertNotIn(secret, assignment_diff)
+        self.assertIn("TOKEN=***", assignment_diff)
 
     def test_a_file_without_server_entries_is_diffed_as_before(self):
         path = Path("/home/u/.agentmemory/.env")

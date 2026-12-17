@@ -247,9 +247,9 @@ _SECRET_JSON_VALUE = re.compile(r'("[^"\n]*%s[^"\n]*"\s*:\s*)("(?:[^"\\\n]|\\.)*
 
 
 def mask_secrets(line):
-    """A diff line with the value of a secret-looking setting (``*_TOKEN=...``, ``"api_key": "..."``) replaced."""
-    if line.startswith(("+++", "---")):
-        return line
+    """A diff line with the value of a secret-looking setting (``*_TOKEN=...``, ``"api_key": "..."``) replaced.
+    A content line whose own text starts with ``--`` or ``++`` shows as ``--- ...`` or ``+++ ...``, so no line
+    is exempted by prefix here; ``unified`` exempts only the leading file-header lines, by position."""
     line = _SECRET_ENV_LINE.sub(lambda m: m.group(1) + "***", line)
     return _SECRET_JSON_VALUE.sub(lambda m: m.group(1) + '"***"', line)
 
@@ -422,12 +422,16 @@ def unified(before, after, path):
     extra = _unmarked_hidden_changes(raw_before, raw_after, path, diff)
     if extra and not diff:
         diff = ["--- a/%s\n" % label, "+++ b/%s\n" % label]
-    def _shown(line):
+    def _shown(line, is_header=False):
         shown = line if line.endswith("\n") else line + "\n"
-        if shown.startswith(("+", "-")) and not shown.startswith(("+++", "---")):
+        if is_header:
+            return shown
+        if shown.startswith(("+", "-")):
             shown = stack_redact.mask_url(shown)
         return mask_secrets(shown)
-    return "".join(_shown(line) for line in diff + extra)
+    # Only the first two lines difflib emits are the ``--- a/...`` / ``+++ b/...`` file headers; every later
+    # ``+``/``-`` line is content, even when the changed line itself starts with ``++`` or ``--``.
+    return "".join(_shown(line, index < 2) for index, line in enumerate(diff + extra))
 
 
 def service_file_diff(path, content):
