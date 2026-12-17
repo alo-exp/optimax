@@ -99,7 +99,7 @@ for v in TO TRIES WAIT HOLD HOLDPAD MAXHOLD; do case ${!v} in ''|*[!0-9]*) usage
 for v in TO TRIES WAIT HOLD HOLDPAD MAXHOLD; do eval "$v=\$((10#\$$v))"; done
 [ "$TO" -ge 1 ] || usage "--timeout must be at least 1"
 [ "$TRIES" -ge 1 ] || usage "--tries must be at least 1"
-OUT=$(abs "$OUT"); SB=$(abs "$SB"); AD=$(abs "$AD"); REPORT=$(abs "$REPORT"); case $PIBIN in */*) PIBIN=$(abs "$PIBIN");; esac
+OUT=$(abs "$OUT"); SB=$(abs "$SB"); WD=$(abs "$WD"); AD=$(abs "$AD"); REPORT=$(abs "$REPORT"); case $PIBIN in */*) PIBIN=$(abs "$PIBIN");; esac
 EXTRA=("$@")
 HOLDX=$HOLDON   # an explicit --hold-on (the .model "try K" format depends on it)
 [ -z "$HOLDON" ] && [ "${PIHOLDDEFAULT:-1}" != 0 ] && HOLDON='"finalError":"(429.*resets at|503.*all targets were skipped)'
