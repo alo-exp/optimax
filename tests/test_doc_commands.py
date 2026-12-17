@@ -1386,6 +1386,11 @@ class ChangelogRound2DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ("approval diffs for compact one-line host files no longer hide every change after a secret url query value", "only a double quote ends a hidden query value", "the diff still masks the secret and shows the later change"), "the newest CHANGELOG section")
 
+    def test_unified_diffs_mask_secrets_on_header_like_content_lines(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ("mask url passwords and secret values even on a changed line whose own text starts with `--` or `++`", "so no credential is shown in `plan`, `doctor` or `wire` diffs for such a line"), "the newest CHANGELOG section")
+
+
 
 
 
