@@ -3508,6 +3508,22 @@ class ReviewGraphDestinationDocTests(unittest.TestCase):
                        'a required tool never says `unavailable`'):
             self.assertIn(phrase, site)
         self.assertNotIn('a tool that is not wired says `unavailable`', site)
+        # r4emd/F-C3-1: the Optimax SKILL Claude Code dispatch-marker bullet must
+        # carry the same rule, scoped to that bullet (not the whole file). The
+        # guard denies `unavailable` for an installed tool with no consent file
+        # (dispatch_guard.py _wire_granted treats a missing map as granted, then
+        # _stack_problems requires the graph), so "absent or unwired" would get
+        # a brief denied; `unavailable` is only for a tool the guard does not require.
+        skill_bullet = normal(read('skills/optimax/SKILL.md')
+                              .split('- Claude Code: the brief has a line', 1)[1]
+                              .split('- Codex: name the task', 1)[0])
+        for phrase in ('the review-ladder skill builds the graph',
+                       'a tool the guard does not require says `unavailable`',
+                       'a required tool never says `unavailable`',
+                       '`agentmemory` is always `off`'):
+            self.assertIn(phrase, skill_bullet)
+        self.assertNotIn('absent or unwired', skill_bullet)
+        self.assertNotIn('uninstalled or unwired', skill_bullet)
 
 
     def test_every_printed_build_command_pins_the_destination(self):
