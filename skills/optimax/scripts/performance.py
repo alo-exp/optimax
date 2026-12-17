@@ -2434,6 +2434,7 @@ class Engine:
         bad = found["first_bad"]
         cut = bad is not None and found["valid_rows"] > 0
         kept = payload
+        recorded_rows = rows
         if cut:
             rows = rows[:found["valid_rows"]]
             kept = found["keep_bytes"]
@@ -2444,7 +2445,21 @@ class Engine:
             kept = "".join(parsed["lines"][:end]).encode("utf-8", "surrogateescape")
             fresh = not rows
         latest = None
+        # A legacy id counts as recorded for this user when any parseable row recorded before the cut
+        # names it (the owner check above already made those rows this user's), even when its own row
+        # is the first bad row or beyond a valid prefix of none. `latest` below stays over the retained
+        # rows only, so a cut-away session still gets its off row appended.
         holds_session = False
+        for row in recorded_rows:
+            if row.get("event_type") != "session":
+                continue
+            try:
+                data = json.loads(row["data"])
+            except (TypeError, ValueError, RecursionError):
+                continue
+            if isinstance(data, dict) and data.get("session") == session and type(data.get("enabled")) is bool:
+                holds_session = True
+                break
         for index, row in enumerate(rows):
             # Without a recoverable prefix, keep the first row as-is and recognize later off rows
             # (including an earlier lenient append) so repeat off is still idempotent.
@@ -2456,8 +2471,6 @@ class Engine:
                 continue
             if isinstance(data, dict) and data.get("session") == session and type(data.get("enabled")) is bool:
                 latest = data["enabled"]
-                if index < found["valid_rows"]:
-                    holds_session = True
         if not holds_session:
             _session_id(session)
         if not holds_session and not allow_second_user:
