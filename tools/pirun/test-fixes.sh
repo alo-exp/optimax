@@ -31,6 +31,57 @@ t_harness_smoke_finish() {
   check "smoke finish: reason finished" '[ "$(field $C/out reason)" = finished ]' "$C/out"
 }
 
+t_harness_fake_stdin_prompt() {
+  local rc left f
+  printf 'a b finish\n' | "$C/fakepi.sh" -p --mode json > "$C/c1.stdout" 2> "$C/c1.stderr"; rc=$?
+  printf 'a b finish\n' > "$C/c1.expected-stdin"
+  printf 'a b finish\n--end--\n' > "$C/c1.expected-tail"
+  printf '%s\n' -p --mode json > "$C/c1.expected-args"
+  if [ -f "$FAKELOG.stdin.all" ]; then tail -2 "$FAKELOG.stdin.all" > "$C/c1.actual-tail" 2>/dev/null; else : > "$C/c1.actual-tail"; fi
+  left=
+  for f in "$FAKELOG".stdin.[0-9]*; do [ -e "$f" ] && left=$f; done
+  check "fake stdin: rc 0" '[ $rc = 0 ]' ""
+  check "fake stdin: stopReason stop message_end" 'grep -q "\"type\":\"message_end\"" "$C/c1.stdout" && grep -q "\"stopReason\":\"stop\"" "$C/c1.stdout"' ""
+  check "fake stdin: FAKELOG.stdin exact" 'cmp -s "$C/c1.expected-stdin" "$FAKELOG.stdin"' ""
+  check "fake stdin: FAKELOG.stdin.all ends with line and --end--" 'cmp -s "$C/c1.expected-tail" "$C/c1.actual-tail"' ""
+  check "fake stdin: FAKELOG.args exact" 'cmp -s "$C/c1.expected-args" "$FAKELOG.args"' ""
+  check "fake stdin: no per-pid stdin file left" '[ -z "$left" ]' ""
+}
+
+t_harness_fake_argv_prompt() {
+  local rc
+  "$C/fakepi.sh" -p --mode json length < /dev/null > "$C/c2.stdout" 2> "$C/c2.stderr"; rc=$?
+  check "fake argv: rc 0" '[ $rc = 0 ]' ""
+  check "fake argv: stopReason length" 'grep -q "\"stopReason\":\"length\"" "$C/c2.stdout"' ""
+  check "fake argv: FAKELOG.stdin exists empty" '[ -f "$FAKELOG.stdin" ] && [ ! -s "$FAKELOG.stdin" ]' ""
+  check "fake argv: FAKELOG.args ends with length" '[ -f "$FAKELOG.args" ] && [ "$(tail -1 "$FAKELOG.args")" = length ]' ""
+}
+
+t_harness_fake_parse_at_dash() {
+  local rca rcb erra errb outa outb
+  "$C/fakepi.sh" -p --mode json @x < /dev/null > "$C/c3a.stdout" 2> "$C/c3a.stderr"; rca=$?
+  "$C/fakepi.sh" -p --mode json -x < /dev/null > "$C/c3b.stdout" 2> "$C/c3b.stderr"; rcb=$?
+  erra=$(cat "$C/c3a.stderr"); errb=$(cat "$C/c3b.stderr")
+  outa=$(cat "$C/c3a.stdout"); outb=$(cat "$C/c3b.stdout")
+  check "fake parse: @x rc 1" '[ $rca = 1 ]' ""
+  check "fake parse: @x stdout empty" '[ -z "$outa" ]' ""
+  check "fake parse: @x stderr file not found" '[ "$erra" = "file not found: @x" ]' ""
+  check "fake parse: -x rc 1" '[ $rcb = 1 ]' ""
+  check "fake parse: -x stdout empty" '[ -z "$outb" ]' ""
+  check "fake parse: -x stderr Unknown option" '[ "$errb" = "Unknown option: -x" ]' ""
+}
+
+t_harness_fake_resume_whole_prompt() {
+  local rc1 rc2
+  printf 'finish\n' > "$FAKECOUNT.mode"
+  printf 'You were interrupted. go on length\n' | "$C/fakepi.sh" --continue > "$C/c4a.stdout" 2> "$C/c4a.stderr"; rc1=$?
+  printf '* $(touch %s/PWNED) finish\n' "$C" | "$C/fakepi.sh" -p --mode json > "$C/c4b.stdout" 2> "$C/c4b.stderr"; rc2=$?
+  check "fake resume: rc 0" '[ $rc1 = 0 ] && [ $rc2 = 0 ]' ""
+  check "fake resume: stopReason stop from mode file" 'grep -q "\"stopReason\":\"stop\"" "$C/c4a.stdout"' ""
+  check "fake resume: stopReason stop for glob prompt" 'grep -q "\"stopReason\":\"stop\"" "$C/c4b.stdout"' ""
+  check "fake resume: glob prompt did not execute" '[ ! -e "$C/PWNED" ]' ""
+}
+
 t_harness_timing_slow_timeout() {
   local rc s e took pid alive last
   s=$(date +%s)
