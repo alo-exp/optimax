@@ -192,6 +192,20 @@ t_paths_relative_env_dirs_use_caller_dir() {
   check "reldirs: nothing under wd" '[ ! -e "$C/wd/relslots" ] && [ ! -e "$C/wd/relstate" ] && [ ! -e "$C/wd/relholds" ]' "$C/out"
 }
 
+t_paths_heavydir_exported_absolute() {
+  local rc want
+  cat > "$C/heavypi.sh" <<'EOF2'
+#!/bin/bash
+printf '%s' "$PIHEAVYDIR" > "$HEAVYLOG"
+echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}'
+EOF2
+  chmod +x "$C/heavypi.sh"
+  want=$(cd "$C" && pwd -P)/relheavy
+  { cd "$C" && HEAVYLOG="$C/pi.heavy" PIHEAVYDIR=relheavy runp --pi "$C/heavypi.sh" --prompt finish >/dev/null 2>&1; }; rc=$?
+  check "heavyabs: rc 0" '[ $rc = 0 ]' "$C/out"
+  check "heavyabs: PIHEAVYDIR is caller relheavy" '[ "$(cat "$C/pi.heavy" 2>/dev/null)" = "$want" ] || [ "$(cat "$C/pi.heavy" 2>/dev/null)" = "$C/relheavy" ]' "$C/out"
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
