@@ -4156,6 +4156,16 @@ class NoHelperIdHelpTextTests(ControllerCase):
         self.assertIn("has not adopted v7 and does not start on v7", folded)
         self.assertLess(folded.index("has not adopted v7 and does not start on v7"),
                         folded.index("replay its ledgers identically"))
+        # r2emx/F-C3-1: the identical-replay claim is also qualified for
+        # cross-OS root histories (calculator.md's own-syntax limit): a
+        # 0.7.4/0.7.5 reader rejects a ledger recorded at a root in the
+        # other system's syntax before any relocation row, so the --help
+        # text must not promise identical replay for such ledgers.
+        self.assertIn("whose recorded roots are in the reading host's own path syntax",
+                      folded)
+        self.assertLess(
+            folded.index("whose recorded roots are in the reading host's own path syntax"),
+            folded.index("replay its ledgers identically"))
 
     def test_calculator_says_a_fresh_076_ledger_starts_on_v7(self):
         # oh/F-P1-2: _initialize writes policy_version v7 into every new ledger, so a
