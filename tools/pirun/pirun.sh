@@ -182,7 +182,7 @@ elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: detach, wait for piru
     report(p, extract); ended(p, pid, started, 137, "killed", "KILL", rec.get("try") or 1, rec.get("holds") or 0, rec.get("held_secs") or 0)
     put(p + ".exit", "137\n")
 '
-STARTED=$(now); CHILD= BG= SLOT= DONE= k=1 USED=0 HOLDS=0 HELD=0 HSTART=
+STARTED=$(now); CHILD= BG= SLOT= DONE= k=1 USED=0 HOLDS=0 HELD=0 HSTART= HCAP=0
 rec() { python3 -I -B -c "$PY" "$1" "$OUT" $$ "$STARTED" "${@:2}"; }
 
 PISLOTS=${PISLOTS:-$HOME/.local/state/pirun/slots}
@@ -306,13 +306,18 @@ slot_take() {  # wait for the CPU gate and room in the pool (AIMD-t), then take 
 }
 slot_free() { [ -n "$SLOT" ] && [ "$(cat "$SLOT/pid" 2>/dev/null)" = $$ ] && rm -rf "$SLOT"; SLOT=; }
 iso_of_epoch() { python3 -I -B -c 'import datetime,sys; print(datetime.datetime.fromtimestamp(int(sys.argv[1]),datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$1"; }
-hold_sleep() {  # hold_sleep SECS [TARGET_EPOCH]: sleep while holding, counting the time in HELD (a signal ends via onsig)
+held_add() {  # add the time held since HSTART to HELD, never more than the hold scheduled (HCAP): an overshooting sleep on a loaded host is not held time
+  local el=$(($(date +%s)-HSTART)); [ $el -gt $HCAP ] && el=$HCAP; [ $el -lt 0 ] && el=0
+  HELD=$((HELD+el)); HSTART=
+}
+hold_sleep() {  # hold_sleep SECS [TARGET_EPOCH]: sleep while holding, counting the scheduled time in HELD (a signal ends via onsig)
   [ "$1" -gt 0 ] || return 0
   HSTART=$(date +%s); local target=${2:-$((HSTART+$1))} left
+  HCAP=$1; [ $((target-HSTART)) -gt $HCAP ] && HCAP=$((target-HSTART))
   sleep "$1" & BG=$!; wait $BG; BG=
   left=$((target-$(date +%s)))
   [ $left -gt 0 ] && { sleep $left & BG=$!; wait $BG; BG=; }
-  HELD=$((HELD+$(date +%s)-HSTART)); HSTART=
+  held_add
 }
 reset_epoch() {  # reset_epoch FILE: epoch of "resets at <ISO>" in a finalError in FILE, empty if none
   python3 -I -B -c '
@@ -406,7 +411,7 @@ finish() {  # finish RC REASON SIGNAL: free the slot, then report, .stop and .ex
 }
 onsig() {  # onsig NAME NUMBER: stop pi (its whole process group), wait up to 10 s, then kill it
   trap '' TERM INT HUP
-  [ -n "$HSTART" ] && HELD=$((HELD+$(date +%s)-HSTART))
+  [ -n "$HSTART" ] && held_add
   [ -n "$BG" ] && kill $BG 2>/dev/null
   if [ -n "$CHILD" ]; then
     kill -"$1" -- -"$CHILD" 2>/dev/null
