@@ -10,10 +10,25 @@ printf '10\n' > $T/cpu; export PICPUCMD="cat $T/cpu" PICPUSTEP=1 PICPUWIN=2 PIST
 printf 'import sys\nprint("report of", sum(1 for _ in open(sys.argv[1])), "events")\n' > $T/extract.py
 cat > $T/fakepi.sh <<'F'
 #!/bin/bash
-# fakepi.sh <pi args...> <mode>: the last argument (the prompt) picks the behaviour.
-for m; do :; done; printf '%s\n' "$*" > $FAKELOG; printf '%s\n' "$*" >> $FAKELOG.all; printf "%s\n" "$PATH" > $FAKELOG.path; pwd > $FAKELOG.cwd; env | grep '^PI_FREEHAND=' > $FAKELOG.env
+# fakepi.sh <pi args...> <mode>: the prompt (stdin when non-empty, else the last
+# argument) picks the behaviour; its last whitespace-separated word is the mode.
+_fake_stdin_file="$FAKELOG.stdin.$$"
+cat > "$_fake_stdin_file"
+_fake_from_stdin=0
+if [ -s "$_fake_stdin_file" ]; then _fake_from_stdin=1; p=$(cat "$_fake_stdin_file"; printf x); p=${p%x}; p=${p%$'\n'}; else p=; for a; do p=$a; done; fi
+cat "$_fake_stdin_file" >> "$FAKELOG.stdin.all"; echo --end-- >> "$FAKELOG.stdin.all"; mv -f "$_fake_stdin_file" "$FAKELOG.stdin"
+printf '%s\n' "$@" > "$FAKELOG.args.$$"; mv -f "$FAKELOG.args.$$" "$FAKELOG.args"
+printf '%s\n' "$@" >> "$FAKELOG.args.all"; echo --end-- >> "$FAKELOG.args.all"
+printf '%s\n' "$*" > $FAKELOG; printf '%s\n' "$*" >> $FAKELOG.all; printf "%s\n" "$PATH" > $FAKELOG.path; pwd > $FAKELOG.cwd; env | grep '^PI_FREEHAND=' > $FAKELOG.env
+la=; for a; do la=$a; done
+if [ "$_fake_from_stdin" = 0 ]; then
+  case $la in
+    @*) echo "file not found: $la" >&2; exit 1;;
+    -*) echo "Unknown option: $la" >&2; exit 1;;
+  esac
+fi
 n=$(($(cat $FAKECOUNT 2>/dev/null || echo 0)+1)); echo $n > $FAKECOUNT
-case $m in "You were interrupted"*) m=$(cat $FAKECOUNT.mode 2>/dev/null);; *) echo "$m" > $FAKECOUNT.mode;; esac
+case "$p" in "You were interrupted"*) m=$(cat $FAKECOUNT.mode 2>/dev/null);; *) m=${p##*[[:space:]]}; echo "$m" > $FAKECOUNT.mode;; esac
 case $m in
   finish) echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}';;
   length) echo '{"type":"message_end","message":{"role":"assistant","stopReason":"length"}}';;

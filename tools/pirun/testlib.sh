@@ -98,15 +98,38 @@ newcase() {
   unset PIPOOLS PICAP
   cat > "$C/fakepi.sh" <<'FAKEEOF'
 #!/bin/bash
-# fakepi.sh <pi args...> <mode>: the last argument (the prompt) picks the behaviour.
+# fakepi.sh <pi args...> <mode>: the prompt (stdin when non-empty, else the last
+# argument) picks the behaviour; its last whitespace-separated word is the mode.
 # Writes its pid to $C/pids (passed via env FAKEPIDS or baked path).
 pids_file=${FAKEPIDS:-}
 if [ -n "$pids_file" ]; then echo $$ >> "$pids_file"; fi
-for m; do :; done
+_fake_stdin_tmp=
+if [ -n "${FAKELOG:-}" ]; then
+  _fake_stdin_file="$FAKELOG.stdin.$$"
+else
+  _fake_stdin_file=$(mktemp /private/tmp/fakepi-stdin.XXXXXX 2>/dev/null) || _fake_stdin_file=$(mktemp /tmp/fakepi-stdin.XXXXXX)
+  _fake_stdin_tmp=$_fake_stdin_file
+fi
+cat > "$_fake_stdin_file"
+_fake_from_stdin=0
+if [ -s "$_fake_stdin_file" ]; then _fake_from_stdin=1; p=$(cat "$_fake_stdin_file"; printf x); p=${p%x}; p=${p%$'\n'}; else p=; for a; do p=$a; done; fi
+if [ -n "${FAKELOG:-}" ]; then
+  cat "$_fake_stdin_file" >> "$FAKELOG.stdin.all"; echo --end-- >> "$FAKELOG.stdin.all"; mv -f "$_fake_stdin_file" "$FAKELOG.stdin"
+  printf '%s\n' "$@" > "$FAKELOG.args.$$"; mv -f "$FAKELOG.args.$$" "$FAKELOG.args"
+  printf '%s\n' "$@" >> "$FAKELOG.args.all"; echo --end-- >> "$FAKELOG.args.all"
+fi
+if [ -n "$_fake_stdin_tmp" ]; then rm -f "$_fake_stdin_tmp"; fi
 if [ -n "${FAKELOG:-}" ]; then printf '%s\n' "$*" > "$FAKELOG"; printf '%s\n' "$*" >> "$FAKELOG.all"; printf '%s\n' "$PATH" > "$FAKELOG.path"; pwd > "$FAKELOG.cwd"; env | grep '^PI_FREEHAND=' > "$FAKELOG.env" 2>/dev/null; env | grep '^PIRUN_REEXEC=' > "$FAKELOG.reexec" 2>/dev/null; fi
+la=; for a; do la=$a; done
+if [ "$_fake_from_stdin" = 0 ]; then
+  case $la in
+    @*) echo "file not found: $la" >&2; exit 1;;
+    -*) echo "Unknown option: $la" >&2; exit 1;;
+  esac
+fi
 n=1
 if [ -n "${FAKECOUNT:-}" ]; then n=$(($(cat $FAKECOUNT 2>/dev/null || echo 0)+1)); echo $n > $FAKECOUNT; fi
-case $m in "You were interrupted"*) m=$(cat $FAKECOUNT.mode 2>/dev/null);; *) [ -n "${FAKECOUNT:-}" ] && echo "$m" > $FAKECOUNT.mode;; esac
+case "$p" in "You were interrupted"*) m=$(cat $FAKECOUNT.mode 2>/dev/null);; *) m=${p##*[[:space:]]}; [ -n "${FAKECOUNT:-}" ] && echo "$m" > $FAKECOUNT.mode;; esac
 case $m in
   finish) echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}';;
   length) echo '{"type":"message_end","message":{"role":"assistant","stopReason":"length"}}';;
