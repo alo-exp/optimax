@@ -518,6 +518,7 @@ RESUMES=0 NEXT=fresh FPEND= PIMAXRESUME=${PIMAXRESUME:-2}
 case $PIMAXRESUME in ''|*[!0-9]*) PIMAXRESUME=2;; *) PIMAXRESUME=$(printf '%s' "$PIMAXRESUME" | sed 's/^0*//'); [ -n "$PIMAXRESUME" ] || PIMAXRESUME=0;; esac
 CONT="You were interrupted by a provider error and this session is being continued. First run git status and git diff (if this is a git worktree) and check what is already done, then continue the original task from where you stopped. Do not redo finished steps."
 while :; do
+  rec running $k "" "" "$HOLDS" "$HELD"
   pool_wait
   slot_take
   if [ -n "$RETRY" ] || [ -n "$HOLDX" ]; then echo "slot $SLOT try $k $(now)" >> "$OUT.model"; else echo "slot $SLOT $(now)" >> "$OUT.model"; fi
@@ -546,7 +547,7 @@ while :; do
   if [ -n "$WASRESUME" ] && [ $rc != 0 ] && printf '%s\n' "$FL" | grep -Eq '"finalError":"4(0[0-9]|1[0-9]|2[0-8]|[3-9][0-9])'; then
     mv "$OUT.events.jsonl" "$OUT.try$k.events.jsonl"
     echo "try $k: resume-rejected ($(final_code "$OUT.try$k.events.jsonl")); fresh rerun of the brief $(now)" >> "$OUT.model"
-    NEXT=fresh; k=$((k+1)); rec running $k "" "" "$HOLDS" "$HELD"; continue
+    NEXT=fresh; k=$((k+1)); continue
   fi
   NEXT=fresh
   if [ "${PIRESUME:-1}" != 0 ] && [ $rc != 0 ] && [ $rc != 124 ] && [ "$RESUMES" -lt "$PIMAXRESUME" ] && \
@@ -566,7 +567,7 @@ while :; do
       echo "try $k ended on ${code:-a hold}; hold until $(iso_of_epoch $end_e) (quota) $(now)" >> "$OUT.model"
       rec running $k "" "" "$HOLDS" "$HELD"
       hold_sleep $wait_e $end_e
-      k=$((k+1)); rec running $k "" "" "$HOLDS" "$HELD"; continue
+      k=$((k+1)); continue
     fi
     now_e=$(date +%s); left=$((MAXHOLD-HELD))
     if [ $left -le 0 ]; then finish 75 capacity-exhausted ""; exit 75; fi
@@ -579,7 +580,7 @@ while :; do
     echo "try $k ended on ${code:-a hold}; hold until $(iso_of_epoch $end_e) (capacity) $(now)" >> "$OUT.model"
     rec running $k "" "" "$HOLDS" "$HELD"
     hold_sleep $wait_e $end_e
-    k=$((k+1)); rec running $k "" "" "$HOLDS" "$HELD"; continue
+    k=$((k+1)); continue
   fi
   USED=$((USED+1))
   if [ -n "$RETRY" ] && [ $USED -lt "$TRIES" ] && [ -n "$FL" ] && m=$(printf '%s\n' "$FL" | grep -Eo -m1 -e "$RETRY" | head -1) && [ -n "$m" ]; then
@@ -589,7 +590,7 @@ while :; do
     echo "try $k ended on ${code:-a retryable error}; retry in ${WAIT}s $(now)" >> "$OUT.model"
     rec running $k "" "" "$HOLDS" "$HELD"
     sleep "$WAIT" & BG=$!; wait $BG; BG=
-    WAIT=$((WAIT*2)); k=$((k+1)); rec running $k "" "" "$HOLDS" "$HELD"; continue
+    WAIT=$((WAIT*2)); k=$((k+1)); continue
   fi
   break
 done
