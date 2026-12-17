@@ -272,6 +272,32 @@ class RootNormalisationTests(ControllerCase):
         self.assertIn(str(repo), done.stderr)
         self.assertNotIn("another project", done.stderr)
 
+    def test_abandon_from_a_subdirectory_with_an_incomplete_owner_scan_still_names_the_stray_ledger_and_exact_root(self):
+        # The stray run is in the subdirectory ledger, but the owner scan over the primary
+        # checkout's ledgers is incomplete (cap 1, two decoys beyond it), so abandon raises
+        # the owner-check-could-not-finish text instead of belongs-to-another-project. From a
+        # subdirectory that text must be kept and gain the stray ledger / --exact-root hint.
+        repo = self.repo()
+        sub = repo / "pkg"
+        sub.mkdir()
+        run = self.make_stray(sub)
+        self.ok(repo, "u1", "s1", "on")
+        for name in ("aaa-model-perf.csv", "bbb-model-perf.csv"):
+            (repo / "model-perf" / name).write_text("decoy\n", encoding="utf-8")
+        with patch.object(performance, "_HOLDER_FILES", 1), \
+                patch("sys.stderr", new_callable=io.StringIO) as stderr, \
+                patch("sys.stdout", new_callable=io.StringIO):
+            code = performance.main(["--root", str(sub), "--user", "u1", "--session", "s1",
+                                     "abandon", run["run_id"], "--no-helper-id"])
+        self.assertEqual(code, 1)
+        text = stderr.getvalue()
+        self.assertEqual(len(text.strip().splitlines()), 1)
+        self.assertIn("is not in this ledger", text)
+        self.assertIn("the owner check could not finish", text)
+        self.assertIn(str(self.ledger(sub, "u1")), text)
+        self.assertIn("--exact-root --root %s" % sub, text)
+        self.assertNotIn("another project", text)
+
     def test_unknown_run_from_a_subdirectory_without_a_stray_ledger_still_names_exact_root(self):
         repo = self.repo()
         sub = repo / "pkg"
