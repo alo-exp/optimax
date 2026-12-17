@@ -750,6 +750,32 @@ class InstallTests(StackCase):
         self.assertNotIn("telemetry_off", result.get("rewire", {}).get("failed_opt_ins", []), result)
 
     @needs_toml
+    def test_rewire_keeps_fresh_telemetry_off_when_already_off(self):
+        # r2el/F-C2-3: leanctx is the only wired tool and its telemetry is
+        # already off, so the post-install rewire runs no leanctx config
+        # command and writes no instruction file. The gated state already
+        # holds (as the project_files comment puts it), so telemetry_off
+        # counts as completed and the fresh opt-in must be kept, not
+        # withdrawn as if no gated work had run.
+        self.fake_tools(("lean-ctx",))
+        self.hosts(codex=False)
+        code, result = self.js("wire", "--tools", "leanctx", "--platform", "claude", "--yes",
+                               "--opt-in", "repair_tool_config,telemetry_off")
+        self.assertEqual(code, 0, result)
+        self.assertIn('[telemetry]', self.leanctx_toml.read_text(), result)
+        self.assertIn('preference = "disabled"', self.leanctx_toml.read_text(), result)
+        self.assertTrue(stack.si.opted_in("telemetry_off", self.home, self.env), result)
+        stack.si.opt_out(["telemetry_off"], "test fixture", self.home, self.env)
+        self.assertFalse(stack.si.opted_in("telemetry_off", self.home, self.env))
+        code, result = self.js("update", "--tools", "leanctx", "--yes", "--platform", "claude",
+                               "--opt-in", "telemetry_off")
+        self.assertEqual(code, 0, result)
+        self.assertIn("rewire", result, result)
+        self.assertTrue(stack.si.opted_in("telemetry_off", self.home, self.env), result)
+        self.assertNotIn("telemetry_off", result.get("opt_ins_not_kept", []), result)
+        self.assertNotIn("telemetry_off", result.get("rewire", {}).get("failed_opt_ins", []), result)
+
+    @needs_toml
     def test_blocked_instruction_plan_does_not_keep_repair_tool_config_opt_in(self):
         # r2em/F-C2-3: a blocked (unbalanced) lean-ctx rules block is a note
         # only; it is never written. With the lean-ctx config already correct
