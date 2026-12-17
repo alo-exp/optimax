@@ -775,8 +775,10 @@ class ApplyTests(HostCase):
         # LeanCTX vendor repair adds one backup read and one contained rollback write.
         # The wire planner adds one read-only open: stack.py's _read_text_lossless reads the .env it plans
         # with line endings, bad bytes and any BOM kept, so the "before" text matches the planner's.
+        # Plan and wire add one read-only read_text: when lean-ctx's config cannot be parsed for lack of
+        # tomllib, leanctx_current_disabled_tools lifts the top-level disabled_tools array from its text.
         self.assertEqual(hashlib.sha256('\n'.join(sorted(sites)).encode()).hexdigest(),
-                         '731d8d41fb2c04edf26904d2c036a8b5f8a321c42fcb9b28e5a7e557806c4428', sites)
+                         '2e224711b3676decbb537cf8093232e1cb934ee87ebd0a724f38716e6beb4d41', sites)
         self.test_bom_backup_and_rollback_are_byte_exact()
 
     def test_bom_backup_and_rollback_are_byte_exact(self):

@@ -315,6 +315,13 @@ class ContextStackPlatformDocTests(unittest.TestCase):
         for phrase in ("unknown", "cannot be read", "stay hidden", "never shrunk"):
             self.assertIn(phrase, paragraph)
 
+    def test_site_overlap_paragraph_says_unregistered_tools_return_only_for_receipt_recorded_names(self):
+        paragraph = self.site_overlap_paragraph()
+        self.assertNotIn("execute, search and fetch tools stay available", paragraph)
+        for phrase in ("removes only overlap `disabled_tools` names recorded in optimax's ownership receipt",
+                       "names without a receipt stay hidden"):
+            self.assertIn(phrase, paragraph)
+
     def test_codex_plugin_trust_covers_installed_file_edits(self):
         for path in ("skills/context-stack/SKILL.md", "skills/context-stack/references/routing.md"):
             with self.subTest(path=path):

@@ -1137,6 +1137,59 @@ def as_list(value):
     return [str(v) for v in value] if isinstance(value, list) else []
 
 
+def leanctx_current_disabled_tools(c):
+    """The overlap tools lean-ctx's own config already hides, read without tomllib when it is missing.
+
+    The probe hands lean-ctx that config, so later handshakes report effective exposure; the full
+    config cannot be parsed when tomllib is unavailable, so only the top-level disabled_tools array is
+    lifted from the text for display. None says the config could not be read: callers must not claim
+    a name is kept hidden without evidence.
+    """
+    _, data, err = leanctx_state(c)
+    if err is None:
+        return stack_probe.leanctx_cm_overlap_names(as_list((data or {}).get("disabled_tools")))
+    if not getattr(err, "unreadable", False):
+        return None  # invalid TOML: its parsed contents are not trustworthy for a kept name
+    text = read_text(hosts_mod.leanctx_config_path(c.home, c.env))
+    if text is None:
+        return None
+    try:
+        entries = stack_toml._scan(text)
+    except Exception:
+        return None
+    for entry in entries:
+        if entry.kind != "kv" or entry.table or entry.key != ("disabled_tools",):
+            continue
+        raw = text[entry.vstart:entry.vend].strip()
+        if not raw.startswith("["):
+            return None  # a non-array cannot name kept tools
+        names = []
+        pos = 1
+        while True:
+            while pos < len(raw) and raw[pos] in " \t\r\n":
+                pos += 1
+            if pos >= len(raw) or raw[pos] == "]":
+                break
+            if raw[pos] == ",":
+                pos += 1
+                continue
+            if raw[pos] == "#":
+                while pos < len(raw) and raw[pos] != "\n":
+                    pos += 1
+                continue
+            if raw[pos] not in "\"'":
+                return None  # a non-string entry cannot be named reliably
+            try:
+                end = stack_toml._skip_string(raw, pos)
+            except Exception:
+                return None
+            body = raw[pos + 1:end - 1]
+            names.append(stack_toml._unescape_basic(body) if raw[pos] == '"' else body)
+            pos = end
+        return stack_probe.leanctx_cm_overlap_names(names)
+    return []
+
+
 def plan_leanctx_execute_languages(c):
     """The write that adds python and javascript to lean-ctx's ``execute_allowed_languages`` (a union: languages the
     user already listed stay, in order). None when both are already allowed; a ``blocked`` Change when the config
@@ -1591,12 +1644,20 @@ def build_wire(c, view, post_install=True):
         if w.unknown:
             w.notes.append("lean-ctx tools left enabled that are not known to be safe (review): " + ", ".join(w.unknown))
         if w.cm_state == "unknown":
-            overlap = stack_probe.leanctx_cm_overlap_names(w.disabled)
+            # Newly hidden names are only half the kept list: an earlier wire already hid the rest, so
+            # they are absent from the exposed handshake and from w.disabled. Name every kept tool.
+            kept = leanctx_current_disabled_tools(c)
+            overlap = sorted(set(stack_probe.leanctx_cm_overlap_names(w.disabled)) |
+                             set(kept or ()))
+            where = ", ".join(sorted({str(u.get("path", "")) for u in w.cm_unreadable if u.get("path")})) or "a host config"
             if overlap:
-                where = ", ".join(sorted({str(u.get("path", "")) for u in w.cm_unreadable if u.get("path")})) or "a host config"
                 w.notes.append(
                     "Context Mode state is unknown because %s cannot be read: lean-ctx overlap tools stay hidden "
                     "until the config can be read; this never shrinks the list: %s" % (where, ", ".join(overlap)))
+            else:
+                w.notes.append(
+                    "Context Mode state is unknown because %s cannot be read, so its overlap tools stay hidden "
+                    "until the config can be read; this never shrinks the list" % where)
     elif "leanctx" in w.wire_tools:
         w.notes.append("lean-ctx MCP handshake failed (%s): disabled_tools cannot be computed" % (lean or {}).get("error"))
     # host planning
@@ -2516,8 +2577,16 @@ def run_verify(c):
                 add("leanctx-hidden-tools", "pass", "nothing hides LeanCTX's execute, search or fetch tools",
                     findings=[])
         elif cm_state == "unknown":
-            add("leanctx-hidden-tools", "warn", "cannot tell whether Context Mode is still registered (a host config.toml "
-                "cannot be read, needs Python 3.11+), so its overlap tools stay hidden until it can be read", findings=[])
+            where = ", ".join(sorted({str(u.get("path", "")) for u in cm_unreadable if u.get("path")})) or "a host config"
+            # Python 3.11+ advice applies only when a TOML config could not be read for lack of tomllib;
+            # a malformed Claude JSON config (or an invalid TOML on 3.11+) needs the file fixed, not an upgrade.
+            needs_py311 = (not stack_toml.available()) and any(
+                str(u.get("path", "")).endswith(".toml") for u in cm_unreadable) or (
+                not cm_unreadable and not stack_toml.available())
+            py_note = ", needs Python 3.11+" if needs_py311 else ""
+            add("leanctx-hidden-tools", "warn", "cannot tell whether Context Mode is still registered (%s "
+                "cannot be read%s), so its overlap tools stay hidden until it can be read" % (where, py_note),
+                findings=[], unreadable=cm_unreadable)
         else:
             add("leanctx-hidden-tools", "warn", "Context Mode is still registered; its overlap tools should stay hidden "
                 "(retire it to hand them to LeanCTX)", findings=[])
