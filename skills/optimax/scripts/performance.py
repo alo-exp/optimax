@@ -44,9 +44,10 @@ Assessments apply each prepared run's context floor.
 Status never adopts. Explicit on returns unapplied orchestrator suggestions.
 
 0.7.6 changes input handling, refusals and output only; it adds no stored ledger key and changes no stored
-meaning, so on a ledger that has not adopted v7 and does not start on v7, 0.7.4 and 0.7.5 controllers
-replay its ledgers identically; versions before 0.7.6 cannot read a ledger that has adopted v7 or starts
-on v7. The controller works on the primary checkout (like the guard), so --root at a subdirectory or
+meaning, so on a ledger that has not adopted v7 and does not start on v7 and whose recorded roots
+are in the reading host's own path syntax, 0.7.4 and 0.7.5 controllers replay its ledgers
+identically; versions before 0.7.6 cannot read a ledger that has adopted v7 or starts on v7. The
+controller works on the primary checkout (like the guard), so --root at a subdirectory or
 linked worktree is normalized and reported as root_normalized_from (sync and reconcile keep following
 the checkout they are given; --exact-root uses --root verbatim, refused for on and prepare away from the
 primary). Lock waits give up after
