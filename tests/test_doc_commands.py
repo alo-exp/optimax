@@ -365,6 +365,19 @@ class ContextStackPlatformDocTests(unittest.TestCase):
                 for needle in ("the `py` launcher", "py -3.13", "py -3.12", "py -3.11"):
                     self.assertIn(needle, text, f"{name} lacks {needle!r}")
 
+    def test_install_toml_rerun_names_rerun_argv_for_unsafe_windows_paste(self):
+        # r2el/F-C3-1: INSTALL.md's TOML rerun paragraph must name the Windows case where
+        # stack.py sets `rerun` to None and carries the command in `rerun_argv`, as
+        # skills/context-stack/SKILL.md already does.
+        paragraph = next(p for p in read("INSTALL.md").split("\n\n")
+                         if "A command that needs TOML on an older Python" in p)
+        text = normal(paragraph)
+        for phrase in ("if the arguments cannot be safely pasted into `cmd.exe`",
+                       "argv array for a launcher without a shell",
+                       "`rerun_argv` with `--json`",
+                       "with `rerun` set to `null`"):
+            self.assertIn(phrase, text)
+
     def test_install_recipe_windows_workaround(self):
         text = normal(read("INSTALL.md").split("S=\"<plugin dir>/skills/context-stack/scripts/stack.py\"", 1)[1].split("- Upgrading", 1)[0])
         for phrase in ("windows", "macos and linux only", "vendor instructions", "doctor", "wire"):
