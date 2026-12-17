@@ -183,6 +183,15 @@ EOF2
   check "cdpath: pirun stdout empty" '[ -z "$out" ]' ""
 }
 
+t_paths_relative_env_dirs_use_caller_dir() {
+  local rc slotline
+  { cd "$C" && PISLOTS=relslots PISTATE=relstate PIHOLDS=relholds PIHEAVYDIR=relheavy runp --prompt finish >/dev/null 2>&1; }; rc=$?
+  check "reldirs: rc 0" '[ $rc = 0 ]' "$C/out"
+  slotline=$(grep '^slot ' "$C/out.model" 2>/dev/null | head -1)
+  check "reldirs: slot under C/relslots" 'printf "%s" "$slotline" | grep -q "slot $C/relslots/"' "$C/out"
+  check "reldirs: nothing under wd" '[ ! -e "$C/wd/relslots" ] && [ ! -e "$C/wd/relstate" ] && [ ! -e "$C/wd/relholds" ]' "$C/out"
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
