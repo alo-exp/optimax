@@ -950,7 +950,89 @@ t_doc_int_when_started_ignored() {
   return 0
 }
 
+t_signal_timing_sigkill_before_child_record() {
+  local real bg rc i ppid childpid gone
+  real=
+  for _cand in /opt/homebrew/bin/python3 /usr/bin/python3; do [ -x "$_cand" ] && { real=$_cand; break; }; done
+  [ -n "$real" ] || real=$(type -P python3)
+  mkdir -p "$C/shim"
+  cat > "$C/shim/python3" <<EOS4
+#!/bin/bash
+if [ "\$5" = running ] && [ -n "\$10" ]; then
+  : > "$C/rec.started"
+  sleep 5
+fi
+exec "$real" "\$@"
+EOS4
+  chmod +x "$C/shim/python3"
+  set -m
+  PATH="$C/shim:$PATH" runp --prompt slow >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/rec.started" ]; do sleep 0.2; i=$((i+1)); done
+  check "sigkill before child record: shim saw running with child (rec.started)" '[ -e "$C/rec.started" ]' "$C/out"
+  ppid=
+  i=0
+  while [ $i -lt 100 ]; do ppid=$(field $C/out pid); [ -n "$ppid" ] && [ "$ppid" != 0 ] && break; sleep 0.2; i=$((i+1)); done
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "sigkill before child record: loop-top pid seen" '[ -n "$ppid" ] && [ "$ppid" != 0 ]' "$C/out"
+  # capture pi pid (fake writes it; entries are bg subshell, pi, then ppid appended above)
+  childpid=
+  i=0
+  while [ $i -lt 100 ]; do
+    childpid=$(while read -r _q; do [ -n "$_q" ] || continue; [ "$_q" = "$bg" ] && continue; [ "$_q" = "$ppid" ] && continue; printf '%s' "$_q"; break; done < "$C/pids" 2>/dev/null)
+    [ -n "$childpid" ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+  check "sigkill before child record: pi pid seen in pids" '[ -n "$childpid" ]' "$C/out"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  set +m
+  wait "$bg" 2>/dev/null; rc=$?
+  # poll the 20s window: pi gone, .exit 137, and (snapshotted) an ended/killed/KILL record.
+  # The orphaned shim writes its delayed running record ~5s in, so sample the record during the window.
+  gone=0; saw=0; ex137=0
+  i=0
+  while [ $i -lt 100 ]; do
+    if [ -z "$childpid" ] || ! kill -0 "$childpid" 2>/dev/null; then gone=1; fi
+    if [ "$(cat $C/out.exit 2>/dev/null)" = 137 ]; then ex137=1; fi
+    if [ "$(field $C/out state)" = ended ] && [ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = KILL ]; then saw=1; fi
+    [ "$gone" = 1 ] && [ "$ex137" = 1 ] && [ "$saw" = 1 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  if [ "$gone" = 0 ] && [ -n "$childpid" ]; then kill -KILL "$childpid" 2>/dev/null; fi
+  if [ "$saw" = 0 ]; then i=0; while [ $i -lt 25 ]; do if [ "$(field $C/out state)" = ended ] && [ "$(field $C/out reason)" = killed ]; then saw=1; break; fi; sleep 0.2; i=$((i+1)); done; fi
+  check "sigkill before child record: pi gone within 20s" '[ "$gone" = 1 ]' "$C/out"
+  check "sigkill before child record: .exit 137" '[ "$ex137" = 1 ]' "$C/out"
+  check "sigkill before child record: reason killed signal KILL (seen in window)" '[ "$saw" = 1 ]' "$C/out"
+  # retrospective coverage (added after green per task): during retry backoff .child holds no pid
+  echo 0 > "$C/count"; rm -f "$C/count.mode"
+  runp --out "$C/o2" --retry-on '"finalError":"503' --tries 2 --backoff 5 --prompt flaky >"$C/run2.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  i=0
+  while [ $i -lt 100 ] && ! grep -q "retry in" "$C/o2.model" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  check "sigkill before child record retry: backoff seen (.model retry in)" 'grep -q "retry in" "$C/o2.model" 2>/dev/null' "$C/o2"
+  check "sigkill before child record retry: .child holds no pid during backoff" '[ ! -s "$C/o2.child" ]' "$C/o2"
+  ppid=$(field $C/o2 pid)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  wait "$bg" 2>/dev/null; rc=$?
+  check "sigkill before child record retry: ended 143" '[ "$rc" = 143 ]' "$C/o2"
+}
 
+t_doc_readme_child() {
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh row
+  row=$(grep "PREFIX.child" "$readme" 2>/dev/null | head -1)
+  check "doc child: README .child row exists" '[ -n "$row" ]' ""
+  check "doc child: row says pirun writes it" 'printf "%s" "$row" | grep -qi "pirun.*writes"' ""
+  check "doc child: row names pirun pid and pi pid" 'printf "%s" "$row" | grep -qi "pirun" && printf "%s" "$row" | grep -qi "pi"' ""
+  check "doc child: row says written when pi starts and emptied when it ends" 'printf "%s" "$row" | grep -qi "when pi starts" && printf "%s" "$row" | grep -qi "emptied"' ""
+  check "doc child: row no longer says Not a file pirun writes" '! grep -q "Not a file" "$readme"' ""
+  check "doc child: pirun.sh writes .child at spawn" 'grep -q "> \"\$OUT.child\"" "$pirun"' ""
+  return 0
+}
 
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
