@@ -259,6 +259,28 @@ t_reuse_launch_failure_clears_old_outputs() {
   check "reuse launch: events not run1" '[ ! -f "$C/out.events.jsonl" ] || ! grep -q message_end "$C/out.events.jsonl"' "$C/out"
 }
 
+t_reuse_timing_locked_usage_touches_nothing() {
+  local rc pid1 pidstop reason1 i
+  runp --prompt slow --timeout 20 >/dev/null 2>&1 &
+  pid1=$!
+  echo "$pid1" > "$C/bg.pid"
+  i=0
+  while [ $i -lt 50 ]; do
+    [ "$(field $C/out state)" = running ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  check "locked usage: first pirun running" '[ "$(field $C/out state)" = running ]' "$C/out"
+  pidstop=$(field $C/out pid); reason1=$(field $C/out state)
+  [ -n "$pidstop" ] && echo "$pidstop" >> "$C/bg.pid"
+  runp --tries 0 --prompt finish >/dev/null 2>&1; rc=$?
+  check "locked usage: second rc 125" '[ $rc = 125 ]' "$C/out"
+  check "locked usage: stop pid unchanged" '[ "$(field $C/out pid)" = "$pidstop" ]' "$C/out"
+  check "locked usage: stop state unchanged" '[ "$(field $C/out state)" = "$reason1" ]' "$C/out"
+  check "locked usage: no exit file" '[ ! -f "$C/out.exit" ]' "$C/out"
+  kill -TERM "$pid1" 2>/dev/null; wait "$pid1" 2>/dev/null; rc=$?
+  check "locked usage: first pirun terminated" '[ $rc = 143 ]' "$C/out"
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
