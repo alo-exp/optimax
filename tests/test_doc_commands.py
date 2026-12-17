@@ -1715,6 +1715,19 @@ class TestingPageCountDocTests(DocTestCase):
             "the frozen 0.7.5 controller need python 3.10 or newer", "local `v0.7.4` tag is absent",
         ), TESTING_PAGE)
 
+    def test_crossversion_row_qualifies_replay_for_pre_v7_ledgers(self):
+        # r2e0/F-C4-1: only pre-v7-adoption ledgers replay under pre-0.7.6 controllers;
+        # a v7-adopted ledger is refused (tests/test_performance_crossversion.py docstring).
+        row = next(line for line in read(TESTING_PAGE).splitlines()
+                   if line.startswith("| `test_performance_crossversion.py`"))
+        text = normal(row)
+        self.assertDocHasAll(text, (
+            "pre-v7-adoption", "have not adopted v7", "mixed ledger written by both",
+            "v7-adopted ledger is refused by controllers before 0.7.6",
+            "pre-adoption", "new abandon rows", "replay under 0.7.4",
+        ), TESTING_PAGE)
+        self.assertDocLacks(text, "0.7.6 ledgers replayed by the frozen 0.7.5 controller", TESTING_PAGE)
+
     def test_the_rows_sum_to_the_collection_total(self):
         text = read(TESTING_PAGE)
         total = TESTING_TOTAL.search(text)
