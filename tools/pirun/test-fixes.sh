@@ -131,6 +131,72 @@ t_doc_prompt_on_stdin() {
   check "doc stdin: pirun.sh header says sent on pi stdin" 'grep -qF "sent on pi'\''s stdin" "$pirun"' ""
 }
 
+t_stdin_timing_prompt_then_eof() {
+  local sp bg rc i seen ppid
+  printf 'finish\n' > "$C/expected-stdin"
+  mkfifo "$C/in"
+  sleep 60 > "$C/in" 2>/dev/null & sp=$!; echo "$sp" >> "$C/pids"
+  if _sandbox_ok; then
+    "$PIRUN" --out "$C/out" --timeout 20 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/fakepi.sh" --agent-dir "$C/agent" --model omniroute/codex/m1 --thinking high --prompt finish < "$C/in" > "$C/run.log" 2>&1 & bg=$!
+  else
+    PATH="$_libdir/testbin:$PATH" "$PIRUN" --out "$C/out" --timeout 20 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/fakepi.sh" --agent-dir "$C/agent" --model omniroute/codex/m1 --thinking high --prompt finish < "$C/in" > "$C/run.log" 2>&1 & bg=$!
+  fi
+  echo "$bg" >> "$C/pids"
+  seen=0; i=0
+  while [ $i -lt 75 ]; do if [ -e "$C/out.exit" ]; then seen=1; break; fi; sleep 0.2; i=$((i+1)); done
+  if [ $seen = 0 ]; then
+    ppid=$(field $C/out pid); [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+    [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+    kill -TERM "$bg" 2>/dev/null
+    i=0; while [ $i -lt 50 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+    if kill -0 "$bg" 2>/dev/null; then kill -KILL "$bg" 2>/dev/null; fi
+  fi
+  wait "$bg" 2>/dev/null; rc=$?
+  kill "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
+  check "stdin timing: .exit seen within 15s bound" '[ "$seen" = 1 ]' "$C/out"
+  check "stdin timing: exit 0" '[ $rc = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+  check "stdin timing: reason finished" '[ "$(field $C/out reason)" = finished ]' "$C/out"
+  check "stdin timing: last_stop_reason stop" '[ "$(field $C/out last_stop_reason)" = stop ]' "$C/out"
+  check "stdin timing: FAKELOG.stdin exact finish" 'cmp -s "$C/expected-stdin" "$FAKELOG.stdin"' "$C/out"
+}
+
+t_prompt_metachars_intact() {
+  local rc prompt
+  prompt=$(printf 'a  b\nc\td $(touch %s/PWNED) `touch %s/PWNED2` * "q" %s back\\slash finish' "$C" "$C" "'s'")
+  printf '%s\n' "$prompt" > "$C/expected-stdin"
+  runp --prompt "$prompt"; rc=$?
+  check "metachars: exit 0" '[ $rc = 0 ]' "$C/out"
+  check "metachars: reason finished" '[ "$(field $C/out reason)" = finished ]' "$C/out"
+  check "metachars: last_stop_reason stop" '[ "$(field $C/out last_stop_reason)" = stop ]' "$C/out"
+  check "metachars: FAKELOG.stdin byte-exact" 'cmp -s "$C/expected-stdin" "$FAKELOG.stdin"' "$C/out"
+  check "metachars: PWNED not created" '[ ! -e "$C/PWNED" ]' "$C/out"
+  check "metachars: PWNED2 not created" '[ ! -e "$C/PWNED2" ]' "$C/out"
+  check "metachars: no FAKELOG.args line from prompt" '[ -f "$FAKELOG.args" ] && ! grep -qF "PWNED" "$FAKELOG.args" && ! grep -qxF "finish" "$FAKELOG.args"' "$C/out"
+}
+
+t_resume_prompt_on_stdin() {
+  local rc rec2stdin rec2args rec2args2 l2
+  rm -f "$FAKELOG.stdin.all" "$FAKELOG.args.all" "$FAKELOG.all" "$FAKECOUNT" "$FAKECOUNT.mode"
+  runp --prompt resumeflaky --retry-on '503' --tries 3 --backoff 1; rc=$?
+  check "resume stdin: exit 0" '[ $rc = 0 ]' "$C/out"
+  check "resume stdin: reason finished" '[ "$(field $C/out reason)" = finished ]' "$C/out"
+  check "resume stdin: last_stop_reason stop" '[ "$(field $C/out last_stop_reason)" = stop ]' "$C/out"
+  rec2stdin=$(rec "$FAKELOG.stdin.all" 2)
+  rec2args=$(rec "$FAKELOG.args.all" 2)
+  check "resume stdin: record2 stdin starts You were interrupted" 'printf "%s" "$rec2stdin" | grep -q "^You were interrupted"' "$C/out"
+  check "resume stdin: record2 args has --continue" 'printf "%s\n" "$rec2args" | grep -qx -- "--continue"' "$C/out"
+  check "resume stdin: record2 args last line high" '[ "$(printf "%s\n" "$rec2args" | tail -1)" = high ]' "$C/out"
+  rm -f "$FAKELOG.stdin.all" "$FAKELOG.args.all" "$FAKELOG.all" "$FAKECOUNT" "$FAKECOUNT.mode"
+  runp --out "$C/out2" --prompt flaky --retry-on '503' --tries 3 --backoff 1; rc=$?
+  check "resume stdin fresh: exit 0" '[ $rc = 0 ]' "$C/out2"
+  check "resume stdin fresh: reason finished" '[ "$(field $C/out2 reason)" = finished ]' "$C/out2"
+  check "resume stdin fresh: last_stop_reason stop" '[ "$(field $C/out2 last_stop_reason)" = stop ]' "$C/out2"
+  l2=$(rec "$FAKELOG.stdin.all" 2)
+  rec2args2=$(rec "$FAKELOG.args.all" 2)
+  check "resume stdin fresh: record2 stdin exactly flaky" '[ "$l2" = flaky ]' "$C/out2"
+  check "resume stdin fresh: record2 args no --continue" '! printf "%s\n" "$rec2args2" | grep -qx -- "--continue"' "$C/out2"
+}
+
 t_harness_timing_slow_timeout() {
   local rc s e took pid alive last
   s=$(date +%s)
