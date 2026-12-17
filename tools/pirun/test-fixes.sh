@@ -1137,7 +1137,42 @@ EOS6
   echo "$watchA" >> "$C/pids"; echo "$bgA $pidA $bgB $pidB" > "$C/oldwatch.pids"
 }
 
+t_signal_timing_watcher_terms_before_kill() {
+  local bg ppid childpid rc i gone
+  runp --prompt slow >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  childpid=
+  i=0
+  while [ $i -lt 100 ]; do childpid=$(field $C/out child); [ -n "$childpid" ] && [ "$childpid" != 0 ] && break; sleep 0.2; i=$((i+1)); done
+  ppid=$(field $C/out pid)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+  check "watcher grace: child and pirun pid seen" '[ -n "$childpid" ] && [ -n "$ppid" ]' "$C/out"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  wait "$bg" 2>/dev/null; rc=$?
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  gone=0
+  i=0
+  while [ $i -lt 100 ]; do
+    if [ -z "$childpid" ] || ! kill -0 "$childpid" 2>/dev/null; then gone=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  check "watcher grace: count.sig holds term" 'grep -qx term "$FAKECOUNT.sig" 2>/dev/null' "$C/out"
+  check "watcher grace: pi gone" '[ "$gone" = 1 ]' "$C/out"
+  check "watcher grace: .exit 137" '[ "$(cat $C/out.exit 2>/dev/null)" = 137 ]' "$C/out"
+  if [ "$gone" = 0 ] && [ -n "$childpid" ]; then kill -KILL -- -"$childpid" 2>/dev/null; fi
+}
 
+t_doc_watcher_grace() {
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh rline hline
+  rline=$(grep "watcher" "$readme" 2>/dev/null | head -1)
+  hline=$(grep "watcher" "$pirun" 2>/dev/null | head -1)
+  check "doc watcher grace: README paragraph says TERM then kill after 10 seconds" 'printf "%s" "$rline" | grep -qi "TERM" && printf "%s" "$rline" | grep -q "10 seconds"' ""
+  check "doc watcher grace: pirun.sh header watcher line says TERM/kill after 10 seconds" 'printf "%s" "$hline" | grep -qi "TERM" && printf "%s" "$hline" | grep -q "10 seconds"' ""
+  return 0
+}
 
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
