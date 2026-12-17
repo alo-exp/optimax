@@ -1267,7 +1267,7 @@ class ChangelogFixRoundDocTests(DocTestCase):
 
     def test_prepare_example_matches_tier_to_steps(self):
         text = self.newest()
-        self.assertDocHasAll(text, ("printed `prepare` example no longer offers `design` with an ordinary run's steps", 'older-policy run'), "the newest CHANGELOG section")
+        self.assertDocHasAll(text, ("printed `prepare` example and the `status` executor template no longer offer `design` with an ordinary run's steps", 'older-policy run'), "the newest CHANGELOG section")
 
     def test_guard_commands_spell_user_as_the_row_one_owner(self):
         text = self.newest()
@@ -1582,6 +1582,11 @@ class ChangelogRound5DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('for a tool the guard does not require', 'accept `unavailable` for a tool the guard does not require in a partial context-stack setup', 'a launch definition alone no longer makes a tool required'), "the newest CHANGELOG section")
         self.assertDocLacks(text, 'for uninstalled or unwired tools', "the newest CHANGELOG section")
+
+    def test_prepare_example_and_status_template_no_longer_offer_mixed_design_runs(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ("an ordinary tier with the models or steps of a design run or an older-policy run", "the `status` executor template"), "the newest CHANGELOG section")
+        self.assertDocLacks(text, 'an ordinary tier with the steps of a design run', "the newest CHANGELOG section")
 
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
