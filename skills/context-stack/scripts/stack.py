@@ -832,8 +832,9 @@ def _project_change_happened(c, view, w, failed):
     excused this way - a failure execute_wire itself recorded (a failed index
     run, a .gitignore that could not be written) is in `failed` but not in
     w.failed_gates, and it always withdraws, as before. Judged from what
-    execute_wire actually did: a .gitignore whose block is now present and
-    correct (written by this command, or already correct) counts, as does an
+    execute_wire actually did: a .gitignore this command planned whose block
+    is now present and correct (written by this command, or already correct
+    under that plan) counts, as does an
     index plan that ran successfully in this command. A CI skip of planned
     project work does not count here: under CI neither gated change runs, so
     a planned-but-not-run index cannot excuse a planning failure; only an
@@ -843,6 +844,13 @@ def _project_change_happened(c, view, w, failed):
         return False
     if getattr(w, "index_ran_ok", False):
         return True
+    # r3emd/F-C2-1: an already-correct .gitignore excuses the failure only
+    # when this command planned that .gitignore (agentmemory was wired):
+    # evidence this command did not produce -- a block that merely pre-exists
+    # while no project change was planned -- must not keep the fresh grant.
+    planned = getattr(w, "gitignore_plan", None)
+    if planned is None or planned.get("action") == "refused":
+        return False
     root = view.new_project_root or str(c.project_dir())
     try:
         plan = si.plan_gitignore_block(root)
