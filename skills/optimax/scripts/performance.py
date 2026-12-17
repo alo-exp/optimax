@@ -145,7 +145,7 @@ print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))
 
 try:
     from .ladder import (_FLOORS, _LADDERS, _TRACK_FIELDS, _validate_fields, ADVICE_FLOORS, CONTEXTUAL_ADVISOR_POLICIES,
-                         FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS, track_ladder,
+                         FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS, executor_template, track_ladder,
                          parse_timestamp, policy, policy_lineage, recommend)
     from .session_policy import advisor_context, execution_contract, orchestrator_recommendation
     from .instruction_audit import audit_instructions
@@ -154,7 +154,7 @@ try:
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from ladder import (_FLOORS, _LADDERS, _TRACK_FIELDS, _validate_fields, ADVICE_FLOORS, CONTEXTUAL_ADVISOR_POLICIES,
-                        FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS, track_ladder,
+                        FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS, executor_template, track_ladder,
                         parse_timestamp, policy, policy_lineage, recommend)
     from session_policy import advisor_context, execution_contract, orchestrator_recommendation
     from instruction_audit import audit_instructions
@@ -1929,10 +1929,19 @@ class Engine:
                 if models == '{"<family>":"<model id>"}':
                     models = _json(run["models"])
                 # prepare always adopts to current; its ordinary Executor template
-                # cannot use indices from a Design run or an older policy.
+                # cannot use models or indices from a Design run or an older policy.
                 if run["policy_version"] == POLICY_VERSION and run["tier"] != "design":
                     return _json(run["models"]), _json(run["available_steps"])
             return models, unknown_steps
+
+        def known_executor():
+            # Runs are oldest first, as stored; the shared ladder helper applies the one
+            # Executor-template rule (newest current ordinary run, else the latest run's
+            # models for exactly the tiers they can fill, else placeholders), so a design
+            # or older-policy run's models are never paired with an ordinary tier.
+            executor_runs = [run for run in runs if run["platform"] == platform and run["role"] == "executor"]
+            models, steps, tiers = executor_template(executor_runs, platform, POLICY_VERSION)
+            return _json(models), (_json(steps) if steps is not None else unknown_steps), tiers
 
         def prefix(name):
             return "python3 -I -B %s --root %s --user %s %s %s" % (
@@ -1958,9 +1967,8 @@ class Engine:
             return "%s --json %s" % (prefix(name), shlex.quote(body))
 
         label = json.dumps(platform) if platform else '"<claude|codex>"'
-        models, steps = known("executor")
-        tiers = '"<low|medium|high|design>"' if steps == unknown_steps else '"<low|medium|high>"'
-        executor_fields = [("platform", label), ("role", '"executor"'), ("tier", tiers),
+        models, steps, tiers = known_executor()
+        executor_fields = [("platform", label), ("role", '"executor"'), ("tier", json.dumps(tiers)),
                            ("models", models), ("available_steps", steps)]
         models, steps = known("advisor")
         advisor_fields = [("platform", label), ("role", '"advisor"'), ("advice_level", '"<medium|high|super_high>"'),

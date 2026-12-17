@@ -174,6 +174,43 @@ def track_ladder(version, platform, role, tier=None):
     return ladders[(platform, role)]
 
 
+_EXECUTOR_TEMPLATE_TIERS = ("low", "medium", "high", "design")
+
+
+def executor_template(runs, platform=None, policy_version=POLICY_VERSION):
+    """The Executor template's (models, available_steps, tier placeholder) for one platform.
+
+    `runs` are this platform's Executor runs, oldest first, each a mapping with `tier`,
+    `models`, `available_steps` and `policy_version` keys; `platform` selects the runs on
+    that platform (already filtered runs pass None). Exactly one rule, shared by the
+    controller's status template and the dispatch guard's printed prepare example, so a
+    template never pairs a tier with models or steps from a design or older-policy run:
+
+    1. If a current-policy, non-design run exists, the newest one's models and steps with
+       "<low|medium|high>" (steps are not None).
+    2. Otherwise the latest run's models, offering exactly the tiers whose full
+       current-policy (`policy_version`) Executor ladder families are all keys of those
+       models, with placeholder steps (None).
+    3. If no tier qualifies (or there is no run, or the latest models are not a dict),
+       placeholder models with all four tiers and placeholder steps.
+
+    `available_steps` is None exactly in cases 2 and 3, where the caller prints its own
+    placeholder steps. Models are returned as stored (not copied or reordered)."""
+    executor_runs = [run for run in runs if platform is None or run.get("platform") == platform]
+    for run in reversed(executor_runs):
+        if run.get("policy_version") == policy_version and run.get("tier") != "design":
+            return run.get("models"), run.get("available_steps"), "<low|medium|high>"
+    latest = executor_runs[-1] if executor_runs else None
+    models = latest.get("models") if latest is not None else None
+    host = platform if platform is not None else (latest.get("platform") if latest is not None else None)
+    if isinstance(models, dict) and host in ("claude", "codex"):
+        tiers = [tier for tier in _EXECUTOR_TEMPLATE_TIERS
+                 if {family for family, _effort in track_ladder(policy_version, host, "executor", tier)} <= models.keys()]
+        if tiers:
+            return models, None, "<%s>" % "|".join(tiers)
+    return {"<family>": "<model id>"}, None, "<low|medium|high|design>"
+
+
 # Retired v4 Claude step -> v5 step: the rung nearest at or above its quality.
 V4_TO_V5_STEPS = {
     ("claude", "executor"): {0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 6},
