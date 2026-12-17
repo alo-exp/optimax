@@ -736,6 +736,52 @@ class InstallTests(StackCase):
         self.assertNotIn("telemetry_off", result.get("opt_ins_not_kept", []), result)
         self.assertNotIn("telemetry_off", result.get("rewire", {}).get("failed_opt_ins", []), result)
 
+    @needs_toml
+    def test_blocked_instruction_plan_does_not_keep_repair_tool_config_opt_in(self):
+        # r2em/F-C2-3: a blocked (unbalanced) lean-ctx rules block is a note
+        # only; it is never written. With the lean-ctx config already correct
+        # no gated repair step runs in the post-install rewire, so a fresh
+        # repair_tool_config opt-in must be withdrawn again instead of kept
+        # merely because a blocked instruction plan exists.
+        self.fake_tools(("lean-ctx",))
+        self.hosts(codex=False)
+        claude_md = self.put(self.home / ".claude" / "CLAUDE.md",
+                             "# my rules\n\n<!-- lean-ctx -->\n## LeanCTX\n")
+        code, result = self.js("wire", "--tools", "leanctx", "--platform", "claude", "--yes",
+                               "--opt-in", "repair_tool_config")
+        self.assertEqual(code, 0, result)
+        self.assertTrue(stack.si.opted_in("repair_tool_config", self.home, self.env), result)
+        self.assertEqual(claude_md.read_text(), "# my rules\n\n<!-- lean-ctx -->\n## LeanCTX\n")
+        stack.si.opt_out(["repair_tool_config"], "test fixture", self.home, self.env)
+        self.assertFalse(stack.si.opted_in("repair_tool_config", self.home, self.env))
+        config_before = self.leanctx_toml.read_text()
+        code, result = self.js("update", "--tools", "leanctx", "--yes", "--platform", "claude",
+                               "--opt-in", "repair_tool_config")
+        self.assertEqual(code, 0, result)
+        self.assertIn("rewire", result, result)
+        self.assertIn("unbalanced", str(result["rewire"].get("notes", [])), result)
+        self.assertFalse(stack.si.opted_in("repair_tool_config", self.home, self.env), result)
+        self.assertIn("repair_tool_config", result.get("opt_ins_not_kept", []), result)
+        self.assertEqual(claude_md.read_text(), "# my rules\n\n<!-- lean-ctx -->\n## LeanCTX\n")
+        self.assertEqual(self.leanctx_toml.read_text(), config_before)
+
+    def test_graphify_only_update_keeps_project_files_opt_in_when_index_runs(self):
+        # r2sl/F-C2-1: with Graphify as the only wired tool, a successful
+        # post-update index is the gated project_files change and happens in
+        # this command, so the fresh root opt-in must be kept.
+        self.fake_tools(("graphify", "graphify-mcp"))
+        self.hosts(codex=False)
+        (self.proj / ".git").mkdir()
+        code, result = self.js("wire", "--tools", "graphify", "--platform", "claude", "--yes")
+        self.assertEqual(code, 0, result)
+        code, result = self.js("update", "--tools", "graphify", "--yes", "--platform", "claude",
+                               "--opt-in", "project_files", "--project", str(self.proj))
+        self.assertEqual(code, 0, result)
+        self.assertTrue((self.proj / "graphify-index-built").exists(), result)
+        self.assertNotIn("project_files", result.get("rewire", {}).get("failed_opt_ins", []), result)
+        self.assertNotIn("project_files", result.get("opt_ins_not_kept", []), result)
+        self.assertTrue(stack.si.opted_in_for(self.proj, self.home, self.env), result)
+
     def test_version_probe_and_installer_use_absolute_path_entries_only(self):
         shadow = self.base / "shadow"
         shadow.mkdir()
@@ -5383,6 +5429,66 @@ class FailedGateWithdrawsOptInTests(StackCase):
         self.full_stack()
         (self.proj / ".git").mkdir()
         (self.proj / ".gitignore").write_text("# === agentmemory managed block ===\n.agentmemory/*\n")  # no end marker
+
+    def test_a_refused_gitignore_with_a_failed_index_does_not_keep_the_project_files_opt_in(self):
+        # r2em/F-C2-1: the .gitignore plan is refused (planning failure) and the
+        # planned Graphify index then fails at execute. No gated project change
+        # happened, so the fresh root grant must be withdrawn.
+        self.refused_gitignore()
+        code, result = self.js("wire", "--tools", "agentmemory,graphify", "--yes", "--platform", "claude",
+                               "--opt-in", "project_files", "--project", str(self.proj),
+                               env={"FAKE_GRAPHIFY_UPDATE_FAIL": "1"})
+        self.assertEqual(code, 1, result)
+        self.assertFalse(result["ok"], result)
+        self.assertIn("project_files", result.get("failed_opt_ins", []), result)
+        self.assertIn("project_files", result.get("opt_ins_not_kept", []), result)
+        self.assertFalse(stack.si.opted_in_for(self.proj, self.home, self.env), result)
+        self.assertFalse(stack.si.opted_in("project_files", self.home, self.env), result)
+        self.assertFalse((self.proj / "graphify-index-built").exists(), result)
+
+    def test_a_refused_gitignore_with_a_successful_index_keeps_the_project_files_opt_in(self):
+        # r2em/F-C2-1 (green companion): the .gitignore plan is refused but the
+        # planned Graphify index runs and succeeds, so a gated project change
+        # demonstrably happened and the fresh root grant is kept (only the
+        # planning failure is reported).
+        self.refused_gitignore()
+        code, result = self.js("wire", "--tools", "agentmemory,graphify", "--yes", "--platform", "claude",
+                               "--opt-in", "project_files", "--project", str(self.proj))
+        self.assertEqual(code, 1, result)
+        self.assertIn("project_files", result.get("failed_opt_ins", []), result)
+        self.assertTrue(any(".gitignore" in e and "end marker" in e for e in result["errors"]), result["errors"])
+        self.assertNotIn("project_files", result.get("opt_ins_not_kept", []), result)
+        self.assertTrue(stack.si.opted_in_for(self.proj, self.home, self.env), result)
+        self.assertTrue((self.proj / "graphify-index-built").exists(), result)
+
+    def test_a_refused_gitignore_never_reaches_a_ci_skipped_index_keeps_the_project_files_opt_in(self):
+        # r2em/F-C2-1 (CI companion): a CI skip is a reported skip, not a
+        # failure. A refused .gitignore alongside planned index work that CI
+        # skips keeps the fresh root grant; only an execute failure or an
+        # index that never ran for another reason withdraws it.
+        self.refused_gitignore()
+        code, result = self.js("wire", "--tools", "agentmemory,graphify", "--yes", "--platform", "claude",
+                               "--opt-in", "project_files", "--project", str(self.proj), env={"CI": "true"})
+        self.assertEqual(code, 1, result)  # the refused .gitignore is still a planning error
+        self.assertIn("project_files", result.get("failed_opt_ins", []), result)
+        self.assertTrue(stack.si.opted_in_for(self.proj, self.home, self.env), result)
+        self.assertNotIn("project_files", result.get("opt_ins_not_kept", []), result)
+
+    def test_a_refused_gitignore_with_an_index_that_never_ran_does_not_keep_the_project_files_opt_in(self):
+        # r2em/F-C2-1 (never-ran path): execute_wire returns on a manifest-write
+        # failure before step 7, so the planned index never runs. With the
+        # .gitignore plan refused, no gated project change happened and the
+        # fresh root grant must be withdrawn.
+        self.refused_gitignore()
+        with mock.patch.object(stack.rt, "write_manifest", side_effect=OSError("disk full")):
+            code, result = self.js("wire", "--tools", "agentmemory,graphify", "--yes", "--platform", "claude",
+                                   "--opt-in", "project_files", "--project", str(self.proj))
+        self.assertEqual(code, 1, result)
+        self.assertTrue(any("manifest not written" in e for e in result["errors"]), result["errors"])
+        self.assertIn("project_files", result.get("failed_opt_ins", []), result)
+        self.assertIn("project_files", result.get("opt_ins_not_kept", []), result)
+        self.assertFalse(stack.si.opted_in_for(self.proj, self.home, self.env), result)
+        self.assertFalse((self.proj / "graphify-index-built").exists(), result)
 
     def test_a_refused_gitignore_plan_fails_the_wire_and_does_not_keep_the_project_files_opt_in(self):
         # P4a-C2R1-03: the refusal was only a note; the command reported success and kept the opt-in
