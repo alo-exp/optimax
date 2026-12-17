@@ -248,6 +248,7 @@ Controller (`performance.py`):
 - The controller's help text qualifies its ledger-compatibility claim for v7 ledgers.
 - `abandon` says the owner check could not finish when the scan of other ledgers is incomplete, instead of saying the run belongs to another project or is mistyped.
 - Abandoning a run that was left in a subdirectory ledger names that stray ledger and the `--exact-root` rerun, instead of saying the run belongs to another project.
+- `abandon` from a subdirectory whose owner scan could not finish now keeps that refusal and names the stray ledger and the `--exact-root` rerun.
 - `doctor` repair commands for a ledger whose user id differs only in letter case use the ledger's own spelling, so each repair command runs as printed.
 - `off` with a user id that differs from the ledger owner only in letter case no longer reports a healthy ledger as repaired on the first `off` or as damaged on the second. `ledger_damaged: false` means the result loads under the ledger owner's id.
 - The printed `relocate` remedy on Windows uses the request-file form, so the doubled backslashes of a Windows root no longer make invalid JSON in Git Bash or PowerShell.
