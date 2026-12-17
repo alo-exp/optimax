@@ -137,6 +137,8 @@ case $m in
   exit200) echo '{"type":"agent_start"}'; exit 200;;
   exit255) echo '{"type":"agent_start"}'; exit 255;;
   segv) echo '{"type":"agent_start"}'; kill -SEGV $$;;
+  usr1) echo '{"type":"agent_start"}'; kill -USR1 $$;;
+  usr2) echo '{"type":"agent_start"}'; kill -USR2 $$;;
   aborted) echo '{"type":"message_end","message":{"role":"assistant","stopReason":"aborted"}}';;
   modelerror) echo '{"type":"message_end","message":{"role":"assistant","stopReason":"error"}}';;
   termignore) trap '' TERM INT HUP; echo '{"type":"agent_start"}'; for _ti in $(seq 1 120); do sleep 1; done;;

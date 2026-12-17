@@ -1654,6 +1654,13 @@ t_exit_segv_killed() {
   check "segv retrospective: exit 139 reason killed signal SEGV" '[ "$rc" = 139 ] && [ "$(cat $C/osegv.exit 2>/dev/null)" = 139 ] && [ "$(field $C/osegv reason)" = killed ] && [ "$(field $C/osegv signal)" = SEGV ]' "$C/osegv"
 }
 
+t_exit_usr_signals_killed() {
+  local rc
+  runp --out "$C/ousr1" --prompt usr1; rc=$?
+  check "usr1: exit 158 reason killed signal USR1" '[ "$rc" = 158 ] && [ "$(cat $C/ousr1.exit 2>/dev/null)" = 158 ] && [ "$(field $C/ousr1 reason)" = killed ] && [ "$(field $C/ousr1 signal)" = USR1 ]' "$C/ousr1"
+  runp --out "$C/ousr2" --prompt usr2; rc=$?
+  check "usr2: exit 159 reason killed signal USR2" '[ "$rc" = 159 ] && [ "$(cat $C/ousr2.exit 2>/dev/null)" = 159 ] && [ "$(field $C/ousr2 reason)" = killed ] && [ "$(field $C/ousr2 signal)" = USR2 ]' "$C/ousr2"
+}
 
 
 t_doc_exit_map() {
