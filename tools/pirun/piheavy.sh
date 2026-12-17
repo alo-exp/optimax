@@ -33,9 +33,11 @@ else
 fi
 PINCPU=${PINCPU:-$(sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}
 case $PINCPU in ''|*[!0-9]*|0) PINCPU=4;; esac
+eval "PINCPU=\$((10#\$PINCPU))"
 HEAVY_N=${PIHEAVY:-}
 if [ -z "$HEAVY_N" ]; then HEAVY_N=$((PINCPU/4)); [ "$HEAVY_N" -lt 1 ] && HEAVY_N=1; [ "$HEAVY_N" -gt 3 ] && HEAVY_N=3; fi
 case $HEAVY_N in ''|*[!0-9-]*) HEAVY_N=1;; esac
+case $HEAVY_N in *[!0-9-]|'') :;; *) eval "HEAVY_N=\$((10#\$HEAVY_N))";; esac
 [ "$HEAVY_N" -ge 1 ] || HEAVY_N=1
 line="$NAME ${*:2}"
 heavy=0

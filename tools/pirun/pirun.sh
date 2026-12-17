@@ -193,8 +193,11 @@ PIPOOLSTART=${PIPOOLSTART:-3}; PIPOOLMAX=${PIPOOLMAX:-12}; PIPOOLSTEP=${PIPOOLST
 PICPUHI=${PICPUHI:-80}; PICPULO=${PICPULO:-70}; PICPUWIN=${PICPUWIN:-180}; PICPUSTEP=${PICPUSTEP:-15}; PISTARTS=${PISTARTS:-2}
 for v in PIPOOLSTART PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PICPUHI PICPULO PICPUWIN PICPUSTEP PISTARTS; do
   case ${!v} in ''|*[!0-9]*) usage "$v must be a whole number";; esac; done
+for v in PIPOOLSTART PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PICPUHI PICPULO PICPUWIN PICPUSTEP PISTARTS; do eval "$v=\$((10#\$$v))"; done
 [ "$PIPOOLSTART" -ge 1 ] || PIPOOLSTART=1; [ "$PIPOOLMAX" -ge "$PIPOOLSTART" ] || PIPOOLMAX=$PIPOOLSTART
+PIWAIT=${PIWAIT:-20}; case $PIWAIT in ''|*[!0-9]*) usage "PIWAIT must be a whole number";; esac; eval "PIWAIT=\$((10#\$PIWAIT))"
 case ${PIHARDCAP:-} in *[!0-9]*) PIHARDCAP=;; esac
+[ -n "${PIHARDCAP:-}" ] && eval "PIHARDCAP=\$((10#\$PIHARDCAP))"
 pool_of() {  # pool_of MODEL: the quota pool a model belongs to (PIPOOLS file "GLOB POOL" lines first)
   local m=${1#omniroute/} pat pool
   if [ -n "${PIPOOLS:-}" ] && [ -r "$PIPOOLS" ]; then
@@ -282,7 +285,7 @@ slot_take() {  # wait for the CPU gate and room in the pool (AIMD-t), then take 
   while :; do
     if ! cpu_open; then
       [ $cpulog = 0 ] && { echo "cpu hold busy=${CPUAVG}% hi=$PICPUHI lo=$PICPULO $(now)" >> "$OUT.model"; cpulog=1; }
-      sleep "${PIWAIT:-20}" & BG=$!; wait $BG; BG=; continue
+      sleep "$PIWAIT" & BG=$!; wait $BG; BG=; continue
     fi
     ok=0
     lk "$PSF.lock"; pstate_read; t=$(date +%s)
@@ -303,7 +306,7 @@ slot_take() {  # wait for the CPU gate and room in the pool (AIMD-t), then take 
     fi
     ulk "$PSF.lock"
     [ $ok = 1 ] && return 0
-    sleep "${PIWAIT:-20}" & BG=$!; wait $BG; BG=
+    sleep "$PIWAIT" & BG=$!; wait $BG; BG=
   done
 }
 slot_free() { [ -n "$SLOT" ] && [ "$(cat "$SLOT/pid" 2>/dev/null)" = $$ ] && rm -rf "$SLOT"; SLOT=; }
@@ -446,7 +449,7 @@ fp() { if git -C "$WD" rev-parse --git-dir > /dev/null 2>&1; then { git -C "$WD"
 SESS=${PISESSROOT:-$AD/pirun-sessions}/$(basename "$OUT")-$(printf '%s' "$OUT" | cksum | cut -d" " -f1)   # under the agent dir: lane sandboxes can write there
 mkdir -p "$(dirname "$SESS")" 2>/dev/null
 RESUMES=0 NEXT=fresh FPEND= PIMAXRESUME=${PIMAXRESUME:-2}
-case $PIMAXRESUME in ''|*[!0-9]*) PIMAXRESUME=2;; esac
+case $PIMAXRESUME in ''|*[!0-9]*) PIMAXRESUME=2;; *) PIMAXRESUME=$(printf '%s' "$PIMAXRESUME" | sed 's/^0*//'); [ -n "$PIMAXRESUME" ] || PIMAXRESUME=0;; esac
 CONT="You were interrupted by a provider error and this session is being continued. First run git status and git diff (if this is a git worktree) and check what is already done, then continue the original task from where you stopped. Do not redo finished steps."
 while :; do
   pool_wait
