@@ -807,6 +807,61 @@ t_hold_timing_sigkill_after_quota_hold_counts_try() {
   check "sigkill after quota hold: tries 2" '[ "$(field $C/out tries)" = 2 ]' "$C/out"
 }
 
+t_signal_timing_other_signals_recorded() {
+  local sig num want bg ppid childpid rc i gone
+  for sig in QUIT USR1 USR2 ALRM PIPE; do
+    num=$(kill -l $sig); want=$((128+num))
+    runp --out "$C/o_$sig" --prompt slow >"$C/run_$sig.log" 2>&1 &
+    bg=$!
+    echo "$bg" >> "$C/pids"
+    childpid=
+    i=0
+    while [ $i -lt 100 ]; do
+      childpid=$(field "$C/o_$sig" child)
+      [ -n "$childpid" ] && [ "$childpid" != 0 ] && break
+      sleep 0.2; i=$((i+1))
+    done
+    ppid=$(field "$C/o_$sig" pid)
+    [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+    [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+    check "other $sig: child and pirun pid seen" '[ -n "$childpid" ] && [ -n "$ppid" ]' "$C/o_$sig"
+    [ -n "$ppid" ] && kill -$sig "$ppid" 2>/dev/null
+    i=0
+    while [ $i -lt 100 ] && [ ! -e "$C/o_$sig.exit" ]; do sleep 0.2; i=$((i+1)); done
+    if [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null; then kill -TERM "$ppid" 2>/dev/null; fi
+    i=0
+    while [ $i -lt 25 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+    if kill -0 "$bg" 2>/dev/null; then kill -KILL "$bg" 2>/dev/null; fi
+    wait "$bg" 2>/dev/null; rc=$?
+    gone=0
+    i=0
+    while [ $i -lt 75 ]; do
+      if [ -z "$childpid" ] || ! kill -0 "$childpid" 2>/dev/null; then gone=1; break; fi
+      sleep 0.2; i=$((i+1))
+    done
+    check "other $sig: .exit $want" '[ "$(cat $C/o_$sig.exit 2>/dev/null)" = "$want" ]' "$C/o_$sig"
+    check "other $sig: pirun rc $want" '[ "$rc" = "$want" ]' "$C/o_$sig"
+    check "other $sig: reason killed" '[ "$(field $C/o_$sig reason)" = killed ]' "$C/o_$sig"
+    check "other $sig: signal $sig" '[ "$(field $C/o_$sig signal)" = "$sig" ]' "$C/o_$sig"
+    check "other $sig: record exit equals .exit" '[ "$(field $C/o_$sig exit)" = "$(cat $C/o_$sig.exit 2>/dev/null)" ] && [ -n "$(field $C/o_$sig exit)" ]' "$C/o_$sig"
+    check "other $sig: child gone within 15s" '[ "$gone" = 1 ]' "$C/o_$sig"
+  done
+}
+
+t_doc_signals_trapped() {
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh sig rline hline missing=""
+  rline=$(grep "are trapped" "$readme" 2>/dev/null | head -1)
+  hline=$(grep "are trapped" "$pirun" 2>/dev/null | head -1)
+  for sig in TERM INT HUP QUIT USR1 USR2 ALRM PIPE; do
+    printf '%s' "$rline" | grep -qw -- "$sig" || missing="$missing readme:$sig"
+    printf '%s' "$hline" | grep -qw -- "$sig" || missing="$missing header:$sig"
+  done
+  check "doc signals: README paragraph names all eight trapped" '[ -n "$rline" ] && ! printf "%s" "$missing" | grep -q "readme:"' ""
+  check "doc signals: pirun.sh header names all eight trapped" '[ -n "$hline" ] && ! printf "%s" "$missing" | grep -q "header:"' ""
+  [ -n "$missing" ] && echo "     missing:$missing"
+  return 0
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
