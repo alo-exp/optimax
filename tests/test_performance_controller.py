@@ -2144,6 +2144,33 @@ class TemplateTests(ControllerCase):
         self.assertNotIn("Git Bash", posix)
         self.assertNotIn("Windows stdin templates", posix)
 
+    def test_status_prints_no_prepare_or_receipt_templates_for_a_recorded_legacy_session(self):
+        """r4exh/F-P1-2: status accepts a recorded legacy id and reports it on, but `prepare` and
+        `receipt.py` refuse that id, so status must not print prepare or receipt templates for it.
+        `assess` only labels the session, so its (stdin) template may stay."""
+        root = self.base / "legacy-templates"
+        root.mkdir()
+        engine = Engine(root, "u1")
+        engine.set_enabled("legacy-session", True)
+        records = read_records(engine.path)
+        event_type_index = records[0].index("event_type")
+        expected = [list(row) for row in records]
+        for row in expected:
+            if row[event_type_index] == "session":
+                row[-1] = row[-1].replace('"session":"legacy-session"', '"session":"sess/123"')
+                self.assertIn('"session":"sess/123"', row[-1])
+        tier_index = records[0].index("tier")
+        legacy = [row[:tier_index] + row[tier_index + 1:] for row in expected]
+        for row in legacy[1:]:
+            row[0] = "1"
+        write_records(engine.path, legacy)
+        status = self.ok(root, "u1", "sess/123", "status")
+        self.assertEqual((status["session_state"], status["enabled"]), ("on", True))
+        for key in ("prepare_template", "prepare_advisor_template", "prepare_json_template",
+                    "prepare_advisor_json_template", "assess_json_template", "receipt_command"):
+            self.assertNotIn(key, status)
+        self.assertIn("assess_template", status)
+
 
 class CodexPrepareNoticeTests(ControllerCase):
     NOTICE = ("Tell the user now. In-session /hooks may show Trusted while the runtime refuses; start a new "
