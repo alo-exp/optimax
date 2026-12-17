@@ -1069,6 +1069,73 @@ EOS5
   check "sigkill before watcher: reason killed signal KILL" '[ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = KILL ]' "$C/out"
 }
 
+t_signal_timing_old_watcher_stands_down() {
+  local real bgA bgB rc i pidA pidB watchA childA alive
+  real=
+  for _cand in /opt/homebrew/bin/python3 /usr/bin/python3; do [ -x "$_cand" ] && { real=$_cand; break; }; done
+  [ -n "$real" ] || real=$(type -P python3)
+  set -m
+  runp --prompt slow >"$C/runA.log" 2>&1 &
+  bgA=$!
+  echo "$bgA" >> "$C/pids"
+  childA=
+  i=0
+  while [ $i -lt 100 ]; do childA=$(field $C/out child); [ -n "$childA" ] && [ "$childA" != 0 ] && break; sleep 0.2; i=$((i+1)); done
+  pidA=$(field $C/out pid)
+  [ -n "$pidA" ] && echo "$pidA" >> "$C/pids"
+  [ -n "$childA" ] && echo "$childA" >> "$C/pids"
+  check "old watcher: A running with child" '[ -n "$childA" ] && [ -n "$pidA" ]' "$C/out"
+  watchA=
+  i=0
+  while [ $i -lt 50 ]; do watchA=$(pgrep -f "watch $C/out " 2>/dev/null | head -1); [ -n "$watchA" ] && break; sleep 0.2; i=$((i+1)); done
+  check "old watcher: A watcher found by pgrep" '[ -n "$watchA" ]' "$C/out"
+  echo "     bgA=$bgA pidA=$pidA watchA=$watchA childA=$childA"
+  [ -n "$watchA" ] && echo "$watchA" >> "$C/pids"
+  [ -n "$watchA" ] && kill -STOP "$watchA" 2>/dev/null
+  kill -KILL -- -"$bgA" 2>/dev/null
+  set +m
+  i=0
+  while [ $i -lt 100 ] && [ -n "$pidA" ] && kill -0 "$pidA" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  alive=0; [ -n "$pidA" ] && kill -0 "$pidA" 2>/dev/null && alive=1
+  check "old watcher: A pirun gone" '[ "$alive" = 0 ]' "$C/out"
+  wait "$bgA" 2>/dev/null
+  mkdir -p "$C/shim"
+  cat > "$C/shim/python3" <<EOS6
+#!/bin/bash
+if [ "\$5" = running ] && [ ! -e "$C/b.mark" ]; then
+  : > "$C/b.mark"
+  sleep 4
+fi
+exec "$real" "\$@"
+EOS6
+  chmod +x "$C/shim/python3"
+  set -m
+  PATH="$C/shim:$PATH" runp --prompt finish >"$C/runB.log" 2>&1 &
+  bgB=$!
+  echo "$bgB" >> "$C/pids"
+  pidB=
+  i=0
+  while [ $i -lt 100 ]; do
+    if [ -f "$C/out.lock/pid" ] && [ ! -e "$C/out.stop" ]; then pidB=$(cat "$C/out.lock/pid" 2>/dev/null); [ -n "$pidB" ] && break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  [ -n "$pidB" ] && echo "$pidB" >> "$C/pids"
+  check "old watcher: B took lock and cleared .stop" '[ -n "$pidB" ] && [ ! -e "$C/out.stop" ]' "$C/out"
+  echo "     bgB=$bgB pidB=$pidB lockpid=$(cat $C/out.lock/pid 2>/dev/null)"
+  [ -n "$watchA" ] && kill -CONT "$watchA" 2>/dev/null
+  i=0
+  while [ $i -lt 15 ]; do sleep 0.2; i=$((i+1)); done
+  set +m
+  check "old watcher: no .exit written over B after 3s" '[ ! -e "$C/out.exit" ]' "$C/out"
+  if [ -e "$C/out.stop" ]; then check "old watcher: .stop absent or B pid" '[ "$(field $C/out pid)" = "$pidB" ]' "$C/out"; else check "old watcher: .stop absent or B pid (absent)" 'true' "$C/out"; fi
+  i=0
+  while [ $i -lt 100 ] && kill -0 "$bgB" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  wait "$bgB" 2>/dev/null; rc=$?
+  check "old watcher: B finished .exit 0" '[ "$rc" = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+  check "old watcher: B record finished pid B" '[ "$(field $C/out reason)" = finished ] && [ "$(field $C/out pid)" = "$pidB" ]' "$C/out"
+  if [ -n "$watchA" ] && kill -0 "$watchA" 2>/dev/null; then kill -KILL "$watchA" 2>/dev/null; echo "     watchA $watchA was still alive; killed"; fi
+  echo "$watchA" >> "$C/pids"; echo "$bgA $pidA $bgB $pidB" > "$C/oldwatch.pids"
+}
 
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
