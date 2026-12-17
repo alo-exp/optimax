@@ -1567,6 +1567,11 @@ class ChangelogRound4DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('`--run-id` receipt lookup now finds the run when the claude projects directory is a symlink',), "the newest CHANGELOG section")
 
+    def test_context_stack_page_says_wire_or_repair_under_repair_tool_config_removes_overlap_names(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ("only overlap names recorded in optimax's ownership receipt are removed by `wire` or `repair` under `repair_tool_config`",), "the newest CHANGELOG section")
+        self.assertDocLacks(text, "are removed by `wire`, and", "the newest CHANGELOG section")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
