@@ -89,7 +89,7 @@ The `.stop` record is JSON. Fields: `state` (`running` or `ended`), `pid`, `star
 | 2 | Usage error. A required option is missing, an option is unknown, or a number is not a whole number. |
 | 75 | Hold budget exhausted (`quota-exhausted` or `capacity-exhausted`). The piheavy queue also uses 75. |
 | 124 | Timeout. |
-| 125 | Launch failed, or another `pirun` already uses this `--out`. The second run exits at once and touches none of the first run's files. |
+| 125 | Launch failed (including an unusable `PISLOTS` or `PISTATE` that cannot be created), or another `pirun` already uses this `--out`. The second run exits at once and touches none of the first run's files. |
 | 126 | Launch failed (the command exists but cannot run). |
 | 127 | Pi not found. This is also `launch-failed`. |
 | 137 | Killed with `SIGKILL`, or killed at the timeout bound. |

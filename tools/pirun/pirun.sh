@@ -300,6 +300,7 @@ fi
 
 PISLOTS=$(abs "${PISLOTS:-$HOME/.local/state/pirun/slots}")
 PISTATE=$(abs "${PISTATE:-$HOME/.local/state/pirun}")
+mkdir -p "$PISTATE" 2>/dev/null || { echo "pirun: cannot create state dir $PISTATE" > "$OUT.stderr"; rec ended 125 launch-failed "" "$k" "$HOLDS" "$HELD" "$REPORT"; echo 125 > "$OUT.exit"; trap - EXIT; [ "$(cat "$OUT.lock/pid" 2>/dev/null)" = $$ ] && rm -rf "$OUT.lock"; exit 125; }
 PIPOOLSTART=${PIPOOLSTART:-3}; PIPOOLMAX=${PIPOOLMAX:-12}; PIPOOLSTEP=${PIPOOLSTEP:-300}; PIPOOLIDLE=${PIPOOLIDLE:-3600}
 PICPUHI=${PICPUHI:-80}; PICPULO=${PICPULO:-70}; PICPUWIN=${PICPUWIN:-180}; PICPUSTEP=${PICPUSTEP:-15}; PISTARTS=${PISTARTS:-2}
 for v in PIPOOLSTART PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PICPUHI PICPULO PICPUWIN PICPUSTEP PISTARTS; do
@@ -424,9 +425,11 @@ start_ok() {  # start_ok: at most PISTARTS new runs per PICPUSTEP seconds Mac-wi
   if [ "$n" -lt "$PISTARTS" ]; then echo "$t" >> "$f"; ulk "$PISTATE/starts.lock"; return 0; fi
   ulk "$PISTATE/starts.lock"; return 1
 }
+launch_failed() { echo "pirun: $2" > "$OUT.stderr"; finish $1 launch-failed ""; exit $1; }
 slot_take() {  # wait for the CPU gate and room in the pool (AIMD-t), then take a slot
   local cpulog=0 poollog=0 t c n tot i d ok
-  mkdir -p "$PISLOTS" "$PISTATE/pools"
+  mkdir -p "$PISLOTS" 2>/dev/null || launch_failed 125 "cannot create slot dir $PISLOTS"
+  mkdir -p "$PISTATE/pools" 2>/dev/null || launch_failed 125 "cannot create state dir $PISTATE/pools"
   while :; do
     if ! cpu_open; then
       [ $cpulog = 0 ] && { echo "cpu hold busy=${CPUAVG}% hi=$PICPUHI lo=$PICPULO $(now)" >> "$OUT.model"; cpulog=1; }
@@ -582,7 +585,6 @@ trap 'rc=$?; [ -z "$DONE" ] && finish $rc error ""' EXIT
 python3 -I -B -c "$PY" watch "$OUT" $$ "$STARTED" "$REPORT" < /dev/null > /dev/null 2>&1
 rec running 1 "" "" "$HOLDS" "$HELD"
 [ -n "${PICAP:-}" ] && echo "PICAP=$PICAP ignored: admission is per model pool and by CPU use (PIHARDCAP sets a hard cap) $(now)" >> "$OUT.model"
-launch_failed() { echo "pirun: $2" > "$OUT.stderr"; finish $1 launch-failed ""; exit $1; }
 [ -r "$SB" ] || launch_failed 125 "cannot read sandbox profile $SB"
 command -v "$PIBIN" > /dev/null 2>&1 && [ -x "$(command -v "$PIBIN")" ] || launch_failed 127 "pi not found: $PIBIN"
 [ -n "${PISESSROOT:-}" ] && PISESSROOT=$(abs "$PISESSROOT")
