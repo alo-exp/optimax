@@ -1472,6 +1472,10 @@ class ChangelogRound3DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ('show a non-utf-8 line in a managed `.env` or `.gitignore` block as its visible escape', 'instead of a character that cannot be written as utf-8', 'so the diff can be read and copied as text'), "the newest CHANGELOG section")
 
+    def test_install_withdraws_a_fresh_opt_in_when_the_snapshot_or_rewire_fails(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ('when taking the pre-install snapshot, restoring instruction files, or re-wiring fails after consent was recorded', 'the fresh opt-in is withdrawn instead of staying granted although no gated change ran'), "the newest CHANGELOG section")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
