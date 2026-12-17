@@ -852,6 +852,44 @@ def read_records_good(payload):
 
 class LenientOffTests(DamagedLedgerCase):
 
+    def test_damaged_off_carries_source_activation_and_execution_contract_like_healthy_off(self):
+        # A torn tail beyond sA's on row (DamagedLedgerCase already prepared one low run for sA).
+        # The cut repairs the ledger, so a following status is the healthy comparison.
+        with self.path.open("ab") as stream:
+            stream.write(b'1,99,"torn')
+        result = self.ok(self.root, "u1", "sA", "off")
+        self.assertTrue(result["changed"], result)
+        self.assertIn("source", result)
+        self.assertIn("activation", result)
+        self.assertIn("execution_contract", result)
+        self.assertEqual(result["source"], "explicit")
+        status = self.ok(self.root, "u1", "sA", "status")
+        self.assertEqual(result["activation"], status["activation"])
+        self.assertEqual(result["execution_contract"], status["execution_contract"])
+        self.assertFalse(result["execution_contract"]["enabled"])
+        with self.subTest("idempotent damaged off keeps the retained row source"):
+            # Re-damage after the first off. The retained latest sA event is the explicit off
+            # appended above; a repeat off appends nothing, so source is its reported source.
+            with self.path.open("ab") as stream:
+                stream.write(b'1,99,"torn')
+            again = self.ok(self.root, "u1", "sA", "off")
+            self.assertFalse(again["changed"], again)
+            self.assertIn("source", again)
+            self.assertEqual(again["source"], "explicit")
+            status = self.ok(self.root, "u1", "sA", "status")
+            self.assertEqual(again["activation"], status["activation"])
+            self.assertEqual(again["execution_contract"], status["execution_contract"])
+        with self.subTest("no valid prefix still carries the keys"):
+            self.break_first_row()
+            # break_first_row lost sA's retained rows from the valid prefix, but an earlier
+            # lenient off row is parseable in the retained rows, so off reports its source.
+            result = self.ok(self.root, "u1", "sA", "off")
+            self.assertTrue(result["ledger_damaged"], result)
+            self.assertIn("source", result)
+            self.assertEqual(result["source"], "explicit")
+            self.assertIn("default", result["activation"])
+            self.assertFalse(result["execution_contract"]["enabled"])
+
     def last_record(self):
         return read_records(self.path)[-1]
 
