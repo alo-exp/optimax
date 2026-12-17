@@ -1906,6 +1906,218 @@ EOSM8
   check "slot mkdir error: stderr names the dir" 'grep -q "$PISLOTS" "$C/o1.stderr" 2>/dev/null' "$C/o1"
 }
 
+t_lock_pool_lock_unmakeable_fails_fast() {
+  local real bg rc i exited ppid nolocks noslots d
+  real=$(command -v mkdir)
+  mkdir -p "$C/shim" "$PISTATE/pools"
+  cat > "$C/shim/mkdir" <<EOSL1
+#!/bin/bash
+_real="$real"
+for _a in "\$@"; do
+  case \$_a in
+    "$PISTATE/pools/codex_m1.lock") echo "mkdir: \$_a: Permission denied" >&2; exit 1;;
+  esac
+done
+exec "\$_real" "\$@"
+EOSL1
+  chmod +x "$C/shim/mkdir"
+  set -m
+  PATH="$C/shim:$PATH" runp --out "$C/o1" --timeout 30 --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  exited=0; i=0
+  while [ $i -lt 75 ]; do
+    if ! kill -0 "$bg" 2>/dev/null; then exited=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  ppid=$(field "$C/o1" pid 2>/dev/null)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  if kill -0 "$bg" 2>/dev/null; then
+    [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+    kill -KILL "$bg" 2>/dev/null
+  fi
+  set +m
+  wait "$bg" 2>/dev/null; rc=$?
+  nolocks=1; for d in "$PISTATE"/*.lock "$PISTATE"/pools/*.lock; do [ -e "$d" ] && nolocks=0; done
+  noslots=1; for d in "$PISLOTS"/s*; do [ -e "$d" ] && noslots=0; done
+  check "lock pool: exited by itself within 15s" '[ "$exited" = 1 ]' "$C/o1"
+  check "lock pool: rc 125 .exit 125 record 125" '[ "$rc" = 125 ] && [ "$(cat $C/o1.exit 2>/dev/null)" = 125 ] && [ "$(field $C/o1 exit)" = 125 ]' "$C/o1"
+  check "lock pool: state ended reason launch-failed" '[ "$(field $C/o1 state)" = ended ] && [ "$(field $C/o1 reason)" = launch-failed ]' "$C/o1"
+  check "lock pool: stderr cannot take lock" 'grep -q "cannot take lock $PISTATE/pools/codex_m1.lock" "$C/o1.stderr" 2>/dev/null' "$C/o1"
+  check "lock pool: no lock dir under PISTATE" '[ "$nolocks" = 1 ]' "$C/o1"
+  check "lock pool: no slot dir under PISLOTS" '[ "$noslots" = 1 ]' "$C/o1"
+}
+
+t_lock_cpu_lock_unmakeable_fails_fast() {
+  local real bg rc i exited ppid nolocks noslots d
+  real=$(command -v mkdir)
+  mkdir -p "$C/shim" "$PISTATE"
+  cat > "$C/shim/mkdir" <<EOSL2
+#!/bin/bash
+_real="$real"
+for _a in "\$@"; do
+  case \$_a in
+    "$PISTATE/cpu.lock") echo "mkdir: \$_a: Permission denied" >&2; exit 1;;
+  esac
+done
+exec "\$_real" "\$@"
+EOSL2
+  chmod +x "$C/shim/mkdir"
+  set -m
+  PATH="$C/shim:$PATH" runp --out "$C/o1" --timeout 30 --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  exited=0; i=0
+  while [ $i -lt 75 ]; do
+    if ! kill -0 "$bg" 2>/dev/null; then exited=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  ppid=$(field "$C/o1" pid 2>/dev/null)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  if kill -0 "$bg" 2>/dev/null; then
+    [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+    kill -KILL "$bg" 2>/dev/null
+  fi
+  set +m
+  wait "$bg" 2>/dev/null; rc=$?
+  nolocks=1; for d in "$PISTATE"/*.lock "$PISTATE"/pools/*.lock; do [ -e "$d" ] && nolocks=0; done
+  noslots=1; for d in "$PISLOTS"/s*; do [ -e "$d" ] && noslots=0; done
+  check "lock cpu: exited by itself within 15s" '[ "$exited" = 1 ]' "$C/o1"
+  check "lock cpu: rc 125 .exit 125 record 125" '[ "$rc" = 125 ] && [ "$(cat $C/o1.exit 2>/dev/null)" = 125 ] && [ "$(field $C/o1 exit)" = 125 ]' "$C/o1"
+  check "lock cpu: state ended reason launch-failed" '[ "$(field $C/o1 state)" = ended ] && [ "$(field $C/o1 reason)" = launch-failed ]' "$C/o1"
+  check "lock cpu: stderr cannot take lock" 'grep -q "cannot take lock $PISTATE/cpu.lock" "$C/o1.stderr" 2>/dev/null' "$C/o1"
+  check "lock cpu: no lock dir under PISTATE (PSF.lock also gone)" '[ "$nolocks" = 1 ]' "$C/o1"
+  check "lock cpu: no slot dir under PISLOTS" '[ "$noslots" = 1 ]' "$C/o1"
+}
+
+t_lock_starts_lock_unmakeable_fails_fast() {
+  local real bg rc i exited ppid nolocks noslots d
+  real=$(command -v mkdir)
+  mkdir -p "$C/shim" "$PISTATE"
+  cat > "$C/shim/mkdir" <<EOSL3
+#!/bin/bash
+_real="$real"
+for _a in "\$@"; do
+  case \$_a in
+    "$PISTATE/starts.lock") echo "mkdir: \$_a: Permission denied" >&2; exit 1;;
+  esac
+done
+exec "\$_real" "\$@"
+EOSL3
+  chmod +x "$C/shim/mkdir"
+  set -m
+  PATH="$C/shim:$PATH" runp --out "$C/o1" --timeout 30 --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  exited=0; i=0
+  while [ $i -lt 75 ]; do
+    if ! kill -0 "$bg" 2>/dev/null; then exited=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  ppid=$(field "$C/o1" pid 2>/dev/null)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  if kill -0 "$bg" 2>/dev/null; then
+    [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+    kill -KILL "$bg" 2>/dev/null
+  fi
+  set +m
+  wait "$bg" 2>/dev/null; rc=$?
+  nolocks=1; for d in "$PISTATE"/*.lock "$PISTATE"/pools/*.lock; do [ -e "$d" ] && nolocks=0; done
+  noslots=1; for d in "$PISLOTS"/s*; do [ -e "$d" ] && noslots=0; done
+  check "lock starts: exited by itself within 15s" '[ "$exited" = 1 ]' "$C/o1"
+  check "lock starts: rc 125 .exit 125 record 125" '[ "$rc" = 125 ] && [ "$(cat $C/o1.exit 2>/dev/null)" = 125 ] && [ "$(field $C/o1 exit)" = 125 ]' "$C/o1"
+  check "lock starts: state ended reason launch-failed" '[ "$(field $C/o1 state)" = ended ] && [ "$(field $C/o1 reason)" = launch-failed ]' "$C/o1"
+  check "lock starts: stderr cannot take lock" 'grep -q "cannot take lock $PISTATE/starts.lock" "$C/o1.stderr" 2>/dev/null' "$C/o1"
+  check "lock starts: no lock dir under PISTATE (PSF.lock released)" '[ "$nolocks" = 1 ]' "$C/o1"
+  check "lock starts: no slot dir under PISLOTS" '[ "$noslots" = 1 ]' "$C/o1"
+}
+
+t_lock_pool_halve_skips_state_and_retries() {
+  # Shim fails the pool lock from its 2nd mkdir (1st is slot_take) through the 31st:
+  # pool_halve lk exhausts its 20 misses (2..21) and gives up, while the try-2
+  # slot_take succeeds at 32 after 10 misses.
+  local real bg rc i exited ppid nolocks noslots d
+  real=$(command -v mkdir)
+  mkdir -p "$C/shim" "$PISTATE/pools"
+  printf '0\n' > "$C/poolcount"
+  cat > "$C/shim/mkdir" <<EOSL4
+#!/bin/bash
+_real="$real"
+for _a in "\$@"; do
+  case \$_a in
+    "$PISTATE/pools/codex_m1.lock")
+      _n=\$(cat "$C/poolcount" 2>/dev/null || echo 0)
+      case \$_n in ''|*[!0-9]*) _n=0;; esac
+      _n=\$((_n+1)); printf '%s\n' "\$_n" > "$C/poolcount"
+      if [ "\$_n" -ge 2 ] && [ "\$_n" -le 31 ]; then echo "mkdir: \$_a: Permission denied" >&2; exit 1; fi
+      ;;
+  esac
+done
+exec "\$_real" "\$@"
+EOSL4
+  chmod +x "$C/shim/mkdir"
+  set -m
+  PATH="$C/shim:$PATH" runp --out "$C/o1" --timeout 30 --prompt flaky --retry-on 503 --tries 3 --backoff 1 >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  exited=0; i=0
+  while [ $i -lt 75 ]; do
+    if ! kill -0 "$bg" 2>/dev/null; then exited=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  ppid=$(field "$C/o1" pid 2>/dev/null)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  if kill -0 "$bg" 2>/dev/null; then
+    [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+    kill -KILL "$bg" 2>/dev/null
+  fi
+  set +m
+  wait "$bg" 2>/dev/null; rc=$?
+  nolocks=1; for d in "$PISTATE"/*.lock "$PISTATE"/pools/*.lock; do [ -e "$d" ] && nolocks=0; done
+  noslots=1; for d in "$PISLOTS"/s*; do [ -e "$d" ] && noslots=0; done
+  check "lock halve: exited by itself within 15s" '[ "$exited" = 1 ]' "$C/o1"
+  check "lock halve: rc 0 .exit 0 record 0" '[ "$rc" = 0 ] && [ "$(cat $C/o1.exit 2>/dev/null)" = 0 ] && [ "$(field $C/o1 exit)" = 0 ]' "$C/o1"
+  check "lock halve: reason finished tries 2 (try 2 ran)" '[ "$(field $C/o1 reason)" = finished ] && [ "$(field $C/o1 tries)" = 2 ]' "$C/o1"
+  check "lock halve: model pool state not updated line" 'grep -q "pool state not updated: cannot take lock $PISTATE/pools/codex_m1.lock" "$C/o1.model" 2>/dev/null' "$C/o1"
+  check "lock halve: model retry in line" 'grep -q "retry in" "$C/o1.model" 2>/dev/null' "$C/o1"
+  check "lock halve: try1 archive has 503" '[ -s "$C/o1.try1.events.jsonl" ] && grep -q "503" "$C/o1.try1.events.jsonl" 2>/dev/null' "$C/o1"
+  check "lock halve: final events stop" '[ -s "$C/o1.events.jsonl" ] && grep -q "\"stopReason\":\"stop\"" "$C/o1.events.jsonl" 2>/dev/null' "$C/o1"
+  check "lock halve: no lock dir under PISTATE" '[ "$nolocks" = 1 ]' "$C/o1"
+  check "lock halve: no slot dir under PISLOTS" '[ "$noslots" = 1 ]' "$C/o1"
+}
+
+t_lock_contention_still_waits() {
+  # Guard: a pool lock held by a live pid is contention, not an unmakeable lock.
+  local bg rc i exited still ppid holder nolocks noslots d
+  sleep 30 & holder=$!; echo "$holder" >> "$C/pids"
+  mkdir -p "$PISTATE/pools/codex_m1.lock"
+  printf '%s\n' "$holder" > "$PISTATE/pools/codex_m1.lock/pid"
+  set -m
+  runp --out "$C/o1" --timeout 30 --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  ppid=; i=0
+  while [ $i -lt 25 ]; do ppid=$(field "$C/o1" pid 2>/dev/null); [ -n "$ppid" ] && break; sleep 0.2; i=$((i+1)); done
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  i=0; while [ $i -lt 15 ]; do sleep 0.2; i=$((i+1)); done
+  still=0; if kill -0 "$bg" 2>/dev/null && [ ! -e "$C/o1.exit" ]; then still=1; fi
+  rm -rf "${PISTATE:?}/pools/codex_m1.lock"
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; :
+  exited=0; i=0
+  while [ $i -lt 75 ]; do
+    if ! kill -0 "$bg" 2>/dev/null; then exited=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  if kill -0 "$bg" 2>/dev/null; then
+    [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+    kill -KILL "$bg" 2>/dev/null
+  fi
+  set +m
+  wait "$bg" 2>/dev/null; rc=$?
+  nolocks=1; for d in "$PISTATE"/*.lock "$PISTATE"/pools/*.lock; do [ -e "$d" ] && nolocks=0; done
+  noslots=1; for d in "$PISLOTS"/s*; do [ -e "$d" ] && noslots=0; done
+  check "lock contention: still waiting after 3s (not exited 125)" '[ "$still" = 1 ]' "$C/o1"
+  check "lock contention: finishes rc 0 after release" '[ "$exited" = 1 ] && [ "$rc" = 0 ] && [ "$(cat $C/o1.exit 2>/dev/null)" = 0 ]' "$C/o1"
+  check "lock contention: reason finished" '[ "$(field $C/o1 reason)" = finished ]' "$C/o1"
+  check "lock contention: no lock dir under PISTATE" '[ "$nolocks" = 1 ]' "$C/o1"
+  check "lock contention: no slot dir under PISLOTS" '[ "$noslots" = 1 ]' "$C/o1"
+}
+
 
 t_report_aborted_and_model_error() {
   local rc
