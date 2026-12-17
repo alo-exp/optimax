@@ -96,6 +96,7 @@ done
 for v in OUT TO SB WD AD MODEL TH; do [ -n "${!v}" ] || usage "missing a required option ($v)"; done
 [ -n "$HAVEPROMPT" ] || usage "missing --prompt"
 for v in TO TRIES WAIT HOLD HOLDPAD MAXHOLD; do case ${!v} in ''|*[!0-9]*) usage "$v must be a whole number";; esac; done
+for v in TO TRIES WAIT HOLD HOLDPAD MAXHOLD; do eval "$v=\$((10#\$$v))"; done
 [ "$TO" -ge 1 ] || usage "--timeout must be at least 1"
 [ "$TRIES" -ge 1 ] || usage "--tries must be at least 1"
 OUT=$(abs "$OUT"); SB=$(abs "$SB"); AD=$(abs "$AD"); REPORT=$(abs "$REPORT"); case $PIBIN in */*) PIBIN=$(abs "$PIBIN");; esac
