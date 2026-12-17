@@ -2182,6 +2182,17 @@ t_sandbox_deny_profile_applied() {
   check "deny profile: probe file not created" '[ ! -e "$C/wd/deny-probe" ] && ! grep -q "\"writewd\":\"ok\"" "$C/odeny.events.jsonl" 2>/dev/null' "$C/odeny"
 }
 
+t_sandbox_probe_works() {
+  local rc
+  check "sandbox probe: succeeds with a working sandbox-exec" 'PATH="$_libdir/testbin:$PATH" _sandbox_ok' ""
+  if sandbox-exec -p '(version 1)(allow default)' /usr/bin/true >/dev/null 2>&1; then
+    runp --out "$C/oprobe" --prompt finish >/dev/null 2>&1; rc=$?
+    check "sandbox probe: no shim on PATH when real sandbox works" '! grep -q "/testbin" "$FAKELOG.path" 2>/dev/null' "$C/oprobe"
+  else
+    check "sandbox probe: skip (real sandbox-exec cannot run here)" 'true' ""
+  fi
+}
+
 t_signal_timing_sigkill_report_written() {
   local bg ppid rc i childpid gone sawreport
   cat > "$C/count.py" <<PYEOF
