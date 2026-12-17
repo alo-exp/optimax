@@ -88,6 +88,22 @@ class PendingRunTests(unittest.TestCase):
         late = self.engine.assess(pending["run_id"], 5, pending["model_id"], pending["effort"], "exec-late", True)
         self.assertFalse(late["eligible"], "the run excluded by off is recorded but never eligible")
 
+    def test_damaged_off_reports_pending_runs_its_torn_tail_cut_excludes(self):
+        pending = self.prepare("2026-12-04T10:00:00+00:00")
+        with self.engine.path.open("ab") as stream:
+            stream.write(b'1,99,"torn')
+        with patch("performance._now", return_value="2026-12-04T10:00:45+00:00"):
+            off = self.engine.set_enabled(self.session, False)
+        self.assertIn("pending_runs_excluded_by_off", off)
+        self.assertEqual(off["pending_runs_excluded_by_off"], [self.summary(pending, 45)])
+        self.assertTrue(off["ledger_repaired"], "the torn tail took the damaged-ledger path")
+        self.assertFalse(off["ledger_damaged"])
+        with self.engine.path.open("ab") as stream:
+            stream.write(b'1,99,"torn')
+        again = self.engine.set_enabled(self.session, False)
+        self.assertTrue(again["ledger_repaired"], "the second torn tail took the damaged-ledger path")
+        self.assertEqual(again["pending_runs_excluded_by_off"], [], "a repeat damaged off ends no generation")
+
     def test_reenabled_session_does_not_list_runs_from_the_ended_generation(self):
         self.prepare("2026-12-04T10:00:00+00:00")
         self.engine.set_enabled(self.session, False)
