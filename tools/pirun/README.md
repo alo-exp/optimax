@@ -108,6 +108,9 @@ Each pool has an AIMD-t limit in `PISTATE/pools/<pool>`. A pool starts at `PIPOO
 
 Slots are lock directories `PISLOTS/s<n>` with `n` from 1 up, so `s1`, `s2`, and so on. Each holds the owner's pid and pool. They are polled every `PIWAIT` (default 20) seconds. A slot whose owner is gone is reclaimed. The default `PISLOTS` is `~/.local/state/pirun/slots`.
 
+`PISLOTGRACE` (default 5) is the grace in seconds before a stale slot is reclaimed: a slot with no pid is reclaimed only once older than `PISLOTGRACE` seconds, and a slot whose pid is gone is reclaimed at once.
+
+
 `pislot.sh` interop: `pislot.sh` shares the `PISLOTS` slot names `s1..sN` but uses its own admission rule. `pirun` counts a pislot-held slot as a live slot. It counts it in the pool total for `PIHARDCAP`, and it takes the next free name.
 
 ### CPU gate

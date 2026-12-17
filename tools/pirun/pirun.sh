@@ -3,7 +3,7 @@
 #
 # usage: pirun --out PREFIX --timeout SECS (>= 1) --sandbox PROFILE --cwd DIR --agent-dir DIR --model SPEC --thinking LEVEL
 #              --prompt TEXT [--report EXTRACT.py] [--retry-on ERE [--tries N] [--backoff SECS]] [--pi BIN]
-#              [--hold-on ERE [--hold SECS] [--hold-pad SECS] [--max-hold SECS]] [-- EXTRA PI FLAGS...]
+#              [--hold-on ERE [--hold SECS] [--hold-pad SECS] [--max-hold SECS]] [-- EXTRA PI FLAGS...]  # PISLOTGRACE (default 5): a slot with no pid is reclaimed only once older than that.
 #
 # It takes a Pi slot, then runs, from DIR, with stdin /dev/null:
 #   timeout -k 30 SECS sandbox-exec -f PROFILE BIN -p EXTRA... --mode json --agent-dir DIR --no-session
@@ -293,6 +293,8 @@ for v in PIPOOLSTART PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PICPUHI PICPULO PICPUWIN PI
 PIWAIT=${PIWAIT:-20}; case $PIWAIT in ''|*[!0-9]*) usage "PIWAIT must be a whole number";; esac; eval "PIWAIT=\$((10#\$PIWAIT))"
 case ${PIREPORTTO:-300} in ''|*[!0-9]*) PIREPORTTO=300;; *) eval "PIREPORTTO=\$((10#\$PIREPORTTO))";; esac
 [ "$PIREPORTTO" -ge 1 ] || PIREPORTTO=300; export PIREPORTTO
+case ${PISLOTGRACE:-5} in ''|*[!0-9]*) PISLOTGRACE=5;; *) eval "PISLOTGRACE=\$((10#\${PISLOTGRACE:-5}))";; esac
+export PISLOTGRACE
 case ${PIHARDCAP:-} in *[!0-9]*) PIHARDCAP=;; esac
 [ -n "${PIHARDCAP:-}" ] && eval "PIHARDCAP=\$((10#\$PIHARDCAP))"
 pool_of() {  # pool_of MODEL: the quota pool a model belongs to (PIPOOLS file "GLOB POOL" lines first)
@@ -304,11 +306,29 @@ pool_of() {  # pool_of MODEL: the quota pool a model belongs to (PIPOOLS file "G
   printf '%s' "$m" | tr -c 'A-Za-z0-9._-' '_'
 }
 POOL=$(pool_of "$MODEL")
-lk() {  # lk DIR: a mkdir lock; a lock whose owner is gone is taken over
-  local i=0 p
+pid_gone() { # pid_gone PID: true when kill -0 fails for any reason (ESRCH, EPERM, ...)
+  case $1 in ''|*[!0-9]*) return 0;; esac
+  ! kill -0 "$1" 2>/dev/null
+}
+dir_old() { # dir_old DIR SECS: true when DIR mtime is older than SECS (Linux stat -c %Y, macOS stat -f %m)
+  local _mt _now; _mt=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null); _now=$(date +%s)
+  case $_mt in ''|*[!0-9-]*) return 1;; esac; [ $((_now-_mt)) -gt "$2" ]
+}
+reap() { # reap DIR: read DIR/pid once and remove only if stale (no guard)
+  local _d=$1 _p
+  [ -d "$_d" ] || return 0
+  _p=$(cat "$_d/pid" 2>/dev/null)
+  case $_p in
+    ''|*[!0-9]*) dir_old "$_d" "$PISLOTGRACE" && rm -rf "$_d" ;;
+    *) pid_gone "$_p" && rm -rf "$_d" ;;
+  esac
+  return 0
+}
+lk() {  # lk DIR: a mkdir lock; a lock whose owner is gone is taken over (via reap)
+  local i=0
   while ! mkdir "$1" 2>/dev/null; do
     i=$((i+1))
-    if [ $i -ge 50 ]; then p=$(cat "$1/pid" 2>/dev/null); if [ -z "$p" ] || ! kill -0 "$p" 2>/dev/null; then rm -rf "$1"; fi; i=0; fi
+    if [ $i -ge 50 ]; then reap "$1"; i=0; fi
     sleep 0.1
   done
   echo $$ > "$1/pid"
@@ -330,11 +350,11 @@ pool_err() {  # a quota or capacity hold: no growth for PIPOOLSTEP (holds, not t
   mkdir -p "$PISTATE/pools"; lk "$PSF.lock"; pstate_read; PERR=$(date +%s); pstate_write; ulk "$PSF.lock"
 }
 slots_count() {  # prints "in_pool total" live slots in PISLOTS (a slot whose owner is gone is reclaimed)
-  local d p n=0 t=0
+  local d n=0 t=0
   for d in "$PISLOTS"/s*; do
     [ -d "$d" ] || continue
-    p=$(cat "$d/pid" 2>/dev/null)
-    if [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null; then rm -rf "$d"; continue; fi
+    reap "$d"
+    [ -d "$d" ] || continue
     t=$((t+1)); [ "$(cat "$d/pool" 2>/dev/null)" = "$POOL" ] && n=$((n+1))
   done
   echo "$n $t"

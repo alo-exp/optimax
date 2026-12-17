@@ -50,6 +50,26 @@ esac
 [ "$heavy" = 1 ] || { if [ -n "$PIHEAVYREAL" ] && [ "$1" = python3 ]; then exec "$PIHEAVYREAL" "${@:2}"; fi; exec "$@"; }
 [ "${PIHEAVY:-1}" != 0 ] || exec "$@"
 [ "${PIHEAVY_HELD:-}" = 1 ] && exec "$@"
+PISLOTGRACE=${PISLOTGRACE:-5}
+case $PISLOTGRACE in ''|*[!0-9]*) PISLOTGRACE=5;; *) eval "PISLOTGRACE=\$((10#\$PISLOTGRACE))";; esac
+pid_gone() { # pid_gone PID: true when ps -p fails for any reason
+  case $1 in ''|*[!0-9]*) return 0;; esac
+  ! ps -p "$1" > /dev/null 2>&1
+}
+dir_old() { # dir_old DIR SECS: true when DIR mtime is older than SECS (Linux stat -c %Y, macOS stat -f %m)
+  local _mt _now; _mt=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null); _now=$(date +%s)
+  case $_mt in ''|*[!0-9-]*) return 1;; esac; [ $((_now-_mt)) -gt "$2" ]
+}
+reap() { # reap DIR: read DIR/pid once and remove only if stale (no guard)
+  local _d=$1 _p
+  [ -d "$_d" ] || return 0
+  _p=$(cat "$_d/pid" 2>/dev/null)
+  case $_p in
+    ''|*[!0-9]*) dir_old "$_d" "$PISLOTGRACE" && rm -rf "$_d" ;;
+    *) pid_gone "$_p" && rm -rf "$_d" ;;
+  esac
+  return 0
+}
 HDIR=${PIHEAVYDIR:-$HOME/.local/state/pirun/heavy}
 mkdir -p "$HDIR" 2>/dev/null && [ -d "$HDIR" ] && [ -w "$HDIR" ] || exec "$@"
 SLOT= WAITED=0 MAXW=${PIHEAVYWAIT:-600}
@@ -59,7 +79,7 @@ while [ -z "$SLOT" ]; do
   while [ $_i -le "$HEAVY_N" ]; do
     _d=$HDIR/h$_i
     if mkdir "$_d" 2>/dev/null; then echo $$ > "$_d/pid"; SLOT=$_d; break; fi
-    _p=$(cat "$_d/pid" 2>/dev/null); if [ -n "$_p" ] && ! ps -p "$_p" > /dev/null 2>&1; then rm -rf "$_d"; fi
+    reap "$_d"
     _i=$((_i+1))
   done
   [ -n "$SLOT" ] && break
