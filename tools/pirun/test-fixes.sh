@@ -1655,6 +1655,7 @@ t_exit_segv_killed() {
 }
 
 
+
 t_doc_exit_map() {
   local readme=$HERE/README.md
   [ -f "$readme" ] || { check "doc exit map: readme exists" 'false' ""; return; }
@@ -1720,6 +1721,200 @@ EOSM8
   check "slot mkdir error: pool lock not left held" '[ "$lockheld" = 0 ]' "$C/o1"
   check "slot mkdir error: pi never started (FAKELOG missing)" '[ ! -e "$FAKELOG" ]' "$C/o1"
   check "slot mkdir error: stderr names the dir" 'grep -q "$PISLOTS" "$C/o1.stderr" 2>/dev/null' "$C/o1"
+}
+
+
+t_report_aborted_and_model_error() {
+  local rc
+  runp --out "$C/oab" --prompt aborted; rc=$?
+  check "aborted: reason cut-off-aborted exit 0" '[ "$rc" = 0 ] && [ "$(field $C/oab reason)" = cut-off-aborted ] && [ "$(field $C/oab exit)" = 0 ]' "$C/oab"
+  runp --out "$C/oerr" --prompt modelerror; rc=$?
+  check "modelerror: reason model-error" '[ "$(field $C/oerr reason)" = model-error ]' "$C/oerr"
+}
+
+t_signal_timing_int_hup_exit_gone_free() {
+  local sig num want bg ppid childpid rc i gone noslots _glimit _qlimit quick
+  set -m
+  for sig in INT HUP; do
+    num=$(kill -l $sig); want=$((128+num))
+    runp --out "$C/o_$sig" --prompt slow >"$C/run_$sig.log" 2>&1 &
+    bg=$!; echo "$bg" >> "$C/pids"
+    childpid=; i=0
+    while [ $i -lt 100 ]; do childpid=$(field "$C/o_$sig" child); [ -n "$childpid" ] && [ "$childpid" != 0 ] && break; sleep 0.2; i=$((i+1)); done
+    ppid=$(field "$C/o_$sig" pid)
+    [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+    [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+    check "inthup $sig: child and pirun pid seen" '[ -n "$childpid" ] && [ -n "$ppid" ]' "$C/o_$sig"
+    [ -n "$ppid" ] && kill -$sig "$ppid" 2>/dev/null
+    _qlimit=100; [ "$sig" = HUP ] && _qlimit=25; quick=0; i=0
+    while [ $i -lt $_qlimit ]; do [ -e "$C/o_$sig.exit" ] && { quick=1; break; }; sleep 0.2; i=$((i+1)); done
+    check "inthup $sig: .exit promptly after signal (HUP<5s INT<20s)" '[ "$quick" = 1 ]' "$C/o_$sig"
+    i=0; while [ $i -lt 100 ] && [ ! -e "$C/o_$sig.exit" ]; do sleep 0.2; i=$((i+1)); done
+    if [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null; then kill -TERM "$ppid" 2>/dev/null; fi
+    i=0; while [ $i -lt 25 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+    if kill -0 "$bg" 2>/dev/null; then kill -KILL "$bg" 2>/dev/null; fi
+    wait "$bg" 2>/dev/null; rc=$?
+    gone=0; i=0
+    _glimit=75; [ "$sig" = HUP ] && _glimit=25
+    while [ $i -lt $_glimit ]; do if [ -z "$childpid" ] || ! kill -0 "$childpid" 2>/dev/null; then gone=1; break; fi; sleep 0.2; i=$((i+1)); done
+    noslots=0; if _no_slots "$PISLOTS"; then noslots=1; fi
+    check "inthup $sig: .exit $want rc $want record exit equal" '[ "$(cat $C/o_${sig}.exit 2>/dev/null)" = "$want" ] && [ "$rc" = "$want" ] && [ "$(field $C/o_$sig exit)" = "$want" ]' "$C/o_$sig"
+    check "inthup $sig: reason killed signal $sig" '[ "$(field $C/o_$sig reason)" = killed ] && [ "$(field $C/o_$sig signal)" = "$sig" ]' "$C/o_$sig"
+    check "inthup $sig: fake gone within 15s" '[ "$gone" = 1 ]' "$C/o_$sig"
+    check "inthup $sig: no slot left within 15s" '[ "$noslots" = 1 ]' "$C/o_$sig"
+  done
+  set +m
+}
+
+t_sandbox_deny_profile_applied() {
+  local rc
+  if ! _sandbox_ok; then
+    check "deny profile: skip (no real sandbox-exec)" 'true' ""
+    return 0
+  fi
+  printf '(version 1)\n(allow default)\n(deny file-write* (subpath "%s"))\n' "$C/wd" > "$C/deny.sb"
+  runp --out "$C/odeny" --sandbox "$C/deny.sb" --prompt writewd; rc=$?
+  check "deny profile: rc 0" '[ "$rc" = 0 ]' "$C/odeny"
+  check "deny profile: probe file not created" '[ ! -e "$C/wd/deny-probe" ] && ! grep -q "\"writewd\":\"ok\"" "$C/odeny.events.jsonl" 2>/dev/null' "$C/odeny"
+}
+
+t_signal_timing_sigkill_report_written() {
+  local bg ppid rc i childpid gone sawreport
+  cat > "$C/count.py" <<PYEOF
+import sys
+print("events", sum(1 for _ in open(sys.argv[1])))
+PYEOF
+  set -m
+  runp --out "$C/out" --report "$C/count.py" --prompt slow >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  childpid=; i=0
+  while [ $i -lt 100 ]; do childpid=$(field "$C/out" child); [ -n "$childpid" ] && [ "$childpid" != 0 ] && break; sleep 0.2; i=$((i+1)); done
+  ppid=$(field "$C/out" pid)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+  check "sigkill report: child and pirun pid seen" '[ -n "$childpid" ] && [ -n "$ppid" ]' "$C/out"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  set +m
+  wait "$bg" 2>/dev/null; rc=$?
+  gone=0; sawreport=0; i=0
+  while [ $i -lt 100 ]; do
+    if [ -z "$childpid" ] || ! kill -0 "$childpid" 2>/dev/null; then gone=1; fi
+    if [ -s "$C/out.report.md" ]; then sawreport=1; fi
+    [ "$(cat $C/out.exit 2>/dev/null)" = 137 ] && [ "$gone" = 1 ] && [ "$sawreport" = 1 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  if [ "$gone" = 0 ] && [ -n "$childpid" ]; then kill -KILL "$childpid" 2>/dev/null; fi
+  check "sigkill report: .exit 137 after report non-empty" '[ "$(cat $C/out.exit 2>/dev/null)" = 137 ] && [ -s "$C/out.report.md" ]' "$C/out"
+  check "sigkill report: fake gone" '[ "$gone" = 1 ]' "$C/out"
+  check "sigkill report: reason killed KILL" '[ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = KILL ]' "$C/out"
+}
+
+t_signal_timing_term_stubborn_child() {
+  local bg ppid childpid fakepid rc i gone quick
+  set -m
+  runp --out "$C/out" --timeout 60 --prompt termignore >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  childpid=; i=0
+  while [ $i -lt 100 ]; do childpid=$(field "$C/out" child); [ -n "$childpid" ] && [ "$childpid" != 0 ] && break; sleep 0.2; i=$((i+1)); done
+  ppid=$(field "$C/out" pid)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+  fakepid=
+  i=0; while [ $i -lt 100 ]; do fakepid=$(while read -r _q; do [ -n "$_q" ] || continue; [ "$_q" = "$bg" ] && continue; [ "$_q" = "$ppid" ] && continue; [ "$_q" = "$childpid" ] && continue; printf '%s' "$_q"; break; done < "$C/pids" 2>/dev/null); [ -n "$fakepid" ] && break; sleep 0.2; i=$((i+1)); done
+  [ -n "$fakepid" ] && echo "$fakepid" >> "$C/pids"
+  check "term stubborn: child seen" '[ -n "$childpid" ] && [ -n "$fakepid" ]' "$C/out"
+  [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  quick=0; i=0; while [ $i -lt 100 ]; do [ -e "$C/out.exit" ] && { quick=1; break; }; sleep 0.2; i=$((i+1)); done
+  check "term stubborn: .exit within 20s of TERM" '[ "$quick" = 1 ]' "$C/out"
+  i=0; while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  if [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null; then kill -TERM "$ppid" 2>/dev/null; fi
+  i=0; while [ $i -lt 50 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  if kill -0 "$bg" 2>/dev/null; then kill -KILL "$bg" 2>/dev/null; fi
+  wait "$bg" 2>/dev/null; rc=$?
+  set +m
+  gone=0; i=0
+  while [ $i -lt 75 ]; do if [ -z "$fakepid" ] || ! kill -0 "$fakepid" 2>/dev/null; then gone=1; break; fi; sleep 0.2; i=$((i+1)); done
+  if [ "$gone" = 0 ] && [ -n "$fakepid" ]; then kill -KILL "$fakepid" 2>/dev/null; fi
+  check "term stubborn: .exit 143 within 20s" '[ "$(cat $C/out.exit 2>/dev/null)" = 143 ]' "$C/out"
+  check "term stubborn: reason killed signal TERM rc 143" '[ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = TERM ] && [ "$rc" = 143 ]' "$C/out"
+  check "term stubborn: fake gone" '[ "$gone" = 1 ]' "$C/out"
+}
+
+t_timeout_timing_stubborn_child_killed() {
+  local bg rc i childpid fakepid gone ppid exited
+  runp --out "$C/out" --timeout 2 --prompt termignore >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  childpid=; i=0
+  while [ $i -lt 100 ]; do childpid=$(field "$C/out" child); [ -n "$childpid" ] && break; lastp=$(tail -1 "$C/pids" 2>/dev/null); [ -n "$lastp" ] && [ "$lastp" != "$bg" ] && childpid=$lastp; [ -n "$childpid" ] && break; sleep 0.2; i=$((i+1)); done
+  [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+  ppid=$(field "$C/out" pid); [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  fakepid=
+  i=0; while [ $i -lt 50 ]; do fakepid=$(while read -r _q; do [ -n "$_q" ] || continue; [ "$_q" = "$bg" ] && continue; [ "$_q" = "$ppid" ] && continue; [ "$_q" = "$childpid" ] && continue; printf '%s' "$_q"; break; done < "$C/pids" 2>/dev/null); [ -n "$fakepid" ] && break; sleep 0.2; i=$((i+1)); done
+  [ -n "$fakepid" ] && echo "$fakepid" >> "$C/pids"
+  [ -z "$childpid" ] && childpid=$fakepid
+  exited=0; i=0
+  while [ $i -lt 250 ]; do if [ -e "$C/out.exit" ] && ! kill -0 "$bg" 2>/dev/null; then exited=1; break; fi; sleep 0.2; i=$((i+1)); done
+  if [ $exited = 0 ]; then
+    if [ -n "$ppid" ]; then kill -TERM "$ppid" 2>/dev/null; fi
+    i=0; while [ $i -lt 25 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+    if kill -0 "$bg" 2>/dev/null; then kill -KILL "$bg" 2>/dev/null; fi
+  fi
+  wait "$bg" 2>/dev/null; rc=$?
+  gone=0; i=0
+  while [ $i -lt 50 ]; do if [ -z "$fakepid" ] || ! kill -0 "$fakepid" 2>/dev/null; then gone=1; break; fi; sleep 0.2; i=$((i+1)); done
+  if [ "$gone" = 0 ] && [ -n "$fakepid" ]; then kill -KILL "$fakepid" 2>/dev/null; fi
+  check "timeout stubborn: fake pid seen" '[ -n "$fakepid" ]' "$C/out"
+  check "timeout stubborn: exited within 50s bound" '[ "$exited" = 1 ]' "$C/out"
+  check "timeout stubborn: .exit 137 reason timeout" '[ "$(cat $C/out.exit 2>/dev/null)" = 137 ] && [ "$(field $C/out reason)" = timeout ] && [ "$rc" = 137 ]' "$C/out"
+  check "timeout stubborn: fake gone" '[ "$gone" = 1 ]' "$C/out"
+}
+
+t_model_header_kept() {
+  local rc
+  printf 'model=x effort=high\n' > "$C/out.model"
+  runp --out "$C/out" --prompt finish; rc=$?
+  check "model header: first line kept rc 0" '[ "$rc" = 0 ] && [ "$(head -1 $C/out.model 2>/dev/null)" = "model=x effort=high" ]' "$C/out"
+  check "model header: exactly one slot line" '[ "$(grep -c "^slot" $C/out.model 2>/dev/null)" = 1 ]' "$C/out"
+  printf 'model=x effort=high\n' > "$C/out2.model"
+  echo 0 > "$FAKECOUNT"; rm -f "$FAKECOUNT.mode"
+  runp --out "$C/out2" --prompt flaky --retry-on '"finalError":"503' --tries 2 --backoff 1; rc=$?
+  check "model header retry: first line kept rc 0" '[ "$rc" = 0 ] && [ "$(head -1 $C/out2.model 2>/dev/null)" = "model=x effort=high" ]' "$C/out2"
+  check "model header retry: two? slot lines counted" '[ "$(grep -c "^slot" $C/out2.model 2>/dev/null)" -ge 1 ]' "$C/out2"
+  # retry run appends one slot line per try; assert header still first and at least 2 slot lines
+  check "model header retry: at least two slot lines" '[ "$(grep -c "^slot" $C/out2.model 2>/dev/null)" -ge 2 ]' "$C/out2"
+}
+
+t_retry_timing_backoff_doubles() {
+  local rc
+  runp --out "$C/out" --prompt down --retry-on '"finalError":"503' --tries 3 --backoff 1; rc=$?
+  check "backoff doubles: rc 1" '[ "$rc" = 1 ]' "$C/out"
+  check "backoff doubles: retry in 1s" 'grep -q "retry in 1s" "$C/out.model" 2>/dev/null' "$C/out"
+  check "backoff doubles: retry in 2s" 'grep -q "retry in 2s" "$C/out.model" 2>/dev/null' "$C/out"
+}
+
+t_record_pid_exit_fields() {
+  local rc bg wrc
+  runp --out "$C/out" --prompt finish; rc=$?
+  check "record fields fg: exit 0" '[ "$rc" = 0 ] && [ "$(field $C/out exit)" = 0 ]' "$C/out"
+  check "record fields fg: pid all digits" 'case "$(field $C/out pid)" in ""|*[!0-9]*) false;; *) true;; esac' "$C/out"
+  if _sandbox_ok; then
+    "$PIRUN" --out "$C/out2" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/fakepi.sh" --agent-dir "$C/agent" --model omniroute/codex/m1 --thinking high --prompt fail >"$C/run.log" 2>&1 &
+  else
+    PATH="$_libdir/testbin:$PATH" "$PIRUN" --out "$C/out2" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/fakepi.sh" --agent-dir "$C/agent" --model omniroute/codex/m1 --thinking high --prompt fail >"$C/run.log" 2>&1 &
+  fi
+  bg=$!; echo "$bg" >> "$C/pids"
+  wait "$bg" 2>/dev/null; wrc=$?
+  check "record fields bg: pid equals bg pid" '[ "$(field $C/out2 pid)" = "$bg" ]' "$C/out2"
+  check "record fields bg: exit equals waited status and .exit" '[ "$(field $C/out2 exit)" = "$wrc" ] && [ "$(field $C/out2 exit)" = "$(cat $C/out2.exit 2>/dev/null)" ] && [ -n "$wrc" ]' "$C/out2"
+}
+
+t_retry_nonmatching_not_retried() {
+  local rc
+  runp --out "$C/out" --prompt down --retry-on 'nomatch-ere' --tries 3 --backoff 1; rc=$?
+  check "nonmatching: tries 1" '[ "$(field $C/out tries)" = 1 ]' "$C/out"
+  check "nonmatching: exit 1" '[ "$rc" = 1 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 1 ]' "$C/out"
+  check "nonmatching: no try1 archive" '[ ! -e "$C/out.try1.events.jsonl" ]' "$C/out"
+  check "nonmatching: events non-empty" '[ -s "$C/out.events.jsonl" ]' "$C/out"
 }
 
 

@@ -137,6 +137,10 @@ case $m in
   exit200) echo '{"type":"agent_start"}'; exit 200;;
   exit255) echo '{"type":"agent_start"}'; exit 255;;
   segv) echo '{"type":"agent_start"}'; kill -SEGV $$;;
+  aborted) echo '{"type":"message_end","message":{"role":"assistant","stopReason":"aborted"}}';;
+  modelerror) echo '{"type":"message_end","message":{"role":"assistant","stopReason":"error"}}';;
+  termignore) trap '' TERM INT HUP; echo '{"type":"agent_start"}'; for _ti in $(seq 1 120); do sleep 1; done;;
+  writewd) if : > "$PWD/deny-probe" 2>/dev/null; then echo '{"type":"agent_start","writewd":"ok"}'; else echo '{"type":"agent_start","writewd":"denied"}'; fi;;
   noise) echo '{"type":"auto_retry_start","attempt":1,"errorMessage":"503 ALL_TARGETS_SKIPPED 429 resets at 2099-01-01T00:00:00Z"}'
          echo '{"type":"tool_execution_end","result":{"content":[{"type":"text","text":"grep 503 ALL_TARGETS_SKIPPED finalError 429"}]}}'
          echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}';;
