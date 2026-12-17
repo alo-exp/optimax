@@ -1370,6 +1370,11 @@ class ChangelogRound2DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ("the unset-session denial after a denied `on` needs a standing default on with a recorded user id",), "the newest CHANGELOG section")
 
+    def test_stop_hook_keeps_the_placeholder_note_within_the_limit(self):
+        text = self.newest()
+        self.assertDocHasAll(text, ("keeps the placeholder substitution note within the 3,000-character limit", "instead of leaving a bare placeholder when the trimmed text is near the limit"), "the newest CHANGELOG section")
+
+
 
 
 class InstallDocTests(DocTestCase):
