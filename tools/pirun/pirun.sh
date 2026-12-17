@@ -75,6 +75,8 @@
 # Slots: lock dirs PISLOTS/s<n> (default ~/.local/state/pirun/slots) hold the owner's pid and pool, polled every
 # PIWAIT (default 20) s; a slot whose owner is gone is reclaimed.
 # PIBIN is the default for --pi (else "pi" on PATH). Exits with the run's exit code; 2 on a usage error.
+# PIREPORTTO (default 60) is the most seconds the --report extract may run; past it the extract and its
+# process group are killed and .stop gets report_error.
 
 usage() { [ -n "$1" ] && echo "pirun: $1" >&2; sed -n '4,6p' "$0" | sed 's/^# //' >&2; if [ "${QUEUED:-}" = 1 ] && [ -n "$1" ]; then usage_failed "$1"; fi; exit 2; }
 now() { date -u +%FT%TZ; }
@@ -116,10 +118,24 @@ def scan(p):
     except OSError: pass
     return last_event, last_stop, final_error
 def report(p, extract):
-    if extract and os.path.exists(p + ".events.jsonl"):
-        with open(p + ".report.md", "w") as out:
-            subprocess.run([sys.executable, "-I", "-B", extract, p + ".events.jsonl"], stdout=out)
-def ended(p, pid, started, rc, reason, sig, tries, holds=0, held=0):
+    if not extract: return None
+    if not os.path.exists(p + ".events.jsonl"): return None
+    try:
+        limit = int(os.environ.get("PIREPORTTO", "60"))
+        if limit < 1: limit = 60
+    except (ValueError, TypeError): limit = 60
+    with open(p + ".report.md", "w") as out:
+        proc = subprocess.Popen([sys.executable, "-I", "-B", extract, p + ".events.jsonl"], stdout=out, start_new_session=True)
+        try:
+            proc.wait(timeout=limit)
+        except subprocess.TimeoutExpired:
+            try: os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except OSError: pass
+            try: proc.wait(timeout=5)
+            except Exception: pass
+            return "extract timed out after %ds" % limit
+    return None
+def ended(p, pid, started, rc, reason, sig, tries, holds=0, held=0, report_error=None):
     le, ls, fe = scan(p)
     if reason == "launch-failed" and not fe:
         try:
@@ -129,9 +145,11 @@ def ended(p, pid, started, rc, reason, sig, tries, holds=0, held=0):
         except OSError: fe = None
     if reason == "auto":
         reason = {"length": "cut-off-length", "aborted": "cut-off-aborted", "error": "model-error"}.get(ls, "finished")
-    put(p + ".stop", json.dumps(dict(state="ended", pid=int(pid), started=started, ended=now(), exit=int(rc),
+    recd = dict(state="ended", pid=int(pid), started=started, ended=now(), exit=int(rc),
         reason=reason, signal=sig or None, tries=int(tries), holds=int(holds or 0), held_secs=int(held or 0),
-        last_event=le, last_stop_reason=ls, final_error=fe)) + "\n")
+        last_event=le, last_stop_reason=ls, final_error=fe)
+    if report_error is not None: recd["report_error"] = str(report_error)[:300]
+    put(p + ".stop", json.dumps(recd) + "\n")
 def alive(pid, n):
     try: os.kill(pid, 0)
     except ProcessLookupError: return False
@@ -148,7 +166,7 @@ if cmd == "running":   # running PREFIX PID STARTED TRY CHILD SLOT HOLDS HELD
         "holds": int(holds or 0), "held_secs": int(held or 0)}) + "\n")
 elif cmd == "ended":   # ended PREFIX PID STARTED RC REASON SIGNAL TRIES HOLDS HELD EXTRACT
     pid, started, rc, reason, sig, tries, holds, held, extract = sys.argv[3:12]
-    report(p, extract); ended(p, pid, started, rc, reason, sig, tries, holds, held)
+    _rerr = report(p, extract); ended(p, pid, started, rc, reason, sig, tries, holds, held, _rerr)
 elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: detach, wait for pirun to go, finish its records if it was killed
     pid, started, extract = int(sys.argv[3]), sys.argv[4], sys.argv[5]
     if os.fork(): os._exit(0)
@@ -169,7 +187,7 @@ elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: detach, wait for piru
             with open(os.path.join(rec["slot"], "pid")) as f: owner = f.read().strip()
             if owner == str(pid): shutil.rmtree(rec["slot"], ignore_errors=True)
         except OSError: pass
-    report(p, extract); ended(p, pid, started, 137, "killed", "KILL", rec.get("try") or 1, rec.get("holds") or 0, rec.get("held_secs") or 0)
+    _rerr = report(p, extract); ended(p, pid, started, 137, "killed", "KILL", rec.get("try") or 1, rec.get("holds") or 0, rec.get("held_secs") or 0, _rerr)
     put(p + ".exit", "137\n")
 '
 STARTED=$(now); CHILD= BG= SLOT= DONE= k=1 USED=0 HOLDS=0 HELD=0 HSTART= HCAP=0
@@ -220,6 +238,8 @@ for v in PIPOOLSTART PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PICPUHI PICPULO PICPUWIN PI
 for v in PIPOOLSTART PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PICPUHI PICPULO PICPUWIN PICPUSTEP PISTARTS; do eval "$v=\$((10#\$$v))"; done
 [ "$PIPOOLSTART" -ge 1 ] || PIPOOLSTART=1; [ "$PIPOOLMAX" -ge "$PIPOOLSTART" ] || PIPOOLMAX=$PIPOOLSTART
 PIWAIT=${PIWAIT:-20}; case $PIWAIT in ''|*[!0-9]*) usage "PIWAIT must be a whole number";; esac; eval "PIWAIT=\$((10#\$PIWAIT))"
+case ${PIREPORTTO:-60} in ''|*[!0-9]*) PIREPORTTO=60;; *) eval "PIREPORTTO=\$((10#\$PIREPORTTO))";; esac
+[ "$PIREPORTTO" -ge 1 ] || PIREPORTTO=60; export PIREPORTTO
 case ${PIHARDCAP:-} in *[!0-9]*) PIHARDCAP=;; esac
 [ -n "${PIHARDCAP:-}" ] && eval "PIHARDCAP=\$((10#\$PIHARDCAP))"
 pool_of() {  # pool_of MODEL: the quota pool a model belongs to (PIPOOLS file "GLOB POOL" lines first)
