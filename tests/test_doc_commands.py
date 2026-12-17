@@ -1612,13 +1612,23 @@ class ReferenceDocTests(DocTestCase):
         self.assertDocLacks(normal(platforms), "starts, the hooks are not trusted", "platforms.md")
         # ox/F-P4a2-3: under a standing default ON a denied `on` leaves the session unset, so the guard
         # denies every helper dispatch (and Stop blocks once); the deny's `on`/`off` are the denied ones.
+        # r2exh/F-C3-1: only a root dispatch is judged against the standing default; a nested or
+        # inherited-cwd dispatch is allowed before that check (dispatch_guard.py), so each place
+        # must qualify the denial as root-only and state that exemption.
         for name in ("skills/optimax/references/platforms.md", "site/content/help/install.md", "INSTALL.md"):
             with self.subTest(doc=name):
                 doc_text = normal(read(name))
                 self.assertDocHasAll(doc_text, ("a denied `on` leaves the session unset",
-                                                "denies every helper dispatch",
+                                                "denies every helper dispatch from the root",
+                                                "a nested or inherited-cwd dispatch is not judged against the standing default",
                                                 "`optimax_autoactivate=0`"), name)
+                self.assertDocLacks(doc_text, "denies every helper dispatch (escapes included)", name)
                 self.assertDocLacks(doc_text, "and optimax then stays off without a prompt. allow", name)
+        calculator_text = normal(read("skills/optimax/references/calculator.md"))
+        self.assertDocHasAll(calculator_text, ("a root spawn is denied",
+                                               "a nested or inherited-cwd dispatch is not judged against the standing default"),
+                             "calculator.md")
+        self.assertDocLacks(calculator_text, "was never activated there. a spawn is denied", "calculator.md")
         text = normal(read("skills/optimax/references/platforms.md"))
         self.assertDocHasAll(text, (
             "collaborationspawn_agent", "agent_type", "ox_guard_selftest", "optimax guard active",
