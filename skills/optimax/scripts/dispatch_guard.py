@@ -33,7 +33,8 @@ last `/`-segment of `task_name` must be a full match of `ox_<12 lowercase hex>` 
 for `agent_type` worker; there is no `controller_error` name, because `off` is the way out of a broken
 controller); or `ox_guard_selftest`, which is always denied in an `on` session with a recognisable message (the
 guard self-test). There is no model or effort fallback: every live Codex spawn payload carries a `task_name` key,
-so a spawn without a usable name is denied and the text names the task name to use for each pending run. The deny
+so a spawn without a usable name is denied and the text names the task name to use for up to four pending
+runs, says how many more, and `status` lists the rest. The deny
 text never names the escape on Codex. A reservation of the other platform never satisfies a spawn, and a copied
 token says whose run it names: `prepared for claude, not codex`, or `belongs to another session` for a Codex run of
 another session (`unknown` is only for a token in no ledger). On Codex a `tool_input` that is not
