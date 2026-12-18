@@ -1638,6 +1638,10 @@ class ChangelogRound6DocTests(DocTestCase):
         self.assertDocHasAll(text, ("or when the rows it cuts away hold this session's rows",), "the CHANGELOG bullet")
         self.assertDocLacks(text, "(`null` when no valid prefix can be replayed).", "the CHANGELOG bullet")
 
+    def test_b7_run_id_receipt_lookup_searches_every_project_folder(self):
+        text = self.bullet("`receipt.py claude --run-id`")
+        self.assertDocHasAll(text, ("no longer stops after 4,096 project folders with exit 5; it searches every project folder, as `--agent-id` does",), "the CHANGELOG bullet")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
