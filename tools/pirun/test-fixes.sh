@@ -2968,6 +2968,65 @@ SLOWEOF
 }
 
 
+t_watcher_timing_late_write_spares_rerun() {
+  # Run 1 is SIGKILLed; its watcher runs a slow --report extract. Run 2 on the
+  # same --out must not be overwritten by run 1's late ended/137 records.
+  local bg1 bg2 ppid1 pid2 rc i bad started_seen stoppid _ch
+  cat > "$C/slowreport.py" <<REOF
+import time
+open("$C/extract.started", "w").close()
+time.sleep(8)
+print("slow report line")
+REOF
+  cat > "$C/slowfake.sh" <<'SLOWEOF'
+#!/bin/bash
+echo '{"type":"tool_execution_start"}'
+cat > /dev/null
+i=0; while [ $i -lt 200 ]; do sleep 0.2; i=$((i+1)); done
+SLOWEOF
+  chmod +x "$C/slowfake.sh"
+  set -m
+  runp --out "$C/out" --pi "$C/slowfake.sh" --prompt go --report "$C/slowreport.py" --timeout 60 >"$C/run1.log" 2>&1 &
+  bg1=$!; echo "$bg1" >> "$C/pids"
+  ppid1=
+  i=0
+  while [ $i -lt 50 ]; do
+    _ch=$(field "$C/out" child 2>/dev/null)
+    if [ -n "$_ch" ] && [ "$_ch" != 0 ] && [ "$(field $C/out state 2>/dev/null)" = running ]; then ppid1=$(field "$C/out" pid 2>/dev/null); [ -n "$ppid1" ] && break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  [ -n "$ppid1" ] && echo "$ppid1" >> "$C/pids"
+  check "late write: run 1 running seen" '[ -n "$ppid1" ]' "$C/out"
+  [ -n "$ppid1" ] && kill -KILL "$ppid1" 2>/dev/null
+  i=0; while [ $i -lt 25 ] && kill -0 "$bg1" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  set +m
+  started_seen=0; i=0
+  while [ $i -lt 50 ]; do [ -e "$C/extract.started" ] && { started_seen=1; break; }; sleep 0.2; i=$((i+1)); done
+  check "late write: run 1 watcher in slow extract" '[ "$started_seen" = 1 ]' "$C/out"
+  # start run 2 on same --out, no --report, slow fake 15s+
+  runp --out "$C/out" --pi "$C/slowfake.sh" --prompt go --timeout 60 >"$C/run2.log" 2>&1 &
+  bg2=$!; echo "$bg2" >> "$C/pids"
+  echo "     diag after kill: extract.started=$([ -e $C/extract.started ] && echo yes || echo no) events=$(cat $C/out.events.jsonl 2>/dev/null) report=$(cat $C/out.report.md 2>/dev/null) stop=$(cat $C/out.stop 2>/dev/null)"
+  pid2=
+  i=0
+  while [ $i -lt 50 ]; do pid2=$(field "$C/out" pid 2>/dev/null); if [ -n "$pid2" ] && [ "$pid2" != "$ppid1" ]; then break; fi; sleep 0.2; i=$((i+1)); done
+  [ -n "$pid2" ] && echo "$pid2" >> "$C/pids"
+  check "late write: run 2 pid seen" '[ -n "$pid2" ] && [ "$pid2" != "$ppid1" ]' "$C/out"
+  bad=0; i=0
+  while [ $i -lt 28 ]; do
+    stoppid=$(field "$C/out" pid 2>/dev/null)
+    if [ -n "$stoppid" ] && [ "$stoppid" != "$pid2" ]; then bad=1; echo "     sample $i: stop pid=$stoppid state=$(field $C/out state 2>/dev/null) reason=$(field $C/out reason 2>/dev/null)"; fi
+    if [ -e "$C/out.exit" ]; then bad=1; echo "     sample $i: .exit appeared early: $(cat $C/out.exit 2>/dev/null)"; fi
+    sleep 0.5; i=$((i+1))
+  done
+  check "late write: no sample overwrote run 2 (pid or .exit)" '[ "$bad" = 0 ]' "$C/out"
+  # cleanup run 2
+  if [ -n "$pid2" ] && kill -0 "$pid2" 2>/dev/null; then kill -TERM "$pid2" 2>/dev/null; fi
+  _wait_bg "$bg2" 25 || kill -KILL "$bg2" 2>/dev/null; wait "$bg2" 2>/dev/null; rc=$?
+  echo "     run2 cleanup rc=$rc ppid1=$ppid1 pid2=$pid2"
+}
+
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
