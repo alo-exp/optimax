@@ -2692,6 +2692,44 @@ t_usage_parse_error_reused_out_records_exit() {
   check "reused parse2: .stderr names --bogus" 'grep -q -- "--bogus" "$C/out.stderr" 2>/dev/null' "$C/out"
 }
 
+t_signal_timing_term_before_traps() {
+  local bg rc i seen
+  mkdir -p "$C/shim"
+  cat > "$C/shim/mkdir" <<'EOS7'
+#!/bin/bash
+if [ $# -eq 2 ] && [ "$1" = "-p" ] && [ "$2" = "${PISTATE:-}" ] && [ ! -e "$FAKECOUNT.mkdone" ]; then
+  trap '' TERM
+  : > "$FAKECOUNT.mkstarted"
+  : > "$FAKECOUNT.mkdone"
+  sleep 3
+fi
+exec /bin/mkdir "$@"
+EOS7
+  chmod +x "$C/shim/mkdir"
+  # shim needs case paths: bake them (PISTATE env passes through runp? pirun resolves abs; env PISTATE absolute already)
+  rm -f "$FAKECOUNT.mkstarted" "$FAKECOUNT.mkdone"
+  set -m
+  PATH="$C/shim:$PATH" runp --prompt finish > "$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  i=0; seen=0
+  while [ $i -lt 50 ]; do
+    if [ -e "$FAKECOUNT.mkstarted" ]; then seen=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  check "term before traps: mkdir shim seen" '[ "$seen" = 1 ]' "$C/out"
+  kill -TERM -- -"$bg" 2>/dev/null
+  set +m
+  i=0
+  while [ $i -lt 50 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  wait "$bg" 2>/dev/null; rc=$?
+  if [ ! -e "$C/out.exit" ] && [ -n "$rc" ]; then rc=$(cat "$C/out.exit" 2>/dev/null); fi
+  check "term before traps: .exit 143" '[ "$(cat $C/out.exit 2>/dev/null)" = 143 ]' "$C/out"
+  check "term before traps: reason killed" '[ "$(field $C/out reason)" = killed ]' "$C/out"
+  check "term before traps: lock gone" '[ ! -e "$C/out.lock" ]' "$C/out"
+  check "term before traps: pirun rc 143" '[ $rc = 143 ]' "$C/out"
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
