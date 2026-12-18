@@ -1596,6 +1596,54 @@ class AssessErrorTests(ControllerCase):
                       done.stderr)
         self.assertEqual(self.ledger(self.root, "u1").read_bytes(), before)
 
+    def test_legacy_run_refusal_prints_receipt_commands_receipt_py_accepts(self):
+        """r5emd/F-C1a-1: a run whose own session is a legacy id (`sess/123`) gets an assess
+        refusal whose receipt commands `receipt.py` accepts: Claude by `--agent-id` alone
+        (it globs every session), Codex with `--parent-thread` left for the parent's thread
+        id, never the legacy id -- plus the requested-only/`abandon` fallback."""
+        claude_run = self.ok(self.root, "u1", "s1", "prepare", request=dict(
+            platform="claude", role="executor", tier="low", models=CLAUDE_MODELS,
+            available_steps=list(range(7))))
+        ledger = self.ledger(self.root, "u1")
+        records = read_records(ledger)
+        rewritten = []
+        for row in records:
+            row = list(row)
+            if row and '"session":"s1"' in row[-1]:
+                row[-1] = row[-1].replace('"session":"s1"', '"session":"sess/123"')
+            rewritten.append(row)
+        self.assertTrue(any('"session":"sess/123"' in row[-1] for row in rewritten))
+        write_records(ledger, rewritten)
+        for run, host in ((self.run, "codex"), (claude_run, "claude")):
+            with self.subTest(host=host):
+                done = self.assess_without("effective_model_id", "effective_effort", "execution_id", run=run)
+                self.assert_one_clean_line(done)
+                self.assertIn("assess needs effective_model_id, effective_effort and execution_id from the "
+                              "helper's receipt: ", done.stderr)
+                self.assertIn("if no receipt can be found, report requested-only attribution and use `abandon`",
+                              done.stderr)
+                self.assertNotIn("sess/123", done.stderr)
+                if host == "claude":
+                    self.assertIn("claude --agent-id <agentId>", done.stderr)
+                    self.assertNotIn("--session-id", done.stderr)
+                    self.assertNotIn("--run-id", done.stderr)
+                    # The filled command runs as printed (against this fixture transcript)
+                    # and is not refused as `invalid_argument` for carrying the legacy id.
+                    printed = done.stderr.split("receipt: ", 1)[1]
+                    printed = printed.split("; if no receipt can be found", 1)[0].strip()
+                    filled = printed.replace("<agentId>", "a3e0dfe24d022cad5")
+                    projects = Path(__file__).resolve().parents[1] / "tests/fixtures/receipt/claude/projects"
+                    words = _hostcase.split(filled)
+                    self.assertEqual(words[:3], ["python3", "-I", "-B"])
+                    found = subprocess.run([sys.executable] + words[1:] + ["--projects-dir", str(projects)],
+                                           capture_output=True, text=True, timeout=60, env=self.env)
+                    self.assertNotEqual(found.returncode, 1, found.stderr)
+                    self.assertEqual(found.returncode, 0, found.stderr)
+                    self.assertEqual(json.loads(found.stdout)["execution_id"], "a3e0dfe24d022cad5")
+                else:
+                    self.assertIn("--parent-thread <parent thread id>", done.stderr)
+                    self.assertIn("--task-name /root/ox_%s" % run["run_id"][:12], done.stderr)
+
     def test_only_the_missing_field_is_named(self):
         done = self.assess_without("execution_id")
         self.assert_one_clean_line(done)

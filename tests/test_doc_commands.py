@@ -4525,3 +4525,32 @@ class Round6OffSessionAssessRefusalDocTests(unittest.TestCase):
         self.assertIn("(see assess_template or assess_json_template in `status`)", source)
         self.assertIn("on stdin (`assess -`) or inline", source)
         self.assertIn("(`assess --json '<request>'`)", source)
+
+class Round6LegacyReceiptCommandDocTests(unittest.TestCase):
+    def test_calculator_receipts_paragraph_states_the_legacy_receipt_commands(self):
+        # r5emd/F-C1a-1: when the run's session is a legacy id, which `receipt.py`
+        # refuses, the refusal's Claude command takes `--agent-id` without
+        # `--session-id` and the Codex command leaves `--parent-thread` for the
+        # parent's thread id (calculator.md:65, before the off-session refusal
+        # sentence).
+        paragraph = next(
+            line for line in read("skills/optimax/references/calculator.md").splitlines()
+            if line.startswith("- **Receipts and unverified runs.**")
+        )
+        text = normal(paragraph)
+        phrase = (
+            "when that session is a legacy id, which `receipt.py` refuses, the claude command "
+            "takes `--agent-id` without `--session-id` and the codex command leaves "
+            "`--parent-thread` for the parent's thread id"
+        )
+        self.assertIn(phrase, text)
+        self.assertLess(text.index(phrase),
+                        text.index("while the session is off or unset, a refusal names"))
+
+    def test_performance_code_anchors_the_legacy_receipt_commands(self):
+        # `_receipt_commands` prints the parent-thread placeholder for a session
+        # `receipt.py` refuses, and the assess refusal adds the
+        # requested-only/`abandon` fallback for such a run.
+        source = read("skills/optimax/scripts/performance.py")
+        self.assertIn("<parent thread id>", source)
+        self.assertIn("if no receipt can be found, report requested-only attribution and use `abandon`", source)
