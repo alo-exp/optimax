@@ -1624,6 +1624,11 @@ class ChangelogRound6DocTests(DocTestCase):
         self.assertDocHasAll(text, ("`status` keeps `assess_template` and `assess_json_template` for a legacy id",), "the CHANGELOG bullet")
         self.assertDocLacks(text, "which `prepare` and the guard do not accept.", "the CHANGELOG bullet")
 
+    def test_b4_legacy_assess_refusal_prints_an_accepted_receipt_command(self):
+        text = self.bullet("Status and off can inspect and disable recorded legacy session IDs")
+        self.assertDocHasAll(text, ("an `assess` refusal for a legacy session prints a receipt command `receipt.py` accepts",), "the CHANGELOG bullet")
+        self.assertDocLacks(text, "for a legacy id.", "the CHANGELOG bullet")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
