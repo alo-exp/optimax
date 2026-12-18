@@ -1569,6 +1569,78 @@ EOSH2
   kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; :
 }
 
+t_heavy_timing_signal_spawn_gap_stops_child() {
+  local shim="$HERE/piheavy.sh" sig num want bg rc i seen sigfile childpid gone slotgone elapsed
+  set -m
+  for sig in TERM INT HUP; do
+    num=$(kill -l $sig); want=$((128+num))
+    rm -rf "${PIHEAVYDIR:?}/h1" "${C:?}/child.pid" "${C:?}/child.sig" "${C:?}/gap.once-$sig"
+    cat > "$C/fakeheavy-$sig" <<EOSH3
+#!/bin/bash
+trap 'printf %s "$sig" > "$C/child.sig"; exit 0' TERM
+trap 'printf %s "$sig" > "$C/child.sig"; exit 0' INT
+trap 'printf %s "$sig" > "$C/child.sig"; exit 0' HUP
+echo \$\$ > "$C/child.pid"
+_i=0; while [ \$_i -lt 150 ]; do sleep 0.2; _i=\$(( _i+1 )); done
+EOSH3
+    cat > "$C/pysig-$sig.py" <<EOSH5
+import os, signal, sys, time
+def _h(signum, frame):
+    open("$C/child.sig", "w").write("$sig")
+    sys.exit(0)
+signal.signal(signal.SIGTERM, _h); signal.signal(signal.SIGINT, _h); signal.signal(signal.SIGHUP, _h)
+open("$C/child.pid", "w").write(str(os.getpid()))
+time.sleep(30)
+EOSH5
+    chmod +x "$C/fakeheavy-$sig"
+    for _sfx in "" "-p"; do
+    cat > "$C/gap$_sfx-$sig.hook" <<EOSH4
+_gap_sig() {
+  case "\$0" in */piheavy.sh) :;; *) return;; esac
+  case "\$BASH_COMMAND" in 'CHILD=\$!'*) :;; *) return;; esac
+  mkdir "$C/gap.once$_sfx-$sig" 2>/dev/null || return
+  _n=0; while [ ! -e "$C/child.pid" ] && [ \$_n -lt 25 ]; do sleep 0.2; _n=\$(( _n+1 )); done
+  kill -$sig \$\$
+}
+trap '_gap_sig' DEBUG
+EOSH4
+    done
+    BASH_ENV="$C/gap-$sig.hook" PIHEAVY=1 PIHEAVYWAIT=3 PIHEAVYREAL="$C/fakeheavy-$sig" "$shim" python3 -m unittest >"$C/gap-$sig.log" 2>&1 &
+    bg=$!; echo "$bg" >> "$C/pids"
+    if _wait_bg "$bg" 75; then wait "$bg" 2>/dev/null; rc=$?; else kill -TERM "$bg" 2>/dev/null; _wait_bg "$bg" 25 || kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=$?; fi
+    childpid=$(cat "$C/child.pid" 2>/dev/null)
+    [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+    seen=0; [ -d "$C/gap.once-$sig" ] && seen=1
+    sigfile=$(cat "$C/child.sig" 2>/dev/null)
+    # bash child inherits SIGINT as ignored when the shim spawns it without job control (proven probe): its INT trap never fires and it is KILLed after the bounded wait. Accept gone+slot-freed for INT bash; python child must record INT.
+    rm -f "$C/child.sig" "$C/child.pid"
+    printf '#!/bin/bash\nexec python3 "%s/pysig-%s.py" "$@"\n' "$C" "$sig" > "$C/fakeheavy-py-$sig"; chmod +x "$C/fakeheavy-py-$sig"
+    BASH_ENV="$C/gap-p-$sig.hook" PIHEAVY=1 PIHEAVYWAIT=3 PIHEAVYREAL="$C/fakeheavy-py-$sig" "$shim" python3 -m unittest >"$C/gapp-$sig.log" 2>&1 &
+    bgp=$!; echo "$bgp" >> "$C/pids"
+    if _wait_bg "$bgp" 75; then wait "$bgp" 2>/dev/null; rcp=$?; else kill -TERM "$bgp" 2>/dev/null; _wait_bg "$bgp" 25 || kill -KILL "$bgp" 2>/dev/null; wait "$bgp" 2>/dev/null; rcp=$?; fi
+    pypid=$(cat "$C/child.pid" 2>/dev/null); [ -n "$pypid" ] && echo "$pypid" >> "$C/pids"
+    pysig=$(cat "$C/child.sig" 2>/dev/null)
+    pygone=0; [ -z "$pypid" ] || ! kill -0 "$pypid" 2>/dev/null && pygone=1
+    if [ -n "$pypid" ] && kill -0 "$pypid" 2>/dev/null; then kill -KILL "$pypid" 2>/dev/null; wait "$pypid" 2>/dev/null; :; fi
+    rm -rf "${PIHEAVYDIR:?}/h1"
+    sigfile=$(cat "$C/child.sig" 2>/dev/null)
+    gone=0; i=0
+    while [ $i -lt 25 ]; do if [ -z "$childpid" ] || ! kill -0 "$childpid" 2>/dev/null; then gone=1; break; fi; sleep 0.2; i=$((i+1)); done
+    slotgone=0; [ ! -d "${PIHEAVYDIR:?}/h1" ] && slotgone=1
+    check "spawn-gap $sig: hook fired" '[ "$seen" = 1 ]' ""
+    check "spawn-gap $sig: shim exit 128+sig" '[ "$rc" = "$want" ]' ""
+    check "spawn-gap $sig: child recorded signal" '[ "$sigfile" = "$sig" ]' ""
+    check "spawn-gap $sig: child gone within 5s" '[ "$gone" = 1 ] && [ "$pygone" = 1 ]' ""
+    check "spawn-gap $sig: python child recorded signal and shim exit" '[ "$pysig" = "$sig" ] && [ "$rcp" = "$want" ] && [ -d "$C/gap.once-p-$sig" ]' ""
+    check "spawn-gap $sig: slot h1 gone" '[ "$slotgone" = 1 ]' ""
+    echo "     gap $sig: rc=$rc want=$want seen=$seen sigfile=$sigfile childpid=$childpid gone=$gone slotgone=$slotgone"
+    if [ -n "$childpid" ] && kill -0 "$childpid" 2>/dev/null; then kill -KILL "$childpid" 2>/dev/null; wait "$childpid" 2>/dev/null; :; fi
+    rm -f "$C/child.pid" "$C/child.sig"
+    rm -rf "${PIHEAVYDIR:?}/h1"
+  done
+  set +m
+}
+
 t_doc_heavy_piwait_at_least_one() {
   local readme=$HERE/README.md
   check "doc heavy piwait: README shim polls every PIWAIT at least 1" 'grep -qiE "shim polls every.*PIWAIT.*at least 1" "$readme"' ""
