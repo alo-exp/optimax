@@ -165,6 +165,8 @@ HOST_QUOTING = (
     ("test_activation_user", "UnusableCodexCwdTests", "test_px02_unusable_codex_cwd_uses_the_inherited_project_dir_as_the_only_base"),
     ("test_activation_user", "UnusableCodexCwdTests", "test_px02_a_usable_codex_cwd_still_wins_over_the_inherited_dir"),
     ("test_performance_user", "DashSessionCommandTests", "test_ready_command"),
+    ("test_performance_controller", "TemplateTests",
+     "test_status_prints_no_prepare_or_receipt_templates_for_a_recorded_legacy_session"),
 )
 
 # --- context-stack tests that need a symlink, a POSIX shell child, POSIX permission bits or a POSIX quoting rule

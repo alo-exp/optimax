@@ -4347,31 +4347,31 @@ class SiteKillSwitchInputCapDocTests(unittest.TestCase):
 
 class Round5CalculatorDocTests(unittest.TestCase):
     def test_calculator_templates_paragraph_documents_legacy_session_ids(self):
-        # F1c: `prepare` and the guard do not accept a legacy session id, so `status`
-        # prints no prepare or receipt template for one; `assess` only labels the
-        # session, so its template stays. The scoped paragraph keeps that exception
-        # next to the ready-to-fill promise at calculator.md:64.
+        # F1c: `prepare`, the guard and `receipt.py` do not accept a legacy session id,
+        # so `status` prints only the two assess templates for one (no prepare
+        # template, `receipt_command` or `assess_instruction`); `assess` only labels
+        # the session. The scoped paragraph keeps that exception next to the
+        # ready-to-fill promise at calculator.md:64.
         paragraph = next(
             line for line in read("skills/optimax/references/calculator.md").splitlines()
             if line.startswith("- **Templates and pending runs.**")
         )
         text = normal(paragraph)
         for phrase in (
-            "a legacy session id",
-            "`status` prints no `prepare_template` or `receipt_command` for a legacy session id",
-            "because `prepare` and the guard do not accept one",
-            "`assess` still works for one, so its template stays",
+            "for a legacy session id `status` prints only `assess_template` and `assess_json_template`",
+            "no prepare template, `receipt_command` or `assess_instruction`",
+            "because `prepare`, the guard and `receipt.py` do not accept one",
         ):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
 
     def test_performance_code_anchors_withhold_prepare_and_receipt_templates_for_legacy_ids(self):
-        # _templates returns only assess_template for a non-dispatch-compatible id,
-        # so `status` and `on` (both via _status) withhold the prepare templates,
+        # _templates returns only the two assess templates for a non-dispatch-compatible
+        # id, so `status` and `on` (both via _status) withhold the prepare templates,
         # their one-line forms, receipt_command and assess_instruction for it.
         source = read("skills/optimax/scripts/performance.py")
         self.assertIn("def _dispatch_compatible(session):", source)
-        self.assertIn("if not _dispatch_compatible(session):\n            return dict(assess_template=command(\"assess\", assess_fields))", source)
+        self.assertIn("if not _dispatch_compatible(session):\n            return dict(assess_template=command(\"assess\", assess_fields), assess_json_template=one_line(\"assess\", assess_fields))", source)
         self.assertIn("if not _dispatch_compatible(value):", source)
 
     def test_calculator_pending_paragraph_documents_null_when_no_valid_prefix_can_be_replayed(self):
@@ -4467,3 +4467,36 @@ class Round6AdvisorTemplateDocTests(unittest.TestCase):
             "the full advisor ladder"
         )
         self.assertIn(phrase, text)
+
+
+class Round6LegacyAssessTemplateDocTests(unittest.TestCase):
+    def test_calculator_templates_paragraph_states_the_legacy_assess_templates(self):
+        # r5e0/F-C3-3: for a legacy session id `status` prints only
+        # `assess_template` and `assess_json_template` (no prepare template,
+        # `receipt_command` or `assess_instruction`), because `prepare`, the
+        # guard and `receipt.py` do not accept one (calculator.md:64).
+        paragraph = next(
+            line for line in read("skills/optimax/references/calculator.md").splitlines()
+            if line.startswith("- **Templates and pending runs.**")
+        )
+        text = normal(paragraph)
+        phrase = (
+            "for a legacy session id `status` prints only `assess_template` and "
+            "`assess_json_template`: no prepare template, `receipt_command` or "
+            "`assess_instruction`, because `prepare`, the guard and `receipt.py` do not accept one"
+        )
+        self.assertIn(phrase, text)
+        self.assertNotIn("its template stays", text)
+        self.assertNotIn("prints no `prepare_template` or `receipt_command`", text)
+
+    def test_performance_code_anchors_legacy_assess_templates_certain(self):
+        # The legacy branch keeps assess_template and its one-line form, and
+        # nothing else: no prepare template in either form, no receipt_command
+        # and no assess_instruction for a non-dispatch-compatible id.
+        source = read("skills/optimax/scripts/performance.py")
+        self.assertIn("if not _dispatch_compatible(session):\n            return dict(assess_template=command(\"assess\", assess_fields), assess_json_template=one_line(\"assess\", assess_fields))", source)
+        legacy = source.split("if not _dispatch_compatible(session):", 1)[1].split("platforms = [platform]", 1)[0]
+        self.assertIn("assess_template=command(", legacy)
+        self.assertNotIn("receipt_command", legacy)
+        self.assertNotIn("assess_instruction", legacy)
+        self.assertNotIn("prepare", legacy)

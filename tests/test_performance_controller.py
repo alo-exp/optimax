@@ -2317,7 +2317,7 @@ class TemplateTests(ControllerCase):
     def test_status_prints_no_prepare_or_receipt_templates_for_a_recorded_legacy_session(self):
         """r4exh/F-P1-2: status accepts a recorded legacy id and reports it on, but `prepare` and
         `receipt.py` refuse that id, so status must not print prepare or receipt templates for it.
-        `assess` only labels the session, so its (stdin) template may stay."""
+        `assess` only labels the session, so its templates may stay."""
         root = self.base / "legacy-templates"
         root.mkdir()
         engine = Engine(root, "u1")
@@ -2337,9 +2337,31 @@ class TemplateTests(ControllerCase):
         status = self.ok(root, "u1", "sess/123", "status")
         self.assertEqual((status["session_state"], status["enabled"]), ("on", True))
         for key in ("prepare_template", "prepare_advisor_template", "prepare_json_template",
-                    "prepare_advisor_json_template", "assess_json_template", "receipt_command"):
+                    "prepare_advisor_json_template", "receipt_command"):
             self.assertNotIn(key, status)
         self.assertIn("assess_template", status)
+        self.assertIn("assess_json_template", status)
+        self.assertNotIn("assess_instruction", status)
+        # The printed one-line command must run as printed: filled in, it reaches the
+        # controller and ends in "unknown run_id" (assess only labels the legacy id).
+        template = status["assess_json_template"]
+        self.assertNotIn("\n", template)
+        for placeholder, value in {'<run_id>': 'r', '<integer 0-5>': '5',
+                                   '<model id from the receipt>': 'm', '<effort from the receipt>': 'high',
+                                   '<agent or thread id>': 'a', '<true|false>': 'true'}.items():
+            template = template.replace(placeholder, value)
+        if " --json --% " in template:
+            with patch.object(_hostcase, "is_windows", return_value=True):
+                command = _hostcase.split(template)
+            command = [word for word in command if word != "--%"]
+        else:
+            with patch.object(_hostcase, "is_windows", return_value=False):
+                command = _hostcase.split(template)
+        command = [str(root) if word == "<project-root>" else
+                   str(SCRIPT.resolve()) if word == "<path>" else word for word in command]
+        done = subprocess.run(command, capture_output=True, text=True, timeout=60, env=self.env)
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn("unknown run_id", done.stderr)
 
 
 class CodexPrepareNoticeTests(ControllerCase):
