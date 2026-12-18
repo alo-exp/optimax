@@ -3027,6 +3027,45 @@ SLOWEOF
 }
 
 
+
+t_lock_timing_term_releases_held_locks() {
+  # TERM while pirun holds $PSF.lock (waiting on starts.lock, hence also
+  # hardcap.lock with PIHARDCAP=1) must not leave those locks naming the dead pid.
+  local bg ppid rc i seen poolpid_dead hcpid_dead holder wrc
+  sleep 60 & holder=$!
+  echo "$holder" >> "$C/pids"
+  mkdir -p "${PISTATE:?}/starts.lock"
+  printf '%s\n' "$holder" > "${PISTATE:?}/starts.lock/pid"
+  set -m
+  PIHARDCAP=1 runp --out "$C/out" --model omniroute/codex/m1 --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  seen=0; i=0
+  while [ $i -lt 50 ]; do
+    if [ -d "$PISTATE/pools/codex_m1.lock" ]; then seen=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  poolpid_dead=0; hcpid_dead=0
+  ppid=$(field "$C/out" pid 2>/dev/null)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "term locks: pool lock seen while waiting on starts.lock" '[ "$seen" = 1 ]' "$C/out"
+  ( kill -TERM -- -"$bg" 2>/dev/null )
+  set +m
+  _wait_bg "$bg" 50 || kill -KILL "$bg" 2>/dev/null
+  wait "$bg" 2>/dev/null; wrc=$?
+  i=0; while [ $i -lt 50 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  rc=$(cat "$C/out.exit" 2>/dev/null)
+  if [ -d "$PISTATE/pools/codex_m1.lock" ] && [ "$(cat $PISTATE/pools/codex_m1.lock/pid 2>/dev/null)" = "$ppid" ]; then poolpid_dead=1; fi
+  if [ -d "$PISTATE/hardcap.lock" ] && [ "$(cat $PISTATE/hardcap.lock/pid 2>/dev/null)" = "$ppid" ]; then hcpid_dead=1; fi
+  echo "     wrc=$wrc rc=$rc ppid=$ppid poolDead=$poolpid_dead hcDead=$hcpid_dead poolLock=$(cat $PISTATE/pools/codex_m1.lock/pid 2>/dev/null) hcLock=$(cat $PISTATE/hardcap.lock/pid 2>/dev/null)"
+  check "term locks: .exit 143" '[ "$rc" = 143 ]' "$C/out"
+  check "term locks: pool lock not left naming dead pid" '[ "$poolpid_dead" = 0 ]' "$C/out"
+  check "term locks: hardcap lock not left naming dead pid" '[ "$hcpid_dead" = 0 ]' "$C/out"
+  rm -rf "${PISTATE:?}/starts.lock"
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; :
+  return 0
+}
+
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
