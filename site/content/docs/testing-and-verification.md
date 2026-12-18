@@ -10,36 +10,36 @@ Optimax separates four kinds of evidence, and so should every claim about it: a 
 
 ## The Python suite
 
-Run it from the repository root with `python3 -B -m unittest discover -s tests`. On 4 December 2026, a run of the full suite on Linux with Python 3.13.18 ran 2,774 tests with none failing, skipped tests included, against the 0.7.6 source tree. The current source tree collects 3,634 tests; the table below is a collection count, not a new full-suite run. The suite uses temporary directories, fake binaries, fake MCP servers and real temporary git repositories, and its stack tests run against temporary homes.
+Run it from the repository root with `python3 -B -m unittest discover -s tests`. On 4 December 2026, a run of the full suite on Linux with Python 3.13.18 ran 2,774 tests with none failing, skipped tests included, against the 0.7.6 source tree. The current source tree collects 3,664 tests; the table below is a collection count, not a new full-suite run. The suite uses temporary directories, fake binaries, fake MCP servers and real temporary git repositories, and its stack tests run against temporary homes.
 
 | File | Tests | What it covers |
 | --- | --- | --- |
 | `test_path_identity.py` | 18 | One rule for project paths: a case-respelled path to the same directory is the same project wherever a root is compared, pinned, listed or keyed, while two distinct directories stay two projects |
 | `test_performance.py` | 144 | The durable controller: ledger validation and replay, locking and directory pinning, schema upgrade, binding and its error messages, durability, identity, assessment rules and the model-revert guard |
 | `test_performance_activation.py` | 40 | Activation-aware controller behaviour: `--scope` defaults, `--source`, `session_state`, old-reader compatibility |
-| `test_performance_controller.py` | 350 | 0.7.6 controller behaviour: root normalisation, user selection, damaged ledgers, lock timeout, model-id canonicalisation, assess and off notices, and the Codex guard-trust probe |
+| `test_performance_controller.py` | 356 | 0.7.6 controller behaviour: root normalisation, user selection, damaged ledgers, lock timeout, model-id canonicalisation, assess and off notices, and the Codex guard-trust probe |
 | `test_performance_crossversion.py` | 13 | Pre-v7-adoption ledgers replayed by the frozen 0.7.5 controller (0.7.6 writing without adopting v7, and the reverse, including a mixed ledger written by both before adoption); a v7-adopted ledger is refused by controllers before 0.7.6, while ledgers that have not adopted v7 keep the older promise in their pre-adoption state; new abandon rows also replay under 0.7.4 |
-| `test_performance_pending.py` | 8 | Pending reservations: status, prepare and off report this session's unassessed launches, derived from existing rows with no new event type |
+| `test_performance_pending.py` | 10 | Pending reservations: status, prepare and off report this session's unassessed launches, derived from existing rows with no new event type |
 | `test_performance_ledger_parse.py` | 3 | Lenient ledger parsing: an alternate origin spelling reloads, the lenient CSV parse never changes the parent field limit, and later damage reports its own location and reason |
 | `test_identity.py` | 74 | The automatic user id detector: GitHub CLI, global git `github.user` and GitLab CLI config files read from fixtures, host choice, hostile and oversized files, the scrubbed git child process and its timeout, and the shared safe-id pattern |
 | `test_activation_user.py` | 190 | The user id resolution in the activation module: precedence, the project pin file, matching against existing ledgers, the one-time question, the `SessionStart` hook text and the guard's read-only hint |
 | `test_performance_user.py` | 77 | The controller's automatic user id: `--user` optional, `user` and `user_source` output, pin writing and `--pin-user`, the ask errors, and that no id is stored in the ledger |
-| `test_platform_guards.py` | 48 | That each test needing a POSIX shell, a symbolic link or a POSIX-only name skips or adapts on a Windows-like host, and that a "nothing ran" check has a positive control |
+| `test_platform_guards.py` | 49 | That each test needing a POSIX shell, a symbolic link or a POSIX-only name skips or adapts on a Windows-like host, and that a "nothing ran" check has a positive control |
 | `test_activation.py` | 183 | The read-only preference resolver and `SessionStart` hook: precedence, consent records, ownership and root binding, the team file |
 | `test_activation_session.py` | 3 | Activation edge cases: legacy `Auto` consent needs reconfirmation, the active payload's project beats an inherited default, and directory probes stop when their time budget runs out |
-| `test_dispatch_guard.py` | 484 | The read-only `PreToolUse` dispatch guard: denials and allowances, marker parsing, fail-open paths, and that it writes nothing |
-| `test_doc_commands.py` | 369 | Doc contracts: controller commands and their flags, dispatch-guard text, the changelog, the skill and references, the mirrored messages, and this page's counts. They read documents only, so they show what the docs say, not that a host follows it |
+| `test_dispatch_guard.py` | 485 | The read-only `PreToolUse` dispatch guard: denials and allowances, marker parsing, fail-open paths, and that it writes nothing |
+| `test_doc_commands.py` | 385 | Doc contracts: controller commands and their flags, dispatch-guard text, the changelog, the skill and references, the mirrored messages, and this page's counts. They read documents only, so they show what the docs say, not that a host follows it |
 | `test_policy_v5.py` | 23 | Policy v5 ledgers: v4-to-v5 adoption, Claude track migration, the Design tier, and frozen v4 and v5 replay |
 | `test_policy_v6.py` | 26 | Policy v6 ledgers: `business_doc` merging into `design`, adoption, migration, replay and routing |
 | `test_policy_v7.py` | 18 | Policy v7 routing: the ladder registry with frozen v6, composed migration and staged adoption, template indices, track-bound Design limits, capability fallback, and frozen 0.7.5 replay |
-| `test_ladder.py` | 57 | The pure calculator and its CLI: windows, thresholds, floors, capability fallback |
+| `test_ladder.py` | 58 | The pure calculator and its CLI: windows, thresholds, floors, capability fallback |
 | `test_ledger_sync.py` | 38 | Team sync and reconcile using real temporary git repositories |
 | `test_instruction_audit.py` | 37 | The activation instruction audit and its safety boundaries |
 | `test_session_policy.py` | 14 | Orchestrator recommendation, consultation gate and execution contract helpers |
 | `test_work_breakdown.py` | 63 | The readiness and execution-checkpoint validator |
 | `test_native_dispatch.py` | 35 | Dispatch argument preparation, fail-closed capability checks and receipt validation |
-| `test_receipt.py` | 121 | The receipt finder, tested against sanitised copies of real Claude Code and Codex host records, plus the Pi `pi-preflight` check and the gateway-attested `pi` report against synthetic Pi sessions, `models.json` files and gateway logs |
-| `test_receipt_docs.py` | 14 | Packaged instruction contracts for receipts, the Pi gateway section and trusted ids; the module says these do not prove host compliance |
+| `test_receipt.py` | 123 | The receipt finder, tested against sanitised copies of real Claude Code and Codex host records, plus the Pi `pi-preflight` check and the gateway-attested `pi` report against synthetic Pi sessions, `models.json` files and gateway logs |
+| `test_receipt_docs.py` | 15 | Packaged instruction contracts for receipts, the Pi gateway section and trusted ids; the module says these do not prove host compliance |
 | `test_repair_docs.py` | 1 | Documentation contracts for stack command consent and repair descriptions |
 | `test_review_contracts.py` | 30 | Packaged instruction-contract regressions; the module says these do not prove host compliance |
 | `test_isolated_mode.py` | 5 | Scripts run under `-I`, `-P` and `PYTHONSAFEPATH=1` from any working directory |
