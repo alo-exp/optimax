@@ -2673,6 +2673,25 @@ t_usage_parse_error_inherited_queued() {
   check "queued inherited: direct stderr no command not found" '! printf "%s" "$err2" | grep -q "command not found"' ""
 }
 
+t_usage_parse_error_reused_out_records_exit() {
+  local rc err1 err2
+  runp --prompt finish; rc=$?
+  check "reused parse: first run rc0" '[ $rc = 0 ]' "$C/out"
+  err1=$(runp --timeout --prompt finish 2>&1 >/dev/null); rc=$?
+  check "reused parse1: rc 2" '[ $rc = 2 ]' "$C/out"
+  check "reused parse1: .exit 2" '[ "$(cat $C/out.exit 2>/dev/null)" = 2 ]' "$C/out"
+  check "reused parse1: reason launch-failed" '[ "$(field $C/out reason)" = launch-failed ]' "$C/out"
+  check "reused parse1: lock gone" '[ ! -e "$C/out.lock" ]' "$C/out"
+  check "reused parse1: .stderr names finish" 'grep -q "finish" "$C/out.stderr" 2>/dev/null' "$C/out"
+  check "reused parse1: stderr output names finish or needs a value" 'printf "%s" "$err1" | grep -qE "finish|needs a value"' "$C/out"
+  err2=$(runp --bogus x 2>&1 >/dev/null); rc=$?
+  check "reused parse2: rc 2" '[ $rc = 2 ]' "$C/out"
+  check "reused parse2: .exit 2" '[ "$(cat $C/out.exit 2>/dev/null)" = 2 ]' "$C/out"
+  check "reused parse2: reason launch-failed" '[ "$(field $C/out reason)" = launch-failed ]' "$C/out"
+  check "reused parse2: lock gone" '[ ! -e "$C/out.lock" ]' "$C/out"
+  check "reused parse2: .stderr names --bogus" 'grep -q -- "--bogus" "$C/out.stderr" 2>/dev/null' "$C/out"
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
