@@ -242,7 +242,7 @@ Controller (`performance.py`):
 - Clearing a default refuses ledger targets, including aliases, while still clearing corrupt preferences.
 - Scoped defaults protect both the exact checkout's ledger and the primary checkout's ledger before changes and publication.
 - Retired sync cleanup preserves and reports ambiguous sibling files instead of deleting them by name.
-- Status and off can inspect and disable recorded legacy session IDs, while new sessions still require dispatch-compatible IDs; `off` names another user's ledger holding the id before checking its form; `status` prints no prepare or receipt template for a legacy id, which `prepare` and the guard do not accept.
+- Status and off can inspect and disable recorded legacy session IDs, while new sessions still require dispatch-compatible IDs; `off` names another user's ledger holding the id before checking its form; `status` prints no prepare or receipt template for a legacy id, which `prepare` and the guard do not accept; `status` keeps `assess_template` and `assess_json_template` for a legacy id.
 - Clarified the size limit and backup exceptions for damaged-ledger `off` recovery.
 - Damaged-ledger `off` returns `source`, `activation`, `execution_contract` and `pending_runs_excluded_by_off` like a healthy `off` (`null` when no valid prefix can be replayed).
 - Windows one-line JSON templates use PowerShell stop-parsing (`--%`) and are for PowerShell only. The Windows dispatch denial and the controller docs say so and name a request file for any other shell, instead of pointing other shells at `prepare_json_template`.
