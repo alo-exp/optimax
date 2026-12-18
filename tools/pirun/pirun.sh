@@ -58,7 +58,7 @@
 #   Holds by default: with no --hold-on, PIHOLDDEFAULT (default 1) holds on a 429 with "resets at" and a 503 "all
 #   targets were skipped"; --max-hold defaults to 7200 s (owner, 2026-12-16). Only how a failed try ended is matched
 #   (finalError, or an assistant message_end with stopReason error), never tool output or a retry that later
-#   succeeded. A quota hold probes every --hold s even when the stated reset is later; a success clears the pool hold.
+#   succeeded. A quota hold probes every --hold s even when the stated reset is later; a success clears the pool hold. A reset time already past holds 1 s.
 #   Lean launch (PILEAN default 1): --no-skills --offline --no-context-files are added unless already passed, and
 #   --freehand is passed to pi as PI_FREEHAND=1 (pi-freehand reads it) instead of on argv.
 #   PIHEAVY is the heavy-command semaphore size (default clamp(floor(PINCPU/4),1,3)), enforced by the
@@ -659,7 +659,7 @@ while :; do
     pool_err
     reset_e=$(reset_epoch "$OUT.events.jsonl")
     if [ -n "$reset_e" ]; then
-      now_e=$(date +%s); end_e=$((reset_e+HOLDPAD)); wait_e=$((end_e-now_e)); [ $wait_e -lt 0 ] && wait_e=0
+      now_e=$(date +%s); end_e=$((reset_e+HOLDPAD)); wait_e=$((end_e-now_e)); [ $wait_e -lt 1 ] && { wait_e=1; end_e=$((now_e+1)); }
       if [ $wait_e -gt $((MAXHOLD-HELD)) ]; then finish 75 quota-exhausted ""; exit 75; fi
       # the stated reset is an upper bound (16 Dec: said 12:50, recovered about 12:15): probe every --hold s
       [ $wait_e -gt "$HOLD" ] && [ "$HOLD" -gt 0 ] && { wait_e=$HOLD; end_e=$((now_e+HOLD)); }

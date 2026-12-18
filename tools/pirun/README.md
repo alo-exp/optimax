@@ -134,7 +134,7 @@ Holds are bounded by `--max-hold SECS` (default 7200) total holding time for thi
 
 If the try's `finalError` says `resets at <ISO-8601 UTC>`, hold until then plus `--hold-pad SECS` (default 15). If that is beyond the hold budget left, end at once with exit 75 and reason `quota-exhausted`. With no reset time, hold `--hold SECS` (default 300), capped by the budget left. If the budget is used up, end with exit 75 and reason `capacity-exhausted`.
 
-A quota hold probes every `--hold` seconds even when the stated reset is later. A success clears the pool hold.
+A quota hold probes every `--hold` seconds even when the stated reset is later. A success clears the pool hold. A reset time already past holds 1 s.
 
 Holds are shared by every run in the same pool. `PIHOLDS` (default `~/.local/state/pirun/holds`) holds one file per pool. It contains the epoch the hold ends. Writers only move it later, atomically (temp file plus `mv`). Before every try a run waits out its pool's hold. That wait counts against `--max-hold`.
 
