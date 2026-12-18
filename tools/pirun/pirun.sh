@@ -313,13 +313,15 @@ for v in PIPOOLSTART PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PICPUHI PICPULO PICPUWIN PI
   case ${!v} in ''|*[!0-9]*) usage "$v must be a whole number";; esac; done
 for v in PIPOOLSTART PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PICPUHI PICPULO PICPUWIN PICPUSTEP PISTARTS; do eval "$v=\$((10#\$$v))"; done
 [ "$PIPOOLSTART" -ge 1 ] || PIPOOLSTART=1; [ "$PIPOOLMAX" -ge "$PIPOOLSTART" ] || PIPOOLMAX=$PIPOOLSTART
-PIWAIT=${PIWAIT:-20}; case $PIWAIT in ''|*[!0-9]*) usage "PIWAIT must be a whole number";; esac; eval "PIWAIT=\$((10#\$PIWAIT))"
+[ "$PISTARTS" -ge 1 ] || PISTARTS=1
+PIWAIT=${PIWAIT:-20}; case $PIWAIT in ''|*[!0-9]*) usage "PIWAIT must be a whole number";; esac; eval "PIWAIT=\$((10#\$PIWAIT))"; [ "$PIWAIT" -ge 1 ] || PIWAIT=1
 case ${PIREPORTTO:-300} in ''|*[!0-9]*) PIREPORTTO=300;; *) eval "PIREPORTTO=\$((10#\$PIREPORTTO))";; esac
 [ "$PIREPORTTO" -ge 1 ] || PIREPORTTO=300; export PIREPORTTO
 case ${PISLOTGRACE:-5} in ''|*[!0-9]*) PISLOTGRACE=5;; *) eval "PISLOTGRACE=\$((10#\${PISLOTGRACE:-5}))";; esac
 export PISLOTGRACE
 case ${PIHARDCAP:-} in *[!0-9]*) PIHARDCAP=;; esac
 [ -n "${PIHARDCAP:-}" ] && eval "PIHARDCAP=\$((10#\$PIHARDCAP))"
+[ -z "${PIHARDCAP:-}" ] || [ "$PIHARDCAP" -ge 1 ] || PIHARDCAP=1
 pool_of() {  # pool_of MODEL: the quota pool a model belongs to (PIPOOLS file "GLOB POOL" lines first)
   local m=${1#omniroute/} pat pool
   if [ -n "${PIPOOLS:-}" ] && [ -r "$PIPOOLS" ]; then

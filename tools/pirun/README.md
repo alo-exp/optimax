@@ -102,7 +102,7 @@ Other codes pass through from pi. A signal gives 128 plus the signal number.
 
 Admission is per model pool, decided by the CPU gate. `PICAP` is ignored. `pirun` logs once in `PREFIX.model` when `PICAP` is set.
 
-An optional hard cap is `PIHARDCAP`. If set, it limits all live slots in `PISLOTS` together.
+An optional hard cap is `PIHARDCAP`. If set, it limits all live slots in `PISLOTS` together. For `PISTARTS`, `PIWAIT` and `PIHARDCAP`, a value below 1 counts as 1.
 
 Pools come from the model. The `omniroute/` prefix is dropped. The Ember aliases (`ember-1.1-free`, `muse-code/muse-ember*`) share pool `ember`. A `PIPOOLS` file of `GLOB POOL` lines can add more pools. Any other model is its own pool, with each non `[A-Za-z0-9._-]` character replaced by `_`.
 
