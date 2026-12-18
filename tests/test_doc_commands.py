@@ -4395,7 +4395,9 @@ class Round5CalculatorDocTests(unittest.TestCase):
         # Code anchor: the lenient-off builder defaults to null when there is no
         # replayable prefix (and on a _state failure), never silently to [].
         source = read("skills/optimax/scripts/performance.py")
-        self.assertIn("excluded = [] if latest is False else None", source)
+        self.assertIn("excluded = None if no_replayable_prefix or cut_discards_session else ([] if latest is False else None)", source)
+        self.assertIn("no_replayable_prefix = found[\"keep_bytes\"] is None and bad is not None", source)
+        self.assertIn("cut_discards_session = cut and _discards_session_rows(", source)
         self.assertIn("pending_runs_excluded_by_off=excluded", source)
 
 
@@ -4554,3 +4556,22 @@ class Round6LegacyReceiptCommandDocTests(unittest.TestCase):
         source = read("skills/optimax/scripts/performance.py")
         self.assertIn("<parent thread id>", source)
         self.assertIn("if no receipt can be found, report requested-only attribution and use `abandon`", source)
+
+
+class Round6DamagedOffPendingDocTests(unittest.TestCase):
+    def test_calculator_pending_paragraph_states_null_when_the_cut_discards_session_rows(self):
+        # r5e0/F-C1a-2: on a damaged ledger `pending_runs_excluded_by_off` is
+        # `null` not only where no valid prefix can be replayed, but also
+        # where the rows `off` cuts away hold this session's rows; `[]` only
+        # claims nothing was excluded when the retained rows say so.
+        paragraph = next(
+            line for line in read("skills/optimax/references/calculator.md").splitlines()
+            if line.startswith("- **Pending and stale notices.**")
+        )
+        text = normal(paragraph)
+        phrase = (
+            "on a damaged ledger where no valid prefix can be replayed, or where the rows `off` "
+            "cuts away hold this session's rows, `pending_runs_excluded_by_off` is `null`"
+        )
+        self.assertIn(phrase, text)
+        self.assertIn("`off` reports `pending_runs_excluded_by_off` for the runs it just ended", text)

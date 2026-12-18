@@ -123,6 +123,43 @@ class PendingRunTests(unittest.TestCase):
         self.assertTrue(off["changed"], off)
         self.assertIsNone(off["pending_runs_excluded_by_off"])
 
+    def test_damaged_off_cut_discarding_session_rows_reports_null_pending_runs_excluded_by_off(self):
+        # r5e0/F-C1a-2: corrupting row 2 (session-a's "on" row) leaves only the
+        # metadata row as the valid prefix, yet the cut discards session-a's
+        # session and launch rows. `off` cannot know which pending runs it
+        # ended, so it must report null, never [] (which would claim nothing
+        # was excluded).
+        self.prepare("2026-12-04T10:00:00+00:00")
+        self._corrupt_sequence(2)
+        off = self.engine.set_enabled(self.session, False)
+        self.assertIn("pending_runs_excluded_by_off", off)
+        self.assertFalse(off["ledger_damaged"], off)
+        self.assertIsNone(off["pending_runs_excluded_by_off"])
+
+    def test_damaged_off_keeps_session_on_but_cuts_its_launch_reports_null(self):
+        # Sibling sub-case: the valid prefix keeps session-a's "on" row but
+        # the cut discards its launch row, so a replay of the prefix would
+        # present a partial (empty) pending list as complete. It is null.
+        self.prepare("2026-12-04T10:00:00+00:00")
+        early = list(csv.reader(self.engine.path.open(newline="", encoding="utf-8")))
+        early[3][2] = "not-a-time"  # row 3: the transition before the launch
+        buffer = io.StringIO(newline="")
+        csv.writer(buffer).writerows(early)
+        self.engine.path.write_bytes(buffer.getvalue().encode("utf-8"))
+        off = self.engine.set_enabled(self.session, False)
+        self.assertIn("pending_runs_excluded_by_off", off)
+        self.assertIsNone(off["pending_runs_excluded_by_off"])
+
+    def _corrupt_sequence(self, sequence):
+        """Corrupt the timestamp of the row with this sequence number."""
+        with self.engine.path.open(newline="", encoding="utf-8") as stream:
+            records = list(csv.reader(stream))
+        self.assertEqual(records[sequence][1], str(sequence))
+        records[sequence][2] = "not-a-time"
+        buffer = io.StringIO(newline="")
+        csv.writer(buffer).writerows(records)
+        self.engine.path.write_bytes(buffer.getvalue().encode("utf-8"))
+
     def test_reenabled_session_does_not_list_runs_from_the_ended_generation(self):
         self.prepare("2026-12-04T10:00:00+00:00")
         self.engine.set_enabled(self.session, False)
