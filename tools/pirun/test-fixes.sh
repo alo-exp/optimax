@@ -1569,6 +1569,33 @@ EOSH2
   kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; :
 }
 
+t_heavy_timing_two_shim_dirs_find_real_tool() {
+  local shim="$HERE/piheavy.sh" bg rc out elapsed waited_ok
+  mkdir -p "$C/a/shim" "$C/b/shim"
+  cp "${shim:?}" "$C/a/piheavy.sh"; cp "${shim:?}" "$C/b/piheavy.sh"; chmod +x "$C/a/piheavy.sh" "$C/b/piheavy.sh"
+  ln -s ../piheavy.sh "$C/a/shim/python3"; ln -s ../piheavy.sh "$C/b/shim/python3"
+  PATH="$C/a/shim:$C/b/shim:$PATH" python3 -c 'print(42)' >"$C/two.out" 2>"$C/two.err" &
+  bg=$!; echo "$bg" >> "$C/pids"
+  waited_ok=0; local _st; _st=$(date +%s)
+  if _wait_bg "$bg" 50; then waited_ok=1; wait "$bg" 2>/dev/null; rc=$?; else kill -TERM "$bg" 2>/dev/null; _wait_bg "$bg" 25 || kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=$?; fi
+  elapsed=$(( $(date +%s) - _st ))
+  out=$(cat "$C/two.out" 2>/dev/null)
+  check "two shims (relative link): prints 42 exits 0 within 10s" '[ "$waited_ok" = 1 ] && [ "$rc" = 0 ] && [ "$elapsed" -le 10 ] && [ "$out" = 42 ]' ""
+  echo "     two-shim rel: rc=$rc elapsed=${elapsed}s out=$out err=$(cat $C/two.err 2>/dev/null | head -1)"
+  # absolute-link variant: a2 links point at b's real file absolutely; b still relative
+  mkdir -p "$C/a2/shim" "$C/b2/shim"
+  cp "${shim:?}" "$C/b2/piheavy.sh"; chmod +x "$C/b2/piheavy.sh"
+  ln -s "$C/b2/piheavy.sh" "$C/a2/shim/python3"; ln -s ../piheavy.sh "$C/b2/shim/python3"
+  PATH="$C/a2/shim:$C/b2/shim:$PATH" python3 -c 'print(42)' >"$C/two2.out" 2>"$C/two2.err" &
+  bg=$!; echo "$bg" >> "$C/pids"
+  waited_ok=0; _st=$(date +%s)
+  if _wait_bg "$bg" 50; then waited_ok=1; wait "$bg" 2>/dev/null; rc=$?; else kill -TERM "$bg" 2>/dev/null; _wait_bg "$bg" 25 || kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=$?; fi
+  elapsed=$(( $(date +%s) - _st ))
+  out=$(cat "$C/two2.out" 2>/dev/null)
+  check "two shims (absolute link): prints 42 exits 0 within 10s" '[ "$waited_ok" = 1 ] && [ "$rc" = 0 ] && [ "$elapsed" -le 10 ] && [ "$out" = 42 ]' ""
+  echo "     two-shim abs: rc=$rc elapsed=${elapsed}s out=$out err=$(cat $C/two2.err 2>/dev/null | head -1)"
+}
+
 t_heavy_timing_signal_spawn_gap_stops_child() {
   local shim="$HERE/piheavy.sh" sig num want bg rc i seen sigfile childpid gone slotgone elapsed
   set -m
