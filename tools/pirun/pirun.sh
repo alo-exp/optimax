@@ -90,6 +90,7 @@ now() { date -u +%FT%TZ; }
 abs() { case $1 in /*|'') printf '%s' "$1";; *) printf '%s' "$PWD/$1";; esac; }
 
 OUT= TO= SB= WD= AD= MODEL= TH= PROMPT= HAVEPROMPT= REPORT= RETRY= HOLDON= TRIES=4 WAIT=120 HOLD=300 HOLDPAD=15 MAXHOLD=7200 PIBIN=${PIBIN:-pi}
+QUEUED=
 while [ $# -gt 0 ]; do
   case $1 in --) shift; break;; -h|--help) usage;; esac
   [ $# -ge 2 ] || usage "$1 needs a value"
