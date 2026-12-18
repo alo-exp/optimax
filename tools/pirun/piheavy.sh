@@ -86,6 +86,7 @@ HDIR=${PIHEAVYDIR:-$HOME/.local/state/pirun/heavy}
 mkdir -p "$HDIR" 2>/dev/null && [ -d "$HDIR" ] && [ -w "$HDIR" ] || exec "$@"
 SLOT= WAITED=0 MAXW=${PIHEAVYWAIT:-600}
 case $MAXW in ''|*[!0-9]*) MAXW=600;; esac
+PIWAIT_STEP=${PIWAIT:-1}; case $PIWAIT_STEP in ''|*[!0-9]*) PIWAIT_STEP=1;; *) eval "PIWAIT_STEP=\$((10#\$PIWAIT_STEP))"; [ "$PIWAIT_STEP" -ge 1 ] || PIWAIT_STEP=1;; esac
 while [ -z "$SLOT" ]; do
   _i=1
   while [ $_i -le "$HEAVY_N" ]; do
@@ -96,7 +97,7 @@ while [ -z "$SLOT" ]; do
   done
   [ -n "$SLOT" ] && break
   if [ "$WAITED" -ge "$MAXW" ]; then echo "heavy queue full after ${WAITED}s: run only the focused tests for your change, and push the branch for CI to run the full suite" >&2; exit 75; fi
-  sleep "${PIWAIT:-1}"; WAITED=$((WAITED+${PIWAIT:-1}))
+  sleep "$PIWAIT_STEP"; WAITED=$((WAITED+PIWAIT_STEP))
 done
 export PIHEAVY_HELD=1
 CHILD=
