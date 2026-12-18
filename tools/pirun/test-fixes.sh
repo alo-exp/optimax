@@ -1526,6 +1526,54 @@ EOSH1
   check "heavy pidless old: wrapped command ran" '[ -e "$C/heavy.ran" ]' ""
 }
 
+t_heavy_timing_piwait_bad_value_still_times_out() {
+  local shim="$HERE/piheavy.sh" holder bg rc start elapsed waited_ok label log
+  cat > "$C/fakeheavy" <<EOSH1
+#!/bin/bash
+echo ran >> "$C/heavy.ran"
+exit 0
+EOSH1
+  chmod +x "$C/fakeheavy"
+  cat > "$C/run-unset.sh" <<EOSH2
+#!/bin/bash
+if [ -z "\${PIWAIT+x}" ]; then echo unset > "$C/piwait-unset.seen"; else echo "set" > "$C/piwait-unset.seen"; fi
+exec $HERE/piheavy.sh python3 -m unittest
+EOSH2
+  chmod +x "$C/run-unset.sh"
+  rm -f "$C/heavy.ran" "$C/piwait-unset.seen"
+  sleep 60 &
+  holder=$!
+  echo "$holder" >> "$C/pids"
+  mkdir -p "${PIHEAVYDIR:?}/h1"
+  printf '%s\n' "$holder" > "${PIHEAVYDIR:?}/h1/pid"
+  for label in zero abc unset; do
+    log="$C/heavy-$label.log"
+    rm -f "$C/heavy.ran"
+    start=$(date +%s)
+    case $label in
+      zero) PIWAIT=0 PIHEAVY=1 PIHEAVYWAIT=2 PIHEAVYREAL="$C/fakeheavy" "$shim" python3 -m unittest >"$log" 2>&1 & ;;
+      abc) PIWAIT=abc PIHEAVY=1 PIHEAVYWAIT=2 PIHEAVYREAL="$C/fakeheavy" "$shim" python3 -m unittest >"$log" 2>&1 & ;;
+      unset) env -u PIWAIT PIHEAVY=1 PIHEAVYWAIT=2 PIHEAVYREAL="$C/fakeheavy" "$C/run-unset.sh" >"$log" 2>&1 & ;;
+    esac
+    bg=$!
+    echo "$bg" >> "$C/pids"
+    waited_ok=0
+    if _wait_bg "$bg" 75; then waited_ok=1; wait "$bg" 2>/dev/null; rc=$?; else kill -TERM "$bg" 2>/dev/null; _wait_bg "$bg" 25 || kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=$?; fi
+    elapsed=$(( $(date +%s) - start ))
+    check "heavy piwait $label: exits 75 within 10s" '[ "$waited_ok" = 1 ] && [ "$rc" = 75 ] && [ "$elapsed" -le 10 ]' ""
+    check "heavy piwait $label: heavy queue full on stderr" 'grep -q "heavy queue full" "$log"' ""
+    check "heavy piwait $label: fake heavy never ran" '[ ! -e "$C/heavy.ran" ]' ""
+    echo "     piwait $label: rc=$rc elapsed=${elapsed}s waited_ok=$waited_ok logtail=$(tail -1 "$log" 2>/dev/null)"
+  done
+  check "heavy piwait unset: shim really saw no PIWAIT" '[ "$(cat $C/piwait-unset.seen 2>/dev/null)" = unset ]' ""
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; :
+}
+
+t_doc_heavy_piwait_at_least_one() {
+  local readme=$HERE/README.md
+  check "doc heavy piwait: README shim polls every PIWAIT at least 1" 'grep -qiE "shim polls every.*PIWAIT.*at least 1" "$readme"' ""
+}
+
 t_doc_pislotgrace() {
   local readme=$HERE/README.md pirun=$HERE/pirun.sh row usage_txt
   row=$(grep "PISLOTGRACE" "$readme" 2>/dev/null | head -1)
