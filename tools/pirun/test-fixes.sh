@@ -2567,6 +2567,30 @@ t_env_freehand_inherited_unset() {
   check "freehand inherited: PI_FREEHAND=1 reaches pi with --freehand" '[ "$envcontent" = "PI_FREEHAND=1" ]' "$C/out2"
 }
 
+t_path_relative_invocation_keeps_shim() {
+  local rc rel pirundir parentdir base shimdir firstpath rerr
+  pirundir=$(cd "$(dirname "$PIRUN")" && pwd -P)
+  parentdir=$(dirname "$pirundir")
+  base=$(basename "$pirundir")
+  rel=./$base/pirun.sh
+  shimdir=$pirundir/shim
+  (
+    cd "$parentdir" || exit 99
+    unset PIHEAVYPATH
+    PIRUN=$rel runp --prompt finish > "$C/run.stdout" 2> "$C/run.err"
+    printf '%s\n' "$?" > "$C/run.rc"
+  )
+  rc=$(cat "$C/run.rc" 2>/dev/null)
+  rerr=$(cat "$C/run.err" 2>/dev/null)
+  firstpath=$(head -1 "$FAKELOG.path" 2>/dev/null)
+  case $firstpath in *:*)
+    firstpath=${firstpath%%:*};;
+  esac
+  check "relative invoked: rc0" '[ "$rc" = 0 ]' "$C/out"
+  check "relative invoked: run.err has no No such file" '! printf "%s" "$rerr" | grep -q "No such file"' "$C/out"
+  check "relative invoked: first PATH entry is shim dir" '[ "$firstpath" = "$shimdir" ]' "$C/out"
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
