@@ -42,7 +42,7 @@
 # .stop gains holds (count) and held_secs (total time held).
 #
 # Admission (live rule, owner 2026-12-16: no core-count cap; sustained CPU use and the model pool decide):
-#   PICAP is ignored (logged once in PREFIX.model). PIHARDCAP, if set, is a hard cap on all live slots in PISLOTS.
+#   PICAP is ignored (logged once in PREFIX.model). PIHARDCAP, if set, is a hard cap on all live slots in PISLOTS, checked under one Mac-wide lock.
 #   Pools: the model's quota pool is pool_of(MODEL): "omniroute/" is dropped, the Ember aliases (ember-1.1-free,
 #   muse-code/muse-ember*) share pool "ember", PIPOOLS (a file of "GLOB POOL" lines) can add more; else the model
 #   with non [A-Za-z0-9._-] as "_". Holds (PIHOLDS/<pool>) and limits are per pool.
@@ -452,8 +452,9 @@ slot_take() {  # wait for the CPU gate and room in the pool (AIMD-t), then take 
       [ $cpulog = 0 ] && { echo "cpu hold busy=${CPUAVG}% hi=$PICPUHI lo=$PICPULO $(now)" >> "$OUT.model"; cpulog=1; }
       sleep "$PIWAIT" & BG=$!; wait $BG; BG=; continue
     fi
-    ok=0
+    ok=0; _hclock=0
     lk "$PSF.lock" || launch_failed 125 "cannot take lock $PSF.lock"
+    if [ -n "${PIHARDCAP:-}" ]; then lk "$PISTATE/hardcap.lock" || { ulk "$PSF.lock"; launch_failed 125 "cannot take lock $PISTATE/hardcap.lock"; }; _hclock=1; fi
     pstate_read; t=$(date +%s)
     [ $((t-PSEEN)) -gt "$PIPOOLIDLE" ] && { PCAP=$PIPOOLSTART; PINC=$t; }
     c=$(slots_count); n=${c% *}; tot=${c#* }
@@ -464,14 +465,15 @@ slot_take() {  # wait for the CPU gate and room in the pool (AIMD-t), then take 
     PSEEN=$t; pstate_write
     if [ "$n" -lt "$PCAP" ] && { [ -z "${PIHARDCAP:-}" ] || [ "$tot" -lt "$PIHARDCAP" ]; }; then
       start_ok; _startrc=$?
-      if [ $_startrc = 2 ]; then launch_failed 125 "cannot take lock $PISTATE/starts.lock"; fi
+      if [ $_startrc = 2 ]; then [ $_hclock = 1 ] && ulk "$PISTATE/hardcap.lock"; launch_failed 125 "cannot take lock $PISTATE/starts.lock"; fi
       if [ $_startrc = 0 ]; then
-        i=1; while :; do d=$PISLOTS/s$i; SIGQ=1; if mkdir "$d" 2>/dev/null; then SLOT=$d; echo $$ > "$d/pid"; sig_replay; echo "$POOL" > "$d/pool"; break; fi; if [ ! -e "$d" ]; then sig_replay; ulk "$PSF.lock"; launch_failed 125 "cannot create slot dir $d"; fi; sig_replay; i=$((i+1)); done
+        i=1; while :; do d=$PISLOTS/s$i; SIGQ=1; if mkdir "$d" 2>/dev/null; then SLOT=$d; echo $$ > "$d/pid"; sig_replay; echo "$POOL" > "$d/pool"; break; fi; if [ ! -e "$d" ]; then sig_replay; [ $_hclock = 1 ] && ulk "$PISTATE/hardcap.lock"; ulk "$PSF.lock"; launch_failed 125 "cannot create slot dir $d"; fi; sig_replay; i=$((i+1)); done
         ok=1
       fi
     elif [ $poollog = 0 ] && [ "$n" -ge "$PCAP" ]; then
       echo "pool wait $POOL cap=$PCAP running=$n $(now)" >> "$OUT.model"; poollog=1
     fi
+    [ $_hclock = 1 ] && ulk "$PISTATE/hardcap.lock"
     ulk "$PSF.lock"
     [ $ok = 1 ] && return 0
     sleep "$PIWAIT" & BG=$!; wait $BG; BG=
