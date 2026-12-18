@@ -2,6 +2,9 @@
 # test-pirun.sh: checks pirun.sh, the shared Pi launcher, against a fake pi and a private slot dir (never real lanes or slots).
 # macOS, or Linux with the fake sandbox-exec: PATH=$PWD/testbin:$PATH ./test-pirun.sh
 R=$(cd "$(dirname "$0")" && pwd)/pirun.sh; TB=/private/tmp; [ -d $TB ] || TB=/tmp; T=$(mktemp -d $TB/pirun-test.XXXX) && T=$(cd "$T" && pwd -P) || { echo "no temp dir"; exit 1; }
+unset PIRESUME PISESSROOT PI_FREEHAND QUEUED PICPUHI PICPULO PIHOLDDEFAULT PILEAN \
+  PIMAXRESUME PIHEAVY PIHEAVYCMDS PIHEAVYPATH PIHEAVYREAL PIHEAVYWAIT PIHEAVY_HELD \
+  PIREPORTTO PISLOTGRACE PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PIBIN PIRUN_REEXEC
 export PISLOTS=$T/slots PIHARDCAP=2 PIPOOLSTART=8 PISTATE=$T/state PIWAIT=1 FAKECOUNT=$T/count FAKELOG=$T/argv PIHOLDS=$T/holds FAKEOFFSET=3
 mkdir -p $T/wd; printf '(version 1)\n(allow default)\n' > $T/all.sb
 printf '0 999\n' > $T/loadvals
