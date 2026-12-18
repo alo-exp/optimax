@@ -206,7 +206,8 @@ def alive(pid, n):
     except ProcessLookupError: return False
     except PermissionError: return True
     if n % 10: return True   # every 10 s, also treat an unreaped (zombie) pirun as gone
-    try: return "Z" not in subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout
+    try: return "Z" not in subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, timeout=2).stdout
+    except subprocess.TimeoutExpired: return True   # slow ps: alive for now, rechecked next poll
     except OSError: return True
 cmd, p = sys.argv[1], sys.argv[2]
 if cmd == "running":   # running PREFIX PID STARTED TRY CHILD SLOT HOLDS HELD
