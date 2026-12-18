@@ -326,7 +326,7 @@ case ${PIHARDCAP:-} in *[!0-9]*) PIHARDCAP=;; esac
 pool_of() {  # pool_of MODEL: the quota pool a model belongs to (PIPOOLS file "GLOB POOL" lines first)
   local m=${1#omniroute/} pat pool
   if [ -n "${PIPOOLS:-}" ] && [ -r "$PIPOOLS" ]; then
-    while read -r pat pool; do case $pat in ''|\#*) continue;; esac; case $m in $pat) printf '%s' "$pool"; return;; esac; done < "$PIPOOLS"
+    while read -r pat pool || [ -n "$pat" ]; do case $pat in ''|\#*) continue;; esac; case $m in $pat) printf '%s' "$pool"; return;; esac; done < "$PIPOOLS"
   fi
   case $m in *ember-1.1-free*|*muse-ember*|muse-code/*ember*) printf ember; return;; esac
   printf '%s' "$m" | tr -c 'A-Za-z0-9._-' '_'
