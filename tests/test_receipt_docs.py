@@ -35,6 +35,18 @@ class ReceiptDocContractTests(unittest.TestCase):
             with self.subTest(contract=contract):
                 self.assertIn(contract, text)
 
+    def test_platforms_run_id_lookup_searches_every_project_folder(self):
+        # Optional doc line for r5emx/F-P2b-2 (Advisor Question E): the --run-id
+        # Claude lookup has no count bound, like the --agent-id glob.
+        text = self.document("skills/optimax/references/platforms.md")
+        for contract in (
+            "`--run-id run --session-id sid` can replace `--agent-id`",
+            "it searches every project folder, as `--agent-id` does",
+            "5 (incomplete: still running or stopped)",
+        ):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, text)
+
     def test_native_modes_points_to_receipt_finder(self):
         text = self.document("skills/optimax/references/native-modes.md")
         self.assertIn("scripts/receipt.py", text)

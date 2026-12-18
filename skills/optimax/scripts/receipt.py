@@ -320,13 +320,10 @@ def _claude_transcripts_for_run(run_id, session_id, projects_dir=None, *, explic
     root = _claude_projects(projects_dir)
     if not root.is_dir():
         return []
-    remaining, matches = 4096, []
+    matches = []
     with os.scandir(root) as projects:
         for project in projects:
             _claude_lookup_time(expired)
-            remaining -= 1
-            if remaining < 0:
-                _fail("incomplete", "Claude transcript lookup limit reached")
             if not stat.S_ISDIR(os.lstat(project.path).st_mode):
                 continue
             directory = _claude_subagents(Path(project.path), session_id)
@@ -335,9 +332,6 @@ def _claude_transcripts_for_run(run_id, session_id, projects_dir=None, *, explic
             with os.scandir(directory) as entries:
                 for entry in entries:
                     _claude_lookup_time(expired)
-                    remaining -= 1
-                    if remaining < 0:
-                        _fail("incomplete", "Claude transcript lookup limit reached")
                     if not (entry.name.startswith("agent-") and entry.name.endswith(".jsonl")
                             and stat.S_ISREG(os.lstat(entry.path).st_mode)):
                         continue
