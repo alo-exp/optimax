@@ -4500,3 +4500,28 @@ class Round6LegacyAssessTemplateDocTests(unittest.TestCase):
         self.assertNotIn("receipt_command", legacy)
         self.assertNotIn("assess_instruction", legacy)
         self.assertNotIn("prepare", legacy)
+
+
+class Round6OffSessionAssessRefusalDocTests(unittest.TestCase):
+    def test_calculator_receipts_paragraph_states_the_off_session_refusal(self):
+        # r5exh/F-P1-2: while off or unset `status` prints no templates, so a refusal for a
+        # missing non-receipt field names the missing fields and the stdin and `--json` forms
+        # instead of pointing at `status` (calculator.md:65).
+        paragraph = next(
+            line for line in read("skills/optimax/references/calculator.md").splitlines()
+            if line.startswith("- **Receipts and unverified runs.**")
+        )
+        text = normal(paragraph)
+        phrase = (
+            "while the session is off or unset, a refusal names the missing fields and the stdin and "
+            "`--json` forms instead of `status`"
+        )
+        self.assertIn(phrase, text)
+
+    def test_performance_code_anchors_the_assess_refusal_hint_to_the_session_state(self):
+        # On: the hint names both templates `status` prints. Off/unset/damaged: the refusal
+        # spells the stdin and `--json` forms itself instead of pointing at `status`.
+        source = read("skills/optimax/scripts/performance.py")
+        self.assertIn("(see assess_template or assess_json_template in `status`)", source)
+        self.assertIn("on stdin (`assess -`) or inline", source)
+        self.assertIn("(`assess --json '<request>'`)", source)

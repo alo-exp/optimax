@@ -1769,6 +1769,41 @@ class AssessErrorTests(ControllerCase):
         self.assertIn("assess needs execution_id", done.stderr)
         self.assertEqual(path.read_bytes(), damaged)
 
+    def test_a_missing_non_receipt_field_refusal_matches_the_session_state(self):
+        # r5exh/F-P1-2: while on, `status` prints both assess templates, so the refusal may point
+        # there; off, unset or on a damaged ledger (state unknown), it must name the missing fields
+        # and both request forms instead, never `status`.
+        all_fields = "run_id, score, effective_model_id, effective_effort, execution_id and verified"
+        forms = "on stdin (`assess -`) or inline (`assess --json '<request>'`)"
+        with self.subTest(state="on"):
+            done = self.cli(self.root, "u1", "s1", "assess", request=self.request(run_id=None))
+            self.assert_one_clean_line(done)
+            self.assertIn("assess needs run_id in its JSON request (see assess_template or assess_json_template in `status`)",
+                          done.stderr)
+
+        def refused(session, missing):
+            done = self.cli(self.root, "u1", session, "assess", request=self.request(**missing))
+            self.assert_one_clean_line(done)
+            return done.stderr
+
+        with self.subTest(state="unset"):
+            stderr = refused("s2", dict(run_id=None))
+            self.assertIn("assess needs run_id in its JSON request: %s, %s" % (all_fields, forms), stderr)
+            self.assertNotIn("status", stderr)
+        with self.subTest(state="off"):
+            self.ok(self.root, "u1", "s1", "off")
+            for missing, field in ((dict(run_id=None), "run_id"), (dict(score=None), "score")):
+                with self.subTest(missing=field):
+                    stderr = refused("s1", missing)
+                    self.assertIn("assess needs %s in its JSON request: %s, %s" % (field, all_fields, forms), stderr)
+                    self.assertNotIn("status", stderr)
+        with self.subTest(state="damaged"):
+            path = self.ledger(self.root, "u1")
+            path.write_bytes(path.read_bytes() + b"garbage,row\r\n")
+            stderr = refused("s1", dict(run_id=None))
+            self.assertIn("assess needs run_id in its JSON request: %s, %s" % (all_fields, forms), stderr)
+            self.assertNotIn("status", stderr)
+
 
 class PendingRunsTests(ControllerCase):
 
