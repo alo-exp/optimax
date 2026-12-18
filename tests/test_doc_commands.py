@@ -4450,3 +4450,20 @@ class Round6ExecutorTemplateDocTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
         self.assertNotIn("offers only the tiers the filled-in `models` can resolve", text)
+
+class Round6AdvisorTemplateDocTests(unittest.TestCase):
+    def test_calculator_templates_paragraph_states_the_advisor_template_rule(self):
+        # r5el/F-C1a-1: the Advisor template likewise offers only the advice levels
+        # and complexities its filled-in steps reach, and prefills an older run's
+        # models only when they cover the full Advisor ladder (calculator.md:64).
+        paragraph = next(
+            line for line in read("skills/optimax/references/calculator.md").splitlines()
+            if line.startswith("- **Templates and pending runs.**")
+        )
+        text = normal(paragraph)
+        phrase = (
+            "the advisor template likewise offers only the advice levels and complexities "
+            "its filled-in steps reach, and prefills an older run's models only when they cover "
+            "the full advisor ladder"
+        )
+        self.assertIn(phrase, text)

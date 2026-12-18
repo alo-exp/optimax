@@ -2175,6 +2175,62 @@ class TemplateTests(ControllerCase):
             result = self.ok(self.root, "u1", "s1", "prepare", request=filled)
             self.assertEqual(result["tier"], tier)
 
+    def test_restricted_current_advisor_template_offers_only_reachable_levels(self):
+        """r5el/F-C1a-1: a Codex advisor run prepared with sol-only models and step [0]
+        must offer only <medium> (complexity <low|medium>); every offered level must
+        fill and prepare as printed."""
+        models = {"sol": "sol-v1"}
+        self.ok(self.root, "u1", "s1", "on", "--platform", "codex")
+        self.ok(self.root, "u1", "s1", "prepare", request=dict(
+            platform="codex", role="advisor", models=models, available_steps=[0]))
+        template = self.ok(self.root, "u1", "s1", "status", "--platform", "codex")["prepare_advisor_template"]
+        _, text = self.body(template)
+        self.assertIn('"advice_level":"<medium>"', text)
+        self.assertIn('"complexity":"<low|medium>"', text)
+        self.assertNotIn('"advice_level":"<medium|high|super_high>"', text)
+        self.assertNotIn('"complexity":"<low|medium|high|super_high>"', text)
+        self.assertIn(json.dumps(models, sort_keys=True, separators=(",", ":")), text)
+        self.assertIn('"available_steps":[0]', text)
+        offered = json.loads(text)["advice_level"].strip("<>").split("|")
+        self.assertEqual(offered, ["medium"])
+        complexities = json.loads(text)["complexity"].strip("<>").split("|")
+        self.assertEqual(complexities, ["low", "medium"])
+        for level in offered:
+            filled = json.loads(text)
+            filled["advice_level"] = level
+            filled["purpose"] = "planning"
+            filled["complexity"] = "low"
+            filled["needed"] = True
+            result = self.ok(self.root, "u1", "s1", "prepare", request=filled)
+            self.assertEqual(result["advice_level"], level)
+
+    def test_older_advisor_run_models_not_prefilled_unless_they_cover_the_full_ladder(self):
+        """r5el/F-C1a-1 (case 2): the latest Advisor run's models are prefilled with
+        placeholder steps only when they cover the full v7 Advisor ladder; a
+        {sol}-only older run's models must not be prefilled."""
+        engine = Engine(self.root, "u1")
+        rows = []
+        engine._append(rows, "metadata", dict(root=str(engine.root), user_id="u1",
+                                              policy_version="optimal-ultra-ladder-v6"))
+        engine._append(rows, "session", dict(session="s1", enabled=True,
+                                             generation="gen-v6", source="explicit"))
+        track = engine._transition_payload("codex", "advisor", None, 0, {"sol": "sol-v1"}, [0],
+                                           "initial", None, "optimal-ultra-ladder-v6", "medium",
+                                           "codex-advisor-v6")
+        engine._append(rows, "transition", track)
+        run = dict(track, run_id="old-advisor", session="s1", user_id="u1",
+                   session_generation="gen-v6", mode="direct", policy_version="optimal-ultra-ladder-v6")
+        engine._append(rows, "launch", run)
+        engine._commit(rows)
+        engine.adopt_policy()
+        template = self.ok(self.root, "u1", "s1", "status", "--platform", "codex")["prepare_advisor_template"]
+        _, text = self.body(template)
+        self.assertIn('"advice_level":"<medium|high|super_high>"', text)
+        self.assertIn('"complexity":"<low|medium|high|super_high>"', text)
+        self.assertIn('"models":{"<family>":"<model id>"}', text)
+        self.assertNotIn('"sol":"sol-v1"', text)
+        self.assertIn('"available_steps":[<supported rung indices>]', text)
+
     def test_executor_template_falls_back_to_placeholders_when_latest_models_cover_no_tier(self):
         """A latest run whose models cover no tier's full ladder (here sol alone) must not be
         prefilled as a partial fill; the template falls back to placeholder models with all tiers."""

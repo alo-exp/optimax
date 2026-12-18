@@ -135,6 +135,36 @@ class LadderTests(unittest.TestCase):
         self.assertEqual(ladder.executor_template([], "codex"),
                          (placeholder, None, "<low|medium|high|design>"))
 
+    def test_advisor_template_offers_only_the_levels_its_steps_reach(self):
+        def run(platform, models, steps, policy_version=ladder.POLICY_VERSION):
+            return dict(platform=platform, role="advisor", tier=None, models=models,
+                        available_steps=steps, policy_version=policy_version)
+
+        placeholder = {"<family>": "<model id>"}
+        # Case 1: newest current-policy advisor run, its models and steps.
+        self.assertEqual(ladder.advisor_template([run("codex", {"sol": "sol-v1"}, [0])], "codex"),
+                         ({"sol": "sol-v1"}, [0], "<medium>", "<low|medium>"))
+        self.assertEqual(ladder.advisor_template([run("codex", {"sol": "sol-v1", "astra": "astra-v1"}, [0, 1])], "codex"),
+                         ({"sol": "sol-v1", "astra": "astra-v1"}, [0, 1], "<medium|high>", "<low|medium|high>"))
+        self.assertEqual(ladder.advisor_template([run("codex", {"sol": "sol-v1", "astra": "astra-v1"}, [0, 1, 2])], "codex"),
+                         ({"sol": "sol-v1", "astra": "astra-v1"}, [0, 1, 2], "<medium|high|super_high>", "<low|medium|high|super_high>"))
+        self.assertEqual(ladder.advisor_template([run("claude", {"opus": "opus-v1"}, [0])], "claude"),
+                         ({"opus": "opus-v1"}, [0], "<medium>", "<low|medium>"))
+        claude_all = {"opus": "opus-v1", "fable": "fable-v1"}
+        self.assertEqual(ladder.advisor_template([run("claude", claude_all, [0, 1, 2, 3])], "claude"),
+                         (claude_all, [0, 1, 2, 3], "<medium|high|super_high>", "<low|medium|high|super_high>"))
+        # Case 2: latest (older-policy) run's models cover the full v7 advisor ladder.
+        older_full = run("codex", {"sol": "sol-v1", "astra": "astra-v1"}, [0, 1, 2],
+                         policy_version=ladder.SIXTH_POLICY_VERSION)
+        self.assertEqual(ladder.advisor_template([older_full], "codex"),
+                         ({"sol": "sol-v1", "astra": "astra-v1"}, None, "<medium|high|super_high>", "<low|medium|high|super_high>"))
+        # Case 3: older run covering only part of the ladder must not be prefilled.
+        older_sol = run("codex", {"sol": "sol-v1"}, [0], policy_version=ladder.SIXTH_POLICY_VERSION)
+        self.assertEqual(ladder.advisor_template([older_sol], "codex"),
+                         (placeholder, None, "<medium|high|super_high>", "<low|medium|high|super_high>"))
+        self.assertEqual(ladder.advisor_template([], "codex"),
+                         (placeholder, None, "<medium|high|super_high>", "<low|medium|high|super_high>"))
+
     def test_latest_executor_ladders_are_exact(self):
         expected = {
             "claude": [("haiku", "high"), ("haiku", "xhigh"), ("haiku", "max"), ("sonnet", "high"),
