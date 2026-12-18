@@ -630,7 +630,7 @@ while :; do
   fi
   WASRESUME=; [ $NEXT = resume ] && WASRESUME=1
   t0=$(date +%s)
-  if [ -n "$FH" ]; then export PI_FREEHAND=1; fi
+  if [ -n "$FH" ]; then export PI_FREEHAND=1; else unset PI_FREEHAND; fi
   SPAWNPREV=$!; INGAP=1
   PATH=$LPATH timeout -k 30 "$TO" sandbox-exec -f "$SB" "$PIBIN" -p "${LEAN[@]}" "${PIARGS[@]}" --mode json --agent-dir "$AD" "${SARGS[@]}" \
     --model "$MODEL" --thinking "$TH" <<< "$P" > "$OUT.events.jsonl" 2> "$OUT.stderr" &
