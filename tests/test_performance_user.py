@@ -431,16 +431,16 @@ class DashSessionCommandTests(unittest.TestCase):
                 with patch.object(activation, "_WINDOWS", windows), \
                         patch.object(_hostcase, "is_windows", return_value=windows):
                     text = performance._ready_command("/tmp/p", "-abc", "claude")("me")
-                    self.assertIn(" --session=-abc on --user me", text)
+                    self.assertIn(" --session=%s on --user me" % _hostcase.quote("-abc"), text)
                     self.assertNotIn("--session -abc", text)
-                    self.assertIn(" --session abc on --user me",
+                    self.assertIn(" --session %s on --user me" % _hostcase.quote("abc"),
                                   performance._ready_command("/tmp/p", "abc", "claude")("me"))
 
     def check_printed_commands_parse_with_performance_py(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             text = performance._ready_command(str(root), "-abc", "claude")("bob")
-            self.assertIn(" --session=-abc on --user bob", text)
+            self.assertIn(" --session=%s on --user bob" % _hostcase.quote("-abc"), text)
             if len(str(root)) > 300:
                 self.assertIn("<project-root>", text)
             command = _hostcase.split(text)
