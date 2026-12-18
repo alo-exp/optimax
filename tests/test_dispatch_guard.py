@@ -846,6 +846,20 @@ class ClaudeUnscoredTests(GuardCase):
         self.assertEqual(example["models"], MODELS)
         self.assertEqual(example["available_steps"], "<ladder step indices available>")
 
+    def test_example_offers_only_the_tier_a_restricted_run_can_prepare(self):
+        # r5ehi/F-P2a-1: a Claude low run prepared with steps [0] reaches only the low
+        # floor, so the guard's printed example must offer `<low>` alone, not
+        # `<low|medium|high>` (whose medium/high fills prepare refuses).
+        self.engine_.prepare(SESSION, "claude", "executor", "low", MODELS, [0])
+        example = request_from_reason(self.denial(self.claude_payload()))
+        self.assertEqual(example["tier"], "<low>")
+        self.assertEqual(example["models"], MODELS)
+        self.assertEqual(example["available_steps"], [0])
+        filled = dict(example, tier="low")
+        prepared = self.engine_.prepare(SESSION, filled["platform"], "executor", filled["tier"],
+                                        filled["models"], filled["available_steps"])
+        self.assertEqual(prepared["tier"], "low")
+
     def test_example_is_never_built_from_an_advisor_launch(self):
         advisor_steps = _steps("claude", None, role="advisor")
         self.engine_.prepare(SESSION, "claude", "advisor", None, MODELS, advisor_steps)

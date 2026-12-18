@@ -98,6 +98,25 @@ class LadderTests(unittest.TestCase):
         design = run("codex", "design", {"astra": "astra-v1", "sol": "sol-v1"}, [0, 1, 2])
         self.assertEqual(ladder.executor_template([ordinary, design], "codex"),
                          ({"terra": "terra-v1", "sol": "sol-v1"}, [0, 5], "<low|medium|high>"))
+        # (1b) A restricted current ordinary run offers exactly the tiers its printed
+        # models and steps can prepare: every step inside the tier ladder, the families
+        # at those steps among the models, and the largest step at or above the floor.
+        codex_restricted = run("codex", "low", {"terra": "terra-v1"}, [0, 1])
+        self.assertEqual(ladder.executor_template([codex_restricted], "codex"),
+                         ({"terra": "terra-v1"}, [0, 1], "<low|medium>"))
+        claude_low = run("claude", "low", {"haiku": "haiku-v1"}, [0])
+        self.assertEqual(ladder.executor_template([claude_low], "claude"),
+                         ({"haiku": "haiku-v1"}, [0], "<low>"))
+        claude_all_models = {"haiku": "haiku-v1", "sonnet": "sonnet-v1",
+                             "opus": "opus-v1", "fable": "fable-v1"}
+        claude_all = run("claude", "low", claude_all_models, list(range(9)))
+        self.assertEqual(ladder.executor_template([claude_all], "claude"),
+                         (claude_all_models, list(range(9)), "<low|medium|high>"))
+        # No tier qualifies from the printed models and steps (step 0 is terra, absent
+        # from a sol-only model set): fall through to the placeholder cases.
+        unfillable = run("codex", "low", {"sol": "sol-v1"}, [0])
+        self.assertEqual(ladder.executor_template([unfillable], "codex"),
+                         (placeholder, None, "<low|medium|high|design>"))
         # (2) No current ordinary run: the latest run's models, exactly the tiers whose full
         # current-policy ladder they cover, with placeholder steps (None).
         self.assertEqual(ladder.executor_template([design], "codex"),

@@ -4402,7 +4402,7 @@ class Round5CalculatorDocTests(unittest.TestCase):
 class Round5ExecutorTemplateDocTests(unittest.TestCase):
     def test_calculator_templates_paragraph_states_the_executor_tier_models_rule(self):
         # F3 (r4ehi/F-P1-2): the Executor template is ready to fill because its tier offers only
-        # the tiers its filled-in models can resolve under the current policy; design-run or
+        # the tiers its filled-in models and steps can prepare as printed; design-run or
         # older-policy models that cannot fill an ordinary tier must not be paired with one.
         paragraph = next(
             line for line in read("skills/optimax/references/calculator.md").splitlines()
@@ -4411,7 +4411,7 @@ class Round5ExecutorTemplateDocTests(unittest.TestCase):
         text = normal(paragraph)
         for phrase in (
             "copy a template and fill the placeholders",
-            "offers only the tiers the filled-in `models` can resolve",
+            "offers only the tiers its filled-in `models` and steps can prepare as printed under the current policy",
             "newest current-policy ordinary run",
             "latest run's models for exactly the tiers whose full ladder they cover",
             "when they cover none",
@@ -4427,3 +4427,26 @@ class Round5ExecutorTemplateDocTests(unittest.TestCase):
         self.assertIn("executor_template(executor_runs, platform, POLICY_VERSION)", source)
         helper = read("skills/optimax/scripts/ladder.py")
         self.assertIn("def executor_template(runs, platform=None, policy_version=POLICY_VERSION):", helper)
+
+
+class Round6ExecutorTemplateDocTests(unittest.TestCase):
+    def test_calculator_templates_paragraph_states_the_executor_template_steps_rule(self):
+        # r5e0/F-C1a-1: the Executor template offers only the tiers its filled-in
+        # `models` and steps can prepare as printed: the newest current-policy
+        # ordinary run's models and steps with the tiers those steps reach, otherwise
+        # the latest run's models for the tiers whose full ladder they cover.
+        paragraph = next(
+            line for line in read("skills/optimax/references/calculator.md").splitlines()
+            if line.startswith("- **Templates and pending runs.**")
+        )
+        text = normal(paragraph)
+        for phrase in (
+            "the executor template offers only the tiers its filled-in `models` and steps can prepare as printed under the current policy",
+            "the newest current-policy ordinary run's models and steps with the ordinary tiers those steps reach",
+            "(a step at or above the tier's floor)",
+            "otherwise the latest run's models for exactly the tiers whose full ladder they cover",
+            "with placeholder steps; when they cover none, placeholder models with all four tiers",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        self.assertNotIn("offers only the tiers the filled-in `models` can resolve", text)
