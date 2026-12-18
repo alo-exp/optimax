@@ -192,6 +192,45 @@ def _shell_word(value):
     return activation._shell_path(value, "<path>", windows=sys.platform == "win32")
 
 
+def _discards_session_rows(session, discarded, retained_rows):
+    """Whether a damaged-ledger cut discards a row that touches `session`.
+
+    A discarded session or launch row touches the session when its data names
+    the session, or when its data cannot be parsed (a session or launch row
+    whose data cannot be parsed may be this session's). A discarded assessment
+    row touches it when its run_id column belongs to a run of this session,
+    whether that launch is in the discarded tail or in the retained rows. The
+    run_id is read from the row's run_id column (the launch projection of an
+    assessment row), so it needs no data parsing.
+    """
+    session_runs = set()
+    for rows in (discarded, retained_rows):
+        for row in rows:
+            if row.get("event_type") != "launch":
+                continue
+            try:
+                data = json.loads(row["data"])
+            except (TypeError, ValueError, RecursionError):
+                continue
+            if isinstance(data, dict) and data.get("session") == session and isinstance(data.get("run_id"), str):
+                session_runs.add(data["run_id"])
+    for row in discarded:
+        event_type = row.get("event_type")
+        if event_type in ("session", "launch"):
+            try:
+                data = json.loads(row["data"])
+            except (TypeError, ValueError, RecursionError):
+                return True
+            if isinstance(data, dict) and data.get("session") == session:
+                return True
+            if not isinstance(data, dict):
+                return True
+        elif event_type == "assessment":
+            if row.get("run_id") in session_runs:
+                return True
+    return False
+
+
 def _dispatch_compatible(session):
     """Whether `session` passes the session-id grammar `prepare`, the guard and `receipt.py` accept."""
     return isinstance(session, str) and _SESSION_ID.fullmatch(session) is not None and set(session) != {"."}
@@ -2537,10 +2576,17 @@ class Engine:
             self._replace_ledger_bytes(access, written)
         healthy = checker._inspect(written)["first_bad"] is None
         # The pending runs this off ends, replayed from the retained rows. With no replayable
-        # prefix (first row bad), or when _state raises on the kept prefix, report null (None),
-        # never []: [] would claim nothing was excluded when off cannot know (F2c).
-        excluded = [] if latest is False else None
-        if latest is not False:
+        # prefix (first row bad), when the cut discards rows touching this session, or when
+        # _state raises on the kept prefix, report null (None), never []: [] would claim
+        # nothing was excluded when off cannot know (F2c, r5e0/F-C1a-2). The discarded-rows
+        # check comes before the latest-is-False shortcut below, because a discarded tail
+        # can hold a later "on" and its launches, so a repeat off is not known either.
+        no_replayable_prefix = found["keep_bytes"] is None and bad is not None
+        cut_discards_session = cut and _discards_session_rows(
+            session, recorded_rows[found["valid_rows"]:], rows)
+        unknown_excluded = no_replayable_prefix or cut_discards_session
+        excluded = None if unknown_excluded else ([] if latest is False else None)
+        if latest is not False and not unknown_excluded:
             if found["keep_bytes"] is not None:
                 try:
                     kept_rows, _bound = checker._parse_ledger_bytes(found["keep_bytes"])

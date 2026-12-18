@@ -4395,7 +4395,8 @@ class Round5CalculatorDocTests(unittest.TestCase):
         # Code anchor: the lenient-off builder defaults to null when there is no
         # replayable prefix (and on a _state failure), never silently to [].
         source = read("skills/optimax/scripts/performance.py")
-        self.assertIn("excluded = None if no_replayable_prefix or cut_discards_session else ([] if latest is False else None)", source)
+        self.assertIn("unknown_excluded = no_replayable_prefix or cut_discards_session", source)
+        self.assertIn("excluded = None if unknown_excluded else ([] if latest is False else None)", source)
         self.assertIn("no_replayable_prefix = found[\"keep_bytes\"] is None and bad is not None", source)
         self.assertIn("cut_discards_session = cut and _discards_session_rows(", source)
         self.assertIn("pending_runs_excluded_by_off=excluded", source)

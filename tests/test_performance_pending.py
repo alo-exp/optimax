@@ -141,7 +141,8 @@ class PendingRunTests(unittest.TestCase):
         # the cut discards its launch row, so a replay of the prefix would
         # present a partial (empty) pending list as complete. It is null.
         self.prepare("2026-12-04T10:00:00+00:00")
-        early = list(csv.reader(self.engine.path.open(newline="", encoding="utf-8")))
+        with self.engine.path.open(newline="", encoding="utf-8") as stream:
+            early = list(csv.reader(stream))
         early[3][2] = "not-a-time"  # row 3: the transition before the launch
         buffer = io.StringIO(newline="")
         csv.writer(buffer).writerows(early)
