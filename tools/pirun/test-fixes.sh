@@ -2844,6 +2844,27 @@ t_doc_hardcap_global_lock() {
 }
 
 
+t_pools_last_line_without_newline() {
+  # pool_of reads PIPOOLS; a last line without a trailing newline must still count.
+  # Pool check: the pool state file $PISTATE/pools/<pool> (and slot pool file) after the run.
+  local rcA rcB have_zz1 have_sp1 have_zz2
+  printf 'special/m1 zzpool' > "$C/pools"
+  PIPOOLS=$C/pools runp --out "$C/o1" --model omniroute/special/m1 --prompt finish; rcA=$?
+  have_zz1=0; [ -f "$PISTATE/pools/zzpool" ] && have_zz1=1
+  have_sp1=0; [ -f "$PISTATE/pools/special_m1" ] && have_sp1=1
+  echo "     after no-newline run: zzpool=$have_zz1 special_m1=$have_sp1 pools=$(ls "$PISTATE/pools" 2>/dev/null | tr '\n' ' ')"
+  rm -rf "${PISTATE:?}/pools"
+  printf 'special/m1 zzpool\n' > "$C/pools"
+  PIPOOLS=$C/pools runp --out "$C/o2" --model omniroute/special/m1 --prompt finish; rcB=$?
+  have_zz2=0; [ -f "$PISTATE/pools/zzpool" ] && have_zz2=1
+  check "pools last line: rc 0 without newline" '[ "$rcA" = 0 ]' "$C/o1"
+  check "pools last line: zzpool without newline" '[ "$have_zz1" = 1 ]' "$C/o1"
+  check "pools last line: not special_m1 without newline" '[ "$have_sp1" = 0 ]' "$C/o1"
+  check "pools last line: rc 0 with newline" '[ "$rcB" = 0 ]' "$C/o2"
+  check "pools last line: zzpool with newline" '[ "$have_zz2" = 1 ]' "$C/o2"
+}
+
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
