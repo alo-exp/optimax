@@ -2591,6 +2591,44 @@ t_path_relative_invocation_keeps_shim() {
   check "relative invoked: first PATH entry is shim dir" '[ "$firstpath" = "$shimdir" ]' "$C/out"
 }
 
+t_usage_hold_zero_rejected() {
+  local bg rc exited err reason
+  runp --hold-on 503 --hold 0 --max-hold 5 --prompt down > "$C/run0.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  exited=0
+  if _wait_bg "$bg" 100; then exited=1; fi
+  if [ "$exited" != 1 ]; then _stop_bg "$C/out" "$bg"; fi
+  wait "$bg" 2>/dev/null; rc=$?
+  [ "$exited" = 1 ] || rc=999
+  reason=$(field "$C/out" reason)
+  err=$(cat "$C/out.stderr" 2>/dev/null)
+  check "hold0: exited within 20s bound" '[ "$exited" = 1 ]' "$C/out"
+  check "hold0: rc 2" '[ $rc = 2 ]' "$C/out"
+  check "hold0: .exit is 2" '[ "$(cat $C/out.exit 2>/dev/null)" = 2 ]' "$C/out"
+  check "hold0: reason launch-failed" '[ "$reason" = launch-failed ]' "$C/out"
+  check "hold0: stderr names --hold" 'printf "%s" "$err" | grep -q -- "--hold"' "$C/out"
+  runp --out "$C/out2" --hold-on 503 --hold 1 --max-hold 5 --prompt down > "$C/run1.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  exited=0
+  if _wait_bg "$bg" 100; then exited=1; fi
+  if [ "$exited" != 1 ]; then _stop_bg "$C/out2" "$bg"; fi
+  wait "$bg" 2>/dev/null; rc=$?
+  [ "$exited" = 1 ] || rc=999
+  check "hold1: exited within 20s bound" '[ "$exited" = 1 ]' "$C/out2"
+  check "hold1: rc 75" '[ $rc = 75 ]' "$C/out2"
+  check "hold1: reason capacity-exhausted" '[ "$(field $C/out2 reason)" = capacity-exhausted ]' "$C/out2"
+}
+
+t_doc_hold_at_least_one() {
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh hline rline
+  rline=$(grep -F '| `--hold SECS`' "$readme" 2>/dev/null | head -1)
+  hline=$(grep -- "--hold SECS" "$pirun" 2>/dev/null | head -1)
+  if [ -z "$hline" ]; then hline=$(grep -i "hold --hold\|--hold SECS\|hold SECS" "$pirun" 2>/dev/null | head -1); fi
+  check "doc hold>=1: README --hold row says at least 1" 'printf "%s" "$rline" | grep -qE "at least 1|>= 1"' ""
+  check "doc hold>=1: pirun header --hold says at least 1" 'printf "%s" "$hline" | grep -qE "at least 1|>= 1"' ""
+  return 0
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
