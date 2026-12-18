@@ -2865,6 +2865,36 @@ t_pools_last_line_without_newline() {
 }
 
 
+t_doc_resume_only_when_retried_or_held() {
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh rpara hpara
+  rpara=$(grep -A2 'A try that failed' "$readme" 2>/dev/null | head -3)
+  hpara=$(grep -A2 'after an assistant turn' "$pirun" 2>/dev/null | head -3)
+  check "doc resume: README says continue only when retried (--retry-on) or held (--hold-on)" 'printf "%s" "$rpara" | grep -qi "only when" && printf "%s" "$rpara" | grep -q -- "--retry-on" && printf "%s" "$rpara" | grep -q -- "--hold-on"' ""
+  check "doc resume: header says continue only when retried (--retry-on) or held (--hold-on)" 'printf "%s" "$hpara" | grep -qi "only when" && printf "%s" "$hpara" | grep -q -- "--retry-on" && printf "%s" "$hpara" | grep -q -- "--hold-on"' ""
+  return 0
+}
+
+t_resume_not_without_retry_or_hold() {
+  # Retrospective coverage: pins current code (passes before and after the doc fix).
+  local rc1 rc2
+  cat > "$C/resumefail.sh" <<'RFEOF'
+#!/bin/bash
+cat > /dev/null
+echo '{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse"}}'
+echo '{"type":"auto_retry_end","success":false,"finalError":"503: overloaded"}'
+exit 1
+RFEOF
+  chmod +x "$C/resumefail.sh"
+  runp --out "$C/r1" --pi "$C/resumefail.sh" --prompt go; rc1=$?
+  runp --out "$C/r2" --pi "$C/resumefail.sh" --prompt go --retry-on 503 --tries 2 --backoff 1; rc2=$?
+  echo "     rc1=$rc1 rc2=$rc2"
+  echo "     args.all:"; cat "$FAKELOG.args.all" 2>/dev/null | sed 's/^/       /'
+  check "resume pin: no-retry rc 1 tries 1" '[ "$rc1" = 1 ] && [ "$(field $C/r1 tries)" = 1 ]' "$C/r1"
+  check "resume pin: no-retry no --continue" '! grep -q -- "--continue" "$C/r1.events.jsonl" 2>/dev/null && ! grep -q "resumes the session" "$C/r1.model" 2>/dev/null' "$C/r1"
+  check "resume pin: retried run resumes (model line + tries 2)" '[ "$(field $C/r2 tries)" = 2 ] && grep -q "resumes the session" "$C/r2.model" 2>/dev/null' "$C/r2"
+}
+
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
