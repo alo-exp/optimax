@@ -580,6 +580,7 @@ for line in lines:
 finish() {  # finish RC REASON SIGNAL: free the slot, then report, .stop and .exit, in that order
   [ -n "$DONE" ] && return
   local _rep=$REPORT; [ -n "$REPORTRIED" ] && _rep=; REPORTRIED=1
+  : > "$OUT.child"
   slot_free; rec ended "$1" "$2" "$3" "$k" "$HOLDS" "$HELD" "$_rep"; echo "$1" > "$OUT.exit"; FINRC=$1; DONE=1
   [ "$(cat "$OUT.lock/pid" 2>/dev/null)" = $$ ] && rm -rf "$OUT.lock"
 }
