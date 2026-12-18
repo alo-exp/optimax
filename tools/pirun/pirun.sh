@@ -600,9 +600,10 @@ rec running 1 "" "" "$HOLDS" "$HELD"
 [ -r "$SB" ] || launch_failed 125 "cannot read sandbox profile $SB"
 command -v "$PIBIN" > /dev/null 2>&1 && [ -x "$(command -v "$PIBIN")" ] || launch_failed 127 "pi not found: $PIBIN"
 [ -n "${PISESSROOT:-}" ] && PISESSROOT=$(abs "$PISESSROOT")
-cd "$WD" 2>/dev/null || launch_failed 125 "cannot cd to $WD"
 SELF=$0; while [ -L "$SELF" ]; do _l=$(readlink "$SELF"); case $_l in /*) SELF=$_l;; *) SELF=$(dirname "$SELF")/$_l;; esac; done
-RDIR=$(cd "$(dirname "$SELF")" && pwd); LPATH=$PATH
+RDIR=$(cd "$(dirname "$SELF")" && pwd)
+cd "$WD" 2>/dev/null || launch_failed 125 "cannot cd to $WD"
+LPATH=$PATH
 [ "${PIHEAVYPATH:-1}" != 0 ] && [ -d "$RDIR/shim" ] && LPATH=$RDIR/shim:$PATH   # heavy commands in lanes queue (piheavy.sh)
 fp() { if git -C "$WD" rev-parse --git-dir > /dev/null 2>&1; then { git -C "$WD" rev-parse HEAD; git -C "$WD" status --porcelain; } 2>/dev/null | cksum; else echo none; fi; }
 SESS=${PISESSROOT:-$AD/pirun-sessions}/$(basename "$OUT")-$(printf '%s' "$OUT" | cksum | cut -d" " -f1)   # under the agent dir: lane sandboxes can write there
