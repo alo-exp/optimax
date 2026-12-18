@@ -1976,11 +1976,11 @@ class Engine:
                          ("effective_model_id", '"<model id from the receipt>"'),
                          ("effective_effort", '"<effort from the receipt>"'),
                          ("execution_id", '"<agent or thread id>"'), ("verified", "<true|false>")]
-        # A recorded legacy id that is not dispatch-compatible would be refused by `prepare` and
-        # `receipt.py`, so status prints no prepare or receipt template for it; `assess` only labels
-        # the session, so its stdin template stays.
+        # A recorded legacy id that is not dispatch-compatible would be refused by `prepare`, the
+        # guard and `receipt.py`, so status prints no prepare or receipt template for it; `assess`
+        # only labels the session, so its templates stay.
         if not _dispatch_compatible(session):
-            return dict(assess_template=command("assess", assess_fields))
+            return dict(assess_template=command("assess", assess_fields), assess_json_template=one_line("assess", assess_fields))
         platforms = [platform] if platform in ("claude", "codex") else ["claude", "codex"]
         receipt = " or ".join(_receipt_commands(platforms, session, None, windows))
         return dict(
