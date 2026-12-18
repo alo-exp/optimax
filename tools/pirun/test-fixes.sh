@@ -1046,6 +1046,7 @@ t_hold_timing_sigkill_after_quota_hold_counts_try() {
   wait "$bg" 2>/dev/null; rc=$?
   i=0
   while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  [ -e "$C/out.exit" ] || echo "     diag exit-poll-timeout: stop=$(cat $C/out.stop 2>/dev/null) ppid=$( [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null && echo alive || echo gone) bg=$(kill -0 "$bg" 2>/dev/null && echo alive || echo gone)"
   kill "$dummy" 2>/dev/null; wait "$dummy" 2>/dev/null
   rm -rf "$PISLOTS/s1"
   echo "$bg" >> "$C/pids"; [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"; echo "$dummy" >> "$C/pids"
@@ -3174,6 +3175,54 @@ SLOWEOF
 }
 
 
+
+
+t_watcher_timing_slow_ps_delays_exit() {
+  # Pin: a slow ps cannot delay the SIGKILL watcher's .exit past the 20 s
+  # poll bound below. A PATH ps shim stalls 60 s on stat (exec sleep, so the
+  # recorded pid is the sleep); the watcher must bound ps, treat a timeout
+  # as still alive for now, and still record 137/killed within 100 x 0.2 s.
+  local bg ppid rc i childpid slotpath real_ps sawexit tries spid
+  real_ps=$(command -v ps)
+  mkdir -p "$C/shimbin"
+  cat > "$C/shimbin/ps" <<EOS2
+#!/bin/bash
+case "\$*" in
+  *stat*) echo \$\$ >> "$C/pids"; echo \$\$ >> "$C/ps.pids"; : > "$C/ps.stalled"; exec sleep 60;;
+  *) exec "$real_ps" "\$@";;
+esac
+EOS2
+  chmod +x "$C/shimbin/ps"
+  cat > "$C/slowfake.sh" <<'SLOWEOF'
+#!/bin/bash
+cat > /dev/null
+echo '{"type":"tool_execution_start"}'
+i=0; while [ $i -lt 300 ]; do sleep 0.2; i=$((i+1)); done
+SLOWEOF
+  chmod +x "$C/slowfake.sh"
+  rm -f "$C/ps.stalled" "$C/ps.pids"
+  PATH="$C/shimbin:$PATH" runp --out "$C/out" --pi "$C/slowfake.sh" --prompt go --timeout 60 >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  ppid=; childpid=; i=0
+  while [ $i -lt 100 ]; do ppid=$(field "$C/out" pid 2>/dev/null); childpid=$(field "$C/out" child 2>/dev/null); if [ -n "$ppid" ] && [ -n "$childpid" ] && [ "$childpid" != 0 ]; then break; fi; sleep 0.2; i=$((i+1)); done
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+  slotpath=$(field "$C/out" slot 2>/dev/null)
+  check "slow ps: run running with slot and child" '[ -n "$ppid" ] && [ -n "$childpid" ] && [ -n "$slotpath" ]' "$C/out"
+  sleep 13
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  if _wait_bg "$bg" 50; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=$?; fi
+  sawexit=0; i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  [ -e "$C/out.exit" ] && sawexit=1
+  tries=$(field "$C/out" tries 2>/dev/null)
+  check "slow ps: ps stall actually hit" '[ -e "$C/ps.stalled" ]' "$C/out"
+  check "slow ps: .exit 137 within old 20s poll" '[ "$sawexit" = 1 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 137 ]' "$C/out"
+  check "slow ps: reason killed tries recorded" '[ "$(field $C/out reason)" = killed ] && [ -n "$tries" ]' "$C/out"
+  echo "     slow-ps: rc=$rc sawexit=$sawexit poll_i=$i stop=$(cat $C/out.stop 2>/dev/null)"
+  if [ -f "$C/ps.pids" ]; then while read -r spid; do case $spid in ''|*[!0-9]*) continue;; esac; kill -KILL "$spid" 2>/dev/null; done < "$C/ps.pids"; fi
+  if [ -n "$childpid" ] && kill -0 "$childpid" 2>/dev/null; then kill -KILL "$childpid" 2>/dev/null; wait "$childpid" 2>/dev/null; :; fi
+}
 
 t_lock_timing_term_releases_held_locks() {
   # TERM while pirun holds $PSF.lock (waiting on starts.lock, hence also
