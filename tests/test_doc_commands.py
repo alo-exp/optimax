@@ -1629,6 +1629,10 @@ class ChangelogRound6DocTests(DocTestCase):
         self.assertDocHasAll(text, ("an `assess` refusal for a legacy session prints a receipt command `receipt.py` accepts",), "the CHANGELOG bullet")
         self.assertDocLacks(text, "for a legacy id.", "the CHANGELOG bullet")
 
+    def test_b5_off_or_unset_assess_refusal_names_the_missing_fields_and_forms(self):
+        text = self.bullet("An `assess` refusal for an off or unset session")
+        self.assertDocHasAll(text, ("names the missing fields and the stdin and `--json` forms instead of pointing at `status` templates it does not print",), "the CHANGELOG bullet")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
