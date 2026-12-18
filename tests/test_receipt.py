@@ -329,6 +329,45 @@ class ClaudeReceiptTests(ReceiptTestCase):
         self.assertEqual(out["execution_id"], LIVE_AGENT)
         self.assertEqual(out["source_path"], str(path))
 
+    def test_run_lookup_searches_every_project_folder_beyond_the_rejected_count_bound(self):
+        # r5emx/F-P2b-2: the --run-id scan must not stop after a count budget and
+        # exit 5 (incomplete: still running or stopped) when a unique match sits
+        # in a later folder. The --agent-id glob has no such bound.
+        run = "e" * 32
+        marker = "optimax-run: " + run
+        path = self.live_path()
+        lines = path.read_bytes().split(b"\n")
+        first = json.loads(lines[0])
+        first["message"]["content"] = marker
+        lines[0] = json.dumps(first).encode()
+        path.write_bytes(b"\n".join(lines))
+        for index in range(4101):
+            (self.projects / f"empty-project-{index}").mkdir()
+        code, out, err = self.run_script("claude", "--session-id", LIVE_SESSION, "--run-id", run,
+                                         "--projects-dir", str(self.projects))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["execution_id"], LIVE_AGENT)
+        self.assertEqual(out["source_path"], str(path))
+
+    def test_run_lookup_expired_deadline_still_stops_the_scan(self):
+        # Pin for r5emx/F-P2b-2: removing the count bound keeps the time bound for
+        # callers that pass `expired` (only the guard does), so an expired scan
+        # still stops instead of reading every transcript.
+        spec = importlib.util.spec_from_file_location("receipt_under_test", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        path = self.live_path()
+        lines = path.read_bytes().split(b"\n")
+        first = json.loads(lines[0])
+        first["message"]["content"] = "optimax-run: " + "f" * 32
+        lines[0] = json.dumps(first).encode()
+        path.write_bytes(b"\n".join(lines))
+        with self.assertRaises(module.ReceiptError) as caught:
+            module.claude_agents_for_run("f" * 32, LIVE_SESSION, self.projects,
+                                         expired=lambda: True)
+        self.assertEqual(caught.exception.error, "incomplete")
+        self.assertIn("deadline", caught.exception.details["message"])
+
     def test_session_id_narrows_and_wrong_session_is_not_found(self):
         code, out, err = self.claude(LIVE_AGENT, "--session-id", LIVE_SESSION)
         self.assertEqual(code, 0, err)
