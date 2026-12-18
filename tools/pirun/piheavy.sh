@@ -23,7 +23,17 @@ if [ "$ME" != piheavy.sh ]; then
   for _d in "${_pp[@]}"; do
     [ -n "$_d" ] || continue; _dd=$(cd "$_d" 2>/dev/null && pwd) || continue
     [ "$_dd" = "$DIR" ] && continue
-    [ -x "$_d/$ME" ] && [ ! -d "$_d/$ME" ] && { REAL=$_d/$ME; break; }
+    [ -x "$_d/$ME" ] && [ ! -d "$_d/$ME" ] || continue
+    _cand=$_d/$ME; _seen=0; _tgt=
+    while [ -L "$_cand" ]; do
+      [ "$_seen" -lt 20 ] || break
+      _tgt=$(readlink "$_cand" 2>/dev/null) || break
+      [ -n "$_tgt" ] || break
+      case $_tgt in /*) _cand=$_tgt;; *) _cand=$(dirname "$_cand")/$_tgt;; esac
+      _seen=$((_seen+1))
+    done
+    case $(basename "$_cand") in piheavy.sh) continue;; esac
+    REAL=$_d/$ME; break
   done
   [ -n "$REAL" ] || { echo "piheavy: $ME not found on PATH" >&2; exit 127; }
   set -- "$REAL" "$@"; NAME=$ME
