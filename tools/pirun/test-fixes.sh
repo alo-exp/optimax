@@ -135,6 +135,15 @@ t_harness_pirun_top_clears_ambient_settings() {
   check "pirun top: unset does not name PIHEAVYDIR PISTATE PISLOTS PIHOLDS" '! printf "%s\n" "$before" | grep "^[[:space:]]*unset" | grep -Eq "(PIHEAVYDIR|PISTATE|PISLOTS|PIHOLDS)"' ""
 }
 
+t_harness_slowpid_trap_before_pid() {
+  local line before after
+  line=$(grep 'slowpid)' "$HERE/testlib.sh" | head -1)
+  before=$(printf '%s' "$line" | awk '{ i=index($0,"trap"); print substr($0,1,i-1) }')
+  after=$(printf '%s' "$line" | awk '{ i=index($0,"trap"); print substr($0,i) }')
+  check "slowpid: trap appears before pid write" '! printf "%s" "$before" | grep -q "FAKECOUNT.pid" && printf "%s" "$after" | grep -q "trap"' ""
+  check "slowpid: pid write appears after trap" 'printf "%s" "$after" | grep -q "FAKECOUNT.pid"' ""
+}
+
 # rec FILE N: print record N (1-based) of a --end---separated log ($FAKELOG.stdin.all / .args.all)
 rec() { awk -v n="$2" 'BEGIN { r=1 } /^--end--$/ { r++; next } r==n' "$1"; }
 
