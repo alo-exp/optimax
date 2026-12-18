@@ -2895,6 +2895,79 @@ RFEOF
 }
 
 
+t_watcher_timing_survives_unrunnable_ps() {
+  # Link farm with everything pirun needs but no ps: alive() must treat an
+  # unrunnable ps as "alive", not die. Kill pirun after poll 10; the watcher
+  # must still write .exit 137 killed and free the slot.
+  local farm t src bg ppid rc i slotpath childpid alive13 _tbdir
+  _tbdir=${HERE:?}
+  farm=$C/farm; mkdir -p "${farm:?}"
+  for t in bash date tr cat tail cut awk mv mkdir rmdir rm sleep timeout sandbox-exec git cksum stat ls readlink dirname basename sed grep head uname env mktemp seq; do
+    src=$(command -v "$t" 2>/dev/null) || continue
+    case $src in */shim/*) src=$(python3 -I -B -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$src" 2>/dev/null) ;; esac
+    case $t in bash) src=/bin/bash;; rm) src=/bin/rm;; esac
+    [ -n "$src" ] && [ -x "$src" ] && ln -s "${src:?}" "${farm:?}/$t"
+  done
+  realpy=
+  for _cand in /opt/homebrew/bin/python3 /usr/bin/python3; do [ -x "$_cand" ] && { realpy=$_cand; break; }; done
+  [ -n "$realpy" ] || realpy=$(type -P python3 2>/dev/null)
+  case $realpy in */shim/*) realpy=$(python3 -I -B -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$realpy" 2>/dev/null) ;; esac
+  [ -n "$realpy" ] && ln -s "${realpy:?}" "${farm:?}/python3"
+  # also expose pirun's own shim dir findable from the farm PATH (LPATH prepends it inside pirun anyway)
+  check "watcher ps: farm has no ps" 'PATH="$farm" command -v ps >/dev/null 2>&1; [ $? -ne 0 ]' ""
+  check "watcher ps: farm PATH has no ps anywhere" '_wps=0; for _d in ${farm} "$_tbdir/testbin"; do [ -e "$_d/ps" ] && _wps=1; done; [ "$_wps" = 0 ]' ""
+  check "watcher ps: farm python3 runs" 'PATH="$farm" python3 -I -B -c "pass" 2>/dev/null' ""
+  # cause probe (for RED evidence): alive() with this PATH raises FileNotFoundError
+  (
+    sleep 30 &
+    _sp=$!
+    PATH="$farm" "$realpy" -I -B -c 'import subprocess,os,sys
+def alive(pid,n):
+    try: os.kill(pid,0)
+    except ProcessLookupError: return False
+    except PermissionError: return True
+    if n%10: return True
+    return "Z" not in subprocess.run(["ps","-o","stat=","-p",str(pid)],capture_output=True,text=True).stdout
+try: print("alive=", alive(int(sys.argv[1]),10))
+except OSError as e: print("OSError:", type(e).__name__, e)' "$_sp" > "$C/aliveprobe.log" 2>&1
+    kill "$_sp" 2>/dev/null; wait "$_sp" 2>/dev/null
+  )
+  echo "     alive probe: $(cat $C/aliveprobe.log 2>/dev/null)"
+  _tbdir=${HERE:?}
+  set -m
+  cat > "$C/slowfake.sh" <<'SLOWEOF'
+#!/bin/bash
+cat > /dev/null
+echo '{"type":"tool_execution_start"}'
+i=0; while [ $i -lt 300 ]; do sleep 0.2; i=$((i+1)); done
+SLOWEOF
+  chmod +x "$C/slowfake.sh"
+  PATH="$_tbdir/testbin:$farm" runp --out "$C/out" --pi "$C/slowfake.sh" --prompt go --timeout 60 >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  ppid=; childpid=
+  i=0
+  while [ $i -lt 50 ]; do ppid=$(field "$C/out" pid 2>/dev/null); childpid=$(field "$C/out" child 2>/dev/null); if [ -n "$ppid" ] && [ -n "$childpid" ] && [ "$childpid" != 0 ]; then break; fi; sleep 0.2; i=$((i+1)); done
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+  slotpath=$(field "$C/out" slot 2>/dev/null)
+  check "watcher ps: run is running with a slot and child" '[ -n "$ppid" ] && [ -n "$childpid" ] && [ -n "$slotpath" ]' "$C/out"
+  echo "     diag stop=$(cat $C/out.stop 2>/dev/null) stderr=$(cat $C/out.stderr 2>/dev/null) events=$(cat $C/out.events.jsonl 2>/dev/null) model=$(cat $C/out.model 2>/dev/null) bgAlive=$(kill -0 $bg 2>/dev/null && echo yes || echo no) ppidAlive=$(kill -0 $ppid 2>/dev/null && echo yes || echo no)"
+  sleep 13
+  alive13=0; [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null && alive13=1
+  check "watcher ps: pirun still alive after 13s (slow fake running)" '[ "$alive13" = 1 ]' "$C/out"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  i=0; while [ $i -lt 25 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  set +m
+  _wait_bg "$bg" 25 || kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=$?
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  check "watcher ps: .exit 137" '[ "$(cat $C/out.exit 2>/dev/null)" = 137 ]' "$C/out"
+  check "watcher ps: reason killed" '[ "$(field $C/out reason)" = killed ]' "$C/out"
+  check "watcher ps: slot gone" '[ -z "$slotpath" ] || [ ! -d "$slotpath" ]' "$C/out"
+  echo "     run.log tail: $(tail -3 $C/run.log 2>/dev/null | tr '\n' ' ')"
+}
+
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
