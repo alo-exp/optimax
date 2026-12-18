@@ -90,16 +90,16 @@ now() { date -u +%FT%TZ; }
 abs() { case $1 in /*|'') printf '%s' "$1";; *) printf '%s' "$PWD/$1";; esac; }
 
 OUT= TO= SB= WD= AD= MODEL= TH= PROMPT= HAVEPROMPT= REPORT= RETRY= HOLDON= TRIES=4 WAIT=120 HOLD=300 HOLDPAD=15 MAXHOLD=7200 PIBIN=${PIBIN:-pi}
-QUEUED=
+QUEUED= PARSEERR=
 while [ $# -gt 0 ]; do
   case $1 in --) shift; break;; -h|--help) usage;; esac
-  [ $# -ge 2 ] || usage "$1 needs a value"
+  if [ $# -lt 2 ]; then [ -z "$PARSEERR" ] && PARSEERR="$1 needs a value"; break; fi
   case $1 in
     --out) OUT=$2;; --timeout) TO=$2;; --sandbox) SB=$2;; --cwd) WD=$2;; --agent-dir) AD=$2;;
     --model) MODEL=$2;; --thinking) TH=$2;; --prompt) PROMPT=$2; HAVEPROMPT=1;; --report) REPORT=$2;;
     --retry-on) RETRY=$2;; --tries) TRIES=$2;; --backoff) WAIT=$2;; --pi) PIBIN=$2;;
     --hold-on) HOLDON=$2;; --hold) HOLD=$2;; --hold-pad) HOLDPAD=$2;; --max-hold) MAXHOLD=$2;;
-    *) usage "unknown option $1";;
+    *) [ -z "$PARSEERR" ] && PARSEERR="unknown option $1"; shift; continue;;
   esac
   shift 2
 done
@@ -280,6 +280,7 @@ if [ -n "$OUT" ]; then
   echo $$ > "$OUT.lock/pid"
   rm -f "$OUT.exit" "$OUT.stop" "$OUT.report.md" "$OUT.events.jsonl" "$OUT".try*.events.jsonl "$OUT.stderr" "$OUT.child"
 fi
+if [ -n "$PARSEERR" ]; then usage "$PARSEERR"; fi
 for v in OUT TO SB WD AD MODEL TH; do [ -n "${!v}" ] || usage "missing a required option ($v)"; done
 [ -n "$HAVEPROMPT" ] || usage "missing --prompt"
 for v in TO TRIES WAIT HOLD HOLDPAD MAXHOLD; do case ${!v} in ''|*[!0-9]*) usage "$v must be a whole number";; esac; done
