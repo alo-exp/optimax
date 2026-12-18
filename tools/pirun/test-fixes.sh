@@ -82,6 +82,45 @@ t_harness_fake_resume_whole_prompt() {
   check "fake resume: glob prompt did not execute" '[ ! -e "$C/PWNED" ]' ""
 }
 
+
+t_harness_newcase_clears_ambient_settings() {
+  local callerroot stillfile innerfile innerdir runlog runrc rc rrc leftdirs d v val
+  callerroot=$C/callerroot
+  mkdir -p "$callerroot"
+  stillfile=$C/still-set.txt
+  innerfile=$C/inner-case.txt
+  runlog=$C/inner-run.log
+  runrc=$C/inner-run.rc
+  (
+    export PIRESUME=0 PISESSROOT="$callerroot" PI_FREEHAND=1 QUEUED=1 PIHARDCAP=1
+    export PICPUHI=99 PICPULO=1 PIHOLDDEFAULT=0 PILEAN=0 PIMAXRESUME=9
+    export PIHEAVY=9 PIHEAVYCMDS=zz-no-match PIHEAVYPATH=1 PIHEAVYREAL=/bin/true PIHEAVYWAIT=9 PIHEAVY_HELD=1
+    export PIREPORTTO=9 PISLOTGRACE=9 PIPOOLMAX=9 PIPOOLSTEP=9 PIPOOLIDLE=9 PIBIN=zz-no-pi PIRUN_REEXEC=0
+    . "$HERE/testlib.sh"
+    newcase
+    trap - EXIT
+    printf '%s\n' "$C" > "$innerfile"
+    : > "$stillfile"
+    for v in PIRESUME PISESSROOT PI_FREEHAND QUEUED PIHARDCAP PICPUHI PICPULO PIHOLDDEFAULT PILEAN PIMAXRESUME PIHEAVY PIHEAVYCMDS PIHEAVYPATH PIHEAVYREAL PIHEAVYWAIT PIHEAVY_HELD PIREPORTTO PISLOTGRACE PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PIBIN PIRUN_REEXEC; do
+      val=
+      eval "val=\${$v+set}"
+      [ -n "$val" ] && printf '%s\n' "$v" >> "$stillfile"
+    done
+    runp --prompt finish > "$runlog" 2>&1
+    printf '%s\n' "$?" > "$runrc"
+  )
+  rc=$?
+  rrc=$(cat "$runrc" 2>/dev/null)
+  innerdir=$(cat "$innerfile" 2>/dev/null)
+  leftdirs=
+  for d in "$callerroot"/*; do [ -d "$d" ] && leftdirs="$leftdirs ${d##*/}"; done
+  if [ -s "$stillfile" ]; then echo "newcase clears: still set: $(tr '\n' ' ' < "$stillfile")"; fi
+  if [ -n "$leftdirs" ]; then echo "newcase clears: callerroot gained:$leftdirs"; fi
+  check "newcase clears: inner subshell and runp finish ok" '[ $rc = 0 ] && [ "$rrc" = 0 ]' ""
+  check "newcase clears: no name in THE LIST still set" '[ ! -s "$stillfile" ]' ""
+  check "newcase clears: no dir under caller PISESSROOT" '[ -z "$leftdirs" ]' ""
+  if [ -n "$innerdir" ]; then case $innerdir/ in "$C"/*) rm -rf "${innerdir:?}";; esac; fi
+}
 # rec FILE N: print record N (1-based) of a --end---separated log ($FAKELOG.stdin.all / .args.all)
 rec() { awk -v n="$2" 'BEGIN { r=1 } /^--end--$/ { r++; next } r==n' "$1"; }
 
