@@ -2787,6 +2787,63 @@ t_doc_ignored_signals_stay_ignored() {
   return 0
 }
 
+t_slots_timing_hardcap_shared_across_pools() {
+  # Two runs in different pools both wait on starts.lock inside slot_take; PIHARDCAP=1
+  # must still hold across pools (the total check and the slot mkdir atomically).
+  local bgA bgB rcA rcB i both holder samples nslots saw2 left
+  sleep 60 & holder=$!
+  echo "$holder" >> "$C/pids"
+  mkdir -p "${PISTATE:?}/starts.lock"
+  printf '%s\n' "$holder" > "${PISTATE:?}/starts.lock/pid"
+  cat > "$C/slowfake.sh" <<'SLOWEOF'
+#!/bin/bash
+cat > /dev/null
+sleep 4
+echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}'
+SLOWEOF
+  chmod +x "$C/slowfake.sh"
+  PIHARDCAP=1 runp --out "$C/oa" --model omniroute/poola/m1 --pi "$C/slowfake.sh" --prompt go >"$C/runA.log" 2>&1 &
+  bgA=$!; echo "$bgA" >> "$C/pids"
+  PIHARDCAP=1 runp --out "$C/ob" --model omniroute/poolb/m1 --pi "$C/slowfake.sh" --prompt go >"$C/runB.log" 2>&1 &
+  bgB=$!; echo "$bgB" >> "$C/pids"
+  both=0; i=0
+  while [ $i -lt 50 ]; do
+    if [ -d "$PISTATE/pools/poola_m1.lock" ] && [ -d "$PISTATE/pools/poolb_m1.lock" ]; then both=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  check "hardcap pools: both runs reached slot_take (both pool locks exist)" '[ "$both" = 1 ]' "$C/oa"
+  saw2=0; samples=0; left=0
+  sleep 0.5
+  rm -rf "${PISTATE:?}/starts.lock"
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+  i=0
+  while [ $i -lt 100 ]; do
+    nslots=0
+    for _d in "$PISLOTS"/s*; do [ -d "$_d" ] || continue; nslots=$((nslots+1)); done
+    samples=$((samples+1))
+    [ $nslots -gt 1 ] && saw2=1
+    if [ -e "$C/oa.exit" ] && [ -e "$C/ob.exit" ]; then break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  if _wait_bg "$bgA" 50; then wait "$bgA" 2>/dev/null; rcA=$?; else _stop_bg "$C/oa" "$bgA"; rcA=99; fi
+  if _wait_bg "$bgB" 50; then wait "$bgB" 2>/dev/null; rcB=$?; else _stop_bg "$C/ob" "$bgB"; rcB=99; fi
+  for _d in "$PISLOTS"/s*; do [ -d "$_d" ] && left=1; done
+  check "hardcap pools: no sample showed two live slots" '[ "$saw2" = 0 ]' "$C/oa"
+  check "hardcap pools: both runs exit 0" '[ "$rcA" = 0 ] && [ "$rcB" = 0 ]' "$C/oa"
+  check "hardcap pools: no slot left" '[ "$left" = 0 ]' "$C/oa"
+  echo "     samples=$samples saw2=$saw2 rcA=$rcA rcB=$rcB"
+}
+
+t_doc_hardcap_global_lock() {
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh rline hline
+  rline=$(grep -i 'PIHARDCAP' "$readme" 2>/dev/null | head -1)
+  hline=$(grep -i 'PIHARDCAP' "$pirun" 2>/dev/null | head -1)
+  check "doc hardcap lock: README says checked under one Mac-wide lock" 'printf "%s" "$rline" | grep -qi "Mac-wide" && printf "%s" "$rline" | grep -qi "lock"' ""
+  check "doc hardcap lock: header comment says checked under one Mac-wide lock" 'printf "%s" "$hline" | grep -qi "Mac-wide" && printf "%s" "$hline" | grep -qi "lock"' ""
+  return 0
+}
+
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
