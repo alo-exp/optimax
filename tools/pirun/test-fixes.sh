@@ -2780,6 +2780,13 @@ t_signal_term_empties_child() {
   check "term empties child: .child empty" '[ ! -s "$C/out.child" ]' "$C/out"
 }
 
+t_doc_ignored_signals_stay_ignored() {
+  local readme=$HERE/README.md
+  [ -f "$readme" ] || { check "doc ignored signals: readme exists" 'false' ""; return; }
+  check "doc ignored signals: README says non-INT ignored signal stays ignored (HUP/nohup)" 'grep -qiE "other than INT.*ignored|signal.*ignored.*stays ignored|ignored when.*started.*stays ignored|HUP under nohup" "$readme"' ""
+  return 0
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
