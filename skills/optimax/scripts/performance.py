@@ -3096,8 +3096,9 @@ class Engine:
                              if item["session"] == session), None)
         platforms = [platform] if platform in ("claude", "codex") else ["claude", "codex"]
         if not receipt:
-            return ValueError("assess needs %s in its JSON request (see assess_template in `status`)"
-                              % _names(needed))
+            if state is not None and state["sessions"].get(session, {}).get("enabled"):
+                return ValueError("assess needs %s in its JSON request (see assess_template or assess_json_template in `status`)" % _names(needed))
+            return ValueError("assess needs %s in its JSON request: run_id, score, effective_model_id, effective_effort, execution_id and verified, on stdin (`assess -`) or inline (`assess --json '<request>'`)" % _names(needed))
         launched = state["launched"].get(run_id) if run and state is not None else None
         parent = run["session"] if run else session
         commands = " or ".join(_receipt_commands(platforms, parent, run_id if run else None, launched=launched))
