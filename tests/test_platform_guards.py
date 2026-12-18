@@ -1447,6 +1447,19 @@ class StaticPlatformChecks(unittest.TestCase):
         found = self.offenders(lambda s: re.search(r'\["(?:bash|/bin/sh)"|"/bin/sh"', s) is not None)
         self.assertEqual([], found)
 
+    def test_no_test_asserts_the_posix_heredoc_form_without_a_skip_or_a_windows_argument(self):
+        # A POSIX heredoc needle (or the EOF terminator) only holds on a POSIX host: the test must
+        # either sit behind a POSIX skip or request the Windows form explicitly with windows=.
+        wanted = lambda s: re.search(r"<<'EOF'|\\nEOF\\n|== \"EOF\"", s) is not None
+        found = []
+        for path in test_files():
+            for cls, node, deco, cls_deco, source in functions(path):
+                if not node.name.startswith(("test_", "setUp", "fake_git", "git_returns")):
+                    continue
+                if wanted(source) and "windows=" not in source and not guarded(deco, cls_deco, source):
+                    found.append("%s:%d %s.%s" % (path.name, node.lineno, cls, node.name))
+        self.assertEqual([], found)
+
     def test_a_path_name_windows_forbids_comes_with_a_windows_branch(self):
         wanted = lambda s: re.search(r"""/ (?:"[^"\n]*\\[nt][^"\n]*"|'[^'\n]*"[^'\n]*')""", s) is not None
         self.assertEqual([], self.offenders(wanted, skip_tokens=SKIP_TOKENS))

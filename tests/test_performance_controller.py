@@ -2216,6 +2216,19 @@ class TemplateTests(ControllerCase):
         self.assertNotIn("Git Bash", posix)
         self.assertNotIn("Windows stdin templates", posix)
 
+    def test_body_parses_the_windows_here_string_form(self):
+        engine = Engine(self.root, "u1")
+        engine.set_enabled("s1", True)
+        state = engine._state(engine._load())
+        templates = engine._templates("s1", state, "claude", windows=True)
+        command, text = self.body(templates["prepare_template"])
+        self.assertTrue(command.startswith("python3 -I -B "))
+        self.assertIn(" prepare -", command)
+        self.assertIn('"role":"executor"', text)
+        command, text = self.body(templates["assess_template"])
+        self.assertIn(" assess -", command)
+        self.assertIn('"run_id":', text)
+
     def test_status_prints_no_prepare_or_receipt_templates_for_a_recorded_legacy_session(self):
         """r4exh/F-P1-2: status accepts a recorded legacy id and reports it on, but `prepare` and
         `receipt.py` refuse that id, so status must not print prepare or receipt templates for it.
