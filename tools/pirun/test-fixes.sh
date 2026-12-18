@@ -2555,6 +2555,18 @@ t_contract_lane_style_args() {
 }
 
 
+t_env_freehand_inherited_unset() {
+  local rc envcontent
+  PI_FREEHAND=1 runp --prompt finish; rc=$?
+  envcontent=$(cat "$FAKELOG.env" 2>/dev/null)
+  check "freehand inherited: rc0 without --freehand" '[ $rc = 0 ]' "$C/out"
+  check "freehand inherited: no PI_FREEHAND=1 in pi env" '! grep -qx "PI_FREEHAND=1" "$FAKELOG.env" 2>/dev/null && [ "$envcontent" != "PI_FREEHAND=1" ]' "$C/out"
+  runp --out "$C/out2" --prompt finish -- --freehand; rc=$?
+  envcontent=$(cat "$FAKELOG.env" 2>/dev/null)
+  check "freehand inherited: --freehand rc0" '[ $rc = 0 ]' "$C/out2"
+  check "freehand inherited: PI_FREEHAND=1 reaches pi with --freehand" '[ "$envcontent" = "PI_FREEHAND=1" ]' "$C/out2"
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
