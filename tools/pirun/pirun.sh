@@ -263,6 +263,9 @@ elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: detach, wait for piru
 STARTED=$(now); CHILD= INGAP= SPAWNPREV= BG= SLOT= SIGQ= SIGP= DONE= FINRC= REPORTRIED= k=1 USED=0 HOLDS=0 HELD=0 HSTART= HCAP=0
 rec() { python3 -I -B -c "$PY" "$1" "$OUT" $$ "$STARTED" "${@:2}"; }
 usage_failed() { echo "pirun: $1" > "$OUT.stderr"; DONE=1; rec ended 2 launch-failed "" "$k" "$HOLDS" "$HELD" "$REPORT"; echo 2 > "$OUT.exit"; [ "$(cat "$OUT.lock/pid" 2>/dev/null)" = $$ ] && rm -rf "$OUT.lock"; trap - EXIT; exit 2; }
+trap '[ -n "$SIGP" ] || SIGP="TERM 15"' TERM; trap '[ -n "$SIGP" ] || SIGP="INT 2"' INT; trap '[ -n "$SIGP" ] || SIGP="HUP 1"' HUP
+trap '[ -n "$SIGP" ] || SIGP="QUIT 3"' QUIT; trap '[ -n "$SIGP" ] || SIGP="USR1 30"' USR1; trap '[ -n "$SIGP" ] || SIGP="USR2 31"' USR2
+trap '[ -n "$SIGP" ] || SIGP="ALRM 14"' ALRM; trap '[ -n "$SIGP" ] || SIGP="PIPE 13"' PIPE
 
 # Reused --out (D5): make OUT absolute, check its directory, take the lock, clear the earlier run's per-run
 # outputs, and only then validate. A validation failure with the lock held writes .stderr/.stop/.exit 2 and
@@ -596,6 +599,7 @@ trap 'onsig TERM 15' TERM; trap 'onsig INT 2' INT; trap 'onsig HUP 1' HUP
 trap 'onsig QUIT 3' QUIT; trap 'onsig USR1 30' USR1; trap 'onsig USR2 31' USR2
 trap 'onsig ALRM 14' ALRM; trap 'onsig PIPE 13' PIPE
 trap 'rc=$?; [ -z "$DONE" ] && finish $rc error ""' EXIT
+sig_replay
 
 python3 -I -B -c "$PY" watch "$OUT" $$ "$STARTED" "$REPORT" < /dev/null > /dev/null 2>&1
 rec running 1 "" "" "$HOLDS" "$HELD"
