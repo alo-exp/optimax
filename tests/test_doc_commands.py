@@ -1614,6 +1614,11 @@ class ChangelogRound6DocTests(DocTestCase):
         self.assertDocHasAll(text, ("they offer only the tiers their printed models and steps can prepare",), "the CHANGELOG bullet")
         self.assertDocLacks(text, "or an older-policy run.", "the CHANGELOG bullet")
 
+    def test_b2_status_advisor_template_offers_only_reachable_levels_and_complexities(self):
+        text = self.bullet("The guard's printed `prepare` example and the `status` Executor template")
+        self.assertDocHasAll(text, ("the `status` advisor template offers only the advice levels and complexities its printed steps can reach",), "the CHANGELOG bullet")
+        self.assertDocLacks(text, "can prepare.", "the CHANGELOG bullet")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
