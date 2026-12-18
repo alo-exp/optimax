@@ -2730,6 +2730,34 @@ EOS7
   check "term before traps: pirun rc 143" '[ $rc = 143 ]' "$C/out"
 }
 
+t_env_zero_limits_clamped() {
+  local bg rc exited
+  PISTARTS=0 runp --prompt finish > "$C/run1.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  exited=0
+  if _wait_bg "$bg" 50; then exited=1; fi
+  if [ "$exited" != 1 ]; then _stop_bg "$C/out" "$bg"; fi
+  wait "$bg" 2>/dev/null; rc=$?
+  [ "$exited" = 1 ] || rc=999
+  check "zero limits: PISTARTS=0 finishes rc0" '[ "$exited" = 1 ] && [ $rc = 0 ]' "$C/out"
+  check "zero limits: PISTARTS=0 reason finished" '[ "$(field $C/out reason)" = finished ]' "$C/out"
+  PIHARDCAP=0 runp --out "$C/out2" --prompt finish > "$C/run2.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  exited=0
+  if _wait_bg "$bg" 50; then exited=1; fi
+  if [ "$exited" != 1 ]; then _stop_bg "$C/out2" "$bg"; fi
+  wait "$bg" 2>/dev/null; rc=$?
+  [ "$exited" = 1 ] || rc=999
+  check "zero limits: PIHARDCAP=0 finishes rc0" '[ "$exited" = 1 ] && [ $rc = 0 ]' "$C/out2"
+  check "zero limits: PIHARDCAP=0 reason finished" '[ "$(field $C/out2 reason)" = finished ]' "$C/out2"
+}
+
+t_doc_zero_limits_count_as_one() {
+  local readme=$HERE/README.md
+  check "doc zero limits: README says below 1 counts as 1" 'grep -qiE "below 1 counts as 1|less than 1 counts as 1|value below 1.*1" "$readme"' ""
+  return 0
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
