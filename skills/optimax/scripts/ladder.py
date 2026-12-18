@@ -177,6 +177,35 @@ def track_ladder(version, platform, role, tier=None):
 _EXECUTOR_TEMPLATE_TIERS = ("low", "medium", "high", "design")
 
 
+def _prepareable_executor_tiers(host, models, steps, policy_version, floors):
+    """The ordinary tiers (low, medium, high) that `prepare` accepts with exactly these
+    models and steps on `host` under `policy_version`, in that order: every step is an
+    index into the tier's ladder, the families at those steps are keys of `models`, and
+    the largest step reaches the tier's floor. An empty list when the printed models or
+    steps are malformed (not a dict / a nonempty list of unique ints) or no tier qualifies."""
+    if host not in ("claude", "codex") or not isinstance(models, dict):
+        return []
+    if not isinstance(steps, list) or not steps or any(type(step) is not int for step in steps):
+        return []
+    if len(set(steps)) != len(steps):
+        return []
+    tiers = []
+    for tier in ("low", "medium", "high"):
+        ladder = track_ladder(policy_version, host, "executor", tier)
+        if any(step < 0 or step >= len(ladder) for step in steps):
+            continue
+        if max(steps) < floors[host][tier]:
+            continue
+        if any(ladder[step][0] not in models for step in steps):
+            continue
+        # `prepare` also requires every listed family's model id to be a nonempty string.
+        if any(not isinstance(models[ladder[step][0]], str) or not models[ladder[step][0]].strip()
+               for step in steps):
+            continue
+        tiers.append(tier)
+    return tiers
+
+
 def executor_template(runs, platform=None, policy_version=POLICY_VERSION):
     """The Executor template's (models, available_steps, tier placeholder) for one platform.
 
@@ -187,7 +216,10 @@ def executor_template(runs, platform=None, policy_version=POLICY_VERSION):
     template never pairs a tier with models or steps from a design or older-policy run:
 
     1. If a current-policy, non-design run exists, the newest one's models and steps with
-       "<low|medium|high>" (steps are not None).
+       exactly the ordinary tiers (low, medium, high) those models and steps can prepare
+       as printed: every step is an index into that tier's ladder, the families at those
+       steps are keys of the models, and the largest step is at or above the tier's floor
+       (steps are not None). If no ordinary tier qualifies, fall through to case 2.
     2. Otherwise the latest run's models, offering exactly the tiers whose full
        current-policy (`policy_version`) Executor ladder families are all keys of those
        models, with placeholder steps (None).
@@ -197,9 +229,16 @@ def executor_template(runs, platform=None, policy_version=POLICY_VERSION):
     `available_steps` is None exactly in cases 2 and 3, where the caller prints its own
     placeholder steps. Models are returned as stored (not copied or reordered)."""
     executor_runs = [run for run in runs if platform is None or run.get("platform") == platform]
+    _, floors = policy(policy_version)
     for run in reversed(executor_runs):
-        if run.get("policy_version") == policy_version and run.get("tier") != "design":
-            return run.get("models"), run.get("available_steps"), "<low|medium|high>"
+        if run.get("policy_version") != policy_version or run.get("tier") == "design":
+            continue
+        models, steps = run.get("models"), run.get("available_steps")
+        host = platform if platform is not None else run.get("platform")
+        tiers = _prepareable_executor_tiers(host, models, steps, policy_version, floors)
+        if tiers:
+            return models, steps, "<%s>" % "|".join(tiers)
+        break
     latest = executor_runs[-1] if executor_runs else None
     models = latest.get("models") if latest is not None else None
     host = platform if platform is not None else (latest.get("platform") if latest is not None else None)

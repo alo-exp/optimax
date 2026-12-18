@@ -1462,8 +1462,9 @@ def _example(host, mine):
     """The request.json for the prepare command, from this session's Executor launches on this host."""
     # One rule with the controller's status template (ladder.executor_template): prepare always adopts to
     # the current policy, so its Executor example cannot use models or indices from a Design run or an
-    # older policy. The newest current ordinary run wins; otherwise the latest run's models are offered
-    # only for the tiers whose full ladder they cover, so no ordinary tier is paired with design models.
+    # older policy. The newest current ordinary run wins, offering only the tiers its printed models
+    # and steps can prepare; otherwise the latest run's models are offered only for the tiers whose
+    # full ladder they cover, so no ordinary tier is paired with design models.
     runs = [data for _, data in mine if data.get("platform") == host and data.get("role") == "executor"]
     models, steps, tiers = executor_template(runs, host, POLICY_VERSION)
     request = {"platform": host, "role": "executor", "tier": tiers, "models": models,
